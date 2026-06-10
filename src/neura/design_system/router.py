@@ -24,31 +24,13 @@ from neura.design_system.inputs import (
     ComponentCreateInput,
     ComponentPatchInput,
     ComponentTokenBindInput,
-    FlowCreateInput,
-    FlowFlowCreateInput,
-    FlowFlowPatchInput,
-    FlowPageCreateInput,
-    FlowPagePatchInput,
-    FlowPatchInput,
-    JunctionReorderInput,
-    PageCreateInput,
-    PagePatchInput,
     PrototypeFeedbackInput,
     PrototypePromoteInput,
-    ScreenCreateInput,
-    ScreenPatchInput,
-    ScreenSectionCreateInput,
-    ScreenSectionPatchInput,
-    SectionComponentCreateInput,
-    SectionComponentPatchInput,
-    SectionCreateInput,
-    SectionPatchInput,
     ShotgunLaunchInput,
     TokenCreateInput,
     TokenPatchInput,
 )
 from neura.design_system.models import (
-    ActionSequence,
     BlockCode,
     Component,
     ComponentFull,
@@ -56,12 +38,8 @@ from neura.design_system.models import (
     ComponentTokenBinding,
     DesignSystemConfig,
     Flow,
-    FlowFlow,
-    FlowFull,
-    FlowPage,
     HealthReport,
     Page,
-    PageFull,
     Prototype,
     PrototypeFeedback,
     PrototypeRun,
@@ -69,12 +47,7 @@ from neura.design_system.models import (
     SchemaColumn,
     SchemaRow,
     Screen,
-    ScreenFull,
-    ScreenSection,
     Section,
-    SectionComponent,
-    SectionFull,
-    SequenceStep,
     Token,
 )
 from neura.design_system.pool import (
@@ -87,16 +60,11 @@ from neura.design_system.repositories import (
     ComponentsRepo,
     ComponentTokensRepo,
     ComponentTokensWriter,
-    FlowsRepo,
     HealthRepo,
-    PagesRepo,
     PrototypeFeedbackRepo,
     PrototypeRunsRepo,
     PrototypesRepo,
     SchemaRowRepo,
-    ScreensRepo,
-    SectionsRepo,
-    SequencesRepo,
     TokensRepo,
 )
 from neura.design_system.shotgun import (
@@ -107,20 +75,37 @@ from neura.design_system.shotgun import (
 from neura.design_system.writers import (
     BlockCodeWriter,
     ComponentWriter,  # resolved via globals() in _resolve_writer_cls
-    FlowFlowRestWriter,
-    FlowPageRestWriter,
     FlowWriter,  # resolved via globals() in _resolve_writer_cls
     PageWriter,  # resolved via globals() in _resolve_writer_cls
     PrototypeFeedbackWriter,
     PrototypeWriter,
-    ScreenSectionRestWriter,
     ScreenWriter,  # resolved via globals() in _resolve_writer_cls
-    SectionComponentRestWriter,
     SectionWriter,  # resolved via globals() in _resolve_writer_cls
     TokenWriter,
     WriterError,
 )
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+
+# DEPRECATED (composition system retired 2026): the design-system router no
+# longer serves the composition surface. The following symbols were dropped
+# from the import blocks above because the routes that used them are gone —
+# they still live in their source modules, so re-importing them restores the
+# routes:
+#   inputs:       Section/Screen/Page/Flow Create+Patch inputs,
+#                 the junction *CreateInput/*PatchInput, JunctionReorderInput
+#   models:       ActionSequence, SequenceStep, SectionFull, ScreenFull,
+#                 PageFull, FlowFull, SectionComponent, ScreenSection,
+#                 FlowPage, FlowFlow
+#   repositories: SectionsRepo, ScreensRepo, PagesRepo, FlowsRepo,
+#                 SequencesRepo
+#   writers:      SectionComponentRestWriter, ScreenSectionRestWriter,
+#                 FlowPageRestWriter, FlowFlowRestWriter
+# Section/Screen/Page/Flow models + Section/Screen/Page/Flow writers are kept
+# imported: they remain referenced by ``_REST_BLOCK_KINDS`` /
+# ``_REST_WRITER_ANCHORS`` metadata even though those kinds' write routes are
+# unmounted. Only the registry (components / tokens / component_tokens) plus
+# the polymorphic infra reads (block_code / prototypes / schema-row /
+# shotgun) stay mounted.
 
 # Anchor the per-kind writer references so tooling (and ruff's F401) sees
 # them as used. ``_resolve_writer_cls`` reads them off ``globals()`` at
@@ -508,134 +493,27 @@ async def delete_component_token_binding(
 
 
 # ---------------------------------------------------------------------------
-# Sections
+# Sections / Screens / Pages / Flows — composition READ routes
+#
+# DEPRECATED (composition system retired 2026): the read routes for
+# sections / screens / pages / flows — including the ``/{slug}/full``
+# denormalized reads — are no longer served. The composition surface
+# (sections / screens / pages / flows / sequences / actions + their
+# junctions) was retired; only the registry surface (components /
+# design_tokens / component_tokens) plus the polymorphic infra reads
+# (block_code / prototypes / schema-row / shotgun) remain mounted.
+#
+# Tables + data are intact and the repos (SectionsRepo / ScreensRepo /
+# PagesRepo / FlowsRepo) still exist for the matview / infra paths — only
+# the HTTP route registration is removed. Restore by re-adding the
+# decorators + handlers below.
+#
+# Removed routes:
+#   GET /sections           GET /sections/{slug}        GET /sections/{slug}/full
+#   GET /screens            GET /screens/{slug}         GET /screens/{slug}/full
+#   GET /pages              GET /pages/{slug}           GET /pages/{slug}/full
+#   GET /flows              GET /flows/{slug}           GET /flows/{slug}/full
 # ---------------------------------------------------------------------------
-
-
-@router.get("/sections", response_model=list[Section])
-async def list_sections(
-    status: str | None = Query(default=None),
-    search: str | None = Query(default=None),
-) -> list[Section]:
-    pool = await _pool_or_503()
-    return await SectionsRepo(pool).list(status=status, search=search)
-
-
-@router.get("/sections/{slug}", response_model=Section)
-async def get_section(slug: str) -> Section:
-    pool = await _pool_or_503()
-    row = await SectionsRepo(pool).get(slug)
-    if row is None:
-        raise _404("section", slug)
-    return row
-
-
-@router.get("/sections/{slug}/full", response_model=SectionFull)
-async def get_section_full(slug: str) -> SectionFull:
-    pool = await _pool_or_503()
-    row = await SectionsRepo(pool).full(slug)
-    if row is None:
-        raise _404("section_full", slug)
-    return row
-
-
-# ---------------------------------------------------------------------------
-# Screens
-# ---------------------------------------------------------------------------
-
-
-@router.get("/screens", response_model=list[Screen])
-async def list_screens(
-    status: str | None = Query(default=None),
-    surface: str | None = Query(default=None),
-    search: str | None = Query(default=None),
-) -> list[Screen]:
-    pool = await _pool_or_503()
-    return await ScreensRepo(pool).list(status=status, surface=surface, search=search)
-
-
-@router.get("/screens/{slug}", response_model=Screen)
-async def get_screen(slug: str) -> Screen:
-    pool = await _pool_or_503()
-    row = await ScreensRepo(pool).get(slug)
-    if row is None:
-        raise _404("screen", slug)
-    return row
-
-
-@router.get("/screens/{slug}/full", response_model=ScreenFull)
-async def get_screen_full(slug: str) -> ScreenFull:
-    pool = await _pool_or_503()
-    row = await ScreensRepo(pool).full(slug)
-    if row is None:
-        raise _404("screen_full", slug)
-    return row
-
-
-# ---------------------------------------------------------------------------
-# Pages
-# ---------------------------------------------------------------------------
-
-
-@router.get("/pages", response_model=list[Page])
-async def list_pages(
-    status: str | None = Query(default=None),
-    surface: str | None = Query(default=None),
-    search: str | None = Query(default=None),
-) -> list[Page]:
-    pool = await _pool_or_503()
-    return await PagesRepo(pool).list(status=status, surface=surface, search=search)
-
-
-@router.get("/pages/{slug}", response_model=Page)
-async def get_page(slug: str) -> Page:
-    pool = await _pool_or_503()
-    row = await PagesRepo(pool).get(slug)
-    if row is None:
-        raise _404("page", slug)
-    return row
-
-
-@router.get("/pages/{slug}/full", response_model=PageFull)
-async def get_page_full(slug: str) -> PageFull:
-    pool = await _pool_or_503()
-    row = await PagesRepo(pool).full(slug)
-    if row is None:
-        raise _404("page_full", slug)
-    return row
-
-
-# ---------------------------------------------------------------------------
-# Flows
-# ---------------------------------------------------------------------------
-
-
-@router.get("/flows", response_model=list[Flow])
-async def list_flows(
-    status: str | None = Query(default=None),
-    surface: str | None = Query(default=None),
-    search: str | None = Query(default=None),
-) -> list[Flow]:
-    pool = await _pool_or_503()
-    return await FlowsRepo(pool).list(status=status, surface=surface, search=search)
-
-
-@router.get("/flows/{slug}", response_model=Flow)
-async def get_flow(slug: str) -> Flow:
-    pool = await _pool_or_503()
-    row = await FlowsRepo(pool).get(slug)
-    if row is None:
-        raise _404("flow", slug)
-    return row
-
-
-@router.get("/flows/{slug}/full", response_model=FlowFull)
-async def get_flow_full(slug: str) -> FlowFull:
-    pool = await _pool_or_503()
-    row = await FlowsRepo(pool).full(slug)
-    if row is None:
-        raise _404("flow_full", slug)
-    return row
 
 
 # ---------------------------------------------------------------------------
@@ -671,35 +549,12 @@ async def get_token(token_id: UUID) -> Token:
 
 
 # ---------------------------------------------------------------------------
-# Sequences
+# Sequences — composition READ routes
+#
+# DEPRECATED (composition system retired 2026): GET /sequences and
+# GET /sequences/{slug} are no longer served. SequencesRepo still exists
+# for infra paths; only the route registration is removed.
 # ---------------------------------------------------------------------------
-
-
-class _SequenceWithSteps(ActionSequence):
-    """Sequence row plus its step tree (flat list, ordered)."""
-
-    steps: list[SequenceStep] = []
-
-
-@router.get("/sequences", response_model=list[ActionSequence])
-async def list_sequences(
-    status: str | None = Query(default=None),
-) -> list[ActionSequence]:
-    pool = await _pool_or_503()
-    return await SequencesRepo(pool).list(status=status)
-
-
-@router.get("/sequences/{slug}", response_model=_SequenceWithSteps)
-async def get_sequence(slug: str) -> _SequenceWithSteps:
-    pool = await _pool_or_503()
-    repo = SequencesRepo(pool)
-    seq = await repo.get(slug)
-    if seq is None:
-        raise _404("sequence", slug)
-    steps = await repo.steps(seq.id)
-    data: dict[str, Any] = seq.model_dump()
-    data["steps"] = [s.model_dump() for s in steps]
-    return _SequenceWithSteps.model_validate(data)
 
 
 # ---------------------------------------------------------------------------
@@ -1341,76 +1196,16 @@ async def delete_component(slug: str, request: Request) -> None:
     await _do_block_delete(plural="components", slug=slug, request=request)
 
 
-# --- Sections -------------------------------------------------------------
-
-
-@router.post("/sections", response_model=Section, status_code=201, name="create_section")
-async def create_section(body: SectionCreateInput, request: Request) -> Section:
-    return await _do_block_create(plural="sections", body=body, request=request)
-
-
-@router.patch("/sections/{slug}", response_model=Section, name="patch_section")
-async def patch_section(slug: str, body: SectionPatchInput, request: Request) -> Section:
-    return await _do_block_patch(plural="sections", slug=slug, body=body, request=request)
-
-
-@router.delete("/sections/{slug}", status_code=204, name="delete_section")
-async def delete_section(slug: str, request: Request) -> None:
-    await _do_block_delete(plural="sections", slug=slug, request=request)
-
-
-# --- Screens --------------------------------------------------------------
-
-
-@router.post("/screens", response_model=Screen, status_code=201, name="create_screen")
-async def create_screen(body: ScreenCreateInput, request: Request) -> Screen:
-    return await _do_block_create(plural="screens", body=body, request=request)
-
-
-@router.patch("/screens/{slug}", response_model=Screen, name="patch_screen")
-async def patch_screen(slug: str, body: ScreenPatchInput, request: Request) -> Screen:
-    return await _do_block_patch(plural="screens", slug=slug, body=body, request=request)
-
-
-@router.delete("/screens/{slug}", status_code=204, name="delete_screen")
-async def delete_screen(slug: str, request: Request) -> None:
-    await _do_block_delete(plural="screens", slug=slug, request=request)
-
-
-# --- Pages ----------------------------------------------------------------
-
-
-@router.post("/pages", response_model=Page, status_code=201, name="create_page")
-async def create_page(body: PageCreateInput, request: Request) -> Page:
-    return await _do_block_create(plural="pages", body=body, request=request)
-
-
-@router.patch("/pages/{slug}", response_model=Page, name="patch_page")
-async def patch_page(slug: str, body: PagePatchInput, request: Request) -> Page:
-    return await _do_block_patch(plural="pages", slug=slug, body=body, request=request)
-
-
-@router.delete("/pages/{slug}", status_code=204, name="delete_page")
-async def delete_page(slug: str, request: Request) -> None:
-    await _do_block_delete(plural="pages", slug=slug, request=request)
-
-
-# --- Flows ----------------------------------------------------------------
-
-
-@router.post("/flows", response_model=Flow, status_code=201, name="create_flow")
-async def create_flow(body: FlowCreateInput, request: Request) -> Flow:
-    return await _do_block_create(plural="flows", body=body, request=request)
-
-
-@router.patch("/flows/{slug}", response_model=Flow, name="patch_flow")
-async def patch_flow(slug: str, body: FlowPatchInput, request: Request) -> Flow:
-    return await _do_block_patch(plural="flows", slug=slug, body=body, request=request)
-
-
-@router.delete("/flows/{slug}", status_code=204, name="delete_flow")
-async def delete_flow(slug: str, request: Request) -> None:
-    await _do_block_delete(plural="flows", slug=slug, request=request)
+# --- Sections / Screens / Pages / Flows -----------------------------------
+#
+# DEPRECATED (composition system retired 2026): the POST / PATCH / DELETE
+# write routes for sections / screens / pages / flows are no longer served.
+# The shared ``_do_block_*`` helpers and ``_REST_BLOCK_KINDS`` metadata
+# still carry entries for these kinds (and the writers still exist) so the
+# code imports cleanly and the components/token paths keep working; only
+# the route registrations are removed. Restore by re-adding the decorators
+# + handlers (each kind: POST /{plural}, PATCH /{plural}/{slug},
+# DELETE /{plural}/{slug}).
 
 
 # ---------------------------------------------------------------------------
@@ -1511,302 +1306,33 @@ async def delete_token(token_id: UUID, request: Request) -> None:
 
 # ---------------------------------------------------------------------------
 # Junction writes
+#
+# DEPRECATED (composition system retired 2026): every junction write route
+# below was removed. These wired the composition graph
+# (section_components / screen_sections / flow_pages / flow_flows) and have
+# no place in the registry-only surface.
+#
+# The junction REST writers (SectionComponentRestWriter,
+# ScreenSectionRestWriter, FlowPageRestWriter, FlowFlowRestWriter) and the
+# junction input/response models are still imported so the module loads and
+# other code referencing those symbols keeps working; only the route
+# registrations are gone. Restore by re-adding the decorators + handlers.
+#
+# Removed routes:
+#   POST   /sections/{section_slug}/components
+#   PATCH  /section-components/{junction_id}
+#   DELETE /section-components/{junction_id}
+#   POST   /sections/{section_slug}/components/reorder
+#   POST   /screens/{screen_slug}/sections
+#   PATCH  /screen-sections/{junction_id}
+#   DELETE /screen-sections/{junction_id}
+#   POST   /screens/{screen_slug}/sections/reorder
+#   POST   /flows/{flow_slug}/pages
+#   PATCH  /flow-pages/{junction_id}
+#   DELETE /flow-pages/{junction_id}
+#   POST   /flows/{flow_slug}/pages/reorder
+#   POST   /flows/{flow_slug}/flows
+#   PATCH  /flow-flows/{junction_id}
+#   DELETE /flow-flows/{junction_id}
+#   POST   /flows/{flow_slug}/flows/reorder
 # ---------------------------------------------------------------------------
-
-
-@router.post(
-    "/sections/{section_slug}/components",
-    response_model=SectionComponent,
-    status_code=201,
-)
-async def add_section_component(
-    section_slug: str,
-    body: SectionComponentCreateInput,
-    request: Request,
-) -> SectionComponent:
-    _require_per_user_email(request)
-    pool = await _pool_or_503()
-    async with pool.acquire() as conn:
-        try:
-            row = await SectionComponentRestWriter(conn).add(
-                section_slug=section_slug, payload=body
-            )
-        except WriterError as exc:
-            _raise_writer_error(exc)
-    return SectionComponent.model_validate(row)
-
-
-@router.patch(
-    "/section-components/{junction_id}",
-    response_model=SectionComponent,
-)
-async def patch_section_component(
-    junction_id: UUID,
-    body: SectionComponentPatchInput,
-    request: Request,
-) -> SectionComponent:
-    _require_per_user_email(request)
-    pool = await _pool_or_503()
-    async with pool.acquire() as conn:
-        try:
-            row = await SectionComponentRestWriter(conn).patch(junction_id, body)
-        except WriterError as exc:
-            _raise_writer_error(exc)
-    return SectionComponent.model_validate(row)
-
-
-@router.delete(
-    "/section-components/{junction_id}",
-    status_code=204,
-)
-async def delete_section_component(junction_id: UUID, request: Request) -> None:
-    _require_per_user_email(request)
-    pool = await _pool_or_503()
-    async with pool.acquire() as conn:
-        try:
-            await SectionComponentRestWriter(conn).remove_and_redensify(junction_id)
-        except WriterError as exc:
-            _raise_writer_error(exc)
-
-
-@router.post(
-    "/sections/{section_slug}/components/reorder",
-    response_model=list[SectionComponent],
-)
-async def reorder_section_components(
-    section_slug: str,
-    body: JunctionReorderInput,
-    request: Request,
-) -> list[SectionComponent]:
-    _require_per_user_email(request)
-    pool = await _pool_or_503()
-    async with pool.acquire() as conn:
-        try:
-            rows = await SectionComponentRestWriter(conn).reorder(
-                section_slug=section_slug, ordered_ids=body.ordered_junction_ids
-            )
-        except WriterError as exc:
-            _raise_writer_error(exc)
-    return [SectionComponent.model_validate(r) for r in rows]
-
-
-@router.post(
-    "/screens/{screen_slug}/sections",
-    response_model=ScreenSection,
-    status_code=201,
-)
-async def add_screen_section(
-    screen_slug: str,
-    body: ScreenSectionCreateInput,
-    request: Request,
-) -> ScreenSection:
-    _require_per_user_email(request)
-    pool = await _pool_or_503()
-    async with pool.acquire() as conn:
-        try:
-            row = await ScreenSectionRestWriter(conn).add(screen_slug=screen_slug, payload=body)
-        except WriterError as exc:
-            _raise_writer_error(exc)
-    return ScreenSection.model_validate(row)
-
-
-@router.patch(
-    "/screen-sections/{junction_id}",
-    response_model=ScreenSection,
-)
-async def patch_screen_section(
-    junction_id: UUID,
-    body: ScreenSectionPatchInput,
-    request: Request,
-) -> ScreenSection:
-    _require_per_user_email(request)
-    pool = await _pool_or_503()
-    async with pool.acquire() as conn:
-        try:
-            row = await ScreenSectionRestWriter(conn).patch(junction_id, body)
-        except WriterError as exc:
-            _raise_writer_error(exc)
-    return ScreenSection.model_validate(row)
-
-
-@router.delete(
-    "/screen-sections/{junction_id}",
-    status_code=204,
-)
-async def delete_screen_section(junction_id: UUID, request: Request) -> None:
-    _require_per_user_email(request)
-    pool = await _pool_or_503()
-    async with pool.acquire() as conn:
-        try:
-            await ScreenSectionRestWriter(conn).remove_and_redensify(junction_id)
-        except WriterError as exc:
-            _raise_writer_error(exc)
-
-
-@router.post(
-    "/screens/{screen_slug}/sections/reorder",
-    response_model=list[ScreenSection],
-)
-async def reorder_screen_sections(
-    screen_slug: str,
-    body: JunctionReorderInput,
-    request: Request,
-) -> list[ScreenSection]:
-    _require_per_user_email(request)
-    pool = await _pool_or_503()
-    async with pool.acquire() as conn:
-        try:
-            rows = await ScreenSectionRestWriter(conn).reorder(
-                screen_slug=screen_slug, ordered_ids=body.ordered_junction_ids
-            )
-        except WriterError as exc:
-            _raise_writer_error(exc)
-    return [ScreenSection.model_validate(r) for r in rows]
-
-
-@router.post(
-    "/flows/{flow_slug}/pages",
-    response_model=FlowPage,
-    status_code=201,
-)
-async def add_flow_page(
-    flow_slug: str,
-    body: FlowPageCreateInput,
-    request: Request,
-) -> FlowPage:
-    _require_per_user_email(request)
-    pool = await _pool_or_503()
-    async with pool.acquire() as conn:
-        try:
-            row = await FlowPageRestWriter(conn).add(flow_slug=flow_slug, payload=body)
-        except WriterError as exc:
-            _raise_writer_error(exc)
-    return FlowPage.model_validate(row)
-
-
-@router.patch(
-    "/flow-pages/{junction_id}",
-    response_model=FlowPage,
-)
-async def patch_flow_page(
-    junction_id: UUID,
-    body: FlowPagePatchInput,
-    request: Request,
-) -> FlowPage:
-    _require_per_user_email(request)
-    pool = await _pool_or_503()
-    async with pool.acquire() as conn:
-        try:
-            row = await FlowPageRestWriter(conn).patch(junction_id, body)
-        except WriterError as exc:
-            _raise_writer_error(exc)
-    return FlowPage.model_validate(row)
-
-
-@router.delete(
-    "/flow-pages/{junction_id}",
-    status_code=204,
-)
-async def delete_flow_page(junction_id: UUID, request: Request) -> None:
-    _require_per_user_email(request)
-    pool = await _pool_or_503()
-    async with pool.acquire() as conn:
-        try:
-            await FlowPageRestWriter(conn).remove_and_redensify(junction_id)
-        except WriterError as exc:
-            _raise_writer_error(exc)
-
-
-@router.post(
-    "/flows/{flow_slug}/pages/reorder",
-    response_model=list[FlowPage],
-)
-async def reorder_flow_pages(
-    flow_slug: str,
-    body: JunctionReorderInput,
-    request: Request,
-) -> list[FlowPage]:
-    _require_per_user_email(request)
-    pool = await _pool_or_503()
-    async with pool.acquire() as conn:
-        try:
-            rows = await FlowPageRestWriter(conn).reorder(
-                flow_slug=flow_slug, ordered_ids=body.ordered_junction_ids
-            )
-        except WriterError as exc:
-            _raise_writer_error(exc)
-    return [FlowPage.model_validate(r) for r in rows]
-
-
-@router.post(
-    "/flows/{flow_slug}/flows",
-    response_model=FlowFlow,
-    status_code=201,
-)
-async def add_flow_flow(
-    flow_slug: str,
-    body: FlowFlowCreateInput,
-    request: Request,
-) -> FlowFlow:
-    _require_per_user_email(request)
-    pool = await _pool_or_503()
-    async with pool.acquire() as conn:
-        try:
-            row = await FlowFlowRestWriter(conn).add(parent_flow_slug=flow_slug, payload=body)
-        except WriterError as exc:
-            _raise_writer_error(exc)
-    return FlowFlow.model_validate(row)
-
-
-@router.patch(
-    "/flow-flows/{junction_id}",
-    response_model=FlowFlow,
-)
-async def patch_flow_flow(
-    junction_id: UUID,
-    body: FlowFlowPatchInput,
-    request: Request,
-) -> FlowFlow:
-    _require_per_user_email(request)
-    pool = await _pool_or_503()
-    async with pool.acquire() as conn:
-        try:
-            row = await FlowFlowRestWriter(conn).patch(junction_id, body)
-        except WriterError as exc:
-            _raise_writer_error(exc)
-    return FlowFlow.model_validate(row)
-
-
-@router.delete(
-    "/flow-flows/{junction_id}",
-    status_code=204,
-)
-async def delete_flow_flow(junction_id: UUID, request: Request) -> None:
-    _require_per_user_email(request)
-    pool = await _pool_or_503()
-    async with pool.acquire() as conn:
-        try:
-            await FlowFlowRestWriter(conn).remove_and_redensify(junction_id)
-        except WriterError as exc:
-            _raise_writer_error(exc)
-
-
-@router.post(
-    "/flows/{flow_slug}/flows/reorder",
-    response_model=list[FlowFlow],
-)
-async def reorder_flow_flows(
-    flow_slug: str,
-    body: JunctionReorderInput,
-    request: Request,
-) -> list[FlowFlow]:
-    _require_per_user_email(request)
-    pool = await _pool_or_503()
-    async with pool.acquire() as conn:
-        try:
-            rows = await FlowFlowRestWriter(conn).reorder(
-                parent_flow_slug=flow_slug, ordered_ids=body.ordered_junction_ids
-            )
-        except WriterError as exc:
-            _raise_writer_error(exc)
-    return [FlowFlow.model_validate(r) for r in rows]

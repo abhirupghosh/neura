@@ -212,7 +212,12 @@ class Component(_BlockBase):
 
 
 class Section(_BlockBase):
-    """A composable region inside a screen (sidebar, modal, header block)."""
+    """A composable region inside a screen (sidebar, modal, header block).
+
+    .. deprecated:: 2026 (composition system retired)
+        The sections composition surface is no longer served. Model kept
+        for matview / infra paths — do NOT delete.
+    """
 
     shell_area: ShellArea | None = None
     layout_config: dict[str, Any] | None = None
@@ -221,7 +226,12 @@ class Section(_BlockBase):
 
 
 class Screen(_BlockBase):
-    """A full-screen canvas filling one layout region of its parent page."""
+    """A full-screen canvas filling one layout region of its parent page.
+
+    .. deprecated:: 2026 (composition system retired)
+        The screens composition surface is no longer served. Model kept for
+        matview / infra paths — do NOT delete.
+    """
 
     # Production column is ``position_in_screen`` (text). Aliased here so
     # existing consumers can also pass ``screen_position`` thanks to
@@ -234,7 +244,12 @@ class Screen(_BlockBase):
 
 
 class Page(_BlockBase):
-    """A route-bound product page; one row per URL pattern."""
+    """A route-bound product page; one row per URL pattern.
+
+    .. deprecated:: 2026 (composition system retired)
+        The pages composition surface is no longer served. Model kept for
+        matview / infra paths — do NOT delete.
+    """
 
     route_path: str | None = None
     purpose: str | None = None
@@ -242,6 +257,10 @@ class Page(_BlockBase):
 
 class Flow(_HierarchyBase):
     """A high-level user journey across pages.
+
+    .. deprecated:: 2026 (composition system retired)
+        The flows composition surface is no longer served. Model kept for
+        matview / infra paths — do NOT delete.
 
     ``flows`` is the one hierarchy table without the four prose fields, so
     we extend :class:`_HierarchyBase` directly. Keeps the contract honest:
@@ -388,6 +407,9 @@ class Token(_ORMModel):
 class Action(_ORMModel):
     """A structured, named event a user (or system) can perform on a block.
 
+    .. deprecated:: 2026 (composition system retired)
+        Part of the retired composition surface. Model kept — do NOT delete.
+
     Actions live polymorphically: ``owner_kind`` + ``owner_id`` point at any
     block in the hierarchy. They're the named vocabulary that
     ``sequence_steps.action_id`` references and ``state_transitions.action_id``
@@ -413,7 +435,11 @@ class Action(_ORMModel):
 
 
 class ActionSequence(_ORMModel):
-    """A canonical user journey that may cross multiple blocks."""
+    """A canonical user journey that may cross multiple blocks.
+
+    .. deprecated:: 2026 (composition system retired)
+        Part of the retired composition surface. Model kept — do NOT delete.
+    """
 
     id: UUID
     slug: str
@@ -438,7 +464,11 @@ class ActionSequence(_ORMModel):
 
 
 class SequenceStep(_ORMModel):
-    """One step inside an :class:`ActionSequence` (tree-shaped via parent_step_id)."""
+    """One step inside an :class:`ActionSequence` (tree-shaped via parent_step_id).
+
+    .. deprecated:: 2026 (composition system retired)
+        Part of the retired composition surface. Model kept — do NOT delete.
+    """
 
     id: UUID
     sequence_id: UUID
@@ -459,11 +489,17 @@ class SequenceStep(_ORMModel):
 
 # ---------------------------------------------------------------------------
 # Junctions
+#
+# DEPRECATED (composition system retired 2026): every junction model below
+# (FlowPage / FlowFlow / ScreenSection / SectionComponent) is part of the
+# retired composition surface and is no longer served over HTTP/MCP. The
+# models are kept — other modules / matview build paths reference them. Do
+# NOT delete.
 # ---------------------------------------------------------------------------
 
 
 class FlowPage(_ORMModel):
-    """flow_pages junction — order of pages within a flow."""
+    """flow_pages junction — order of pages within a flow. DEPRECATED (2026)."""
 
     id: UUID | None = None
     flow_id: UUID
@@ -476,6 +512,8 @@ class FlowPage(_ORMModel):
 
 class FlowFlow(_ORMModel):
     """flow_flows junction (v2.3, migration 003) — parent → child flow nesting.
+
+    DEPRECATED (composition system retired 2026): model kept; not served.
 
     A parent flow decomposes into one or more named child branches; the
     parent's "summation" action_sequence is computed by traversing children
@@ -493,7 +531,7 @@ class FlowFlow(_ORMModel):
 
 
 class ScreenSection(_ORMModel):
-    """screen_sections junction — sections placed inside a screen."""
+    """screen_sections junction — sections placed inside a screen. DEPRECATED (2026)."""
 
     id: UUID | None = None
     screen_id: UUID
@@ -506,7 +544,7 @@ class ScreenSection(_ORMModel):
 
 
 class SectionComponent(_ORMModel):
-    """section_components junction — components slotted into a section."""
+    """section_components junction — components into a section. DEPRECATED (2026)."""
 
     id: UUID | None = None
     section_id: UUID
@@ -624,7 +662,14 @@ class ComponentFull(_FullBase):
 
 
 class SectionFull(_FullBase):
-    """``section_full`` — a section plus its components (with positions) + satellites."""
+    """``section_full`` — a section plus its components (with positions) + satellites.
+
+    .. deprecated:: 2026 (composition system retired)
+        The ``/sections/{slug}/full`` read route is no longer served. The
+        model + its ``nested_sections``/``child_sections`` reconciliation
+        stay intact (matview column contract is byte-stable per the 0.3.0
+        plan) — do NOT delete or alter the reconciliation.
+    """
 
     shell_area: ShellArea | None = None
     layout_config: dict[str, Any] | None = None
@@ -634,7 +679,12 @@ class SectionFull(_FullBase):
 
 
 class ScreenFull(_FullBase):
-    """``screen_full`` — a screen plus its sections (in order) + satellites."""
+    """``screen_full`` — a screen plus its sections (in order) + satellites.
+
+    .. deprecated:: 2026 (composition system retired)
+        The ``/screens/{slug}/full`` read route is no longer served. Model +
+        matview contract kept intact — do NOT delete.
+    """
 
     position_in_screen: str | None = Field(default=None, alias="screen_position")
     page_id: UUID | None = None
@@ -645,7 +695,12 @@ class ScreenFull(_FullBase):
 
 
 class PageFull(_FullBase):
-    """``page_full`` — a page plus its screens (default first, then by position)."""
+    """``page_full`` — a page plus its screens (default first, then by position).
+
+    .. deprecated:: 2026 (composition system retired)
+        The ``/pages/{slug}/full`` read route is no longer served. Model +
+        matview contract kept intact — do NOT delete.
+    """
 
     route_path: str | None = None
     purpose: str | None = None
@@ -654,6 +709,10 @@ class PageFull(_FullBase):
 
 class FlowFull(_FullFlowBase):
     """``flow_full`` — a flow plus its pages, child flows, and satellites.
+
+    .. deprecated:: 2026 (composition system retired)
+        The ``/flows/{slug}/full`` read route is no longer served. Model +
+        matview contract kept intact — do NOT delete.
 
     Uses :class:`_FullFlowBase` (no prose fields) because the underlying
     ``flows`` table doesn't carry ``when_used``/``how_behaves`` etc.

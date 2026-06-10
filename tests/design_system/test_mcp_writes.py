@@ -161,27 +161,18 @@ class TestWriteAuthorizationGate:
     shared / missing scopes the same way.
     """
 
+    # Composition write tools (create_section/screen/page/flow/sequence/action,
+    # add_*, set_children, seed_block_graph) removed 2026-06-10: those MCP tools
+    # were unregistered (see PR #279). Only the registry/lifecycle/prototype
+    # write tools remain gated here.
     @pytest.mark.parametrize(
         "tool_name",
         [
             "create_component",
-            "create_section",
-            "create_screen",
-            "create_page",
-            "create_flow",
-            "create_sequence",
             "create_token",
-            "create_action",
-            "add_section_component",
-            "add_screen_section",
-            "add_flow_page",
-            "add_flow_flow",
-            "add_sequence_step",
-            "set_children",
             "update_token",
             "submit_for_review",
             "promote_prototype_to_canonical",
-            "seed_block_graph",
         ],
     )
     async def test_shared_token_rejected(
@@ -205,23 +196,10 @@ class TestWriteAuthorizationGate:
         "tool_name",
         [
             "create_component",
-            "create_section",
-            "create_screen",
-            "create_page",
-            "create_flow",
-            "create_sequence",
             "create_token",
-            "create_action",
-            "add_section_component",
-            "add_screen_section",
-            "add_flow_page",
-            "add_flow_flow",
-            "add_sequence_step",
-            "set_children",
             "update_token",
             "submit_for_review",
             "promote_prototype_to_canonical",
-            "seed_block_graph",
         ],
     )
     async def test_missing_scope_rejected(
@@ -261,19 +239,7 @@ def _minimal_payload_for(tool_name: str) -> Any:
     from uuid import uuid4
 
     from neura.design_system.inputs import (
-        ActionCreate,
         ComponentCreate,
-        FlowCreate,
-        FlowFlowAdd,
-        FlowPageAdd,
-        PageCreate,
-        ScreenCreate,
-        ScreenSectionAdd,
-        SectionComponentAdd,
-        SectionCreate,
-        SequenceCreate,
-        SequenceStepAdd,
-        SetChildrenInput,
         TokenCreate,
     )
 
@@ -285,61 +251,8 @@ def _minimal_payload_for(tool_name: str) -> Any:
     }
     if tool_name == "create_component":
         return ComponentCreate(slug="c", name="C", **prose)
-    if tool_name == "create_section":
-        return SectionCreate(slug="s", name="S", **prose)
-    if tool_name == "create_screen":
-        return ScreenCreate(slug="sc", name="Sc", **prose)
-    if tool_name == "create_page":
-        return PageCreate(slug="p", name="P", **prose)
-    if tool_name == "create_flow":
-        # ``user_persona`` is required post-v2.3 (NOT-NULL in the live DB).
-        return FlowCreate(
-            slug="f",
-            name="F",
-            description="long enough description.",
-            user_persona="first-time user",
-        )
-    if tool_name == "create_sequence":
-        return SequenceCreate(
-            slug="q",
-            name="Q",
-            description="long enough description.",
-            user_goal="long enough user goal text.",
-            when_used="long enough when_used text.",
-        )
     if tool_name == "create_token":
         return TokenCreate(family="color", name="x", value={"hex": "#000"})
-    if tool_name == "create_action":
-        return ActionCreate(
-            owner_kind="component",
-            owner_slug="c",
-            name="submit",
-            kind="submit",
-        )
-    if tool_name == "add_section_component":
-        return SectionComponentAdd(section_slug="s", component_slug="c", position=1)
-    if tool_name == "add_screen_section":
-        return ScreenSectionAdd(screen_slug="sc", section_slug="s", position=1)
-    if tool_name == "add_flow_page":
-        return FlowPageAdd(flow_slug="f", page_slug="p", position=1)
-    if tool_name == "add_flow_flow":
-        return FlowFlowAdd(parent_slug="f", child_slug="f2", position=1)
-    if tool_name == "add_sequence_step":
-        return SequenceStepAdd(
-            sequence_slug="q",
-            position=1,
-            action_id=uuid4(),
-            on_kind="component",
-            on_id=uuid4(),
-        )
-    if tool_name == "set_children":
-        # Minimal valid payload: empty children for a supported pair.
-        return SetChildrenInput(
-            parent_kind="section",
-            parent_slug="s",
-            child_kind="component",
-            children=[],
-        )
     if tool_name == "update_token":
         from neura.design_system.inputs import TokenUpdate
 
@@ -356,10 +269,6 @@ def _minimal_payload_for(tool_name: str) -> Any:
         from neura.design_system.inputs import PromotePrototypeToCanonical
 
         return PromotePrototypeToCanonical(prototype_id=uuid4())
-    if tool_name == "seed_block_graph":
-        from neura.design_system.inputs import SeedBlockGraph
-
-        return SeedBlockGraph()
     raise AssertionError(f"unhandled tool: {tool_name}")
 
 
@@ -401,89 +310,10 @@ class TestCreateComponentTool:
         _assert_error(result, category="client", code="slug_already_exists")
 
 
-class TestCreateSectionTool:
-    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock(return_value={"slug": "sec"})
-        _patch_writer(monkeypatch, "SectionsWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "create_section")(_minimal_payload_for("create_section"))
-        assert result["slug"] == "sec"
-
-    async def test_parent_section_not_found(
-        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
-    ) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock(
-            side_effect=WriterError(
-                category="client",
-                code="foreign_key_not_found",
-                message="missing",
-            )
-        )
-        _patch_writer(monkeypatch, "SectionsWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "create_section")(_minimal_payload_for("create_section"))
-        _assert_error(result, category="client", code="foreign_key_not_found")
-
-
-class TestCreateScreenTool:
-    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock(return_value={"slug": "scr"})
-        _patch_writer(monkeypatch, "ScreensWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "create_screen")(_minimal_payload_for("create_screen"))
-        assert result["slug"] == "scr"
-
-
-class TestCreatePageTool:
-    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock(return_value={"slug": "pg"})
-        _patch_writer(monkeypatch, "PagesWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "create_page")(_minimal_payload_for("create_page"))
-        assert result["slug"] == "pg"
-
-
-class TestCreateFlowTool:
-    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock(return_value={"slug": "flw"})
-        _patch_writer(monkeypatch, "FlowsWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "create_flow")(_minimal_payload_for("create_flow"))
-        assert result["slug"] == "flw"
-
-
-class TestCreateSequenceTool:
-    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock(return_value={"slug": "seq"})
-        _patch_writer(monkeypatch, "SequencesWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "create_sequence")(_minimal_payload_for("create_sequence"))
-        assert result["slug"] == "seq"
-
-    async def test_invalid_endpoint_passthrough(
-        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
-    ) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock(
-            side_effect=WriterError(category="client", code="invalid_endpoint", message="x")
-        )
-        _patch_writer(monkeypatch, "SequencesWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "create_sequence")(_minimal_payload_for("create_sequence"))
-        _assert_error(result, category="client", code="invalid_endpoint")
+# Composition-surface tests removed 2026-06-10: the create_section /
+# create_screen / create_page / create_flow / create_sequence MCP tools were
+# unregistered (see PR #279). Their writers remain (@deprecated) and are
+# unit-tested in test_rest_block_writers.py / test_writers_schema_parity.py.
 
 
 class TestCreateTokenTool:
@@ -512,239 +342,35 @@ class TestCreateTokenTool:
         _assert_error(result, category="client", code="token_already_exists")
 
 
-# ===========================================================================
-# Link create tools
-# ===========================================================================
+# Composition-surface tests removed 2026-06-10: the link-create / batch
+# composition MCP tools (add_section_component / add_screen_section /
+# add_flow_page / add_flow_flow / create_action / add_sequence_step /
+# set_children) were unregistered (see PR #279). Their writers remain
+# (@deprecated) and are unit-tested in test_rest_junction_writers.py /
+# test_set_children_writer.py / test_writers_schema_parity.py.
+#
+# The two pure input-model validator tests below are kept: the composition
+# input models still live in ``neura.design_system.inputs`` (surfaced via
+# ALL_CREATE_INPUTS for ``list_block_schemas``), so their validators remain
+# live code worth guarding — independent of the (now-gone) MCP tools.
 
 
-class TestAddSectionComponentTool:
-    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock(return_value={"position": 1})
-        _patch_writer(monkeypatch, "SectionComponentWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "add_section_component")(
-            _minimal_payload_for("add_section_component")
-        )
-        assert result["position"] == 1
+class TestCompositionInputModelValidators:
+    """Validator coverage for composition input models still exported via
+    ``ALL_CREATE_INPUTS`` even though their MCP write tools were unmounted
+    (PR #279)."""
 
-    async def test_position_taken_passthrough(
-        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
-    ) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock(
-            side_effect=WriterError(category="client", code="position_taken", message="x")
-        )
-        _patch_writer(monkeypatch, "SectionComponentWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "add_section_component")(
-            _minimal_payload_for("add_section_component")
-        )
-        _assert_error(result, category="client", code="position_taken")
-
-    async def test_position_not_dense_passthrough(
-        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
-    ) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock(
-            side_effect=WriterError(category="client", code="position_not_dense", message="gap")
-        )
-        _patch_writer(monkeypatch, "SectionComponentWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "add_section_component")(
-            _minimal_payload_for("add_section_component")
-        )
-        _assert_error(result, category="client", code="position_not_dense")
-
-
-class TestAddScreenSectionTool:
-    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock(return_value={"position": 1})
-        _patch_writer(monkeypatch, "ScreenSectionWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "add_screen_section")(
-            _minimal_payload_for("add_screen_section")
-        )
-        assert result["position"] == 1
-
-
-class TestAddFlowPageTool:
-    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock(return_value={"position": 1})
-        _patch_writer(monkeypatch, "FlowPageWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "add_flow_page")(_minimal_payload_for("add_flow_page"))
-        assert result["position"] == 1
-
-
-class TestAddFlowFlowTool:
-    """``add_flow_flow`` wires a child flow under a parent (v2.3 / migration 003).
-
-    Mirrors :class:`TestAddScreenSectionTool` — the writer mock just has to
-    return; the test asserts the tool is wired and the response flows
-    through the @_instrumented decorator without losing the writer payload.
-    """
-
-    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock(
-            return_value={"position": 1, "branch_label": None, "parent_id": "p", "child_id": "c"}
-        )
-        _patch_writer(monkeypatch, "FlowFlowWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "add_flow_flow")(_minimal_payload_for("add_flow_flow"))
-        assert result["position"] == 1
-        # Writer was called exactly once and the input payload reached it.
-        writer.create.assert_awaited_once()
-
-    async def test_self_parent_rejected_before_writer(
-        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
-    ) -> None:
-        """Self-parent is a Pydantic-layer rejection — the writer never runs."""
+    def test_flow_flow_self_parent_rejected(self) -> None:
+        """``FlowFlowAdd`` rejects a self-parent at construction time."""
         from pydantic import ValidationError
 
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock()  # would fail loudly if called
-        _patch_writer(monkeypatch, "FlowFlowWriter", writer)
-        # The input model raises during construction; this happens before
-        # the tool body, so the writer never sees the call.
+        from neura.design_system.inputs import FlowFlowAdd
+
         with pytest.raises(ValidationError):
-            from neura.design_system.inputs import FlowFlowAdd
-
             FlowFlowAdd(parent_slug="same", child_slug="same", position=1)
-        writer.create.assert_not_awaited()
 
-
-class TestCreateActionTool:
-    """``create_action`` adds a named event row to ``actions``.
-
-    Actions are NOT slug-keyed — uniqueness is ``(owner_kind, owner_id, name)``.
-    The tool layer surfaces writer errors via the @_instrumented decorator
-    in the same shape as every other create tool.
-    """
-
-    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock(
-            return_value={
-                "id": "00000000-0000-0000-0000-000000000001",
-                "name": "submit",
-                "kind": "submit",
-                "owner_kind": "component",
-            }
-        )
-        _patch_writer(monkeypatch, "ActionsWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "create_action")(_minimal_payload_for("create_action"))
-        assert result["name"] == "submit"
-        assert result["kind"] == "submit"
-        writer.create.assert_awaited_once()
-        # ``created_by`` from the auth context flows through.
-        assert writer.create.call_args.kwargs["created_by"] == "agent@abhirupghosh.com"
-
-    async def test_duplicate_action_passthrough(
-        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
-    ) -> None:
-        """``action_already_exists`` from the writer surfaces verbatim."""
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock(
-            side_effect=WriterError(
-                category="client",
-                code="action_already_exists",
-                message="dup",
-            )
-        )
-        _patch_writer(monkeypatch, "ActionsWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "create_action")(_minimal_payload_for("create_action"))
-        _assert_error(result, category="client", code="action_already_exists")
-
-    async def test_unknown_owner_passthrough(
-        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
-    ) -> None:
-        """``foreign_key_not_found`` from the writer surfaces verbatim."""
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock(
-            side_effect=WriterError(
-                category="client",
-                code="foreign_key_not_found",
-                message="missing owner",
-            )
-        )
-        _patch_writer(monkeypatch, "ActionsWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "create_action")(_minimal_payload_for("create_action"))
-        _assert_error(result, category="client", code="foreign_key_not_found")
-
-
-class TestAddSequenceStepTool:
-    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.create = AsyncMock(return_value={"position": 1})
-        _patch_writer(monkeypatch, "SequenceStepWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "add_sequence_step")(_minimal_payload_for("add_sequence_step"))
-        assert result["position"] == 1
-
-
-class TestSetChildrenTool:
-    """``set_children`` is the batch composition write — same auth gate, but
-    its writer surface is different (one ``reconcile`` method, not the
-    ``create`` shape that the per-step tools use)."""
-
-    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.reconcile = AsyncMock(
-            return_value={
-                "added": [{"id": "00000000-0000-0000-0000-000000000001", "position": 1}],
-                "updated": [],
-                "removed": [],
-                "reordered": True,
-                "dry_run": False,
-                "parent": {"id": "00000000-0000-0000-0000-000000000002", "slug": "sec"},
-            }
-        )
-        _patch_writer(monkeypatch, "SetChildrenWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "set_children")(_minimal_payload_for("set_children"))
-        assert result["dry_run"] is False
-        assert len(result["added"]) == 1
-        writer.reconcile.assert_awaited_once()
-
-    async def test_unknown_parent_error_translated(
-        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
-    ) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.reconcile = AsyncMock(
-            side_effect=WriterError(
-                category="client",
-                code="foreign_key_not_found",
-                message="No section found for slug='ghost'.",
-            )
-        )
-        _patch_writer(monkeypatch, "SetChildrenWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "set_children")(_minimal_payload_for("set_children"))
-        _assert_error(result, category="client", code="foreign_key_not_found")
-
-    async def test_invalid_pair_at_input_layer(self) -> None:
-        """Pydantic validator on SetChildrenInput rejects unsupported pairs
-        BEFORE the tool body runs — the writer is never reached."""
+    def test_set_children_invalid_pair_rejected(self) -> None:
+        """``SetChildrenInput`` rejects an unsupported (parent, child) pair."""
         from pydantic import ValidationError
 
         from neura.design_system.inputs import SetChildrenInput
@@ -915,51 +541,9 @@ class TestPromotePrototypeToCanonicalTool:
         _assert_error(result, category="client", code="not_found")
 
 
-class TestSeedBlockGraphTool:
-    """``seed_block_graph`` — bulk seed with idempotency."""
-
-    async def test_happy_path(self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.seed = AsyncMock(
-            return_value={
-                "tokens": {"added": [], "updated": [], "unchanged": []},
-                "components": {"added": [], "updated": [], "unchanged": []},
-                "sections": {"added": [], "updated": [], "unchanged": []},
-                "screens": {"added": [], "updated": [], "unchanged": []},
-                "pages": {"added": [], "updated": [], "unchanged": []},
-                "flows": {"added": [], "updated": [], "unchanged": []},
-                "sequences": {"added": [], "updated": [], "unchanged": []},
-                "section_components": {"added": [], "updated": [], "unchanged": []},
-                "screen_sections": {"added": [], "updated": [], "unchanged": []},
-                "flow_pages": {"added": [], "updated": [], "unchanged": []},
-                "flow_flows": {"added": [], "updated": [], "unchanged": []},
-                "dry_run": False,
-                "idempotency_key": None,
-            }
-        )
-        _patch_writer(monkeypatch, "SeedBlockGraphWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "seed_block_graph")(_minimal_payload_for("seed_block_graph"))
-        assert result["dry_run"] is False
-        writer.seed.assert_awaited_once()
-
-    async def test_fk_error_translated(
-        self, monkeypatch: pytest.MonkeyPatch, patched_pool: Any
-    ) -> None:
-        _set_user_scope(monkeypatch)
-        writer = AsyncMock()
-        writer.seed = AsyncMock(
-            side_effect=WriterError(
-                category="client",
-                code="foreign_key_not_found",
-                message="ghost",
-            )
-        )
-        _patch_writer(monkeypatch, "SeedBlockGraphWriter", writer)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "seed_block_graph")(_minimal_payload_for("seed_block_graph"))
-        _assert_error(result, category="client", code="foreign_key_not_found")
+# Composition-surface tests removed 2026-06-10: the seed_block_graph MCP tool
+# was unregistered (see PR #279). SeedBlockGraphWriter remains (@deprecated)
+# and is unit-tested in test_writers_schema_parity.py.
 
 
 # ===========================================================================
@@ -1204,67 +788,50 @@ class TestListBlockSchemas:
 
 class TestRegistration:
     def test_total_tool_count(self) -> None:
-        """Sanity: 26 read + 21 write + 7 delete + 4 remove + 2 introspection
-        + 1 refresh = 62 tools.
+        """Sanity: the composition-deprecated surface is exactly 28 tools.
 
-        The v2.3 surface adds two reads (``list_actions``, ``get_action``) and
-        two writes (``create_action``, ``add_flow_flow``). The deletes/removes
-        cohort adds 7 delete + 4 remove tools. ``refresh_views`` is the lone
-        operational tool. Migration 007 (block_code) adds three reads
-        (``get_block_code``, ``list_block_code``, ``list_block_code_history``)
-        and one write (``set_block_code``). The audit-dropped
-        ``get_block_code_by_id`` is no longer registered; callers that need
-        UUID-keyed access use the REST `/api/design-system/code/{code_id}`
-        endpoint. Migration 008 (prototype shotgun) adds three reads
-        (``get_shotgun_run``, ``list_shotgun_runs``, ``list_prototype_feedback``)
-        and two writes (``trigger_shotgun``, ``submit_prototype_feedback``).
-        NEURA-557 adds one batch composition write (``set_children``) — the
-        canonical path for editing a parent's child list.
-        NEURA-558/559/560/561 add four writes: ``update_token`` (natural-key
-        token patch), ``submit_for_review`` (draft → proposed lifecycle),
-        ``promote_prototype_to_canonical`` (shotgun winner promotion), and
-        ``seed_block_graph`` (bulk-seed a block tree in one transaction).
-        If a new tool lands without updating this count, the test fires.
+        Composition system retired 2026-06-10 (PR #279): the section / screen /
+        page / flow / sequence / action reads + writes, every junction add/
+        remove, ``set_children``, and ``seed_block_graph`` were unregistered,
+        taking the MCP surface from 62 → 28 tools. What remains is the
+        registry + infra surface:
+
+        - 9 reads: ``search_components``, ``get_component``, ``list_components``,
+          ``list_tokens``, ``get_token``, ``list_token_families``,
+          ``get_canonical_image``, ``search_schema_docs``, ``get_schema_field``.
+        - 5 block_code / shotgun reads: ``get_block_code``, ``list_block_code``,
+          ``list_block_code_history``, ``get_shotgun_run``, ``list_shotgun_runs``,
+          ``list_prototype_feedback`` (6 — block_code 3 + shotgun 3).
+        - 2 introspection: ``fetch_docs``, ``list_block_schemas``.
+        - writes: ``create_component``, ``create_token``, ``update_token``,
+          ``submit_for_review``, ``promote_prototype_to_canonical``,
+          ``set_block_code``, ``trigger_shotgun``, ``submit_prototype_feedback``.
+        - deletes: ``delete_component``, ``delete_token``.
+        - 1 refresh: ``refresh_views``.
+
+        If a new tool lands (or a composition tool is restored) without updating
+        this count, the test fires — it guards the deprecation itself.
         """
         mcp = mcp_module._build_mcp()
         tools = mcp._tool_manager.list_tools()
-        assert len(tools) == 62, [t.name for t in tools]
+        assert len(tools) == 28, [t.name for t in tools]
 
     def test_write_tools_carry_write_capability(self) -> None:
         mcp = mcp_module._build_mcp()
         tools = mcp._tool_manager.list_tools()
+        # Mounted write tools only — the composition write/junction/seed tools
+        # were unregistered 2026-06-10 (PR #279).
         write_names = {
             "create_component",
-            "create_section",
-            "create_screen",
-            "create_page",
-            "create_flow",
-            "create_sequence",
             "create_token",
-            "create_action",
-            "add_section_component",
-            "add_screen_section",
-            "add_flow_page",
-            "add_flow_flow",
-            "add_sequence_step",
-            "delete_component",
-            "delete_section",
-            "delete_screen",
-            "delete_page",
-            "delete_flow",
-            "delete_sequence",
-            "delete_token",
-            "remove_section_component",
-            "remove_screen_section",
-            "remove_flow_page",
-            "remove_sequence_step",
-            "set_children",
-            "trigger_shotgun",
-            "submit_prototype_feedback",
             "update_token",
             "submit_for_review",
             "promote_prototype_to_canonical",
-            "seed_block_graph",
+            "set_block_code",
+            "trigger_shotgun",
+            "submit_prototype_feedback",
+            "delete_component",
+            "delete_token",
         }
         for tool in tools:
             if tool.name in write_names:

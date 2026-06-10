@@ -455,7 +455,14 @@ _SECTION_COLUMNS = (
 
 
 class SectionsRepo:
-    """Read access over the ``sections`` table."""
+    """Read access over the ``sections`` table.
+
+    .. deprecated:: 2026 (composition system retired)
+        The ``sections`` composition surface is no longer served over HTTP
+        or MCP. This repo is retained because other modules / matview build
+        paths still reference it — do NOT delete. New code should not add
+        callers of the composition repos.
+    """
 
     def __init__(self, conn_or_pool: ConnLike) -> None:
         self._conn = conn_or_pool
@@ -512,6 +519,12 @@ _SCREEN_COLUMNS = (
 
 class ScreensRepo:
     """Read access over the ``screens`` table.
+
+    .. deprecated:: 2026 (composition system retired)
+        The ``screens`` composition surface is no longer served over HTTP
+        or MCP. Retained for matview / infra paths (e.g. ``_resolve_block_id``
+        still uses it to map slug→UUID for block_code / shotgun) — do NOT
+        delete.
 
     ``screens`` does NOT have a ``surface`` column — surface is a property
     of the parent page, not the screen. The ``surface`` keyword on
@@ -576,6 +589,11 @@ _PAGE_COLUMNS = (
 class PagesRepo:
     """Read access over the ``pages`` table.
 
+    .. deprecated:: 2026 (composition system retired)
+        The ``pages`` composition surface is no longer served over HTTP or
+        MCP. Retained for matview / infra paths (``_resolve_block_id``) —
+        do NOT delete.
+
     ``pages`` has no ``surface`` or ``parent_page_id`` column in the
     production schema; the ``surface`` kwarg on :meth:`list` is kept for
     API back-compat but silently ignored. Use flows' ``surface`` if you
@@ -638,6 +656,11 @@ _FLOW_COLUMNS = (
 
 class FlowsRepo:
     """Read access over the ``flows`` table.
+
+    .. deprecated:: 2026 (composition system retired)
+        The ``flows`` composition surface is no longer served over HTTP or
+        MCP. Retained for matview / infra paths (``_resolve_block_id``) —
+        do NOT delete.
 
     v2.3 (migration 003) dropped ``flows.surface``. The ``surface`` kwarg
     on :meth:`list` is kept for API back-compat (silent-ignore) so existing
@@ -772,7 +795,14 @@ _STEP_COLUMNS = (
 
 
 class SequencesRepo:
-    """Read access over ``action_sequences`` + ``sequence_steps``."""
+    """Read access over ``action_sequences`` + ``sequence_steps``.
+
+    .. deprecated:: 2026 (composition system retired)
+        The sequences composition surface is no longer served over HTTP or
+        MCP. Retained because other modules may reference it — do NOT
+        delete. The junction reads (:meth:`steps`) are part of the retired
+        surface.
+    """
 
     def __init__(self, conn_or_pool: ConnLike) -> None:
         self._conn = conn_or_pool
@@ -802,6 +832,9 @@ class SequencesRepo:
         return ActionSequence.model_validate(dict(row)) if row else None
 
     async def steps(self, sequence_id: UUID) -> list[SequenceStep]:
+        # DEPRECATED (composition system retired 2026): the sequence_steps
+        # junction read is part of the retired composition surface. Kept for
+        # back-compat; not exposed over HTTP/MCP.
         sql = (
             f"SELECT {_STEP_COLUMNS} FROM sequence_steps "
             "WHERE sequence_id = $1 "
@@ -823,6 +856,11 @@ _ACTION_COLUMNS = (
 
 class ActionsRepo:
     """Read access over the polymorphic ``actions`` table.
+
+    .. deprecated:: 2026 (composition system retired)
+        The actions surface (event vocabulary for sequence_steps /
+        state_transitions) is no longer served over HTTP or MCP. Retained
+        for matview / infra paths — do NOT delete.
 
     Actions live at the bottom of the satellite stack — they're the named
     event vocabulary referenced by ``sequence_steps.action_id`` and

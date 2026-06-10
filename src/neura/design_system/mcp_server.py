@@ -56,10 +56,6 @@ from starlette.types import Scope
 
 from neura.design_system.deleters import (
     BlockDeleter,
-    FlowPageRemover,
-    ScreenSectionRemover,
-    SectionComponentRemover,
-    SequenceStepRemover,
     TokenDeleter,
 )
 from neura.design_system.doc_registry import (
@@ -69,23 +65,10 @@ from neura.design_system.doc_registry import (
 )
 from neura.design_system.inputs import (
     ALL_CREATE_INPUTS,
-    ActionCreate,
     BlockCodeWriteInput,
     ComponentCreate,
-    FlowCreate,
-    FlowFlowAdd,
-    FlowPageAdd,
-    PageCreate,
     PromotePrototypeToCanonical,
     PrototypeFeedbackInput,
-    ScreenCreate,
-    ScreenSectionAdd,
-    SectionComponentAdd,
-    SectionCreate,
-    SeedBlockGraph,
-    SequenceCreate,
-    SequenceStepAdd,
-    SetChildrenInput,
     ShotgunLaunchInput,
     SubmitForReview,
     TokenCreate,
@@ -97,7 +80,6 @@ from neura.design_system.pool import (
     pool_status,
 )
 from neura.design_system.repositories import (
-    ActionsRepo,
     BlockCodeRepo,
     ComponentsRepo,
     FlowsRepo,
@@ -107,33 +89,42 @@ from neura.design_system.repositories import (
     PrototypesRepo,
     ScreensRepo,
     SectionsRepo,
-    SequencesRepo,
     TokensRepo,
 )
 from neura.design_system.writers import (
-    ActionsWriter,
     BlockCodeWriter,
     ComponentsWriter,
-    FlowFlowWriter,
-    FlowPageWriter,
-    FlowsWriter,
-    PagesWriter,
     PrototypeFeedbackWriter,
     PrototypeWriter,
-    ScreenSectionWriter,
-    ScreensWriter,
-    SectionComponentWriter,
-    SectionsWriter,
-    SeedBlockGraphWriter,
-    SequenceStepWriter,
-    SequencesWriter,
-    SetChildrenWriter,
     SubmitForReviewWriter,
     TokensWriter,
     UpdateTokenWriter,
     WriterError,
 )
 
+# DEPRECATED (composition system retired 2026): the composition surface
+# (sections / screens / pages / flows / sequences / actions + their
+# junctions) is no longer exposed over MCP. The following symbols were
+# dropped from the import blocks above because the tools that used them are
+# gone — they still live in their source modules, so re-importing them
+# restores the tools:
+#   deleters:     FlowPageRemover, ScreenSectionRemover,
+#                 SectionComponentRemover, SequenceStepRemover
+#   inputs:       ActionCreate, FlowCreate, FlowFlowAdd, FlowPageAdd,
+#                 PageCreate, ScreenCreate, ScreenSectionAdd,
+#                 SectionComponentAdd, SectionCreate, SeedBlockGraph,
+#                 SequenceCreate, SequenceStepAdd, SetChildrenInput
+#                 (still surfaced via ALL_CREATE_INPUTS for list_block_schemas)
+#   repositories: ActionsRepo, SequencesRepo
+#   writers:      ActionsWriter, FlowFlowWriter, FlowPageWriter, FlowsWriter,
+#                 PagesWriter, ScreenSectionWriter, ScreensWriter,
+#                 SectionComponentWriter, SectionsWriter, SeedBlockGraphWriter,
+#                 SequenceStepWriter, SequencesWriter, SetChildrenWriter
+# SectionsRepo / ScreensRepo / PagesRepo / FlowsRepo are KEPT: they still
+# back ``_resolve_block_id`` for the polymorphic infra tools (block_code /
+# shotgun / canonical-image). Only the registry surface (components /
+# tokens) + infra/span tools (set_block_code, trigger_shotgun, prototype
+# tools, refresh_views, schema-docs) stay registered.
 # Shared auth + instrumentation (promoted to ``neura.server.mcp_auth`` so
 # the agent-workbench MCP servers can share the same gate). Underscore-
 # prefixed aliases keep the historical mcp_module._symbol contract tests
@@ -800,168 +791,19 @@ def _build_mcp() -> FastMCP:
             },
         )
 
-    @mcp.tool(
-        description="Fetch the section_full row (with nested components) by slug.",
-        meta=_CAPS_META,
-    )
-    @_instrumented("get_section")
-    async def get_section(slug: str) -> dict[str, Any]:
-        """Return the section_full row with its nested components (slot + position).
-
-        Args:
-            slug: Section slug.
-
-        Returns:
-            The ``section_full`` record. ``client:not_found`` on miss.
-        """
-        await _check_pool_breaker()
-        pool = await get_pool()
-        row = await SectionsRepo(pool).full(slug)
-        if row is None:
-            raise _not_found("section", slug)
-        return _dump(row)  # type: ignore[return-value]
-
-    @mcp.tool(description="Paginated list of sections.", meta=_CAPS_META)
-    @_instrumented("list_sections")
-    async def list_sections(
-        status: str | None = _DEFAULT_STATUS,
-        include_drafts: bool = False,
-        limit: ListLimitInt = 50,
-        offset: OffsetInt = 0,
-    ) -> dict[str, Any]:
-        """Return a page of section summaries. See ``list_components`` for pagination.
-
-        Args:
-            status: Defaults to ``"approved"``.
-            include_drafts: When ``True``, returns rows whose ``status``
-                is either ``approved`` or ``draft``. Default ``False``
-                returns only ``approved`` rows. An explicit ``status=...``
-                always wins over this flag.
-            limit: Page size (1..200, default 50).
-            offset: Page offset (>=0, default 0).
-        """
-        await _check_pool_breaker()
-        pool = await get_pool()
-        effective_status = _resolve_status_filter(status, include_drafts)
-        rows = await SectionsRepo(pool).list(status=effective_status)
-        return _paginate_blocks(rows, limit, offset)
-
-    @mcp.tool(description="Fetch the screen_full row by slug.", meta=_CAPS_META)
-    @_instrumented("get_screen")
-    async def get_screen(slug: str) -> dict[str, Any]:
-        """Return the screen_full row including its sections in order.
-
-        Raises ``client:not_found`` on miss.
-        """
-        await _check_pool_breaker()
-        pool = await get_pool()
-        row = await ScreensRepo(pool).full(slug)
-        if row is None:
-            raise _not_found("screen", slug)
-        return _dump(row)  # type: ignore[return-value]
-
-    @mcp.tool(description="Paginated list of screens.", meta=_CAPS_META)
-    @_instrumented("list_screens")
-    async def list_screens(
-        status: str | None = _DEFAULT_STATUS,
-        include_drafts: bool = False,
-        limit: ListLimitInt = 50,
-        offset: OffsetInt = 0,
-    ) -> dict[str, Any]:
-        """Return a page of screen summaries. See ``list_components`` for pagination.
-
-        Args:
-            status: Defaults to ``"approved"``.
-            include_drafts: When ``True``, returns rows whose ``status``
-                is either ``approved`` or ``draft``. Default ``False``
-                returns only ``approved`` rows. An explicit ``status=...``
-                always wins over this flag.
-            limit: Page size (1..200, default 50).
-            offset: Page offset (>=0, default 0).
-        """
-        await _check_pool_breaker()
-        pool = await get_pool()
-        effective_status = _resolve_status_filter(status, include_drafts)
-        rows = await ScreensRepo(pool).list(status=effective_status)
-        return _paginate_blocks(rows, limit, offset)
-
-    @mcp.tool(description="Fetch the page_full row by slug.", meta=_CAPS_META)
-    @_instrumented("get_page")
-    async def get_page(slug: str) -> dict[str, Any]:
-        """Return the page_full row including its screens (default first).
-
-        Raises ``client:not_found`` on miss.
-        """
-        await _check_pool_breaker()
-        pool = await get_pool()
-        row = await PagesRepo(pool).full(slug)
-        if row is None:
-            raise _not_found("page", slug)
-        return _dump(row)  # type: ignore[return-value]
-
-    @mcp.tool(description="Paginated list of pages.", meta=_CAPS_META)
-    @_instrumented("list_pages")
-    async def list_pages(
-        status: str | None = _DEFAULT_STATUS,
-        include_drafts: bool = False,
-        limit: ListLimitInt = 50,
-        offset: OffsetInt = 0,
-    ) -> dict[str, Any]:
-        """Return a page of page summaries. See ``list_components`` for pagination.
-
-        Args:
-            status: Defaults to ``"approved"``.
-            include_drafts: When ``True``, returns rows whose ``status``
-                is either ``approved`` or ``draft``. Default ``False``
-                returns only ``approved`` rows. An explicit ``status=...``
-                always wins over this flag.
-            limit: Page size (1..200, default 50).
-            offset: Page offset (>=0, default 0).
-        """
-        await _check_pool_breaker()
-        pool = await get_pool()
-        effective_status = _resolve_status_filter(status, include_drafts)
-        rows = await PagesRepo(pool).list(status=effective_status)
-        return _paginate_blocks(rows, limit, offset)
-
-    @mcp.tool(description="Fetch the flow_full row by slug.", meta=_CAPS_META)
-    @_instrumented("get_flow")
-    async def get_flow(slug: str) -> dict[str, Any]:
-        """Return the flow_full row including its pages in journey order.
-
-        Raises ``client:not_found`` on miss.
-        """
-        await _check_pool_breaker()
-        pool = await get_pool()
-        row = await FlowsRepo(pool).full(slug)
-        if row is None:
-            raise _not_found("flow", slug)
-        return _dump(row)  # type: ignore[return-value]
-
-    @mcp.tool(description="Paginated list of flows.", meta=_CAPS_META)
-    @_instrumented("list_flows")
-    async def list_flows(
-        status: str | None = _DEFAULT_STATUS,
-        include_drafts: bool = False,
-        limit: ListLimitInt = 50,
-        offset: OffsetInt = 0,
-    ) -> dict[str, Any]:
-        """Return a page of flow summaries. See ``list_components`` for pagination.
-
-        Args:
-            status: Defaults to ``"approved"``.
-            include_drafts: When ``True``, returns rows whose ``status``
-                is either ``approved`` or ``draft``. Default ``False``
-                returns only ``approved`` rows. An explicit ``status=...``
-                always wins over this flag.
-            limit: Page size (1..200, default 50).
-            offset: Page offset (>=0, default 0).
-        """
-        await _check_pool_breaker()
-        pool = await get_pool()
-        effective_status = _resolve_status_filter(status, include_drafts)
-        rows = await FlowsRepo(pool).list(status=effective_status)
-        return _paginate_flows(rows, limit, offset)
+    # ------------------------------------------------------------------
+    # Composition reads (sections / screens / pages / flows)
+    #
+    # DEPRECATED (composition system retired 2026): the read tools
+    # get_section / list_sections / get_screen / list_screens /
+    # get_page / list_pages / get_flow / list_flows are no longer
+    # registered. SectionsRepo / ScreensRepo / PagesRepo / FlowsRepo
+    # still exist (and back _resolve_block_id for the infra tools), but
+    # the composition surface is not exposed over MCP. Only the registry
+    # reads (search_components / get_component / list_components, tokens)
+    # plus the polymorphic infra reads (get_canonical_image, block_code,
+    # shotgun, schema-docs) remain.
+    # ------------------------------------------------------------------
 
     # ------------------------------------------------------------------
     # Tokens
@@ -1036,48 +878,12 @@ def _build_mcp() -> FastMCP:
 
     # ------------------------------------------------------------------
     # Sequences
+    #
+    # DEPRECATED (composition system retired 2026): the read tools
+    # list_sequences and get_sequence are no longer registered.
+    # SequencesRepo still exists but the sequences surface is not
+    # exposed over MCP.
     # ------------------------------------------------------------------
-
-    @mcp.tool(description="List action sequences.", meta=_CAPS_META)
-    @_instrumented("list_sequences")
-    async def list_sequences(
-        status: str | None = _DEFAULT_STATUS,
-        include_drafts: bool = False,
-    ) -> list[dict[str, Any]]:
-        """Return action_sequences summaries.
-
-        Args:
-            status: Defaults to ``"approved"``.
-            include_drafts: When ``True``, returns rows whose ``status``
-                is either ``approved`` or ``draft``. Default ``False``
-                returns only ``approved`` rows. An explicit ``status=...``
-                always wins over this flag.
-        """
-        await _check_pool_breaker()
-        pool = await get_pool()
-        effective_status = _resolve_status_filter(status, include_drafts)
-        rows = await SequencesRepo(pool).list(status=effective_status)
-        return [_dump(r) for r in rows if _dump(r) is not None]
-
-    @mcp.tool(description="Fetch an action sequence and its step tree.", meta=_CAPS_META)
-    @_instrumented("get_sequence")
-    async def get_sequence(slug: str) -> dict[str, Any]:
-        """Return the action sequence row plus its ordered ``sequence_steps``.
-
-        Steps are returned as a flat list ordered by (parent_step_id,
-        position). Walk the tree by grouping on ``parent_step_id``.
-        Raises ``client:not_found`` on miss.
-        """
-        await _check_pool_breaker()
-        pool = await get_pool()
-        repo = SequencesRepo(pool)
-        seq = await repo.get(slug)
-        if seq is None:
-            raise _not_found("sequence", slug)
-        steps = await repo.steps(seq.id)
-        data = seq.model_dump(mode="json")
-        data["steps"] = [s.model_dump(mode="json") for s in steps]
-        return data
 
     # ------------------------------------------------------------------
     # Prototypes
@@ -1691,127 +1497,13 @@ def _build_mcp() -> FastMCP:
                 raise _writer_error_to_tool_error(exc) from exc
         return _stringify_uuids(row)
 
-    @mcp.tool(
-        description=(
-            "Create a draft section. Per-user token required. "
-            "``parent_section_slug`` resolves to a section UUID; pass NULL for top-level."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("create_section")
-    async def create_section(payload: SectionCreate) -> dict[str, Any]:
-        """Insert a new section row.
-
-        Raises:
-            client/foreign_key_not_found: ``parent_section_slug`` unknown.
-            client/slug_already_exists: duplicate slug.
-        """
-        ctx = _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await SectionsWriter(conn).create(payload, created_by=ctx["email"])
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
-
-    @mcp.tool(
-        description=(
-            "Create a draft screen. Per-user token required. "
-            "``page_slug`` resolves to a page UUID; pass NULL for an orphan screen."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("create_screen")
-    async def create_screen(payload: ScreenCreate) -> dict[str, Any]:
-        """Insert a new screen row.
-
-        Raises:
-            client/foreign_key_not_found: ``page_slug`` unknown.
-            client/slug_already_exists: duplicate slug.
-        """
-        ctx = _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await ScreensWriter(conn).create(payload, created_by=ctx["email"])
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
-
-    @mcp.tool(
-        description="Create a draft page. Per-user token required.",
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("create_page")
-    async def create_page(payload: PageCreate) -> dict[str, Any]:
-        """Insert a new page row.
-
-        Raises:
-            client/slug_already_exists: duplicate slug.
-        """
-        ctx = _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await PagesWriter(conn).create(payload, created_by=ctx["email"])
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
-
-    @mcp.tool(
-        description=(
-            "Create a draft flow. Per-user token required. Flows lack "
-            "the four prose fields; supply persona / surface / criteria instead."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("create_flow")
-    async def create_flow(payload: FlowCreate) -> dict[str, Any]:
-        """Insert a new flow row.
-
-        Raises:
-            client/slug_already_exists: duplicate slug.
-        """
-        ctx = _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await FlowsWriter(conn).create(payload, created_by=ctx["email"])
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
-
-    @mcp.tool(
-        description=(
-            "Create a draft action sequence. Per-user token required. "
-            "(kind, slug) endpoint pairs resolve to UUIDs; both halves "
-            "must be set together or both omitted."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("create_sequence")
-    async def create_sequence(payload: SequenceCreate) -> dict[str, Any]:
-        """Insert a new action_sequences row.
-
-        Raises:
-            client/foreign_key_not_found: ``starts_on_slug`` / ``ends_on_slug`` unknown.
-            client/invalid_endpoint: one half of a (kind, slug) pair is missing.
-            client/slug_already_exists: duplicate slug.
-        """
-        ctx = _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await SequencesWriter(conn).create(payload, created_by=ctx["email"])
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
+    # DEPRECATED (composition system retired 2026): the composition block
+    # creates — create_section / create_screen / create_page / create_flow
+    # / create_sequence — are no longer registered. SectionsWriter /
+    # ScreensWriter / PagesWriter / FlowsWriter / SequencesWriter still
+    # exist; the composition write surface is just not exposed over MCP.
+    # create_component (above) and create_token / update_token (below)
+    # remain — they are the registry surface.
 
     @mcp.tool(
         description=(
@@ -1943,337 +1635,36 @@ def _build_mcp() -> FastMCP:
 
     # ------------------------------------------------------------------
     # Bulk seed (NEURA-561)
+    #
+    # DEPRECATED (composition system retired 2026): seed_block_graph is no
+    # longer registered. It landed a full composition block tree (sections
+    # / screens / pages / flows / sequences + their junctions) in one
+    # transaction — pure composition surface. SeedBlockGraphWriter still
+    # exists in ``neura.design_system.writers``. To restore a tokens+atoms-
+    # only seed, re-register a narrowed tool that only walks the
+    # ``tokens`` / ``components`` arrays of the payload.
     # ------------------------------------------------------------------
-
-    @mcp.tool(
-        description=(
-            "Bulk-seed a block tree in one transaction. Per-user token "
-            "required. Tree shape: ``{tokens, components, sections, "
-            "screens, pages, flows, sequences}`` — each entry carries "
-            "the same fields its individual ``create_*`` tool accepts, "
-            "plus per-kind ``components`` / ``sections`` / ``pages`` / "
-            "``flows`` / ``steps`` arrays that drive junction reconciliation. "
-            "Idempotency: every block matches on natural key (slug; or "
-            "(family, name) for tokens). A match becomes an UPDATE; a miss "
-            "becomes an INSERT stamped ``status='draft'``. Re-running with "
-            "the same ``idempotency_key`` short-circuits via the ``seed_runs`` "
-            "table. ``dry_run=True`` returns the plan without writing. "
-            "Supersedes the pre-PR-157 'deferred' bulk-seed workaround."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("seed_block_graph")
-    async def seed_block_graph(payload: SeedBlockGraph) -> dict[str, Any]:
-        """Apply (or dry-run) a full block-graph seed.
-
-        Raises:
-            client/foreign_key_not_found: any junction child slug doesn't
-                resolve. The error names the offending pair.
-            server/write_failed: an unexpected DB error rolled back the
-                whole transaction.
-        """
-        ctx = _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                result = await SeedBlockGraphWriter(conn).seed(payload, seeded_by=ctx["email"])
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(result)
 
     # ------------------------------------------------------------------
     # Write tools — link tables
-    # ------------------------------------------------------------------
     #
-    # Link-table writers enforce dense, 1..N positions per parent. A gap
-    # surfaces as ``position_not_dense`` with a suggested ``position=N+1``
-    # so the agent can self-correct without a fresh density probe.
-
-    @mcp.tool(
-        description=(
-            "Wire a component into a section at a given position. Per-user "
-            "token required. Positions are dense 1..N within the parent."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("add_section_component")
-    async def add_section_component(payload: SectionComponentAdd) -> dict[str, Any]:
-        """Insert into ``section_components``.
-
-        Raises:
-            client/foreign_key_not_found: section or component slug unknown.
-            client/position_taken: another row already at that position.
-            client/position_not_dense: position would leave a gap.
-        """
-        _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await SectionComponentWriter(conn).create(payload)
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
-
-    @mcp.tool(
-        description=(
-            "Wire a section into a screen at a given position. Per-user "
-            "token required. Positions are dense 1..N within the parent."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("add_screen_section")
-    async def add_screen_section(payload: ScreenSectionAdd) -> dict[str, Any]:
-        """Insert into ``screen_sections``."""
-        _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await ScreenSectionWriter(conn).create(payload)
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
-
-    @mcp.tool(
-        description=(
-            "Wire a page into a flow at a given position. Per-user token "
-            "required. Positions are dense 1..N within the flow."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("add_flow_page")
-    async def add_flow_page(payload: FlowPageAdd) -> dict[str, Any]:
-        """Insert into ``flow_pages``.
-
-        ``transition_kind`` + ``transition_params`` fold into a single
-        ``transitions`` JSONB blob on the row.
-        """
-        _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await FlowPageWriter(conn).create(payload)
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
-
-    @mcp.tool(
-        description=(
-            "Nest a child flow under a parent flow at a given position. "
-            "Per-user token required. ``branch_label`` partitions parallel "
-            "branches under the same parent — positions are dense 1..N "
-            "within each (parent, branch_label) bucket. Requires v2.3 "
-            "schema (``flow_flows`` junction)."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("add_flow_flow")
-    async def add_flow_flow(payload: FlowFlowAdd) -> dict[str, Any]:
-        """Insert into ``flow_flows``.
-
-        Raises:
-            client/foreign_key_not_found: parent or child slug unknown.
-            client/position_taken: already a row at that (parent, branch, position).
-            client/position_not_dense: position would leave a gap.
-        """
-        _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await FlowFlowWriter(conn).create(payload)
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
-
-    @mcp.tool(
-        description=(
-            "Append a step to an action sequence at a given position. "
-            "Per-user token required. Positions are dense 1..N within a "
-            "step group (siblings sharing parent_step_id)."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("add_sequence_step")
-    async def add_sequence_step(payload: SequenceStepAdd) -> dict[str, Any]:
-        """Insert into ``sequence_steps``."""
-        _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await SequenceStepWriter(conn).create(payload)
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
-
-    @mcp.tool(
-        description=(
-            "Reconcile a parent block's child list to a desired state in "
-            "one transaction. **The preferred composition write** — covers "
-            "add + update + remove + reorder atomically. The caller "
-            "describes the desired children, the server computes the diff. "
-            "Per-user token required.\n\n"
-            "Supported (parent_kind, child_kind) pairs:\n"
-            "  - ('section', 'component') → section_components\n"
-            "  - ('screen', 'section') → screen_sections\n"
-            "  - ('flow', 'page') → flow_pages\n"
-            "  - ('flow', 'flow') → flow_flows (one branch_label per call)\n\n"
-            "Match key: child slug. New slug → INSERT; same slug → UPDATE "
-            "(slot_name, props_override, etc.); existing slug missing from "
-            "input → DELETE. Position rewrites 1..N from the input order. "
-            "Empty children list deletes every existing link under the "
-            "parent. Use ``dry_run=True`` to preview the diff."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("set_children")
-    async def set_children(payload: SetChildrenInput) -> dict[str, Any]:
-        """Batch reconcile a parent's children to a desired state.
-
-        Args:
-            payload: ``SetChildrenInput`` carrying ``parent_kind``,
-                ``parent_slug``, ``child_kind``, ``children`` (the desired
-                list, ordered), and ``dry_run`` (default False).
-
-        Returns:
-            ``{added, updated, removed, reordered, dry_run, parent}``
-            where ``added`` and ``updated`` are lists of full junction
-            rows, ``removed`` is a list of UUID strings for deleted
-            junctions, ``reordered`` is True when any position changed
-            (including positions implicitly shifted by inserts / deletes),
-            and ``parent`` carries the parent block's id / slug / name /
-            kind for caller convenience.
-
-        Raises:
-            client/write_requires_user_token: shared-token caller.
-            client/foreign_key_not_found: parent slug or any child slug unknown.
-            client/invalid_input: unsupported (parent_kind, child_kind) pair,
-                duplicate child slug, or per-child shape failed Pydantic
-                validation. Also raised when flow→flow children mix
-                branch_label values.
-        """
-        _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                result = await SetChildrenWriter(conn).reconcile(payload)
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(result)
-
-    # ------------------------------------------------------------------
-    # Actions (read + write) — needed so sequence_steps can reference
-    # actions by id without an external bootstrap.
+    # DEPRECATED (composition system retired 2026): the junction add tools
+    # (add_section_component / add_screen_section / add_flow_page /
+    # add_flow_flow / add_sequence_step) and the batch reconciler
+    # set_children are no longer registered. Their writers
+    # (SectionComponentWriter / ScreenSectionWriter / FlowPageWriter /
+    # FlowFlowWriter / SequenceStepWriter / SetChildrenWriter) still exist;
+    # the composition wiring surface is just not exposed over MCP.
     # ------------------------------------------------------------------
 
-    @mcp.tool(
-        description=(
-            "List actions, optionally scoped to one owner block. Pass "
-            "``owner_kind`` + ``owner_slug`` to scope; omit both for the "
-            "full table. Returns up to ``limit`` rows."
-        ),
-        meta=_CAPS_META,
-    )
-    @_instrumented("list_actions")
-    async def list_actions(
-        owner_kind: str | None = None,
-        owner_slug: str | None = None,
-        limit: ListLimitInt = 50,
-    ) -> list[dict[str, Any]]:
-        """List actions.
-
-        Args:
-            owner_kind: Optional block kind (``component`` / ``section`` /
-                ``screen`` / ``page`` / ``flow`` / ``sequence``).
-            owner_slug: When ``owner_kind`` is set, the owner's slug. Both
-                must be present or absent — passing one without the other
-                raises ``client:invalid_input``.
-            limit: 1..200, default 50.
-        """
-        await _check_pool_breaker()
-        pool = await get_pool()
-        if (owner_kind is None) != (owner_slug is None):
-            raise MCPToolError(
-                category="client",
-                code="invalid_input",
-                message=("owner_kind and owner_slug must be set together (or both omitted)."),
-            )
-        owner_id = None
-        if owner_kind is not None and owner_slug is not None:
-            owner_id = await _resolve_block_id(pool, owner_kind, owner_slug)
-            if owner_id is None:
-                raise _not_found(owner_kind, owner_slug)
-        rows = await ActionsRepo(pool).list(owner_kind=owner_kind, owner_id=owner_id)
-        return [_dump(r) for r in rows[:limit] if _dump(r) is not None]
-
-    @mcp.tool(
-        description="Fetch an action by its UUID.",
-        meta=_CAPS_META,
-    )
-    @_instrumented("get_action")
-    async def get_action(action_id: str) -> dict[str, Any]:
-        """Return a single action row.
-
-        Args:
-            action_id: UUID of the action row (returned by ``create_action``
-                or ``list_actions``).
-
-        Raises:
-            client/not_found: no action with that id.
-            client/invalid_input: ``action_id`` is not a valid UUID.
-        """
-        await _check_pool_breaker()
-        pool = await get_pool()
-        try:
-            parsed = uuid.UUID(action_id)
-        except ValueError as exc:
-            raise MCPToolError(
-                category="client",
-                code="invalid_input",
-                message=f"action_id is not a valid UUID: {action_id!r}",
-            ) from exc
-        action = await ActionsRepo(pool).get(parsed)
-        if action is None:
-            raise MCPToolError(
-                category="client",
-                code="not_found",
-                message=f"No action found for id={action_id!r}.",
-            )
-        return _dump(action)  # type: ignore[return-value]
-
-    @mcp.tool(
-        description=(
-            "Create a structured action (click / submit / change / "
-            "navigate / shortcut). Per-user token required. Actions are "
-            "the named event vocabulary referenced by sequence_steps and "
-            "state_transitions. Uniqueness is on (owner_kind, owner_id, name)."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("create_action")
-    async def create_action(payload: ActionCreate) -> dict[str, Any]:
-        """Insert a new actions row.
-
-        Raises:
-            client/foreign_key_not_found: ``owner_slug`` /
-                ``destination_*_slug`` unknown.
-            client/action_already_exists: duplicate
-                ``(owner_kind, owner_id, name)``.
-        """
-        ctx = _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await ActionsWriter(conn).create(payload, created_by=ctx["email"])
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
+    # ------------------------------------------------------------------
+    # Actions (read + write)
+    #
+    # DEPRECATED (composition system retired 2026): list_actions /
+    # get_action / create_action are no longer registered. Actions are the
+    # event vocabulary for the composition (sequence_steps /
+    # state_transitions) surface; ActionsRepo / ActionsWriter still exist.
+    # ------------------------------------------------------------------
 
     # ------------------------------------------------------------------
     # Delete tools — block deletes (soft/hard) + link-table removes
@@ -2340,157 +1731,11 @@ def _build_mcp() -> FastMCP:
                 raise _writer_error_to_tool_error(exc) from exc
         return _stringify_uuids(row)
 
-    @mcp.tool(
-        description=(
-            "Soft-delete (default) or hard-delete a section by slug. "
-            "Per-user token required. Approved rows require force=True."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("delete_section")
-    async def delete_section(
-        slug: str,
-        hard: bool = False,
-        force: bool = False,
-    ) -> dict[str, Any]:
-        """Delete a section row. See :func:`delete_component`."""
-        ctx = _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await BlockDeleter(conn).delete(
-                    kind="section",
-                    slug=slug,
-                    hard=hard,
-                    force=force,
-                    deleted_by=ctx["email"],
-                )
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
-
-    @mcp.tool(
-        description=(
-            "Soft-delete (default) or hard-delete a screen by slug. "
-            "Per-user token required. Approved rows require force=True."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("delete_screen")
-    async def delete_screen(
-        slug: str,
-        hard: bool = False,
-        force: bool = False,
-    ) -> dict[str, Any]:
-        """Delete a screen row."""
-        ctx = _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await BlockDeleter(conn).delete(
-                    kind="screen",
-                    slug=slug,
-                    hard=hard,
-                    force=force,
-                    deleted_by=ctx["email"],
-                )
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
-
-    @mcp.tool(
-        description=(
-            "Soft-delete (default) or hard-delete a page by slug. "
-            "Per-user token required. Approved rows require force=True."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("delete_page")
-    async def delete_page(
-        slug: str,
-        hard: bool = False,
-        force: bool = False,
-    ) -> dict[str, Any]:
-        """Delete a page row."""
-        ctx = _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await BlockDeleter(conn).delete(
-                    kind="page",
-                    slug=slug,
-                    hard=hard,
-                    force=force,
-                    deleted_by=ctx["email"],
-                )
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
-
-    @mcp.tool(
-        description=(
-            "Soft-delete (default) or hard-delete a flow by slug. "
-            "Per-user token required. Approved rows require force=True."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("delete_flow")
-    async def delete_flow(
-        slug: str,
-        hard: bool = False,
-        force: bool = False,
-    ) -> dict[str, Any]:
-        """Delete a flow row."""
-        ctx = _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await BlockDeleter(conn).delete(
-                    kind="flow",
-                    slug=slug,
-                    hard=hard,
-                    force=force,
-                    deleted_by=ctx["email"],
-                )
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
-
-    @mcp.tool(
-        description=(
-            "Soft-delete (default) or hard-delete an action sequence by slug. "
-            "Per-user token required. Approved rows require force=True. "
-            "Hard delete is blocked by any sequence_steps rows; remove the "
-            "steps first via remove_sequence_step."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("delete_sequence")
-    async def delete_sequence(
-        slug: str,
-        hard: bool = False,
-        force: bool = False,
-    ) -> dict[str, Any]:
-        """Delete an action_sequences row."""
-        ctx = _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await BlockDeleter(conn).delete(
-                    kind="sequence",
-                    slug=slug,
-                    hard=hard,
-                    force=force,
-                    deleted_by=ctx["email"],
-                )
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
+    # DEPRECATED (composition system retired 2026): the composition block
+    # deletes — delete_section / delete_screen / delete_page / delete_flow
+    # / delete_sequence — are no longer registered. BlockDeleter still
+    # handles every kind; only the registry deletes (delete_component
+    # above, delete_token below) are exposed over MCP.
 
     @mcp.tool(
         description=(
@@ -2539,116 +1784,14 @@ def _build_mcp() -> FastMCP:
         return _stringify_uuids(row)
 
     # ------------------------------------------------------------------
-    # Link-table remove tools — re-densify positions in same transaction
+    # Link-table remove tools
+    #
+    # DEPRECATED (composition system retired 2026): remove_section_component
+    # / remove_screen_section / remove_flow_page / remove_sequence_step are
+    # no longer registered. Their removers (SectionComponentRemover /
+    # ScreenSectionRemover / FlowPageRemover / SequenceStepRemover) still
+    # exist; the composition wiring surface is just not exposed over MCP.
     # ------------------------------------------------------------------
-
-    @mcp.tool(
-        description=(
-            "Remove the link between a section and a component. Per-user "
-            "token required. Re-densifies sibling positions in the same "
-            "transaction so the 1..N invariant survives. Idempotent: "
-            "missing link returns removed=false, was_present=false."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("remove_section_component")
-    async def remove_section_component(
-        section_slug: str,
-        component_slug: str,
-    ) -> dict[str, Any]:
-        """Remove a section_components row."""
-        _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await SectionComponentRemover(conn).remove(
-                    section_slug=section_slug,
-                    component_slug=component_slug,
-                )
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
-
-    @mcp.tool(
-        description=(
-            "Remove the link between a screen and a section. Per-user "
-            "token required. Re-densifies sibling positions."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("remove_screen_section")
-    async def remove_screen_section(
-        screen_slug: str,
-        section_slug: str,
-    ) -> dict[str, Any]:
-        """Remove a screen_sections row."""
-        _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await ScreenSectionRemover(conn).remove(
-                    screen_slug=screen_slug,
-                    section_slug=section_slug,
-                )
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
-
-    @mcp.tool(
-        description=(
-            "Remove the link between a flow and a page. Per-user "
-            "token required. Re-densifies sibling positions."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("remove_flow_page")
-    async def remove_flow_page(
-        flow_slug: str,
-        page_slug: str,
-    ) -> dict[str, Any]:
-        """Remove a flow_pages row."""
-        _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await FlowPageRemover(conn).remove(
-                    flow_slug=flow_slug,
-                    page_slug=page_slug,
-                )
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
-
-    @mcp.tool(
-        description=(
-            "Remove a sequence step by its row UUID (steps don't carry "
-            "unique slugs within a sequence — fetch the id via "
-            "get_sequence). Per-user token required. Re-densifies sibling "
-            "positions within the (sequence, parent_step_id) group."
-        ),
-        meta=_CAPS_WRITE_META,
-    )
-    @_instrumented("remove_sequence_step")
-    async def remove_sequence_step(
-        sequence_slug: str,
-        step_id: uuid.UUID,
-    ) -> dict[str, Any]:
-        """Remove a sequence_steps row."""
-        _authorize_write_or_raise()
-        await _check_pool_breaker()
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            try:
-                row = await SequenceStepRemover(conn).remove(
-                    sequence_slug=sequence_slug,
-                    step_id=step_id,
-                )
-            except WriterError as exc:
-                raise _writer_error_to_tool_error(exc) from exc
-        return _stringify_uuids(row)
 
     # ------------------------------------------------------------------
     # Refresh tool — operational

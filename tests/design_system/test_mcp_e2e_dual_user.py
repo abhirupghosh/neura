@@ -303,31 +303,38 @@ class TestDualUserMCPSession:
             assert body["id"] == 2
             tools = body["result"]["tools"]
             tool_names = [t["name"] for t in tools]
-            # 26 read + 21 write + 7 delete + 4 remove + 2 introspection +
-            # 1 refresh = 62 tools (migration 007 adds 3 block_code reads —
-            # the audit-dropped get_block_code_by_id is no longer registered —
-            # + 1 block_code write; migration 008 adds 3 shotgun reads +
-            # 2 shotgun writes; NEURA-557 adds set_children; NEURA-558/559/560/561
-            # add update_token, submit_for_review,
-            # promote_prototype_to_canonical, seed_block_graph). The write /
-            # delete / remove / refresh tools are advertised here even though
-            # they require a per-user token at call time; tool-listing is
-            # open to all authenticated callers.
-            assert len(tools) == 62, f"expected 62 tools, got {len(tools)}: {tool_names}"
-            # Spot-check a representative slice across the surface.
+            # Composition system retired 2026-06-10 (PR #279): the section /
+            # screen / page / flow / sequence / action reads + writes, every
+            # junction add/remove, set_children, and seed_block_graph were
+            # unregistered, taking the MCP surface from 62 → 28 tools. The
+            # remaining write / delete / refresh tools are still advertised
+            # here even though they require a per-user token at call time;
+            # tool-listing is open to all authenticated callers.
+            assert len(tools) == 28, f"expected 28 tools, got {len(tools)}: {tool_names}"
+            # Spot-check a representative slice across the surviving surface.
             assert {
                 "search_components",
                 "get_component",
                 "list_token_families",
                 "search_schema_docs",
                 "create_component",
-                "create_action",
-                "add_flow_flow",
-                "list_actions",
-                "get_action",
+                "create_token",
+                "update_token",
                 "fetch_docs",
                 "list_block_schemas",
             }.issubset(set(tool_names))
+            # The composition surface must stay gone.
+            assert not (
+                {
+                    "create_action",
+                    "add_flow_flow",
+                    "list_actions",
+                    "get_action",
+                    "set_children",
+                    "seed_block_graph",
+                }
+                & set(tool_names)
+            )
 
         # Auth log should carry user-A identity, not the shared-token form.
         accepted_a = [e for e in recording_logger.auth_events() if e.get("user_id") == USER_A.id]
@@ -357,12 +364,9 @@ class TestDualUserMCPSession:
             status, body = await _post(client, TOKEN_B, _list_tools_body(req_id=11))
             assert status == 200
             assert body["id"] == 11
-            # 26 read + 21 write + 7 delete + 4 remove + 2 introspection +
-            # 1 refresh = 62 tools advertised (migration 007 adds 3
-            # block_code reads + 1 block_code write; migration 008 adds
-            # 3 shotgun reads + 2 shotgun writes; NEURA-557 + NEURA-558/559/
-            # 560/561 add 5 more writes).
-            assert len(body["result"]["tools"]) == 62
+            # 28 tools after the composition surface was unregistered
+            # 2026-06-10 (PR #279); see test_user_a for the breakdown.
+            assert len(body["result"]["tools"]) == 28
 
         accepted_b = [e for e in recording_logger.auth_events() if e.get("user_id") == USER_B.id]
         assert accepted_b

@@ -165,85 +165,8 @@ def _make_component(**overrides: Any):
     return Component.model_validate(row)
 
 
-def _make_section(**overrides: Any):
-    from neura.design_system.models import Section
-
-    row: dict[str, Any] = {
-        "id": uuid4(),
-        "slug": "topbar",
-        "name": "Topbar",
-        **_block_prose(),
-        "shell_area": "header",
-        "status": "approved",
-        "version": 1,
-    }
-    row.update(overrides)
-    return Section.model_validate(row)
-
-
-def _make_screen(**overrides: Any):
-    from neura.design_system.models import Screen
-
-    row: dict[str, Any] = {
-        "id": uuid4(),
-        "slug": "inbox",
-        "name": "Inbox",
-        **_block_prose(),
-        "surface": "workshop",
-        "status": "approved",
-        "version": 1,
-    }
-    row.update(overrides)
-    return Screen.model_validate(row)
-
-
-def _make_page(**overrides: Any):
-    from neura.design_system.models import Page
-
-    row: dict[str, Any] = {
-        "id": uuid4(),
-        "slug": "inbox",
-        "name": "Inbox",
-        **_block_prose(),
-        "surface": "workshop",
-        "status": "approved",
-        "version": 1,
-    }
-    row.update(overrides)
-    return Page.model_validate(row)
-
-
-def _make_flow(**overrides: Any):
-    from neura.design_system.models import Flow
-
-    row: dict[str, Any] = {
-        "id": uuid4(),
-        "slug": "onboarding",
-        "name": "Onboarding",
-        "user_persona": "first-time user",
-        "status": "approved",
-        "version": 1,
-    }
-    row.update(overrides)
-    return Flow.model_validate(row)
-
-
-def _make_sequence(**overrides: Any):
-    from neura.design_system.models import ActionSequence
-
-    row: dict[str, Any] = {
-        "id": uuid4(),
-        "slug": "submit-reply",
-        "name": "Submit reply",
-        "description": "Agent reviews and submits an AI-suggested reply.",
-        "when_used": "Auto-reply confidence above 80%.",
-        "user_goal": "Send the reply.",
-        "emits_signals": [],
-        "status": "approved",
-        "version": 1,
-    }
-    row.update(overrides)
-    return ActionSequence.model_validate(row)
+# _make_section / _make_screen / _make_page / _make_flow / _make_sequence
+# removed 2026-06-10 with the composition MCP-tool tests (PR #279).
 
 
 def _make_prototype(**overrides: Any):
@@ -460,106 +383,10 @@ class TestComponentTools:
         assert page["next_offset"] is None
 
 
-class TestSectionScreenPageFlowTools:
-    async def test_get_section(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        patched_pool: object,
-    ) -> None:
-        section = _make_section()
-        repo = AsyncMock()
-        repo.full = AsyncMock(return_value=section)
-        _patch_repo(monkeypatch, "SectionsRepo", repo)
-
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "get_section")("topbar")
-        assert result is not None
-        assert result["slug"] == "topbar"
-
-    async def test_list_sections(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        patched_pool: object,
-    ) -> None:
-        repo = AsyncMock()
-        repo.list = AsyncMock(return_value=[_make_section()])
-        _patch_repo(monkeypatch, "SectionsRepo", repo)
-        mcp = mcp_module._build_mcp()
-        page = await _tool_fn(mcp, "list_sections")()
-        assert page["items"][0]["slug"] == "topbar"
-
-    async def test_get_screen_returns_not_found_for_unknown(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        patched_pool: object,
-    ) -> None:
-        """Missing slug → structured ``client:not_found`` (audit item #4)."""
-        repo = AsyncMock()
-        repo.full = AsyncMock(return_value=None)
-        _patch_repo(monkeypatch, "ScreensRepo", repo)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "get_screen")("does-not-exist")
-        _assert_error(result, category="client", code="not_found")
-
-    async def test_list_screens(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        patched_pool: object,
-    ) -> None:
-        repo = AsyncMock()
-        repo.list = AsyncMock(return_value=[_make_screen()])
-        _patch_repo(monkeypatch, "ScreensRepo", repo)
-        mcp = mcp_module._build_mcp()
-        page = await _tool_fn(mcp, "list_screens")()
-        assert page["total"] == 1
-
-    async def test_get_page_not_found(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        patched_pool: object,
-    ) -> None:
-        repo = AsyncMock()
-        repo.full = AsyncMock(return_value=None)
-        _patch_repo(monkeypatch, "PagesRepo", repo)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "get_page")("inbox")
-        _assert_error(result, category="client", code="not_found")
-
-    async def test_list_pages(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        patched_pool: object,
-    ) -> None:
-        repo = AsyncMock()
-        repo.list = AsyncMock(return_value=[_make_page()])
-        _patch_repo(monkeypatch, "PagesRepo", repo)
-        mcp = mcp_module._build_mcp()
-        page = await _tool_fn(mcp, "list_pages")()
-        assert page["items"][0]["slug"] == "inbox"
-
-    async def test_get_flow_not_found(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        patched_pool: object,
-    ) -> None:
-        repo = AsyncMock()
-        repo.full = AsyncMock(return_value=None)
-        _patch_repo(monkeypatch, "FlowsRepo", repo)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "get_flow")("nope")
-        _assert_error(result, category="client", code="not_found")
-
-    async def test_list_flows(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        patched_pool: object,
-    ) -> None:
-        repo = AsyncMock()
-        repo.list = AsyncMock(return_value=[_make_flow()])
-        _patch_repo(monkeypatch, "FlowsRepo", repo)
-        mcp = mcp_module._build_mcp()
-        page = await _tool_fn(mcp, "list_flows")()
-        assert page["items"][0]["slug"] == "onboarding"
+# Composition-surface tests removed 2026-06-10: the get_/list_ section /
+# screen / page / flow MCP tools were unregistered (see PR #279). The repos
+# remain (@deprecated, still back _resolve_block_id for infra tools) and are
+# unit-tested in test_repositories.py; only the MCP tool coverage is gone.
 
 
 class TestTokenTools:
@@ -623,60 +450,9 @@ class TestTokenTools:
         assert result == []
 
 
-class TestSequenceTools:
-    async def test_list_sequences(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        patched_pool: object,
-    ) -> None:
-        repo = AsyncMock()
-        repo.list = AsyncMock(return_value=[_make_sequence()])
-        _patch_repo(monkeypatch, "SequencesRepo", repo)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "list_sequences")()
-        assert len(result) == 1
-        assert result[0]["slug"] == "submit-reply"
-
-    async def test_get_sequence_not_found(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        patched_pool: object,
-    ) -> None:
-        repo = AsyncMock()
-        repo.get = AsyncMock(return_value=None)
-        _patch_repo(monkeypatch, "SequencesRepo", repo)
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "get_sequence")("missing")
-        _assert_error(result, category="client", code="not_found")
-
-    async def test_get_sequence_includes_steps(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        patched_pool: object,
-    ) -> None:
-        from neura.design_system.models import SequenceStep
-
-        seq = _make_sequence()
-        step = SequenceStep.model_validate(
-            {
-                "id": uuid4(),
-                "sequence_id": seq.id,
-                "position": 1,
-                "on_kind": "screen",
-                "on_id": uuid4(),
-            }
-        )
-        repo = AsyncMock()
-        repo.get = AsyncMock(return_value=seq)
-        repo.steps = AsyncMock(return_value=[step])
-        _patch_repo(monkeypatch, "SequencesRepo", repo)
-
-        mcp = mcp_module._build_mcp()
-        result = await _tool_fn(mcp, "get_sequence")("submit-reply")
-        assert result is not None
-        assert result["slug"] == "submit-reply"
-        assert len(result["steps"]) == 1
-        assert result["steps"][0]["position"] == 1
+# Composition-surface tests removed 2026-06-10: the list_sequences /
+# get_sequence MCP tools were unregistered (see PR #279). SequencesRepo
+# remains (@deprecated) and is unit-tested in test_repositories.py.
 
 
 class TestIncludeDraftsFlag:
@@ -694,13 +470,11 @@ class TestIncludeDraftsFlag:
        statuses, and NOT overriding an explicit ``status=...``.
     """
 
+    # Composition list tools (list_sections / list_screens / list_pages /
+    # list_flows / list_sequences) removed 2026-06-10: those MCP tools were
+    # unregistered (see PR #279). Only list_components remains.
     LIST_TOOLS_WITH_REPO: list[tuple[str, str]] = [
         ("list_components", "ComponentsRepo"),
-        ("list_sections", "SectionsRepo"),
-        ("list_screens", "ScreensRepo"),
-        ("list_pages", "PagesRepo"),
-        ("list_flows", "FlowsRepo"),
-        ("list_sequences", "SequencesRepo"),
     ]
 
     @pytest.mark.parametrize(
@@ -708,11 +482,6 @@ class TestIncludeDraftsFlag:
         [
             "search_components",
             "list_components",
-            "list_sections",
-            "list_screens",
-            "list_pages",
-            "list_flows",
-            "list_sequences",
         ],
     )
     def test_tool_schema_exposes_include_drafts(self, tool_name: str) -> None:
@@ -941,10 +710,23 @@ class TestRegistration:
         mcp = mcp_module.register_design_system_mcp(app)
         tools = mcp._tool_manager.list_tools()
         names = {t.name for t in tools}
+        # Composition read tools (get_/list_ section / screen / page / flow,
+        # list_sequences / get_sequence) were unregistered 2026-06-10 (PR #279);
+        # only the registry + infra reads remain mounted.
         expected = {
             "search_components",
             "get_component",
             "list_components",
+            "list_tokens",
+            "get_token",
+            "list_token_families",
+            "get_canonical_image",
+            "search_schema_docs",
+            "get_schema_field",
+        }
+        assert expected.issubset(names)
+        # Guard the deprecation itself: the composition read tools must stay gone.
+        unmounted = {
             "get_section",
             "list_sections",
             "get_screen",
@@ -953,16 +735,10 @@ class TestRegistration:
             "list_pages",
             "get_flow",
             "list_flows",
-            "list_tokens",
-            "get_token",
-            "list_token_families",
             "list_sequences",
             "get_sequence",
-            "get_canonical_image",
-            "search_schema_docs",
-            "get_schema_field",
         }
-        assert expected.issubset(names)
+        assert unmounted.isdisjoint(names)
 
     def test_mount_path_present_on_app(self, app_with_mcp: FastAPI) -> None:
         paths = {getattr(r, "path", "") for r in app_with_mcp.routes}

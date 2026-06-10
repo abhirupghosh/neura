@@ -114,69 +114,8 @@ def _make_component(**overrides: Any) -> dict[str, Any]:
     return Component.model_validate(row).model_dump(mode="json")
 
 
-def _make_section(**overrides: Any) -> dict[str, Any]:
-    from neura.design_system.models import Section
-
-    row: dict[str, Any] = {
-        "id": str(uuid4()),
-        "slug": "topbar",
-        "name": "Topbar",
-        **_block_prose(),
-        "shell_area": "header",
-        "status": "approved",
-        "version": 1,
-    }
-    row.update(overrides)
-    return Section.model_validate(row).model_dump(mode="json")
-
-
-def _make_screen(**overrides: Any) -> dict[str, Any]:
-    from neura.design_system.models import Screen
-
-    row: dict[str, Any] = {
-        "id": str(uuid4()),
-        "slug": "inbox",
-        "name": "Inbox",
-        **_block_prose(),
-        "surface": "workshop",
-        "is_default_screen": True,
-        "status": "approved",
-        "version": 1,
-    }
-    row.update(overrides)
-    return Screen.model_validate(row).model_dump(mode="json")
-
-
-def _make_page(**overrides: Any) -> dict[str, Any]:
-    from neura.design_system.models import Page
-
-    row: dict[str, Any] = {
-        "id": str(uuid4()),
-        "slug": "inbox",
-        "name": "Inbox",
-        **_block_prose(),
-        "surface": "workshop",
-        "route_path": "/inbox",
-        "status": "approved",
-        "version": 1,
-    }
-    row.update(overrides)
-    return Page.model_validate(row).model_dump(mode="json")
-
-
-def _make_flow(**overrides: Any) -> dict[str, Any]:
-    from neura.design_system.models import Flow
-
-    row: dict[str, Any] = {
-        "id": str(uuid4()),
-        "slug": "onboarding",
-        "name": "Onboarding",
-        "user_persona": "first-time user",
-        "status": "approved",
-        "version": 1,
-    }
-    row.update(overrides)
-    return Flow.model_validate(row).model_dump(mode="json")
+# _make_section / _make_screen / _make_page / _make_flow removed 2026-06-10
+# with the composition router tests (PR #279).
 
 
 def _make_token(**overrides: Any) -> dict[str, Any]:
@@ -194,22 +133,7 @@ def _make_token(**overrides: Any) -> dict[str, Any]:
     return Token.model_validate(row).model_dump(mode="json")
 
 
-def _make_sequence(**overrides: Any) -> dict[str, Any]:
-    from neura.design_system.models import ActionSequence
-
-    row: dict[str, Any] = {
-        "id": str(uuid4()),
-        "slug": "submit",
-        "name": "Submit",
-        "description": "desc",
-        "when_used": "x",
-        "user_goal": "x",
-        "emits_signals": [],
-        "status": "approved",
-        "version": 1,
-    }
-    row.update(overrides)
-    return ActionSequence.model_validate(row).model_dump(mode="json")
+# _make_sequence removed 2026-06-10 with the composition router tests (PR #279).
 
 
 def _make_prototype(**overrides: Any) -> dict[str, Any]:
@@ -392,14 +316,8 @@ class TestUnconfiguredPoolReturns503:
             "/api/design-system/components",
             "/api/design-system/components/button",
             "/api/design-system/components/button/full",
-            "/api/design-system/sections",
-            "/api/design-system/sections/topbar",
-            "/api/design-system/screens",
-            "/api/design-system/pages",
-            "/api/design-system/flows",
             "/api/design-system/tokens/families",
             "/api/design-system/tokens/families/color",
-            "/api/design-system/sequences",
         ],
     )
     def test_data_endpoint_returns_503(self, unconfigured_client: TestClient, path: str) -> None:
@@ -504,88 +422,10 @@ class TestComponentEndpoints:
         assert resp.status_code == 404
 
 
-# ---------------------------------------------------------------------------
-# Sections / Screens / Pages / Flows (same shape, parametrised)
-# ---------------------------------------------------------------------------
-
-
-class TestSectionEndpoints:
-    def test_list_returns_sections(
-        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        repo = AsyncMock()
-        repo.list = AsyncMock(return_value=[_section_model(_make_section())])
-        _patch_repo(monkeypatch, "SectionsRepo", repo)
-        resp = client.get("/api/design-system/sections")
-        assert resp.status_code == 200
-        assert len(resp.json()) == 1
-
-    def test_get_returns_section(self, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-        repo = AsyncMock()
-        repo.get = AsyncMock(return_value=_section_model(_make_section(slug="topbar")))
-        _patch_repo(monkeypatch, "SectionsRepo", repo)
-        resp = client.get("/api/design-system/sections/topbar")
-        assert resp.status_code == 200
-        assert resp.json()["slug"] == "topbar"
-
-    def test_get_returns_404(self, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-        repo = AsyncMock()
-        repo.get = AsyncMock(return_value=None)
-        _patch_repo(monkeypatch, "SectionsRepo", repo)
-        assert client.get("/api/design-system/sections/x").status_code == 404
-
-
-class TestScreenEndpoints:
-    def test_list_passes_surface_filter(
-        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        repo = AsyncMock()
-        repo.list = AsyncMock(return_value=[])
-        _patch_repo(monkeypatch, "ScreensRepo", repo)
-        client.get("/api/design-system/screens?surface=workshop")
-        repo.list.assert_awaited_once_with(status=None, surface="workshop", search=None)
-
-    def test_get_returns_screen(self, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-        repo = AsyncMock()
-        repo.get = AsyncMock(return_value=_screen_model(_make_screen(slug="inbox")))
-        _patch_repo(monkeypatch, "ScreensRepo", repo)
-        resp = client.get("/api/design-system/screens/inbox")
-        assert resp.status_code == 200
-        assert resp.json()["slug"] == "inbox"
-
-
-class TestPageEndpoints:
-    def test_list_returns_pages(self, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-        repo = AsyncMock()
-        repo.list = AsyncMock(return_value=[_page_model(_make_page())])
-        _patch_repo(monkeypatch, "PagesRepo", repo)
-        resp = client.get("/api/design-system/pages")
-        assert resp.status_code == 200
-        assert len(resp.json()) == 1
-
-    def test_get_returns_404(self, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-        repo = AsyncMock()
-        repo.get = AsyncMock(return_value=None)
-        _patch_repo(monkeypatch, "PagesRepo", repo)
-        assert client.get("/api/design-system/pages/x").status_code == 404
-
-
-class TestFlowEndpoints:
-    def test_list_returns_flows(self, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-        repo = AsyncMock()
-        repo.list = AsyncMock(return_value=[_flow_model(_make_flow())])
-        _patch_repo(monkeypatch, "FlowsRepo", repo)
-        resp = client.get("/api/design-system/flows")
-        assert resp.status_code == 200
-        assert len(resp.json()) == 1
-
-    def test_get_returns_flow(self, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-        repo = AsyncMock()
-        repo.get = AsyncMock(return_value=_flow_model(_make_flow(slug="onb")))
-        _patch_repo(monkeypatch, "FlowsRepo", repo)
-        resp = client.get("/api/design-system/flows/onb")
-        assert resp.status_code == 200
-        assert resp.json()["slug"] == "onb"
+# Composition-surface tests removed 2026-06-10: the section / screen / page /
+# flow READ routes were unmounted (see PR #279). Their repos still exist
+# (@deprecated) and are unit-tested in test_repositories.py; only the HTTP
+# route coverage is gone here.
 
 
 # ---------------------------------------------------------------------------
@@ -617,61 +457,8 @@ class TestTokenEndpoints:
         assert resp.json()[0]["family"] == "color"
 
 
-# ---------------------------------------------------------------------------
-# Sequences
-# ---------------------------------------------------------------------------
-
-
-class TestSequenceEndpoints:
-    def test_list_sequences_returns_array(
-        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from neura.design_system.models import ActionSequence
-
-        repo = AsyncMock()
-        repo.list = AsyncMock(
-            return_value=[ActionSequence.model_validate(_make_sequence(slug="a"))]
-        )
-        _patch_repo(monkeypatch, "SequencesRepo", repo)
-        resp = client.get("/api/design-system/sequences")
-        assert resp.status_code == 200
-        assert resp.json()[0]["slug"] == "a"
-
-    def test_get_sequence_returns_with_steps(
-        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from neura.design_system.models import ActionSequence, SequenceStep
-
-        seq = ActionSequence.model_validate(_make_sequence(slug="submit"))
-        step = SequenceStep.model_validate(
-            {
-                "id": str(uuid4()),
-                "sequence_id": str(seq.id),
-                "position": 0,
-                "on_kind": "component",
-                "on_id": str(uuid4()),
-            }
-        )
-        repo = AsyncMock()
-        repo.get = AsyncMock(return_value=seq)
-        repo.steps = AsyncMock(return_value=[step])
-        _patch_repo(monkeypatch, "SequencesRepo", repo)
-
-        resp = client.get("/api/design-system/sequences/submit")
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["slug"] == "submit"
-        assert len(body["steps"]) == 1
-        assert body["steps"][0]["position"] == 0
-        repo.steps.assert_awaited_once_with(seq.id)
-
-    def test_get_sequence_returns_404(
-        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        repo = AsyncMock()
-        repo.get = AsyncMock(return_value=None)
-        _patch_repo(monkeypatch, "SequencesRepo", repo)
-        assert client.get("/api/design-system/sequences/nope").status_code == 404
+# Composition-surface tests removed 2026-06-10: the sequences READ routes
+# (GET /sequences, GET /sequences/{slug}) were unmounted (see PR #279).
 
 
 # ---------------------------------------------------------------------------
@@ -728,25 +515,5 @@ def _component_model(row: dict[str, Any]) -> Any:
     return Component.model_validate(row)
 
 
-def _section_model(row: dict[str, Any]) -> Any:
-    from neura.design_system.models import Section
-
-    return Section.model_validate(row)
-
-
-def _screen_model(row: dict[str, Any]) -> Any:
-    from neura.design_system.models import Screen
-
-    return Screen.model_validate(row)
-
-
-def _page_model(row: dict[str, Any]) -> Any:
-    from neura.design_system.models import Page
-
-    return Page.model_validate(row)
-
-
-def _flow_model(row: dict[str, Any]) -> Any:
-    from neura.design_system.models import Flow
-
-    return Flow.model_validate(row)
+# _section_model / _screen_model / _page_model / _flow_model removed
+# 2026-06-10 with the composition router tests (PR #279).
