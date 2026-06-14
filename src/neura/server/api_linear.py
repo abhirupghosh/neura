@@ -11,6 +11,7 @@ Linear OAuth was retired (see migration
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from typing import Any, Literal
 
 import structlog
@@ -251,7 +252,7 @@ async def _resolve_linear_scopes(
         from neura.projects.integrations import list_linear_integrations
 
         cfgs = await list_linear_integrations(int_repo, project.get("project_id", ""))
-        scopes = [(c.linear_project_id, c.linear_team_id) for c in cfgs]
+        scopes = _dedupe_scopes((c.linear_project_id, c.linear_team_id) for c in cfgs)
         if scopes:
             return scopes
     legacy_project = project.get("linear_project_id", "") or ""
@@ -259,6 +260,41 @@ async def _resolve_linear_scopes(
     if legacy_project or legacy_team:
         return [(legacy_project, legacy_team)]
     return []
+
+
+def _dedupe_scopes(scopes: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+    """De-duplicate (linear_project_id, linear_team_id) pairs, order-preserving.
+
+    Multi-binding (ADR 0026) dropped the one-per-type UNIQUE constraint, so a
+    project can legitimately hold two identical Linear bindings. Without this
+    the same binding would be queried twice and its issues pooled twice.
+    """
+    seen: set[tuple[str, str]] = set()
+    out: list[tuple[str, str]] = []
+    for pair in scopes:
+        if pair not in seen:
+            seen.add(pair)
+            out.append(pair)
+    return out
+
+
+def _dedupe_issue_rows(rows: Iterable[dict]) -> list[dict]:
+    """Drop issue rows with a duplicate ``id``, keeping first-seen order.
+
+    Pooling across overlapping bindings (e.g. a project-scoped binding plus a
+    team-scoped binding covering that same project) can surface the same issue
+    more than once. De-dup by id so a card/row never appears twice.
+    """
+    seen: set[str] = set()
+    out: list[dict] = []
+    for row in rows:
+        rid = row.get("id", "")
+        if rid and rid in seen:
+            continue
+        if rid:
+            seen.add(rid)
+        out.append(row)
+    return out
 
 
 def _project_data_to_response(project: dict[str, Any]) -> LinearProjectResponse:
@@ -623,7 +659,7 @@ async def get_board(
                     )
                 )
                 total += await issue_repo.count_filtered(**scope_kwargs, state_id=state_id)
-            col_rows = col_rows[:per_column_limit]
+            col_rows = _dedupe_issue_rows(col_rows)[:per_column_limit]
             next_offset = per_column_limit
             column_kwargs = {
                 "state": LinearWorkflowStateResponse(
@@ -669,6 +705,9 @@ async def get_board(
                 if summary
                 else await issue_repo.list_by_team(tid, limit=limit)
             )
+
+    # Drop duplicates surfaced by overlapping bindings before grouping.
+    issues = _dedupe_issue_rows(issues)
 
     # Group issues by state
     state_issues: dict[str, list[dict]] = {}
@@ -805,6 +844,7 @@ async def list_issues(
                     offset=0,
                 )
             )
+        pooled = _dedupe_issue_rows(pooled)
         issues = (
             pooled[offset : offset + effective_limit] if effective_limit is not None else pooled
         )
