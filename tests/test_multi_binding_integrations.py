@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -27,7 +27,6 @@ from neura.projects.integrations import (
     parse_integration_config,
 )
 from neura.tools.gate import ProjectToolGate
-
 
 # ---------------------------------------------------------------------------
 # Typed config + list helpers
@@ -79,9 +78,18 @@ class TestListHelpers:
     async def test_list_github_returns_all_bindings(self) -> None:
         repo = _FakeIntRepo(
             [
-                _row("p1", "github", {"type": "github", "repo_full_name": "o/a", "repo_id": 1}, "g1"),
-                _row("p1", "github", {"type": "github", "repo_full_name": "o/b", "repo_id": 2}, "g2"),
-                _row("p1", "linear", {"type": "linear", "linear_project_id": "lp", "linear_team_id": "lt"}, "l1"),
+                _row(
+                    "p1", "github", {"type": "github", "repo_full_name": "o/a", "repo_id": 1}, "g1"
+                ),
+                _row(
+                    "p1", "github", {"type": "github", "repo_full_name": "o/b", "repo_id": 2}, "g2"
+                ),
+                _row(
+                    "p1",
+                    "linear",
+                    {"type": "linear", "linear_project_id": "lp", "linear_team_id": "lt"},
+                    "l1",
+                ),
             ]
         )
         cfgs = await list_github_integrations(repo, "p1")  # type: ignore[arg-type]
@@ -90,8 +98,18 @@ class TestListHelpers:
     async def test_list_linear_returns_all_bindings(self) -> None:
         repo = _FakeIntRepo(
             [
-                _row("p1", "linear", {"type": "linear", "linear_project_id": "lp1", "linear_team_id": "t1"}, "l1"),
-                _row("p1", "linear", {"type": "linear", "linear_project_id": "lp2", "linear_team_id": "t2"}, "l2"),
+                _row(
+                    "p1",
+                    "linear",
+                    {"type": "linear", "linear_project_id": "lp1", "linear_team_id": "t1"},
+                    "l1",
+                ),
+                _row(
+                    "p1",
+                    "linear",
+                    {"type": "linear", "linear_project_id": "lp2", "linear_team_id": "t2"},
+                    "l2",
+                ),
             ]
         )
         cfgs = await list_linear_integrations(repo, "p1")  # type: ignore[arg-type]
@@ -100,8 +118,15 @@ class TestListHelpers:
     async def test_malformed_row_skipped_but_others_kept(self) -> None:
         repo = _FakeIntRepo(
             [
-                {"id": "bad", "project_id": "p1", "integration_type": "github", "config": "not json"},
-                _row("p1", "github", {"type": "github", "repo_full_name": "o/a", "repo_id": 1}, "g1"),
+                {
+                    "id": "bad",
+                    "project_id": "p1",
+                    "integration_type": "github",
+                    "config": "not json",
+                },
+                _row(
+                    "p1", "github", {"type": "github", "repo_full_name": "o/a", "repo_id": 1}, "g1"
+                ),
             ]
         )
         cfgs = await list_github_integrations(repo, "p1")  # type: ignore[arg-type]
@@ -109,7 +134,14 @@ class TestListHelpers:
 
     async def test_list_slack(self) -> None:
         repo = _FakeIntRepo(
-            [_row("p1", "slack", {"type": "slack", "channel_id": "C1", "channel_name": "eng"}, "s1")]
+            [
+                _row(
+                    "p1",
+                    "slack",
+                    {"type": "slack", "channel_id": "C1", "channel_name": "eng"},
+                    "s1",
+                )
+            ]
         )
         cfgs = await list_slack_integrations(repo, "p1")  # type: ignore[arg-type]
         assert cfgs[0].channel_id == "C1"
@@ -138,10 +170,24 @@ class TestProjectContextMultiBinding:
         pool = _FakePool(
             {"project_id": "p1", "workspace_root": "/ws"},
             [
-                _row("p1", "linear", {"type": "linear", "linear_project_id": "lp1", "linear_team_id": "t1"}, "l1"),
-                _row("p1", "linear", {"type": "linear", "linear_project_id": "lp2", "linear_team_id": "t2"}, "l2"),
-                _row("p1", "github", {"type": "github", "repo_full_name": "o/a", "repo_id": 1}, "g1"),
-                _row("p1", "github", {"type": "github", "repo_full_name": "o/b", "repo_id": 2}, "g2"),
+                _row(
+                    "p1",
+                    "linear",
+                    {"type": "linear", "linear_project_id": "lp1", "linear_team_id": "t1"},
+                    "l1",
+                ),
+                _row(
+                    "p1",
+                    "linear",
+                    {"type": "linear", "linear_project_id": "lp2", "linear_team_id": "t2"},
+                    "l2",
+                ),
+                _row(
+                    "p1", "github", {"type": "github", "repo_full_name": "o/a", "repo_id": 1}, "g1"
+                ),
+                _row(
+                    "p1", "github", {"type": "github", "repo_full_name": "o/b", "repo_id": 2}, "g2"
+                ),
             ],
         )
         ctx = await load_project_context("p1", pool)
@@ -278,8 +324,12 @@ class TestCreateWithLists:
         """github_repos list → one project_integrations row per repo."""
         mock_ctx.project_repo.get.return_value = _proj_row()
         mock_ctx.project_integration_repo.get_by_project.return_value = [
-            _row("p-new", "github", {"type": "github", "repo_full_name": "o/a", "repo_id": 1}, "g1"),
-            _row("p-new", "github", {"type": "github", "repo_full_name": "o/b", "repo_id": 2}, "g2"),
+            _row(
+                "p-new", "github", {"type": "github", "repo_full_name": "o/a", "repo_id": 1}, "g1"
+            ),
+            _row(
+                "p-new", "github", {"type": "github", "repo_full_name": "o/b", "repo_id": 2}, "g2"
+            ),
         ]
         response = client.post(
             "/api/projects/",
@@ -303,7 +353,9 @@ class TestCreateWithLists:
         data = response.json()
         assert len(data["integrations_by_type"]["github"]) == 2
 
-    def test_creates_multiple_linear_and_slack(self, client: TestClient, mock_ctx: _MockCtx) -> None:
+    def test_creates_multiple_linear_and_slack(
+        self, client: TestClient, mock_ctx: _MockCtx
+    ) -> None:
         mock_ctx.project_repo.get.return_value = _proj_row()
         mock_ctx.project_integration_repo.get_by_project.return_value = []
         mock_linear = AsyncMock()
@@ -315,7 +367,11 @@ class TestCreateWithLists:
                 json={
                     "project_slug": "multi",
                     "linear_bindings": [
-                        {"binding_mode": "attach", "linear_project_id": "lp1", "linear_team_id": "t1"},
+                        {
+                            "binding_mode": "attach",
+                            "linear_project_id": "lp1",
+                            "linear_team_id": "t1",
+                        },
                     ],
                     "slack_channels": [
                         {"channel_id": "C1", "channel_name": "eng"},
@@ -378,14 +434,26 @@ class TestLinearBoardAggregation:
         ctx.project_repo.get.return_value = {"project_id": "p1"}
         # Two linear bindings on different teams.
         ctx.project_integration_repo.list_by_type.return_value = [
-            _row("p1", "linear", {"type": "linear", "linear_project_id": "lp1", "linear_team_id": "t1"}, "l1"),
-            _row("p1", "linear", {"type": "linear", "linear_project_id": "lp2", "linear_team_id": "t2"}, "l2"),
+            _row(
+                "p1",
+                "linear",
+                {"type": "linear", "linear_project_id": "lp1", "linear_team_id": "t1"},
+                "l1",
+            ),
+            _row(
+                "p1",
+                "linear",
+                {"type": "linear", "linear_project_id": "lp2", "linear_team_id": "t2"},
+                "l2",
+            ),
         ]
 
         def _states(team_id: str) -> list[dict[str, Any]]:
             # Team t1 and t2 share state s1 (de-dup), t2 adds s2.
             if team_id == "t1":
-                return [{"id": "s1", "name": "Todo", "type": "unstarted", "position": 0, "color": ""}]
+                return [
+                    {"id": "s1", "name": "Todo", "type": "unstarted", "position": 0, "color": ""}
+                ]
             return [
                 {"id": "s1", "name": "Todo", "type": "unstarted", "position": 0, "color": ""},
                 {"id": "s2", "name": "Done", "type": "completed", "position": 1, "color": ""},
@@ -395,8 +463,26 @@ class TestLinearBoardAggregation:
 
         def _by_project(pid: str, limit: int | None = None) -> list[dict[str, Any]]:
             if pid == "lp1":
-                return [{"id": "i1", "identifier": "A-1", "title": "one", "state_id": "s1", "priority": 0, "sort_order": 0}]
-            return [{"id": "i2", "identifier": "B-2", "title": "two", "state_id": "s2", "priority": 0, "sort_order": 0}]
+                return [
+                    {
+                        "id": "i1",
+                        "identifier": "A-1",
+                        "title": "one",
+                        "state_id": "s1",
+                        "priority": 0,
+                        "sort_order": 0,
+                    }
+                ]
+            return [
+                {
+                    "id": "i2",
+                    "identifier": "B-2",
+                    "title": "two",
+                    "state_id": "s2",
+                    "priority": 0,
+                    "sort_order": 0,
+                }
+            ]
 
         ctx.linear_issue_repo.list_by_project.side_effect = _by_project
 

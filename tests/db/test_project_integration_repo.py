@@ -135,9 +135,7 @@ class TestListByType:
         assert db.last_args == ("proj-1", "github")
 
     @pytest.mark.asyncio
-    async def test_empty(
-        self, repo: ProjectIntegrationRepository, db: FakeDatabasePool
-    ) -> None:
+    async def test_empty(self, repo: ProjectIntegrationRepository, db: FakeDatabasePool) -> None:
         db.set_rows([])
         assert await repo.list_by_type("proj-1", "slack") == []
 

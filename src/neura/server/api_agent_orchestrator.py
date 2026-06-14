@@ -556,9 +556,7 @@ async def get_project_board(
                     await issue_repo.list_summaries_by_project(linear_project_id, limit=limit)
                 )
             else:
-                issue_rows.extend(
-                    await issue_repo.list_by_project(linear_project_id, limit=limit)
-                )
+                issue_rows.extend(await issue_repo.list_by_project(linear_project_id, limit=limit))
         elif linear_team_id:
             if summary and hasattr(issue_repo, "list_summaries_by_team"):
                 issue_rows.extend(

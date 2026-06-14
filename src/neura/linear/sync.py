@@ -48,9 +48,7 @@ class LinearSyncService:
         Returns the total number of issues synced across all bindings.
         """
         if bindings is None:
-            bindings = [
-                (project.get("linear_project_id", ""), project.get("linear_team_id", ""))
-            ]
+            bindings = [(project.get("linear_project_id", ""), project.get("linear_team_id", ""))]
         total = 0
         for linear_project_id, team_id in bindings:
             total += await self._sync_binding(

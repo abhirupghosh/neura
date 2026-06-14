@@ -470,18 +470,14 @@ class TestAddIntegration:
         assert response.status_code == 201
         assert response.json()["integration_type"] == "linear"
 
-    def test_slack_binding_returns_201(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
+    def test_slack_binding_returns_201(self, client: TestClient, mock_ctx: MockContext) -> None:
         """A slack channel binding is accepted (new integration type)."""
         mock_ctx.project_repo.get.return_value = _project_row()
         mock_ctx.project_integration_repo.create.return_value = {
             "id": "int-slack",
             "project_id": "p-1",
             "integration_type": "slack",
-            "config": json.dumps(
-                {"type": "slack", "channel_id": "C123", "channel_name": "eng"}
-            ),
+            "config": json.dumps({"type": "slack", "channel_id": "C123", "channel_name": "eng"}),
         }
 
         response = client.post(

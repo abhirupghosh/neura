@@ -423,9 +423,7 @@ class _MultiRepoIntegrationRepo:
                 "id": f"g{i}",
                 "project_id": project_id,
                 "integration_type": "github",
-                "config": json.dumps(
-                    {"type": "github", "repo_full_name": name, "repo_id": i + 1}
-                ),
+                "config": json.dumps({"type": "github", "repo_full_name": name, "repo_id": i + 1}),
             }
             for i, name in enumerate(self._repos)
         ]
@@ -435,9 +433,7 @@ class TestSyncProjectFanOut:
     """Multi-binding (ADR 0026): sync_project walks every linked repo."""
 
     @respx.mock
-    async def test_sync_project_fans_out_over_all_repos(
-        self, github_client: GitHubClient
-    ) -> None:
+    async def test_sync_project_fans_out_over_all_repos(self, github_client: GitHubClient) -> None:
         for repo_name in ("o/a", "o/b"):
             respx.get(f"https://api.github.com/repos/{repo_name}/pulls").mock(
                 return_value=httpx.Response(200, json=[])

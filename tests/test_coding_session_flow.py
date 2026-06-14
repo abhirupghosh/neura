@@ -216,9 +216,7 @@ class _FakeIntRepoForDispatch:
                 "id": f"g{i}",
                 "project_id": project_id,
                 "integration_type": "github",
-                "config": json.dumps(
-                    {"type": "github", "repo_full_name": name, "repo_id": i + 1}
-                ),
+                "config": json.dumps({"type": "github", "repo_full_name": name, "repo_id": i + 1}),
             }
             for i, name in enumerate(self._github_repos)
         ]
@@ -313,6 +311,5 @@ class TestRepoSelection:
         result = await flow.execute(event, ctx)
         assert result.success is True
         assert (
-            repo.create_session.await_args.kwargs["repo_full_name"]
-            == "abhirupghosh/neura"
+            repo.create_session.await_args.kwargs["repo_full_name"] == "abhirupghosh/neura"
         )
