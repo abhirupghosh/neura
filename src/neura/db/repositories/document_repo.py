@@ -39,7 +39,16 @@ def _json_or_default(value: dict[str, Any] | None) -> str:
 
 
 def _decode(row: dict) -> dict:
-    """Coerce JSONB metadata to a dict (asyncpg may hand back a JSON string)."""
+    """Normalize a raw DB row for serialization.
+
+    * ``id`` is a Postgres ``UUID`` — asyncpg hands it back as a ``uuid.UUID``
+      object, but the API/MCP serializers expect a ``str``, so stringify it.
+    * JSONB ``metadata`` may arrive as a JSON string (depending on codec) — coerce
+      it to a dict.
+    """
+    doc_id = row.get("id")
+    if doc_id is not None and not isinstance(doc_id, str):
+        row["id"] = str(doc_id)
     metadata = row.get("metadata")
     if isinstance(metadata, str):
         try:

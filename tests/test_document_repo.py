@@ -62,6 +62,17 @@ class TestDecode:
     def test_invalid_json_string_becomes_empty_dict(self) -> None:
         assert _decode({"metadata": "{not json"})["metadata"] == {}
 
+    def test_uuid_id_stringified(self) -> None:
+        # Regression (caught by live E2E): asyncpg returns the UUID PK as a
+        # uuid.UUID, but DocumentResponse.id is a str — _decode must stringify.
+        doc_id = uuid.uuid4()
+        row = _decode({"id": doc_id, "metadata": None})
+        assert row["id"] == str(doc_id)
+        assert isinstance(row["id"], str)
+
+    def test_str_id_passthrough(self) -> None:
+        assert _decode({"id": "abc", "metadata": None})["id"] == "abc"
+
     def test_json_or_default_none(self) -> None:
         assert _json_or_default(None) == "{}"
 
