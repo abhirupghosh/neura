@@ -119,7 +119,9 @@ class TestMakeStorageKey:
 class TestShareUrl:
     def test_public_uses_public_docs_base(self) -> None:
         row = {"visibility": "public", "share_token": "tok123"}
-        url = share_url(row, public_docs_base="https://share.neura.abhirupghosh.com", app_base="https://app.x")
+        url = share_url(
+            row, public_docs_base="https://share.neura.abhirupghosh.com", app_base="https://app.x"
+        )
         assert url == "https://share.neura.abhirupghosh.com/tok123"
 
     def test_public_strips_trailing_slash(self) -> None:
