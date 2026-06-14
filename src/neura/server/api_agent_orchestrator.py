@@ -336,6 +336,31 @@ def _get_user_repo(request: Request) -> Any | None:
     return getattr(ctx, "user_repo", None) if ctx else None
 
 
+async def _resolve_linear_scopes(
+    request: Request,
+    project: dict[str, Any],
+) -> list[tuple[str, str]]:
+    """Every (linear_project_id, linear_team_id) bound to a project.
+
+    Multi-binding (ADR 0026): reads the canonical ``project_integrations``
+    rows, falling back to the project row's legacy single-value columns.
+    """
+    ctx = getattr(request.app.state, "ctx", None)
+    int_repo = getattr(ctx, "project_integration_repo", None) if ctx else None
+    if int_repo is not None:
+        from neura.projects.integrations import list_linear_integrations
+
+        cfgs = await list_linear_integrations(int_repo, project.get("project_id", ""))
+        scopes = [(c.linear_project_id, c.linear_team_id) for c in cfgs]
+        if scopes:
+            return scopes
+    legacy_project = project.get("linear_project_id") or ""
+    legacy_team = project.get("linear_team_id") or ""
+    if legacy_project or legacy_team:
+        return [(legacy_project, legacy_team)]
+    return []
+
+
 async def _get_orchestrator_pool(request: Request) -> asyncpg.Pool:
     """Return the agent-orchestrator asyncpg pool.
 
@@ -520,24 +545,27 @@ async def get_project_board(
     if not project:
         raise HTTPException(404, "Project not found")
 
-    linear_project_id = project.get("linear_project_id") or ""
-    linear_team_id = project.get("linear_team_id") or ""
+    # Multi-binding (ADR 0026): pool issues across every linked Linear scope.
+    scopes = await _resolve_linear_scopes(request, project)
     summary = view == "summary"
-    if linear_project_id:
-        if summary and hasattr(issue_repo, "list_summaries_by_project"):
-            issue_rows = await issue_repo.list_summaries_by_project(
-                linear_project_id,
-                limit=limit,
-            )
-        else:
-            issue_rows = await issue_repo.list_by_project(linear_project_id, limit=limit)
-    elif linear_team_id:
-        if summary and hasattr(issue_repo, "list_summaries_by_team"):
-            issue_rows = await issue_repo.list_summaries_by_team(linear_team_id, limit=limit)
-        else:
-            issue_rows = await issue_repo.list_by_team(linear_team_id, limit=limit)
-    else:
-        issue_rows = []
+    issue_rows: list[dict] = []
+    for linear_project_id, linear_team_id in scopes:
+        if linear_project_id:
+            if summary and hasattr(issue_repo, "list_summaries_by_project"):
+                issue_rows.extend(
+                    await issue_repo.list_summaries_by_project(linear_project_id, limit=limit)
+                )
+            else:
+                issue_rows.extend(
+                    await issue_repo.list_by_project(linear_project_id, limit=limit)
+                )
+        elif linear_team_id:
+            if summary and hasattr(issue_repo, "list_summaries_by_team"):
+                issue_rows.extend(
+                    await issue_repo.list_summaries_by_team(linear_team_id, limit=limit)
+                )
+            else:
+                issue_rows.extend(await issue_repo.list_by_team(linear_team_id, limit=limit))
 
     issues = [_issue_row_to_lite(r) for r in issue_rows]
     if summary:

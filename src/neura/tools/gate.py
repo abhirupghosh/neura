@@ -110,9 +110,19 @@ class ProjectToolGate:
 
     def __init__(self, project_context: ProjectContext) -> None:
         self._ctx = project_context
-        # Pre-compute which integration types are bound
-        self._has_linear = bool(self._ctx.linear_project_id)
-        self._has_github = bool(self._ctx.github_repo_full_name)
+        # Pre-compute which integration types are bound. Multi-binding
+        # (ADR 0026): a project may have N linear / github bindings — the
+        # presence check and the scope allow-set span ALL of them.
+        self._linear_project_ids = set(project_context.linear_project_ids()) or (
+            {project_context.linear_project_id} if project_context.linear_project_id else set()
+        )
+        self._github_repo_names = set(project_context.github_repo_names) or (
+            {project_context.github_repo_full_name}
+            if project_context.github_repo_full_name
+            else set()
+        )
+        self._has_linear = bool(self._linear_project_ids)
+        self._has_github = bool(self._github_repo_names)
         self._has_notion = bool(self._ctx.notion_root_page_id)
         self._has_repos = bool(self._ctx.repo_bindings)
 
@@ -221,13 +231,13 @@ class ProjectToolGate:
         """Check Linear tool arguments against project scope."""
         project_id = tool_args.get("project") or tool_args.get("projectId") or ""
 
-        if project_id and project_id != self._ctx.linear_project_id:
+        if project_id and project_id not in self._linear_project_ids:
+            allowed = ", ".join(sorted(self._linear_project_ids)) or "(none)"
             return GateResult(
                 allowed=False,
                 reason=(
-                    f"Linear project '{project_id}' does not match "
-                    f"project scope '{self._ctx.linear_project_id}'. "
-                    "Cross-project access denied."
+                    f"Linear project '{project_id}' is not among the project's "
+                    f"bound Linear projects [{allowed}]. Cross-project access denied."
                 ),
                 tool_name=tool_name,
             )
@@ -244,13 +254,13 @@ class ProjectToolGate:
         repo = tool_args.get("repo", "")
         if owner and repo:
             full_name = f"{owner}/{repo}"
-            if full_name != self._ctx.github_repo_full_name:
+            if full_name not in self._github_repo_names:
+                allowed = ", ".join(sorted(self._github_repo_names)) or "(none)"
                 return GateResult(
                     allowed=False,
                     reason=(
-                        f"GitHub repo '{full_name}' does not match "
-                        f"project scope '{self._ctx.github_repo_full_name}'. "
-                        "Cross-project access denied."
+                        f"GitHub repo '{full_name}' is not among the project's "
+                        f"bound repos [{allowed}]. Cross-project access denied."
                     ),
                     tool_name=tool_name,
                 )

@@ -36,21 +36,42 @@ class LinearSyncService:
         *,
         project: dict[str, Any],
         client: LinearGraphQLClient,
+        bindings: list[tuple[str, str]] | None = None,
     ) -> int:
-        """Sync all issues and workflow states for a project from Linear API.
+        """Sync issues + workflow states for a project from the Linear API.
 
-        Args:
-            project: Project dict with linear_project_id, linear_team_id.
-            client: Authenticated LinearGraphQLClient.
+        Multi-binding (ADR 0026): pass ``bindings`` as a list of
+        ``(linear_project_id, linear_team_id)`` pairs to sync EVERY linked
+        Linear project/team. When ``bindings`` is omitted, falls back to the
+        single binding on the ``project`` dict's legacy columns (back-compat).
 
-        Returns:
-            Number of issues synced.
+        Returns the total number of issues synced across all bindings.
         """
-        team_id = project.get("linear_team_id", "")
-        linear_project_id = project.get("linear_project_id", "")
+        if bindings is None:
+            bindings = [
+                (project.get("linear_project_id", ""), project.get("linear_team_id", ""))
+            ]
+        total = 0
+        for linear_project_id, team_id in bindings:
+            total += await self._sync_binding(
+                linear_project_id=linear_project_id,
+                team_id=team_id,
+                client=client,
+                project_id=project.get("project_id"),
+            )
+        return total
 
+    async def _sync_binding(
+        self,
+        *,
+        linear_project_id: str,
+        team_id: str,
+        client: LinearGraphQLClient,
+        project_id: str | None = None,
+    ) -> int:
+        """Sync a single (linear_project_id, team_id) binding. Returns count."""
         if not team_id:
-            logger.warning("linear.sync_no_team_id", project_id=project.get("project_id"))
+            logger.warning("linear.sync_no_team_id", project_id=project_id)
             return 0
 
         logger.info(
