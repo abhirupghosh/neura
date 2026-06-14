@@ -279,7 +279,9 @@ async def _get_linear_client(request: Request) -> Any:  # noqa: ARG001 — kept 
     if not api_key:
         raise HTTPException(503, "Linear is not configured (LINEAR_API_KEY missing)")
 
-    return LinearGraphQLClient(api_key)
+    # Personal API keys must be sent raw (no "Bearer" prefix) — only OAuth tokens
+    # use Bearer. See the matching note in api_projects._get_linear_client.
+    return LinearGraphQLClient(api_key, authorization_scheme="raw")
 
 
 @linear_router.get("/teams", response_model=list[LinearTeamResponse])

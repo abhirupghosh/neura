@@ -194,7 +194,11 @@ async def _get_linear_client(request: Request) -> Any:  # noqa: ARG001 — kept 
     if not api_key:
         raise HTTPException(503, "Linear is not configured (LINEAR_API_KEY missing)")
 
-    return LinearGraphQLClient(api_key)
+    # Linear personal API keys go in the Authorization header *raw* (no "Bearer"
+    # prefix); only OAuth access tokens use Bearer. Passing the bearer scheme here
+    # makes Linear reject the request with INPUT_ERROR (regressed in #225 when
+    # per-user OAuth was dropped in favour of LINEAR_API_KEY).
+    return LinearGraphQLClient(api_key, authorization_scheme="raw")
 
 
 def _extract_team_ids(project: dict[str, Any]) -> list[str]:

@@ -209,6 +209,22 @@ class TestLinearClientAuth:
             response = client.get("/api/linear/teams")
         assert response.status_code == 503
 
+    async def test_client_sends_api_key_without_bearer_prefix(self) -> None:
+        """Personal API keys must go in the Authorization header raw — Linear
+        rejects ``Bearer <api_key>`` with INPUT_ERROR (regression guard for #225).
+        """
+        from neura.server.api_linear import _get_linear_client
+
+        with patch(
+            "neura.config.get_settings",
+            return_value=_make_settings(LINEAR_API_KEY="lin_api_test"),
+        ):
+            linear_client = await _get_linear_client(request=None)  # request unused
+        try:
+            assert linear_client._client.headers["Authorization"] == "lin_api_test"
+        finally:
+            await linear_client.close()
+
 
 class TestBoard:
     def test_board_no_team(self, client: TestClient, mock_ctx: MockContext) -> None:
