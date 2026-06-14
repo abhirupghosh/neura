@@ -797,7 +797,11 @@ function GitHubRepoStep({
             />
           </div>
 
-          <ScrollArea className="h-48 overflow-hidden rounded-md border">
+          {/* Radix wraps the viewport content in a display:table element, which
+              defeats `truncate`/`min-w-0` on the rows — long repo descriptions
+              then push the dialog past max-w-2xl. Force that wrapper to block so
+              truncation works and the width stays bounded. */}
+          <ScrollArea className="h-48 overflow-hidden rounded-md border [&_[data-slot=scroll-area-viewport]>div]:!block">
             {filteredRepos.length === 0 ? (
               <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
                 {repoSearch

@@ -939,3 +939,22 @@ class TestListProjectTasks:
         mock_ctx.project_repo.get.return_value = None
         response = client.get("/api/projects/nonexistent/tasks")
         assert response.status_code == 404
+
+
+class TestProjectsLinearClientAuth:
+    async def test_client_sends_api_key_without_bearer_prefix(self) -> None:
+        """Linear binding during project creation must send the personal API key
+        raw — ``Bearer <api_key>`` is rejected with INPUT_ERROR (regression guard
+        for the create-project 500 introduced in #225).
+        """
+        from neura.server.api_projects import _get_linear_client
+
+        with patch(
+            "neura.config.get_settings",
+            return_value=_make_settings(LINEAR_API_KEY="lin_api_test"),
+        ):
+            linear_client = await _get_linear_client(request=None)  # request unused
+        try:
+            assert linear_client._client.headers["Authorization"] == "lin_api_test"
+        finally:
+            await linear_client.close()
