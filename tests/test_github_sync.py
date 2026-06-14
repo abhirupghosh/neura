@@ -86,16 +86,22 @@ class _FakeIntegrationRepo:
         self._github_config = github_config
 
     async def get_by_type(self, project_id: str, integration_type: str) -> dict[str, Any] | None:
+        rows = await self.list_by_type(project_id, integration_type)
+        return rows[0] if rows else None
+
+    async def list_by_type(self, project_id: str, integration_type: str) -> list[dict[str, Any]]:
         if integration_type != "github" or self._github_config is None:
-            return None
+            return []
         import json
 
-        return {
-            "id": "int-1",
-            "project_id": project_id,
-            "integration_type": "github",
-            "config": json.dumps(self._github_config),
-        }
+        return [
+            {
+                "id": "int-1",
+                "project_id": project_id,
+                "integration_type": "github",
+                "config": json.dumps(self._github_config),
+            }
+        ]
 
 
 # ----------------------------------------------------------------------

@@ -450,10 +450,14 @@ class TestAddIntegration:
         data = response.json()
         assert data["integration_type"] == "github"
 
-    def test_duplicate_type_returns_409(self, client: TestClient, mock_ctx: MockContext) -> None:
-        """Adding a duplicate integration type returns 409."""
+    def test_second_of_same_type_returns_201(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        """Multi-binding (ADR 0026): adding a 2nd linear binding now succeeds."""
         mock_ctx.project_repo.get.return_value = _project_row()
+        # A linear binding already exists, but a second is allowed.
         mock_ctx.project_integration_repo.get_by_type.return_value = _integration_row()
+        mock_ctx.project_integration_repo.create.return_value = _integration_row(id="int-2")
 
         response = client.post(
             "/api/projects/p-1/integrations",
@@ -463,7 +467,29 @@ class TestAddIntegration:
                 "linear_team_id": "lt-2",
             },
         )
-        assert response.status_code == 409
+        assert response.status_code == 201
+        assert response.json()["integration_type"] == "linear"
+
+    def test_slack_binding_returns_201(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        """A slack channel binding is accepted (new integration type)."""
+        mock_ctx.project_repo.get.return_value = _project_row()
+        mock_ctx.project_integration_repo.create.return_value = {
+            "id": "int-slack",
+            "project_id": "p-1",
+            "integration_type": "slack",
+            "config": json.dumps(
+                {"type": "slack", "channel_id": "C123", "channel_name": "eng"}
+            ),
+        }
+
+        response = client.post(
+            "/api/projects/p-1/integrations",
+            json={"type": "slack", "channel_id": "C123", "channel_name": "eng", "label": "Eng"},
+        )
+        assert response.status_code == 201
+        assert response.json()["integration_type"] == "slack"
 
     def test_project_not_found_returns_404(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Adding integration to nonexistent project returns 404."""
@@ -565,21 +591,21 @@ class TestDeleteIntegration:
         assert response.status_code == 204
         mock_ctx.project_integration_repo.delete.assert_called_once_with("int-1")
 
-    def test_last_linear_returns_400(self, client: TestClient, mock_ctx: MockContext) -> None:
-        """Cannot delete the last linear integration."""
+    def test_last_linear_now_deletes(self, client: TestClient, mock_ctx: MockContext) -> None:
+        """Multi-binding (ADR 0026): deleting the last linear binding is allowed."""
         mock_ctx.project_repo.get.return_value = _project_row()
         mock_ctx.project_integration_repo.get_by_id.return_value = _integration_row()
-        # Only one linear integration
+        # Only one linear integration — no longer guarded.
         mock_ctx.project_integration_repo.get_by_project.return_value = [
             _integration_row(id="int-1"),
             _github_integration_row(id="int-2"),
         ]
         response = client.delete("/api/projects/p-1/integrations/int-1")
-        assert response.status_code == 400
-        assert "last" in response.json()["detail"].lower()
+        assert response.status_code == 204
+        mock_ctx.project_integration_repo.delete.assert_called_once_with("int-1")
 
-    def test_last_github_returns_400(self, client: TestClient, mock_ctx: MockContext) -> None:
-        """Cannot delete the last github integration."""
+    def test_last_github_now_deletes(self, client: TestClient, mock_ctx: MockContext) -> None:
+        """Multi-binding (ADR 0026): deleting the last github binding is allowed."""
         mock_ctx.project_repo.get.return_value = _project_row()
         mock_ctx.project_integration_repo.get_by_id.return_value = _github_integration_row()
         mock_ctx.project_integration_repo.get_by_project.return_value = [
@@ -587,7 +613,8 @@ class TestDeleteIntegration:
             _github_integration_row(id="int-2"),
         ]
         response = client.delete("/api/projects/p-1/integrations/int-2")
-        assert response.status_code == 400
+        assert response.status_code == 204
+        mock_ctx.project_integration_repo.delete.assert_called_once_with("int-2")
 
     def test_not_found_returns_404(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Deleting a nonexistent integration returns 404."""

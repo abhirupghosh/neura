@@ -495,6 +495,8 @@ class TestIssueList:
         assert data["page"] == 2
         assert data["next_cursor"] == "4"
         assert data["items"][0]["description"] == "Heavy auth description"
+        # Single binding (the common case): offset/limit pushed straight to
+        # the repo. Multi-binding pooling is exercised in the new fan-out tests.
         mock_ctx.linear_issue_repo.list_filtered.assert_awaited_once_with(
             project_id="lp1",
             team_id=None,

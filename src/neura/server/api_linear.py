@@ -774,12 +774,26 @@ async def list_issues(
 
     summary = view == "summary"
     has_linear_scope = bool(scope_args)
-    if has_linear_scope:
+    if not has_linear_scope:
+        issues = []
+    elif len(scope_args) == 1:
+        # Single binding (common case): push offset/limit straight to the repo
+        # — exact pagination, no in-app slicing.
+        list_method = issue_repo.list_filtered_summaries if summary else issue_repo.list_filtered
+        sa = scope_args[0]
+        issues = await list_method(
+            project_id=sa["project_id"],
+            team_id=sa["team_id"],
+            state_id=state_id,
+            q=search_q,
+            limit=effective_limit,
+            offset=offset,
+        )
+    else:
+        # Multi-binding: over-fetch each scope at offset 0, pool, then slice.
         list_method = issue_repo.list_filtered_summaries if summary else issue_repo.list_filtered
         pooled: list[dict] = []
         for sa in scope_args:
-            # Over-fetch per scope (offset+limit) so the merged slice below is
-            # correct; a single binding is the common case and is exact.
             fetch_limit = (offset + effective_limit) if effective_limit is not None else None
             pooled.extend(
                 await list_method(
@@ -794,8 +808,6 @@ async def list_issues(
         issues = (
             pooled[offset : offset + effective_limit] if effective_limit is not None else pooled
         )
-    else:
-        issues = []
 
     responses = (
         [_issue_row_to_summary_response(i) for i in issues]
