@@ -1,6 +1,6 @@
 """Allow multiple project_integrations rows per (project_id, integration_type).
 
-Revision ID: 058_project_integrations_multi_binding
+Revision ID: 058_multi_binding_integrations
 Revises: 057_hosted_documents
 Create Date: 2026-06-14
 
@@ -47,7 +47,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "058_project_integrations_multi_binding"
+revision = "058_multi_binding_integrations"
 down_revision = "057_hosted_documents"
 branch_labels = None
 depends_on = None
