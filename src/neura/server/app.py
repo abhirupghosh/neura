@@ -390,6 +390,10 @@ async def _dispatch_linear_flow(ctx: Any | None, event: NormalizedEvent) -> None
     flow_context: dict[str, Any] = {
         "code_session_repo": code_session_repo,
         "queue_manager": queue_manager,
+        # Optional: lets CodingSessionFlow resolve which linked repo to target
+        # for the issue's project (multi-binding, ADR 0026).
+        "project_repo": getattr(ctx, "project_repo", None),
+        "project_integration_repo": getattr(ctx, "project_integration_repo", None),
     }
 
     try:

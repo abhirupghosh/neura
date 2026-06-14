@@ -37,6 +37,10 @@ logger = structlog.get_logger(__name__)
 _TRIGGER_ACTIONS = frozenset({"create", "update"})
 
 
+class _AmbiguousRepoError(Exception):
+    """Raised when a project links multiple repos and none was selected."""
+
+
 class CodingSessionFlow(FlowDefinition):
     """Flow that dispatches an assigned/labelled Linear issue to a Modal sandbox."""
 
@@ -140,8 +144,23 @@ class CodingSessionFlow(FlowDefinition):
 
         linear_issue_id = str(event.payload.get("id") or event.issue_id or "").strip() or None
         actor_user_id = self._resolve_actor_user_id(event, settings)
-        repo_full_name = settings.CODING_HARNESS_DEFAULT_REPO
         prompt = self._build_prompt(event)
+
+        # Multi-binding (ADR 0026): resolve which linked repo to target. The
+        # caller may pin a repo via context["repo_full_name"]; otherwise we
+        # look up the issue's project bindings. With exactly one bound repo we
+        # use it; with several (and no explicit pick) we surface a clear error
+        # rather than guessing. Falls back to the global default repo only
+        # when no project binding can be resolved.
+        try:
+            repo_full_name = await self._resolve_target_repo(event, context, settings)
+        except _AmbiguousRepoError as exc:
+            return FlowResult(
+                success=False,
+                output="",
+                duration_seconds=time.monotonic() - start,
+                error=str(exc),
+            )
 
         logger.info(
             "coding_session.dispatch.start",
@@ -216,6 +235,67 @@ class CodingSessionFlow(FlowDefinition):
             output=f"Dispatched coding session {session_id} for {issue_ref}",
             duration_seconds=elapsed,
         )
+
+    async def _resolve_target_repo(
+        self,
+        event: NormalizedEvent,
+        context: dict[str, Any],
+        settings: Settings,
+    ) -> str:
+        """Pick the GitHub repo to dispatch the session to.
+
+        Resolution order:
+
+        1. An explicit ``context["repo_full_name"]`` (caller's choice) wins.
+        2. The issue's Neura project bindings: 0 → fall through to default,
+           1 → use it, N → raise :class:`_AmbiguousRepoError`.
+        3. ``settings.CODING_HARNESS_DEFAULT_REPO``.
+        """
+        explicit = str(context.get("repo_full_name") or "").strip()
+        if explicit:
+            return explicit
+
+        project_repo = context.get("project_repo")
+        int_repo = context.get("project_integration_repo")
+        linear_project_id = self._extract_linear_project_id(event)
+        if project_repo is not None and int_repo is not None and linear_project_id:
+            neura_project_id = await self._neura_project_for_linear(int_repo, linear_project_id)
+            if neura_project_id:
+                from neura.projects.integrations import list_github_integrations
+
+                cfgs = await list_github_integrations(int_repo, neura_project_id)
+                repos = [c.repo_full_name for c in cfgs if c.repo_full_name]
+                if len(repos) == 1:
+                    return repos[0]
+                if len(repos) > 1:
+                    raise _AmbiguousRepoError(
+                        f"Project {neura_project_id} links {len(repos)} GitHub repos "
+                        f"({', '.join(repos)}); none was selected for the coding "
+                        "session. Specify repo_full_name to disambiguate."
+                    )
+
+        return settings.CODING_HARNESS_DEFAULT_REPO
+
+    @staticmethod
+    def _extract_linear_project_id(event: NormalizedEvent) -> str:
+        """Best-effort pull of the Linear project id from the issue payload."""
+        project = event.payload.get("project") or {}
+        if isinstance(project, dict):
+            pid = str(project.get("id") or "").strip()
+            if pid:
+                return pid
+        return str(event.payload.get("project_id") or "").strip()
+
+    @staticmethod
+    async def _neura_project_for_linear(int_repo: Any, linear_project_id: str) -> str | None:
+        """Map a Linear project id back to its Neura project via integrations."""
+        rows = await int_repo._execute(  # noqa: SLF001 — same repo family pattern
+            "SELECT project_id FROM project_integrations "
+            "WHERE integration_type = %s AND config->>'linear_project_id' = %s "
+            "ORDER BY created_at LIMIT 1",
+            ("linear", linear_project_id),
+        )
+        return rows[0]["project_id"] if rows else None
 
     @staticmethod
     def _resolve_actor_user_id(event: NormalizedEvent, settings: Settings) -> str:
