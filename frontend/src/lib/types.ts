@@ -416,9 +416,34 @@ export interface CLIOutputEvent {
 }
 
 // ---------- Project Integrations ----------
+//
+// MULTI-BINDING CONTRACT (ADR 0026) — read this before building settings UI.
+//
+// A project binds to N integrations of EACH type with full fan-out and NO
+// "primary" binding:
+//   • N GitHub repos        (integration_type "github")
+//   • N Linear projects/teams (integration_type "linear")
+//   • N Notion workspaces    (integration_type "notion")
+//   • N Slack channels       (integration_type "slack")
+//
+// Each binding is one `ProjectIntegration` row, independently addressable by
+// `id` for PATCH/DELETE. `Project.integrations` is the canonical flat list;
+// `Project.integrations_by_type` is a convenience grouping (same objects,
+// bucketed by type, in created_at order). There is no per-type cap and no
+// "cannot delete the last one" rule — a project may have zero bindings of a
+// type. The legacy top-level `Project.linear_project_id` / `linear_team_id`
+// fields are DEPRECATED mirrors of the FIRST linear binding; do not write new
+// UI against them — read `integrations` / `integrations_by_type`.
+//
+// To create a project with bindings, send LISTS (see CreateProjectInput in
+// api.ts): github_repos, linear_bindings, notion_workspaces, slack_channels.
+// To add one binding later, POST AddIntegrationInput. Every binding may carry
+// an optional human `label` (falls back to the natural identifier when empty).
+
+export type IntegrationType = "linear" | "github" | "notion" | "slack";
 
 export interface IntegrationConfig {
-  type: "linear" | "github" | "notion";
+  type: IntegrationType;
 }
 
 export interface LinearIntegrationConfig extends IntegrationConfig {
@@ -441,13 +466,26 @@ export interface NotionIntegrationConfig extends IntegrationConfig {
   notion_token?: string;
 }
 
+export interface SlackIntegrationConfig extends IntegrationConfig {
+  type: "slack";
+  channel_id: string;
+  channel_name: string;
+}
+
+export type AnyIntegrationConfig =
+  | LinearIntegrationConfig
+  | GitHubIntegrationConfig
+  | NotionIntegrationConfig
+  | SlackIntegrationConfig;
+
 export interface ProjectIntegration {
   id: string;
-  integration_type: string;
-  config:
-    | LinearIntegrationConfig
-    | GitHubIntegrationConfig
-    | NotionIntegrationConfig;
+  /** Owning project id (present on every binding row). */
+  project_id: string;
+  integration_type: IntegrationType | string;
+  /** Optional per-binding display name; falls back to the config identifier. */
+  label: string | null;
+  config: AnyIntegrationConfig;
   created_at: string | null;
   updated_at: string | null;
 }
@@ -457,11 +495,16 @@ export interface Project {
   project_slug: string;
   name: string;
   description: string;
+  /** @deprecated mirror of the first linear binding — read `integrations`. */
   linear_project_id: string;
+  /** @deprecated mirror of the first linear binding — read `integrations`. */
   linear_team_id: string;
   workspace_root: string;
   branch_name: string;
+  /** Canonical flat list of every binding, any type. */
   integrations: ProjectIntegration[];
+  /** Same bindings grouped by type (created_at order). Convenience for the UI. */
+  integrations_by_type: Partial<Record<IntegrationType, ProjectIntegration[]>>;
   created_at: string | null;
   updated_at: string | null;
 }

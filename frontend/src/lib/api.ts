@@ -777,10 +777,58 @@ export async function getProject(id: string): Promise<Project> {
   return apiFetch<Project>(`/api/projects/${id}`);
 }
 
-export async function createProject(data: {
+// ---------- Multi-binding project create inputs (ADR 0026) ----------
+//
+// Send LISTS — every entry becomes its own binding, no "primary", full
+// fan-out. The legacy single-value fields are still accepted as back-compat
+// shims (folded in as one extra binding) but new UI should use the lists.
+
+/** One GitHub repo binding in a create request. */
+export interface GitHubBindingInput {
+  repo_full_name: string;
+  repo_id: number;
+  default_branch?: string;
+  label?: string;
+}
+
+/** One Linear binding in a create request. */
+export interface LinearBindingInput {
+  /** "attach" binds an existing project; "create" mints a new one on the team. */
+  binding_mode?: "attach" | "create";
+  linear_project_id?: string;
+  linear_project_name?: string;
+  linear_project_description?: string;
+  linear_team_id?: string;
+  label?: string;
+}
+
+/** One Notion workspace binding in a create request. */
+export interface NotionBindingInput {
+  workspace_id: string;
+  workspace_name?: string;
+  notion_token: string;
+  label?: string;
+}
+
+/** One Slack channel binding in a create request. */
+export interface SlackBindingInput {
+  channel_id: string;
+  channel_name?: string;
+  label?: string;
+}
+
+export interface CreateProjectInput {
   project_slug: string;
   name?: string;
   description?: string;
+  // Canonical list-based bindings (multi-binding).
+  github_repos?: GitHubBindingInput[];
+  linear_bindings?: LinearBindingInput[];
+  notion_workspaces?: NotionBindingInput[];
+  slack_channels?: SlackBindingInput[];
+  workspace_root?: string;
+  branch_name?: string;
+  // Legacy single-binding shims (back-compat; prefer the lists above).
   linear_binding_mode?: "none" | "attach" | "create";
   linear_project_id?: string;
   linear_project_name?: string;
@@ -789,7 +837,9 @@ export async function createProject(data: {
   github_repo_full_name?: string;
   github_repo_id?: number;
   github_default_branch?: string;
-}): Promise<Project> {
+}
+
+export async function createProject(data: CreateProjectInput): Promise<Project> {
   return apiFetch<Project>("/api/projects/", {
     method: "POST",
     body: JSON.stringify(data),
@@ -855,22 +905,43 @@ export async function listIntegrations(
   );
 }
 
+/**
+ * Add ONE integration binding to a project (multi-binding, ADR 0026).
+ *
+ * Adding a second binding of the same type is allowed — there is no
+ * one-per-type rejection. `label` is an optional per-binding display name.
+ */
+export type AddIntegrationInput =
+  | {
+      type: "linear";
+      linear_project_id: string;
+      linear_team_id: string;
+      label?: string;
+    }
+  | {
+      type: "github";
+      repo_full_name: string;
+      repo_id: number;
+      default_branch?: string;
+      label?: string;
+    }
+  | {
+      type: "notion";
+      workspace_id: string;
+      workspace_name?: string;
+      notion_token: string;
+      label?: string;
+    }
+  | {
+      type: "slack";
+      channel_id: string;
+      channel_name?: string;
+      label?: string;
+    };
+
 export async function addIntegration(
   projectId: string,
-  data:
-    | { type: "linear"; linear_project_id: string; linear_team_id: string }
-    | {
-        type: "github";
-        repo_full_name: string;
-        repo_id: number;
-        default_branch?: string;
-      }
-    | {
-        type: "notion";
-        workspace_id: string;
-        workspace_name?: string;
-        notion_token: string;
-      }
+  data: AddIntegrationInput
 ): Promise<ProjectIntegration> {
   return apiFetch<ProjectIntegration>(
     `/api/projects/${projectId}/integrations`,
