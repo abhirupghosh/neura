@@ -101,6 +101,13 @@ class S3Storage:
             public_url=public_url,
         )
 
+    async def download(self, storage_key: str) -> bytes:
+        """Fetch an object's bytes. Used to render hosted documents server-side."""
+        async with self._client() as s3:
+            response = await s3.get_object(Bucket=self._bucket, Key=storage_key)
+            async with response["Body"] as stream:
+                return await stream.read()
+
     async def delete(self, storage_key: str) -> None:
         async with self._client() as s3:
             await s3.delete_object(Bucket=self._bucket, Key=storage_key)

@@ -27,6 +27,7 @@ from neura.db.telemetry_pool import (
 from neura.design_system import router as design_system_router
 from neura.design_system.mcp_server import register_design_system_mcp
 from neura.design_system.pool import close_pool as close_design_system_pool
+from neura.documents.mcp import register_docs_mcp
 from neura.server.api import api_router
 from neura.server.api_agent_orchestrator import agent_orchestrator_router
 from neura.server.api_artifacts import artifact_router
@@ -35,6 +36,7 @@ from neura.server.api_browser_tests import browser_test_router
 from neura.server.api_chats import chat_router
 from neura.server.api_codex_credentials import codex_credentials_router
 from neura.server.api_database_views import database_view_router
+from neura.server.api_documents import document_router
 from neura.server.api_files import file_router
 from neura.server.api_github import github_project_router, github_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
@@ -110,6 +112,7 @@ def create_app() -> FastAPI:
     application.include_router(api_router)
     application.include_router(artifact_router)
     application.include_router(file_router)
+    application.include_router(document_router)
     application.include_router(chat_router)
     application.include_router(codex_credentials_router)
     application.include_router(database_view_router)
@@ -236,6 +239,13 @@ def create_app() -> FastAPI:
     # reuses ``app.state.ctx.db_pool`` at call time. These tools double as
     # the brief reply-to-act grants (spec §Brief = Automation).
     register_todo_mcp(application)
+
+    # Hosted-documents MCP server — upload/list/flip/delete markdown & HTML
+    # docs tied to a repo/project, with shareable links. Mounted at /mcp/docs
+    # with the shared bearer-auth gate; reuses app.state.ctx (main DB +
+    # s3_storage + project RBAC) at call time, no pool of its own. The
+    # agent-native twin of the dashboard Docs tab + the public share service.
+    register_docs_mcp(application)
 
     # Slack event callback — defined here so it captures the ``ctx`` closure.
     # The actual Bolt app is created lazily in ``_init_slack_bolt`` after the

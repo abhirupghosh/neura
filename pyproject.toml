@@ -29,6 +29,11 @@ dependencies = [
     "aioboto3>=13.0.0",
     "langfuse>=4.0.0",
     "croniter>=2.0.0",
+    # Hosted documents: markdown→HTML rendering + HTML sanitization. nh3 is the
+    # Rust `ammonia` binding (fast, safe defaults) — the trust boundary for
+    # user-uploaded HTML/markdown served on the public share domain.
+    "markdown-it-py>=3.0.0",
+    "nh3>=0.2.18",
 ]
 
 [project.scripts]

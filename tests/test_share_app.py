@@ -1,0 +1,158 @@
+"""Tests for the public share service ASGI app (:mod:`neura.share.app`).
+
+The share origin serves only ``public`` documents with no auth. These tests
+drive ``create_share_app()`` with a ``TestClient`` and inject a fake
+``db_pool`` + ``storage`` directly onto ``app.state`` (the TestClient is NOT
+used as a context manager, so the real-pool lifespan never runs).
+
+Key invariants:
+
+* ``/health`` -> 200.
+* a public token renders sanitized HTML behind the strict CSP with
+  ``frame-ancestors 'none'``.
+* a ``project`` (private) token returns the SAME 404 not-found body as an
+  unknown token -- the public surface never leaks the existence of a private
+  document.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from neura.share.app import create_share_app
+
+
+@pytest.fixture(autouse=True)
+def _settings_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    from neura.config import get_settings
+
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+    get_settings.cache_clear()
+
+
+class FakeDbPool:
+    """A pool whose ``pool`` attribute is truthy and ``get_by_share_token``
+    is served by an in-memory dict keyed by token."""
+
+    pool = object()
+
+    def __init__(self, rows_by_token: dict[str, dict[str, Any]]) -> None:
+        self._rows = rows_by_token
+        self.calls: list[tuple[str, tuple]] = []
+
+    async def execute(self, query: str, args: tuple = ()) -> list[dict]:
+        # DocumentRepository.get_by_share_token issues a single SELECT by token.
+        self.calls.append((query, args))
+        token = args[0] if args else None
+        row = self._rows.get(token)
+        return [dict(row)] if row else []
+
+
+class FakeStorage:
+    def __init__(self, payload: bytes) -> None:
+        self._payload = payload
+
+    async def download(self, storage_key: str) -> bytes:
+        return self._payload
+
+
+def _public_row(token: str) -> dict[str, Any]:
+    return {
+        "id": "doc-1",
+        "project_id": "p",
+        "name": "Public Doc",
+        "doc_type": "markdown",
+        "visibility": "public",
+        "share_token": token,
+        "storage_key": "documents/p/abc/doc.md",
+        "metadata": {},
+    }
+
+
+def _private_row(token: str) -> dict[str, Any]:
+    row = _public_row(token)
+    row["visibility"] = "project"
+    return row
+
+
+def _client(rows: dict[str, dict[str, Any]], payload: bytes = b"# Public\n\ncontent") -> TestClient:
+    app = create_share_app()
+    # Inject fakes directly; NOT using TestClient as a context manager means
+    # the lifespan (which would build a real pool) never runs.
+    app.state.db_pool = FakeDbPool(rows)
+    app.state.storage = FakeStorage(payload)
+    return TestClient(app)
+
+
+class TestHealth:
+    def test_health_ok(self) -> None:
+        client = _client({})
+        resp = client.get("/health")
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "ok"}
+
+    def test_healthz_ok(self) -> None:
+        client = _client({})
+        assert client.get("/healthz").status_code == 200
+
+    def test_landing_is_noindex(self) -> None:
+        client = _client({})
+        resp = client.get("/")
+        assert resp.status_code == 200
+        assert resp.headers["x-robots-tag"] == "noindex"
+
+
+class TestPublicView:
+    def test_public_token_renders_html_with_csp(self) -> None:
+        client = _client({"pub123": _public_row("pub123")})
+        resp = client.get("/pub123")
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/html")
+        csp = resp.headers["content-security-policy"]
+        assert "default-src 'none'" in csp
+        # The public origin forbids embedding entirely.
+        assert "frame-ancestors 'none'" in csp
+        assert "<h1>Public</h1>" in resp.text
+
+    def test_public_render_sanitizes(self) -> None:
+        client = _client({"pub": _public_row("pub")}, payload=b"<p>ok</p><script>evil()</script>")
+        # doc_type markdown -> the raw <script> is escaped, never live.
+        resp = client.get("/pub")
+        assert "<script>evil()</script>" not in resp.text
+
+
+class TestNotFoundParity:
+    def test_private_token_returns_404_not_found_body(self) -> None:
+        client = _client({"priv": _private_row("priv")})
+        resp = client.get("/priv")
+        assert resp.status_code == 404
+        assert "Document not found" in resp.text
+        # Even the 404 carries the hardened CSP.
+        assert "frame-ancestors 'none'" in resp.headers["content-security-policy"]
+
+    def test_unknown_token_returns_404(self) -> None:
+        client = _client({})
+        resp = client.get("/does-not-exist")
+        assert resp.status_code == 404
+        assert "Document not found" in resp.text
+
+    def test_private_and_unknown_bodies_identical(self) -> None:
+        # No existence leak: a private token and an unknown token are byte-equal.
+        client = _client({"priv": _private_row("priv")})
+        private_resp = client.get("/priv")
+        unknown_resp = client.get("/nope")
+        assert private_resp.status_code == unknown_resp.status_code == 404
+        assert private_resp.text == unknown_resp.text
+
+
+class TestDepsUnavailable:
+    def test_missing_pool_returns_503(self) -> None:
+        app = create_share_app()
+        app.state.db_pool = None
+        app.state.storage = FakeStorage(b"x")
+        client = TestClient(app)
+        resp = client.get("/anytoken")
+        assert resp.status_code == 503

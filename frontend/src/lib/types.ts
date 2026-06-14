@@ -509,6 +509,25 @@ export interface FileMeta {
   updated_at: string;
 }
 
+export type DocVisibility = "project" | "public";
+export type DocType = "markdown" | "html";
+
+export interface DocumentMeta {
+  id: string;
+  project_id: string;
+  owner_user_id: string;
+  repo_full_name: string | null;
+  name: string;
+  doc_type: DocType;
+  visibility: DocVisibility;
+  share_token: string;
+  content_type: string;
+  size_bytes: number;
+  created_at: string;
+  updated_at: string;
+  share_url: string | null;
+}
+
 export interface Artifact {
   id: number;
   scope: ArtifactScope;

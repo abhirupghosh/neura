@@ -95,6 +95,7 @@ class AppContext:
     conversation_repo: Any | None = None
     artifact_repo: Any | None = None
     file_repo: Any | None = None
+    document_repo: Any | None = None
     llm_usage_repo: Any | None = None
     ingest_event_repo: Any | None = None
     graph_grounding_service: Any | None = None
@@ -264,6 +265,7 @@ def create_app_context(settings: Settings) -> AppContext:
     conversation_repo = None
     artifact_repo = None
     file_repo = None
+    document_repo = None
     llm_usage_repo = None
     ingest_event_repo = None
     meeting_preferences_repo = None
@@ -354,6 +356,9 @@ def create_app_context(settings: Settings) -> AppContext:
             conversation_repo = ConversationRepository(db_pool)
             artifact_repo = ArtifactRepository(db_pool)
             file_repo = FileRepository(db_pool)
+            from neura.db.repositories.document_repo import DocumentRepository
+
+            document_repo = DocumentRepository(db_pool)
             llm_usage_repo = LLMUsageRepository(db_pool)
             ingest_event_repo = IngestEventRepository(db_pool)
             meeting_preferences_repo = MeetingPreferenceRepository(db_pool)
@@ -521,6 +526,7 @@ def create_app_context(settings: Settings) -> AppContext:
         conversation_repo=conversation_repo,
         artifact_repo=artifact_repo,
         file_repo=file_repo,
+        document_repo=document_repo,
         llm_usage_repo=llm_usage_repo,
         ingest_event_repo=ingest_event_repo,
         graph_grounding_service=DeterministicGraphGroundingService(),
