@@ -1,4 +1,4 @@
-"""Public, origin-isolated document share service (``share.abhirupghosh.com``).
+"""Public, origin-isolated document share service (``share.neura.abhirupghosh.com``).
 
 A minimal standalone ASGI app — separate Railway service, separate domain —
 whose only job is to serve ``public`` hosted documents (rendered + sanitized)

@@ -16,7 +16,7 @@ Two visibility modes (per the locked product decisions):
   owning project can view, served same-origin by the main app behind a
   strict CSP.
 * ``public`` — anyone with the link can view, no login. Served by the
-  separate origin-isolated **share service** (``share.abhirupghosh.com``) so
+  separate origin-isolated **share service** (``share.neura.abhirupghosh.com``) so
   user-uploaded HTML can never reach the main app's cookies/session.
 
 The raw document bytes live in the existing S3/MinIO bucket (reusing
