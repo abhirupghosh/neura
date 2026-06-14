@@ -25,7 +25,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse
 from neura.config import get_settings
 from neura.db.repositories.document_repo import DocumentRepository
 from neura.documents.render import build_page, security_headers
-from neura.documents.service import load_and_render
+from neura.documents.service import load_and_render_response
 
 if TYPE_CHECKING:
     from neura.db.connection import DatabasePool
@@ -119,8 +119,10 @@ def create_share_app() -> FastAPI:
                 status_code=404,
                 headers=security_headers(frame_ancestors="'none'"),
             )
-        html = await load_and_render(storage, row)
-        return HTMLResponse(html, headers=security_headers(frame_ancestors="'none'"))
+        # Public docs are always rendered strict (sanitized) regardless of the
+        # render path; the share domain never serves the rich/internal variant.
+        html, headers = await load_and_render_response(storage, row, frame_ancestors="'none'")
+        return HTMLResponse(html, headers=headers)
 
     logger.info("share.app_created")
     return app
