@@ -401,3 +401,74 @@ class TestSyncProject:
         assert len(stats.errors) == 1
         assert "PR #1" in stats.errors[0]
         assert 2 in {pr["pr_number"] for pr in pr_repo.rows.values()}
+
+
+class _MultiRepoIntegrationRepo:
+    """Integration repo that returns multiple github bindings."""
+
+    def __init__(self, repos: list[str]) -> None:
+        self._repos = repos
+
+    async def get_by_type(self, project_id: str, integration_type: str) -> dict[str, Any] | None:
+        rows = await self.list_by_type(project_id, integration_type)
+        return rows[0] if rows else None
+
+    async def list_by_type(self, project_id: str, integration_type: str) -> list[dict[str, Any]]:
+        import json
+
+        if integration_type != "github":
+            return []
+        return [
+            {
+                "id": f"g{i}",
+                "project_id": project_id,
+                "integration_type": "github",
+                "config": json.dumps(
+                    {"type": "github", "repo_full_name": name, "repo_id": i + 1}
+                ),
+            }
+            for i, name in enumerate(self._repos)
+        ]
+
+
+class TestSyncProjectFanOut:
+    """Multi-binding (ADR 0026): sync_project walks every linked repo."""
+
+    @respx.mock
+    async def test_sync_project_fans_out_over_all_repos(
+        self, github_client: GitHubClient
+    ) -> None:
+        for repo_name in ("o/a", "o/b"):
+            respx.get(f"https://api.github.com/repos/{repo_name}/pulls").mock(
+                return_value=httpx.Response(200, json=[])
+            )
+        pr_repo = _FakePRRepo()
+        comment_repo = _FakeCommentRepo()
+        sync = GitHubRepoSync(
+            client=github_client,
+            pr_repo=pr_repo,
+            comment_repo=comment_repo,
+            project_integration_repo=_MultiRepoIntegrationRepo(["o/a", "o/b"]),  # type: ignore[arg-type]
+        )
+        stats = await sync.sync_project("p1")
+        assert isinstance(stats, SyncStats)
+        # Both repos were walked (two empty repos → 0 PRs, no errors).
+        assert stats.errors == []
+        assert respx.calls.call_count == 2
+
+    @respx.mock
+    async def test_sync_repo_targets_named_repo(self, github_client: GitHubClient) -> None:
+        respx.get("https://api.github.com/repos/o/only/pulls").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+        pr_repo = _FakePRRepo()
+        comment_repo = _FakeCommentRepo()
+        sync = GitHubRepoSync(
+            client=github_client,
+            pr_repo=pr_repo,
+            comment_repo=comment_repo,
+            project_integration_repo=_MultiRepoIntegrationRepo([]),  # type: ignore[arg-type]
+        )
+        stats = await sync.sync_repo("p1", "o/only")
+        assert stats.errors == []
+        assert respx.calls.call_count == 1

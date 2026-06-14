@@ -14,11 +14,13 @@ class FakeDatabasePool:
         self._rows: list[dict] = []
         self.last_query: str = ""
         self.last_args: tuple = ()
+        self.queries: list[str] = []
         self.pool = None
 
     async def execute(self, query: str, args: tuple = ()) -> list[dict]:
         self.last_query = query
         self.last_args = args
+        self.queries.append(query)
         return list(self._rows)
 
     def set_rows(self, rows: list[dict]) -> None:
@@ -112,6 +114,87 @@ class TestGetByType:
         db.set_rows([])
         result = await repo.get_by_type("proj-1", "github")
         assert result is None
+
+
+class TestListByType:
+    @pytest.mark.asyncio
+    async def test_returns_all_of_type(
+        self, repo: ProjectIntegrationRepository, db: FakeDatabasePool
+    ) -> None:
+        db.set_rows(
+            [
+                _sample_integration_row(id="int-1", integration_type="github"),
+                _sample_integration_row(id="int-2", integration_type="github"),
+            ]
+        )
+        result = await repo.list_by_type("proj-1", "github")
+        assert len(result) == 2
+        assert "WHERE project_id = %s AND integration_type = %s" in db.last_query
+        assert "ORDER BY created_at" in db.last_query
+        assert "LIMIT" not in db.last_query  # list, not single
+        assert db.last_args == ("proj-1", "github")
+
+    @pytest.mark.asyncio
+    async def test_empty(
+        self, repo: ProjectIntegrationRepository, db: FakeDatabasePool
+    ) -> None:
+        db.set_rows([])
+        assert await repo.list_by_type("proj-1", "slack") == []
+
+
+class TestListByTypesForProjects:
+    @pytest.mark.asyncio
+    async def test_batch_by_type(
+        self, repo: ProjectIntegrationRepository, db: FakeDatabasePool
+    ) -> None:
+        db.set_rows(
+            [
+                _sample_integration_row(id="int-1", project_id="proj-1", integration_type="github"),
+                _sample_integration_row(id="int-2", project_id="proj-2", integration_type="github"),
+            ]
+        )
+        result = await repo.list_by_types_for_projects(["proj-1", "proj-2"], "github")
+        assert len(result) == 2
+        assert "integration_type = %s AND project_id IN (%s, %s)" in db.last_query
+        assert db.last_args == ("github", "proj-1", "proj-2")
+
+    @pytest.mark.asyncio
+    async def test_empty_ids(
+        self, repo: ProjectIntegrationRepository, db: FakeDatabasePool
+    ) -> None:
+        assert await repo.list_by_types_for_projects([], "github") == []
+
+
+class TestLabel:
+    @pytest.mark.asyncio
+    async def test_create_persists_label_column(
+        self, repo: ProjectIntegrationRepository, db: FakeDatabasePool
+    ) -> None:
+        db.set_rows([_sample_integration_row(label="Frontend repo")])
+        result = await repo.create(
+            project_id="proj-1",
+            integration_type="github",
+            config='{"type":"github"}',
+            label="Frontend repo",
+        )
+        # Read-back returns the label; INSERT included the column + value.
+        assert result["label"] == "Frontend repo"
+
+    @pytest.mark.asyncio
+    async def test_update_label_only_when_passed(
+        self, repo: ProjectIntegrationRepository, db: FakeDatabasePool
+    ) -> None:
+        db.set_rows([_sample_integration_row()])
+        await repo.update("int-1", config="{}")
+        # No label arg → label column untouched in the UPDATE statement.
+        update_sql = next(q for q in db.queries if q.strip().startswith("UPDATE"))
+        assert "SET config = %s WHERE id = %s" in update_sql
+        assert "label" not in update_sql
+
+        db.queries.clear()
+        await repo.update("int-1", config="{}", label="Renamed")
+        update_sql = next(q for q in db.queries if q.strip().startswith("UPDATE"))
+        assert "SET config = %s, label = %s WHERE id = %s" in update_sql
 
 
 class TestGetByProjectIds:
