@@ -332,6 +332,7 @@ class TestDelete:
 
 class TestContent:
     def test_content_returns_html_with_csp(self) -> None:
+        # Default visibility is `project` (internal) → rich, sandbox-isolated.
         repo, storage = FakeDocumentRepo(), FakeStorage()
         client = _client(repo, storage)
         created = client.post(
@@ -341,10 +342,46 @@ class TestContent:
         assert resp.status_code == 200
         assert resp.headers["content-type"].startswith("text/html")
         csp = resp.headers["content-security-policy"]
-        assert "default-src 'none'" in csp
-        # In-app viewer allows same-origin framing.
+        # Internal docs use the sandbox CSP, not default-src 'none'.
+        assert "sandbox allow-scripts" in csp
         assert "frame-ancestors 'self'" in csp
         assert "<h1>" in resp.text
+
+    def test_internal_html_served_rich_and_isolated(self) -> None:
+        # An internal (project) HTML doc keeps its <style>/<script> verbatim,
+        # isolated by the sandbox CSP rather than stripped.
+        repo, storage = FakeDocumentRepo(), FakeStorage()
+        client = _client(repo, storage)
+        rich = (
+            "rich.html",
+            b"<style>.x{color:red}</style><div class=x>hi</div><script>1</script>",
+            "text/html",
+        )
+        created = client.post(
+            "/api/documents", data={"project_id": "proj-1"}, files={"file": rich}
+        ).json()
+        resp = client.get(f"/api/documents/{created['id']}/content")
+        assert resp.status_code == 200
+        assert "<style>.x{color:red}</style>" in resp.text  # styles preserved
+        assert "<script>1</script>" in resp.text  # scripts preserved
+        csp = resp.headers["content-security-policy"]
+        assert "sandbox allow-scripts" in csp
+        assert "allow-same-origin" not in csp  # opaque origin → cannot reach app
+
+    def test_public_doc_strict_csp_and_sanitized(self) -> None:
+        repo, storage = FakeDocumentRepo(), FakeStorage()
+        client = _client(repo, storage)
+        rich = ("p.html", b"<div>safe</div><script>steal()</script>", "text/html")
+        created = client.post(
+            "/api/documents",
+            data={"project_id": "proj-1", "visibility": "public"},
+            files={"file": rich},
+        ).json()
+        resp = client.get(f"/api/documents/{created['id']}/content")
+        assert resp.status_code == 200
+        csp = resp.headers["content-security-policy"]
+        assert "default-src 'none'" in csp  # public stays locked down
+        assert "<script" not in resp.text.lower()  # public is sanitized
 
     def test_content_by_token_membership_checked(self) -> None:
         repo, storage = FakeDocumentRepo(), FakeStorage()
