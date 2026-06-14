@@ -12,7 +12,7 @@ Tool surface (5 tools)
 * ``list_documents(repo|project_id)`` — documents for a project.
 * ``get_document(document_id)`` — one document's metadata + share link.
 * ``set_document_visibility(document_id, visibility)`` — flip
-  ``project`` ↔ ``public`` (the latter publishes to ``share.abhirupghosh.com``).
+  ``project`` ↔ ``public`` (the latter publishes to ``share.neura.abhirupghosh.com``).
 * ``delete_document(document_id)`` — remove the blob + row.
 
 Auth + scoping
@@ -256,7 +256,7 @@ def _build_mcp() -> FastMCP:
             "``project_id``; ``content_base64`` is the document bytes; "
             "``filename`` decides the format (.md / .html). ``visibility`` "
             "defaults to 'project' (auth-gated, members only); set 'public' to "
-            "publish at the share.abhirupghosh.com link. Requires editor rights on "
+            "publish at the share.neura.abhirupghosh.com link. Requires editor rights on "
             "the project. Returns the document incl. ``share_url``."
         ),
         annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
@@ -386,7 +386,7 @@ def _build_mcp() -> FastMCP:
         name="set_document_visibility",
         description=(
             "Flip a document between 'project' (auth-gated, members only) and "
-            "'public' (anyone with the link, served on share.abhirupghosh.com). "
+            "'public' (anyone with the link, served on share.neura.abhirupghosh.com). "
             "Requires editor rights. Returns the updated document + ``share_url``."
         ),
         annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
@@ -449,7 +449,7 @@ _INSTRUCTIONS = (
     "project membership (editor to write, viewer to read), so it never "
     "bypasses dashboard permissions. upload_document stores + renders a doc and "
     "returns share_url; set_document_visibility flips project↔public (public "
-    "publishes to the origin-isolated share.abhirupghosh.com service)."
+    "publishes to the origin-isolated share.neura.abhirupghosh.com service)."
 )
 
 

@@ -71,7 +71,7 @@ def make_storage_key(project_id: str, filename: str) -> str:
 def share_url(row: dict, *, public_docs_base: str, app_base: str) -> str:
     """Build the shareable link for a document row.
 
-    * ``public`` → the origin-isolated share service (``share.abhirupghosh.com``):
+    * ``public`` → the origin-isolated share service (``share.neura.abhirupghosh.com``):
       ``{public_docs_base}/{share_token}``.
     * ``project`` → an auth-gated dashboard viewer on the app origin:
       ``{app_base}/d/{share_token}`` (the viewer calls the membership-checked
