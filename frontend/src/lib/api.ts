@@ -48,6 +48,8 @@ import type {
   Artifact,
   ArtifactKind,
   ArtifactScope,
+  DocumentMeta,
+  DocVisibility,
   FileMeta,
   FileScope,
   FileVisibility,
@@ -1272,4 +1274,87 @@ export async function snoozeTodo(
 
 export async function dismissTodo(todoId: string): Promise<Todo> {
   return apiFetch<Todo>(`/api/todos/${todoId}/dismiss`, { method: "POST" });
+}
+
+// ---------- Documents (hosted markdown / HTML) ----------
+
+export async function listDocuments(args: {
+  projectId: string;
+}): Promise<DocumentMeta[]> {
+  const qs = new URLSearchParams({ project_id: args.projectId });
+  return apiFetch<DocumentMeta[]>(`/api/documents?${qs}`);
+}
+
+export async function uploadDocument(args: {
+  projectId: string;
+  file: File;
+  name?: string;
+  repoFullName?: string | null;
+  visibility?: DocVisibility;
+}): Promise<DocumentMeta> {
+  const form = new FormData();
+  form.append("project_id", args.projectId);
+  form.append("file", args.file);
+  form.append("visibility", args.visibility ?? "project");
+  if (args.name) {
+    form.append("name", args.name);
+  }
+  if (args.repoFullName) {
+    form.append("repo_full_name", args.repoFullName);
+  }
+  // IMPORTANT: do NOT set Content-Type — the browser must set the multipart
+  // boundary itself. Manually setting "multipart/form-data" without the
+  // boundary breaks server-side parsing.
+  const res = await fetch(`${API_BASE}${proxyPath("/api/documents")}`, {
+    method: "POST",
+    body: form,
+  });
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
+  }
+  return res.json() as Promise<DocumentMeta>;
+}
+
+export async function updateDocument(
+  id: string,
+  data: {
+    name?: string;
+    visibility?: DocVisibility;
+    repoFullName?: string | null;
+  }
+): Promise<DocumentMeta> {
+  const body: Record<string, unknown> = {};
+  if (data.name !== undefined) body.name = data.name;
+  if (data.visibility !== undefined) body.visibility = data.visibility;
+  if (data.repoFullName !== undefined) body.repo_full_name = data.repoFullName;
+  return apiFetch<DocumentMeta>(`/api/documents/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function deleteDocument(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}${proxyPath(`/api/documents/${id}`)}`, {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+  });
+  if (!res.ok) {
+    const errBody = await res.text().catch(() => "");
+    throw new Error(errBody || `API error ${res.status}`);
+  }
+}
+
+// Proxy URLs for rendered document content. These return a full sanitized
+// HTML page from the backend; used as the `src` of an iframe or opened in a
+// new tab. Routed through /api/proxy/* so the auth token is injected
+// server-side and never reaches the browser.
+export function documentContentProxyPath(id: string): string {
+  return `${API_BASE}${proxyPath(`/api/documents/${id}/content`)}`;
+}
+
+export function documentContentByTokenProxyPath(token: string): string {
+  return `${API_BASE}${proxyPath(
+    `/api/documents/by-token/${token}/content`
+  )}`;
 }
