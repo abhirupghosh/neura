@@ -92,13 +92,17 @@ class ProjectRepository(BaseRepository):
         linear_team_id: str = "",
         workspace_root: str = "",
         branch_name: str = "",
-        integrations: list[tuple[str, str]],
+        integrations: list[tuple[str, str]] | list[tuple[str, str, str | None]],
         owner_user_id: str | None = None,
     ) -> str:
         """Atomically create a project and its integrations.
 
         Args:
-            integrations: List of (integration_type, config_json) tuples.
+            integrations: List of ``(integration_type, config_json)`` or
+                ``(integration_type, config_json, label)`` tuples. The third
+                element (an optional per-binding display label) may be
+                omitted for back-compat. Multiple bindings of the same type
+                are permitted (multi-binding, ADR 0026).
 
         Returns:
             The new project_id.
@@ -123,13 +127,15 @@ class ProjectRepository(BaseRepository):
                     branch_name,
                 ),
             )
-            for itype, config_json in integrations:
+            for entry in integrations:
+                itype, config_json = entry[0], entry[1]
+                label = entry[2] if len(entry) > 2 else None
                 integration_id = str(uuid.uuid4())
                 await cur.execute(
                     "INSERT INTO project_integrations "
-                    "(id, project_id, integration_type, config) "
-                    "VALUES (%s, %s, %s, %s)",
-                    (integration_id, project_id, itype, config_json),
+                    "(id, project_id, integration_type, config, label) "
+                    "VALUES (%s, %s, %s, %s, %s)",
+                    (integration_id, project_id, itype, config_json, label),
                 )
             if owner_user_id:
                 await cur.execute(

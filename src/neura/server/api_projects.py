@@ -15,6 +15,8 @@ from pydantic import BaseModel, model_validator
 from neura.projects.integrations import (
     GitHubIntegrationConfig,
     LinearIntegrationConfig,
+    NotionIntegrationConfig,
+    SlackIntegrationConfig,
     merge_integration_config,
     parse_integration_config,
 )
@@ -44,36 +46,67 @@ project_router = APIRouter(
 # ---------------------------------------------------------------------------
 
 
+IntegrationType = Literal["linear", "github", "notion", "slack"]
+
+
 class IntegrationResponse(BaseModel):
-    """A project integration (Linear, GitHub, etc.)."""
+    """A single project integration binding (one row of project_integrations).
+
+    Multi-binding contract (ADR 0026): a project may hold N bindings of the
+    same ``integration_type``. Each binding is independently addressable by
+    ``id`` (for PATCH / DELETE). ``label`` is an optional per-binding display
+    name; when empty the UI falls back to the natural identifier in ``config``
+    (repo_full_name, workspace_name, channel_name, …). Notion bindings have
+    their ``notion_token`` redacted out of ``config`` on read.
+    """
 
     id: str
+    project_id: str = ""
     integration_type: str
+    label: str | None = None
     config: dict[str, Any] = {}
     created_at: str | None = None
     updated_at: str | None = None
 
 
 class ProjectResponse(BaseModel):
-    """A project."""
+    """A project plus all of its integration bindings.
+
+    ``integrations`` is the canonical flat list (every binding, any type).
+    ``integrations_by_type`` is a convenience grouping the UI can consume
+    without re-bucketing — keys are the integration types, values are the
+    bindings of that type in ``created_at`` order.
+
+    The top-level ``linear_project_id`` / ``linear_team_id`` are LEGACY
+    single-value mirrors kept only for back-compat; they reflect the first
+    Linear binding (if any) and are no longer the source of truth. New code
+    must read ``integrations`` / ``integrations_by_type``.
+    """
 
     project_id: str
     project_slug: str = ""
     name: str = ""
     description: str = ""
-    linear_project_id: str = ""  # kept for backward compat
-    linear_team_id: str = ""  # kept for backward compat
+    linear_project_id: str = ""  # DEPRECATED: legacy mirror of first linear binding
+    linear_team_id: str = ""  # DEPRECATED: legacy mirror of first linear binding
     workspace_root: str = ""
     branch_name: str = ""
     integrations: list[IntegrationResponse] = []
+    integrations_by_type: dict[str, list[IntegrationResponse]] = {}
     created_at: str | None = None
     updated_at: str | None = None
 
 
 class AddIntegrationRequest(BaseModel):
-    """Request body for adding an integration. Uses discriminated union validation."""
+    """Request body for adding a single integration binding.
 
-    type: Literal["linear", "github", "notion"]
+    A ``type`` discriminator plus the fields that type requires. ``label``
+    is an optional per-binding display name. The same type may be added
+    multiple times (multi-binding) — there is no one-per-type rejection.
+    """
+
+    type: IntegrationType
+    label: str = ""
     # Linear fields (required when type=linear)
     linear_project_id: str = ""
     linear_team_id: str = ""
@@ -85,6 +118,9 @@ class AddIntegrationRequest(BaseModel):
     workspace_id: str = ""
     workspace_name: str = ""
     notion_token: str = ""
+    # Slack fields (required when type=slack)
+    channel_id: str = ""
+    channel_name: str = ""
 
     @model_validator(mode="after")
     def validate_type_fields(self) -> AddIntegrationRequest:
@@ -96,25 +132,89 @@ class AddIntegrationRequest(BaseModel):
             not self.workspace_id.strip() or not self.notion_token.strip()
         ):
             raise ValueError("workspace_id and notion_token are required for type='notion'")
+        if self.type == "slack" and not self.channel_id.strip():
+            raise ValueError("channel_id is required for type='slack'")
         return self
 
 
+# --- Per-type binding inputs accepted by create (lists, full fan-out) -------
+
+
+class GitHubBindingInput(BaseModel):
+    """One GitHub repo binding in a create request."""
+
+    repo_full_name: str
+    repo_id: int
+    default_branch: str = "main"
+    label: str = ""
+
+
+class LinearBindingInput(BaseModel):
+    """One Linear binding in a create request.
+
+    ``binding_mode`` mirrors the legacy single-binding flow: ``attach`` binds
+    an existing Linear project (``linear_project_id`` required), ``create``
+    mints a new Linear project on ``linear_team_id``.
+    """
+
+    binding_mode: Literal["attach", "create"] = "attach"
+    linear_project_id: str = ""
+    linear_project_name: str = ""
+    linear_project_description: str = ""
+    linear_team_id: str = ""
+    label: str = ""
+
+
+class NotionBindingInput(BaseModel):
+    """One Notion workspace binding in a create request."""
+
+    workspace_id: str
+    workspace_name: str = ""
+    notion_token: str
+    label: str = ""
+
+
+class SlackBindingInput(BaseModel):
+    """One Slack channel binding in a create request."""
+
+    channel_id: str
+    channel_name: str = ""
+    label: str = ""
+
+
 class ProjectCreateRequest(BaseModel):
-    """Request to create a project."""
+    """Request to create a project with N bindings of each integration type.
+
+    Multi-binding contract (ADR 0026): pass lists. Every entry becomes its
+    own ``project_integrations`` row — no "primary", full fan-out.
+
+    Backward-compatibility shims: the legacy single-value fields
+    (``linear_binding_mode`` + ``linear_*``, ``github_repo_*``) are still
+    accepted. When present they are folded into the corresponding list as an
+    extra binding, so existing callers (and PR-1's own pre-existing tests)
+    keep working unchanged.
+    """
 
     project_slug: str
     name: str = ""
     description: str = ""
-    # Linear binding (optional)
+
+    # --- New list-based bindings (canonical) ---
+    github_repos: list[GitHubBindingInput] = []
+    linear_bindings: list[LinearBindingInput] = []
+    notion_workspaces: list[NotionBindingInput] = []
+    slack_channels: list[SlackBindingInput] = []
+
+    # --- Legacy single-binding fields (back-compat shims) ---
     linear_binding_mode: Literal["none", "attach", "create"] = "none"
     linear_project_id: str = ""
     linear_project_name: str = ""
     linear_project_description: str = ""
     linear_team_id: str = ""
-    # GitHub binding (optional)
     github_repo_full_name: str = ""
     github_repo_id: int = 0
     github_default_branch: str = "main"
+
     # Optional
     workspace_root: str = ""
     branch_name: str = ""
@@ -126,6 +226,34 @@ class ProjectCreateRequest(BaseModel):
         if has_github_name != has_github_id:
             raise ValueError("github_repo_full_name and github_repo_id must be provided together")
         return self
+
+    def all_github_bindings(self) -> list[GitHubBindingInput]:
+        """List bindings + the legacy single-field binding (if provided)."""
+        out = list(self.github_repos)
+        if self.github_repo_full_name.strip() and self.github_repo_id:
+            out.append(
+                GitHubBindingInput(
+                    repo_full_name=self.github_repo_full_name,
+                    repo_id=self.github_repo_id,
+                    default_branch=self.github_default_branch,
+                )
+            )
+        return out
+
+    def all_linear_bindings(self) -> list[LinearBindingInput]:
+        """List bindings + the legacy ``linear_binding_mode`` binding (if any)."""
+        out = list(self.linear_bindings)
+        if self.linear_binding_mode != "none":
+            out.append(
+                LinearBindingInput(
+                    binding_mode=self.linear_binding_mode,
+                    linear_project_id=self.linear_project_id,
+                    linear_project_name=self.linear_project_name,
+                    linear_project_description=self.linear_project_description,
+                    linear_team_id=self.linear_team_id,
+                )
+            )
+        return out
 
 
 class ProjectUpdateRequest(BaseModel):
@@ -265,9 +393,12 @@ def _integration_row_to_response(row: dict) -> IntegrationResponse:
             config.pop("notion_token", None)
     created = row.get("created_at")
     updated = row.get("updated_at")
+    label = row.get("label")
     return IntegrationResponse(
         id=row.get("id", ""),
+        project_id=row.get("project_id", ""),
         integration_type=row.get("integration_type", ""),
+        label=str(label) if label else None,
         config=config if isinstance(config, dict) else {},
         created_at=str(created) if created else None,
         updated_at=str(updated) if updated else None,
@@ -278,20 +409,43 @@ def _row_to_response(
     row: dict,
     integrations: list[dict] | None = None,
 ) -> ProjectResponse:
-    """Convert a projects DB row + optional integration rows to a ProjectResponse."""
+    """Convert a projects DB row + optional integration rows to a ProjectResponse.
+
+    Integrations are the canonical source of truth. The legacy
+    ``linear_project_id`` / ``linear_team_id`` mirrors are derived from the
+    first Linear binding when present (falling back to the legacy column on
+    the projects row for rows created before the multi-binding cutover).
+    """
     created = row.get("created_at")
     updated = row.get("updated_at")
     int_responses = [_integration_row_to_response(i) for i in (integrations or [])]
+
+    # Group by type (created_at order is preserved by the repo query).
+    grouped: dict[str, list[IntegrationResponse]] = {}
+    for ir in int_responses:
+        grouped.setdefault(ir.integration_type, []).append(ir)
+
+    # Legacy mirror: first linear binding wins, else the stored column.
+    linear_bindings = grouped.get("linear", [])
+    if linear_bindings:
+        first_linear = linear_bindings[0].config
+        legacy_linear_project = first_linear.get("linear_project_id", "") or ""
+        legacy_linear_team = first_linear.get("linear_team_id", "") or ""
+    else:
+        legacy_linear_project = row.get("linear_project_id", "") or ""
+        legacy_linear_team = row.get("linear_team_id", "") or ""
+
     return ProjectResponse(
         project_id=row.get("project_id", ""),
         project_slug=row.get("project_slug", ""),
         name=row.get("name", ""),
         description=row.get("description") or "",
-        linear_project_id=row.get("linear_project_id", ""),
-        linear_team_id=row.get("linear_team_id", ""),
+        linear_project_id=legacy_linear_project,
+        linear_team_id=legacy_linear_team,
         workspace_root=row.get("workspace_root") or "",
         branch_name=row.get("branch_name") or "",
         integrations=int_responses,
+        integrations_by_type=grouped,
         created_at=str(created) if created else None,
         updated_at=str(updated) if updated else None,
     )
@@ -343,8 +497,16 @@ async def get_project(project_id: str, request: Request) -> ProjectResponse:
 async def create_project(
     body: ProjectCreateRequest,
     request: Request,
+    background_tasks: BackgroundTasks,
 ) -> ProjectResponse:
-    """Create a new project with optional Linear and GitHub integrations."""
+    """Create a new project with N bindings of each integration type.
+
+    Multi-binding (ADR 0026): ``github_repos`` / ``linear_bindings`` /
+    ``notion_workspaces`` / ``slack_channels`` are lists; every entry is its
+    own ``project_integrations`` row with no "primary". Legacy single-value
+    fields are folded in as extra bindings via the request's ``all_*``
+    helpers so older callers keep working.
+    """
     repo = _get_project_repo(request)
     user_id = get_current_user_id(request)
 
@@ -352,51 +514,81 @@ async def create_project(
     if existing:
         raise HTTPException(409, "Project slug already exists")
 
-    linear_project_id = ""
-    linear_team_id = ""
-    integrations: list[tuple[str, str]] = []
+    # (integration_type, config_json, label) tuples to insert atomically.
+    integrations: list[tuple[str, str, str | None]] = []
+    # Legacy mirror columns: keep the FIRST linear binding's ids on the
+    # projects row for back-compat (no longer the source of truth).
+    legacy_linear_project_id = ""
+    legacy_linear_team_id = ""
 
-    if body.linear_binding_mode != "none":
-        # Resolve Linear binding (runs before DB transaction — if Linear API creates
-        # a project and the subsequent DB transaction fails, the Linear project is
-        # orphaned. Acceptable for V1; saga/compensation is a V2 concern.)
-        linear_project_name = body.linear_project_name.strip() or body.project_slug
-        linear_project_id, linear_team_id = await _resolve_linear_binding(
+    # --- Linear bindings (each may hit the Linear API to attach/create) ---
+    for lb in body.all_linear_bindings():
+        linear_project_name = lb.linear_project_name.strip() or body.project_slug
+        # Resolve runs before the DB transaction — if Linear creates a project
+        # and the insert later fails, the Linear project is orphaned (V1
+        # trade-off; saga/compensation is a V2 concern).
+        resolved_project_id, resolved_team_id = await _resolve_linear_binding(
             request,
-            binding_mode=body.linear_binding_mode,
-            linear_team_id=body.linear_team_id,
-            linear_project_id=body.linear_project_id,
+            binding_mode=lb.binding_mode,
+            linear_team_id=lb.linear_team_id,
+            linear_project_id=lb.linear_project_id,
             linear_project_name=linear_project_name,
-            linear_project_description=body.linear_project_description,
+            linear_project_description=lb.linear_project_description,
         )
-
         try:
             linear_cfg = LinearIntegrationConfig(
-                linear_project_id=linear_project_id,
-                linear_team_id=linear_team_id,
+                linear_project_id=resolved_project_id,
+                linear_team_id=resolved_team_id,
             )
         except Exception as exc:
             raise HTTPException(422, f"Invalid Linear integration config: {exc}") from exc
-        integrations.append(("linear", json.dumps(linear_cfg.model_dump())))
+        integrations.append(("linear", json.dumps(linear_cfg.model_dump()), lb.label or None))
+        if not legacy_linear_project_id:
+            legacy_linear_project_id = resolved_project_id
+            legacy_linear_team_id = resolved_team_id
 
-    if body.github_repo_full_name.strip():
+    # --- GitHub bindings ---
+    for gb in body.all_github_bindings():
         try:
             github_cfg = GitHubIntegrationConfig(
-                repo_full_name=body.github_repo_full_name,
-                repo_id=body.github_repo_id,
-                default_branch=body.github_default_branch,
+                repo_full_name=gb.repo_full_name,
+                repo_id=gb.repo_id,
+                default_branch=gb.default_branch,
             )
         except Exception as exc:
             raise HTTPException(422, f"Invalid GitHub integration config: {exc}") from exc
-        integrations.append(("github", json.dumps(github_cfg.model_dump())))
+        integrations.append(("github", json.dumps(github_cfg.model_dump()), gb.label or None))
 
-    # Atomic insert: project + any requested integrations (via repository layer)
+    # --- Notion bindings ---
+    for nb in body.notion_workspaces:
+        try:
+            notion_cfg = NotionIntegrationConfig(
+                workspace_id=nb.workspace_id,
+                workspace_name=nb.workspace_name,
+                notion_token=nb.notion_token,
+            )
+        except Exception as exc:
+            raise HTTPException(422, f"Invalid Notion integration config: {exc}") from exc
+        integrations.append(("notion", json.dumps(notion_cfg.model_dump()), nb.label or None))
+
+    # --- Slack bindings ---
+    for sb in body.slack_channels:
+        try:
+            slack_cfg = SlackIntegrationConfig(
+                channel_id=sb.channel_id,
+                channel_name=sb.channel_name,
+            )
+        except Exception as exc:
+            raise HTTPException(422, f"Invalid Slack integration config: {exc}") from exc
+        integrations.append(("slack", json.dumps(slack_cfg.model_dump()), sb.label or None))
+
+    # Atomic insert: project + all requested bindings (via repository layer)
     project_id = await repo.create_with_integrations(
         project_slug=body.project_slug,
         name=body.name,
         description=body.description,
-        linear_project_id=linear_project_id,
-        linear_team_id=linear_team_id,
+        linear_project_id=legacy_linear_project_id,
+        linear_team_id=legacy_linear_team_id,
         workspace_root=body.workspace_root,
         branch_name=body.branch_name,
         integrations=integrations,
@@ -406,18 +598,25 @@ async def create_project(
     # Re-read from DB to get timestamps
     int_repo = _get_integration_repo(request)
     row = await repo.get(project_id)
-    integrations = await int_repo.get_by_project(project_id)
+    created_integrations = await int_repo.get_by_project(project_id)
+
+    # GitHub-only: auto-backfill PRs + comments for EACH linked repo so the
+    # frontend's `/prs` tab has data the first time the user opens it. The
+    # backfill helper fans out over every GitHub binding on the project.
+    if any(itype == "github" for itype, _cfg, _label in integrations):
+        _schedule_github_backfill(request, background_tasks, project_id)
 
     logger.info(
         "project.created",
         slug=body.project_slug,
         project_id=project_id,
-        linear_binding_mode=body.linear_binding_mode,
-        linear_project_id=linear_project_id,
-        github_repo=body.github_repo_full_name or "",
-        integration_count=len(integrations),
+        linear_binding_count=len(body.all_linear_bindings()),
+        github_binding_count=len(body.all_github_bindings()),
+        notion_binding_count=len(body.notion_workspaces),
+        slack_binding_count=len(body.slack_channels),
+        integration_count=len(created_integrations),
     )
-    return _row_to_response(row or {"project_id": project_id}, integrations)
+    return _row_to_response(row or {"project_id": project_id}, created_integrations)
 
 
 @project_router.patch("/{project_id}", response_model=ProjectResponse)
@@ -532,11 +731,12 @@ async def add_integration(
     request: Request,
     background_tasks: BackgroundTasks,
 ) -> IntegrationResponse:
-    """Add a new integration to a project.
+    """Add a new integration binding to a project.
 
-    The request body must include a ``type`` field (e.g. ``"linear"`` or
-    ``"github"`` or ``"notion"``) and all fields required by the corresponding
-    config model.
+    The request body must include a ``type`` field (``"linear"``, ``"github"``,
+    ``"notion"``, or ``"slack"``) plus the fields that type requires, and an
+    optional ``label``. Multi-binding (ADR 0026): adding a second binding of
+    the same type is allowed — there is no one-per-type rejection.
     """
     await require_project_role_for_request(request, project_id, "owner", not_found_on_denied=True)
     repo = _get_project_repo(request)
@@ -546,27 +746,22 @@ async def add_integration(
     if not project:
         raise HTTPException(404, "Project not found")
 
-    # Validate the config through the discriminated union
+    # Validate the config through the discriminated union. ``label`` is a
+    # binding-level field, not part of the config payload — strip it out.
+    config_payload = {k: v for k, v in body.model_dump().items() if k != "label"}
     try:
-        parsed = parse_integration_config(body.model_dump())
+        parsed = parse_integration_config(config_payload)
     except Exception as exc:
         raise HTTPException(422, f"Invalid integration config: {exc}") from exc
 
     integration_type = parsed.type
-
-    # V1: only one integration per type per project (UNIQUE constraint)
-    existing = await int_repo.get_by_type(project_id, integration_type)
-    if existing:
-        raise HTTPException(
-            409,
-            f"Project already has a {integration_type} integration. Use PATCH to update it.",
-        )
 
     config_str = json.dumps(parsed.model_dump())
     row = await int_repo.create(
         project_id=project_id,
         integration_type=integration_type,
         config=config_str,
+        label=body.label or None,
     )
     logger.info(
         "project.integration_added",
@@ -607,41 +802,47 @@ def _schedule_github_backfill(
         # rest of the system already uses (``resolve_github_client_for_repo``).
         # The token stays fresh across long-running backfills because the
         # client re-resolves the installation token on every request.
+        #
+        # Multi-binding: a project may link N repos. ``sync_project`` walks
+        # ALL of them, but each repo's owner may sit behind a different App
+        # installation — so we resolve + sync per repo here rather than once.
         from neura.github.app_auth import resolve_github_client_for_repo
         from neura.github.sync import GitHubRepoSync
-        from neura.projects.integrations import get_github_integration
+        from neura.projects.integrations import list_github_integrations
 
-        cfg = await get_github_integration(int_repo, project_id)
-        if cfg is None:
+        cfgs = await list_github_integrations(int_repo, project_id)
+        if not cfgs:
             return
 
-        owner_login = cfg.repo_full_name.split("/", 1)[0]
-        client = await resolve_github_client_for_repo(owner_login)
-        if client is None:
-            logger.warning(
-                "github.backfill_no_client",
-                project_id=project_id,
-                owner=owner_login,
+        for cfg in cfgs:
+            owner_login = cfg.repo_full_name.split("/", 1)[0]
+            client = await resolve_github_client_for_repo(owner_login)
+            if client is None:
+                logger.warning(
+                    "github.backfill_no_client",
+                    project_id=project_id,
+                    owner=owner_login,
+                )
+                continue
+
+            sync = GitHubRepoSync(
+                client=client,
+                pr_repo=pr_repo,
+                comment_repo=comment_repo,
+                project_integration_repo=int_repo,
             )
-            return
-
-        sync = GitHubRepoSync(
-            client=client,
-            pr_repo=pr_repo,
-            comment_repo=comment_repo,
-            project_integration_repo=int_repo,
-        )
-        try:
-            stats = await sync.sync_project(project_id)
-        finally:
-            await client.close()
-        logger.info(
-            "github.backfill_complete",
-            project_id=project_id,
-            prs=stats.prs,
-            comments=stats.comments,
-            errors=len(stats.errors),
-        )
+            try:
+                stats = await sync.sync_repo(project_id, cfg.repo_full_name)
+            finally:
+                await client.close()
+            logger.info(
+                "github.backfill_complete",
+                project_id=project_id,
+                repo=cfg.repo_full_name,
+                prs=stats.prs,
+                comments=stats.comments,
+                errors=len(stats.errors),
+            )
 
     background_tasks.add_task(_run)
 
@@ -681,16 +882,25 @@ async def update_integration(
         except (json.JSONDecodeError, TypeError):
             existing_config = {}
 
-    # Merge and validate
+    # Merge and validate. ``label`` is a binding-level field (handled
+    # separately below), not part of the typed config — strip it out.
+    config_updates = {k: v for k, v in body.items() if k != "label"}
     try:
-        merged = merge_integration_config(existing_config, body)
+        merged = merge_integration_config(existing_config, config_updates)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(422, f"Invalid integration config: {exc}") from exc
 
+    # ``label`` is a binding-level field; accept it on PATCH out-of-band
+    # from the config merge so it can be renamed without re-sending config.
+    label_update = body.get("label") if isinstance(body, dict) else None
     config_str = json.dumps(merged)
-    row = await int_repo.update(integration_id, config=config_str)
+    row = await int_repo.update(
+        integration_id,
+        config=config_str,
+        label=str(label_update) if label_update is not None else None,
+    )
     if not row:
         raise HTTPException(500, "Failed to update integration")
 
@@ -711,10 +921,11 @@ async def delete_integration(
     integration_id: str,
     request: Request,
 ) -> None:
-    """Delete an integration from a project.
+    """Delete a single integration binding from a project.
 
-    Blocks deletion of the last Linear or GitHub integration (V1 requires
-    both to be present).
+    Multi-binding (ADR 0026): any binding may be removed, including the last
+    one of its type — there is no "cannot delete the last" guard. A project
+    may now legitimately have zero bindings of a given type.
     """
     await require_project_role_for_request(request, project_id, "owner", not_found_on_denied=True)
     repo = _get_project_repo(request)
@@ -729,17 +940,6 @@ async def delete_integration(
         raise HTTPException(404, "Integration not found")
 
     integration_type = existing.get("integration_type", "")
-
-    # Block deletion of last linear or github integration
-    if integration_type in ("linear", "github"):
-        all_integrations = await int_repo.get_by_project(project_id)
-        same_type = [i for i in all_integrations if i.get("integration_type") == integration_type]
-        if len(same_type) <= 1:
-            raise HTTPException(
-                400,
-                f"Cannot delete the last {integration_type} integration. "
-                "Projects require at least one Linear and one GitHub integration.",
-            )
 
     await int_repo.delete(integration_id)
     logger.info(

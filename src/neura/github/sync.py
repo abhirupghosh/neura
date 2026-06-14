@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from neura.projects.integrations import get_github_integration
+from neura.projects.integrations import list_github_integrations
 
 if TYPE_CHECKING:
     from neura.db.repositories.github_pr_comment_repo import GitHubPRCommentRepository
@@ -68,30 +68,49 @@ class GitHubRepoSync:
         self._project_integration_repo = project_integration_repo
 
     async def sync_project(self, project_id: str) -> SyncStats:
-        """Walk every PR in the project's linked repo and cache it.
+        """Walk every PR across ALL of the project's linked repos and cache it.
 
-        No-op when the project has no GitHub integration. Returns a
-        :class:`SyncStats` with per-run counts and any per-PR errors.
+        Multi-binding (ADR 0026): a project may link N GitHub repos. This
+        fans out over every binding, summing the per-repo :class:`SyncStats`.
+        No-op (empty stats) when the project has no GitHub integration. The
+        shared ``self._client`` is reused for every repo — callers that need
+        per-owner GitHub App installations should resolve a client per repo
+        and call :meth:`sync_repo` directly (see the project-create backfill).
         """
-        cfg = await get_github_integration(self._project_integration_repo, project_id)
-        if cfg is None:
+        cfgs = await list_github_integrations(self._project_integration_repo, project_id)
+        if not cfgs:
             logger.info("github.sync_skipped_no_integration", project_id=project_id)
             return SyncStats()
 
+        total = SyncStats()
+        for cfg in cfgs:
+            repo_stats = await self.sync_repo(project_id, cfg.repo_full_name)
+            total.prs += repo_stats.prs
+            total.comments += repo_stats.comments
+            total.errors.extend(repo_stats.errors)
+        return total
+
+    async def sync_repo(self, project_id: str, repo_full_name: str) -> SyncStats:
+        """Walk every PR in a single repo and cache it under ``project_id``.
+
+        The per-repo unit of work. ``sync_project`` calls this once per linked
+        repo; the project-create backfill calls it directly so it can resolve
+        a fresh GitHub App client per repo owner.
+        """
         try:
-            owner, repo = cfg.repo_full_name.split("/", 1)
+            owner, repo = repo_full_name.split("/", 1)
         except ValueError:
             logger.warning(
                 "github.sync_invalid_repo_full_name",
                 project_id=project_id,
-                repo_full_name=cfg.repo_full_name,
+                repo_full_name=repo_full_name,
             )
-            return SyncStats(errors=[f"invalid repo_full_name: {cfg.repo_full_name!r}"])
+            return SyncStats(errors=[f"invalid repo_full_name: {repo_full_name!r}"])
 
         logger.info(
             "github.sync_start",
             project_id=project_id,
-            repo=cfg.repo_full_name,
+            repo=repo_full_name,
         )
         stats = SyncStats()
 
@@ -104,7 +123,7 @@ class GitHubRepoSync:
                     try:
                         pr_row = await self._pr_repo.upsert(
                             project_id=project_id,
-                            repo_full_name=cfg.repo_full_name,
+                            repo_full_name=repo_full_name,
                             pr_number=pr_number,
                             **_map_pr_fields(pr),
                         )
@@ -129,6 +148,7 @@ class GitHubRepoSync:
                         logger.warning(
                             "github.sync_pr_failed",
                             project_id=project_id,
+                            repo=repo_full_name,
                             pr_number=pr_number,
                             error=msg,
                             exc_info=True,
@@ -139,6 +159,7 @@ class GitHubRepoSync:
             logger.warning(
                 "github.sync_aborted",
                 project_id=project_id,
+                repo=repo_full_name,
                 error=msg,
                 exc_info=True,
             )
@@ -147,6 +168,7 @@ class GitHubRepoSync:
         logger.info(
             "github.sync_complete",
             project_id=project_id,
+            repo=repo_full_name,
             prs=stats.prs,
             comments=stats.comments,
             errors=len(stats.errors),
