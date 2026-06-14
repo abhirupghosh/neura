@@ -105,50 +105,144 @@ class NotionIntegrationConfig(BaseModel):
         return cls.model_validate(merged)
 
 
+class SlackIntegrationConfig(BaseModel):
+    """Configuration for a Slack channel integration.
+
+    A project may bind multiple Slack channels (multi-binding, ADR 0026);
+    each channel is its own ``project_integrations`` row of type ``slack``.
+    """
+
+    type: Literal["slack"] = "slack"
+    channel_id: str
+    channel_name: str = ""
+
+    @field_validator("channel_id")
+    @classmethod
+    def validate_channel_id(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("channel_id is required")
+        return v.strip()
+
+    @classmethod
+    def merge_config(
+        cls,
+        existing: SlackIntegrationConfig,
+        updates: dict[str, Any],
+    ) -> SlackIntegrationConfig:
+        """Shallow merge with immutability enforcement on channel binding."""
+        if "channel_id" in updates and updates["channel_id"] != existing.channel_id:
+            raise ValueError("channel_id is immutable after creation")
+        merged = existing.model_dump()
+        merged.update({k: v for k, v in updates.items() if k != "type"})
+        return cls.model_validate(merged)
+
+
+# Discriminated union over every integration config. Adding a new type means
+# adding a model above + a new branch here + (if it has a singular reader) a
+# ``list_*_integrations`` helper below.
+AnyIntegrationConfig = (
+    LinearIntegrationConfig
+    | GitHubIntegrationConfig
+    | NotionIntegrationConfig
+    | SlackIntegrationConfig
+)
+
 IntegrationConfig = Annotated[
-    LinearIntegrationConfig | GitHubIntegrationConfig | NotionIntegrationConfig,
+    AnyIntegrationConfig,
     Field(discriminator="type"),
 ]
 
-_integration_adapter: TypeAdapter[
-    LinearIntegrationConfig | GitHubIntegrationConfig | NotionIntegrationConfig
-] = TypeAdapter(IntegrationConfig)
+_integration_adapter: TypeAdapter[AnyIntegrationConfig] = TypeAdapter(IntegrationConfig)
 
 
-def parse_integration_config(
-    data: dict[str, Any],
-) -> LinearIntegrationConfig | GitHubIntegrationConfig | NotionIntegrationConfig:
+def parse_integration_config(data: dict[str, Any]) -> AnyIntegrationConfig:
     """Parse a config dict through the discriminated union."""
     return _integration_adapter.validate_python(data)
+
+
+def _coerce_config_dict(raw_config: Any) -> dict[str, Any] | None:
+    """Normalise a stored ``config`` (JSON string or dict) to a dict."""
+    if isinstance(raw_config, str):
+        try:
+            raw_config = json.loads(raw_config)
+        except (json.JSONDecodeError, TypeError):
+            return None
+    return raw_config if isinstance(raw_config, dict) else None
 
 
 async def get_github_integration(
     repo: ProjectIntegrationRepository,
     project_id: str,
 ) -> GitHubIntegrationConfig | None:
-    """Fetch and parse a project's GitHub integration config.
+    """Fetch and parse a project's *first* GitHub integration config.
 
-    Returns ``None`` when the project has no GitHub integration linked.
-    Centralizes the JSONB-string-to-typed-config plumbing so callers
-    (sync, webhook handlers, API routes) don't re-implement the parse
-    + isinstance check.
+    .. deprecated:: multi-binding
+        A project may now bind N GitHub repos. This returns the oldest
+        binding only; new code should call :func:`list_github_integrations`
+        and fan out. Kept for legacy callers.
     """
-    row = await repo.get_by_type(project_id, "github")
-    if not row:
-        return None
-    raw_config = row.get("config")
-    if isinstance(raw_config, str):
+    configs = await list_github_integrations(repo, project_id)
+    return configs[0] if configs else None
+
+
+def _parse_rows(
+    rows: list[dict],
+    expected: type[Any],
+) -> list[Any]:
+    """Parse + filter a list of integration rows to one config type.
+
+    Malformed rows (bad JSON, wrong type, validation failure) are skipped
+    silently — the same lenient stance the singular helper took, applied
+    per-row so one bad binding never drops the rest.
+    """
+    out: list[Any] = []
+    for row in rows:
+        cfg = _coerce_config_dict(row.get("config"))
+        if cfg is None:
+            continue
         try:
-            raw_config = json.loads(raw_config)
-        except (json.JSONDecodeError, TypeError):
-            return None
-    if not isinstance(raw_config, dict):
-        return None
-    try:
-        parsed = parse_integration_config(raw_config)
-    except Exception:
-        return None
-    return parsed if isinstance(parsed, GitHubIntegrationConfig) else None
+            parsed = parse_integration_config(cfg)
+        except Exception:
+            continue
+        if isinstance(parsed, expected):
+            out.append(parsed)
+    return out
+
+
+async def list_github_integrations(
+    repo: ProjectIntegrationRepository,
+    project_id: str,
+) -> list[GitHubIntegrationConfig]:
+    """Return every GitHub repo binding for a project (multi-binding)."""
+    rows = await repo.list_by_type(project_id, "github")
+    return _parse_rows(rows, GitHubIntegrationConfig)
+
+
+async def list_linear_integrations(
+    repo: ProjectIntegrationRepository,
+    project_id: str,
+) -> list[LinearIntegrationConfig]:
+    """Return every Linear project/team binding for a project (multi-binding)."""
+    rows = await repo.list_by_type(project_id, "linear")
+    return _parse_rows(rows, LinearIntegrationConfig)
+
+
+async def list_notion_integrations(
+    repo: ProjectIntegrationRepository,
+    project_id: str,
+) -> list[NotionIntegrationConfig]:
+    """Return every Notion workspace binding for a project (multi-binding)."""
+    rows = await repo.list_by_type(project_id, "notion")
+    return _parse_rows(rows, NotionIntegrationConfig)
+
+
+async def list_slack_integrations(
+    repo: ProjectIntegrationRepository,
+    project_id: str,
+) -> list[SlackIntegrationConfig]:
+    """Return every Slack channel binding for a project (multi-binding)."""
+    rows = await repo.list_by_type(project_id, "slack")
+    return _parse_rows(rows, SlackIntegrationConfig)
 
 
 async def list_projects_for_github_repo(
@@ -186,6 +280,8 @@ def merge_integration_config(
         merged = GitHubIntegrationConfig.merge_config(parsed, updates)
     elif isinstance(parsed, NotionIntegrationConfig):
         merged = NotionIntegrationConfig.merge_config(parsed, updates)
+    elif isinstance(parsed, SlackIntegrationConfig):
+        merged = SlackIntegrationConfig.merge_config(parsed, updates)
     else:
         raise ValueError(f"Unknown integration type: {existing_config.get('type')}")
     return merged.model_dump()

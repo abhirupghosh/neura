@@ -197,3 +197,119 @@ class TestProperties:
         flow = CodingSessionFlow(settings=_settings())
         assert flow.name == "coding-session"
         assert "sandbox" in flow.description.lower() or "coding" in flow.description.lower()
+
+
+class _FakeIntRepoForDispatch:
+    """In-memory integration repo for repo-selection tests."""
+
+    def __init__(self, github_repos: list[str], linear_project_id: str = "lp1") -> None:
+        self._github_repos = github_repos
+        self._linear_project_id = linear_project_id
+
+    async def list_by_type(self, project_id: str, integration_type: str) -> list[dict[str, Any]]:
+        import json
+
+        if integration_type != "github":
+            return []
+        return [
+            {
+                "id": f"g{i}",
+                "project_id": project_id,
+                "integration_type": "github",
+                "config": json.dumps({"type": "github", "repo_full_name": name, "repo_id": i + 1}),
+            }
+            for i, name in enumerate(self._github_repos)
+        ]
+
+    async def _execute(self, sql: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
+        # Map a linear project id back to its neura project.
+        if "config->>'linear_project_id'" in sql and params[1] == self._linear_project_id:
+            return [{"project_id": "p1"}]
+        return []
+
+
+class TestRepoSelection:
+    """Multi-binding (ADR 0026): which repo a dispatch targets."""
+
+    @pytest.fixture
+    def repo(self) -> AsyncMock:
+        r = AsyncMock()
+        r.create_session = AsyncMock(return_value={"id": "cs-1"})
+        r.get_by_linear_issue = AsyncMock(return_value=None)
+        return r
+
+    @pytest.fixture
+    def queue(self) -> AsyncMock:
+        q = AsyncMock()
+        q.enqueue_job = AsyncMock()
+        return q
+
+    async def test_explicit_repo_wins(self, repo: AsyncMock, queue: AsyncMock) -> None:
+        flow = CodingSessionFlow(settings=_settings())
+        event = _issue_event(id="NEU-1", assignee={"id": "agent-linear-id"})
+        ctx = {
+            "code_session_repo": repo,
+            "queue_manager": queue,
+            "repo_full_name": "explicit/repo",
+        }
+        result = await flow.execute(event, ctx)
+        assert result.success is True
+        assert repo.create_session.await_args.kwargs["repo_full_name"] == "explicit/repo"
+
+    async def test_single_bound_repo_is_used(self, repo: AsyncMock, queue: AsyncMock) -> None:
+        flow = CodingSessionFlow(settings=_settings())
+        int_repo = _FakeIntRepoForDispatch(["owner/only"])
+        event = _issue_event(
+            id="NEU-1",
+            assignee={"id": "agent-linear-id"},
+            project={"id": "lp1"},
+        )
+        ctx = {
+            "code_session_repo": repo,
+            "queue_manager": queue,
+            "project_repo": AsyncMock(),
+            "project_integration_repo": int_repo,
+        }
+        result = await flow.execute(event, ctx)
+        assert result.success is True
+        assert repo.create_session.await_args.kwargs["repo_full_name"] == "owner/only"
+
+    async def test_multiple_bound_repos_is_ambiguous(
+        self, repo: AsyncMock, queue: AsyncMock
+    ) -> None:
+        flow = CodingSessionFlow(settings=_settings())
+        int_repo = _FakeIntRepoForDispatch(["owner/a", "owner/b"])
+        event = _issue_event(
+            id="NEU-1",
+            assignee={"id": "agent-linear-id"},
+            project={"id": "lp1"},
+        )
+        ctx = {
+            "code_session_repo": repo,
+            "queue_manager": queue,
+            "project_repo": AsyncMock(),
+            "project_integration_repo": int_repo,
+        }
+        result = await flow.execute(event, ctx)
+        assert result.success is False
+        assert "repo_full_name" in (result.error or "")
+        repo.create_session.assert_not_awaited()
+        queue.enqueue_job.assert_not_awaited()
+
+    async def test_falls_back_to_default_when_no_project(
+        self, repo: AsyncMock, queue: AsyncMock
+    ) -> None:
+        flow = CodingSessionFlow(settings=_settings())
+        # No project on the issue → cannot resolve bindings → default repo.
+        event = _issue_event(id="NEU-1", assignee={"id": "agent-linear-id"})
+        ctx = {
+            "code_session_repo": repo,
+            "queue_manager": queue,
+            "project_repo": AsyncMock(),
+            "project_integration_repo": _FakeIntRepoForDispatch([]),
+        }
+        result = await flow.execute(event, ctx)
+        assert result.success is True
+        assert (
+            repo.create_session.await_args.kwargs["repo_full_name"] == "abhirupghosh/neura"
+        )

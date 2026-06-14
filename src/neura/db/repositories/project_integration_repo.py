@@ -36,12 +36,59 @@ class ProjectIntegrationRepository(BaseRepository):
         project_id: str,
         integration_type: str,
     ) -> dict | None:
-        """Fetch a single integration by project + type (unique pair)."""
+        """Fetch the *first* integration of a type for a project.
+
+        .. deprecated:: multi-binding
+            A project may now hold N integrations of the same type. This
+            helper returns the oldest one (``ORDER BY created_at``) and is
+            kept only for legacy callers that still assume one-per-type.
+            New code should use :meth:`list_by_type` and fan out.
+        """
         rows = await self._execute(
-            f"SELECT * FROM {self.TABLE} WHERE project_id = %s AND integration_type = %s",
+            f"SELECT * FROM {self.TABLE} "
+            "WHERE project_id = %s AND integration_type = %s "
+            "ORDER BY created_at LIMIT 1",
             (project_id, integration_type),
         )
         return rows[0] if rows else None
+
+    async def list_by_type(
+        self,
+        project_id: str,
+        integration_type: str,
+    ) -> list[dict]:
+        """Fetch *all* integrations of a type for a project (multi-binding).
+
+        Ordered by ``created_at`` so the oldest binding is first — callers
+        that need a deterministic "default" (e.g. when exactly one exists)
+        can take ``[0]`` without re-sorting.
+        """
+        return await self._execute(
+            f"SELECT * FROM {self.TABLE} "
+            "WHERE project_id = %s AND integration_type = %s "
+            "ORDER BY created_at",
+            (project_id, integration_type),
+        )
+
+    async def list_by_types_for_projects(
+        self,
+        project_ids: list[str],
+        integration_type: str,
+    ) -> list[dict]:
+        """Batch-load every integration of a type across multiple projects.
+
+        Avoids the N+1 of calling :meth:`list_by_type` per project. Rows are
+        ordered by ``project_id, created_at`` so the caller can group them.
+        """
+        if not project_ids:
+            return []
+        placeholders = ", ".join(["%s"] * len(project_ids))
+        return await self._execute(
+            f"SELECT * FROM {self.TABLE} "
+            f"WHERE integration_type = %s AND project_id IN ({placeholders}) "
+            "ORDER BY project_id, created_at",
+            (integration_type, *project_ids),
+        )
 
     async def get_by_project_ids(
         self,
@@ -63,14 +110,20 @@ class ProjectIntegrationRepository(BaseRepository):
         project_id: str,
         integration_type: str,
         config: str,
+        label: str | None = None,
     ) -> dict:
-        """Create a new integration. ``config`` is a JSON string."""
+        """Create a new integration. ``config`` is a JSON string.
+
+        ``label`` is an optional, human-friendly per-binding display name
+        (e.g. "Frontend repo"). Multiple bindings of the same type per
+        project are permitted (multi-binding, ADR 0026).
+        """
         integration_id = str(uuid.uuid4())
         await self._execute(
             f"INSERT INTO {self.TABLE} "
-            "(id, project_id, integration_type, config) "
-            "VALUES (%s, %s, %s, %s)",
-            (integration_id, project_id, integration_type, config),
+            "(id, project_id, integration_type, config, label) "
+            "VALUES (%s, %s, %s, %s, %s)",
+            (integration_id, project_id, integration_type, config, label),
         )
         created = await self.get_by_id(integration_id)
         return created or {
@@ -78,21 +131,34 @@ class ProjectIntegrationRepository(BaseRepository):
             "project_id": project_id,
             "integration_type": integration_type,
             "config": config,
+            "label": label,
         }
 
     async def update(
         self,
         integration_id: str,
         config: str,
+        label: str | None = None,
     ) -> dict | None:
-        """Update an integration's config. Returns updated row or None."""
+        """Update an integration's config (and optionally its label).
+
+        ``label`` is only written when an explicit value is passed; ``None``
+        leaves the existing label untouched (pass an empty string to clear).
+        Returns the updated row or ``None`` when the id does not exist.
+        """
         existing = await self.get_by_id(integration_id)
         if not existing:
             return None
-        await self._execute(
-            f"UPDATE {self.TABLE} SET config = %s WHERE id = %s",
-            (config, integration_id),
-        )
+        if label is None:
+            await self._execute(
+                f"UPDATE {self.TABLE} SET config = %s WHERE id = %s",
+                (config, integration_id),
+            )
+        else:
+            await self._execute(
+                f"UPDATE {self.TABLE} SET config = %s, label = %s WHERE id = %s",
+                (config, label, integration_id),
+            )
         return await self.get_by_id(integration_id)
 
     async def delete(self, integration_id: str) -> None:

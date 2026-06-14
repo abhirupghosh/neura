@@ -231,7 +231,34 @@ def _get_repos(request: Request) -> dict[str, Any]:
         "linear_workflow_state_repo": getattr(ctx, "linear_workflow_state_repo", None),
         "linear_team_repo": getattr(ctx, "linear_team_repo", None),
         "project_repo": getattr(ctx, "project_repo", None),
+        "project_integration_repo": getattr(ctx, "project_integration_repo", None),
     }
+
+
+async def _resolve_linear_scopes(
+    repos: dict[str, Any],
+    project: dict[str, Any],
+) -> list[tuple[str, str]]:
+    """Resolve every (linear_project_id, linear_team_id) bound to a project.
+
+    Multi-binding (ADR 0026): a project may link N Linear projects/teams.
+    Reads the canonical ``project_integrations`` rows; falls back to the
+    legacy single-value columns on the projects row when no integration repo
+    is wired or no linear bindings exist (back-compat).
+    """
+    int_repo = repos.get("project_integration_repo")
+    if int_repo is not None:
+        from neura.projects.integrations import list_linear_integrations
+
+        cfgs = await list_linear_integrations(int_repo, project.get("project_id", ""))
+        scopes = [(c.linear_project_id, c.linear_team_id) for c in cfgs]
+        if scopes:
+            return scopes
+    legacy_project = project.get("linear_project_id", "") or ""
+    legacy_team = project.get("linear_team_id", "") or ""
+    if legacy_project or legacy_team:
+        return [(legacy_project, legacy_team)]
+    return []
 
 
 def _project_data_to_response(project: dict[str, Any]) -> LinearProjectResponse:
@@ -523,7 +550,13 @@ async def get_board(
     limit: int | None = Query(default=None, ge=1, le=500),
     per_column_limit: int | None = Query(default=None, ge=1, le=100),
 ) -> BoardResponse | BoardSummaryResponse | JSONResponse:
-    """Get kanban board data for a project (issues grouped by workflow state)."""
+    """Get kanban board data for a project (issues grouped by workflow state).
+
+    Multi-binding (ADR 0026): aggregates issues + workflow states across ALL
+    Linear bindings on the project. Workflow states from every bound team are
+    merged (de-duplicated by state id); issues from every bound project (or
+    team, where a binding has no project id) are pooled before grouping.
+    """
     repos = _get_repos(request)
     issue_repo = repos["linear_issue_repo"]
     state_repo = repos["linear_workflow_state_repo"]
@@ -532,42 +565,65 @@ async def get_board(
     if not issue_repo or not state_repo or not project_repo:
         raise HTTPException(503, "Database not available")
 
-    # Get the project to find its team_id
     project = await project_repo.get(project_id)
     if not project:
         raise HTTPException(404, "Project not found")
 
-    team_id = project.get("linear_team_id", "")
-    if not team_id:
+    scopes = await _resolve_linear_scopes(repos, project)
+    if not scopes:
         response = BoardSummaryResponse if view == "summary" else BoardResponse
         return response(columns=[], syncing=False)
 
-    # Get workflow states
-    states = await state_repo.list_by_team(team_id)
+    team_ids: list[str] = []
+    for _pid, tid in scopes:
+        if tid and tid not in team_ids:
+            team_ids.append(tid)
+
+    # Merge workflow states across every bound team, de-duped by state id.
+    states: list[dict] = []
+    seen_states: set[str] = set()
+    for tid in team_ids:
+        for s in await state_repo.list_by_team(tid):
+            sid = s.get("id", "")
+            if sid and sid not in seen_states:
+                seen_states.add(sid)
+                states.append(s)
     if not states:
         # Trigger a sync
         response = BoardSummaryResponse if view == "summary" else BoardResponse
         return response(columns=[], syncing=True)
 
     summary = view == "summary"
-    linear_project_id = project.get("linear_project_id", "")
+
+    def _scope_kwargs_list() -> list[dict[str, str]]:
+        """Per-binding scope kwargs: project-scoped where bound, else team."""
+        out: list[dict[str, str]] = []
+        for pid, tid in scopes:
+            if pid:
+                out.append({"project_id": pid})
+            elif tid:
+                out.append({"team_id": tid})
+        return out
+
     if per_column_limit is not None:
         columns = []
+        list_method = issue_repo.list_filtered_summaries if summary else issue_repo.list_filtered
         for s in states:
             state_id = s["id"]
-            scope_kwargs = (
-                {"project_id": linear_project_id} if linear_project_id else {"team_id": team_id}
-            )
-            list_method = (
-                issue_repo.list_filtered_summaries if summary else issue_repo.list_filtered
-            )
-            col_rows = await list_method(
-                **scope_kwargs,
-                state_id=state_id,
-                limit=per_column_limit,
-                offset=0,
-            )
-            total = await issue_repo.count_filtered(**scope_kwargs, state_id=state_id)
+            col_rows: list[dict] = []
+            total = 0
+            # Fan out per binding; pool the rows (capped by per_column_limit).
+            for scope_kwargs in _scope_kwargs_list():
+                col_rows.extend(
+                    await list_method(
+                        **scope_kwargs,
+                        state_id=state_id,
+                        limit=per_column_limit,
+                        offset=0,
+                    )
+                )
+                total += await issue_repo.count_filtered(**scope_kwargs, state_id=state_id)
+            col_rows = col_rows[:per_column_limit]
             next_offset = per_column_limit
             column_kwargs = {
                 "state": LinearWorkflowStateResponse(
@@ -598,19 +654,21 @@ async def get_board(
         response = BoardSummaryResponse if summary else BoardResponse
         return response(columns=columns, syncing=False)
 
-    # Get issues for this project
-    if linear_project_id:
-        issues = (
-            await issue_repo.list_summaries_by_project(linear_project_id, limit=limit)
-            if summary
-            else await issue_repo.list_by_project(linear_project_id, limit=limit)
-        )
-    else:
-        issues = (
-            await issue_repo.list_summaries_by_team(team_id, limit=limit)
-            if summary
-            else await issue_repo.list_by_team(team_id, limit=limit)
-        )
+    # Pool issues across every binding.
+    issues: list[dict] = []
+    for pid, tid in scopes:
+        if pid:
+            issues.extend(
+                await issue_repo.list_summaries_by_project(pid, limit=limit)
+                if summary
+                else await issue_repo.list_by_project(pid, limit=limit)
+            )
+        elif tid:
+            issues.extend(
+                await issue_repo.list_summaries_by_team(tid, limit=limit)
+                if summary
+                else await issue_repo.list_by_team(tid, limit=limit)
+            )
 
     # Group issues by state
     state_issues: dict[str, list[dict]] = {}
@@ -687,11 +745,16 @@ async def list_issues(
     if not project:
         raise HTTPException(404, "Project not found")
 
-    linear_project_id = project.get("linear_project_id", "")
-    team_id = project.get("linear_team_id", "")
+    # Multi-binding (ADR 0026): build a per-binding scope (project-scoped
+    # where bound, else team-scoped) and pool the issues across all of them.
+    scopes = await _resolve_linear_scopes(repos, project)
+    scope_args: list[dict[str, str | None]] = []
+    for pid, tid in scopes:
+        if pid:
+            scope_args.append({"project_id": pid, "team_id": None})
+        elif tid:
+            scope_args.append({"project_id": None, "team_id": tid})
     search_q = q.strip() if q else None
-    scope_project_id = linear_project_id or None
-    scope_team_id = None if scope_project_id else team_id or None
 
     paginated = limit is not None or cursor is not None or page is not None or search_q is not None
     effective_limit = limit
@@ -710,19 +773,41 @@ async def list_issues(
         offset = (page - 1) * effective_limit
 
     summary = view == "summary"
-    has_linear_scope = scope_project_id is not None or scope_team_id is not None
-    if has_linear_scope:
+    has_linear_scope = bool(scope_args)
+    if not has_linear_scope:
+        issues = []
+    elif len(scope_args) == 1:
+        # Single binding (common case): push offset/limit straight to the repo
+        # — exact pagination, no in-app slicing.
         list_method = issue_repo.list_filtered_summaries if summary else issue_repo.list_filtered
+        sa = scope_args[0]
         issues = await list_method(
-            project_id=scope_project_id,
-            team_id=scope_team_id,
+            project_id=sa["project_id"],
+            team_id=sa["team_id"],
             state_id=state_id,
             q=search_q,
             limit=effective_limit,
             offset=offset,
         )
     else:
-        issues = []
+        # Multi-binding: over-fetch each scope at offset 0, pool, then slice.
+        list_method = issue_repo.list_filtered_summaries if summary else issue_repo.list_filtered
+        pooled: list[dict] = []
+        for sa in scope_args:
+            fetch_limit = (offset + effective_limit) if effective_limit is not None else None
+            pooled.extend(
+                await list_method(
+                    project_id=sa["project_id"],
+                    team_id=sa["team_id"],
+                    state_id=state_id,
+                    q=search_q,
+                    limit=fetch_limit,
+                    offset=0,
+                )
+            )
+        issues = (
+            pooled[offset : offset + effective_limit] if effective_limit is not None else pooled
+        )
 
     responses = (
         [_issue_row_to_summary_response(i) for i in issues]
@@ -737,12 +822,13 @@ async def list_issues(
 
     total = 0
     if has_linear_scope:
-        total = await issue_repo.count_filtered(
-            project_id=scope_project_id,
-            team_id=scope_team_id,
-            state_id=state_id,
-            q=search_q,
-        )
+        for sa in scope_args:
+            total += await issue_repo.count_filtered(
+                project_id=sa["project_id"],
+                team_id=sa["team_id"],
+                state_id=state_id,
+                q=search_q,
+            )
     next_offset = offset + effective_limit
     if summary:
         return JSONResponse(
@@ -1075,6 +1161,9 @@ async def trigger_sync(project_id: str, request: Request) -> dict[str, str]:
     if not project:
         raise HTTPException(404, "Project not found")
 
+    # Multi-binding (ADR 0026): sync EVERY linked Linear project/team.
+    bindings = await _resolve_linear_scopes(repos, project)
+
     client = await _get_linear_client(request)
 
     sync = LinearSyncService(
@@ -1087,6 +1176,7 @@ async def trigger_sync(project_id: str, request: Request) -> dict[str, str]:
         await sync.sync_project(
             project=project,
             client=client,
+            bindings=bindings or None,
         )
     finally:
         await client.close()
