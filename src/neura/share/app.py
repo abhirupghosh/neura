@@ -1,0 +1,129 @@
+"""The public share service ASGI app — serves ``public`` documents, no auth.
+
+Routes
+------
+* ``GET /health`` / ``GET /healthz`` — Railway healthcheck.
+* ``GET /`` — bare landing (no listing; documents are link-only).
+* ``GET /{share_token}`` — render a ``public`` document to sanitized HTML
+  behind a strict CSP, or a 404 page. ``project`` documents are invisible
+  here (they're auth-gated and served by the main app).
+
+Run: ``uvicorn neura.share.app:app`` with ``NEURA_SKIP_ALEMBIC=1``. The app
+opens its own read pool against the main DB on startup and its own S3 client,
+so it carries none of the main app's wiring.
+"""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING, Any
+
+import structlog
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse
+
+from neura.config import get_settings
+from neura.db.repositories.document_repo import DocumentRepository
+from neura.documents.render import build_page, security_headers
+from neura.documents.service import load_and_render
+
+if TYPE_CHECKING:
+    from neura.db.connection import DatabasePool
+
+logger = structlog.get_logger(__name__)
+
+_NOT_FOUND_HTML = build_page(
+    title="Not found",
+    body_html="<h1>Document not found</h1><p>This link is invalid, "
+    "private, or no longer shared.</p>",
+)
+
+
+def _build_pool(settings: Any) -> DatabasePool:
+    from neura.db.connection import DatabasePool
+
+    return DatabasePool(
+        host=settings.POSTGRES_HOST,
+        port=settings.POSTGRES_PORT,
+        user=settings.POSTGRES_USER,
+        password=settings.POSTGRES_PASSWORD,
+        db=settings.POSTGRES_DATABASE,
+        dialect="postgres",
+        ssl=settings.postgres_ssl_mode,
+        connect_max_attempts=settings.DB_CONNECT_MAX_ATTEMPTS,
+        connect_retry_delay=settings.DB_CONNECT_RETRY_DELAY_SECONDS,
+    )
+
+
+def _build_storage(settings: Any) -> Any:
+    from neura.storage.s3 import S3Storage
+
+    return S3Storage(
+        endpoint_url=settings.S3_ENDPOINT_URL,
+        access_key=settings.S3_ACCESS_KEY,
+        secret_key=settings.S3_SECRET_KEY,
+        bucket=settings.S3_BUCKET,
+        region=settings.S3_REGION,
+        public_base_url=settings.s3_public_base,
+        force_path_style=settings.S3_FORCE_PATH_STYLE,
+        supports_object_acl=settings.S3_SUPPORTS_OBJECT_ACL,
+    )
+
+
+def create_share_app() -> FastAPI:
+    settings = get_settings()
+
+    @asynccontextmanager
+    async def _lifespan(app: FastAPI):
+        pool = _build_pool(settings)
+        try:
+            await pool.connect()
+        except Exception:
+            logger.warning("share.pool_connect_failed", exc_info=True)
+        app.state.db_pool = pool
+        app.state.storage = _build_storage(settings)
+        try:
+            yield
+        finally:
+            try:
+                await pool.close()
+            except Exception:  # noqa: BLE001
+                logger.warning("share.pool_close_failed", exc_info=True)
+
+    app = FastAPI(title="Neura Share", lifespan=_lifespan, docs_url=None, redoc_url=None)
+
+    @app.get("/health", include_in_schema=False)
+    @app.get("/healthz", include_in_schema=False)
+    async def health() -> dict:
+        return {"status": "ok"}
+
+    @app.get("/", response_class=PlainTextResponse, include_in_schema=False)
+    async def landing() -> PlainTextResponse:
+        return PlainTextResponse(
+            "Neura — shared documents are accessible by direct link only.",
+            headers={"X-Robots-Tag": "noindex"},
+        )
+
+    @app.get("/{share_token}", include_in_schema=False)
+    async def view(share_token: str, request: Request) -> HTMLResponse:
+        db_pool = getattr(request.app.state, "db_pool", None)
+        storage = getattr(request.app.state, "storage", None)
+        if db_pool is None or getattr(db_pool, "pool", None) is None or storage is None:
+            return HTMLResponse(_NOT_FOUND_HTML, status_code=503)
+        row = await DocumentRepository(db_pool).get_by_share_token(share_token)
+        if row is None or row.get("visibility") != "public":
+            # Same response for "no such token" and "exists but private" so the
+            # public surface never reveals the existence of a private document.
+            return HTMLResponse(
+                _NOT_FOUND_HTML,
+                status_code=404,
+                headers=security_headers(frame_ancestors="'none'"),
+            )
+        html = await load_and_render(storage, row)
+        return HTMLResponse(html, headers=security_headers(frame_ancestors="'none'"))
+
+    logger.info("share.app_created")
+    return app
+
+
+app = create_share_app()

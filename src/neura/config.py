@@ -356,6 +356,16 @@ class Settings(BaseSettings):
     S3_SUPPORTS_OBJECT_ACL: bool = False  # MinIO/AWS S3: True. Cloudflare R2: False.
     S3_MAX_UPLOAD_BYTES: int = 100 * 1024 * 1024  # 100 MB
 
+    # Hosted documents (project-scoped markdown / HTML hosting + share links)
+    # ``PUBLIC_DOCS_BASE_URL`` is the origin of the separate, origin-isolated
+    # share service (Railway ``neura-share`` → ``share.abhirupghosh.com``) that
+    # serves ``public`` documents. ``APP_PUBLIC_BASE_URL`` is the dashboard
+    # origin used to build the auth-gated viewer link for ``project`` docs.
+    # Both default empty → share links fall back to relative paths.
+    PUBLIC_DOCS_BASE_URL: str = ""  # e.g. https://share.abhirupghosh.com
+    APP_PUBLIC_BASE_URL: str = ""  # e.g. https://neura.abhirupghosh.com
+    DOCUMENTS_MAX_BYTES: int = 5 * 1024 * 1024  # 5 MB — docs are text, not media
+
     @property
     def s3_enabled(self) -> bool:
         return bool(self.S3_ENDPOINT_URL and self.S3_ACCESS_KEY and self.S3_SECRET_KEY)
