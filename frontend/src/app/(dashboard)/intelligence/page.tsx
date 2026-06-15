@@ -44,6 +44,7 @@ import {
   type ActivityItemResponse,
   type AutomationControlAction,
   type AutomationControlResponse,
+  type CapabilityStatus,
   type DataSurfaceResponse,
   type KnowledgeReviewQueueResponse,
   type KnowledgeScheduleReconciliationResponse,
@@ -110,7 +111,9 @@ export default function IntelligencePage() {
     isKnowledgeDisabled(sourcesQuery.error) &&
     isKnowledgeDisabled(activityQuery.error) &&
     isKnowledgeDisabled(reviewQuery.error);
-  const canAskMemory = statusQuery.data?.flags.memory_query === true;
+  const memoryAnswerStatus = memoryCapabilityStatus(statusQuery.data);
+  const canAskMemory =
+    statusQuery.data?.flags.memory_query === true && memoryAnswerStatus === "ready";
   const canRefreshSources =
     statusQuery.data?.flags.automations === true &&
     statusQuery.data?.flags.source_refresh === true;
@@ -243,6 +246,8 @@ export default function IntelligencePage() {
           question={question}
           memoryState={memoryState}
           canAskMemory={canAskMemory}
+          memoryAnswerStatus={memoryAnswerStatus}
+          memoryAnswersEnabled={statusQuery.data?.flags.memory_query === true}
           onQuestionChange={setQuestion}
           onSubmit={handleAsk}
         />
@@ -566,12 +571,16 @@ function MemoryPanel({
   question,
   memoryState,
   canAskMemory,
+  memoryAnswerStatus,
+  memoryAnswersEnabled,
   onQuestionChange,
   onSubmit,
 }: {
   question: string;
   memoryState: MemoryState;
   canAskMemory: boolean;
+  memoryAnswerStatus?: CapabilityStatus;
+  memoryAnswersEnabled: boolean;
   onQuestionChange: (value: string) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
@@ -587,9 +596,11 @@ function MemoryPanel({
         />
         <div className="flex items-center justify-between gap-3">
           <p className="text-xs text-muted-foreground">
-            {canAskMemory
-              ? "Answers use your Neura identity."
-              : "Memory answers are currently unavailable."}
+            {memoryReadinessLabel({
+              canAskMemory,
+              enabled: memoryAnswersEnabled,
+              status: memoryAnswerStatus,
+            })}
           </p>
           <Button type="submit" size="sm" disabled={!question.trim() || !canAskMemory}>
             {memoryState.status === "loading" ? (
@@ -1053,6 +1064,29 @@ function isSourceRefreshKey(
   value: string,
 ): value is SourceRefreshResponse["source_key"] {
   return SOURCE_REFRESH_KEYS.has(value);
+}
+
+function memoryCapabilityStatus(
+  status: KnowledgeStatusResponse | undefined,
+): CapabilityStatus | undefined {
+  return status?.capabilities.find((capability) => capability.key === "memory_answers")
+    ?.status;
+}
+
+function memoryReadinessLabel({
+  canAskMemory,
+  enabled,
+  status,
+}: {
+  canAskMemory: boolean;
+  enabled: boolean;
+  status?: CapabilityStatus;
+}): string {
+  if (canAskMemory) return "Answers use your Neura identity.";
+  if (!enabled || status === "disabled") return "Memory answers are currently unavailable.";
+  if (status === "not_configured") return "Memory answers are not configured.";
+  if (status === "available") return "Memory answers are not ready yet.";
+  return "Memory status is loading.";
 }
 
 function sourceRefreshControlLabel(

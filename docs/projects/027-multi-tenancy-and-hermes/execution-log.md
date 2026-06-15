@@ -430,6 +430,16 @@ The first slice should prove the integration shape without duplicating source in
 - Review completed by Bernoulli with no findings. Residual risk is limited to no browser/E2E visual pass for `/intelligence` in this slice; API responses continue to include structured automation/run ids matching the existing per-source API contract, while dashboard copy does not render them.
 - Verification completed for API/Slack backend coverage (`93 passed`), related backend coverage (`146 passed`), focused frontend client/page tests (`16 passed`), full frontend tests (`637 passed`; existing Chromatic iframe abort noise only), frontend production build with `/intelligence` generated, targeted Ruff, targeted frontend lint, docs index check, whitespace check, and full backend suite (`4484 passed`, `389 skipped`; existing warnings only).
 
+## Web Memory Readiness Slice
+
+- Tightened the `/intelligence` Memory panel so the Ask action requires both `NEURA_MEMORY_QUERY_ENABLED=true` and the existing provider-neutral `memory_answers` capability to be `ready`.
+- The dashboard now shows distinct Neura-native readiness copy for unavailable, not configured, not ready, loading, and ready memory-answer states.
+- This prevents the web UI from inviting a memory question when the memory provider flag is on but the provider service is not wired.
+- No provider transport, MCP template, Slack grammar, backend memory query route, or memory provider behavior changed in this slice.
+- Focused frontend regressions cover enabled-but-not-configured behavior and the ready provider submit path using the existing scoped memory query client.
+- Hume reviewed the current diff with no findings. Residual risk is limited to no browser/E2E visual pass for `/intelligence` and no separate assertion for the `available` memory capability label; static review confirmed the branch exists.
+- Verification completed for focused frontend knowledge client and `/intelligence` page tests (`18 passed`), full frontend tests (`639 passed`; existing Chromatic iframe abort noise only), frontend production build with `/intelligence` generated, targeted frontend lint, docs index check, whitespace check, and GitNexus graph rebuild (`34,624 nodes`, `60,935 edges`, `1103 clusters`, `300 flows`).
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -457,6 +467,7 @@ Parallel subagent review is required before PR:
 - Slack Schedule-Key Run Control review completed by Galileo and Hilbert. Galileo found duplicate schedule keys could select the first match and asked for negative coverage; the resolver now fails closed on duplicate schedule items, ambiguous row matches, disabled controls, and authorization failures, and Hilbert follow-up passed with no findings.
 - Slack All-Sources Refresh Control review completed by Franklin. Initial review found a shared all-sources automation could still run through non-ambiguous source lines when one overlapping source was ambiguous; the bulk helper now blocks ambiguous automation ids across the whole request, and follow-up review passed with no findings.
 - Web All-Sources Refresh Control review completed by Bernoulli with no findings.
+- Web Memory Readiness review completed by Hume with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

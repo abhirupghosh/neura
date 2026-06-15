@@ -179,6 +179,15 @@ const reviewResponse = {
   unavailable: ["review_items"],
 };
 
+const memoryAnswersCapability = {
+  key: "memory_answers",
+  label: "Memory answers",
+  scope: "user",
+  status: "ready",
+  signals: ["personal context", "source citations", "scoped answers"],
+  detail: "Neura can answer scoped memory questions.",
+};
+
 const useSWRMock = vi.mocked(useSWR);
 const controlKnowledgeAutomationMock = vi.mocked(controlKnowledgeAutomation);
 const queryKnowledgeMemoryMock = vi.mocked(queryKnowledgeMemory);
@@ -262,8 +271,7 @@ describe("IntelligencePage", () => {
     const textarea = container.querySelector("textarea");
     expect(textarea).not.toBeNull();
     await act(async () => {
-      textarea!.value = "What did we decide?";
-      textarea!.dispatchEvent(new Event("input", { bubbles: true }));
+      setTextareaValue(textarea!, "What did we decide?");
     });
 
     const askButton = Array.from(container.querySelectorAll("button")).find(
@@ -272,6 +280,75 @@ describe("IntelligencePage", () => {
     expect(askButton).not.toBeNull();
     expect(askButton!.hasAttribute("disabled")).toBe(true);
     expect(queryKnowledgeMemoryMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps memory ask disabled when the provider is not configured", async () => {
+    mockStatusResponse({
+      ...statusResponse,
+      flags: { ...statusResponse.flags, memory_query: true },
+      capabilities: [
+        ...statusResponse.capabilities,
+        { ...memoryAnswersCapability, status: "not_configured" },
+      ],
+    });
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    expect(container.textContent).toContain("Memory answers are not configured.");
+    const textarea = container.querySelector("textarea");
+    expect(textarea).not.toBeNull();
+    await act(async () => {
+      setTextareaValue(textarea!, "What did we decide?");
+    });
+    const askButton = buttonByText(container, "Ask");
+    expect(askButton).not.toBeNull();
+    expect(askButton!.hasAttribute("disabled")).toBe(true);
+    askButton!.click();
+    expect(queryKnowledgeMemoryMock).not.toHaveBeenCalled();
+  });
+
+  it("submits memory questions only when memory answers are ready", async () => {
+    mockStatusResponse({
+      ...statusResponse,
+      flags: { ...statusResponse.flags, memory_query: true },
+      capabilities: [...statusResponse.capabilities, memoryAnswersCapability],
+    });
+    queryKnowledgeMemoryMock.mockResolvedValue({
+      status: "ready",
+      answer: "Review the source ownership decision.",
+      scope: "user",
+      citations: [],
+      confidence: null,
+      latency_ms: null,
+    });
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    expect(container.textContent).toContain("Answers use your Neura identity.");
+    const textarea = container.querySelector("textarea");
+    expect(textarea).not.toBeNull();
+    await act(async () => {
+      setTextareaValue(textarea!, "What did we decide?");
+    });
+
+    const askButton = buttonByText(container, "Ask");
+    expect(askButton).not.toBeNull();
+    expect(askButton!.hasAttribute("disabled")).toBe(false);
+    await act(async () => {
+      askButton!.click();
+      await Promise.resolve();
+    });
+
+    expect(queryKnowledgeMemoryMock).toHaveBeenCalledWith({
+      question: "What did we decide?",
+      scope: "user",
+      limit: 5,
+    });
+    expect(container.textContent).toContain("Review the source ownership decision.");
   });
 
   it("queues source refreshes through the Neura web control surface", async () => {
@@ -632,6 +709,36 @@ function buttonByText(container: HTMLElement, label: string): HTMLButtonElement 
       (button) => button.textContent?.trim() === label,
     ) ?? null
   );
+}
+
+function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLTextAreaElement.prototype,
+    "value",
+  )?.set;
+  setter?.call(textarea, value);
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function mockStatusResponse(status: typeof statusResponse) {
+  useSWRMock.mockImplementation((key: unknown) => {
+    if (key === null) {
+      return { data: undefined, isLoading: false } as ReturnType<typeof useSWR>;
+    }
+    if (key === "knowledge-status") {
+      return { data: status, isLoading: false } as ReturnType<typeof useSWR>;
+    }
+    if (key === "knowledge-sources") {
+      return { data: sourcesResponse, isLoading: false } as ReturnType<typeof useSWR>;
+    }
+    if (key === "knowledge-schedules") {
+      return { data: schedulesResponse, isLoading: false } as ReturnType<typeof useSWR>;
+    }
+    if (key === "knowledge-review") {
+      return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
+    }
+    return { data: activityResponse, isLoading: false } as ReturnType<typeof useSWR>;
+  });
 }
 
 describe("unavailableMetadataMessage", () => {
