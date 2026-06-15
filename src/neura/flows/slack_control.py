@@ -66,6 +66,7 @@ from neura.intelligence.slack_control import (
     render_sources_response,
 )
 from neura.intelligence.source_control import (
+    SOURCE_REFRESH_KEYS,
     SourceRefreshAllRequest,
     SourceRefreshKey,
     SourceRefreshRequest,
@@ -726,7 +727,7 @@ async def _run_source_refresh_command(
 ) -> str:
     if not (settings.AUTOMATIONS_ENABLED and settings.NEURA_SLACK_SOURCE_REFRESH_ENABLED):
         return "Source refresh controls are not enabled in this environment."
-    if command.source_key not in {"github", "linear", "notion", "slack"}:
+    if command.source_key not in SOURCE_REFRESH_KEYS:
         return "Source refresh command was not recognized."
     result = await execute_source_refresh(
         context=context,

@@ -91,7 +91,16 @@ export type SourceRefreshStatus =
 
 export interface SourceRefreshResponse {
   status: SourceRefreshStatus;
-  source_key: "github" | "linear" | "notion" | "slack";
+  source_key:
+    | "github"
+    | "linear"
+    | "notion"
+    | "slack"
+    | "calendar"
+    | "circleback"
+    | "briefs"
+    | "knowledge"
+    | "operations";
   automation_id: string | null;
   run_id: string | null;
   enqueued: boolean | null;

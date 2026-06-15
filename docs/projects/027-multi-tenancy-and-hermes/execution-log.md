@@ -214,6 +214,10 @@ Goal statement:
 | 2026-06-15 | Subagent Nash | Complete | Parallel review found one blocking issue: a later issue webhook could overwrite richer direct Project webhook metadata because both rows intentionally share the `linear_project` identity. The fix made only issue-derived Linear project containers insert-only, preserving issue-first insertion while preventing rich project rows from being replaced. |
 | 2026-06-15 | Subagent Nash | Complete | Follow-up review passed with no blockers after the insert-only fix and mixed-order regression. Residual risk is limited to the mirrored issue-first/project-later order not having a dedicated test, while direct Project rows are still verified as normal upserts. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the Linear Project/Cycle/Label Source-Parity slice passed: focused Linear materializer tests (`6 passed`), related ingestion/Linear suite (`67 passed`), targeted Ruff check/format, docs index check, whitespace checks, Nash follow-up review, and GitNexus detect-changes (`low`, 0 affected processes). |
+| 2026-06-15 | Main orchestrator | Active | Added the Observed Cron Source Refresh Control slice. The existing default-off Neura source-refresh controls now cover observed cron-backed source keys for calendar, Circleback, briefs, knowledge, and operations through the existing automation queue boundary. Focused API/Slack/frontend tests passed before review (`10 passed` backend, `6 passed` frontend source cases). |
+| 2026-06-15 | Subagent Kuhn | Complete | Parallel review found one high blocker: explicit source metadata was not authoritative, so a `source_key: notion` digest refresh row could also match Briefs in all-source refresh. |
+| 2026-06-15 | Main orchestrator | Active | Addressed Kuhn's blocker by making explicit source fields hard-gate source matching before heuristic row-name matching, narrowing knowledge/operations heuristic terms, and adding negative Slack regressions for explicit-source cross-matches, broad operations jobs, and generic knowledge sync jobs. Focused Slack matcher/control regressions passed (`7 passed`). |
+| 2026-06-15 | Subagent Kuhn | Complete | Follow-up review passed with no findings. Kuhn verified the explicit-source hard gate, API/Slack/web key alignment, metadata-only Slack output, and the new negative coverage. Residual risk is limited to heuristic fallback for automation rows that omit explicit source metadata. |
 
 ## First Vertical Slice Candidate
 
@@ -634,6 +638,17 @@ The first slice should prove the integration shape without duplicating source in
 - Focused regressions cover Circleback and knowledge-refresh API/Slack visibility, direct source-health inclusion for Circleback, calendar, knowledge refreshes, briefs, and operations, unsupported-source refresh controls in the dashboard, and continued exclusion of provider-looking `hermes` source metadata.
 - Meitner reviewed the diff with no runtime findings. Its execution-log freshness finding was addressed in this section and the orchestration table.
 
+## Observed Cron Source Refresh Control Slice
+
+- Extended the existing default-off source-refresh control surface to the observed cron-backed source keys: calendar, Circleback, briefs, knowledge, and operations.
+- The implementation reuses the existing `execute_source_refresh` and `execute_all_source_refreshes` automation queue boundary. It does not add direct provider calls, a new scheduler, or new ingestion ownership.
+- The same feature flags and admin/auth gates still apply: `NEURA_INTELLIGENCE_ENABLED`, `AUTOMATIONS_ENABLED`, `NEURA_SLACK_SOURCE_REFRESH_ENABLED`, and `NEURA_SLACK_CONTROL_ENABLED` for Slack execution.
+- The automation matcher stays conservative: explicit `source_key`/`source_keys` metadata wins, otherwise a source term must appear with a refresh/import/backfill/sync term. It avoids broad calendar `meeting` matching, broad operations terms such as order/alert/monitor, and generic daily-sync/dream labels for knowledge refresh.
+- API, Slack, and web share the same source-key set. Figma, Railway, and unknown observed sources remain observed-only with no refresh control.
+- Outputs remain metadata-only. They do not render source contents, prompts, commands, local paths, tokens, provider internals, implementation names, or underlying memory/agent system names.
+- Kuhn found a blocking explicit-source mismatch: rows such as `source_key: notion` with digest/brief naming could also match Briefs. The fix makes explicit source metadata authoritative before heuristic name matching and adds all-source regression coverage for Notion digest and GitHub brief rows.
+- Residual risk: queueing still depends on Neura automation rows being configured for these source keys; provider cron ownership and mutation remain separate from this slice.
+
 ## Slack Control Activity Audit Slice
 
 - Added tenant-scoped `slack_control_events` storage with RLS and a raw-SQL repository for explicit Neura Slack control metadata. The repository binds `app.current_tenant_id` through `tenant_scope` inside the transaction before insert/read queries.
@@ -743,6 +758,7 @@ Parallel subagent review is required before PR:
 - Managed Schedule Activity review completed by Turing. Initial low UI tone finding was addressed locally in the Activity panel, and follow-up review passed with no blocking findings.
 - Linear Comment Source-Parity review completed by Epicurus with no blocking findings; follow-up review passed after adding explicit `issueId`-only webhook coverage.
 - Linear Project/Cycle/Label Source-Parity review completed by Nash. Initial project-overwrite blocker was addressed with insert-only issue-derived project containers, and follow-up review passed with no blockers.
+- Observed Cron Source Refresh Control review completed by Kuhn. Initial explicit-source matching blocker was addressed by making explicit source metadata authoritative before heuristic source matching, and follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

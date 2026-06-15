@@ -7,7 +7,17 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-SourceRefreshKey = Literal["github", "linear", "notion", "slack"]
+SourceRefreshKey = Literal[
+    "github",
+    "linear",
+    "notion",
+    "slack",
+    "calendar",
+    "circleback",
+    "briefs",
+    "knowledge",
+    "operations",
+]
 SourceRefreshStatus = Literal[
     "queued",
     "not_configured",
@@ -17,13 +27,28 @@ SourceRefreshStatus = Literal[
     "unavailable",
 ]
 
-SOURCE_REFRESH_KEYS: tuple[SourceRefreshKey, ...] = ("github", "linear", "notion", "slack")
+SOURCE_REFRESH_KEYS: tuple[SourceRefreshKey, ...] = (
+    "github",
+    "linear",
+    "notion",
+    "slack",
+    "calendar",
+    "circleback",
+    "briefs",
+    "knowledge",
+    "operations",
+)
 
 _SOURCE_TERMS: dict[SourceRefreshKey, tuple[str, ...]] = {
     "github": ("github", "pull request", "pr comment"),
     "linear": ("linear",),
     "notion": ("notion",),
     "slack": ("slack",),
+    "calendar": ("calendar", "calendar event", "outlook calendar"),
+    "circleback": ("circleback",),
+    "briefs": ("brief", "briefs", "digest"),
+    "knowledge": ("knowledge", "knowledge refresh"),
+    "operations": ("operations", "operational"),
 }
 _REFRESH_TERMS = (
     "refresh",
@@ -274,28 +299,39 @@ async def _queue_source_refresh_run(
 def _matches_source_refresh(row: dict[str, Any], source_key: SourceRefreshKey) -> bool:
     inputs = row.get("inputs")
     haystack = _row_haystack(row)
-    source_matches = _explicit_source_match(inputs, source_key) or any(
-        term in haystack for term in _SOURCE_TERMS[source_key]
-    )
+    explicit_sources = _explicit_source_candidates(inputs)
+    if explicit_sources is None:
+        source_matches = any(term in haystack for term in _SOURCE_TERMS[source_key])
+    else:
+        source_matches = source_key in explicit_sources
     refresh_matches = _explicit_refresh_match(inputs) or _contains_refresh_term(haystack)
     return source_matches and refresh_matches
 
 
-def _explicit_source_match(value: Any, source_key: SourceRefreshKey) -> bool:
+def _explicit_source_candidates(value: Any) -> set[str] | None:
     if not isinstance(value, dict):
-        return False
-    candidates: list[Any] = [
-        value.get("source"),
-        value.get("source_key"),
-        value.get("source_type"),
-        value.get("connector"),
-    ]
+        return None
+    candidates: list[Any] = []
+    explicit = False
+    for key in ("source", "source_key", "source_type", "connector"):
+        if key in value:
+            explicit = True
+            candidates.append(value.get(key))
     for collection_key in ("sources", "source_keys", "connectors"):
+        if collection_key not in value:
+            continue
+        explicit = True
         collection = value.get(collection_key)
         if isinstance(collection, list | tuple | set):
             candidates.extend(collection)
-    return source_key in {
-        str(candidate).strip().lower() for candidate in candidates if candidate is not None
+        elif collection is not None:
+            candidates.append(collection)
+    if not explicit:
+        return None
+    return {
+        normalized
+        for candidate in candidates
+        if candidate is not None and (normalized := str(candidate).strip().lower())
     }
 
 

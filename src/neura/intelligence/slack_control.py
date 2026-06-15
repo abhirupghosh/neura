@@ -71,7 +71,7 @@ _SCHEDULE_ACTION_RE = re.compile(
 )
 _SOURCE_REFRESH_RE = re.compile(
     r"^(?P<action>refresh|sync)\s+source\s*:\s*"
-    r"(?P<source_key>github|linear|notion|slack)$",
+    r"(?P<source_key>github|linear|notion|slack|calendar|circleback|briefs|knowledge|operations)$",
     re.I,
 )
 _SOURCE_REFRESH_ALL_RE = re.compile(
@@ -1033,6 +1033,9 @@ def render_admin_controls_response(
             [
                 "- `refresh source:github` / `refresh source:linear` / "
                 "`refresh source:notion` / `refresh source:slack`",
+                "- `refresh source:calendar` / `refresh source:circleback` / "
+                "`refresh source:briefs` / `refresh source:knowledge` / "
+                "`refresh source:operations`",
                 "- `refresh sources`",
             ]
         )
@@ -1382,6 +1385,11 @@ def _source_key_label(source_key: str) -> str:
         "linear": "Linear",
         "notion": "Notion",
         "slack": "Slack",
+        "calendar": "Calendar",
+        "circleback": "Circleback",
+        "briefs": "Briefs",
+        "knowledge": "Knowledge",
+        "operations": "Operations",
     }
     return labels.get(source_key, "Source")
 

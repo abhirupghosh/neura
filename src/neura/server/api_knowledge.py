@@ -252,7 +252,17 @@ class SourceRefreshResponse(BaseModel):
         "ambiguous",
         "unavailable",
     ]
-    source_key: Literal["github", "linear", "notion", "slack"]
+    source_key: Literal[
+        "github",
+        "linear",
+        "notion",
+        "slack",
+        "calendar",
+        "circleback",
+        "briefs",
+        "knowledge",
+        "operations",
+    ]
     automation_id: str | None = None
     run_id: str | None = None
     enqueued: bool | None = None
@@ -517,7 +527,17 @@ async def get_knowledge_store(request: Request) -> KnowledgeStoreResponse:
 
 @knowledge_router.post("/sources/{source_key}/refresh", response_model=SourceRefreshResponse)
 async def refresh_knowledge_source(
-    source_key: Literal["github", "linear", "notion", "slack"],
+    source_key: Literal[
+        "github",
+        "linear",
+        "notion",
+        "slack",
+        "calendar",
+        "circleback",
+        "briefs",
+        "knowledge",
+        "operations",
+    ],
     request: Request,
 ) -> SourceRefreshResponse:
     """Queue a configured source refresh automation without exposing source contents."""

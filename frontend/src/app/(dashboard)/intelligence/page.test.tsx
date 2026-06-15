@@ -779,12 +779,13 @@ describe("IntelligencePage", () => {
     expect(container.textContent).not.toContain("/home/abhirup");
   });
 
-  it("renders observed non-refresh sources without enabling refresh controls", async () => {
+  it("renders observed source rows with source-specific refresh controls", async () => {
     await act(async () => {
       root.render(<IntelligencePage />);
     });
 
     expect(container.textContent).toContain("Figma files");
+    expect(container.textContent).toContain("Circleback");
     expect(container.textContent).toContain("1 total");
     const refreshButtons = Array.from(container.querySelectorAll("button")).filter(
       (button) => button.textContent?.trim() === "Refresh",
@@ -792,10 +793,20 @@ describe("IntelligencePage", () => {
     expect(refreshButtons).toHaveLength(3);
     expect(refreshButtons[0].hasAttribute("disabled")).toBe(false);
     expect(refreshButtons[1].hasAttribute("disabled")).toBe(true);
-    expect(refreshButtons[2].hasAttribute("disabled")).toBe(true);
+    expect(refreshButtons[2].hasAttribute("disabled")).toBe(false);
     refreshButtons[1].click();
-    refreshButtons[2].click();
     expect(refreshKnowledgeSourceMock).not.toHaveBeenCalled();
+    refreshKnowledgeSourceMock.mockResolvedValue({
+      status: "queued",
+      source_key: "circleback",
+      automation_id: "auto-circleback",
+      run_id: "run-circleback",
+      enqueued: true,
+    });
+    await act(async () => {
+      refreshButtons[2].click();
+    });
+    expect(refreshKnowledgeSourceMock).toHaveBeenCalledWith("circleback");
   });
 
   it("shows sanitized all-source refresh errors", async () => {

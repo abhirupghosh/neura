@@ -101,7 +101,17 @@ const UNAVAILABLE_METADATA_LABELS: Record<string, string> = {
   brief_deliveries: "Brief deliveries",
   brief_runs: "Brief runs",
 };
-const SOURCE_REFRESH_KEYS = new Set(["github", "linear", "notion", "slack"]);
+const SOURCE_REFRESH_KEYS = new Set([
+  "github",
+  "linear",
+  "notion",
+  "slack",
+  "calendar",
+  "circleback",
+  "briefs",
+  "knowledge",
+  "operations",
+]);
 
 export default function IntelligencePage() {
   const [question, setQuestion] = useState("");

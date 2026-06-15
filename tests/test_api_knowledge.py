@@ -1743,7 +1743,7 @@ def test_knowledge_source_refresh_rejects_unknown_source_key(
     get_settings.cache_clear()
 
     response = _client().post(
-        "/api/knowledge/sources/calendar/refresh",
+        "/api/knowledge/sources/figma/refresh",
         headers=_signed_auth_headers(role="admin"),
     )
 
@@ -1799,6 +1799,41 @@ def test_knowledge_all_source_refresh_reports_not_authorized_without_repo_calls(
             {
                 "status": "not_authorized",
                 "source_key": "slack",
+                "automation_id": None,
+                "run_id": None,
+                "enqueued": None,
+            },
+            {
+                "status": "not_authorized",
+                "source_key": "calendar",
+                "automation_id": None,
+                "run_id": None,
+                "enqueued": None,
+            },
+            {
+                "status": "not_authorized",
+                "source_key": "circleback",
+                "automation_id": None,
+                "run_id": None,
+                "enqueued": None,
+            },
+            {
+                "status": "not_authorized",
+                "source_key": "briefs",
+                "automation_id": None,
+                "run_id": None,
+                "enqueued": None,
+            },
+            {
+                "status": "not_authorized",
+                "source_key": "knowledge",
+                "automation_id": None,
+                "run_id": None,
+                "enqueued": None,
+            },
+            {
+                "status": "not_authorized",
+                "source_key": "operations",
                 "automation_id": None,
                 "run_id": None,
                 "enqueued": None,
@@ -1936,6 +1971,70 @@ def test_knowledge_source_refresh_queues_admin_metadata_without_content_leak(
         assert term not in response.text
 
 
+def test_knowledge_source_refresh_queues_calendar_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeAutomationRepo:
+        async def list(self, *, scope: str, paused: bool) -> list[dict]:
+            assert {"scope": scope, "paused": paused} == {"scope": "org", "paused": False}
+            return [
+                {
+                    "id": "auto-calendar-refresh",
+                    "scope": "org",
+                    "kind": "calendar_refresh",
+                    "name": "Calendar refresh",
+                    "paused": False,
+                    "inputs": {"source_key": "calendar", "refresh_source": True},
+                }
+            ]
+
+    class FakeAutomationRunRepo:
+        async def create(
+            self,
+            *,
+            automation_id: str,
+            scheduled_for: datetime,
+            inputs_resolved: dict,
+        ) -> dict[str, str]:
+            assert automation_id == "auto-calendar-refresh"
+            assert isinstance(scheduled_for, datetime)
+            assert inputs_resolved["source_key"] == "calendar"
+            return {"id": "run-calendar-refresh"}
+
+    class FakeQueueManager:
+        def __init__(self) -> None:
+            self.run_ids: list[str] = []
+
+        async def enqueue_automation_run(self, run_id: str) -> None:
+            self.run_ids.append(run_id)
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", "true")
+    get_settings.cache_clear()
+    queue_manager = FakeQueueManager()
+    ctx = SimpleNamespace(
+        automation_repo=FakeAutomationRepo(),
+        automation_run_repo=FakeAutomationRunRepo(),
+        queue_manager=queue_manager,
+    )
+
+    response = _client(ctx).post(
+        "/api/knowledge/sources/calendar/refresh",
+        headers=_signed_auth_headers("admin-1", role="admin"),
+    )
+
+    assert response.status_code == 200
+    assert queue_manager.run_ids == ["run-calendar-refresh"]
+    assert response.json() == {
+        "status": "queued",
+        "source_key": "calendar",
+        "automation_id": "auto-calendar-refresh",
+        "run_id": "run-calendar-refresh",
+        "enqueued": True,
+    }
+
+
 def test_knowledge_all_source_refresh_queues_admin_metadata_without_content_leak(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2050,6 +2149,41 @@ def test_knowledge_all_source_refresh_queues_admin_metadata_without_content_leak
             {
                 "status": "not_found",
                 "source_key": "slack",
+                "automation_id": None,
+                "run_id": None,
+                "enqueued": None,
+            },
+            {
+                "status": "not_found",
+                "source_key": "calendar",
+                "automation_id": None,
+                "run_id": None,
+                "enqueued": None,
+            },
+            {
+                "status": "not_found",
+                "source_key": "circleback",
+                "automation_id": None,
+                "run_id": None,
+                "enqueued": None,
+            },
+            {
+                "status": "not_found",
+                "source_key": "briefs",
+                "automation_id": None,
+                "run_id": None,
+                "enqueued": None,
+            },
+            {
+                "status": "not_found",
+                "source_key": "knowledge",
+                "automation_id": None,
+                "run_id": None,
+                "enqueued": None,
+            },
+            {
+                "status": "not_found",
+                "source_key": "operations",
                 "automation_id": None,
                 "run_id": None,
                 "enqueued": None,
