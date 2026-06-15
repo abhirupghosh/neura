@@ -221,7 +221,17 @@ const storeResponse = {
 const activityResponse = {
   generated_at: "2026-06-15T11:00:00Z",
   unavailable: ["automation_runs"],
-  items: [],
+  items: [
+    {
+      key: "control-1",
+      kind: "control_event",
+      label: "Source refresh control",
+      scope: "user",
+      status: "responded",
+      occurred_at: "2026-06-15T10:50:00Z",
+      detail: "Slack control command was responded.",
+    },
+  ],
 };
 
 const conversationsResponse = {
@@ -416,6 +426,7 @@ describe("IntelligencePage", () => {
     expect(container.textContent).toContain(
       "Unavailable metadata: Automation activity.",
     );
+    expect(container.textContent).toContain("Source refresh control");
     expect(container.textContent).toContain(
       "Unavailable metadata: Automation registry.",
     );
@@ -436,6 +447,7 @@ describe("IntelligencePage", () => {
     );
     expect(container.textContent).not.toContain("source_events");
     expect(container.textContent).not.toContain("automation_runs");
+    expect(container.textContent).not.toContain("control_events");
     expect(container.textContent).not.toContain("knowledge_entities");
     expect(container.textContent).not.toContain("automation_registry");
     expect(container.textContent).not.toContain("review_items");
@@ -1089,6 +1101,9 @@ describe("unavailableMetadataMessage", () => {
   it("maps internal unavailable keys to safe labels and hides unknown keys", () => {
     expect(unavailableMetadataMessage(["source_events", "raw_table"])).toBe(
       "Unavailable metadata: Source activity, 1 additional metadata area.",
+    );
+    expect(unavailableMetadataMessage(["control_events"])).toBe(
+      "Unavailable metadata: Slack control activity.",
     );
   });
 });

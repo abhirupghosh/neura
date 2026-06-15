@@ -228,6 +228,20 @@ class SlackControlFlow(FlowDefinition):
                 "Slack client/channel/thread unavailable",
             )
 
+        async def post_control_response(
+            response: str,
+            *,
+            actor_user_id: str | None,
+            status: str = "responded",
+        ) -> None:
+            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await _record_slack_control_event(
+                context=context,
+                command=command,
+                actor_user_id=actor_user_id,
+                status=status,
+            )
+
         authorized_user = await _resolve_authorized_user(
             str(payload.get("user") or ""),
             context=context,
@@ -235,7 +249,7 @@ class SlackControlFlow(FlowDefinition):
         )
         if authorized_user is None:
             response = "I can only run Neura control commands for connected Neura users."
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await post_control_response(response, actor_user_id=None, status="denied")
             return FlowResult(False, response, time.monotonic() - start, "Unauthorized")
 
         if command.intent == "admin_controls":
@@ -243,7 +257,7 @@ class SlackControlFlow(FlowDefinition):
                 authorized_user=authorized_user,
                 settings=settings,
             )
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await post_control_response(response, actor_user_id=authorized_user.user_id)
             logger.info(
                 "slack_control.admin_controls_executed",
                 channel=channel,
@@ -258,7 +272,7 @@ class SlackControlFlow(FlowDefinition):
                 context=context,
                 settings=settings,
             )
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await post_control_response(response, actor_user_id=authorized_user.user_id)
             logger.info(
                 "slack_control.memory_query_executed",
                 channel=channel,
@@ -273,7 +287,7 @@ class SlackControlFlow(FlowDefinition):
                 context=context,
                 settings=settings,
             )
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await post_control_response(response, actor_user_id=authorized_user.user_id)
             logger.info(
                 "slack_control.memory_credentials_executed",
                 channel=channel,
@@ -289,7 +303,7 @@ class SlackControlFlow(FlowDefinition):
                 context=context,
                 settings=settings,
             )
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await post_control_response(response, actor_user_id=authorized_user.user_id)
             logger.info(
                 "slack_control.review_action_executed",
                 channel=channel,
@@ -304,7 +318,7 @@ class SlackControlFlow(FlowDefinition):
                 owner_user_id=authorized_user.user_id,
             )
             response = render_activity_response(snapshot)
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await post_control_response(response, actor_user_id=authorized_user.user_id)
             logger.info(
                 "slack_control.activity_executed",
                 channel=channel,
@@ -316,7 +330,7 @@ class SlackControlFlow(FlowDefinition):
             status = build_intelligence_status(settings=settings, context=context)
             snapshot = await build_source_health_snapshot(context=context)
             response = render_sources_response(status, snapshot)
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await post_control_response(response, actor_user_id=authorized_user.user_id)
             logger.info(
                 "slack_control.sources_executed",
                 channel=channel,
@@ -327,7 +341,7 @@ class SlackControlFlow(FlowDefinition):
         if command.intent == "knowledge":
             snapshot = await build_knowledge_store_snapshot(context=context)
             response = render_knowledge_store_response(snapshot)
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await post_control_response(response, actor_user_id=authorized_user.user_id)
             logger.info(
                 "slack_control.knowledge_executed",
                 channel=channel,
@@ -342,7 +356,7 @@ class SlackControlFlow(FlowDefinition):
                 owner_email=authorized_user.email,
             )
             response = render_conversation_activity_response(snapshot)
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await post_control_response(response, actor_user_id=authorized_user.user_id)
             logger.info(
                 "slack_control.conversations_executed",
                 channel=channel,
@@ -356,7 +370,7 @@ class SlackControlFlow(FlowDefinition):
                 owner_user_id=authorized_user.user_id,
             )
             response = render_reasoning_activity_response(snapshot)
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await post_control_response(response, actor_user_id=authorized_user.user_id)
             logger.info(
                 "slack_control.reasoning_executed",
                 channel=channel,
@@ -370,7 +384,7 @@ class SlackControlFlow(FlowDefinition):
                 owner_user_id=authorized_user.user_id,
             )
             response = render_brief_activity_response(snapshot)
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await post_control_response(response, actor_user_id=authorized_user.user_id)
             logger.info(
                 "slack_control.briefs_executed",
                 channel=channel,
@@ -389,7 +403,7 @@ class SlackControlFlow(FlowDefinition):
                 status,
                 review_control_enabled=settings.NEURA_SLACK_REVIEW_CONTROL_ENABLED,
             )
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await post_control_response(response, actor_user_id=authorized_user.user_id)
             logger.info(
                 "slack_control.review_executed",
                 channel=channel,
@@ -403,7 +417,7 @@ class SlackControlFlow(FlowDefinition):
                 context=context,
             )
             response = render_schedule_reconciliation_response(snapshot)
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await post_control_response(response, actor_user_id=authorized_user.user_id)
             logger.info(
                 "slack_control.schedules_executed",
                 channel=channel,
@@ -418,7 +432,7 @@ class SlackControlFlow(FlowDefinition):
                 context=context,
                 settings=settings,
             )
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await post_control_response(response, actor_user_id=authorized_user.user_id)
             logger.info(
                 "slack_control.automation_action_executed",
                 channel=channel,
@@ -433,7 +447,7 @@ class SlackControlFlow(FlowDefinition):
                 context=context,
                 settings=settings,
             )
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await post_control_response(response, actor_user_id=authorized_user.user_id)
             logger.info(
                 "slack_control.schedule_action_executed",
                 channel=channel,
@@ -448,7 +462,7 @@ class SlackControlFlow(FlowDefinition):
                 context=context,
                 settings=settings,
             )
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await post_control_response(response, actor_user_id=authorized_user.user_id)
             logger.info(
                 "slack_control.source_refresh_executed",
                 channel=channel,
@@ -464,7 +478,7 @@ class SlackControlFlow(FlowDefinition):
                 context=context,
                 settings=settings,
             )
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            await post_control_response(response, actor_user_id=authorized_user.user_id)
             logger.info(
                 "slack_control.source_refresh_all_executed",
                 channel=channel,
@@ -474,7 +488,7 @@ class SlackControlFlow(FlowDefinition):
 
         status = build_intelligence_status(settings=settings, context=context)
         response = render_control_response(command.intent, status)
-        await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+        await post_control_response(response, actor_user_id=authorized_user.user_id)
         logger.info(
             "slack_control.executed",
             intent=command.intent,
@@ -743,6 +757,49 @@ async def _run_all_source_refresh_command(
         ),
     )
     return render_source_refresh_all_response(results)
+
+
+async def _record_slack_control_event(
+    *,
+    context: dict[str, Any],
+    command: SlackControlCommand,
+    actor_user_id: str | None,
+    status: str,
+) -> None:
+    repo = context.get("slack_control_event_repo")
+    record = getattr(repo, "record_event", None)
+    if record is None:
+        return
+    target_kind, target_ref = _control_event_target(command)
+    try:
+        await record(
+            actor_user_id=actor_user_id,
+            intent=command.intent,
+            action=command.action,
+            target_kind=target_kind,
+            target_ref=target_ref,
+            status=cast(Literal["responded", "denied", "failed", "unavailable"], status),
+        )
+    except Exception:
+        logger.warning("slack_control.event_record_failed", exc_info=True)
+
+
+def _control_event_target(command: SlackControlCommand) -> tuple[str | None, str | None]:
+    if command.intent == "automation_action":
+        return "automation", command.automation_id
+    if command.intent == "schedule_action":
+        return "schedule", command.schedule_key
+    if command.intent == "source_refresh":
+        return "source", command.source_key
+    if command.intent == "source_refresh_all":
+        return "source_set", "all"
+    if command.intent == "review_action":
+        return "review_item", command.review_item_id
+    if command.intent == "memory_credentials":
+        return "memory_credentials", None
+    if command.intent == "memory_query":
+        return "memory_answer", None
+    return None, None
 
 
 async def _resolve_slack_user_email(slack_user_id: str) -> str | None:

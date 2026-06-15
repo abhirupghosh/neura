@@ -150,7 +150,7 @@ class DataSurfaceResponse(BaseModel):
 
 class ActivityItemResponse(BaseModel):
     key: str
-    kind: Literal["source_event", "automation_run"]
+    kind: Literal["source_event", "automation_run", "control_event"]
     label: str
     scope: Literal["organization", "user", "workspace"]
     status: str

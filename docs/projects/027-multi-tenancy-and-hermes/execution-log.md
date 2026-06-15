@@ -199,6 +199,11 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Active | Added the Extended Observed Source Visibility slice. Source health now recognizes Circleback, calendar, knowledge refreshes, briefs, and operations as safe observed source keys, matching the source categories already visible in managed schedule coverage. Focused API/Slack/source-health tests (`3 passed`), related API/Slack backend coverage (`133 passed`), and the `/intelligence` Vitest file (`17 passed`) passed before review. |
 | 2026-06-15 | Subagent Meitner | Complete | Parallel review found no runtime issues. Meitner verified that refresh/control boundaries remain limited to Slack, Notion, Linear, and GitHub; observed rows stay metadata-only; provider-looking `hermes` source metadata remains excluded; and the new direct source-health test closes the calendar/briefs/operations inclusion gap. The only finding was this execution-log staleness. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the Extended Observed Source Visibility slice passed: targeted Ruff check, focused API/Slack/source-health tests (`3 passed`), related API/Slack backend coverage (`133 passed`), `/intelligence` Vitest file (`17 passed`), targeted frontend lint, docs index check, whitespace check, Meitner review, and GitNexus index-only graph rebuild (`35,219 nodes`, `62,055 edges`, `1115 clusters`, `300 flows`). |
+| 2026-06-15 | Main orchestrator | Active | Added the Slack Control Activity Audit slice. Explicit Neura Slack controls now write best-effort owner-scoped control metadata when a repository is wired, and existing Activity surfaces show that metadata without command text, Slack routing ids, raw target ids, prompts, payloads, URLs, paths, or credentials. GitNexus impact was LOW for activity/API/Slack/context symbols and HIGH for additive `_data_surfaces` inventory metadata because it feeds API, Slack, and web status surfaces. Focused repository/API/Slack tests (`8 passed`) and the `/intelligence` Vitest file (`17 passed`) passed before review. |
+| 2026-06-15 | Subagent Chandrasekhar | Complete | Parallel review found one P1: the new FORCE RLS `slack_control_events` table was accessed through plain repository execution without binding `app.current_tenant_id`, so Postgres would reject writes or hide reads. |
+| 2026-06-15 | Main orchestrator | Active | Addressed Chandrasekhar's RLS finding by routing Slack control event writes and reads through `tenant_scope` inside an asyncpg transaction, plus repository tests that assert the tenant GUC is set before insert/read queries. Focused repository test passed and related backend/frontend verification is rerunning before commit. |
+| 2026-06-15 | Subagent Chandrasekhar | Complete | Follow-up review passed with no blocking findings. Chandrasekhar verified the tenant-scope transaction path, metadata-only read query, hashed target storage, and RLS regression tests. Residual risk is limited to fake-connection coverage rather than a live Postgres RLS smoke on this VM. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the Slack Control Activity Audit slice passed: targeted Ruff check, focused repository test (`3 passed`), related API/Slack/bootstrap backend coverage (`157 passed`), `/intelligence` Vitest file (`17 passed`), targeted frontend lint, docs index check, whitespace check, and Chandrasekhar follow-up review. |
 
 ## First Vertical Slice Candidate
 
@@ -592,6 +597,16 @@ The first slice should prove the integration shape without duplicating source in
 - Focused regressions cover Circleback and knowledge-refresh API/Slack visibility, direct source-health inclusion for Circleback, calendar, knowledge refreshes, briefs, and operations, unsupported-source refresh controls in the dashboard, and continued exclusion of provider-looking `hermes` source metadata.
 - Meitner reviewed the diff with no runtime findings. Its execution-log freshness finding was addressed in this section and the orchestration table.
 
+## Slack Control Activity Audit Slice
+
+- Added tenant-scoped `slack_control_events` storage with RLS and a raw-SQL repository for explicit Neura Slack control metadata. The repository binds `app.current_tenant_id` through `tenant_scope` inside the transaction before insert/read queries.
+- Slack control events store only actor user id, surface, command class, safe action, safe target kind, hashed target reference, status, and timestamp. They do not store command text, Slack channel ids, thread ids, raw automation ids, review item ids, source refs, prompts, source payloads, URLs, local paths, tokens, or credentials.
+- `SlackControlFlow` now records control activity best-effort after posting a response. Missing or failing audit storage never blocks Slack control execution.
+- `/api/knowledge/activity`, Slack `activity`, and the `/intelligence` Activity panel now include user-scoped control activity rows alongside source events and automation runs.
+- The Neura data map now includes user-scoped Control activity so the UI explains where this audit metadata lives and what it controls.
+- Focused regressions cover repository target hashing, RLS tenant-GUC binding, metadata-only read selection, owner-scoped API activity rendering, safe unavailable-label mapping, and Slack source-refresh/status event recording without raw command or target leakage.
+- Chandrasekhar reviewed the initial diff and found the RLS/GUC bug above. Follow-up review passed with no blocking findings after the tenant-scope fix.
+
 ## Conversation Activity Metadata Slice
 
 - Added `GET /api/knowledge/conversations`, gated by `NEURA_INTELLIGENCE_ENABLED`, using the signed Neura user id and request user email to build a metadata-only owner-scoped conversation snapshot.
@@ -676,6 +691,7 @@ Parallel subagent review is required before PR:
 - Slack Memory Credential Control follow-up review completed by Goodall with no findings.
 - Slack Admin Controls Inventory review completed by Parfit. Initial public-help and slash-grammar findings were addressed, and follow-up review passed with no findings.
 - Slack Review Item Control review completed by Mencius. Initial bare-prefix grammar finding was addressed, and follow-up review passed with no findings.
+- Slack Control Activity Audit review completed by Chandrasekhar. Initial FORCE RLS tenant-GUC finding was addressed, and follow-up review passed with no blocking findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

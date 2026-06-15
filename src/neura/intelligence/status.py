@@ -637,6 +637,15 @@ def _data_surfaces() -> tuple[DataSurface, ...]:
             detail="Neura shows which scheduled work affects knowledge, sources, and briefs.",
         ),
         DataSurface(
+            key="control_activity",
+            label="Control activity",
+            scope="user",
+            records=("Slack command class", "control status", "safe target fingerprint"),
+            receives=("explicit Slack controls", "memory questions", "source refresh requests"),
+            controls=("owner user", "metadata-only output", "raw command hidden"),
+            detail="Slack control activity is visible without command text or target ids.",
+        ),
+        DataSurface(
             key="reasoning_context",
             label="Reasoning context",
             scope="workspace",

@@ -106,6 +106,14 @@ class FakeMemoryCredentialRepo:
         return dict(self.row)
 
 
+class FakeSlackControlEventRepo:
+    def __init__(self) -> None:
+        self.events: list[dict[str, Any]] = []
+
+    async def record_event(self, **kwargs: Any) -> None:
+        self.events.append(dict(kwargs))
+
+
 class MaliciousMetadataTime:
     def isoformat(self) -> str:
         return "Hermes TOKEN /home/abhirup/private"
@@ -796,6 +804,7 @@ async def test_execute_posts_status_for_allowed_neura_user(
 
     monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
     slack_client = AsyncMock()
+    control_event_repo = FakeSlackControlEventRepo()
     flow = SlackControlFlow(
         settings=_settings(
             NEURA_INTELLIGENCE_ENABLED=True,
@@ -811,6 +820,7 @@ async def test_execute_posts_status_for_allowed_neura_user(
             "conversation_repo": object(),
             "ingest_event_repo": object(),
             "user_repo": FakeUserRepo(),
+            "slack_control_event_repo": control_event_repo,
         },
     )
 
@@ -822,6 +832,16 @@ async def test_execute_posts_status_for_allowed_neura_user(
     assert "Memory answers: off" in text
     assert "Hermes" not in text
     assert "Gbrain" not in text
+    assert control_event_repo.events == [
+        {
+            "actor_user_id": "user-1",
+            "intent": "status",
+            "action": None,
+            "target_kind": None,
+            "target_ref": None,
+            "status": "responded",
+        }
+    ]
 
 
 async def test_execute_memory_status_includes_safe_runtime_readiness(
@@ -2191,6 +2211,7 @@ async def test_execute_schedule_action_runs_matched_schedule_without_leaking_ids
     )
     run_repo = FakeAutomationControlRunRepo()
     queue_manager = FakeQueueManager()
+    control_event_repo = FakeSlackControlEventRepo()
     flow = SlackControlFlow(
         settings=_settings(
             NEURA_INTELLIGENCE_ENABLED=True,
@@ -2210,6 +2231,7 @@ async def test_execute_schedule_action_runs_matched_schedule_without_leaking_ids
             "automation_run_repo": run_repo,
             "queue_manager": queue_manager,
             "user_repo": FakeUserRepo(FakeUser(user_id="admin-user", role="admin")),
+            "slack_control_event_repo": control_event_repo,
         },
     )
 
@@ -2291,6 +2313,7 @@ async def test_execute_schedule_action_updates_matched_schedule_without_run(
     )
     run_repo = FakeAutomationControlRunRepo()
     queue_manager = FakeQueueManager()
+    control_event_repo = FakeSlackControlEventRepo()
     flow = SlackControlFlow(
         settings=_settings(
             NEURA_INTELLIGENCE_ENABLED=True,
@@ -2310,6 +2333,7 @@ async def test_execute_schedule_action_updates_matched_schedule_without_run(
             "automation_run_repo": run_repo,
             "queue_manager": queue_manager,
             "user_repo": FakeUserRepo(FakeUser(user_id="admin-user", role="admin")),
+            "slack_control_event_repo": control_event_repo,
         },
     )
 
@@ -3105,6 +3129,7 @@ async def test_execute_source_refresh_queues_matching_refresh_without_leaking_in
     )
     run_repo = FakeAutomationControlRunRepo()
     queue_manager = FakeQueueManager()
+    control_event_repo = FakeSlackControlEventRepo()
     flow = SlackControlFlow(
         settings=_settings(
             NEURA_INTELLIGENCE_ENABLED=True,
@@ -3122,6 +3147,7 @@ async def test_execute_source_refresh_queues_matching_refresh_without_leaking_in
             "automation_run_repo": run_repo,
             "queue_manager": queue_manager,
             "user_repo": FakeUserRepo(FakeUser(user_id="admin-user", role="admin")),
+            "slack_control_event_repo": control_event_repo,
         },
     )
 
@@ -3142,6 +3168,16 @@ async def test_execute_source_refresh_queues_matching_refresh_without_leaking_in
     assert "raw-secret-value" not in text
     assert "Hermes" not in text
     assert "Gbrain" not in text
+    assert control_event_repo.events == [
+        {
+            "actor_user_id": "admin-user",
+            "intent": "source_refresh",
+            "action": "refresh",
+            "target_kind": "source",
+            "target_ref": "notion",
+            "status": "responded",
+        }
+    ]
 
 
 async def test_execute_source_refresh_created_but_not_queued_stays_sanitized(

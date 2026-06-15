@@ -91,6 +91,7 @@ type AutomationControlState =
 const UNAVAILABLE_METADATA_LABELS: Record<string, string> = {
   automation_registry: "Automation registry",
   automation_runs: "Automation activity",
+  control_events: "Slack control activity",
   review_items: "Review items",
   source_events: "Source activity",
   knowledge_entities: "Knowledge entities",

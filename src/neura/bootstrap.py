@@ -125,6 +125,7 @@ class AppContext:
 
     # To-do layer (project 016) — Slack @mention capture + brief
     todo_repo: Any | None = None
+    slack_control_event_repo: Any | None = None
 
     # Laptop-telemetry ingestion (NEURA-644) + continuous aggregates (NEURA-649)
     # + parallelism / transitions (NEURA-651)
@@ -295,6 +296,7 @@ def create_app_context(settings: Settings) -> AppContext:
     telemetry_agg_repo = None
     telemetry_parallelism_repo = None
     todo_repo = None
+    slack_control_event_repo = None
     user_codex_auth_repo = None
     memory_mcp_credentials_repo = None
     user_identity_link_repo = None
@@ -468,6 +470,13 @@ def create_app_context(settings: Settings) -> AppContext:
 
             todo_repo = TodoRepository(db_pool)
 
+            # Metadata-only audit trail for explicit Neura Slack control commands.
+            from neura.db.repositories.slack_control_event_repo import (
+                SlackControlEventRepository,
+            )
+
+            slack_control_event_repo = SlackControlEventRepository(db_pool)
+
             # GitHub PR cache (github-repo-view)
             from neura.db.repositories.github_pr_comment_repo import (
                 GitHubPRCommentRepository,
@@ -572,6 +581,7 @@ def create_app_context(settings: Settings) -> AppContext:
         telemetry_agg_repo=telemetry_agg_repo,
         telemetry_parallelism_repo=telemetry_parallelism_repo,
         todo_repo=todo_repo,
+        slack_control_event_repo=slack_control_event_repo,
         user_codex_auth_repo=user_codex_auth_repo,
         memory_mcp_credentials_repo=memory_mcp_credentials_repo,
         user_identity_link_repo=user_identity_link_repo,

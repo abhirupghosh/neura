@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 from neura.db.tenant_context import DEFAULT_TENANT_ID
 
-ActivityKind = Literal["source_event", "automation_run"]
+ActivityKind = Literal["source_event", "automation_run", "control_event"]
 ActivityScope = Literal["organization", "user", "workspace"]
 
 
@@ -67,6 +67,15 @@ async def build_activity_snapshot(
     if automation_unavailable:
         unavailable.append(automation_unavailable)
 
+    control_items, control_unavailable = await _control_event_items(
+        context=context,
+        owner_user_id=owner_user_id,
+        limit=bounded_limit,
+    )
+    items.extend(control_items)
+    if control_unavailable:
+        unavailable.append(control_unavailable)
+
     items.sort(key=_sort_key, reverse=True)
     return ActivitySnapshot(
         generated_at=datetime.now(UTC),
@@ -109,6 +118,23 @@ async def _automation_run_items(
     return [_automation_run_item(row) for row in rows[:limit]], None
 
 
+async def _control_event_items(
+    *,
+    context: Any | None,
+    owner_user_id: str | None,
+    limit: int,
+) -> tuple[list[ActivityItem], str | None]:
+    repo = _ctx_value(context, "slack_control_event_repo")
+    method = getattr(repo, "list_recent_activity", None)
+    if method is None:
+        return [], "control_events"
+    try:
+        rows = await method(owner_user_id=owner_user_id, limit=limit)
+    except Exception:
+        return [], "control_events"
+    return [_control_event_item(row) for row in rows[:limit]], None
+
+
 def _source_event_item(row: dict[str, Any]) -> ActivityItem:
     source_label = _source_label(row.get("source"))
     event_label = _event_type_label(row.get("event_type"))
@@ -144,6 +170,23 @@ def _automation_run_item(row: dict[str, Any]) -> ActivityItem:
         status=status,
         occurred_at=occurred_at,
         detail=f"Scheduled automation run is {_status_phrase(status)}.",
+    )
+
+
+def _control_event_item(row: dict[str, Any]) -> ActivityItem:
+    status = _safe_status(row.get("status"), _CONTROL_STATUSES)
+    return ActivityItem(
+        key=_activity_key("control", row.get("id")),
+        kind="control_event",
+        label=_control_event_label(
+            row.get("intent"),
+            action=row.get("action"),
+            target_kind=row.get("target_kind"),
+        ),
+        scope="user",
+        status=status,
+        occurred_at=_first_timestamp(row, "created_at"),
+        detail=f"Slack control command was {_status_phrase(status)}.",
     )
 
 
@@ -220,6 +263,41 @@ def _automation_label(name: Any, kind: Any) -> str:
     return "Scheduled automation"
 
 
+def _control_event_label(intent: Any, *, action: Any, target_kind: Any) -> str:
+    intent_token = (_safe_words(intent) or "").lower().replace(" ", "_")
+    action_token = (_safe_words(action) or "").lower().replace(" ", "_")
+    target_token = (_safe_words(target_kind) or "").lower().replace(" ", "_")
+    if intent_token in {"source_refresh", "source_refresh_all"}:
+        return "Source refresh control"
+    if intent_token == "automation_action":
+        if action_token == "pause":
+            return "Automation pause control"
+        if action_token == "resume":
+            return "Automation resume control"
+        return "Automation run control"
+    if intent_token == "schedule_action":
+        if action_token == "pause":
+            return "Schedule pause control"
+        if action_token == "resume":
+            return "Schedule resume control"
+        return "Schedule run control"
+    if intent_token == "review_action":
+        if action_token == "complete":
+            return "Review completion control"
+        if action_token == "dismiss":
+            return "Review dismissal control"
+        return "Review control"
+    if intent_token == "memory_credentials":
+        return "Memory credential control"
+    if intent_token == "memory_query":
+        return "Memory answer request"
+    if intent_token == "admin_controls":
+        return "Admin controls request"
+    if target_token:
+        return f"{_title(target_token.replace('_', ' '))} control"
+    return "Slack control command"
+
+
 def _safe_words(value: Any) -> str | None:
     rendered = _string_or_none(value)
     if rendered is None or _UNSAFE_COPY_RE.search(rendered):
@@ -286,6 +364,7 @@ _AUTOMATION_STATUSES = frozenset(
         "skipped",
     }
 )
+_CONTROL_STATUSES = frozenset({"responded", "denied", "failed", "unavailable"})
 _UNSAFE_COPY_RE = re.compile(
     r"(?i)(?:"
     r"\b(?:hermes|gbrain|company[-_ ]brain|token|secret|password|passwd|"

@@ -829,6 +829,7 @@ def test_knowledge_status_returns_neura_native_inventory(
         "brief_activity",
         "review_queue",
         "automation_activity",
+        "control_activity",
         "reasoning_context",
     }
     assert data_surfaces["source_events"] == {
@@ -892,6 +893,15 @@ def test_knowledge_status_returns_neura_native_inventory(
         "receives": ["Slack mentions", "brief actions", "automation review gates"],
         "controls": ["owner user", "item state", "source link"],
         "detail": "Human-reviewable work stays user-scoped before it affects Neura memory.",
+    }
+    assert data_surfaces["control_activity"] == {
+        "key": "control_activity",
+        "label": "Control activity",
+        "scope": "user",
+        "records": ["Slack command class", "control status", "safe target fingerprint"],
+        "receives": ["explicit Slack controls", "memory questions", "source refresh requests"],
+        "controls": ["owner user", "metadata-only output", "raw command hidden"],
+        "detail": "Slack control activity is visible without command text or target ids.",
     }
     assert data_surfaces["reasoning_context"]["scope"] == "workspace"
     assert "Hermes" not in response.text
@@ -2452,11 +2462,37 @@ def test_knowledge_activity_returns_metadata_only(
                 }
             ]
 
+    class FakeSlackControlEventRepo:
+        async def list_recent_activity(
+            self,
+            *,
+            owner_user_id: str | None,
+            limit: int,
+        ) -> list[dict]:
+            assert owner_user_id == "user-7"
+            assert limit == 5
+            return [
+                {
+                    "id": "control-secret",
+                    "surface": "slack",
+                    "intent": "source_refresh",
+                    "action": "refresh",
+                    "target_kind": "source",
+                    "target_hash": "must-not-surface",
+                    "status": "responded",
+                    "created_at": datetime(2026, 6, 15, 9, 0, tzinfo=UTC),
+                    "raw_command": "refresh source:github",
+                    "channel": "CSECRET",
+                    "thread_ts": "1718474400.000000",
+                }
+            ]
+
     monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
     get_settings.cache_clear()
     ctx = SimpleNamespace(
         ingest_event_repo=FakeIngestActivityRepo(),
         automation_run_repo=FakeAutomationRunActivityRepo(),
+        slack_control_event_repo=FakeSlackControlEventRepo(),
     )
 
     response = _client(ctx).get(
@@ -2467,12 +2503,19 @@ def test_knowledge_activity_returns_metadata_only(
     assert response.status_code == 200
     data = response.json()
     assert data["unavailable"] == []
-    assert [item["kind"] for item in data["items"]] == ["automation_run", "source_event"]
-    assert data["items"][0]["label"] == "Notion Daily Digest run"
-    assert data["items"][0]["scope"] == "organization"
-    assert data["items"][0]["status"] == "succeeded"
-    assert data["items"][1]["label"] == "GitHub Pull Request Review"
-    assert data["items"][1]["status"] == "processed"
+    assert [item["kind"] for item in data["items"]] == [
+        "control_event",
+        "automation_run",
+        "source_event",
+    ]
+    assert data["items"][0]["label"] == "Source refresh control"
+    assert data["items"][0]["scope"] == "user"
+    assert data["items"][0]["status"] == "responded"
+    assert data["items"][1]["label"] == "Notion Daily Digest run"
+    assert data["items"][1]["scope"] == "organization"
+    assert data["items"][1]["status"] == "succeeded"
+    assert data["items"][2]["label"] == "GitHub Pull Request Review"
+    assert data["items"][2]["status"] == "processed"
     forbidden = (
         "Hermes",
         "Gbrain",
@@ -2486,6 +2529,11 @@ def test_knowledge_activity_returns_metadata_only(
         "langfuse",
         "trace-secret",
         "do-not-show",
+        "target_hash",
+        "must-not-surface",
+        "refresh source:github",
+        "CSECRET",
+        "1718474400.000000",
     )
     for term in forbidden:
         assert term not in response.text
@@ -2504,7 +2552,11 @@ def test_knowledge_activity_reports_unavailable_metadata_stores(
 
     assert response.status_code == 200
     assert response.json()["items"] == []
-    assert set(response.json()["unavailable"]) == {"source_events", "automation_runs"}
+    assert set(response.json()["unavailable"]) == {
+        "source_events",
+        "automation_runs",
+        "control_events",
+    }
 
 
 def test_knowledge_status_sanitizes_all_manifest_response_fields(
