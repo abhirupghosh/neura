@@ -13,6 +13,10 @@ from neura.config import Settings, get_settings
 from neura.events.normalized import NormalizedEvent
 from neura.flows.base import FlowDefinition, FlowResult
 from neura.intelligence.activity import build_activity_snapshot
+from neura.intelligence.automation_control import (
+    AutomationControlRequest,
+    execute_automation_control,
+)
 from neura.intelligence.memory_query import (
     MEMORY_QUERY_TIMEOUT_SECONDS,
     MemoryQueryError,
@@ -21,9 +25,11 @@ from neura.intelligence.memory_query import (
     unavailable_memory_result,
 )
 from neura.intelligence.slack_control import (
+    parse_automation_action,
     parse_control_command,
     parse_memory_query,
     render_activity_response,
+    render_automation_action_response,
     render_control_response,
     render_memory_query_response,
 )
@@ -40,6 +46,7 @@ SlackControlIntent = Literal[
     "memory",
     "automations",
     "memory_query",
+    "automation_action",
 ]
 
 
@@ -50,6 +57,8 @@ class SlackControlCommand:
     intent: SlackControlIntent
     raw_text: str
     question: str | None = None
+    action: str | None = None
+    automation_id: str | None = None
 
 
 def parse_slack_control_command(text: str) -> SlackControlCommand | None:
@@ -62,6 +71,14 @@ def parse_slack_control_command(text: str) -> SlackControlCommand | None:
     memory_query = parse_memory_query(raw_text)
     if memory_query is not None:
         return SlackControlCommand("memory_query", raw_text, memory_query.question)
+    automation_action = parse_automation_action(raw_text)
+    if automation_action is not None:
+        return SlackControlCommand(
+            "automation_action",
+            raw_text,
+            action=automation_action.action,
+            automation_id=automation_action.automation_id,
+        )
     intent = parse_control_command(raw_text)
     return SlackControlCommand(intent, raw_text) if intent is not None else None
 
@@ -154,6 +171,21 @@ class SlackControlFlow(FlowDefinition):
             )
             return FlowResult(True, response, time.monotonic() - start)
 
+        if command.intent == "automation_action":
+            response = await _run_automation_action_command(
+                command,
+                authorized_user=authorized_user,
+                context=context,
+                settings=settings,
+            )
+            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            logger.info(
+                "slack_control.automation_action_executed",
+                channel=channel,
+                slack_user=payload.get("user"),
+            )
+            return FlowResult(True, response, time.monotonic() - start)
+
         status = build_intelligence_status(settings=settings, context=context)
         response = render_control_response(command.intent, status)
         await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
@@ -170,6 +202,7 @@ class SlackControlFlow(FlowDefinition):
 class AuthorizedSlackUser:
     email: str
     user_id: str
+    role: str | None = None
 
 
 async def _resolve_authorized_user(
@@ -194,7 +227,7 @@ async def _resolve_authorized_user(
     user_id = _user_id(user)
     if user_id is None:
         return None
-    return AuthorizedSlackUser(email=email or "", user_id=user_id)
+    return AuthorizedSlackUser(email=email or "", user_id=user_id, role=_user_role(user))
 
 
 async def _run_memory_query_command(
@@ -226,6 +259,29 @@ async def _run_memory_query_command(
     except Exception:
         result = unavailable_memory_result("user")
     return render_memory_query_response(sanitize_memory_query_result(result))
+
+
+async def _run_automation_action_command(
+    command: SlackControlCommand,
+    *,
+    authorized_user: AuthorizedSlackUser,
+    context: dict[str, Any],
+    settings: Settings,
+) -> str:
+    if not (settings.AUTOMATIONS_ENABLED and settings.NEURA_SLACK_AUTOMATION_CONTROL_ENABLED):
+        return "Automation controls are not enabled in this environment."
+    if command.action not in {"run", "pause", "resume"} or not command.automation_id:
+        return "Automation command was not recognized."
+    result = await execute_automation_control(
+        context=context,
+        request=AutomationControlRequest(
+            action=command.action,  # type: ignore[arg-type]
+            automation_id=command.automation_id,
+            actor_user_id=authorized_user.user_id,
+            actor_role=authorized_user.role,
+        ),
+    )
+    return render_automation_action_response(result)
 
 
 async def _resolve_slack_user_email(slack_user_id: str) -> str | None:
@@ -260,4 +316,9 @@ def _user_is_active(user: Any) -> bool:
 
 def _user_id(user: Any) -> str | None:
     value = user.get("id") if isinstance(user, dict) else getattr(user, "id", None)
+    return str(value) if value else None
+
+
+def _user_role(user: Any) -> str | None:
+    value = user.get("role") if isinstance(user, dict) else getattr(user, "role", None)
     return str(value) if value else None

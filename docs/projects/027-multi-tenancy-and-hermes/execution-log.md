@@ -125,6 +125,8 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Addressed Newton's finding: activity now requires a per-user API identity when enabled, Slack activity passes the authorized Neura user id, and automation-run activity SQL filters to org runs plus the caller's own user-scope runs. Focused verification now passes (`60 passed`) plus targeted Ruff check/format. |
 | 2026-06-15 | Subagent Newton | Complete | Follow-up review passed with no findings. Newton verified the original visibility issue is fixed and found no new product-copy, metadata-leak, or SQL-safety issues. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the activity slice passed after review fixes: focused activity/API/Slack/repository suite (`60 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), and full `tests/` suite (`4421 passed`, `389 skipped`; existing warnings only). |
+| 2026-06-15 | Main orchestrator | Active | Added the default-off Slack automation-control slice: strict `run automation:<id>`, `pause automation:<id>`, and `resume automation:<id>` commands can act on Neura-owned automations only when `NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=true` and `AUTOMATIONS_ENABLED=true`. GitNexus impact was CRITICAL for additive Settings fanout and LOW for Slack parser/flow, authorized-user, command inventory, and render helpers. |
+| 2026-06-15 | Main orchestrator | Complete | Focused verification for the Slack automation-control slice passed: `tests/test_slack_control_flow.py`, `tests/test_api_knowledge.py`, and `tests/test_config.py` (`80 passed`) plus targeted Ruff check/format. |
 
 ## First Vertical Slice Candidate
 
@@ -237,6 +239,15 @@ The first slice should prove the integration shape without duplicating source in
 - Automation-run activity SQL selects only visible run lifecycle metadata plus safe automation identity fields, filters to org runs plus the caller's own user-scope runs, and omits resolved inputs, fan-out context, errors, traces, model/tool config, token counts, and cost fields.
 - API and Slack regression tests cover default-off behavior, metadata-only output, unavailable-store reporting, strict command parsing, local-path redaction, implementation-provider redaction, and SQL column boundaries.
 
+## Slack Automation Control Slice
+
+- Added `NEURA_SLACK_AUTOMATION_CONTROL_ENABLED`, default `false`, as a second gate beyond the existing Slack-control and automations flags.
+- Added strict Slack command parsing for `run automation:<id>`, `pause automation:<id>`, and `resume automation:<id>`. Free-form phrases such as `please run automation:<id>` still fall through to normal Slack chat.
+- Added a provider-neutral automation-control helper that reuses the existing automation edit boundary: org automations are controllable by admin or owner, and user automations are controllable by owner only.
+- `run automation:<id>` creates a Neura automation run and queues it through the existing queue manager when configured. Slack output shows only run/control metadata, never automation inputs, prompts, commands, paths, provider details, or secrets.
+- `pause automation:<id>` and `resume automation:<id>` update only the `paused` field through the existing raw-SQL repository update allowlist.
+- Focused Slack tests cover default-off behavior, exact command parsing, owner pause, unowned-user denial, admin denial for user-scoped automations, admin non-owner org run-now, queue dispatch, and no input/secret leakage in Slack output.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -249,6 +260,7 @@ Parallel subagent review is required before PR:
 - Automation source-coverage review completed by James with no findings.
 - Data-map control surface review completed by Pascal; initial stale type-contract finding was addressed and follow-up review passed.
 - Activity control surface review completed by Newton; initial user-scope visibility finding was addressed and follow-up review passed with no findings.
+- Slack automation-control review completed by Zeno; initial findings on `.env.example` documentation and admin non-owner coverage were addressed, and final follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

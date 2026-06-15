@@ -102,10 +102,12 @@ class TestSettings:
     def test_neura_memory_query_defaults_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Memory answers ship dormant until explicitly enabled."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.delenv("NEURA_SLACK_AUTOMATION_CONTROL_ENABLED", raising=False)
         monkeypatch.delenv("NEURA_MEMORY_QUERY_ENABLED", raising=False)
         monkeypatch.delenv("NEURA_MEMORY_MCP_SERVER_NAME", raising=False)
         monkeypatch.delenv("NEURA_MEMORY_MCP_TOOL_NAME", raising=False)
         settings = Settings(_env_file=None)
+        assert settings.NEURA_SLACK_AUTOMATION_CONTROL_ENABLED is False
         assert settings.NEURA_MEMORY_QUERY_ENABLED is False
         assert settings.NEURA_MEMORY_MCP_SERVER_NAME == ""
         assert settings.NEURA_MEMORY_MCP_TOOL_NAME == ""

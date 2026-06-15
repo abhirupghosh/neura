@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from neura.intelligence.activity import ActivitySnapshot
+from neura.intelligence.automation_control import AutomationControlResult
 from neura.intelligence.memory_query import MemoryQueryResult
 from neura.intelligence.status import (
     DataSurface,
@@ -16,6 +17,7 @@ from neura.intelligence.status import (
     SourceCoverage,
 )
 
+AutomationActionCommand = Literal["run", "pause", "resume"]
 ControlCommand = Literal[
     "status",
     "sources",
@@ -28,6 +30,11 @@ ControlCommand = Literal[
 
 _MENTION_RE = re.compile(r"^<@[A-Z0-9]+>\s*")
 _MEMORY_QUERY_RE = re.compile(r"^(?:ask\s+memory|memory)\s*:\s*(?P<question>.+)$", re.I | re.S)
+_AUTOMATION_ACTION_RE = re.compile(
+    r"^(?P<action>run|pause|resume)\s+automation\s*:\s*"
+    r"(?P<automation_id>[A-Za-z0-9][A-Za-z0-9:_-]{0,127})$",
+    re.I,
+)
 _COMMAND_ALIASES: dict[str, ControlCommand] = {
     "status": "status",
     "neura status": "status",
@@ -71,6 +78,14 @@ class ParsedMemoryQuery:
     question: str
 
 
+@dataclass(frozen=True)
+class ParsedAutomationAction:
+    """A strict Slack automation action parsed before chat fallback."""
+
+    action: AutomationActionCommand
+    automation_id: str
+
+
 def parse_control_command(text: str) -> ControlCommand | None:
     """Return a control command only for exact, low-ambiguity phrases."""
     cleaned = _clean_command_text(text)
@@ -95,6 +110,27 @@ def parse_memory_query(text: str) -> ParsedMemoryQuery | None:
         return None
     question = re.sub(r"\s+", " ", match.group("question").strip())
     return ParsedMemoryQuery(question=question) if question else None
+
+
+def parse_automation_action(text: str) -> ParsedAutomationAction | None:
+    """Parse exact automation action commands without capturing free-form chat."""
+
+    cleaned = _clean_command_text(text)
+    if cleaned.startswith("/"):
+        cleaned = cleaned[1:].strip()
+    if cleaned.lower().startswith("neura "):
+        cleaned = cleaned[6:].strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    match = _AUTOMATION_ACTION_RE.fullmatch(cleaned)
+    if not match:
+        return None
+    action = match.group("action").lower()
+    if action not in {"run", "pause", "resume"}:
+        return None
+    return ParsedAutomationAction(
+        action=action,  # type: ignore[arg-type]
+        automation_id=match.group("automation_id"),
+    )
 
 
 def render_control_response(command: ControlCommand, status: IntelligenceStatus) -> str:
@@ -134,6 +170,32 @@ def render_activity_response(snapshot: ActivitySnapshot) -> str:
     return "\n".join(lines)
 
 
+def render_automation_action_response(result: AutomationControlResult) -> str:
+    lines = ["*Neura automation control*"]
+    if result.status == "queued":
+        queue_state = "queued" if result.enqueued else "created but not queued"
+        lines.append(f"- Run {queue_state}: {result.run_id or 'pending'}")
+    elif result.status == "updated":
+        action = "paused" if result.action == "pause" else "resumed"
+        lines.append(f"- Automation {action}.")
+    elif result.status == "not_configured":
+        lines.append("- Automation controls are not configured in this environment.")
+    elif result.status == "not_found":
+        lines.append("- Automation not found.")
+    elif result.status == "not_authorized":
+        lines.append("- You are not authorized to control that automation.")
+    else:
+        lines.append("- Automation control is temporarily unavailable.")
+    lines.extend(
+        [
+            "",
+            "- Output is control metadata only; inputs, prompts, commands, paths, "
+            "and secrets stay hidden.",
+        ]
+    )
+    return "\n".join(lines)
+
+
 def _render_status(status: IntelligenceStatus) -> str:
     capability_lines = [
         f"- {_cap.label}: {_status_label(_cap.status)}" for _cap in status.capabilities
@@ -143,6 +205,7 @@ def _render_status(status: IntelligenceStatus) -> str:
             "*Neura status*",
             f"- Intelligence: {_flag_label(status.flags['intelligence'])}",
             f"- Slack control: {_flag_label(status.flags['slack_control'])}",
+            f"- Automation controls: {_flag_label(status.flags['automation_control'])}",
             f"- Memory answers: {_flag_label(status.flags['memory_query'])}",
             "",
             "*Capabilities*",
@@ -246,6 +309,7 @@ def _render_automations(status: IntelligenceStatus) -> str:
             *automation_lines,
             "",
             f"- Scheduled automations: {_flag_label(status.flags['automations'])}",
+            f"- Automation controls: {_flag_label(status.flags['automation_control'])}",
             f"- Source polling: {_flag_label(status.flags['source_polling'])}",
             "- Secrets and tokens are never shown in Slack.",
         ]

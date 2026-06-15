@@ -19,10 +19,17 @@ from neura.router.router import EventRouter
 
 
 class FakeUser:
-    def __init__(self, *, is_active: bool = True) -> None:
-        self.id = "user-1"
+    def __init__(
+        self,
+        *,
+        user_id: str = "user-1",
+        is_active: bool = True,
+        role: str = "viewer",
+    ) -> None:
+        self.id = user_id
         self.email = "person@abhirupghosh.com"
         self.is_active = is_active
+        self.role = role
 
 
 _DEFAULT_USER = object()
@@ -101,6 +108,54 @@ class FakeAutomationRunActivityRepo:
         ]
 
 
+class FakeAutomationControlRepo:
+    def __init__(self, row: dict[str, Any] | None) -> None:
+        self.row = row
+        self.get_calls: list[str] = []
+        self.updates: list[tuple[str, dict[str, Any]]] = []
+
+    async def get(self, automation_id: str) -> dict[str, Any] | None:
+        self.get_calls.append(automation_id)
+        return dict(self.row) if self.row is not None else None
+
+    async def update(self, automation_id: str, **fields: Any) -> dict[str, Any] | None:
+        self.updates.append((automation_id, fields))
+        if self.row is None:
+            return None
+        self.row = {**self.row, **fields}
+        return dict(self.row)
+
+
+class FakeAutomationControlRunRepo:
+    def __init__(self) -> None:
+        self.created: list[dict[str, Any]] = []
+
+    async def create(
+        self,
+        *,
+        automation_id: str,
+        scheduled_for: datetime,
+        inputs_resolved: dict[str, Any],
+    ) -> dict[str, Any]:
+        assert scheduled_for.tzinfo is not None
+        self.created.append(
+            {
+                "automation_id": automation_id,
+                "scheduled_for": scheduled_for,
+                "inputs_resolved": inputs_resolved,
+            }
+        )
+        return {"id": "run-123"}
+
+
+class FakeQueueManager:
+    def __init__(self) -> None:
+        self.enqueued: list[str] = []
+
+    async def enqueue_automation_run(self, run_id: str) -> None:
+        self.enqueued.append(run_id)
+
+
 def _settings(**overrides: Any) -> Settings:
     return Settings(
         _env_file=None,
@@ -132,6 +187,16 @@ def test_parse_slack_control_command_is_strict() -> None:
     activity_command = parse_slack_control_command("recent activity")
     assert activity_command is not None
     assert activity_command.intent == "activity"
+    run_command = parse_slack_control_command("run automation:auto-1")
+    assert run_command is not None
+    assert run_command.intent == "automation_action"
+    assert run_command.action == "run"
+    assert run_command.automation_id == "auto-1"
+    pause_command = parse_slack_control_command("/neura pause automation:auto_2")
+    assert pause_command is not None
+    assert pause_command.intent == "automation_action"
+    assert pause_command.action == "pause"
+    assert pause_command.automation_id == "auto_2"
     data_command = parse_slack_control_command("data")
     assert data_command is not None
     assert data_command.intent == "data"
@@ -140,6 +205,8 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert parse_slack_control_command("what is the status of Project A?") is None
     assert parse_slack_control_command("what activity happened for Priya?") is None
     assert parse_slack_control_command("what data did Priya send?") is None
+    assert parse_slack_control_command("please run automation:auto-1") is None
+    assert parse_slack_control_command("run automation:https://example.com") is None
     assert parse_slack_control_command("please sync Notion now") is None
     query = parse_slack_control_command("memory: what did I decide?")
     assert query is not None
@@ -509,6 +576,208 @@ async def test_execute_renders_neura_activity(
     assert "TOKEN" not in text
     assert "/home/abhirup" not in text
     assert "must-not-surface" not in text
+
+
+async def test_execute_automation_action_reports_disabled_when_flag_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeAutomationControlRepo(
+        {"id": "auto-1", "scope": "user", "owner_user_id": "user-1", "paused": False}
+    )
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=False,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("pause automation:auto-1"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    assert automation_repo.get_calls == []
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Automation controls are not enabled" in text
+    assert "Hermes" not in text
+    assert "Gbrain" not in text
+
+
+async def test_execute_automation_action_pauses_owned_automation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeAutomationControlRepo(
+        {"id": "auto-1", "scope": "user", "owner_user_id": "user-1", "paused": False}
+    )
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("pause automation:auto-1"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    assert automation_repo.get_calls == ["auto-1"]
+    assert automation_repo.updates == [("auto-1", {"paused": True})]
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura automation control*" in text
+    assert "Automation paused." in text
+    assert "prompts, commands, paths, and secrets stay hidden" in text
+
+
+async def test_execute_automation_action_blocks_unowned_user_automation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeAutomationControlRepo(
+        {"id": "auto-2", "scope": "user", "owner_user_id": "other-user", "paused": False}
+    )
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("resume automation:auto-2"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    assert automation_repo.get_calls == ["auto-2"]
+    assert automation_repo.updates == []
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "not authorized" in text.lower()
+
+
+async def test_execute_automation_action_blocks_admin_for_user_scoped_automation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeAutomationControlRepo(
+        {"id": "auto-user", "scope": "user", "owner_user_id": "other-user", "paused": False}
+    )
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("pause automation:auto-user"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "user_repo": FakeUserRepo(FakeUser(user_id="admin-user", role="admin")),
+        },
+    )
+
+    assert result.success is True
+    assert automation_repo.get_calls == ["auto-user"]
+    assert automation_repo.updates == []
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "not authorized" in text.lower()
+
+
+async def test_execute_automation_action_runs_now_without_leaking_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeAutomationControlRepo(
+        {
+            "id": "auto-3",
+            "scope": "org",
+            "owner_user_id": "other-user",
+            "paused": False,
+            "inputs": {"prompt": "must-not-surface", "TOKEN": "raw-secret-value"},
+        }
+    )
+    run_repo = FakeAutomationControlRunRepo()
+    queue_manager = FakeQueueManager()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("run automation:auto-3"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "automation_run_repo": run_repo,
+            "queue_manager": queue_manager,
+            "user_repo": FakeUserRepo(FakeUser(user_id="admin-user", role="admin")),
+        },
+    )
+
+    assert result.success is True
+    assert run_repo.created[0]["automation_id"] == "auto-3"
+    assert run_repo.created[0]["inputs_resolved"] == {
+        "prompt": "must-not-surface",
+        "TOKEN": "raw-secret-value",
+    }
+    assert queue_manager.enqueued == ["run-123"]
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Run queued: run-123" in text
+    assert "must-not-surface" not in text
+    assert "TOKEN" not in text
+    assert "raw-secret-value" not in text
+    assert "Hermes" not in text
+    assert "Gbrain" not in text
 
 
 async def test_execute_memory_query_reports_disabled_when_flag_is_off(
