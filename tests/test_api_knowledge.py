@@ -72,6 +72,13 @@ def test_knowledge_sources_disabled_by_default() -> None:
     assert response.json()["detail"] == "Knowledge sources are disabled"
 
 
+def test_knowledge_store_disabled_by_default() -> None:
+    response = _client().get("/api/knowledge/store", headers=AUTH_HEADER)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Knowledge store is disabled"
+
+
 def test_knowledge_schedules_disabled_by_default() -> None:
     response = _client().get("/api/knowledge/schedules", headers=AUTH_HEADER)
 
@@ -463,6 +470,7 @@ def test_knowledge_status_returns_neura_native_inventory(
         project_integration_repo=object(),
         ingest_event_repo=object(),
         graph_grounding_service=object(),
+        entity_read_repo=object(),
         conversation_repo=object(),
         llm_usage_repo=object(),
         meeting_preferences_repo=object(),
@@ -485,6 +493,7 @@ def test_knowledge_status_returns_neura_native_inventory(
         "slack_conversations",
         "source_bindings",
         "knowledge_graph",
+        "knowledge_store",
         "conversation_memory",
         "reasoning_activity",
         "brief_activity",
@@ -493,6 +502,7 @@ def test_knowledge_status_returns_neura_native_inventory(
     }
     capabilities = {capability["key"]: capability for capability in data["capabilities"]}
     assert capabilities["memory_answers"]["status"] == "disabled"
+    assert capabilities["knowledge_store"]["status"] == "ready"
     assert capabilities["brief_activity"]["scope"] == "workspace"
     assert {scope["scope"] for scope in data["scopes"]} == {
         "organization",
@@ -502,6 +512,7 @@ def test_knowledge_status_returns_neura_native_inventory(
     assert {command["name"] for command in data["commands"]} >= {
         "status",
         "sources",
+        "knowledge",
         "activity",
         "data",
         "conversations",
@@ -582,6 +593,18 @@ def test_knowledge_status_returns_neura_native_inventory(
         "receives": ["source webhooks", "scheduled source pulls", "operator-triggered refreshes"],
         "controls": ["deduplication", "processing state", "materialization boundary"],
         "detail": "Raw source changes enter Neura here before becoming knowledge.",
+    }
+    assert data_surfaces["knowledge_entities"] == {
+        "key": "knowledge_entities",
+        "label": "Knowledge entities",
+        "scope": "organization",
+        "records": ["entity counts", "type buckets", "source buckets"],
+        "receives": ["materialized source events", "meeting notes", "review evidence"],
+        "controls": ["source scope", "aggregate inventory", "content hidden by default"],
+        "detail": (
+            "Shared knowledge is visible as aggregate metadata unless an explicit "
+            "entity read is requested."
+        ),
     }
     assert data_surfaces["user_memory"]["scope"] == "user"
     assert data_surfaces["conversation_activity"] == {
@@ -799,6 +822,157 @@ def test_knowledge_sources_reports_unavailable_source_events(
     data = response.json()
     assert data["unavailable"] == ["source_events"]
     assert {source["freshness_status"] for source in data["sources"]} == {"unavailable"}
+
+
+def test_knowledge_store_returns_aggregate_metadata_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeEntityReadRepo:
+        async def knowledge_store_summary(
+            self,
+            *,
+            tenant_id: str,
+            limit: int,
+        ) -> list[dict]:
+            assert tenant_id == "platform"
+            assert limit == 100
+            return [
+                {
+                    "entity_type": "artifact",
+                    "source": "github",
+                    "total_entities": 2,
+                    "dirty_entities": 1,
+                    "latest_entity_at": datetime(2026, 6, 15, 9, 0, tzinfo=UTC),
+                    "display_name": "Hermes/Gbrain TOKEN PR",
+                    "properties": {"source_ref": "/home/abhirup/private"},
+                    "source_id": "github-secret-id",
+                },
+                {
+                    "entity_type": "person",
+                    "source": "Hermes TOKEN /home/abhirup",
+                    "total_entities": 1,
+                    "dirty_entities": 0,
+                    "latest_entity_at": "2026-06-15T08:00:00Z",
+                    "slug": "secret-person",
+                },
+                {
+                    "entity_type": "secret_brain_type",
+                    "source": "gbrain",
+                    "total_entities": 3,
+                    "dirty_entities": 1,
+                    "latest_entity_at": "2026-06-15T07:00:00Z",
+                },
+            ]
+
+        async def knowledge_store_totals(self, *, tenant_id: str) -> dict:
+            assert tenant_id == "platform"
+            return {
+                "total_entities": 6,
+                "dirty_entities": 2,
+                "latest_entity_at": datetime(2026, 6, 15, 9, 0, tzinfo=UTC),
+                "total_relationships": 4,
+                "total_facts": 5,
+                "value": "prompt secret",
+            }
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace(entity_read_repo=FakeEntityReadRepo())).get(
+        "/api/knowledge/store",
+        headers=AUTH_HEADER,
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total_entities"] == 6
+    assert data["total_relationships"] == 4
+    assert data["total_facts"] == 5
+    assert data["dirty_entities"] == 2
+    assert data["latest_entity_at"] == "2026-06-15T09:00:00+00:00"
+    assert data["entity_types"] == [
+        {
+            "key": "other",
+            "label": "Other entities",
+            "kind": "entity_type",
+            "scope": "organization",
+            "total_entities": 3,
+            "dirty_entities": 1,
+            "latest_entity_at": "2026-06-15T07:00:00Z",
+        },
+        {
+            "key": "artifact",
+            "label": "Artifacts",
+            "kind": "entity_type",
+            "scope": "organization",
+            "total_entities": 2,
+            "dirty_entities": 1,
+            "latest_entity_at": "2026-06-15T09:00:00+00:00",
+        },
+        {
+            "key": "person",
+            "label": "People",
+            "kind": "entity_type",
+            "scope": "organization",
+            "total_entities": 1,
+            "dirty_entities": 0,
+            "latest_entity_at": "2026-06-15T08:00:00Z",
+        },
+    ]
+    assert data["sources"] == [
+        {
+            "key": "other",
+            "label": "Other sources",
+            "kind": "source",
+            "scope": "organization",
+            "total_entities": 4,
+            "dirty_entities": 1,
+            "latest_entity_at": "2026-06-15T08:00:00Z",
+        },
+        {
+            "key": "github",
+            "label": "GitHub",
+            "kind": "source",
+            "scope": "organization",
+            "total_entities": 2,
+            "dirty_entities": 1,
+            "latest_entity_at": "2026-06-15T09:00:00+00:00",
+        },
+    ]
+    assert data["unavailable"] == []
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "gbrain",
+        "TOKEN",
+        "/home/abhirup",
+        "github-secret-id",
+        "secret-person",
+        "secret_brain_type",
+        "source_ref",
+        "properties",
+        "prompt",
+    )
+    for term in forbidden:
+        assert term not in response.text
+
+
+def test_knowledge_store_reports_unavailable_repository(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace()).get("/api/knowledge/store", headers=AUTH_HEADER)
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["total_entities"] == 0
+    assert data["total_relationships"] == 0
+    assert data["total_facts"] == 0
+    assert data["entity_types"] == []
+    assert data["sources"] == []
+    assert data["unavailable"] == ["knowledge_entities"]
 
 
 def test_knowledge_conversations_returns_metadata_only(

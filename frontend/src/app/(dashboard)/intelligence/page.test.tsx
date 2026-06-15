@@ -21,6 +21,7 @@ const knowledgeMocks = vi.hoisted(() => ({
   readKnowledgeReasoning: vi.fn(),
   readKnowledgeReview: vi.fn(),
   readKnowledgeSchedules: vi.fn(),
+  readKnowledgeStore: vi.fn(),
   readKnowledgeSources: vi.fn(),
   readKnowledgeStatus: vi.fn(),
   refreshAllKnowledgeSources: vi.fn(),
@@ -39,6 +40,7 @@ vi.mock("@/lib/knowledge", async (importOriginal) => {
     readKnowledgeReasoning: knowledgeMocks.readKnowledgeReasoning,
     readKnowledgeReview: knowledgeMocks.readKnowledgeReview,
     readKnowledgeSchedules: knowledgeMocks.readKnowledgeSchedules,
+    readKnowledgeStore: knowledgeMocks.readKnowledgeStore,
     readKnowledgeSources: knowledgeMocks.readKnowledgeSources,
     readKnowledgeStatus: knowledgeMocks.readKnowledgeStatus,
     refreshAllKnowledgeSources: knowledgeMocks.refreshAllKnowledgeSources,
@@ -144,6 +146,56 @@ const sourcesResponse = {
       failed_events: 0,
       last_event_at: "2026-06-15T09:30:00Z",
       last_processed_at: "2026-06-15T09:31:00Z",
+    },
+  ],
+};
+
+const storeResponse = {
+  generated_at: "2026-06-15T11:00:00Z",
+  total_entities: 6,
+  total_relationships: 4,
+  total_facts: 5,
+  dirty_entities: 2,
+  latest_entity_at: "2026-06-15T09:00:00Z",
+  unavailable: ["knowledge_entities"],
+  entity_types: [
+    {
+      key: "artifact",
+      label: "Artifacts",
+      kind: "entity_type",
+      scope: "organization",
+      total_entities: 3,
+      dirty_entities: 1,
+      latest_entity_at: "2026-06-15T09:00:00Z",
+    },
+    {
+      key: "person",
+      label: "People",
+      kind: "entity_type",
+      scope: "organization",
+      total_entities: 2,
+      dirty_entities: 1,
+      latest_entity_at: "2026-06-15T08:00:00Z",
+    },
+  ],
+  sources: [
+    {
+      key: "github",
+      label: "GitHub",
+      kind: "source",
+      scope: "organization",
+      total_entities: 3,
+      dirty_entities: 1,
+      latest_entity_at: "2026-06-15T09:00:00Z",
+    },
+    {
+      key: "other",
+      label: "Other sources",
+      kind: "source",
+      scope: "organization",
+      total_entities: 3,
+      dirty_entities: 1,
+      latest_entity_at: "2026-06-15T08:00:00Z",
     },
   ],
 };
@@ -302,6 +354,9 @@ describe("IntelligencePage", () => {
       if (key === "knowledge-sources") {
         return { data: sourcesResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
+      if (key === "knowledge-store") {
+        return { data: storeResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
       if (key === "knowledge-schedules") {
         return { data: schedulesResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
@@ -358,8 +413,12 @@ describe("IntelligencePage", () => {
     expect(container.textContent).toContain(
       "Unavailable metadata: Brief deliveries.",
     );
+    expect(container.textContent).toContain(
+      "Unavailable metadata: Knowledge entities.",
+    );
     expect(container.textContent).not.toContain("source_events");
     expect(container.textContent).not.toContain("automation_runs");
+    expect(container.textContent).not.toContain("knowledge_entities");
     expect(container.textContent).not.toContain("automation_registry");
     expect(container.textContent).not.toContain("review_items");
     expect(container.textContent).not.toContain("brief_deliveries");
@@ -381,6 +440,14 @@ describe("IntelligencePage", () => {
     expect(container.textContent).toContain("Ready to queue all refreshable sources");
     expect(container.textContent).toContain("Figma files");
     expect(container.textContent).toContain("No control available");
+    expect(container.textContent).toContain("Knowledge Store");
+    expect(container.textContent).toContain("Entity inventory");
+    expect(container.textContent).toContain("Source inventory");
+    expect(container.textContent).toContain("Artifacts");
+    expect(container.textContent).toContain("People");
+    expect(container.textContent).toContain("Other sources");
+    expect(container.textContent).toContain("Relationships");
+    expect(container.textContent).toContain("Facts");
     expect(container.textContent).toContain("Conversations");
     expect(container.textContent).toContain("Slack thread");
     expect(container.textContent).toContain("Slack thread metadata");
@@ -572,6 +639,9 @@ describe("IntelligencePage", () => {
       if (key === "knowledge-sources") {
         return { data: sourcesResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
+      if (key === "knowledge-store") {
+        return { data: storeResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
       if (key === "knowledge-schedules") {
         return { data: schedulesResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
@@ -723,6 +793,9 @@ describe("IntelligencePage", () => {
       if (key === "knowledge-sources") {
         return { data: sourcesResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
+      if (key === "knowledge-store") {
+        return { data: storeResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
       if (key === "knowledge-schedules") {
         return { data: schedulesResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
@@ -797,6 +870,9 @@ describe("IntelligencePage", () => {
       if (key === "knowledge-sources") {
         return { data: sourcesResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
+      if (key === "knowledge-store") {
+        return { data: storeResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
       if (key === "knowledge-activity") {
         return { data: activityResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
@@ -835,6 +911,9 @@ describe("IntelligencePage", () => {
       if (key === "knowledge-sources") {
         return { data: sourcesResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
+      if (key === "knowledge-store") {
+        return { data: storeResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
       if (key === "knowledge-conversations") {
         return { data: conversationsResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
@@ -872,6 +951,9 @@ describe("IntelligencePage", () => {
       }
       if (key === "knowledge-sources") {
         return { data: sourcesResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-store") {
+        return { data: storeResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
       if (key === "knowledge-conversations") {
         return { data: conversationsResponse, isLoading: false } as ReturnType<typeof useSWR>;
@@ -925,6 +1007,9 @@ function mockStatusResponse(status: typeof statusResponse) {
     }
     if (key === "knowledge-sources") {
       return { data: sourcesResponse, isLoading: false } as ReturnType<typeof useSWR>;
+    }
+    if (key === "knowledge-store") {
+      return { data: storeResponse, isLoading: false } as ReturnType<typeof useSWR>;
     }
     if (key === "knowledge-schedules") {
       return { data: schedulesResponse, isLoading: false } as ReturnType<typeof useSWR>;

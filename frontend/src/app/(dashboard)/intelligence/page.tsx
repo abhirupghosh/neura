@@ -43,6 +43,7 @@ import {
   readKnowledgeReasoning,
   readKnowledgeReview,
   readKnowledgeSchedules,
+  readKnowledgeStore,
   readKnowledgeSources,
   readKnowledgeStatus,
   type ActivityItemResponse,
@@ -56,6 +57,7 @@ import {
   type KnowledgeReasoningResponse,
   type KnowledgeReviewQueueResponse,
   type KnowledgeScheduleReconciliationResponse,
+  type KnowledgeStoreResponse,
   type KnowledgeSourcesResponse,
   type KnowledgeStatusResponse,
   type MemoryQueryResponse,
@@ -91,6 +93,7 @@ const UNAVAILABLE_METADATA_LABELS: Record<string, string> = {
   automation_runs: "Automation activity",
   review_items: "Review items",
   source_events: "Source activity",
+  knowledge_entities: "Knowledge entities",
   conversation_memory: "Conversation memory",
   reasoning_activity: "Reasoning activity",
   brief_deliveries: "Brief deliveries",
@@ -113,6 +116,7 @@ export default function IntelligencePage() {
   >({});
   const statusQuery = useSWR("knowledge-status", readKnowledgeStatus);
   const sourcesQuery = useSWR("knowledge-sources", readKnowledgeSources);
+  const storeQuery = useSWR("knowledge-store", readKnowledgeStore);
   const activityQuery = useSWR("knowledge-activity", () =>
     readKnowledgeActivity(8),
   );
@@ -128,6 +132,7 @@ export default function IntelligencePage() {
   const disabled =
     isKnowledgeDisabled(statusQuery.error) &&
     isKnowledgeDisabled(sourcesQuery.error) &&
+    isKnowledgeDisabled(storeQuery.error) &&
     isKnowledgeDisabled(activityQuery.error) &&
     isKnowledgeDisabled(conversationsQuery.error) &&
     isKnowledgeDisabled(reasoningQuery.error) &&
@@ -274,6 +279,11 @@ export default function IntelligencePage() {
           onSubmit={handleAsk}
         />
       </div>
+      <KnowledgeStorePanel
+        store={storeQuery.data}
+        isLoading={storeQuery.isLoading}
+        error={storeQuery.error}
+      />
       <ActivityPanel
         items={activityQuery.data?.items}
         unavailable={activityQuery.data?.unavailable ?? []}
@@ -600,6 +610,107 @@ function SourceRefreshControl({
       <div className="text-xs text-muted-foreground">
         {sourceRefreshControlLabel(source.key, enabled, state)}
       </div>
+    </div>
+  );
+}
+
+function KnowledgeStorePanel({
+  store,
+  isLoading,
+  error,
+}: {
+  store?: KnowledgeStoreResponse;
+  isLoading: boolean;
+  error: unknown;
+}) {
+  const metrics = [
+    { label: "Entities", value: store?.total_entities ?? 0 },
+    { label: "Relationships", value: store?.total_relationships ?? 0 },
+    { label: "Facts", value: store?.total_facts ?? 0 },
+    { label: "Needs refresh", value: store?.dirty_entities ?? 0 },
+  ];
+  return (
+    <section className="rounded-md border bg-card" data-testid="knowledge-store-panel">
+      <PanelHeader
+        icon={Network}
+        title="Knowledge Store"
+        detail={
+          store?.latest_entity_at
+            ? `Updated ${formatDateTime(store.latest_entity_at)}`
+            : "Inventory"
+        }
+      />
+      {isLoading ? (
+        <LoadingRows rows={4} />
+      ) : error ? (
+        <PanelError message={errorMessage(error)} />
+      ) : store ? (
+        <div>
+          <div className="grid gap-px border-b bg-border sm:grid-cols-2 xl:grid-cols-4">
+            {metrics.map((metric) => (
+              <div key={metric.label} className="bg-card px-4 py-3">
+                <div className="text-xs text-muted-foreground">{metric.label}</div>
+                <div className="mt-1 text-xl font-semibold">{metric.value}</div>
+              </div>
+            ))}
+          </div>
+          <KnowledgeStoreTable title="Entity inventory" items={store.entity_types} />
+          <KnowledgeStoreTable title="Source inventory" items={store.sources} />
+        </div>
+      ) : (
+        <div className="p-4 text-sm text-muted-foreground">
+          No knowledge inventory is visible.
+        </div>
+      )}
+      {unavailableMetadataMessage(store?.unavailable) ? (
+        <div className="border-t px-4 py-3 text-xs text-muted-foreground">
+          {unavailableMetadataMessage(store?.unavailable)}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function KnowledgeStoreTable({
+  title,
+  items,
+}: {
+  title: string;
+  items: KnowledgeStoreResponse["entity_types"];
+}) {
+  if (!items.length) return null;
+  return (
+    <div className="border-b last:border-b-0">
+      <div className="px-4 py-3 text-sm font-medium">{title}</div>
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Bucket</TableHead>
+            <TableHead>Entities</TableHead>
+            <TableHead>Needs refresh</TableHead>
+            <TableHead>Latest</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {items.map((item) => (
+            <TableRow key={`${item.kind}-${item.key}`}>
+              <TableCell className="whitespace-normal">
+                <div className="font-medium">{item.label}</div>
+                <div className="text-xs text-muted-foreground">{item.scope}</div>
+              </TableCell>
+              <TableCell className="whitespace-normal text-sm">
+                {item.total_entities}
+              </TableCell>
+              <TableCell className="whitespace-normal text-sm">
+                {item.dirty_entities}
+              </TableCell>
+              <TableCell className="whitespace-normal text-sm">
+                {formatDateTime(item.latest_entity_at)}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
     </div>
   );
 }

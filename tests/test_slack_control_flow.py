@@ -168,6 +168,46 @@ class FakeReasoningActivityRepo:
         ]
 
 
+class FakeKnowledgeStoreRepo:
+    async def knowledge_store_summary(
+        self,
+        *,
+        tenant_id: str,
+        limit: int,
+    ) -> list[dict]:
+        assert tenant_id == "platform"
+        assert limit == 100
+        return [
+            {
+                "entity_type": "artifact",
+                "source": "github",
+                "total_entities": 2,
+                "dirty_entities": 1,
+                "latest_entity_at": datetime(2026, 6, 15, 9, 0, tzinfo=UTC),
+                "display_name": "Hermes/Gbrain TOKEN PR",
+                "source_ref": "/home/abhirup/private",
+            },
+            {
+                "entity_type": "secret_brain_type",
+                "source": "gbrain",
+                "total_entities": 3,
+                "dirty_entities": 1,
+                "latest_entity_at": "2026-06-15T08:00:00Z",
+                "properties": {"prompt": "secret"},
+            },
+        ]
+
+    async def knowledge_store_totals(self, *, tenant_id: str) -> dict:
+        assert tenant_id == "platform"
+        return {
+            "total_entities": 5,
+            "dirty_entities": 2,
+            "latest_entity_at": "2026-06-15T09:00:00Z",
+            "total_relationships": 4,
+            "total_facts": 7,
+        }
+
+
 class FakeBriefDeliveryRepo:
     async def list_recent_brief_deliveries_for_user(
         self,
@@ -433,6 +473,10 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert data_command.intent == "data"
     assert parse_slack_control_command("data map") is not None
     assert parse_slack_control_command("/neura data status") is not None
+    knowledge_command = parse_slack_control_command("knowledge store")
+    assert knowledge_command is not None
+    assert knowledge_command.intent == "knowledge"
+    assert parse_slack_control_command("/neura materialized knowledge") is not None
     conversations_command = parse_slack_control_command("conversations")
     assert conversations_command is not None
     assert conversations_command.intent == "conversations"
@@ -459,6 +503,7 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert parse_slack_control_command("what is the status of Project A?") is None
     assert parse_slack_control_command("what activity happened for Priya?") is None
     assert parse_slack_control_command("what data did Priya send?") is None
+    assert parse_slack_control_command("what does Neura know about Priya?") is None
     assert parse_slack_control_command("what conversations mention Priya?") is None
     assert parse_slack_control_command("what reasoning happened for Priya?") is None
     assert parse_slack_control_command("what briefs did Priya get?") is None
@@ -975,6 +1020,56 @@ async def test_execute_renders_brief_activity_metadata(
         "trace-secret",
         "source_refresh",
         "inputs_resolved",
+    )
+    for term in forbidden:
+        assert term not in text
+
+
+async def test_execute_renders_knowledge_store_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("knowledge store"),
+        {
+            "slack_client": slack_client,
+            "entity_read_repo": FakeKnowledgeStoreRepo(),
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura knowledge store*" in text
+    assert "Entities: 5" in text
+    assert "Relationships: 4" in text
+    assert "Facts: 7" in text
+    assert "Needs refresh: 2" in text
+    assert "Artifacts: 2 entities" in text
+    assert "Other entities: 3 entities" in text
+    assert "GitHub: 2 entities" in text
+    assert "Other sources: 3 entities" in text
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "gbrain",
+        "TOKEN",
+        "/home/abhirup",
+        "secret_brain_type",
+        "source_ref",
+        "properties",
+        "prompt secret",
     )
     for term in forbidden:
         assert term not in text

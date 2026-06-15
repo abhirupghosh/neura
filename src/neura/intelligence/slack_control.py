@@ -10,6 +10,7 @@ from neura.intelligence.activity import ActivitySnapshot
 from neura.intelligence.automation_control import AutomationControlResult
 from neura.intelligence.brief_activity import BriefActivitySnapshot
 from neura.intelligence.conversation_activity import ConversationActivitySnapshot
+from neura.intelligence.knowledge_store import KnowledgeStoreBucket, KnowledgeStoreSnapshot
 from neura.intelligence.memory_query import MemoryQueryResult
 from neura.intelligence.reasoning_activity import ReasoningActivitySnapshot
 from neura.intelligence.review_queue import ReviewQueueSnapshot
@@ -41,6 +42,7 @@ SourceRefreshActionCommand = Literal["refresh", "sync"]
 ControlCommand = Literal[
     "status",
     "sources",
+    "knowledge",
     "activity",
     "data",
     "conversations",
@@ -86,6 +88,10 @@ _COMMAND_ALIASES: dict[str, ControlCommand] = {
     "source map": "sources",
     "ingestion": "sources",
     "ingestion status": "sources",
+    "knowledge": "knowledge",
+    "knowledge store": "knowledge",
+    "materialized knowledge": "knowledge",
+    "store": "knowledge",
     "activity": "activity",
     "activity status": "activity",
     "recent activity": "activity",
@@ -279,6 +285,8 @@ def parse_source_refresh_all(text: str) -> ParsedSourceRefreshAll | None:
 def render_control_response(command: ControlCommand, status: IntelligenceStatus) -> str:
     if command == "sources":
         return render_sources_response(status)
+    if command == "knowledge":
+        return _render_knowledge_status(status)
     if command == "data":
         return _render_data(status)
     if command == "conversations":
@@ -332,6 +340,36 @@ def render_sources_response(
             "- Shared source bindings, source events, and knowledge entities.",
             "- Data moves through webhooks, polling jobs, manual resyncs, "
             "and scheduled automation runs.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def render_knowledge_store_response(snapshot: KnowledgeStoreSnapshot) -> str:
+    lines = [
+        "*Neura knowledge store*",
+        f"- Entities: {snapshot.total_entities}",
+        f"- Relationships: {snapshot.total_relationships}",
+        f"- Facts: {snapshot.total_facts}",
+        f"- Needs refresh: {snapshot.dirty_entities}",
+    ]
+    if snapshot.latest_entity_at:
+        lines.append(f"- Last materialized: {snapshot.latest_entity_at}")
+    if snapshot.entity_types:
+        lines.extend(
+            ["", "*Entity inventory*", *_knowledge_bucket_lines(snapshot.entity_types[:8])]
+        )
+    if snapshot.sources:
+        lines.extend(["", "*Source inventory*", *_knowledge_bucket_lines(snapshot.sources[:8])])
+    if snapshot.unavailable:
+        labels = ", ".join(_knowledge_store_label(store) for store in snapshot.unavailable)
+        lines.extend(["", f"- Unavailable: {labels}."])
+    lines.extend(
+        [
+            "",
+            "- Output is aggregate metadata only; entity contents, source identifiers, "
+            "facts, relationship details, personal rows, runtime details, and secrets "
+            "stay hidden.",
         ]
     )
     return "\n".join(lines)
@@ -625,15 +663,30 @@ def _render_status(status: IntelligenceStatus) -> str:
             "*Capabilities*",
             *capability_lines,
             "",
-            "Use `sources`, `activity`, `data`, `memory`, `review`, `reasoning`, "
-            "`briefs`, `automations`, `conversations`, `schedules`, or `help` "
-            "for more detail.",
+            "Use `sources`, `knowledge`, `activity`, `data`, `memory`, `review`, "
+            "`reasoning`, `briefs`, `automations`, `conversations`, `schedules`, "
+            "or `help` for more detail.",
         ]
     )
 
 
 def _render_sources(status: IntelligenceStatus) -> str:
     return render_sources_response(status)
+
+
+def _render_knowledge_status(status: IntelligenceStatus) -> str:
+    keys = {"knowledge_store", "knowledge_graph", "ingestion_queue", "source_bindings"}
+    return "\n".join(
+        [
+            "*Neura knowledge store*",
+            *_capability_lines(status, keys),
+            "",
+            "*Organization scope*",
+            "- Materialized knowledge inventory is visible as aggregate counts.",
+            "- Entity contents, source identifiers, facts, relationship details, and "
+            "personal rows stay hidden.",
+        ]
+    )
 
 
 def _render_memory(status: IntelligenceStatus) -> str:
@@ -838,6 +891,18 @@ def _source_schedule_coverage_lines(status: IntelligenceStatus) -> list[str]:
     return lines
 
 
+def _knowledge_bucket_lines(buckets: tuple[KnowledgeStoreBucket, ...]) -> list[str]:
+    lines: list[str] = []
+    for bucket in buckets:
+        parts = [f"{bucket.total_entities} entities"]
+        if bucket.dirty_entities:
+            parts.append(f"{bucket.dirty_entities} need refresh")
+        if bucket.latest_entity_at:
+            parts.append(f"latest {bucket.latest_entity_at}")
+        lines.append(f"- {bucket.label}: {', '.join(parts)}")
+    return lines
+
+
 def _source_activity_lines(
     status: IntelligenceStatus,
     snapshot: SourceHealthSnapshot,
@@ -891,6 +956,13 @@ def _activity_store_label(store: str) -> str:
         "automation_runs": "automation runs",
     }
     return labels.get(store, "activity store")
+
+
+def _knowledge_store_label(store: str) -> str:
+    labels = {
+        "knowledge_entities": "knowledge entities",
+    }
+    return labels.get(store, "knowledge metadata")
 
 
 def _conversation_store_label(store: str) -> str:

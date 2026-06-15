@@ -150,6 +150,14 @@ def build_intelligence_status(
             detail="Shared facts and evidence are retrieved through Neura's graph grounding layer.",
         ),
         IntelligenceCapability(
+            key="knowledge_store",
+            label="Knowledge store",
+            scope="organization",
+            status=_ready_if(_has(context, "entity_read_repo") or _has(context, "db_pool")),
+            signals=("entity inventory", "source materialization", "refresh state"),
+            detail=("Neura can show aggregate knowledge-store inventory without entity contents."),
+        ),
+        IntelligenceCapability(
             key="conversation_memory",
             label="Conversation memory",
             scope="user",
@@ -534,10 +542,13 @@ def _data_surfaces() -> tuple[DataSurface, ...]:
             key="knowledge_entities",
             label="Knowledge entities",
             scope="organization",
-            records=("entities", "relationships", "source citations"),
+            records=("entity counts", "type buckets", "source buckets"),
             receives=("materialized source events", "meeting notes", "review evidence"),
-            controls=("source scope", "compiled-truth refresh", "retrieval grounding"),
-            detail="Shared facts and relationships live here with source-aware visibility.",
+            controls=("source scope", "aggregate inventory", "content hidden by default"),
+            detail=(
+                "Shared knowledge is visible as aggregate metadata unless an explicit "
+                "entity read is requested."
+            ),
         ),
         DataSurface(
             key="user_memory",
@@ -853,6 +864,7 @@ def _commands() -> tuple[IntelligenceCommand, ...]:
     return (
         IntelligenceCommand(name="status", description="Show Neura capability status."),
         IntelligenceCommand(name="sources", description="Show source-ingestion coverage."),
+        IntelligenceCommand(name="knowledge", description="Show knowledge-store inventory."),
         IntelligenceCommand(name="activity", description="Show recent Neura activity metadata."),
         IntelligenceCommand(name="data", description="Show Neura data scope and control map."),
         IntelligenceCommand(

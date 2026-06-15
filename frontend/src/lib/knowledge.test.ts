@@ -10,6 +10,7 @@ import {
   readKnowledgeReasoning,
   readKnowledgeReview,
   readKnowledgeSchedules,
+  readKnowledgeStore,
   readKnowledgeSources,
   readKnowledgeStatus,
   refreshAllKnowledgeSources,
@@ -40,6 +41,9 @@ describe("knowledge API client", () => {
 
     await readKnowledgeSources();
     expect(lastFetchCall().url).toBe("/api/proxy/knowledge/sources");
+
+    await readKnowledgeStore();
+    expect(lastFetchCall().url).toBe("/api/proxy/knowledge/store");
 
     await readKnowledgeActivity(8);
     expect(lastFetchCall().url).toBe("/api/proxy/knowledge/activity?limit=8");

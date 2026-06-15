@@ -488,6 +488,17 @@ The first slice should prove the integration shape without duplicating source in
 - Focused validation passed before review: backend brief/status/Slack/repository tests (`7 passed`), frontend knowledge client and `/intelligence` tests (`19 passed`), and whitespace check. Targeted Ruff check passed; Ruff format was applied to the new/changed Python files. After review hardening, the touched backend test files passed (`111 passed`).
 - Plato reviewed the brief metadata diff before commit. The only low finding was a scope wording mismatch for organization-visible brief automation rows; this was addressed by making the inventory workspace/item-scope accurate and adding partial-unavailable plus organization-scope coverage.
 
+## Materialized Knowledge Inventory Slice
+
+- Added `GET /api/knowledge/store`, gated by `NEURA_INTELLIGENCE_ENABLED`, to expose aggregate materialized-knowledge inventory from Neura's own org knowledge tables.
+- The entity read repository now has count-only aggregate methods for entity buckets, relationship counts, fact counts, dirty compiled-truth counts, and latest entity timestamps. The SQL selects only aggregate-safe columns and count subqueries from `entities`, `edges`, and `typed_facts`; it does not select entity names, slugs, aliases, properties, source ids, source refs, fact values, edge details, audit payloads, raw ingest payloads, or personal encrypted tables.
+- Added strict Slack command aliases for `knowledge`, `knowledge store`, `materialized knowledge`, and `store`. Free-form knowledge questions still fall through to normal Slack chat.
+- Added a Knowledge Store panel to `/intelligence` showing aggregate entity, relationship, fact, refresh, entity-type, and source-bucket metadata only.
+- Status inventory now includes a Knowledge store capability and `knowledge` command. GitNexus impact was LOW for the entity repository, Slack parser/flow, and UI; HIGH for `_commands`, `_data_surfaces`, and `build_intelligence_status` because those tuples feed API, Slack, and web status surfaces. The status edits are additive inventory metadata only.
+- Bohr completed an early read-only sidecar review and recommended this slice as the right next step, framed as Materialized Knowledge Inventory rather than provider/source implementation terms.
+- Validation passed: touched backend API/Slack/repository tests (`117 passed`), frontend knowledge client and `/intelligence` tests (`19 passed`), targeted Ruff check/format, docs index check, frontend lint, frontend production build, and `git diff --check`.
+- Godel completed the final independent pre-commit review with no blocking findings. Accepted residual risks: org-level aggregate counts can reveal cardinality of otherwise restricted org-brain rows, and the raw `(entity_type, source)` group limit is applied before unknown labels collapse into generic buckets, so extremely high-cardinality unknown sources could make bucket subtotals differ from global totals.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -520,6 +531,7 @@ Parallel subagent review is required before PR:
 - Conversation Activity metadata review completed by Archimedes and Aristotle. Archimedes' owner-local Slack key finding was addressed, and Aristotle follow-up passed with no blocking findings.
 - Reasoning Activity metadata review completed by Kierkegaard. Initial low findings on product-copy wording, SQL over-selection, and execution-log token wording were addressed, and follow-up review passed with no findings.
 - Brief Activity metadata review completed by Plato with no blocking findings. The low scope-copy finding was addressed before commit.
+- Materialized Knowledge Inventory review completed by Godel with no blocking findings; execution-log status was updated before commit.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

@@ -185,6 +185,28 @@ export interface KnowledgeBriefsResponse {
   unavailable: string[];
 }
 
+export interface KnowledgeStoreBucketResponse {
+  key: string;
+  label: string;
+  kind: "entity_type" | "source";
+  scope: CapabilityScope;
+  total_entities: number;
+  dirty_entities: number;
+  latest_entity_at: string | null;
+}
+
+export interface KnowledgeStoreResponse {
+  generated_at: string;
+  total_entities: number;
+  total_relationships: number;
+  total_facts: number;
+  dirty_entities: number;
+  latest_entity_at: string | null;
+  entity_types: KnowledgeStoreBucketResponse[];
+  sources: KnowledgeStoreBucketResponse[];
+  unavailable: string[];
+}
+
 export type ScheduleOwnershipStatus =
   | "matched"
   | "visible_only"
@@ -301,6 +323,10 @@ export function readKnowledgeStatus(): Promise<KnowledgeStatusResponse> {
 
 export function readKnowledgeSources(): Promise<KnowledgeSourcesResponse> {
   return knowledgeFetch<KnowledgeSourcesResponse>("/sources");
+}
+
+export function readKnowledgeStore(): Promise<KnowledgeStoreResponse> {
+  return knowledgeFetch<KnowledgeStoreResponse>("/store");
 }
 
 export function refreshKnowledgeSource(

@@ -20,6 +20,7 @@ from neura.intelligence.brief_activity import build_brief_activity_snapshot
 from neura.intelligence.conversation_activity import (
     build_conversation_activity_snapshot,
 )
+from neura.intelligence.knowledge_store import build_knowledge_store_snapshot
 from neura.intelligence.memory_query import (
     MEMORY_QUERY_TIMEOUT_SECONDS,
     MemoryCitation,
@@ -195,6 +196,28 @@ class BriefActivityItemResponse(BaseModel):
 class KnowledgeBriefsResponse(BaseModel):
     generated_at: datetime
     items: list[BriefActivityItemResponse]
+    unavailable: list[str]
+
+
+class KnowledgeStoreBucketResponse(BaseModel):
+    key: str
+    label: str
+    kind: Literal["entity_type", "source"]
+    scope: Literal["organization", "user", "workspace"]
+    total_entities: int
+    dirty_entities: int
+    latest_entity_at: str | None = None
+
+
+class KnowledgeStoreResponse(BaseModel):
+    generated_at: datetime
+    total_entities: int
+    total_relationships: int
+    total_facts: int
+    dirty_entities: int
+    latest_entity_at: str | None = None
+    entity_types: list[KnowledgeStoreBucketResponse]
+    sources: list[KnowledgeStoreBucketResponse]
     unavailable: list[str]
 
 
@@ -418,6 +441,51 @@ async def get_knowledge_sources(request: Request) -> KnowledgeSourcesResponse:
         generated_at=snapshot.generated_at,
         activity_window_days=snapshot.activity_window_days,
         sources=_source_health_responses(status.source_coverage, snapshot),
+        unavailable=list(snapshot.unavailable),
+    )
+
+
+@knowledge_router.get("/store", response_model=KnowledgeStoreResponse)
+async def get_knowledge_store(request: Request) -> KnowledgeStoreResponse:
+    """Return aggregate org knowledge metadata without entity contents."""
+
+    settings = get_settings()
+    if not settings.NEURA_INTELLIGENCE_ENABLED:
+        raise HTTPException(status_code=503, detail="Knowledge store is disabled")
+
+    ctx = getattr(request.app.state, "ctx", None)
+    snapshot = await build_knowledge_store_snapshot(context=ctx)
+    return KnowledgeStoreResponse(
+        generated_at=snapshot.generated_at,
+        total_entities=snapshot.total_entities,
+        total_relationships=snapshot.total_relationships,
+        total_facts=snapshot.total_facts,
+        dirty_entities=snapshot.dirty_entities,
+        latest_entity_at=snapshot.latest_entity_at,
+        entity_types=[
+            KnowledgeStoreBucketResponse(
+                key=item.key,
+                label=item.label,
+                kind=item.kind,
+                scope=item.scope,
+                total_entities=item.total_entities,
+                dirty_entities=item.dirty_entities,
+                latest_entity_at=item.latest_entity_at,
+            )
+            for item in snapshot.entity_types
+        ],
+        sources=[
+            KnowledgeStoreBucketResponse(
+                key=item.key,
+                label=item.label,
+                kind=item.kind,
+                scope=item.scope,
+                total_entities=item.total_entities,
+                dirty_entities=item.dirty_entities,
+                latest_entity_at=item.latest_entity_at,
+            )
+            for item in snapshot.sources
+        ],
         unavailable=list(snapshot.unavailable),
     )
 

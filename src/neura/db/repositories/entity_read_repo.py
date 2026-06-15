@@ -14,6 +14,54 @@ from neura.entities.models import EntityReadRecord
 class EntityReadRepository(BaseRepository):
     """Repository for reusable org-brain entity read DTOs."""
 
+    async def knowledge_store_summary(
+        self,
+        *,
+        tenant_id: str,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Return aggregate org-brain entity metadata without entity contents."""
+
+        bounded_limit = max(1, min(int(limit), 500))
+        return await self._execute_scoped(
+            """
+            SELECT
+                entity_type,
+                source,
+                COUNT(*) AS total_entities,
+                SUM(CASE WHEN compiled_truth_dirty THEN 1 ELSE 0 END) AS dirty_entities,
+                MAX(updated_at) AS latest_entity_at
+            FROM entities
+            WHERE tenant_id = %s
+            GROUP BY entity_type, source
+            ORDER BY total_entities DESC, entity_type ASC, source ASC
+            LIMIT %s
+            """,
+            (tenant_id, bounded_limit),
+            tenant_id=tenant_id,
+        )
+
+    async def knowledge_store_totals(self, *, tenant_id: str) -> dict[str, Any]:
+        """Return aggregate org-brain counts without source/entity contents."""
+
+        rows = await self._execute_scoped(
+            """
+            SELECT
+                (SELECT COUNT(*) FROM entities WHERE tenant_id = %s) AS total_entities,
+                (
+                    SELECT COUNT(*)
+                    FROM entities
+                    WHERE tenant_id = %s AND compiled_truth_dirty
+                ) AS dirty_entities,
+                (SELECT MAX(updated_at) FROM entities WHERE tenant_id = %s) AS latest_entity_at,
+                (SELECT COUNT(*) FROM edges WHERE tenant_id = %s) AS total_relationships,
+                (SELECT COUNT(*) FROM typed_facts WHERE tenant_id = %s) AS total_facts
+            """,
+            (tenant_id, tenant_id, tenant_id, tenant_id, tenant_id),
+            tenant_id=tenant_id,
+        )
+        return rows[0] if rows else {}
+
     async def get_entity(
         self,
         *,

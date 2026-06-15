@@ -22,6 +22,7 @@ from neura.intelligence.brief_activity import build_brief_activity_snapshot
 from neura.intelligence.conversation_activity import (
     build_conversation_activity_snapshot,
 )
+from neura.intelligence.knowledge_store import build_knowledge_store_snapshot
 from neura.intelligence.memory_query import (
     MEMORY_QUERY_TIMEOUT_SECONDS,
     MemoryQueryError,
@@ -44,6 +45,7 @@ from neura.intelligence.slack_control import (
     render_brief_activity_response,
     render_control_response,
     render_conversation_activity_response,
+    render_knowledge_store_response,
     render_memory_query_response,
     render_reasoning_activity_response,
     render_review_queue_response,
@@ -69,6 +71,7 @@ SlackControlIntent = Literal[
     "help",
     "status",
     "sources",
+    "knowledge",
     "activity",
     "data",
     "conversations",
@@ -239,6 +242,17 @@ class SlackControlFlow(FlowDefinition):
             await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
             logger.info(
                 "slack_control.sources_executed",
+                channel=channel,
+                slack_user=payload.get("user"),
+            )
+            return FlowResult(True, response, time.monotonic() - start)
+
+        if command.intent == "knowledge":
+            snapshot = await build_knowledge_store_snapshot(context=context)
+            response = render_knowledge_store_response(snapshot)
+            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            logger.info(
+                "slack_control.knowledge_executed",
                 channel=channel,
                 slack_user=payload.get("user"),
             )
