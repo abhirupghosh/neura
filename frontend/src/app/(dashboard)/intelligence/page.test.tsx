@@ -488,7 +488,11 @@ describe("IntelligencePage", () => {
       flags: { ...statusResponse.flags, memory_query: true },
       capabilities: [
         ...statusResponse.capabilities,
-        { ...memoryAnswersCapability, status: "not_configured" },
+        {
+          ...memoryAnswersCapability,
+          status: "not_configured",
+          detail: "Memory credentials could not be used.",
+        },
       ],
     });
 
@@ -496,7 +500,8 @@ describe("IntelligencePage", () => {
       root.render(<IntelligencePage />);
     });
 
-    expect(container.textContent).toContain("Memory answers are not configured.");
+    expect(container.textContent).toContain("Memory credentials could not be used.");
+    expect(container.textContent).not.toContain("Memory answers are not configured.");
     const textarea = container.querySelector("textarea");
     expect(textarea).not.toBeNull();
     await act(async () => {
@@ -506,6 +511,35 @@ describe("IntelligencePage", () => {
     expect(askButton).not.toBeNull();
     expect(askButton!.hasAttribute("disabled")).toBe(true);
     askButton!.click();
+    expect(queryKnowledgeMemoryMock).not.toHaveBeenCalled();
+  });
+
+  it("does not render unsafe memory readiness detail from status", async () => {
+    mockStatusResponse({
+      ...statusResponse,
+      flags: { ...statusResponse.flags, memory_query: true },
+      capabilities: [
+        ...statusResponse.capabilities,
+        {
+          ...memoryAnswersCapability,
+          status: "not_configured",
+          detail: "Hermes TOKEN /home/abhirup/private should not render",
+        },
+      ],
+    });
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    expect(container.textContent).toContain("Memory answers are not configured.");
+    expect(container.textContent).not.toContain("Hermes");
+    expect(container.textContent).not.toContain("Gbrain");
+    expect(container.textContent).not.toContain("TOKEN");
+    expect(container.textContent).not.toContain("/home/abhirup");
+    const askButton = buttonByText(container, "Ask");
+    expect(askButton).not.toBeNull();
+    expect(askButton!.hasAttribute("disabled")).toBe(true);
     expect(queryKnowledgeMemoryMock).not.toHaveBeenCalled();
   });
 

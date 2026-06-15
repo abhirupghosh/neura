@@ -643,6 +643,44 @@ async def test_execute_posts_status_for_allowed_neura_user(
     assert "Gbrain" not in text
 
 
+async def test_execute_memory_status_includes_safe_runtime_readiness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_MEMORY_QUERY_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("memory"),
+        {
+            "slack_client": slack_client,
+            "memory_runtime_status": {
+                "reason": "credential_resolution_failed",
+                "detail": "Hermes TOKEN /home/abhirup/private should not render",
+            },
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura memory*" in text
+    assert "*Readiness*" in text
+    assert "Memory credentials could not be used." in text
+    forbidden = ("Hermes", "Gbrain", "TOKEN", "/home/abhirup")
+    for term in forbidden:
+        assert term not in text
+
+
 async def test_execute_rejects_unmapped_user(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_resolve(slack_user_id: str) -> None:
         return None

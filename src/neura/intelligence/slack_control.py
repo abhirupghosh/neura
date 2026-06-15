@@ -691,10 +691,16 @@ def _render_knowledge_status(status: IntelligenceStatus) -> str:
 
 def _render_memory(status: IntelligenceStatus) -> str:
     keys = {"conversation_memory", "memory_answers", "knowledge_graph"}
+    memory_capability = _capability_by_key(status, "memory_answers")
     return "\n".join(
         [
             "*Neura memory*",
             *_capability_lines(status, keys),
+            *(
+                ["", "*Readiness*", f"- {memory_capability.detail}"]
+                if memory_capability is not None
+                else []
+            ),
             "",
             "*User scope*",
             "- Conversation memory, preferences, and identity links.",
@@ -854,6 +860,13 @@ def _render_help(status: IntelligenceStatus) -> str:
 def _capability_lines(status: IntelligenceStatus, keys: set[str]) -> list[str]:
     by_key = {capability.key: capability for capability in status.capabilities}
     return [_format_capability(by_key[key]) for key in sorted(keys) if key in by_key]
+
+
+def _capability_by_key(status: IntelligenceStatus, key: str) -> IntelligenceCapability | None:
+    return next(
+        (capability for capability in status.capabilities if capability.key == key),
+        None,
+    )
 
 
 def _format_capability(capability: IntelligenceCapability) -> str:

@@ -145,6 +145,7 @@ class TestCreateAppContext:
         assert ctx.task_repo is None
         assert ctx.repo_config_repo is None
         assert ctx.memory_query_service is None
+        assert ctx.memory_runtime_status.reason == "disabled"
 
     def test_memory_query_service_stays_unwired_without_mcp_settings(
         self,
@@ -265,6 +266,7 @@ class TestCreateAppContext:
         )
 
         assert isinstance(ctx.memory_query_service, MemoryQueryService)
+        assert ctx.memory_runtime_status.reason == "runtime_ready"
         assert ctx.mcp_manager is not None
         assert [config.name for config in ctx.mcp_configs or []] == ["neura-memory"]
 
@@ -337,6 +339,7 @@ class TestCreateAppContext:
         assert ctx.memory_query_service is None
         assert ctx.mcp_manager is None
         assert ctx.mcp_configs == []
+        assert ctx.memory_runtime_status.reason == "not_configured"
 
     def test_mcp_runtime_can_load_memory_template_from_db_overrides(
         self,

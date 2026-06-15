@@ -101,15 +101,36 @@ def _memory_mcp_db_credentials_enabled(settings: object) -> bool:
     )
 
 
+def _set_memory_runtime_status(ctx: Any, reason: str) -> None:
+    """Attach secrets-free memory runtime readiness to the app context."""
+
+    from neura.intelligence.memory_runtime import memory_runtime_status
+
+    ctx.memory_runtime_status = memory_runtime_status(reason)
+
+
+def _set_memory_runtime_skip_status(ctx: Any, reason: str) -> None:
+    """Record a DB-credential skip unless an env/Infisical runtime is already ready."""
+
+    if getattr(ctx, "memory_query_service", None) is not None:
+        _set_memory_runtime_status(ctx, "runtime_ready")
+        return
+    _set_memory_runtime_status(ctx, reason)
+
+
 async def _configure_memory_mcp_from_db(ctx: Any, settings: object) -> bool:
     """Load encrypted memory MCP credentials and rebuild the MCP runtime."""
 
     _clear_memory_mcp_credential_overrides()
+    if not getattr(settings, "NEURA_MEMORY_QUERY_ENABLED", False):
+        _set_memory_runtime_status(ctx, "disabled")
+        return False
     if not _memory_mcp_db_credentials_enabled(settings):
         return False
 
     repo = getattr(ctx, "memory_mcp_credentials_repo", None)
     if repo is None:
+        _set_memory_runtime_skip_status(ctx, "credential_store_unavailable")
         logger.info("memory_mcp.credentials_skipped", reason="credential_store_unavailable")
         return False
 
@@ -123,9 +144,11 @@ async def _configure_memory_mcp_from_db(ctx: Any, settings: object) -> bool:
             reason="credential_resolution_failed",
             error_type=type(exc).__name__,
         )
+        _set_memory_runtime_skip_status(ctx, "credential_resolution_failed")
         return False
 
     if not credential:
+        _set_memory_runtime_skip_status(ctx, "credential_not_configured")
         logger.info("memory_mcp.credentials_skipped", reason="credential_not_configured")
         return False
 
@@ -134,6 +157,7 @@ async def _configure_memory_mcp_from_db(ctx: Any, settings: object) -> bool:
     client_secret = str(credential.get("client_secret") or "").strip()
     scope = str(credential.get("scope") or "read").strip() or "read"
     if not (token_url and client_id and client_secret):
+        _set_memory_runtime_skip_status(ctx, "credential_incomplete")
         logger.warning("memory_mcp.credentials_skipped", reason="credential_incomplete")
         return False
 
@@ -152,6 +176,12 @@ async def _configure_memory_mcp_from_db(ctx: Any, settings: object) -> bool:
     ctx.mcp_manager = mcp_manager
     ctx.mcp_configs = mcp_configs
     ctx.memory_query_service = memory_query_service
+    _set_memory_runtime_status(
+        ctx,
+        "stored_credential_ready"
+        if memory_query_service is not None
+        else "stored_credential_not_ready",
+    )
     logger.info(
         "memory_mcp.credentials_loaded_from_store",
         runtime_ready=memory_query_service is not None,

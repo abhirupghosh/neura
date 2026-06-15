@@ -174,6 +174,10 @@ Goal statement:
 | 2026-06-15 | Subagent Bacon | Complete | Parallel pre-commit review found one high issue and one low issue: stale module-level memory credential overrides could survive a later disabled/revoked app instance in the same interpreter, and `.env.example` named the underlying local memory implementation in operator copy. |
 | 2026-06-15 | Main orchestrator | Complete | Addressed Bacon's findings: startup and DB credential resolution now clear only memory credential override keys before applying fresh DB credentials, stale disabled/no-active paths are covered by regressions while unrelated overrides remain intact, and `.env.example` uses provider-neutral local memory service wording. Focused verification passed (`128 passed`) plus targeted Ruff. |
 | 2026-06-15 | Subagent Bacon | Complete | Follow-up review passed with no blocking findings. Residual risks are intentionally limited to lack of a full `create_app()` stale-override regression and the existing env/Infisical fallback behavior when DB credential resolution fails. |
+| 2026-06-15 | Main orchestrator | Active | Added memory runtime readiness metadata so API, Slack, and web status can report provider-neutral startup/credential readiness without exposing secrets or implementation-provider names. Focused backend/frontend tests and targeted Ruff passed. |
+| 2026-06-15 | Subagent Hypatia | Complete | Parallel pre-commit review found one medium defense-in-depth issue and one low docs/test issue: constructed `MemoryRuntimeStatus` objects could carry raw detail through normalization, and the execution log overclaimed frontend malicious-detail coverage. |
+| 2026-06-15 | Main orchestrator | Complete | Addressed Hypatia findings: backend normalization now canonicalizes constructed status objects by reason, the `/intelligence` page only renders whitelisted memory readiness details, backend/frontend regressions cover malicious details, and focused verification passed (`145 passed` backend, `17 passed` frontend) plus targeted Ruff/frontend lint. |
+| 2026-06-15 | Subagent Hypatia | Complete | Follow-up review passed with no findings. Residual risk is limited to the frontend safe-detail whitelist duplicating backend copy; drift falls back to generic UI text rather than leaking raw detail. |
 
 ## First Vertical Slice Candidate
 
@@ -304,6 +308,15 @@ The first slice should prove the integration shape without duplicating source in
 - Factored MCP manager/config/service wiring into `build_mcp_runtime()` so the synchronous env/Infisical path and DB-backed startup injection use the same allowlist and auth-placeholder checks.
 - The DB-backed path clears only memory credential override keys before app-context construction and before each DB credential resolution. It then degrades closed if the credential store is unavailable, no active credential exists, decryption fails, or the credential row is incomplete. It logs only coarse status and error type; no token URL, client id, client secret, scope, provider output, or raw row data is logged.
 - Env/Infisical credentials remain supported. DB-backed runtime injection is additive and default-off, with focused tests proving the committed memory MCP template can load from module-local overrides without putting OAuth secrets into process environment variables.
+
+## Memory Runtime Readiness Metadata Slice
+
+- Added a provider-neutral memory runtime status object on `AppContext` so Neura can distinguish disabled, configured-runtime ready, DB-stored credential ready, missing credential, incomplete credential, credential-store unavailable, and credential-resolution-failed states.
+- `/api/knowledge/status`, Slack `memory`, and the `/intelligence` Memory panel now render the same whitelisted readiness detail through the existing `memory_answers` capability. Raw runtime detail supplied by loose dict/object context is ignored; only known reason keys map to user-facing copy.
+- Startup keeps env/Infisical memory runtime readiness intact when DB credential resolution is skipped or unavailable but an existing memory query service is already wired. If no runtime exists, DB credential skip/failure states downgrade memory answers to not configured with safe Neura-native copy.
+- API, Slack, and frontend regressions cover malicious raw detail containing provider terms, token-looking text, and local paths; responses render only whitelisted detail and do not expose implementation names, credentials, token URLs, client ids, scopes, local paths, provider output, or raw credential-store exceptions.
+- Hypatia's review found that constructed `MemoryRuntimeStatus` objects and frontend-rendered detail needed defense-in-depth hardening. Backend normalization now re-derives canonical status by reason even for constructed dataclass instances, and the web panel renders only known safe readiness detail strings.
+- Verification after Hypatia fixes passed: targeted Ruff check, backend status/startup/Slack/credential tests (`145 passed`), targeted frontend lint, and focused `/intelligence` Vitest coverage (`17 passed`).
 
 ## Automation Source-Coverage Slice
 
@@ -581,6 +594,7 @@ Parallel subagent review is required before PR:
 - Brief Activity metadata review completed by Plato with no blocking findings. The low scope-copy finding was addressed before commit.
 - Materialized Knowledge Inventory review completed by Godel with no blocking findings; execution-log status was updated before commit.
 - Live Memory MCP Smoke review completed by Ramanujan with no blocking findings; the review-gate line was updated before commit.
+- Memory Runtime Readiness Metadata review completed by Hypatia. Initial defense-in-depth and docs/test findings were addressed, and follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

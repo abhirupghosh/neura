@@ -10,6 +10,10 @@ from pathlib import Path
 from typing import Any, Literal
 
 from neura.config import Settings
+from neura.intelligence.memory_runtime import (
+    MemoryRuntimeStatus,
+    normalize_memory_runtime_status,
+)
 
 CapabilityStatus = Literal["ready", "available", "disabled", "not_configured"]
 CapabilityScope = Literal["organization", "user", "workspace"]
@@ -171,7 +175,7 @@ def build_intelligence_status(
             scope="user",
             status=_memory_query_status(settings=settings, context=context),
             signals=("personal context", "source citations", "scoped answers"),
-            detail="Neura can answer scoped memory questions when the memory provider is enabled.",
+            detail=_memory_query_detail(settings=settings, context=context),
         ),
         IntelligenceCapability(
             key="review_queue",
@@ -295,11 +299,31 @@ def _automation_status(
 def _memory_query_status(*, settings: Settings, context: Any | None) -> CapabilityStatus:
     if not settings.NEURA_MEMORY_QUERY_ENABLED:
         return "disabled"
+    runtime = _memory_runtime_status(context)
+    if runtime is not None:
+        return runtime.capability_status
     if _has(context, "memory_query_service"):
         return "ready"
     if _has(context, "mcp_manager") or _has(context, "memory_store"):
         return "available"
     return "not_configured"
+
+
+def _memory_query_detail(*, settings: Settings, context: Any | None) -> str:
+    if not settings.NEURA_MEMORY_QUERY_ENABLED:
+        return "Memory answers are disabled."
+    runtime = _memory_runtime_status(context)
+    if runtime is not None:
+        return runtime.detail
+    return "Neura can answer scoped memory questions when memory answers are enabled."
+
+
+def _memory_runtime_status(context: Any | None) -> MemoryRuntimeStatus | None:
+    if context is None:
+        return None
+    if isinstance(context, dict):
+        return normalize_memory_runtime_status(context.get("memory_runtime_status"))
+    return normalize_memory_runtime_status(getattr(context, "memory_runtime_status", None))
 
 
 def _automation_detail(managed_automations: tuple[ManagedAutomation, ...]) -> str:

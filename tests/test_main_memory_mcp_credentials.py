@@ -83,6 +83,19 @@ async def test_configure_memory_mcp_from_db_skips_when_flag_disabled(
     assert _resolve_value("${UNRELATED_TOKEN}") == "keep"
 
 
+async def test_configure_memory_mcp_from_db_marks_memory_disabled() -> None:
+    ctx = SimpleNamespace(memory_mcp_credentials_repo=object())
+
+    loaded = await _configure_memory_mcp_from_db(
+        ctx,
+        _memory_settings(NEURA_MEMORY_QUERY_ENABLED=False),
+    )
+
+    assert loaded is False
+    assert ctx.memory_runtime_status.reason == "disabled"
+    assert ctx.memory_runtime_status.detail == "Memory answers are disabled."
+
+
 async def test_configure_memory_mcp_from_db_clears_stale_override_when_no_active_credential(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -116,6 +129,31 @@ async def test_configure_memory_mcp_from_db_clears_stale_override_when_no_active
     assert ctx.mcp_manager == "existing"
     assert ctx.mcp_configs == ["existing-config"]
     assert ctx.memory_query_service == "existing-service"
+    assert ctx.memory_runtime_status.reason == "runtime_ready"
+
+
+async def test_configure_memory_mcp_from_db_records_missing_credential_without_env_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(repo: object) -> None:
+        return None
+
+    monkeypatch.setattr(
+        "neura.intelligence.memory_credentials.resolve_active_memory_credential",
+        fake_resolve,
+    )
+    ctx = SimpleNamespace(
+        memory_mcp_credentials_repo=object(),
+        mcp_manager=None,
+        mcp_configs=[],
+        memory_query_service=None,
+    )
+
+    loaded = await _configure_memory_mcp_from_db(ctx, _memory_settings())
+
+    assert loaded is False
+    assert ctx.memory_runtime_status.reason == "credential_not_configured"
+    assert ctx.memory_runtime_status.detail == "Memory credentials are not configured."
 
 
 async def test_configure_memory_mcp_from_db_rebuilds_runtime_from_stored_credential(
@@ -156,6 +194,11 @@ async def test_configure_memory_mcp_from_db_rebuilds_runtime_from_stored_credent
         "client_secret": "db-memory-secret",
         "scope": "read",
     }
+    assert ctx.memory_runtime_status.reason == "stored_credential_ready"
+    assert (
+        ctx.memory_runtime_status.detail
+        == "Memory answers are ready through stored Neura credentials."
+    )
 
 
 async def test_configure_memory_mcp_from_db_degrades_on_resolution_error(
@@ -181,6 +224,7 @@ async def test_configure_memory_mcp_from_db_degrades_on_resolution_error(
     assert ctx.mcp_manager == "existing"
     assert ctx.mcp_configs == ["existing-config"]
     assert ctx.memory_query_service == "existing-service"
+    assert ctx.memory_runtime_status.reason == "runtime_ready"
 
 
 async def test_configure_memory_mcp_from_db_skips_incomplete_credential(
@@ -211,3 +255,5 @@ async def test_configure_memory_mcp_from_db_skips_incomplete_credential(
     assert ctx.mcp_manager is None
     assert ctx.mcp_configs == []
     assert ctx.memory_query_service is None
+    assert ctx.memory_runtime_status.reason == "credential_incomplete"
+    assert ctx.memory_runtime_status.detail == "Memory credential setup is incomplete."

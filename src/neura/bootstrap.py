@@ -77,6 +77,7 @@ class AppContext:
 
     # Memory (NEURA-301-303)
     memory_store: Any | None = None
+    memory_runtime_status: Any | None = None
     memory_query_service: Any | None = None
     memory_mcp_credentials_repo: Any | None = None
 
@@ -218,6 +219,11 @@ def create_app_context(settings: Settings) -> AppContext:
 
     # 9b. MCP source tools for the persisted chat harness.
     mcp_manager, mcp_configs, memory_query_service = build_mcp_runtime(settings)
+    memory_runtime_status = _build_memory_runtime_status(
+        settings=settings,
+        memory_query_service=memory_query_service,
+        mcp_manager=mcp_manager,
+    )
 
     # 10. Validate browser test encryption key at startup
     if settings.BROWSER_TEST_ENCRYPTION_KEY:
@@ -549,6 +555,7 @@ def create_app_context(settings: Settings) -> AppContext:
         ingest_event_repo=ingest_event_repo,
         graph_grounding_service=DeterministicGraphGroundingService(),
         meeting_intelligence_service=meeting_intelligence_service,
+        memory_runtime_status=memory_runtime_status,
         meeting_preferences_repo=meeting_preferences_repo,
         meeting_proxy_service=meeting_intelligence_service,
         cron_orchestration_service=meeting_intelligence_service,
@@ -610,6 +617,25 @@ def build_mcp_runtime(settings: Settings) -> tuple[Any | None, list[Any], Any | 
         mcp_manager=mcp_manager,
     )
     return mcp_manager, mcp_configs, memory_query_service
+
+
+def _build_memory_runtime_status(
+    *,
+    settings: Settings,
+    memory_query_service: Any | None,
+    mcp_manager: Any | None,
+) -> Any:
+    """Build provider-neutral memory readiness metadata for initial bootstrap."""
+
+    from neura.intelligence.memory_runtime import memory_runtime_status
+
+    if not settings.NEURA_MEMORY_QUERY_ENABLED:
+        return memory_runtime_status("disabled")
+    if memory_query_service is not None:
+        return memory_runtime_status("runtime_ready")
+    if mcp_manager is not None:
+        return memory_runtime_status("runtime_available")
+    return memory_runtime_status("not_configured")
 
 
 def _mcp_config_has_required_auth(config: Any) -> bool:

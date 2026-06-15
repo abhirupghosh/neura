@@ -139,6 +139,7 @@ export default function IntelligencePage() {
     isKnowledgeDisabled(briefsQuery.error) &&
     isKnowledgeDisabled(reviewQuery.error);
   const memoryAnswerStatus = memoryCapabilityStatus(statusQuery.data);
+  const memoryAnswerDetail = memoryCapabilityDetail(statusQuery.data);
   const canAskMemory =
     statusQuery.data?.flags.memory_query === true && memoryAnswerStatus === "ready";
   const canRefreshSources =
@@ -274,6 +275,7 @@ export default function IntelligencePage() {
           memoryState={memoryState}
           canAskMemory={canAskMemory}
           memoryAnswerStatus={memoryAnswerStatus}
+          memoryAnswerDetail={memoryAnswerDetail}
           memoryAnswersEnabled={statusQuery.data?.flags.memory_query === true}
           onQuestionChange={setQuestion}
           onSubmit={handleAsk}
@@ -720,6 +722,7 @@ function MemoryPanel({
   memoryState,
   canAskMemory,
   memoryAnswerStatus,
+  memoryAnswerDetail,
   memoryAnswersEnabled,
   onQuestionChange,
   onSubmit,
@@ -728,6 +731,7 @@ function MemoryPanel({
   memoryState: MemoryState;
   canAskMemory: boolean;
   memoryAnswerStatus?: CapabilityStatus;
+  memoryAnswerDetail?: string;
   memoryAnswersEnabled: boolean;
   onQuestionChange: (value: string) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
@@ -748,6 +752,7 @@ function MemoryPanel({
               canAskMemory,
               enabled: memoryAnswersEnabled,
               status: memoryAnswerStatus,
+              detail: memoryAnswerDetail,
             })}
           </p>
           <Button type="submit" size="sm" disabled={!question.trim() || !canAskMemory}>
@@ -1461,16 +1466,39 @@ function memoryCapabilityStatus(
     ?.status;
 }
 
+function memoryCapabilityDetail(status: KnowledgeStatusResponse | undefined): string | undefined {
+  const detail = status?.capabilities.find(
+    (capability) => capability.key === "memory_answers",
+  )?.detail;
+  return detail && safeMemoryReadinessDetails.has(detail) ? detail : undefined;
+}
+
+const safeMemoryReadinessDetails = new Set([
+  "Memory answers are disabled.",
+  "Memory answers are ready through configured Neura runtime.",
+  "Memory tools are available but memory answers are not ready.",
+  "Memory answers are not configured.",
+  "Memory answers are ready through stored Neura credentials.",
+  "Stored memory credentials loaded, but memory answers are not ready.",
+  "Memory credential store is unavailable.",
+  "Memory credentials are not configured.",
+  "Memory credentials could not be used.",
+  "Memory credential setup is incomplete.",
+]);
+
 function memoryReadinessLabel({
   canAskMemory,
   enabled,
   status,
+  detail,
 }: {
   canAskMemory: boolean;
   enabled: boolean;
   status?: CapabilityStatus;
+  detail?: string;
 }): string {
   if (canAskMemory) return "Answers use your Neura identity.";
+  if (detail && status !== undefined) return detail;
   if (!enabled || status === "disabled") return "Memory answers are currently unavailable.";
   if (status === "not_configured") return "Memory answers are not configured.";
   if (status === "available") return "Memory answers are not ready yet.";

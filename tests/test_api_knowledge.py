@@ -23,6 +23,7 @@ from neura.intelligence.memory_query import (
     MemoryQueryResult,
     MemoryQueryService,
 )
+from neura.intelligence.memory_runtime import MemoryRuntimeStatus
 from neura.server.api_auth import get_rate_limiter
 from neura.server.api_knowledge import knowledge_router
 
@@ -2591,6 +2592,55 @@ def test_knowledge_status_reports_memory_answers_ready_when_service_is_wired(
     capabilities = {capability["key"]: capability for capability in response.json()["capabilities"]}
     assert capabilities["memory_answers"]["status"] == "ready"
     assert response.json()["flags"]["memory_query"] is True
+
+
+def test_knowledge_status_reports_safe_memory_runtime_detail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_QUERY_ENABLED", "true")
+    get_settings.cache_clear()
+    ctx = SimpleNamespace(
+        memory_runtime_status={
+            "reason": "credential_resolution_failed",
+            "detail": "Hermes TOKEN /home/abhirup/private should not render",
+        }
+    )
+
+    response = _client(ctx).get("/api/knowledge/status", headers=AUTH_HEADER)
+
+    assert response.status_code == 200
+    capabilities = {capability["key"]: capability for capability in response.json()["capabilities"]}
+    assert capabilities["memory_answers"]["status"] == "not_configured"
+    assert capabilities["memory_answers"]["detail"] == "Memory credentials could not be used."
+    forbidden = ("Hermes", "Gbrain", "TOKEN", "/home/abhirup")
+    for term in forbidden:
+        assert term not in response.text
+
+
+def test_knowledge_status_renormalizes_constructed_memory_runtime_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_QUERY_ENABLED", "true")
+    get_settings.cache_clear()
+    ctx = SimpleNamespace(
+        memory_runtime_status=MemoryRuntimeStatus(
+            reason="credential_resolution_failed",
+            capability_status="ready",
+            detail="Hermes TOKEN /home/abhirup/private should not render",
+        )
+    )
+
+    response = _client(ctx).get("/api/knowledge/status", headers=AUTH_HEADER)
+
+    assert response.status_code == 200
+    capabilities = {capability["key"]: capability for capability in response.json()["capabilities"]}
+    assert capabilities["memory_answers"]["status"] == "not_configured"
+    assert capabilities["memory_answers"]["detail"] == "Memory credentials could not be used."
+    forbidden = ("Hermes", "Gbrain", "TOKEN", "/home/abhirup")
+    for term in forbidden:
+        assert term not in response.text
 
 
 def test_memory_query_disabled_by_default() -> None:
