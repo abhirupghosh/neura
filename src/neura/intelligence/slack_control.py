@@ -317,8 +317,8 @@ def render_review_queue_response(
 def render_automation_action_response(result: AutomationControlResult) -> str:
     lines = ["*Neura automation control*"]
     if result.status == "queued":
-        queue_state = "queued" if result.enqueued else "created but not queued"
-        lines.append(f"- Run {queue_state}: {result.run_id or 'pending'}")
+        run_state = "queued" if result.enqueued else "created but not queued"
+        lines.append(f"- Automation run {run_state}.")
     elif result.status == "updated":
         action = "paused" if result.action == "pause" else "resumed"
         lines.append(f"- Automation {action}.")
@@ -344,8 +344,8 @@ def render_source_refresh_response(result: SourceRefreshResult) -> str:
     lines = ["*Neura source refresh*"]
     source_label = _source_key_label(result.source_key)
     if result.status == "queued":
-        queue_state = "queued" if result.enqueued else "created but not queued"
-        lines.append(f"- {source_label} refresh {queue_state}: {result.run_id or 'pending'}")
+        refresh_state = "queued" if result.enqueued else "created but not queued"
+        lines.append(f"- {source_label} refresh {refresh_state}.")
     elif result.status == "not_configured":
         lines.append("- Source refresh controls are not configured in this environment.")
     elif result.status == "not_found":
@@ -670,7 +670,7 @@ def _ownership_label(status: str) -> str:
 
 def _control_label(item: ScheduleOwnershipItem) -> str:
     if item.control_status == "controllable" and item.neura_automation_ids:
-        return f"control automation:{item.neura_automation_ids[0]}"
+        return "controllable in Neura"
     labels = {
         "visible_only": "not controllable yet",
         "not_enabled": "controls off",

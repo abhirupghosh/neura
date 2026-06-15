@@ -154,6 +154,8 @@ Goal statement:
 | 2026-06-15 | Subagent Dirac | Complete | Follow-up review verified the date-dependent test fix and content-safety posture, then found one remaining low test gap for Data Map error-state coverage. The missing regression was added. |
 | 2026-06-15 | Subagent Planck | Complete | Final follow-up review passed with no findings. Planck verified Data Map loading/error coverage, the date-independent review fixture, and the focused API/page tests. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the web Review Queue and Data Map parity slice passed: focused backend suite (`31 passed`), focused frontend client/page tests (`8 passed`), related backend suite (`103 passed`), targeted Ruff check, docs index check, `git diff --check`, frontend lint (`0 errors`, existing warnings only), full frontend tests (`629 passed`; existing noisy `chromatic.example.com` fetch warnings only), frontend production build with `/intelligence` generated, and full backend suite (`4449 passed`, `389 skipped`; existing warnings only). |
+| 2026-06-15 | Main orchestrator | Complete | Added the Slack control product-copy hardening slice: Slack automation run, source refresh, and schedule ownership responses now render Neura-native state without actual automation ids or run ids. GitNexus impact was LOW for `render_automation_action_response`, `render_source_refresh_response`, and `_control_label`. |
+| 2026-06-15 | Subagent Curie | Complete | Follow-up review passed with no findings. Curie verified the implementation-provider wording, created-but-not-queued regression coverage, command compatibility, and Slack output without actual automation or run ids. |
 
 ## First Vertical Slice Candidate
 
@@ -376,6 +378,15 @@ The first slice should prove the integration shape without duplicating source in
 - Frontend regressions cover proxy routing, successful Run rendering, disabled automation-control flags, and sanitized error copy that hides backend/provider details.
 - Verification completed for focused backend, related Slack automation/source-control coverage, focused frontend, full frontend, frontend build, frontend lint, Ruff, and whitespace checks. Frontend lint retains existing warnings outside this slice.
 
+## Slack Control Product-Copy Hardening Slice
+
+- Slack schedule ownership now says a matched schedule is "controllable in Neura" instead of printing a raw automation id.
+- Slack automation run responses now say "Automation run queued" or "Automation run created but not queued" without printing the run id.
+- Slack source refresh responses now say the source refresh was queued or created without printing the run id.
+- Strict command grammar is unchanged for compatibility: existing `run automation:<id>`, `pause automation:<id>`, `resume automation:<id>`, and `refresh source:<key>` parsing still routes to the same default-off control helpers.
+- Tests enforce that actual automation ids, run ids, implementation-provider internals, prompts, commands, local paths, tokens, and source contents stay out of Slack output. Source labels such as GitHub, Notion, Linear, and Slack remain intentional user-facing integration labels.
+- Verification completed for focused Slack control flow (`33 passed`), related backend coverage (`130 passed`), targeted Ruff, docs index check, whitespace, runtime-copy leak scan, and full backend suite (`4464 passed`, `389 skipped`; existing warnings only).
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -398,6 +409,7 @@ Parallel subagent review is required before PR:
 - Web Review and Data Map parity review completed by Cicero, Dirac, and Planck. Initial date-dependent test and Data Map loading/error coverage findings were addressed; final follow-up review passed with no findings.
 - Web Source Refresh Control review completed by Einstein. Initial review passed with no findings; final follow-up after adding the unknown-source regression also passed with no findings.
 - Web Schedule Automation Run Control review completed by Sagan; raw automation-id UI copy and the untested pause/resume web contract were addressed before commit. Dewey follow-up found no code regressions after the adjacent source-refresh run-id UI copy cleanup; the staging gap was addressed before commit.
+- Slack Control Product-Copy Hardening review completed by Curie. Initial wording and queue-failure coverage findings were addressed; follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

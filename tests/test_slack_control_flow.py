@@ -230,10 +230,13 @@ class FakeAutomationControlRunRepo:
 
 
 class FakeQueueManager:
-    def __init__(self) -> None:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
         self.enqueued: list[str] = []
 
     async def enqueue_automation_run(self, run_id: str) -> None:
+        if self.fail:
+            raise RuntimeError("Hermes TOKEN /home/abhirup/private")
         self.enqueued.append(run_id)
 
 
@@ -936,7 +939,8 @@ async def test_execute_schedule_ownership_renders_safe_reconciliation(
     text = slack_client.post_message.await_args.kwargs["text"]
     assert "*Neura schedule ownership*" in text
     assert "GitHub PR comment ingest: matched" in text
-    assert "control automation:auto-github-source" in text
+    assert "controllable in Neura" in text
+    assert "auto-github-source" not in text
     assert "Circleback incremental import: visible only" in text
     assert "not controllable yet" in text
     assert "Linear" in text
@@ -1188,12 +1192,73 @@ async def test_execute_automation_action_runs_now_without_leaking_inputs(
     }
     assert queue_manager.enqueued == ["run-123"]
     text = slack_client.post_message.await_args.kwargs["text"]
-    assert "Run queued: run-123" in text
+    assert "Automation run queued." in text
+    assert "run-123" not in text
     assert "must-not-surface" not in text
     assert "TOKEN" not in text
     assert "raw-secret-value" not in text
     assert "Hermes" not in text
     assert "Gbrain" not in text
+
+
+async def test_execute_automation_action_created_but_not_queued_stays_sanitized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeAutomationControlRepo(
+        {
+            "id": "auto-queue-fails",
+            "scope": "org",
+            "owner_user_id": "other-user",
+            "paused": False,
+            "inputs": {
+                "prompt": "must-not-surface",
+                "TOKEN": "raw-secret-value",
+                "workdir": "/home/abhirup/private",
+            },
+        }
+    )
+    run_repo = FakeAutomationControlRunRepo()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("run automation:auto-queue-fails"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "automation_run_repo": run_repo,
+            "queue_manager": FakeQueueManager(fail=True),
+            "user_repo": FakeUserRepo(FakeUser(user_id="admin-user", role="admin")),
+        },
+    )
+
+    assert result.success is True
+    assert run_repo.created[0]["automation_id"] == "auto-queue-fails"
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Automation run created but not queued." in text
+    forbidden = (
+        "run-123",
+        "auto-queue-fails",
+        "must-not-surface",
+        "TOKEN",
+        "raw-secret-value",
+        "/home/abhirup",
+        "Hermes",
+        "Gbrain",
+    )
+    for term in forbidden:
+        assert term not in text
 
 
 async def test_execute_source_refresh_reports_disabled_when_flag_is_off(
@@ -1331,12 +1396,77 @@ async def test_execute_source_refresh_queues_matching_refresh_without_leaking_in
     }
     assert queue_manager.enqueued == ["run-123"]
     text = slack_client.post_message.await_args.kwargs["text"]
-    assert "Notion refresh queued: run-123" in text
+    assert "Notion refresh queued." in text
+    assert "run-123" not in text
     assert "must-not-surface" not in text
     assert "TOKEN" not in text
     assert "raw-secret-value" not in text
     assert "Hermes" not in text
     assert "Gbrain" not in text
+
+
+async def test_execute_source_refresh_created_but_not_queued_stays_sanitized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeSourceRefreshAutomationRepo(
+        [
+            {
+                "id": "auto-source-queue-fails",
+                "scope": "org",
+                "kind": "notion_source_sync",
+                "name": "Notion source sync",
+                "description": "Refresh Notion pages",
+                "inputs": {
+                    "source_key": "notion",
+                    "prompt": "must-not-surface",
+                    "TOKEN": "raw-secret-value",
+                    "workdir": "/home/abhirup/private",
+                },
+            },
+        ]
+    )
+    run_repo = FakeAutomationControlRunRepo()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_SOURCE_REFRESH_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("refresh source:notion"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "automation_run_repo": run_repo,
+            "queue_manager": FakeQueueManager(fail=True),
+            "user_repo": FakeUserRepo(FakeUser(user_id="admin-user", role="admin")),
+        },
+    )
+
+    assert result.success is True
+    assert run_repo.created[0]["automation_id"] == "auto-source-queue-fails"
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Notion refresh created but not queued." in text
+    forbidden = (
+        "run-123",
+        "auto-source-queue-fails",
+        "must-not-surface",
+        "TOKEN",
+        "raw-secret-value",
+        "/home/abhirup",
+        "Hermes",
+        "Gbrain",
+    )
+    for term in forbidden:
+        assert term not in text
 
 
 async def test_execute_source_refresh_ignores_pull_request_brief(
@@ -1398,7 +1528,8 @@ async def test_execute_source_refresh_ignores_pull_request_brief(
     assert run_repo.created[0]["automation_id"] == "auto-source-1"
     assert queue_manager.enqueued == ["run-123"]
     text = slack_client.post_message.await_args.kwargs["text"]
-    assert "GitHub refresh queued: run-123" in text
+    assert "GitHub refresh queued." in text
+    assert "run-123" not in text
     assert "More than one" not in text
 
 
