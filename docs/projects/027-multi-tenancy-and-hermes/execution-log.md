@@ -127,6 +127,10 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Verification for the activity slice passed after review fixes: focused activity/API/Slack/repository suite (`60 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), and full `tests/` suite (`4421 passed`, `389 skipped`; existing warnings only). |
 | 2026-06-15 | Main orchestrator | Active | Added the default-off Slack automation-control slice: strict `run automation:<id>`, `pause automation:<id>`, and `resume automation:<id>` commands can act on Neura-owned automations only when `NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=true` and `AUTOMATIONS_ENABLED=true`. GitNexus impact was CRITICAL for additive Settings fanout and LOW for Slack parser/flow, authorized-user, command inventory, and render helpers. |
 | 2026-06-15 | Main orchestrator | Complete | Focused verification for the Slack automation-control slice passed: `tests/test_slack_control_flow.py`, `tests/test_api_knowledge.py`, and `tests/test_config.py` (`80 passed`) plus targeted Ruff check/format. |
+| 2026-06-15 | Subagent Zeno | Complete | Parallel pre-PR review for Slack automation control found two low issues: the new flag was missing from `.env.example`, and admin run-now coverage used the owner path. Both were addressed, plus an additional admin/user-scope denial regression was added before commit. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the Slack automation-control slice passed: focused API/Slack/config suite (`81 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), final Zeno review with no findings, full `tests/` suite (`4426 passed`, `389 skipped`; existing warnings only), and post-commit GitNexus refresh for commit `a0f9f1b`. |
+| 2026-06-15 | Main orchestrator | Active | Added the read-only managed schedule-coverage slice for source parity: `/api/knowledge/status` source coverage now includes sanitized managed automation counts/names, and Slack `sources` shows which Slack/Notion/Linear/GitHub sources have visible managed schedules versus gaps. GitNexus impact was LOW for `SourceCoverage`, `_source_coverage`, `_format_source_coverage`, `_render_sources`, `SourceCoverageResponse`, and `get_knowledge_status`; Boole's parallel review passed with no findings. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the managed source schedule-coverage slice passed: focused API/Slack suite (`40 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), Boole review with no findings, and full `tests/` suite (`4426 passed`, `389 skipped`; existing warnings only). |
 
 ## First Vertical Slice Candidate
 
@@ -248,6 +252,13 @@ The first slice should prove the integration shape without duplicating source in
 - `pause automation:<id>` and `resume automation:<id>` update only the `paused` field through the existing raw-SQL repository update allowlist.
 - Focused Slack tests cover default-off behavior, exact command parsing, owner pause, unowned-user denial, admin denial for user-scoped automations, admin non-owner org run-now, queue dispatch, and no input/secret leakage in Slack output.
 
+## Managed Source Schedule Coverage Slice
+
+- Added managed schedule coverage metadata to each source in `/api/knowledge/status`: `managed_automation_count` and sanitized `managed_automation_names`.
+- Slack `sources` now includes a `Managed schedule coverage` section that shows which source areas are covered by visible managed schedules and which have no schedule visible from the local manifest.
+- Coverage is read-only and derived from the existing sanitized manifest parser; it still does not read or expose commands, prompts, env vars, workdirs, delivery targets, URLs, source contents, or provider implementation names.
+- This slice makes source-ingestion parity gaps visible before Neura mutates or owns live source schedules.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -261,6 +272,7 @@ Parallel subagent review is required before PR:
 - Data-map control surface review completed by Pascal; initial stale type-contract finding was addressed and follow-up review passed.
 - Activity control surface review completed by Newton; initial user-scope visibility finding was addressed and follow-up review passed with no findings.
 - Slack automation-control review completed by Zeno; initial findings on `.env.example` documentation and admin non-owner coverage were addressed, and final follow-up review passed with no findings.
+- Managed source schedule-coverage review completed by Boole with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

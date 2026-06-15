@@ -194,6 +194,8 @@ def test_knowledge_status_returns_neura_native_inventory(
         "scope": "organization",
         "ingest_status": "ready",
         "knowledge_status": "ready",
+        "managed_automation_count": 0,
+        "managed_automation_names": [],
         "signals": ["messages", "threads", "canvas meeting notes"],
         "detail": "Channel activity can become scoped Neura memory.",
     }
@@ -399,6 +401,9 @@ def test_knowledge_status_sanitizes_all_manifest_response_fields(
             "next_run_at": None,
         }
     ]
+    source_coverage = {source["key"]: source for source in data["source_coverage"]}
+    assert source_coverage["github"]["managed_automation_count"] == 1
+    assert source_coverage["github"]["managed_automation_names"] == ["GitHub PR comment ingest"]
     forbidden = (
         "Hermes",
         "Gbrain",

@@ -70,6 +70,8 @@ class SourceCoverage:
     scope: CapabilityScope
     ingest_status: CapabilityStatus
     knowledge_status: CapabilityStatus
+    managed_automation_count: int
+    managed_automation_names: tuple[str, ...]
     signals: tuple[str, ...]
     detail: str
 
@@ -213,7 +215,11 @@ def build_intelligence_status(
         commands=_commands(),
         managed_automations=managed_automations,
         managed_automations_updated_at=managed_automations_updated_at,
-        source_coverage=_source_coverage(settings=settings, context=context),
+        source_coverage=_source_coverage(
+            settings=settings,
+            context=context,
+            managed_automations=managed_automations,
+        ),
         data_surfaces=_data_surfaces(),
     )
 
@@ -331,6 +337,7 @@ def _source_coverage(
     *,
     settings: Settings,
     context: Any | None,
+    managed_automations: tuple[ManagedAutomation, ...],
 ) -> tuple[SourceCoverage, ...]:
     pipeline_available = _has(context, "ingest_event_repo") or _has(
         context, "project_integration_repo"
@@ -341,6 +348,10 @@ def _source_coverage(
             definition["key"],
             settings=settings,
             context=context,
+        )
+        managed_names = _managed_automation_names_for_source(
+            definition["key"],
+            managed_automations,
         )
         coverage.append(
             SourceCoverage(
@@ -357,11 +368,24 @@ def _source_coverage(
                     pipeline_available=pipeline_available,
                     source_configured=source_configured,
                 ),
+                managed_automation_count=len(managed_names),
+                managed_automation_names=managed_names,
                 signals=definition["signals"],
                 detail=definition["detail"],
             )
         )
     return tuple(coverage)
+
+
+def _managed_automation_names_for_source(
+    source_key: str,
+    managed_automations: tuple[ManagedAutomation, ...],
+) -> tuple[str, ...]:
+    return tuple(
+        automation.name
+        for automation in managed_automations
+        if source_key in automation.source_keys
+    )
 
 
 def _source_ingest_status(

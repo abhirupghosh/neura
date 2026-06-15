@@ -468,16 +468,42 @@ async def test_execute_renders_read_only_automation_inventory(
 
 async def test_execute_renders_source_coverage(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
 ) -> None:
     async def fake_resolve(slack_user_id: str) -> str:
         return "person@abhirupghosh.com"
 
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "updated_at": "2026-06-15T06:02:07Z",
+                "jobs": [
+                    {
+                        "name": "github-pr-comments-ingest",
+                        "schedule_display": "0 */12 * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                        "last_status": "ok",
+                    },
+                    {
+                        "name": "notion-meeting-autofill",
+                        "schedule_display": "0 7 * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                        "last_status": "ok",
+                    },
+                ],
+            }
+        )
+    )
     monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
     slack_client = AsyncMock()
     flow = SlackControlFlow(
         settings=_settings(
             NEURA_INTELLIGENCE_ENABLED=True,
             NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH=str(manifest_path),
             GITHUB_APP_ID="",
             GITHUB_APP_PRIVATE_KEY="",
             LINEAR_API_KEY="",
@@ -504,6 +530,10 @@ async def test_execute_renders_source_coverage(
     assert "Notion pages: ingest available, knowledge available" in text
     assert "Linear issues: ingest available, knowledge available" in text
     assert "GitHub pull requests: ingest available, knowledge available" in text
+    assert "*Managed schedule coverage*" in text
+    assert "GitHub pull requests: GitHub PR comment ingest" in text
+    assert "Notion pages: Notion meeting autofill" in text
+    assert "No managed schedule visible for: Slack conversations, Linear issues." in text
     assert "Hermes" not in text
     assert "Gbrain" not in text
 

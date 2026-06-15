@@ -227,6 +227,9 @@ def _render_sources(status: IntelligenceStatus) -> str:
             "*Source coverage*",
             *[_format_source_coverage(source) for source in status.source_coverage],
             "",
+            "*Managed schedule coverage*",
+            *_source_schedule_coverage_lines(status),
+            "",
             "*Organization scope*",
             "- Shared source bindings, source events, and knowledge entities.",
             "- Data moves through webhooks, polling jobs, manual resyncs, "
@@ -338,6 +341,27 @@ def _format_source_coverage(source: SourceCoverage) -> str:
         f"knowledge {_status_label(source.knowledge_status)} "
         f"({source.scope}; {signals})"
     )
+
+
+def _source_schedule_coverage_lines(status: IntelligenceStatus) -> list[str]:
+    if not status.managed_automations:
+        return ["- No managed source schedules are visible from the local manifest."]
+    lines: list[str] = []
+    uncovered: list[str] = []
+    for source in status.source_coverage:
+        if source.managed_automation_names:
+            visible_names = ", ".join(source.managed_automation_names[:3])
+            overflow = (
+                f", plus {len(source.managed_automation_names) - 3} more"
+                if len(source.managed_automation_names) > 3
+                else ""
+            )
+            lines.append(f"- {source.label}: {visible_names}{overflow}")
+        else:
+            uncovered.append(source.label)
+    if uncovered:
+        lines.append(f"- No managed schedule visible for: {', '.join(uncovered)}.")
+    return lines
 
 
 def _format_data_surface(surface: DataSurface) -> str:

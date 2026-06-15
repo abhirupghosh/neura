@@ -71,6 +71,8 @@ class SourceCoverageResponse(BaseModel):
     scope: Literal["organization", "user", "workspace"]
     ingest_status: Literal["ready", "available", "disabled", "not_configured"]
     knowledge_status: Literal["ready", "available", "disabled", "not_configured"]
+    managed_automation_count: int
+    managed_automation_names: list[str]
     signals: list[str]
     detail: str
 
@@ -196,6 +198,8 @@ async def get_knowledge_status(request: Request) -> KnowledgeStatusResponse:
                 scope=source.scope,
                 ingest_status=source.ingest_status,
                 knowledge_status=source.knowledge_status,
+                managed_automation_count=source.managed_automation_count,
+                managed_automation_names=list(source.managed_automation_names),
                 signals=list(source.signals),
                 detail=source.detail,
             )
