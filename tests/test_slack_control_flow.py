@@ -519,6 +519,12 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert revoke_memory_credentials is not None
     assert revoke_memory_credentials.intent == "memory_credentials"
     assert revoke_memory_credentials.action == "revoke"
+    admin_controls = parse_slack_control_command("admin controls")
+    assert admin_controls is not None
+    assert admin_controls.intent == "admin_controls"
+    slash_admin_controls = parse_slack_control_command("/neura admin controls")
+    assert slash_admin_controls is not None
+    assert slash_admin_controls.intent == "admin_controls"
     data_command = parse_slack_control_command("data")
     assert data_command is not None
     assert data_command.intent == "data"
@@ -575,6 +581,11 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert parse_slack_control_command("revoke memory credential") is None
     assert parse_slack_control_command("memory credentials: secret") is None
     assert parse_slack_control_command("store memory credentials") is None
+    assert parse_slack_control_command("please admin controls") is None
+    assert parse_slack_control_command("admin control") is None
+    assert parse_slack_control_command("/admin controls") is None
+    assert parse_slack_control_command("admin controls: secret") is None
+    assert parse_slack_control_command("admin help") is None
     query = parse_slack_control_command("memory: what did I decide?")
     assert query is not None
     assert query.intent == "memory_query"
@@ -736,6 +747,174 @@ async def test_execute_memory_status_includes_safe_runtime_readiness(
     forbidden = ("Hermes", "Gbrain", "TOKEN", "/home/abhirup")
     for term in forbidden:
         assert term not in text
+
+
+async def test_execute_help_omits_hidden_admin_control_templates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=True,
+            NEURA_SLACK_SOURCE_REFRESH_ENABLED=True,
+            NEURA_SCHEDULE_RECONCILIATION_ENABLED=True,
+            NEURA_MEMORY_CREDENTIALS_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("help"),
+        {
+            "slack_client": slack_client,
+            "user_repo": FakeUserRepo(FakeUser(role="admin")),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura commands*" in text
+    assert "`status`" in text
+    assert "`sources`" in text
+    assert "`memory`" in text
+    assert "`help`" in text
+    assert "admin controls" not in text
+    assert "memory credentials" not in text
+    assert "refresh source:<key>" not in text
+    assert "refresh sources" not in text
+    assert "run automation:<id>" not in text
+    assert "pause automation:<id>" not in text
+    assert "resume automation:<id>" not in text
+    assert "run schedule:<key>" not in text
+
+
+async def test_execute_admin_controls_lists_enabled_admin_commands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=True,
+            NEURA_SLACK_SOURCE_REFRESH_ENABLED=True,
+            NEURA_SCHEDULE_RECONCILIATION_ENABLED=True,
+            NEURA_MEMORY_CREDENTIALS_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("admin controls"),
+        {
+            "slack_client": slack_client,
+            "user_repo": FakeUserRepo(FakeUser(role="admin")),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura admin controls*" in text
+    assert "Source refresh: on" in text
+    assert "Automation control: on" in text
+    assert "Schedule control: on" in text
+    assert "Memory credential control: on" in text
+    assert "`refresh source:github`" in text
+    assert "`refresh sources`" in text
+    assert "`run automation:<automation-id>`" in text
+    assert "`pause automation:<automation-id>`" in text
+    assert "`resume automation:<automation-id>`" in text
+    assert "`schedules`" in text
+    assert "`run schedule:<schedule-key>`" in text
+    assert "`memory credentials`" in text
+    assert "`revoke memory credentials`" in text
+    forbidden = ("Hermes", "Gbrain", "TOKEN", "/home/abhirup", "run-123")
+    for term in forbidden:
+        assert term not in text
+
+
+async def test_execute_admin_controls_requires_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=True,
+            NEURA_SLACK_SOURCE_REFRESH_ENABLED=True,
+            NEURA_MEMORY_CREDENTIALS_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("/neura admin controls"),
+        {
+            "slack_client": slack_client,
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "not authorized" in text
+    assert "`memory credentials`" not in text
+    assert "`refresh sources`" not in text
+
+
+async def test_execute_admin_controls_hides_disabled_command_grammar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=False,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=False,
+            NEURA_SLACK_SOURCE_REFRESH_ENABLED=False,
+            NEURA_SCHEDULE_RECONCILIATION_ENABLED=False,
+            NEURA_MEMORY_CREDENTIALS_ENABLED=False,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("admin controls"),
+        {
+            "slack_client": slack_client,
+            "user_repo": FakeUserRepo(FakeUser(role="admin")),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Source refresh: off" in text
+    assert "Automation control: off" in text
+    assert "Schedule control: off" in text
+    assert "Memory credential control: off" in text
+    assert "No admin control commands are enabled" in text
+    assert "`memory credentials`" not in text
+    assert "`refresh sources`" not in text
+    assert "`run automation:<automation-id>`" not in text
 
 
 async def test_execute_memory_credential_status_is_admin_metadata_only(

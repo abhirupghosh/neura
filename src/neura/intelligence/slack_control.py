@@ -85,6 +85,20 @@ _MEMORY_CREDENTIAL_REVOKE_RE = re.compile(
     r"^revoke\s+memory\s+credentials$",
     re.I,
 )
+_ADMIN_CONTROLS_RE = re.compile(
+    r"^admin\s+controls$",
+    re.I,
+)
+_PUBLIC_HELP_HIDDEN_COMMANDS = frozenset(
+    {
+        "refresh source:<key>",
+        "refresh sources",
+        "run automation:<id>",
+        "run schedule:<key>",
+        "pause automation:<id>",
+        "resume automation:<id>",
+    }
+)
 _COMMAND_ALIASES: dict[str, ControlCommand] = {
     "status": "status",
     "neura status": "status",
@@ -188,6 +202,11 @@ class ParsedMemoryCredentialAction:
     """A strict memory credential command parsed before chat fallback."""
 
     action: MemoryCredentialActionCommand
+
+
+@dataclass(frozen=True)
+class ParsedAdminControls:
+    """A strict hidden admin controls command parsed before chat fallback."""
 
 
 def parse_control_command(text: str) -> ControlCommand | None:
@@ -311,6 +330,22 @@ def parse_memory_credential_action(text: str) -> ParsedMemoryCredentialAction | 
         return ParsedMemoryCredentialAction(action="status")
     if _MEMORY_CREDENTIAL_REVOKE_RE.fullmatch(cleaned):
         return ParsedMemoryCredentialAction(action="revoke")
+    return None
+
+
+def parse_admin_controls(text: str) -> ParsedAdminControls | None:
+    """Parse the hidden admin command inventory without accepting arguments."""
+
+    cleaned = _clean_command_text(text)
+    if cleaned.startswith("/"):
+        cleaned = cleaned[1:].strip()
+        if not cleaned.lower().startswith("neura "):
+            return None
+    if cleaned.lower().startswith("neura "):
+        cleaned = cleaned[6:].strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    if _ADMIN_CONTROLS_RE.fullmatch(cleaned):
+        return ParsedAdminControls()
     return None
 
 
@@ -887,6 +922,55 @@ def render_memory_credential_response(
     return "\n".join(lines)
 
 
+def render_admin_controls_response(
+    *,
+    source_refresh_enabled: bool,
+    automation_control_enabled: bool,
+    schedule_control_enabled: bool,
+    memory_credentials_enabled: bool,
+) -> str:
+    """Render the admin-only Slack command inventory without runtime details."""
+
+    lines = [
+        "*Neura admin controls*",
+        f"- Source refresh: {_flag_label(source_refresh_enabled)}",
+        f"- Automation control: {_flag_label(automation_control_enabled)}",
+        f"- Schedule control: {_flag_label(schedule_control_enabled)}",
+        f"- Memory credential control: {_flag_label(memory_credentials_enabled)}",
+        "",
+        "*Commands*",
+    ]
+    if source_refresh_enabled:
+        lines.extend(
+            [
+                "- `refresh source:github` / `refresh source:linear` / "
+                "`refresh source:notion` / `refresh source:slack`",
+                "- `refresh sources`",
+            ]
+        )
+    if automation_control_enabled:
+        lines.extend(
+            [
+                "- `run automation:<automation-id>`",
+                "- `pause automation:<automation-id>` / `resume automation:<automation-id>`",
+            ]
+        )
+    if schedule_control_enabled:
+        lines.extend(["- `schedules`", "- `run schedule:<schedule-key>`"])
+    if memory_credentials_enabled:
+        lines.extend(["- `memory credentials`", "- `revoke memory credentials`"])
+    if len(lines) == 7:
+        lines.append("- No admin control commands are enabled in this environment.")
+    lines.extend(
+        [
+            "",
+            "- Output is control metadata only; source contents, raw automation ids, "
+            "run ids, prompts, runtime paths, and secrets stay hidden.",
+        ]
+    )
+    return "\n".join(lines)
+
+
 def _render_automations(status: IntelligenceStatus) -> str:
     keys = {"automations", "ingestion_queue", "reasoning_tools"}
     automation_lines = [
@@ -934,7 +1018,11 @@ def _render_schedules_status(status: IntelligenceStatus) -> str:
 
 
 def _render_help(status: IntelligenceStatus) -> str:
-    lines = [f"- `{command.name}`: {command.description}" for command in status.commands]
+    lines = [
+        f"- `{command.name}`: {command.description}"
+        for command in status.commands
+        if command.name not in _PUBLIC_HELP_HIDDEN_COMMANDS
+    ]
     return "\n".join(["*Neura commands*", *lines])
 
 

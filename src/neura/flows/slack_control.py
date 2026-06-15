@@ -38,6 +38,7 @@ from neura.intelligence.reasoning_activity import build_reasoning_activity_snaps
 from neura.intelligence.review_queue import build_review_queue_snapshot
 from neura.intelligence.schedule_reconciliation import build_schedule_reconciliation
 from neura.intelligence.slack_control import (
+    parse_admin_controls,
     parse_automation_action,
     parse_control_command,
     parse_memory_credential_action,
@@ -46,6 +47,7 @@ from neura.intelligence.slack_control import (
     parse_source_refresh,
     parse_source_refresh_all,
     render_activity_response,
+    render_admin_controls_response,
     render_automation_action_response,
     render_brief_activity_response,
     render_control_response,
@@ -85,6 +87,7 @@ SlackControlIntent = Literal[
     "briefs",
     "memory",
     "memory_credentials",
+    "admin_controls",
     "review",
     "automations",
     "schedules",
@@ -157,6 +160,9 @@ def parse_slack_control_command(text: str) -> SlackControlCommand | None:
             raw_text,
             action=memory_credential_action.action,
         )
+    admin_controls = parse_admin_controls(raw_text)
+    if admin_controls is not None:
+        return SlackControlCommand("admin_controls", raw_text)
     intent = parse_control_command(raw_text)
     return SlackControlCommand(intent, raw_text) if intent is not None else None
 
@@ -219,6 +225,19 @@ class SlackControlFlow(FlowDefinition):
             response = "I can only run Neura control commands for connected Neura users."
             await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
             return FlowResult(False, response, time.monotonic() - start, "Unauthorized")
+
+        if command.intent == "admin_controls":
+            response = _run_admin_controls_command(
+                authorized_user=authorized_user,
+                settings=settings,
+            )
+            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            logger.info(
+                "slack_control.admin_controls_executed",
+                channel=channel,
+                slack_user=payload.get("user"),
+            )
+            return FlowResult(True, response, time.monotonic() - start)
 
         if command.intent == "memory_query":
             response = await _run_memory_query_command(
@@ -494,6 +513,28 @@ async def _run_memory_query_command(
     except Exception:
         result = unavailable_memory_result("user")
     return render_memory_query_response(sanitize_memory_query_result(result))
+
+
+def _run_admin_controls_command(
+    *,
+    authorized_user: AuthorizedSlackUser,
+    settings: Settings,
+) -> str:
+    if authorized_user.role != "admin":
+        return "You are not authorized to view admin controls."
+    automation_control_enabled = (
+        settings.AUTOMATIONS_ENABLED and settings.NEURA_SLACK_AUTOMATION_CONTROL_ENABLED
+    )
+    return render_admin_controls_response(
+        source_refresh_enabled=(
+            settings.AUTOMATIONS_ENABLED and settings.NEURA_SLACK_SOURCE_REFRESH_ENABLED
+        ),
+        automation_control_enabled=automation_control_enabled,
+        schedule_control_enabled=(
+            automation_control_enabled and settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED
+        ),
+        memory_credentials_enabled=settings.NEURA_MEMORY_CREDENTIALS_ENABLED,
+    )
 
 
 async def _run_memory_credentials_command(

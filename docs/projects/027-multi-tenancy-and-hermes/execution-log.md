@@ -183,6 +183,11 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Addressed Goodall's findings: general help no longer lists the hidden admin credential controls, and credential parsing now accepts only `memory credentials` and `revoke memory credentials` after the normal optional Slack `/neura` wrapper. |
 | 2026-06-15 | Subagent Goodall | Complete | Follow-up review passed with no findings. Goodall verified the hidden-help fix, exact command grammar, updated regressions, and execution-log wording. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the Slack memory credential control slice passed: targeted Ruff check, focused Slack tests (`54 passed`), adjacent API/bootstrap/config/runtime tests (`191 passed`), docs index check, whitespace check, Goodall follow-up review, and full backend suite (`4544 passed`, `389 skipped`; existing warnings only). |
+| 2026-06-15 | Main orchestrator | Active | Added the hidden Slack admin controls inventory slice. Exact `admin controls` commands list enabled admin command templates for source refresh, automation control, schedule control, and memory credential control, while general help stays non-advertising. Focused Slack tests and targeted Ruff passed before review. |
+| 2026-06-15 | Subagent Parfit | Complete | Parallel pre-commit review found two issues: public Slack help still rendered mutating/admin command templates from the shared status inventory, and `/admin controls` was accepted outside the documented optional `/neura` wrapper. |
+| 2026-06-15 | Main orchestrator | Active | Addressed Parfit's findings: public Slack help filters hidden control templates, `/admin controls` now falls through, and focused Slack regressions cover both boundaries. |
+| 2026-06-15 | Subagent Parfit | Complete | Follow-up review passed with no findings after help-filter and parser hardening. Residual risk is limited to future mutating command inventory entries needing the same help-filter treatment. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the Slack admin controls inventory slice passed: targeted Ruff check, focused Slack tests (`58 passed`), adjacent API/bootstrap/config/Slack suite (`188 passed`), docs index check, whitespace check, and Parfit follow-up review. |
 
 ## First Vertical Slice Candidate
 
@@ -331,6 +336,18 @@ The first slice should prove the integration shape without duplicating source in
 - The commands require `NEURA_INTELLIGENCE_ENABLED`, `NEURA_SLACK_CONTROL_ENABLED`, `NEURA_MEMORY_CREDENTIALS_ENABLED`, an allowed mapped Slack identity, and an active Neura admin user. Non-admin users receive a generic authorization denial and no credential-store access.
 - Responses expose only configured/revoked state, token-endpoint and scope configured booleans, client-id suffix, and validated timestamp metadata. They do not expose full client ids, raw scopes, token URLs, client secrets, ciphertext, provider internals, local paths, raw errors, or implementation names.
 - Regression coverage exercises exact command parsing, rejected secret-like command text, admin-only execution, default-off behavior, revoke behavior, metadata-only Slack output, and malicious timestamp-object sanitization.
+
+## Slack Admin Controls Inventory Slice
+
+- Added a hidden exact Slack command, `admin controls`, after the normal optional Slack `/neura` wrapper is removed.
+- The command requires the existing Slack control gates, an allowed mapped Slack identity, an active Neura user, and Neura admin role. Non-admin users receive only a generic authorization denial.
+- General Slack help stays non-advertising and does not list hidden admin controls.
+- The inventory renders only feature-flag state and command templates for enabled source refresh, automation control, schedule control, and memory credential control.
+- Disabled controls show `off` and do not reveal actionable command templates for that control.
+- Review hardening keeps public Slack `help` on the broad read-only command list only; mutating/admin command templates remain available through the admin-only `admin controls` inventory.
+- Slash-style parsing now requires the normal `/neura` wrapper, so `/admin controls` falls through to the regular chat path.
+- The command does not read credential stores, automation inputs, source contents, schedule internals, prompts, runtime paths, provider internals, or secrets.
+- Regression coverage exercises strict command parsing, optional `/neura` wrapper parsing, admin-only access, disabled controls hiding command grammar, and product-copy/output safety.
 
 ## Automation Source-Coverage Slice
 
@@ -611,6 +628,7 @@ Parallel subagent review is required before PR:
 - Memory Runtime Readiness Metadata review completed by Hypatia. Initial defense-in-depth and docs/test findings were addressed, and follow-up review passed with no findings.
 - Slack Memory Credential Control review completed by Goodall. Initial help-surface and grammar findings were addressed before commit.
 - Slack Memory Credential Control follow-up review completed by Goodall with no findings.
+- Slack Admin Controls Inventory review completed by Parfit. Initial public-help and slash-grammar findings were addressed, and follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.
