@@ -9,6 +9,7 @@ from typing import Literal, cast
 from neura.intelligence.activity import ActivitySnapshot
 from neura.intelligence.automation_control import AutomationControlResult
 from neura.intelligence.memory_query import MemoryQueryResult
+from neura.intelligence.review_queue import ReviewQueueSnapshot
 from neura.intelligence.source_control import (
     SOURCE_REFRESH_KEYS,
     SourceRefreshKey,
@@ -212,6 +213,49 @@ def render_activity_response(snapshot: ActivitySnapshot) -> str:
             "",
             "- Activity output is metadata-only; source contents, prompts, commands, "
             "paths, and secrets stay hidden.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def render_review_queue_response(
+    snapshot: ReviewQueueSnapshot,
+    status: IntelligenceStatus,
+) -> str:
+    lines = ["*Neura review queue*", *_capability_lines(status, {"review_queue"})]
+    lines.extend(["", "*Owned review metadata*"])
+    if snapshot.status == "ready":
+        if snapshot.open_count:
+            lines.append(f"- Open review items: {snapshot.open_count}")
+            lines.append(f"- Suggested: {snapshot.suggested_count}")
+            lines.append(f"- Active: {snapshot.active_count}")
+            lines.append(f"- Snoozed: {snapshot.snoozed_count}")
+            if snapshot.other_count:
+                lines.append(f"- Other open states: {snapshot.other_count}")
+            lines.append(f"- Overdue: {snapshot.overdue_count}")
+            lines.append(f"- Due soon: {snapshot.due_soon_count}")
+            if snapshot.latest_item_at:
+                lines.append(f"- Latest item metadata update: {snapshot.latest_item_at}")
+        else:
+            lines.append("- No open review items are visible for your Neura user.")
+    elif snapshot.status == "not_configured":
+        lines.append("- Review item storage is not configured in this environment.")
+    else:
+        lines.append("- Review item metadata is temporarily unavailable.")
+
+    if snapshot.unavailable:
+        labels = ", ".join(_review_store_label(store) for store in snapshot.unavailable)
+        lines.extend(["", f"- Unavailable: {labels}."])
+    lines.extend(
+        [
+            "",
+            "*User scope*",
+            "- Captured commitments, brief actions, and review decisions stay user-scoped.",
+            "",
+            "*Organization inputs*",
+            "- Automation review gates can add review work, but they do not change item ownership.",
+            "- Review output is metadata-only; item titles, notes, source contents, prompts, "
+            "commands, paths, and secrets stay hidden.",
         ]
     )
     return "\n".join(lines)
@@ -470,6 +514,13 @@ def _activity_store_label(store: str) -> str:
         "automation_runs": "automation runs",
     }
     return labels.get(store, "activity store")
+
+
+def _review_store_label(store: str) -> str:
+    labels = {
+        "review_items": "review items",
+    }
+    return labels.get(store, "review store")
 
 
 def _status_label(status: str) -> str:

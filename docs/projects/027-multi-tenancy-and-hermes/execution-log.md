@@ -135,6 +135,9 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Verification for the Slack source-refresh control slice passed: focused API/Slack/config suite (`86 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), Kepler final follow-up review with no findings, and full `tests/` suite (`4431 passed`, `389 skipped`; existing warnings only). |
 | 2026-06-15 | Main orchestrator | Complete | Added the first-class Review Queue read surface: Slack control now routes `review`, `reviews`, and `review queue` to a dedicated Neura review panel instead of the generic memory panel, and `/api/knowledge/status` exposes `review_queue` as a user-scoped data surface. GitNexus impact was LOW for the Slack parser/renderer, command inventory, Slack intent type, data surfaces, and status API; Herschel's parallel review finding was addressed. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the Review Queue control surface slice passed: focused API/Slack suite (`46 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), Herschel follow-up review with no findings, and full `tests/` suite (`4432 passed`, `389 skipped`; existing warnings only). |
+| 2026-06-15 | Main orchestrator | Complete | Added the Review Queue metadata slice: Slack `review` summarizes owner-scoped non-terminal review-item metadata from the existing to-do repository without listing item titles, notes, source excerpts, links, prompts, commands, paths, tokens, or provider internals. GitNexus impact was LOW for the Slack flow/renderers; `TodoRepository` import fanout is MEDIUM, so this slice uses its existing owner-scoped `list_todos` contract without changing the repository. |
+| 2026-06-15 | Subagent Averroes | Complete | Parallel pre-commit review passed with no findings. Averroes verified read-only behavior, owner scoping through the resolved Neura user id, metadata-only Slack rendering, and focused test coverage. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the Review Queue metadata slice passed: focused Slack suite (`29 passed`), related API/Slack/to-do suite (`54 passed`, `24 skipped`), targeted Ruff check/format, docs index check, `git diff --check`, Averroes review with no findings, and full `tests/` suite (`4433 passed`, `389 skipped`; existing warnings only). |
 
 ## First Vertical Slice Candidate
 
@@ -284,6 +287,15 @@ The first slice should prove the integration shape without duplicating source in
 - Herschel's parallel review found one scope-copy issue where org-scoped automation readiness appeared under only a user-scope heading. The Slack copy now includes an explicit organization-input section and the follow-up review passed with no findings.
 - Focused regressions cover strict parser behavior, dedicated Slack review rendering, API command inventory, API data-surface shape, organization-input copy, and product-copy redaction.
 
+## Review Queue Metadata Slice
+
+- Added an owner-scoped Review Queue metadata snapshot for Slack control.
+- The snapshot uses the existing `TodoRepository.list_todos(owner_user_id=..., include_terminal=False)` contract, so ownership remains anchored to the authenticated Neura user resolved from Slack identity.
+- Slack `review` now shows counts for open, suggested, active, snoozed, overdue, and due-soon review items, plus the latest safe metadata timestamp.
+- The slice remains read-only. It does not list or mutate individual review items.
+- Slack output intentionally omits item titles, notes, source links, raw excerpts, prompts, commands, local paths, tokens, credentials, provider internals, and implementation-provider names.
+- Focused regressions cover owner-scoped repository invocation, terminal item exclusion, due-bucket counts, unavailable-store behavior, and product-copy redaction.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -300,6 +312,7 @@ Parallel subagent review is required before PR:
 - Managed source schedule-coverage review completed by Boole with no findings.
 - Slack source-refresh control review completed by Kepler; initial high/medium/low matcher findings were addressed, and the final follow-up review passed with no findings.
 - Review Queue control surface review completed by Herschel; initial scope-copy finding was addressed, and the final follow-up review passed with no findings.
+- Review Queue metadata review completed by Averroes with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

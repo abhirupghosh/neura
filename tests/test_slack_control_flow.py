@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -106,6 +106,31 @@ class FakeAutomationRunActivityRepo:
                 "inputs_resolved": {"prompt": "must-not-surface"},
             }
         ]
+
+
+class FakeTodoReviewRepo:
+    def __init__(self, rows: list[dict[str, Any]], *, fail: bool = False) -> None:
+        self.rows = rows
+        self.fail = fail
+        self.calls: list[dict[str, Any]] = []
+
+    async def list_todos(
+        self,
+        *,
+        owner_user_id: str,
+        status: str | None = None,
+        include_terminal: bool = False,
+    ) -> list[dict[str, Any]]:
+        self.calls.append(
+            {
+                "owner_user_id": owner_user_id,
+                "status": status,
+                "include_terminal": include_terminal,
+            }
+        )
+        if self.fail:
+            raise RuntimeError("Hermes TOKEN /home/abhirup/private")
+        return [dict(row) for row in self.rows]
 
 
 class FakeAutomationControlRepo:
@@ -618,6 +643,47 @@ async def test_execute_renders_neura_review_queue(
         return "person@abhirupghosh.com"
 
     monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    now = datetime.now(UTC)
+    todo_repo = FakeTodoReviewRepo(
+        [
+            {
+                "id": "todo-1",
+                "title": "Hermes TOKEN must not surface",
+                "notes": "/home/abhirup/private must not surface",
+                "status": "suggested",
+                "due_at": now - timedelta(hours=1),
+                "created_at": now - timedelta(days=2),
+                "updated_at": now - timedelta(hours=2),
+                "source_ref": "https://example.invalid/source",
+                "raw_excerpt": "Gbrain excerpt must not surface",
+            },
+            {
+                "id": "todo-2",
+                "title": "Follow launch plan",
+                "notes": "must not surface",
+                "status": "active",
+                "due_at": now + timedelta(days=2),
+                "created_at": now - timedelta(days=1),
+                "updated_at": now - timedelta(hours=1),
+            },
+            {
+                "id": "todo-3",
+                "title": "Snoozed private title",
+                "status": "snoozed",
+                "due_at": None,
+                "created_at": now,
+                "updated_at": now,
+            },
+            {
+                "id": "todo-4",
+                "title": "Done item must not count",
+                "status": "done",
+                "due_at": now - timedelta(days=3),
+                "created_at": now,
+                "updated_at": now,
+            },
+        ]
+    )
     slack_client = AsyncMock()
     flow = SlackControlFlow(
         settings=_settings(
@@ -630,7 +696,7 @@ async def test_execute_renders_neura_review_queue(
         _slack_event("review queue"),
         {
             "slack_client": slack_client,
-            "todo_repo": object(),
+            "todo_repo": todo_repo,
             "conversation_repo": object(),
             "automation_repo": object(),
             "user_repo": FakeUserRepo(),
@@ -641,12 +707,62 @@ async def test_execute_renders_neura_review_queue(
     text = slack_client.post_message.await_args.kwargs["text"]
     assert "*Neura review queue*" in text
     assert "Review queue: ready" in text
+    assert todo_repo.calls == [
+        {
+            "owner_user_id": "user-1",
+            "status": None,
+            "include_terminal": False,
+        }
+    ]
+    assert "Open review items: 3" in text
+    assert "Suggested: 1" in text
+    assert "Active: 1" in text
+    assert "Snoozed: 1" in text
+    assert "Overdue: 1" in text
+    assert "Due soon: 1" in text
+    assert "Latest item metadata update:" in text
     assert "Captured commitments, brief actions, and review decisions stay user-scoped." in text
     assert "*Organization inputs*" in text
     assert "Automation review gates can add review work" in text
     assert "metadata-only" in text
+    assert "Follow launch plan" not in text
+    assert "must not surface" not in text
+    assert "example.invalid" not in text
     assert "Hermes" not in text
     assert "Gbrain" not in text
+    assert "TOKEN" not in text
+    assert "/home/abhirup" not in text
+
+
+async def test_execute_renders_review_queue_unavailable_without_content_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("review queue"),
+        {
+            "slack_client": slack_client,
+            "todo_repo": FakeTodoReviewRepo([], fail=True),
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Review item metadata is temporarily unavailable." in text
+    assert "Unavailable: review items." in text
+    assert "Hermes" not in text
     assert "TOKEN" not in text
     assert "/home/abhirup" not in text
 

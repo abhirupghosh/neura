@@ -24,6 +24,7 @@ from neura.intelligence.memory_query import (
     sanitize_memory_query_result,
     unavailable_memory_result,
 )
+from neura.intelligence.review_queue import build_review_queue_snapshot
 from neura.intelligence.slack_control import (
     parse_automation_action,
     parse_control_command,
@@ -33,6 +34,7 @@ from neura.intelligence.slack_control import (
     render_automation_action_response,
     render_control_response,
     render_memory_query_response,
+    render_review_queue_response,
     render_source_refresh_response,
 )
 from neura.intelligence.source_control import (
@@ -184,6 +186,21 @@ class SlackControlFlow(FlowDefinition):
             await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
             logger.info(
                 "slack_control.activity_executed",
+                channel=channel,
+                slack_user=payload.get("user"),
+            )
+            return FlowResult(True, response, time.monotonic() - start)
+
+        if command.intent == "review":
+            snapshot = await build_review_queue_snapshot(
+                context=context,
+                owner_user_id=authorized_user.user_id,
+            )
+            status = build_intelligence_status(settings=settings, context=context)
+            response = render_review_queue_response(snapshot, status)
+            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            logger.info(
+                "slack_control.review_executed",
                 channel=channel,
                 slack_user=payload.get("user"),
             )
