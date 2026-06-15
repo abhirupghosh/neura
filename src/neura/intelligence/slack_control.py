@@ -39,6 +39,7 @@ from neura.intelligence.status import (
 AutomationActionCommand = Literal["run", "pause", "resume"]
 ScheduleActionCommand = Literal["run"]
 SourceRefreshActionCommand = Literal["refresh", "sync"]
+MemoryCredentialActionCommand = Literal["status", "revoke"]
 ControlCommand = Literal[
     "status",
     "sources",
@@ -74,6 +75,14 @@ _SOURCE_REFRESH_RE = re.compile(
 )
 _SOURCE_REFRESH_ALL_RE = re.compile(
     r"^(?P<action>refresh|sync)\s+(?:all\s+)?sources$",
+    re.I,
+)
+_MEMORY_CREDENTIAL_STATUS_RE = re.compile(
+    r"^memory\s+credentials$",
+    re.I,
+)
+_MEMORY_CREDENTIAL_REVOKE_RE = re.compile(
+    r"^revoke\s+memory\s+credentials$",
     re.I,
 )
 _COMMAND_ALIASES: dict[str, ControlCommand] = {
@@ -172,6 +181,13 @@ class ParsedSourceRefreshAll:
     """A strict Slack all-sources refresh command parsed before chat fallback."""
 
     action: SourceRefreshActionCommand
+
+
+@dataclass(frozen=True)
+class ParsedMemoryCredentialAction:
+    """A strict memory credential command parsed before chat fallback."""
+
+    action: MemoryCredentialActionCommand
 
 
 def parse_control_command(text: str) -> ControlCommand | None:
@@ -280,6 +296,22 @@ def parse_source_refresh_all(text: str) -> ParsedSourceRefreshAll | None:
     if action not in {"refresh", "sync"}:
         return None
     return ParsedSourceRefreshAll(action=cast(SourceRefreshActionCommand, action))
+
+
+def parse_memory_credential_action(text: str) -> ParsedMemoryCredentialAction | None:
+    """Parse exact memory credential admin commands without accepting secrets."""
+
+    cleaned = _clean_command_text(text)
+    if cleaned.startswith("/"):
+        cleaned = cleaned[1:].strip()
+    if cleaned.lower().startswith("neura "):
+        cleaned = cleaned[6:].strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    if _MEMORY_CREDENTIAL_STATUS_RE.fullmatch(cleaned):
+        return ParsedMemoryCredentialAction(action="status")
+    if _MEMORY_CREDENTIAL_REVOKE_RE.fullmatch(cleaned):
+        return ParsedMemoryCredentialAction(action="revoke")
+    return None
 
 
 def render_control_response(command: ControlCommand, status: IntelligenceStatus) -> str:
@@ -806,6 +838,55 @@ def render_memory_query_response(result: MemoryQueryResult) -> str:
     return "\n".join(lines)
 
 
+def render_memory_credential_response(
+    *,
+    action: MemoryCredentialActionCommand,
+    status: dict[str, object],
+) -> str:
+    """Render secrets-free memory credential status for Slack."""
+
+    lines = ["*Neura memory credentials*"]
+    configured = bool(status.get("configured"))
+    revoked = bool(status.get("revoked"))
+    if action == "revoke":
+        lines.append(
+            "- Stored memory credentials were revoked."
+            if revoked
+            else "- No active memory credentials were available to revoke."
+        )
+    elif configured:
+        lines.append("- Stored memory credentials are configured.")
+    elif revoked:
+        lines.append("- Stored memory credentials are revoked.")
+    else:
+        lines.append("- Stored memory credentials are not configured.")
+
+    lines.append(
+        "- Token endpoint: "
+        f"{'configured' if status.get('token_url_configured') else 'not configured'}."
+    )
+    lines.append(
+        f"- Scope: {'configured' if status.get('scope_configured') else 'not configured'}."
+    )
+    client_suffix = status.get("client_id_suffix")
+    if isinstance(client_suffix, str) and client_suffix:
+        lines.append(f"- Client identifier suffix: ...{client_suffix}.")
+    updated_at = status.get("updated_at")
+    if updated_at is not None:
+        lines.append(f"- Last metadata update: {_safe_metadata_time(updated_at)}.")
+    revoked_at = status.get("revoked_at")
+    if revoked_at is not None:
+        lines.append(f"- Revoked metadata update: {_safe_metadata_time(revoked_at)}.")
+    lines.extend(
+        [
+            "",
+            "- Output is credential metadata only; token URLs, client ids, client "
+            "secrets, scopes, provider internals, paths, and raw errors stay hidden.",
+        ]
+    )
+    return "\n".join(lines)
+
+
 def _render_automations(status: IntelligenceStatus) -> str:
     keys = {"automations", "ingestion_queue", "reasoning_tools"}
     automation_lines = [
@@ -855,6 +936,21 @@ def _render_schedules_status(status: IntelligenceStatus) -> str:
 def _render_help(status: IntelligenceStatus) -> str:
     lines = [f"- `{command.name}`: {command.description}" for command in status.commands]
     return "\n".join(["*Neura commands*", *lines])
+
+
+def _safe_metadata_time(value: object) -> str:
+    rendered: object = None
+    isoformat = getattr(value, "isoformat", None)
+    if callable(isoformat):
+        try:
+            rendered = isoformat()
+        except Exception:
+            rendered = None
+    elif isinstance(value, str):
+        rendered = value
+    if isinstance(rendered, str) and re.fullmatch(r"[0-9T:Z+.\- ]{8,40}", rendered):
+        return rendered
+    return "available"
 
 
 def _capability_lines(status: IntelligenceStatus, keys: set[str]) -> list[str]:

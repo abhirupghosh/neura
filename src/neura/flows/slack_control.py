@@ -23,6 +23,10 @@ from neura.intelligence.conversation_activity import (
     build_conversation_activity_snapshot,
 )
 from neura.intelligence.knowledge_store import build_knowledge_store_snapshot
+from neura.intelligence.memory_credentials import (
+    get_memory_credential_status,
+    revoke_memory_credential,
+)
 from neura.intelligence.memory_query import (
     MEMORY_QUERY_TIMEOUT_SECONDS,
     MemoryQueryError,
@@ -36,6 +40,7 @@ from neura.intelligence.schedule_reconciliation import build_schedule_reconcilia
 from neura.intelligence.slack_control import (
     parse_automation_action,
     parse_control_command,
+    parse_memory_credential_action,
     parse_memory_query,
     parse_schedule_action,
     parse_source_refresh,
@@ -46,6 +51,7 @@ from neura.intelligence.slack_control import (
     render_control_response,
     render_conversation_activity_response,
     render_knowledge_store_response,
+    render_memory_credential_response,
     render_memory_query_response,
     render_reasoning_activity_response,
     render_review_queue_response,
@@ -78,6 +84,7 @@ SlackControlIntent = Literal[
     "reasoning",
     "briefs",
     "memory",
+    "memory_credentials",
     "review",
     "automations",
     "schedules",
@@ -142,6 +149,13 @@ def parse_slack_control_command(text: str) -> SlackControlCommand | None:
             "source_refresh_all",
             raw_text,
             action=source_refresh_all.action,
+        )
+    memory_credential_action = parse_memory_credential_action(raw_text)
+    if memory_credential_action is not None:
+        return SlackControlCommand(
+            "memory_credentials",
+            raw_text,
+            action=memory_credential_action.action,
         )
     intent = parse_control_command(raw_text)
     return SlackControlCommand(intent, raw_text) if intent is not None else None
@@ -218,6 +232,22 @@ class SlackControlFlow(FlowDefinition):
                 "slack_control.memory_query_executed",
                 channel=channel,
                 slack_user=payload.get("user"),
+            )
+            return FlowResult(True, response, time.monotonic() - start)
+
+        if command.intent == "memory_credentials":
+            response = await _run_memory_credentials_command(
+                command,
+                authorized_user=authorized_user,
+                context=context,
+                settings=settings,
+            )
+            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            logger.info(
+                "slack_control.memory_credentials_executed",
+                channel=channel,
+                slack_user=payload.get("user"),
+                action=command.action,
             )
             return FlowResult(True, response, time.monotonic() - start)
 
@@ -464,6 +494,39 @@ async def _run_memory_query_command(
     except Exception:
         result = unavailable_memory_result("user")
     return render_memory_query_response(sanitize_memory_query_result(result))
+
+
+async def _run_memory_credentials_command(
+    command: SlackControlCommand,
+    *,
+    authorized_user: AuthorizedSlackUser,
+    context: dict[str, Any],
+    settings: Settings,
+) -> str:
+    if not settings.NEURA_MEMORY_CREDENTIALS_ENABLED:
+        return "Memory credential controls are not enabled in this environment."
+    if authorized_user.role != "admin":
+        return "You are not authorized to manage memory credentials."
+    repo = context.get("memory_mcp_credentials_repo")
+    if repo is None:
+        return "Memory credential store is unavailable."
+    if command.action not in {"status", "revoke"}:
+        return "Memory credential command was not recognized."
+    try:
+        if command.action == "revoke":
+            status = await revoke_memory_credential(
+                repo,
+                updated_by_user_id=authorized_user.user_id,
+            )
+        else:
+            status = await get_memory_credential_status(repo)
+    except Exception:
+        logger.warning("slack_control.memory_credentials_failed", exc_info=True)
+        return "Memory credential metadata is temporarily unavailable."
+    return render_memory_credential_response(
+        action=cast(Literal["status", "revoke"], command.action),
+        status=status,
+    )
 
 
 async def _run_automation_action_command(

@@ -16,6 +16,7 @@ from neura.config import Settings
 from neura.flows.base import NormalizedEvent
 from neura.flows.slack_control import SlackControlFlow, parse_slack_control_command
 from neura.intelligence.memory_query import MemoryCitation, MemoryQueryRequest, MemoryQueryResult
+from neura.intelligence.slack_control import render_memory_credential_response
 from neura.router.registry import FlowRegistry
 from neura.router.router import EventRouter
 
@@ -70,6 +71,44 @@ class FakeMemoryQueryService:
             answer="Remember the launch plan.",
             scope=request.scope,
         )
+
+
+class FakeMemoryCredentialRepo:
+    def __init__(self) -> None:
+        self.row = {
+            "credential_key": "neura-memory",
+            "tenant_id": "platform",
+            "token_url": "https://secret.example/token",
+            "client_id": "memory-client-abcdef",
+            "client_secret_encrypted": "Hermes TOKEN /home/abhirup/private",
+            "scope": "read",
+            "updated_at": datetime(2026, 6, 15, 12, 0, tzinfo=UTC),
+            "revoked_at": None,
+        }
+        self.revoked_by: str | None = None
+
+    async def get(self, *, credential_key: str, tenant_id: str) -> dict[str, Any] | None:
+        assert credential_key == "neura-memory"
+        assert tenant_id == "platform"
+        return dict(self.row)
+
+    async def revoke(
+        self,
+        *,
+        credential_key: str,
+        tenant_id: str,
+        updated_by_user_id: str,
+    ) -> dict[str, Any]:
+        assert credential_key == "neura-memory"
+        assert tenant_id == "platform"
+        self.revoked_by = updated_by_user_id
+        self.row["revoked_at"] = datetime(2026, 6, 15, 12, 30, tzinfo=UTC)
+        return dict(self.row)
+
+
+class MaliciousMetadataTime:
+    def isoformat(self) -> str:
+        return "Hermes TOKEN /home/abhirup/private"
 
 
 class FakeIngestActivityRepo:
@@ -468,6 +507,18 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert source_sync.intent == "source_refresh"
     assert source_sync.action == "sync"
     assert source_sync.source_key == "notion"
+    memory_credentials = parse_slack_control_command("memory credentials")
+    assert memory_credentials is not None
+    assert memory_credentials.intent == "memory_credentials"
+    assert memory_credentials.action == "status"
+    memory_credentials_status = parse_slack_control_command("/neura memory credentials")
+    assert memory_credentials_status is not None
+    assert memory_credentials_status.intent == "memory_credentials"
+    assert memory_credentials_status.action == "status"
+    revoke_memory_credentials = parse_slack_control_command("revoke memory credentials")
+    assert revoke_memory_credentials is not None
+    assert revoke_memory_credentials.intent == "memory_credentials"
+    assert revoke_memory_credentials.action == "revoke"
     data_command = parse_slack_control_command("data")
     assert data_command is not None
     assert data_command.intent == "data"
@@ -518,6 +569,12 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert parse_slack_control_command("please refresh sources") is None
     assert parse_slack_control_command("refresh sources now") is None
     assert parse_slack_control_command("please sync Notion now") is None
+    assert parse_slack_control_command("please revoke memory credentials") is None
+    assert parse_slack_control_command("memory credential") is None
+    assert parse_slack_control_command("memory credentials status") is None
+    assert parse_slack_control_command("revoke memory credential") is None
+    assert parse_slack_control_command("memory credentials: secret") is None
+    assert parse_slack_control_command("store memory credentials") is None
     query = parse_slack_control_command("memory: what did I decide?")
     assert query is not None
     assert query.intent == "memory_query"
@@ -679,6 +736,177 @@ async def test_execute_memory_status_includes_safe_runtime_readiness(
     forbidden = ("Hermes", "Gbrain", "TOKEN", "/home/abhirup")
     for term in forbidden:
         assert term not in text
+
+
+async def test_execute_memory_credential_status_is_admin_metadata_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    repo = FakeMemoryCredentialRepo()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_MEMORY_CREDENTIALS_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("memory credentials"),
+        {
+            "slack_client": slack_client,
+            "memory_mcp_credentials_repo": repo,
+            "user_repo": FakeUserRepo(FakeUser(role="admin")),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura memory credentials*" in text
+    assert "Stored memory credentials are configured." in text
+    assert "Client identifier suffix: ...cdef." in text
+    forbidden = (
+        "https://secret.example",
+        "memory-client-abcdef",
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "/home/abhirup",
+        "read",
+    )
+    for term in forbidden:
+        assert term not in text
+
+
+async def test_execute_memory_credential_revoke_requires_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    repo = FakeMemoryCredentialRepo()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_MEMORY_CREDENTIALS_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("revoke memory credentials"),
+        {
+            "slack_client": slack_client,
+            "memory_mcp_credentials_repo": repo,
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    assert repo.revoked_by is None
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "not authorized" in text
+    assert "memory-client-abcdef" not in text
+
+
+async def test_execute_memory_credential_revoke_is_metadata_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    repo = FakeMemoryCredentialRepo()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_MEMORY_CREDENTIALS_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("revoke memory credentials"),
+        {
+            "slack_client": slack_client,
+            "memory_mcp_credentials_repo": repo,
+            "user_repo": FakeUserRepo(FakeUser(role="admin")),
+        },
+    )
+
+    assert result.success is True
+    assert repo.revoked_by == "user-1"
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Stored memory credentials were revoked." in text
+    forbidden = (
+        "https://secret.example",
+        "memory-client-abcdef",
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "/home/abhirup",
+        "read",
+    )
+    for term in forbidden:
+        assert term not in text
+
+
+async def test_execute_memory_credential_status_requires_enabled_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_MEMORY_CREDENTIALS_ENABLED=False,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("memory credentials"),
+        {
+            "slack_client": slack_client,
+            "memory_mcp_credentials_repo": FakeMemoryCredentialRepo(),
+            "user_repo": FakeUserRepo(FakeUser(role="admin")),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Memory credential controls are not enabled" in text
+
+
+def test_memory_credential_renderer_sanitizes_metadata_time() -> None:
+    text = render_memory_credential_response(
+        action="status",
+        status={
+            "configured": True,
+            "revoked": False,
+            "token_url_configured": True,
+            "scope_configured": True,
+            "client_id_suffix": "cdef",
+            "updated_at": MaliciousMetadataTime(),
+            "revoked_at": "2026-06-15T12:30:00+00:00",
+        },
+    )
+
+    assert "Last metadata update: available." in text
+    assert "Revoked metadata update: 2026-06-15T12:30:00+00:00." in text
+    assert "Hermes" not in text
+    assert "TOKEN" not in text
+    assert "/home/abhirup" not in text
 
 
 async def test_execute_rejects_unmapped_user(monkeypatch: pytest.MonkeyPatch) -> None:

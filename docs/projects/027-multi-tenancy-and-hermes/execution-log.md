@@ -178,6 +178,11 @@ Goal statement:
 | 2026-06-15 | Subagent Hypatia | Complete | Parallel pre-commit review found one medium defense-in-depth issue and one low docs/test issue: constructed `MemoryRuntimeStatus` objects could carry raw detail through normalization, and the execution log overclaimed frontend malicious-detail coverage. |
 | 2026-06-15 | Main orchestrator | Complete | Addressed Hypatia findings: backend normalization now canonicalizes constructed status objects by reason, the `/intelligence` page only renders whitelisted memory readiness details, backend/frontend regressions cover malicious details, and focused verification passed (`145 passed` backend, `17 passed` frontend) plus targeted Ruff/frontend lint. |
 | 2026-06-15 | Subagent Hypatia | Complete | Follow-up review passed with no findings. Residual risk is limited to the frontend safe-detail whitelist duplicating backend copy; drift falls back to generic UI text rather than leaking raw detail. |
+| 2026-06-15 | Main orchestrator | Active | Added the Slack memory credential control slice. Exact Slack commands can report or revoke stored Neura memory credentials through the existing encrypted credential store, but only for active admin users and only when credential controls are explicitly enabled. Slack never accepts or stores credential values. |
+| 2026-06-15 | Subagent Goodall | Complete | Parallel pre-commit review found two issues: general Slack help advertised admin-only credential controls even when disabled or non-admin, and the parser accepted singular/status variants beyond the documented command grammar. |
+| 2026-06-15 | Main orchestrator | Complete | Addressed Goodall's findings: general help no longer lists the hidden admin credential controls, and credential parsing now accepts only `memory credentials` and `revoke memory credentials` after the normal optional Slack `/neura` wrapper. |
+| 2026-06-15 | Subagent Goodall | Complete | Follow-up review passed with no findings. Goodall verified the hidden-help fix, exact command grammar, updated regressions, and execution-log wording. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the Slack memory credential control slice passed: targeted Ruff check, focused Slack tests (`54 passed`), adjacent API/bootstrap/config/runtime tests (`191 passed`), docs index check, whitespace check, Goodall follow-up review, and full backend suite (`4544 passed`, `389 skipped`; existing warnings only). |
 
 ## First Vertical Slice Candidate
 
@@ -317,6 +322,15 @@ The first slice should prove the integration shape without duplicating source in
 - API, Slack, and frontend regressions cover malicious raw detail containing provider terms, token-looking text, and local paths; responses render only whitelisted detail and do not expose implementation names, credentials, token URLs, client ids, scopes, local paths, provider output, or raw credential-store exceptions.
 - Hypatia's review found that constructed `MemoryRuntimeStatus` objects and frontend-rendered detail needed defense-in-depth hardening. Backend normalization now re-derives canonical status by reason even for constructed dataclass instances, and the web panel renders only known safe readiness detail strings.
 - Verification after Hypatia fixes passed: targeted Ruff check, backend status/startup/Slack/credential tests (`145 passed`), targeted frontend lint, and focused `/intelligence` Vitest coverage (`17 passed`).
+
+## Slack Memory Credential Control Slice
+
+- Added exact Slack commands `memory credentials` and `revoke memory credentials` to the feature-flagged Neura control grammar, after the normal optional Slack `/neura` wrapper is removed.
+- General Slack help does not advertise these hidden admin credential controls; they remain operational controls for admins who already know the command path.
+- Kept the write boundary out of Slack: credential values are still provisioned only through the existing admin API and encrypted-at-rest repository path. Slack can read secrets-free metadata or soft-revoke the active stored credential.
+- The commands require `NEURA_INTELLIGENCE_ENABLED`, `NEURA_SLACK_CONTROL_ENABLED`, `NEURA_MEMORY_CREDENTIALS_ENABLED`, an allowed mapped Slack identity, and an active Neura admin user. Non-admin users receive a generic authorization denial and no credential-store access.
+- Responses expose only configured/revoked state, token-endpoint and scope configured booleans, client-id suffix, and validated timestamp metadata. They do not expose full client ids, raw scopes, token URLs, client secrets, ciphertext, provider internals, local paths, raw errors, or implementation names.
+- Regression coverage exercises exact command parsing, rejected secret-like command text, admin-only execution, default-off behavior, revoke behavior, metadata-only Slack output, and malicious timestamp-object sanitization.
 
 ## Automation Source-Coverage Slice
 
@@ -595,6 +609,8 @@ Parallel subagent review is required before PR:
 - Materialized Knowledge Inventory review completed by Godel with no blocking findings; execution-log status was updated before commit.
 - Live Memory MCP Smoke review completed by Ramanujan with no blocking findings; the review-gate line was updated before commit.
 - Memory Runtime Readiness Metadata review completed by Hypatia. Initial defense-in-depth and docs/test findings were addressed, and follow-up review passed with no findings.
+- Slack Memory Credential Control review completed by Goodall. Initial help-surface and grammar findings were addressed before commit.
+- Slack Memory Credential Control follow-up review completed by Goodall with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.
@@ -602,5 +618,5 @@ Parallel subagent review is required before PR:
 ## Open Items
 
 - Confirm which existing provider schedules are authoritative versus candidates for Neura ownership; Neura now has a read-only ownership map but still does not mutate those schedules.
-- Confirm durable live memory credentials and policy: encrypted status/store/revoke now exists behind a default-off admin API, but standing runtime wiring still requires approved credential provisioning, DB-to-MCP startup injection, timeout posture, audit policy, and data-residency boundaries.
+- Confirm durable live memory credentials and policy: encrypted status/store/revoke API, DB-backed runtime injection, and Slack status/revoke controls now exist behind default-off gates, but standing production enablement still requires approved credential provisioning, timeout posture, audit policy, and data-residency boundaries.
 - Confirm whether Slack control begins as slash-command-style text, app mention, or existing Neura Slack message path.
