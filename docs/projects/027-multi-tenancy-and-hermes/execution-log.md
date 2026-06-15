@@ -210,6 +210,10 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Active | Added the Linear Comment Source-Parity slice. Linear `Comment` webhooks with issue references now materialize metadata-only comment and issue-discussion artifacts without storing comment bodies or overwriting richer Linear issue artifacts. GitNexus impact was LOW for `_linear_rows`, `_linear_issue_properties`, and `SourceEventMaterializer`; shared `_edge` was MEDIUM, so comment relationships use a dedicated stable edge helper. |
 | 2026-06-15 | Subagent Epicurus | Complete | Parallel review found no blocking issues. Epicurus verified no comment body/description/title/text retention, stable source identities, no `linear_issue` overwrite, deleted-comment lifecycle handling, and explicit coverage for `issueId`-only comment payloads. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the Linear Comment Source-Parity slice passed: focused Linear materializer tests (`5 passed`), full materializer file (`39 passed`), related ingestion/Linear suite (`63 passed`), targeted Ruff check/format, docs index check, whitespace checks, Epicurus follow-up review, and GitNexus detect-changes (`low`, 0 affected processes). |
+| 2026-06-15 | Main orchestrator | Active | Added the Linear Project/Cycle/Label Source-Parity slice. Linear Project, Cycle, and IssueLabel webhooks now materialize metadata-only planning artifacts with optional team relationships. GitNexus impact was LOW for `_linear_rows` and `SourceEventMaterializer`; shared `_edge` was MEDIUM, so the slice avoided changing it and added a dedicated `linear-metadata-edge:` helper. |
+| 2026-06-15 | Subagent Nash | Complete | Parallel review found one blocking issue: a later issue webhook could overwrite richer direct Project webhook metadata because both rows intentionally share the `linear_project` identity. The fix made only issue-derived Linear project containers insert-only, preserving issue-first insertion while preventing rich project rows from being replaced. |
+| 2026-06-15 | Subagent Nash | Complete | Follow-up review passed with no blockers after the insert-only fix and mixed-order regression. Residual risk is limited to the mirrored issue-first/project-later order not having a dedicated test, while direct Project rows are still verified as normal upserts. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the Linear Project/Cycle/Label Source-Parity slice passed: focused Linear materializer tests (`6 passed`), related ingestion/Linear suite (`67 passed`), targeted Ruff check/format, docs index check, whitespace checks, Nash follow-up review, and GitNexus detect-changes (`low`, 0 affected processes). |
 
 ## First Vertical Slice Candidate
 
@@ -227,7 +231,7 @@ The first slice should prove the integration shape without duplicating source in
 - Hermes is actively running local cron jobs for company-brain sync, nightly dream cycle, Slack approval polling, Circleback imports, GitHub PR comment ingest, and Notion product-meetings autofill.
 - Duplicate authority exists across GitHub, Linear, Notion, Slack, and cron scheduling. Source systems should remain raw record authority; Neura should own product memory, source health, schedules, approvals, activity, summaries, and review decisions.
 - Do not fork or embed Gbrain yet. Put Gbrain/Hermes behind provider adapters and migrate one job at a time after Neura has a visible control plane.
-- Follow-up gap now addressed for Linear issue events: `src/neura/ingest/materializer.py` includes `linear` in `PHASE_1_MATERIALIZED_SOURCES` and materializes issue artifacts, team/project containers, assignee people, and scoped relationship edges. Linear comments are now covered by the Linear Comment Source-Parity slice below. Linear projects, cycles, and labels remain explicit future modeling work.
+- Follow-up gap now addressed for Linear issue events: `src/neura/ingest/materializer.py` includes `linear` in `PHASE_1_MATERIALIZED_SOURCES` and materializes issue artifacts, team/project containers, assignee people, and scoped relationship edges. Linear comments, projects, cycles, and labels are now covered by the Linear follow-up slices below. Additional Linear entity classes, cache-backed enrichment, and ACL-aware content backfills remain future work.
 
 ## Linear Source-Parity Slice
 
@@ -250,6 +254,21 @@ The first slice should prove the integration shape without duplicating source in
 - Comments without any issue reference are skipped. Comments with only `issueId` are materialized with tenant/workspace-visible metadata and no team/project scope, because the webhook does not carry narrower Linear scope metadata.
 - Added focused tests for comment/thread materialization, no-body/no-description retention, stable redelivery edge identity, deleted-comment lifecycle, existing no-issue skip behavior, and `issueId`-only fallback visibility.
 - Epicurus reviewed the diff with no blocking findings. Residual risk is limited to `issueId`-only comment webhooks being workspace-visible metadata until a later Linear backfill can enrich team/project scope from the issue cache.
+
+## Linear Project/Cycle/Label Source-Parity Slice
+
+- Added Phase 1 materialization for Linear `Project`, `Cycle`, and `IssueLabel` webhooks.
+- Materialized each as metadata-only artifacts: `linear_project`, `linear_cycle`, and `linear_label`.
+- Project webhooks reuse the same `linear_project` identity and `source_id` convention created by issue webhooks for project containers, preventing parallel project rows.
+- Issue-derived project containers are insert-only on conflict, so they can seed a missing project row but cannot overwrite richer direct Project webhook metadata.
+- Cycle and label artifacts use stable namespaced source ids: `linear-cycle:<cycle-id>` and `linear-label:<label-id>`.
+- Added optional team artifacts and `LINEAR_PROJECT_IN_TEAM`, `LINEAR_CYCLE_IN_TEAM`, and `LINEAR_LABEL_IN_TEAM` edges when Linear provides team metadata.
+- Relationship source ids use a dedicated stable `linear-metadata-edge:` hash derived from artifact/team identities and edge type, not webhook delivery ids.
+- Kept materialized properties metadata-only: stable ids, names, color/status/state metadata, team identifiers, lead id, lifecycle status, timestamps, dates, URL/source ref, and visibility scope.
+- Descriptions, bodies, raw payloads, prompts, source contents, local paths, provider internals, and credentials are not persisted in materialized entities or edges.
+- Deleted, removed, archived, or delete-style actions mark project/cycle/label artifacts inactive through lifecycle metadata.
+- Added focused tests for project/team materialization, mixed Project-then-Issue ordering without project metadata overwrite, cycle/label materialization, inactive label lifecycle, no-description retention, and stable metadata edge ids.
+- Residual risk is limited to webhook-payload metadata until a later Linear backfill can enrich planning entities from the Linear cache with ACL-aware content policy.
 
 ## GitHub Source-Parity Slice
 
@@ -723,6 +742,7 @@ Parallel subagent review is required before PR:
 - Slack Control Activity Audit review completed by Chandrasekhar. Initial FORCE RLS tenant-GUC finding was addressed, and follow-up review passed with no blocking findings.
 - Managed Schedule Activity review completed by Turing. Initial low UI tone finding was addressed locally in the Activity panel, and follow-up review passed with no blocking findings.
 - Linear Comment Source-Parity review completed by Epicurus with no blocking findings; follow-up review passed after adding explicit `issueId`-only webhook coverage.
+- Linear Project/Cycle/Label Source-Parity review completed by Nash. Initial project-overwrite blocker was addressed with insert-only issue-derived project containers, and follow-up review passed with no blockers.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

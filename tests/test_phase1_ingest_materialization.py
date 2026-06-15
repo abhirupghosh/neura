@@ -864,6 +864,215 @@ async def test_phase_1_materializer_creates_linear_issue_artifact_and_scope_edge
 
 
 @pytest.mark.asyncio
+async def test_phase_1_materializer_creates_linear_project_metadata_and_team_edge() -> None:
+    db = RecordingDb()
+    draft = build_linear_ingest_event(
+        {
+            "type": "Project",
+            "action": "update",
+            "organizationId": "org-1",
+            "webhookId": "project-webhook-1",
+            "data": {
+                "id": "project-1",
+                "name": "Neura Intelligence",
+                "description": "Project description should not be materialized.",
+                "status": {"id": "status-1", "name": "Active", "type": "started"},
+                "state": {"id": "state-1", "name": "On Track", "type": "active"},
+                "team": {"id": "team-1", "key": "ENG"},
+                "lead": {"id": "linear-user-1", "name": "Sapna Gupta"},
+                "url": "https://linear.app/platform/project/neura-intelligence",
+                "createdAt": "2026-06-15T06:00:00Z",
+                "updatedAt": "2026-06-15T06:05:00Z",
+                "startDate": "2026-06-01",
+                "targetDate": "2026-06-30",
+            },
+        },
+        tenant_id="tenant-linear",
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    entities = _entity_args(db)
+    edges = _edge_args(db)
+    artifacts_by_subtype = {
+        json.loads(args[6])["subtype"]: args for args in entities if args[2] == "artifact"
+    }
+    project = artifacts_by_subtype["linear_project"]
+    team = artifacts_by_subtype["linear_team"]
+    properties = json.loads(project[6])
+    visibility_scope = json.loads(project[11])
+    assert project[1] == "tenant-linear"
+    assert project[3] == "linear-project-project-1"
+    assert project[9] == "project-1"
+    assert project[10] == "https://linear.app/platform/project/neura-intelligence"
+    assert properties["project"]["name"] == "Neura Intelligence"
+    assert properties["project"]["status"] == {
+        "id": "status-1",
+        "name": "Active",
+        "type": "started",
+    }
+    assert properties["project"]["team_id"] == "team-1"
+    assert properties["project"]["lead_id"] == "linear-user-1"
+    assert properties["active"] is True
+    assert visibility_scope == {
+        "scope": "workspace",
+        "source": "linear",
+        "organization_id": "org-1",
+        "team_id": "team-1",
+        "project_id": "project-1",
+    }
+    assert len(edges) == 1
+    assert edges[0][2:5] == (project[0], team[0], "LINEAR_PROJECT_IN_TEAM")
+    assert edges[0][7].startswith("linear-metadata-edge:")
+    serialized = json.dumps([args[6] for args in entities] + [args[9] for args in edges])
+    assert "Project description should not be materialized" not in serialized
+    assert "description" not in serialized
+
+
+@pytest.mark.asyncio
+async def test_phase_1_linear_issue_project_container_does_not_overwrite_project_metadata() -> None:
+    db = RecordingDb()
+    project = build_linear_ingest_event(
+        {
+            "type": "Project",
+            "action": "update",
+            "organizationId": "org-1",
+            "webhookId": "project-webhook-1",
+            "data": {
+                "id": "project-1",
+                "name": "Neura Intelligence",
+                "status": {"id": "status-1", "name": "Active", "type": "started"},
+                "team": {"id": "team-1", "key": "ENG"},
+                "url": "https://linear.app/platform/project/neura-intelligence",
+            },
+        },
+        tenant_id="tenant-linear",
+    )
+    issue = build_linear_ingest_event(
+        {
+            "type": "Issue",
+            "action": "update",
+            "organizationId": "org-1",
+            "webhookId": "issue-webhook-1",
+            "data": {
+                "id": "issue-1",
+                "identifier": "ENG-42",
+                "state": {"id": "state-1", "name": "Todo", "type": "unstarted"},
+                "team": {"id": "team-1", "key": "ENG"},
+                "project": {"id": "project-1", "name": "Neura Intelligence"},
+                "url": "https://linear.app/platform/issue/ENG-42/add-source-parity",
+            },
+        },
+        tenant_id="tenant-linear",
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(project))
+    await SourceEventMaterializer(db).materialize(_record(issue))
+
+    project_upserts = [
+        (query, args)
+        for query, args in db.calls
+        if "INSERT INTO entities" in query and args[3] == "linear-project-project-1"
+    ]
+    assert len(project_upserts) == 2
+    rich_query, rich_args = project_upserts[0]
+    issue_container_query, issue_container_args = project_upserts[1]
+    assert "DO UPDATE SET" in rich_query
+    assert "DO NOTHING" in issue_container_query
+    assert json.loads(rich_args[6])["project"]["status"] == {
+        "id": "status-1",
+        "name": "Active",
+        "type": "started",
+    }
+    assert json.loads(issue_container_args[6]) == {"subtype": "linear_project"}
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_creates_linear_cycle_and_label_metadata() -> None:
+    db = RecordingDb()
+    cycle = build_linear_ingest_event(
+        {
+            "type": "Cycle",
+            "action": "update",
+            "organizationId": "org-1",
+            "webhookId": "cycle-webhook-1",
+            "data": {
+                "id": "cycle-1",
+                "number": 42,
+                "name": "Q2 Cycle",
+                "description": "Cycle description should not be materialized.",
+                "team": {"id": "team-1", "key": "ENG"},
+                "url": "https://linear.app/platform/cycle/ENG-42",
+                "startsAt": "2026-06-01T00:00:00Z",
+                "endsAt": "2026-06-15T00:00:00Z",
+            },
+        },
+        tenant_id="tenant-linear",
+    )
+    label = build_linear_ingest_event(
+        {
+            "type": "IssueLabel",
+            "action": "remove",
+            "organizationId": "org-1",
+            "webhookId": "label-webhook-1",
+            "data": {
+                "id": "label-1",
+                "name": "Source Ingestion",
+                "description": "Label description should not be materialized.",
+                "color": "#0052cc",
+                "team": {"id": "team-1", "key": "ENG"},
+                "archivedAt": "2026-06-15T06:20:00Z",
+            },
+        },
+        tenant_id="tenant-linear",
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(cycle))
+    await SourceEventMaterializer(db).materialize(_record(label))
+
+    entities = _entity_args(db)
+    edges = _edge_args(db)
+    artifacts_by_subtype = {
+        json.loads(args[6])["subtype"]: args for args in entities if args[2] == "artifact"
+    }
+    cycle_artifact = artifacts_by_subtype["linear_cycle"]
+    label_artifact = artifacts_by_subtype["linear_label"]
+    cycle_properties = json.loads(cycle_artifact[6])
+    label_properties = json.loads(label_artifact[6])
+    assert cycle_artifact[9] == "linear-cycle:cycle-1"
+    assert cycle_properties["cycle"]["number"] == 42
+    assert cycle_properties["cycle"]["name"] == "Q2 Cycle"
+    assert cycle_properties["cycle"]["team_key"] == "ENG"
+    assert cycle_properties["active"] is True
+    assert label_artifact[9] == "linear-label:label-1"
+    assert label_properties["label"] == {
+        "id": "label-1",
+        "name": "Source Ingestion",
+        "color": "#0052cc",
+        "team_id": "team-1",
+        "team_key": "ENG",
+        "created_at": None,
+        "updated_at": None,
+        "archived_at": "2026-06-15T06:20:00Z",
+    }
+    assert label_properties["active"] is False
+    assert label_properties["lifecycle"] == {
+        "active": False,
+        "status": "removed",
+        "action": "remove",
+    }
+    assert {edge[4] for edge in edges} == {
+        "LINEAR_CYCLE_IN_TEAM",
+        "LINEAR_LABEL_IN_TEAM",
+    }
+    assert all(edge[7].startswith("linear-metadata-edge:") for edge in edges)
+    serialized = json.dumps([args[6] for args in entities] + [args[9] for args in edges])
+    assert "Cycle description should not be materialized" not in serialized
+    assert "Label description should not be materialized" not in serialized
+    assert "description" not in serialized
+
+
+@pytest.mark.asyncio
 async def test_phase_1_materializer_creates_linear_comment_artifact_and_issue_thread() -> None:
     db = RecordingDb()
     draft = build_linear_ingest_event(

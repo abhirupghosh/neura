@@ -201,6 +201,7 @@ class MaterializedEntity:
     source_id: str | None = None
     source_ref: str | None = None
     visibility_scope: dict[str, Any] | None = None
+    insert_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -255,21 +256,24 @@ class SourceEventMaterializer(BaseRepository):
             "visibility_scope",
             "compiled_truth_dirty",
         )
+        update_columns: tuple[str, ...] = ()
+        if not entity.insert_only:
+            update_columns = (
+                "display_name",
+                "properties",
+                "metadata",
+                "source",
+                "source_id",
+                "source_ref",
+                "visibility_scope",
+                "compiled_truth_dirty",
+            )
         await self._execute_materializer_query(
             upsert_sql(
                 table="entities",
                 insert_columns=columns,
                 conflict_columns=("tenant_id", "entity_type", "slug"),
-                update_columns=(
-                    "display_name",
-                    "properties",
-                    "metadata",
-                    "source",
-                    "source_id",
-                    "source_ref",
-                    "visibility_scope",
-                    "compiled_truth_dirty",
-                ),
+                update_columns=update_columns,
                 dialect=self._dialect,
             ),
             (
@@ -997,6 +1001,12 @@ def _linear_rows(
 ) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
     if event.event_type == "comment":
         return _linear_comment_rows(event, payload)
+    if event.event_type == "project":
+        return _linear_project_rows(event, payload)
+    if event.event_type == "cycle":
+        return _linear_cycle_rows(event, payload)
+    if event.event_type == "label":
+        return _linear_label_rows(event, payload)
     if event.event_type != "issue":
         return (), ()
 
@@ -1146,6 +1156,137 @@ def _linear_comment_rows(
     return (comment, thread), (edge,)
 
 
+def _linear_project_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    raw_project = _linear_raw_data(event)
+    project_id = _linear_data_id(event, payload, raw_project)
+    if not project_id:
+        return (), ()
+    source_key = _linear_project_source_key(project_id)
+    visibility_scope = _linear_metadata_visibility_scope(
+        event,
+        payload,
+        raw_project,
+        project_id=project_id,
+    )
+    project = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, project_id, "linear_project"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=_slug("linear-project", project_id),
+        display_name=_linear_project_display_name(raw_project, payload, project_id),
+        properties=_linear_project_properties(
+            event=event,
+            payload=payload,
+            raw_project=raw_project,
+            project_id=project_id,
+            source_key=source_key,
+        ),
+        metadata=_linear_metadata(event),
+        source=event.source,
+        source_id=source_key,
+        source_ref=_linear_source_ref(event, payload, raw_project),
+        visibility_scope=visibility_scope,
+    )
+    team = _linear_team_entity(event, payload, raw_project, visibility_scope)
+    if team is None:
+        return (project,), ()
+    edge = _linear_metadata_edge(
+        event,
+        project,
+        team,
+        "LINEAR_PROJECT_IN_TEAM",
+        visibility_scope,
+    )
+    return (project, team), (edge,)
+
+
+def _linear_cycle_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    raw_cycle = _linear_raw_data(event)
+    cycle_id = _linear_data_id(event, payload, raw_cycle)
+    if not cycle_id:
+        return (), ()
+    source_key = _linear_cycle_source_key(cycle_id)
+    visibility_scope = _linear_metadata_visibility_scope(event, payload, raw_cycle)
+    cycle = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "artifact"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=_slug("linear-cycle", cycle_id),
+        display_name=_linear_cycle_display_name(raw_cycle, payload, cycle_id),
+        properties=_linear_cycle_properties(
+            event=event,
+            payload=payload,
+            raw_cycle=raw_cycle,
+            cycle_id=cycle_id,
+            source_key=source_key,
+        ),
+        metadata=_linear_metadata(event),
+        source=event.source,
+        source_id=source_key,
+        source_ref=_linear_source_ref(event, payload, raw_cycle),
+        visibility_scope=visibility_scope,
+    )
+    team = _linear_team_entity(event, payload, raw_cycle, visibility_scope)
+    if team is None:
+        return (cycle,), ()
+    edge = _linear_metadata_edge(
+        event,
+        cycle,
+        team,
+        "LINEAR_CYCLE_IN_TEAM",
+        visibility_scope,
+    )
+    return (cycle, team), (edge,)
+
+
+def _linear_label_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    raw_label = _linear_raw_data(event)
+    label_id = _linear_data_id(event, payload, raw_label)
+    if not label_id:
+        return (), ()
+    source_key = _linear_label_source_key(label_id)
+    visibility_scope = _linear_metadata_visibility_scope(event, payload, raw_label)
+    label = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "artifact"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=_slug("linear-label", label_id),
+        display_name=_linear_label_display_name(raw_label, payload, label_id),
+        properties=_linear_label_properties(
+            event=event,
+            payload=payload,
+            raw_label=raw_label,
+            label_id=label_id,
+            source_key=source_key,
+        ),
+        metadata=_linear_metadata(event),
+        source=event.source,
+        source_id=source_key,
+        source_ref=_linear_source_ref(event, payload, raw_label),
+        visibility_scope=visibility_scope,
+    )
+    team = _linear_team_entity(event, payload, raw_label, visibility_scope)
+    if team is None:
+        return (label,), ()
+    edge = _linear_metadata_edge(
+        event,
+        label,
+        team,
+        "LINEAR_LABEL_IN_TEAM",
+        visibility_scope,
+    )
+    return (label, team), (edge,)
+
+
 def _linear_issue_source_key(issue_id: str) -> str:
     return f"linear-issue:{issue_id}"[:255]
 
@@ -1169,6 +1310,18 @@ def _linear_comment_source_key(comment_id: str) -> str:
     return f"linear-comment:{comment_id}"[:255]
 
 
+def _linear_project_source_key(project_id: str) -> str:
+    return project_id[:255]
+
+
+def _linear_cycle_source_key(cycle_id: str) -> str:
+    return f"linear-cycle:{cycle_id}"[:255]
+
+
+def _linear_label_source_key(label_id: str) -> str:
+    return f"linear-label:{label_id}"[:255]
+
+
 def _linear_comment_slug(comment_id: str) -> str:
     return _slug("linear-comment", comment_id)
 
@@ -1179,6 +1332,33 @@ def _linear_comment_display_name(
 ) -> str:
     issue_label = issue_identifier or issue_id
     return f"{issue_label} comment"[:255]
+
+
+def _linear_project_display_name(
+    raw_project: dict[str, Any],
+    payload: dict[str, Any],
+    project_id: str,
+) -> str:
+    return f"Linear project {_linear_name(raw_project, payload, project_id)}"[:255]
+
+
+def _linear_cycle_display_name(
+    raw_cycle: dict[str, Any],
+    payload: dict[str, Any],
+    cycle_id: str,
+) -> str:
+    value = raw_cycle.get("number")
+    if isinstance(value, int | float | str) and str(value).strip():
+        return f"Linear cycle {value}"[:255]
+    return f"Linear cycle {_linear_name(raw_cycle, payload, cycle_id)}"[:255]
+
+
+def _linear_label_display_name(
+    raw_label: dict[str, Any],
+    payload: dict[str, Any],
+    label_id: str,
+) -> str:
+    return f"Linear label {_linear_name(raw_label, payload, label_id)}"[:255]
 
 
 def _linear_issue_properties(
@@ -1253,6 +1433,107 @@ def _linear_comment_properties(
             "team_id": _nested_string(raw_issue, "team", "id"),
             "team_key": _nested_string(raw_issue, "team", "key"),
             "project_id": _nested_string(raw_issue, "project", "id"),
+        },
+    }
+
+
+def _linear_project_properties(
+    *,
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_project: dict[str, Any],
+    project_id: str,
+    source_key: str,
+) -> dict[str, Any]:
+    action = _event_action(event)
+    active = _linear_metadata_is_active(raw_project, action)
+    return {
+        "subtype": "linear_project",
+        "source_system": "linear",
+        "source_event_id": event.source_event_id,
+        "source_key": source_key,
+        "active": active,
+        "lifecycle": _linear_metadata_lifecycle(action, active=active),
+        "project": {
+            "id": project_id,
+            "name": _linear_name(raw_project, payload, project_id),
+            "url": raw_project.get("url") or payload.get("url") or event.source_ref,
+            "status": _linear_compact_dict(raw_project.get("status")),
+            "state": _linear_compact_dict(raw_project.get("state")),
+            "team_id": payload.get("team_id") or _nested_string(raw_project, "team", "id"),
+            "team_key": payload.get("team_key") or _nested_string(raw_project, "team", "key"),
+            "lead_id": _nested_string(raw_project, "lead", "id") or raw_project.get("leadId"),
+            "created_at": raw_project.get("createdAt"),
+            "updated_at": raw_project.get("updatedAt"),
+            "archived_at": raw_project.get("archivedAt"),
+            "start_date": raw_project.get("startDate"),
+            "target_date": raw_project.get("targetDate"),
+            "completed_at": raw_project.get("completedAt"),
+            "canceled_at": raw_project.get("canceledAt"),
+        },
+    }
+
+
+def _linear_cycle_properties(
+    *,
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_cycle: dict[str, Any],
+    cycle_id: str,
+    source_key: str,
+) -> dict[str, Any]:
+    action = _event_action(event)
+    active = _linear_metadata_is_active(raw_cycle, action)
+    return {
+        "subtype": "linear_cycle",
+        "source_system": "linear",
+        "source_event_id": event.source_event_id,
+        "source_key": source_key,
+        "active": active,
+        "lifecycle": _linear_metadata_lifecycle(action, active=active),
+        "cycle": {
+            "id": cycle_id,
+            "number": raw_cycle.get("number"),
+            "name": _linear_optional_name(raw_cycle, payload),
+            "url": raw_cycle.get("url") or payload.get("url") or event.source_ref,
+            "team_id": payload.get("team_id") or _nested_string(raw_cycle, "team", "id"),
+            "team_key": payload.get("team_key") or _nested_string(raw_cycle, "team", "key"),
+            "starts_at": raw_cycle.get("startsAt"),
+            "ends_at": raw_cycle.get("endsAt"),
+            "completed_at": raw_cycle.get("completedAt"),
+            "created_at": raw_cycle.get("createdAt"),
+            "updated_at": raw_cycle.get("updatedAt"),
+            "archived_at": raw_cycle.get("archivedAt"),
+        },
+    }
+
+
+def _linear_label_properties(
+    *,
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_label: dict[str, Any],
+    label_id: str,
+    source_key: str,
+) -> dict[str, Any]:
+    action = _event_action(event)
+    active = _linear_metadata_is_active(raw_label, action)
+    return {
+        "subtype": "linear_label",
+        "source_system": "linear",
+        "source_event_id": event.source_event_id,
+        "source_key": source_key,
+        "active": active,
+        "lifecycle": _linear_metadata_lifecycle(action, active=active),
+        "label": {
+            "id": label_id,
+            "name": _linear_name(raw_label, payload, label_id),
+            "color": raw_label.get("color"),
+            "team_id": payload.get("team_id") or _nested_string(raw_label, "team", "id"),
+            "team_key": payload.get("team_key") or _nested_string(raw_label, "team", "key"),
+            "created_at": raw_label.get("createdAt"),
+            "updated_at": raw_label.get("updatedAt"),
+            "archived_at": raw_label.get("archivedAt"),
         },
     }
 
@@ -1397,6 +1678,171 @@ def _linear_comment_lifecycle(
     }
 
 
+def _linear_metadata_edge(
+    event: IngestEventRecord,
+    source_entity: MaterializedEntity,
+    team: MaterializedEntity,
+    edge_type: str,
+    visibility_scope: dict[str, Any],
+) -> MaterializedEdge:
+    edge_source_id = _linear_metadata_edge_source_id(source_entity, team, edge_type)
+    return MaterializedEdge(
+        id=_stable_uuid(event.tenant_id, edge_source_id, source_entity.id, team.id, edge_type),
+        tenant_id=event.tenant_id,
+        from_entity_id=source_entity.id,
+        to_entity_id=team.id,
+        edge_type=edge_type,
+        source=event.source,
+        source_id=edge_source_id,
+        source_ref=source_entity.source_ref or team.source_ref or event.source_ref,
+        properties={"visibility_scope": visibility_scope},
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+        },
+    )
+
+
+def _linear_metadata_edge_source_id(
+    source_entity: MaterializedEntity,
+    team: MaterializedEntity,
+    edge_type: str,
+) -> str:
+    parts = (
+        source_entity.source_id or source_entity.id,
+        team.source_id or team.id,
+        edge_type,
+    )
+    digest = hashlib.sha256("|".join(parts).encode()).hexdigest()[:32]
+    return f"linear-metadata-edge:{digest}"
+
+
+def _linear_team_entity(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_data: dict[str, Any],
+    visibility_scope: dict[str, Any],
+) -> MaterializedEntity | None:
+    team_id = str(payload.get("team_id") or _nested_string(raw_data, "team", "id") or "").strip()
+    if not team_id:
+        return None
+    team_key = str(payload.get("team_key") or _nested_string(raw_data, "team", "key") or "")
+    return _container_entity(
+        event,
+        slug_prefix="linear-team",
+        source_key=team_id,
+        display_name=f"Linear team {team_key or team_id}",
+        subtype="linear_team",
+        visibility_scope=visibility_scope,
+    )
+
+
+def _linear_metadata(
+    event: IngestEventRecord,
+) -> dict[str, Any]:
+    return {
+        "materialized_from": "ingest_event",
+        "source": event.source,
+        "source_event_id": event.source_event_id,
+        "phase": "phase_1_source_parity",
+        "provenance": {
+            "adapter": "linear",
+            "event_type": event.event_type,
+            "action": _event_action(event),
+            "source_ref": event.source_ref,
+        },
+    }
+
+
+def _linear_raw_data(event: IngestEventRecord) -> dict[str, Any]:
+    raw_event = event.payload.get("raw_event")
+    data = raw_event.get("data") if isinstance(raw_event, dict) else {}
+    return data if isinstance(data, dict) else {}
+
+
+def _linear_data_id(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_data: dict[str, Any],
+) -> str:
+    return str(
+        raw_data.get("id") or payload.get("id") or event.provenance.get("data_id") or ""
+    ).strip()
+
+
+def _linear_name(
+    raw_data: dict[str, Any],
+    payload: dict[str, Any],
+    fallback: str,
+) -> str:
+    return _linear_optional_name(raw_data, payload) or fallback
+
+
+def _linear_optional_name(
+    raw_data: dict[str, Any],
+    payload: dict[str, Any],
+) -> str | None:
+    for value in (
+        raw_data.get("name"),
+        raw_data.get("title"),
+        payload.get("title"),
+        payload.get("name"),
+    ):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _linear_source_ref(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_data: dict[str, Any],
+) -> str:
+    return str(raw_data.get("url") or payload.get("url") or event.source_ref or "")
+
+
+def _linear_metadata_visibility_scope(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_data: dict[str, Any],
+    *,
+    project_id: str | None = None,
+) -> dict[str, Any]:
+    existing = _visibility_scope(event, payload)
+    if existing:
+        return existing
+    return {
+        "scope": "workspace",
+        "source": "linear",
+        "organization_id": event.provenance.get("organization_id"),
+        "team_id": payload.get("team_id") or _nested_string(raw_data, "team", "id"),
+        "project_id": project_id or _nested_string(raw_data, "project", "id"),
+    }
+
+
+def _linear_metadata_is_active(
+    raw_data: dict[str, Any],
+    action: str | None,
+) -> bool:
+    action_token = action.lower() if isinstance(action, str) else None
+    if action_token in {"archive", "archived", "delete", "deleted", "remove", "removed"}:
+        return False
+    return not bool(raw_data.get("archivedAt"))
+
+
+def _linear_metadata_lifecycle(
+    action: str | None,
+    *,
+    active: bool,
+) -> dict[str, Any]:
+    return {
+        "active": active,
+        "status": "active" if active else "removed",
+        "action": action,
+    }
+
+
 def _linear_visibility_scope(
     event: IngestEventRecord,
     payload: dict[str, Any],
@@ -1446,6 +1892,7 @@ def _linear_container_entities(
                 display_name=f"Linear project {project_name}",
                 subtype="linear_project",
                 visibility_scope=visibility_scope,
+                insert_only=True,
             )
         )
     return tuple(entities)
@@ -2294,6 +2741,7 @@ def _container_entity(
     display_name: str,
     subtype: str,
     visibility_scope: dict[str, Any],
+    insert_only: bool = False,
 ) -> MaterializedEntity:
     entity_id = _stable_uuid(event.tenant_id, event.source, source_key, subtype)
     return MaterializedEntity(
@@ -2308,6 +2756,7 @@ def _container_entity(
         source_id=source_key,
         source_ref=event.source_ref,
         visibility_scope=visibility_scope,
+        insert_only=insert_only,
     )
 
 
