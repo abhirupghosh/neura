@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     NEURA_MEMORY_MCP_TOOL_NAME: str = ""
     NEURA_SLACK_CONTROL_ALLOWED_EMAIL_DOMAINS: str = "abhirupghosh.com"
     NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH: str = ""
+    NEURA_MANAGED_AUTOMATION_OUTPUTS_ENABLED: bool = False
+    NEURA_MANAGED_AUTOMATION_OUTPUTS_PATH: str = ""
 
     # API Keys
     ANTHROPIC_API_KEY: str = ""

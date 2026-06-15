@@ -71,6 +71,7 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Verification passed: `/home/abhirup/.hermes/bin/uv run pytest tests/test_slack_control_flow.py tests/test_api_knowledge.py tests/test_bootstrap.py tests/test_config.py -q` and targeted Ruff check. |
 | 2026-06-15 | Main orchestrator | Complete | Additional verification passed: Slack regression suite (`test_slack_control_flow`, `test_slack_mention_flow`, `test_slack_thread_reply_flow`, `test_api_knowledge`) and docs index check. |
 | 2026-06-15 | Main orchestrator | Complete | Local manifest smoke check with `NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH=/home/abhirup/.hermes/cron/jobs.json` returned 10 sanitized managed schedules. |
+| 2026-06-15 | Main orchestrator | Complete | Added the default-off managed automation output metadata slice: Neura can count safe scheduled-output artifacts by sanitized managed schedule key and show latest output metadata in status/activity, Slack, and `/intelligence` without reading output bodies or exposing paths. GitNexus impact was CRITICAL for additive `Settings`, HIGH for `build_intelligence_status`, MEDIUM for `ManagedAutomation`, MEDIUM/LOW for activity label sanitizers, and LOW for `build_activity_snapshot`; Nietzsche's follow-up review found no blocking findings. |
 | 2026-06-15 | Subagent Hegel | Non-blocking | Slack/control-plane discovery did not return within the local implementation window; final diff still requires a separate review subagent before PR. |
 | 2026-06-15 | Main orchestrator | Complete | Tightened Slack control helpers so the permissioned `SlackControlFlow` is the single Slack posting path; removed backend implementation terms from product-facing capability status. |
 | 2026-06-15 | Subagent Dalton | Complete | Pre-PR review found three issues: Slack control authorized by email domain only, managed automation inventory could leak provider names from manifest fields, and ingestion status conflated disabled polling with all ingestion. |
@@ -722,6 +723,16 @@ The first slice should prove the integration shape without duplicating source in
 - Beauvoir's first review found a high `normalized=` sanitizer bypass and a low duplicate-participant issue. Both were addressed by sanitizing caller-supplied `NormalizedEvent` payloads and deduping Circleback participants before meeting properties, visibility fallback, people, and edges.
 - Validation passed after fixes: targeted Ruff format/check, focused materializer tests (`47 passed`), adjacent API/Slack source-status coverage (`138 passed`), docs index check, whitespace check, and GitNexus detect-changes (`low`, 0 affected processes). A stale local command attempted `tests/test_source_health.py`, but that file does not exist in this checkout; current adjacent source coverage lives in `tests/test_api_knowledge.py` and `tests/test_slack_control_flow.py`.
 
+## Managed Automation Output Metadata Slice
+
+- Added `NEURA_MANAGED_AUTOMATION_OUTPUTS_ENABLED=false` and `NEURA_MANAGED_AUTOMATION_OUTPUTS_PATH=` so output artifact visibility remains explicit and default-off.
+- The managed automation inventory now counts immediate safe `*.md` artifact filenames under safe job-id directories and records only the latest file mtime. It skips symlinked directories/files, unsafe job ids, unsafe filenames, missing paths, and unavailable roots. Request-time scans are bounded by job, per-job file, and total file-check caps.
+- `/api/knowledge/status` includes `output_artifact_count` and `last_output_at` on each managed automation. `/api/knowledge/activity`, Slack `activity`, and `/intelligence` can show `managed_output` metadata rows when output visibility is enabled.
+- API, Slack, and dashboard output deliberately omit output bodies, filenames, filesystem paths, prompts, commands, tokens, secrets, provider implementation names, and raw manifest/runtime fields.
+- GitNexus impact was CRITICAL for `Settings`, HIGH for `build_intelligence_status`, MEDIUM for `ManagedAutomation`, MEDIUM for activity `_safe_words`, LOW for activity `_safe_display_text`, and LOW for `build_activity_snapshot`. The settings/status edits are additive, default-off, and metadata-only.
+- Nietzsche's initial read-only review found a high token-shaped manifest-name leak, a medium request-time output scan cap risk, and a low symlink/cap coverage gap. Fixes added token-shape rejection before raw-name humanization, a request-wide output file-check budget, and coverage for symlinked output dirs/files plus cap enforcement. Follow-up review found no blocking findings.
+- Final validation passed after review fixes: focused backend edge tests (`6 passed`), touched API/Slack suites (`141 passed`), frontend knowledge client and `/intelligence` tests (`20 passed` through Vitest), targeted Ruff format/check, targeted frontend lint, frontend production build, live metadata smoke against the local managed schedule manifest/output root, and whitespace check. A stale direct `bun test` attempt failed because Bun's built-in runner does not provide Vitest `vi.hoisted`/`vi.stubGlobal`; rerunning with `bun run test -- ...` passed.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -733,6 +744,7 @@ Parallel subagent review is required before PR:
 - MCP memory provider review completed by Gibbs; initial default-off config-safety finding was addressed and follow-up review passed.
 - Automation source-coverage review completed by James with no findings.
 - Data-map control surface review completed by Pascal; initial stale type-contract finding was addressed and follow-up review passed.
+- Managed automation output metadata review completed by Nietzsche; initial token-shape leak, request-time scan cap, and symlink/cap coverage findings were addressed, and follow-up review passed with no blocking findings.
 - Activity control surface review completed by Newton; initial user-scope visibility finding was addressed and follow-up review passed with no findings.
 - Slack automation-control review completed by Zeno; initial findings on `.env.example` documentation and admin non-owner coverage were addressed, and final follow-up review passed with no findings.
 - Managed source schedule-coverage review completed by Boole with no findings.

@@ -240,6 +240,15 @@ const activityResponse = {
       occurred_at: "2026-06-15T08:45:00Z",
       detail: "Managed source schedule last reported ok.",
     },
+    {
+      key: "output-1",
+      kind: "managed_output",
+      label: "GitHub PR comment ingest output",
+      scope: "organization",
+      status: "recorded",
+      occurred_at: "2026-06-15T08:50:00Z",
+      detail: "Scheduled intelligence has 1 metadata-only output artifact recorded.",
+    },
   ],
 };
 

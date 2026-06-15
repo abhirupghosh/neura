@@ -63,6 +63,8 @@ class ManagedAutomation:
     last_status: str | None
     last_run_at: str | None
     next_run_at: str | None
+    output_artifact_count: int
+    last_output_at: str | None
 
 
 @dataclass(frozen=True)
@@ -357,6 +359,7 @@ def _load_managed_automations(
     jobs = raw.get("jobs")
     if not isinstance(jobs, list):
         return (), _safe_timestamp(raw.get("updated_at"))
+    output_index = _managed_output_index(settings)
     automations: list[ManagedAutomation] = []
     for job in jobs:
         if not isinstance(job, dict):
@@ -365,6 +368,7 @@ def _load_managed_automations(
         name = _display_name_from_manifest(job.get("display_name"), raw_name)
         if not name:
             continue
+        output_stats = _output_stats_for_job(job, output_index)
         category = _automation_category(raw_name, name)
         source_keys = _automation_source_keys(raw_name, name)
         key = _automation_key(name)
@@ -384,10 +388,83 @@ def _load_managed_automations(
                 ),
                 last_run_at=_safe_timestamp(job.get("last_run_at")),
                 next_run_at=_safe_timestamp(job.get("next_run_at")),
+                output_artifact_count=output_stats[0],
+                last_output_at=output_stats[1],
             )
         )
     automations.sort(key=lambda item: item.name)
     return tuple(automations), _safe_timestamp(raw.get("updated_at"))
+
+
+def _managed_output_index(settings: Settings) -> dict[str, tuple[int, str | None]]:
+    if not settings.NEURA_MANAGED_AUTOMATION_OUTPUTS_ENABLED:
+        return {}
+    path_value = settings.NEURA_MANAGED_AUTOMATION_OUTPUTS_PATH.strip()
+    if not path_value:
+        return {}
+    root = Path(path_value).expanduser()
+    try:
+        resolved_root = root.resolve(strict=True)
+    except OSError:
+        return {}
+    if not resolved_root.is_dir():
+        return {}
+
+    index: dict[str, tuple[int, str | None]] = {}
+    files_checked = 0
+    try:
+        job_dirs = resolved_root.iterdir()
+    except OSError:
+        return {}
+    for job_index, job_dir in enumerate(job_dirs):
+        if job_index >= _MAX_OUTPUT_JOB_DIRS:
+            break
+        if job_dir.is_symlink() or not job_dir.is_dir():
+            continue
+        job_id = job_dir.name
+        if not _SAFE_JOB_ID_RE.fullmatch(job_id):
+            continue
+        count = 0
+        last_output_at: str | None = None
+        try:
+            output_files = job_dir.iterdir()
+        except OSError:
+            continue
+        for output_index, output_file in enumerate(output_files):
+            if (
+                output_index >= _MAX_OUTPUT_FILES_PER_JOB
+                or files_checked >= _MAX_OUTPUT_FILES_TOTAL
+            ):
+                break
+            files_checked += 1
+            if (
+                output_file.is_symlink()
+                or not output_file.is_file()
+                or not _SAFE_OUTPUT_FILE_RE.fullmatch(output_file.name)
+            ):
+                continue
+            count += 1
+            try:
+                modified_at = datetime.fromtimestamp(output_file.stat().st_mtime, UTC).isoformat()
+            except OSError:
+                continue
+            if last_output_at is None or modified_at > last_output_at:
+                last_output_at = modified_at
+        if count > 0:
+            index[job_id] = (count, last_output_at)
+        if files_checked >= _MAX_OUTPUT_FILES_TOTAL:
+            break
+    return index
+
+
+def _output_stats_for_job(
+    job: dict[str, Any],
+    output_index: dict[str, tuple[int, str | None]],
+) -> tuple[int, str | None]:
+    job_id = _string_or_none(job.get("id"))
+    if job_id is None or not _SAFE_JOB_ID_RE.fullmatch(job_id):
+        return 0, None
+    return output_index.get(job_id, (0, None))
 
 
 def _source_coverage(
@@ -505,20 +582,39 @@ def _schedule_display(job: dict[str, Any]) -> str:
 _ALLOWED_STATES = frozenset({"scheduled", "running", "paused", "disabled", "unknown"})
 _ALLOWED_LAST_STATUSES = frozenset({"ok", "failed", "warning", "skipped", "unknown"})
 _AUTOMATION_KEY_RE = re.compile(r"[^a-z0-9]+")
-_PROVIDER_COPY_RE = re.compile(r"(?i)\b(?:hermes|gbrain|company[-_ ]brain|mcp)\b")
-_UNSAFE_MANIFEST_RE = re.compile(
+_IMPLEMENTATION_COPY_RE = re.compile(
     r"(?i)\b(?:"
-    r"hermes|gbrain|company[-_ ]brain|mcp|token|secret|password|passwd|"
-    r"api[-_ ]?key|bearer|authorization|webhook|https?|slack[-_ ]?bot"
+    r"hermes|gbrain|company[-_ ]brain|brain|mcp|openai|anthropic|claude|"
+    r"codex|langfuse|modal|cursor|devin"
     r")\b"
+)
+_UNSAFE_MANIFEST_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:hermes|gbrain|company[-_ ]brain|brain|mcp|openai|anthropic|claude|"
+    r"codex|langfuse|modal|cursor|devin|token|secret|password|passwd|"
+    r"api[-_ ]?key|bearer|authorization|webhook|https?|slack[-_ ]?bot)\b|"
+    r"xox[baprs]-|gh[pousr]_|sk-proj-|/home/"
+    r")"
+)
+_SECRET_SHAPE_RE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:token|secret|password|passwd|api[-_ ]?key|bearer|authorization|webhook|"
+    r"https?|slack[-_ ]?bot)\b|"
+    r"xox[baprs]-|gh[pousr]_|sk-proj-|/home/"
+    r")"
 )
 _EVERY_SCHEDULE_RE = re.compile(r"(?i)^every\s+(\d+)\s*([smhd])$")
 _CRON_FIELD_RE = re.compile(r"^[\d*/,\-?]+$")
 _SAFE_DISPLAY_TEXT_RE = re.compile(r"^[A-Za-z0-9 .,&()+:#-]+$")
+_SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_SAFE_OUTPUT_FILE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,160}\.md$")
 _TIMESTAMP_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
     r"(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$"
 )
+_MAX_OUTPUT_JOB_DIRS = 128
+_MAX_OUTPUT_FILES_PER_JOB = 2_500
+_MAX_OUTPUT_FILES_TOTAL = 25_000
 _SOURCE_COVERAGE_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
         "key": "slack",
@@ -740,6 +836,8 @@ def _managed_automation_source_labels(
 def _display_name_from_manifest(display_name: Any, raw_name: str | None) -> str | None:
     rendered_display = _string_or_none(display_name)
     if rendered_display:
+        if _UNSAFE_MANIFEST_RE.search(rendered_display):
+            return _display_name_from_raw(raw_name)
         cleaned = _strip_provider_terms(rendered_display)
         if cleaned and _safe_manifest_text(cleaned):
             if cleaned == rendered_display:
@@ -757,7 +855,7 @@ def _display_name_from_raw(raw_name: str | None) -> str | None:
     if "nightly" in normalized and "dream" in normalized:
         return "Nightly knowledge refresh"
     if "daily" in normalized and "sync" in normalized:
-        return "Daily source refresh"
+        return "Daily Source Refresh"
     if "circleback" in normalized:
         return "Circleback incremental import"
     if "github" in normalized and "pr" in normalized:
@@ -766,6 +864,8 @@ def _display_name_from_raw(raw_name: str | None) -> str | None:
         return "Notion meeting autofill"
     if "what-did-we-get-done" in normalized:
         return "Team progress digest"
+    if _SECRET_SHAPE_RE.search(raw_name):
+        return "Managed schedule"
 
     cleaned = _strip_provider_terms(raw_name)
     if _safe_manifest_text(cleaned):
@@ -819,7 +919,7 @@ def _safe_timestamp(value: Any) -> str | None:
 
 
 def _strip_provider_terms(value: str) -> str:
-    redacted = _PROVIDER_COPY_RE.sub("", value)
+    redacted = _IMPLEMENTATION_COPY_RE.sub("", value)
     return " ".join(word for word in re.split(r"[-_\s]+", redacted) if word)
 
 

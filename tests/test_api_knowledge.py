@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from neura.config import get_settings
+from neura.intelligence import status as intelligence_status_module
 from neura.intelligence.memory_query import (
     MCPMemoryQueryProvider,
     MemoryCitation,
@@ -787,6 +789,8 @@ def test_knowledge_status_returns_neura_native_inventory(
             "last_status": "ok",
             "last_run_at": "2026-06-14T07:01:04Z",
             "next_run_at": "2026-06-15T07:00:00Z",
+            "output_artifact_count": 0,
+            "last_output_at": None,
         },
         {
             "key": "nightly-knowledge-refresh",
@@ -800,6 +804,8 @@ def test_knowledge_status_returns_neura_native_inventory(
             "last_status": "ok",
             "last_run_at": "2026-06-15T02:03:49Z",
             "next_run_at": "2026-06-16T02:00:00Z",
+            "output_artifact_count": 0,
+            "last_output_at": None,
         },
     ]
     source_coverage = {source["key"]: source for source in data["source_coverage"]}
@@ -910,6 +916,210 @@ def test_knowledge_status_returns_neura_native_inventory(
     assert "gbrain" not in response.text
     assert "TOKEN" not in response.text
     assert "cron" not in response.text.lower()
+
+
+def test_knowledge_status_counts_managed_output_artifacts_when_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    manifest_path = tmp_path / "jobs.json"
+    output_root = tmp_path / "outputs"
+    safe_output_dir = output_root / "job-safe"
+    safe_output_dir.mkdir(parents=True)
+    secret_output_dir = tmp_path / "secret-output"
+    secret_output_dir.mkdir()
+    secret_output_file = secret_output_dir / "2026-06-15_09-00-00.md"
+    secret_output_file.write_text("symlinked output must not surface")
+    linked_job_dir = output_root / "job-link"
+    linked_job_dir.symlink_to(secret_output_dir, target_is_directory=True)
+    first_output = safe_output_dir / "2026-06-15_07-00-00.md"
+    second_output = safe_output_dir / "2026-06-15_08-00-00.md"
+    linked_output = safe_output_dir / "2026-06-15_09-00-00.md"
+    unsafe_output = safe_output_dir / "token.txt"
+    first_output.write_text("raw output must not surface")
+    second_output.write_text("newer raw output must not surface")
+    linked_output.symlink_to(secret_output_file)
+    unsafe_output.write_text("ignored raw output must not surface")
+    first_mtime = datetime(2026, 6, 15, 7, 0, tzinfo=UTC).timestamp()
+    second_mtime = datetime(2026, 6, 15, 8, 0, tzinfo=UTC).timestamp()
+    os.utime(first_output, (first_mtime, first_mtime))
+    os.utime(second_output, (second_mtime, second_mtime))
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "id": "job-safe",
+                        "name": "github-pr-comment-ingest",
+                        "display_name": "GitHub PR comment ingest",
+                        "schedule_display": "every 15m",
+                        "enabled": True,
+                        "state": "scheduled",
+                        "last_status": "ok",
+                        "last_run_at": "2026-06-15T08:45:00Z",
+                    },
+                    {
+                        "id": "job-link",
+                        "name": "slack-approval-poll",
+                        "schedule_display": "every 15m",
+                        "enabled": True,
+                        "state": "scheduled",
+                    },
+                    {
+                        "id": "../unsafe",
+                        "name": "notion-product-meetings-autofill",
+                        "schedule_display": "every 15m",
+                        "enabled": True,
+                        "state": "scheduled",
+                    },
+                ]
+            }
+        )
+    )
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATION_OUTPUTS_PATH", str(output_root))
+    get_settings.cache_clear()
+
+    response = _client().get("/api/knowledge/status", headers=AUTH_HEADER)
+
+    assert response.status_code == 200
+    disabled_data = response.json()
+    disabled_automations = {item["key"]: item for item in disabled_data["managed_automations"]}
+    assert disabled_automations["github-pr-comment-ingest"]["output_artifact_count"] == 0
+    assert disabled_automations["github-pr-comment-ingest"]["last_output_at"] is None
+
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATION_OUTPUTS_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client().get("/api/knowledge/status", headers=AUTH_HEADER)
+
+    assert response.status_code == 200
+    data = response.json()
+    automations = {item["key"]: item for item in data["managed_automations"]}
+    github = automations["github-pr-comment-ingest"]
+    assert github["output_artifact_count"] == 2
+    assert github["last_output_at"] == "2026-06-15T08:00:00+00:00"
+    assert automations["slack-approval-poll"]["output_artifact_count"] == 0
+    assert automations["notion-meeting-autofill"]["output_artifact_count"] == 0
+    forbidden = (
+        str(output_root),
+        str(secret_output_dir),
+        "2026-06-15_08-00-00.md",
+        "2026-06-15_09-00-00.md",
+        "raw output must not surface",
+        "newer raw output must not surface",
+        "symlinked output must not surface",
+        "ignored raw output must not surface",
+        "token.txt",
+        "../unsafe",
+    )
+    for term in forbidden:
+        assert term not in response.text
+
+
+def test_knowledge_status_bounds_managed_output_artifact_scan(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    manifest_path = tmp_path / "jobs.json"
+    output_root = tmp_path / "outputs"
+    safe_output_dir = output_root / "job-cap"
+    safe_output_dir.mkdir(parents=True)
+    for index in range(3):
+        output_file = safe_output_dir / f"2026-06-15_08-0{index}-00.md"
+        output_file.write_text(f"capped output body {index} must not surface")
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "id": "job-cap",
+                        "name": "github-pr-comment-ingest",
+                        "display_name": "GitHub PR comment ingest",
+                        "schedule_display": "every 15m",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr(intelligence_status_module, "_MAX_OUTPUT_FILES_TOTAL", 2)
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATION_OUTPUTS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATION_OUTPUTS_PATH", str(output_root))
+    get_settings.cache_clear()
+
+    response = _client().get("/api/knowledge/status", headers=AUTH_HEADER)
+
+    assert response.status_code == 200
+    automations = {item["key"]: item for item in response.json()["managed_automations"]}
+    assert automations["github-pr-comment-ingest"]["output_artifact_count"] == 2
+    assert "capped output body" not in response.text
+
+
+def test_knowledge_status_rejects_token_shaped_manifest_names(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "updated_at": "xoxb-1234567890-hidden",
+                "jobs": [
+                    {
+                        "id": "job-token",
+                        "name": "ghp_123456789abcdefghi",
+                        "display_name": "sk-proj-hidden-openai",
+                        "schedule_display": "every 15m",
+                        "enabled": True,
+                        "state": "scheduled",
+                        "last_status": "ok",
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    get_settings.cache_clear()
+
+    response = _client().get("/api/knowledge/status", headers=AUTH_HEADER)
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["managed_automations_updated_at"] is None
+    assert data["managed_automations"] == [
+        {
+            "key": "managed-schedule",
+            "name": "Managed schedule",
+            "category": "automation",
+            "source_keys": [],
+            "source_labels": [],
+            "schedule": "every 15m",
+            "enabled": True,
+            "state": "scheduled",
+            "last_status": "ok",
+            "last_run_at": None,
+            "next_run_at": None,
+            "output_artifact_count": 0,
+            "last_output_at": None,
+        }
+    ]
+    forbidden = (
+        "ghp_123456789abcdefghi",
+        "Ghp 123456789abcdefghi",
+        "sk-proj",
+        "Sk Proj",
+        "xoxb",
+        "openai",
+        "Openai",
+    )
+    for term in forbidden:
+        assert term not in response.text
 
 
 def test_knowledge_sources_returns_metadata_only(
@@ -2586,7 +2796,7 @@ def test_knowledge_activity_returns_metadata_only(
                 {
                     "id": "run-secret",
                     "automation_id": "auto-1",
-                    "automation_name": "/home/abhirup/neura daily sync",
+                    "automation_name": "OpenAI Claude daily digest",
                     "kind": "notion_daily_digest",
                     "scope": "org",
                     "status": "succeeded",
@@ -2623,11 +2833,19 @@ def test_knowledge_activity_returns_metadata_only(
             ]
 
     manifest_path = tmp_path / "jobs.json"
+    output_root = tmp_path / "outputs"
+    safe_output_dir = output_root / "job-safe"
+    safe_output_dir.mkdir(parents=True)
+    output_file = safe_output_dir / "2026-06-15_08-50-00.md"
+    output_file.write_text("managed output body must not surface")
+    output_mtime = datetime(2026, 6, 15, 8, 50, tzinfo=UTC).timestamp()
+    os.utime(output_file, (output_mtime, output_mtime))
     manifest_path.write_text(
         json.dumps(
             {
                 "jobs": [
                     {
+                        "id": "job-safe",
                         "name": "github-pr-comment-ingest",
                         "display_name": "GitHub PR comment ingest",
                         "schedule_display": "every 15m",
@@ -2649,6 +2867,8 @@ def test_knowledge_activity_returns_metadata_only(
         )
     )
     monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATION_OUTPUTS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATION_OUTPUTS_PATH", str(output_root))
     monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
     get_settings.cache_clear()
     ctx = SimpleNamespace(
@@ -2667,6 +2887,7 @@ def test_knowledge_activity_returns_metadata_only(
     assert data["unavailable"] == []
     assert [item["kind"] for item in data["items"]] == [
         "control_event",
+        "managed_output",
         "managed_schedule",
         "automation_run",
         "source_event",
@@ -2674,19 +2895,29 @@ def test_knowledge_activity_returns_metadata_only(
     assert data["items"][0]["label"] == "Source refresh control"
     assert data["items"][0]["scope"] == "user"
     assert data["items"][0]["status"] == "responded"
-    assert data["items"][1]["label"] == "GitHub PR comment ingest schedule"
+    assert data["items"][1]["label"] == "GitHub PR comment ingest output"
     assert data["items"][1]["scope"] == "organization"
-    assert data["items"][1]["status"] == "ok"
-    assert data["items"][1]["occurred_at"] == "2026-06-15T08:45:00Z"
-    assert data["items"][1]["detail"] == "Managed source schedule last reported ok."
-    assert data["items"][2]["label"] == "Notion Daily Digest run"
+    assert data["items"][1]["status"] == "recorded"
+    assert data["items"][1]["occurred_at"] == "2026-06-15T08:50:00+00:00"
+    assert (
+        data["items"][1]["detail"]
+        == "Scheduled intelligence has 1 metadata-only output artifact recorded."
+    )
+    assert data["items"][2]["label"] == "GitHub PR comment ingest schedule"
     assert data["items"][2]["scope"] == "organization"
-    assert data["items"][2]["status"] == "succeeded"
-    assert data["items"][3]["label"] == "GitHub Pull Request Review"
-    assert data["items"][3]["status"] == "processed"
+    assert data["items"][2]["status"] == "ok"
+    assert data["items"][2]["occurred_at"] == "2026-06-15T08:45:00Z"
+    assert data["items"][2]["detail"] == "Managed source schedule last reported ok."
+    assert data["items"][3]["label"] == "Notion Daily Digest run"
+    assert data["items"][3]["scope"] == "organization"
+    assert data["items"][3]["status"] == "succeeded"
+    assert data["items"][4]["label"] == "GitHub Pull Request Review"
+    assert data["items"][4]["status"] == "processed"
     forbidden = (
         "Hermes",
         "Gbrain",
+        "OpenAI",
+        "Claude",
         "TOKEN",
         "ghp_123456789abcdefghi",
         "https://secret.example",
@@ -2705,6 +2936,9 @@ def test_knowledge_activity_returns_metadata_only(
         "python ingest.py",
         "--token",
         "hidden-job",
+        str(output_root),
+        "2026-06-15_08-50-00.md",
+        "managed output body must not surface",
     )
     for term in forbidden:
         assert term not in response.text
@@ -2743,7 +2977,7 @@ def test_knowledge_status_sanitizes_all_manifest_response_fields(
                     {
                         "id": "hermes-secret-id",
                         "name": "github-pr-comments-ingest",
-                        "display_name": "Hermes Gbrain TOKEN should-not-surface",
+                        "display_name": "OpenAI Claude Modal Langfuse should-not-surface",
                         "schedule_display": "TOKEN=abc /home/abhirup/.hermes/run",
                         "enabled": True,
                         "state": "scheduled",
@@ -2779,6 +3013,8 @@ def test_knowledge_status_sanitizes_all_manifest_response_fields(
             "last_status": "unknown",
             "last_run_at": None,
             "next_run_at": None,
+            "output_artifact_count": 0,
+            "last_output_at": None,
         }
     ]
     source_coverage = {source["key"]: source for source in data["source_coverage"]}
@@ -2787,8 +3023,16 @@ def test_knowledge_status_sanitizes_all_manifest_response_fields(
     forbidden = (
         "Hermes",
         "Gbrain",
+        "OpenAI",
+        "Claude",
+        "Modal",
+        "Langfuse",
         "hermes",
         "gbrain",
+        "openai",
+        "claude",
+        "modal",
+        "langfuse",
         "TOKEN",
         "secret",
         "/home/abhirup",

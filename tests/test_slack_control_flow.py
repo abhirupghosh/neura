@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -2742,11 +2743,19 @@ async def test_execute_renders_neura_activity(
 
     monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
     manifest_path = tmp_path / "jobs.json"
+    output_root = tmp_path / "outputs"
+    safe_output_dir = output_root / "job-safe"
+    safe_output_dir.mkdir(parents=True)
+    output_file = safe_output_dir / "2026-06-15_08-50-00.md"
+    output_file.write_text("managed output body must not surface")
+    output_mtime = datetime(2026, 6, 15, 8, 50, tzinfo=UTC).timestamp()
+    os.utime(output_file, (output_mtime, output_mtime))
     manifest_path.write_text(
         json.dumps(
             {
                 "jobs": [
                     {
+                        "id": "job-safe",
                         "name": "github-pr-comment-ingest",
                         "display_name": "GitHub PR comment ingest",
                         "schedule_display": "every 15m",
@@ -2767,6 +2776,8 @@ async def test_execute_renders_neura_activity(
             NEURA_INTELLIGENCE_ENABLED=True,
             NEURA_SLACK_CONTROL_ENABLED=True,
             NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH=str(manifest_path),
+            NEURA_MANAGED_AUTOMATION_OUTPUTS_ENABLED=True,
+            NEURA_MANAGED_AUTOMATION_OUTPUTS_PATH=str(output_root),
         )
     )
 
@@ -2783,6 +2794,8 @@ async def test_execute_renders_neura_activity(
     assert result.success is True
     text = slack_client.post_message.await_args.kwargs["text"]
     assert "*Neura activity*" in text
+    assert "GitHub PR comment ingest output: recorded" in text
+    assert "metadata-only output artifact recorded" in text
     assert "GitHub PR comment ingest schedule: ok" in text
     assert "Notion Daily Digest run: succeeded" in text
     assert "GitHub Pull Request Review: processed" in text
@@ -2793,6 +2806,9 @@ async def test_execute_renders_neura_activity(
     assert "/home/abhirup" not in text
     assert "must-not-surface" not in text
     assert "python ingest.py" not in text
+    assert str(output_root) not in text
+    assert "2026-06-15_08-50-00.md" not in text
+    assert "managed output body must not surface" not in text
 
 
 async def test_execute_automation_action_reports_disabled_when_flag_is_off(

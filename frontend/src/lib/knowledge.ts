@@ -27,6 +27,8 @@ export interface ManagedAutomationResponse {
   last_status: string | null;
   last_run_at: string | null;
   next_run_at: string | null;
+  output_artifact_count: number;
+  last_output_at: string | null;
 }
 
 export interface SourceCoverageResponse {
@@ -130,7 +132,12 @@ export interface AutomationControlResponse {
 
 export interface ActivityItemResponse {
   key: string;
-  kind: "source_event" | "automation_run" | "control_event" | "managed_schedule";
+  kind:
+    | "source_event"
+    | "automation_run"
+    | "control_event"
+    | "managed_schedule"
+    | "managed_output";
   label: string;
   scope: CapabilityScope;
   status: string;

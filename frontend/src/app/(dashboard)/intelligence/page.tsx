@@ -875,6 +875,7 @@ function ActivityPanel({
 }
 
 function activityStatusTone(item: ActivityItemResponse): StatusTone | undefined {
+  if (item.kind === "managed_output" && item.status === "recorded") return "success";
   if (item.kind !== "managed_schedule") return undefined;
   if (item.status === "ok") return "success";
   if (item.status === "warning") return "warning";

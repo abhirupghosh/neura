@@ -12,7 +12,13 @@ from neura.config import Settings
 from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.intelligence.status import ManagedAutomation, build_intelligence_status
 
-ActivityKind = Literal["source_event", "automation_run", "control_event", "managed_schedule"]
+ActivityKind = Literal[
+    "source_event",
+    "automation_run",
+    "control_event",
+    "managed_schedule",
+    "managed_output",
+]
 ActivityScope = Literal["organization", "user", "workspace"]
 
 
@@ -79,10 +85,19 @@ async def build_activity_snapshot(
     if control_unavailable:
         unavailable.append(control_unavailable)
 
+    managed_automations = _managed_automations(
+        settings=settings,
+        context=context,
+    )
     items.extend(
         _managed_schedule_items(
-            settings=settings,
-            context=context,
+            managed_automations=managed_automations,
+            limit=bounded_limit,
+        )
+    )
+    items.extend(
+        _managed_output_items(
+            managed_automations=managed_automations,
             limit=bounded_limit,
         )
     )
@@ -146,22 +161,45 @@ async def _control_event_items(
     return [_control_event_item(row) for row in rows[:limit]], None
 
 
-def _managed_schedule_items(
+def _managed_automations(
     *,
     settings: Settings | None,
     context: Any | None,
-    limit: int,
-) -> list[ActivityItem]:
-    if settings is None or limit <= 0:
-        return []
+) -> tuple[ManagedAutomation, ...]:
+    if settings is None:
+        return ()
     try:
         status = build_intelligence_status(settings=settings, context=context)
     except Exception:
+        return ()
+    return status.managed_automations
+
+
+def _managed_schedule_items(
+    *,
+    managed_automations: tuple[ManagedAutomation, ...],
+    limit: int,
+) -> list[ActivityItem]:
+    if limit <= 0:
         return []
     return [
         _managed_schedule_item(automation)
-        for automation in status.managed_automations
+        for automation in managed_automations
         if automation.last_run_at
+    ][:limit]
+
+
+def _managed_output_items(
+    *,
+    managed_automations: tuple[ManagedAutomation, ...],
+    limit: int,
+) -> list[ActivityItem]:
+    if limit <= 0:
+        return []
+    return [
+        _managed_output_item(automation)
+        for automation in managed_automations
+        if automation.output_artifact_count > 0 and automation.last_output_at
     ][:limit]
 
 
@@ -231,6 +269,22 @@ def _managed_schedule_item(automation: ManagedAutomation) -> ActivityItem:
         status=status,
         occurred_at=automation.last_run_at,
         detail=f"{category_label} last reported {_status_phrase(status)}.",
+    )
+
+
+def _managed_output_item(automation: ManagedAutomation) -> ActivityItem:
+    artifact_label = "artifact" if automation.output_artifact_count == 1 else "artifacts"
+    return ActivityItem(
+        key=_activity_key("output", f"{automation.key}:{automation.last_output_at}"),
+        kind="managed_output",
+        label=f"{_automation_label(automation.name, automation.category)} output",
+        scope="organization",
+        status="recorded",
+        occurred_at=automation.last_output_at,
+        detail=(
+            f"Scheduled intelligence has {automation.output_artifact_count} "
+            f"metadata-only output {artifact_label} recorded."
+        ),
     )
 
 
@@ -427,7 +481,8 @@ _CONTROL_STATUSES = frozenset({"responded", "denied", "failed", "unavailable"})
 _MANAGED_SCHEDULE_STATUSES = frozenset({"ok", "failed", "warning", "skipped", "unknown"})
 _UNSAFE_COPY_RE = re.compile(
     r"(?i)(?:"
-    r"\b(?:hermes|gbrain|company[-_ ]brain|token|secret|password|passwd|"
+    r"\b(?:hermes|gbrain|company[-_ ]brain|brain|mcp|openai|anthropic|claude|"
+    r"codex|langfuse|modal|cursor|devin|token|secret|password|passwd|"
     r"api[-_ ]?key|bearer|authorization|webhook|https?)\b|"
     r"xox[baprs]-|gh[pousr]_|sk-proj-|/home/"
     r")"

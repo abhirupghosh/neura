@@ -105,6 +105,8 @@ class ManagedAutomationResponse(BaseModel):
     last_status: str | None = None
     last_run_at: str | None = None
     next_run_at: str | None = None
+    output_artifact_count: int = 0
+    last_output_at: str | None = None
 
 
 class SourceCoverageResponse(BaseModel):
@@ -150,7 +152,13 @@ class DataSurfaceResponse(BaseModel):
 
 class ActivityItemResponse(BaseModel):
     key: str
-    kind: Literal["source_event", "automation_run", "control_event", "managed_schedule"]
+    kind: Literal[
+        "source_event",
+        "automation_run",
+        "control_event",
+        "managed_schedule",
+        "managed_output",
+    ]
     label: str
     scope: Literal["organization", "user", "workspace"]
     status: str
@@ -428,6 +436,8 @@ async def get_knowledge_status(request: Request) -> KnowledgeStatusResponse:
                 last_status=automation.last_status,
                 last_run_at=automation.last_run_at,
                 next_run_at=automation.next_run_at,
+                output_artifact_count=automation.output_artifact_count,
+                last_output_at=automation.last_output_at,
             )
             for automation in status.managed_automations
         ],
