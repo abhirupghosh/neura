@@ -1,8 +1,22 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Page, type Request, type Route } from "@playwright/test";
 
 const baseURL = process.env.E2E_BASE_URL || "https://localhost:7893";
 const forbiddenImplementationCopy =
   /\b(?:Hermes|Gbrain|company[-_ ]?brain|MCP|Langfuse|Modal|OpenAI|Anthropic|Claude|Codex)\b|\/home\/|sk-proj-[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+|xox[baprs]-[A-Za-z0-9-]+|\bBearer\s+[A-Za-z0-9._-]+|\bapi[-_ ]?key\b|\b(?:secret|password|passwd)\s*[:=]/i;
+const expectedKnowledgeRequests = [
+  "GET /status",
+  "GET /sources",
+  "GET /store",
+  "GET /activity",
+  "GET /conversations",
+  "GET /reasoning",
+  "GET /briefs",
+  "GET /review",
+  "GET /schedules",
+  "POST /sources/refresh",
+  "POST /memory/query",
+  "POST /automations/auto-daily-source-refresh/control",
+];
 
 async function authenticate(page: Page) {
   await page.context().addCookies([
@@ -36,11 +50,23 @@ async function authenticate(page: Page) {
 }
 
 async function mockKnowledgeApi(page: Page) {
+  const seenRequests = new Set<string>();
+  const unexpectedRequests: string[] = [];
+  const invalidRequests: string[] = [];
+  const expectedRequestSet = new Set(expectedKnowledgeRequests);
+
   await page.route("**/api/proxy/knowledge/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname.split("/api/proxy/knowledge")[1] || "/";
     const method = request.method();
+    const requestKey = `${method} ${path}`;
+    seenRequests.add(requestKey);
+    if (!expectedRequestSet.has(requestKey)) {
+      unexpectedRequests.push(requestKey);
+      await route.fulfill({ status: 500, body: "Unexpected knowledge request" });
+      return;
+    }
 
     if (method === "GET" && path === "/status") {
       await fulfillJson(route, statusResponse);
@@ -94,15 +120,18 @@ async function mockKnowledgeApi(page: Page) {
       });
       return;
     }
-    if (
-      method === "POST" &&
-      path.startsWith("/sources/") &&
-      path.endsWith("/refresh")
-    ) {
-      await fulfillJson(route, refreshQueued(path.split("/")[2] || "knowledge"));
-      return;
-    }
     if (method === "POST" && path === "/memory/query") {
+      const body = readJsonBody(request);
+      const isValid =
+        isRecord(body) &&
+        body.question === "What source ownership decision did we make?" &&
+        body.scope === "user" &&
+        body.limit === 5;
+      if (!isValid) {
+        invalidRequests.push(`POST /memory/query ${JSON.stringify(body)}`);
+        await route.fulfill({ status: 400, body: "Invalid memory query body" });
+        return;
+      }
       await fulfillJson(route, {
         status: "ready",
         answer: "Neura found the latest source ownership decision.",
@@ -122,21 +151,28 @@ async function mockKnowledgeApi(page: Page) {
     }
     if (
       method === "POST" &&
-      path.startsWith("/automations/") &&
-      path.endsWith("/control")
+      path === "/automations/auto-daily-source-refresh/control"
     ) {
+      const body = readJsonBody(request);
+      if (!isRecord(body) || body.action !== "run") {
+        invalidRequests.push(`${requestKey} ${JSON.stringify(body)}`);
+        await route.fulfill({ status: 400, body: "Invalid automation control body" });
+        return;
+      }
       await fulfillJson(route, {
         status: "queued",
         action: "run",
-        automation_id: decodeURIComponent(path.split("/")[2] || ""),
+        automation_id: "auto-daily-source-refresh",
         run_id: "run-fixture",
         enqueued: true,
       });
       return;
     }
 
-    await route.fulfill({ status: 404, body: "" });
+    await route.fulfill({ status: 500, body: "Unexpected knowledge request" });
   });
+
+  return { invalidRequests, seenRequests, unexpectedRequests };
 }
 
 async function fulfillJson(route: Route, body: unknown) {
@@ -155,6 +191,18 @@ function refreshQueued(sourceKey: string) {
     run_id: `run-${sourceKey}`,
     enqueued: true,
   };
+}
+
+function readJsonBody(request: Request): unknown {
+  try {
+    return request.postDataJSON();
+  } catch {
+    return null;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
 
 const statusResponse = {
@@ -470,8 +518,18 @@ const schedulesResponse = {
 test("renders unified intelligence and control surfaces without implementation copy", async ({
   page,
 }) => {
+  const browserErrors: string[] = [];
+  page.on("pageerror", (error) => {
+    browserErrors.push(error.message);
+  });
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      browserErrors.push(message.text());
+    }
+  });
+
   await authenticate(page);
-  await mockKnowledgeApi(page);
+  const knowledgeApi = await mockKnowledgeApi(page);
 
   await page.goto("/intelligence");
 
@@ -516,6 +574,14 @@ test("renders unified intelligence and control surfaces without implementation c
     "Refresh queued",
   );
 
+  await page
+    .getByTestId("schedule-ownership-panel")
+    .getByRole("button", { name: "Run" })
+    .click();
+  await expect(page.getByTestId("schedule-ownership-panel")).toContainText(
+    "Run queued",
+  );
+
   await main
     .getByPlaceholder("Ask a memory question")
     .fill("What source ownership decision did we make?");
@@ -526,4 +592,13 @@ test("renders unified intelligence and control surfaces without implementation c
   await expect(page.getByTestId("memory-panel")).toContainText("Source ownership note");
 
   await expect(page.locator("body")).not.toContainText(forbiddenImplementationCopy);
+  expect(Array.from(knowledgeApi.seenRequests).sort()).toEqual(
+    [...expectedKnowledgeRequests].sort(),
+  );
+  for (const request of expectedKnowledgeRequests) {
+    expect(knowledgeApi.seenRequests).toContain(request);
+  }
+  expect(knowledgeApi.unexpectedRequests).toEqual([]);
+  expect(knowledgeApi.invalidRequests).toEqual([]);
+  expect(browserErrors).toEqual([]);
 });

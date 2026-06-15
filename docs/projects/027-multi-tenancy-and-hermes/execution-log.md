@@ -222,6 +222,7 @@ Goal statement:
 | 2026-06-15 | Subagent Kuhn | Complete | Follow-up review passed with no findings. Kuhn verified the explicit-source hard gate, API/Slack/web key alignment, metadata-only Slack output, and the new negative coverage. Residual risk is limited to heuristic fallback for automation rows that omit explicit source metadata. |
 | 2026-06-15 | Main orchestrator | Complete | Rebuilt the GitNexus graph at current commit `d7c2d4e`; `node .gitnexus/run.cjs analyze` reported `35,443 nodes`, `62,593 edges`, `1,131 clusters`, and `300 flows`, and `status` then reported the index up to date. |
 | 2026-06-15 | Main orchestrator | Complete | Added a browser-level `/intelligence` E2E smoke with mocked Neura knowledge endpoints plus default-preserving Playwright config overrides for system Chromium and video-off runs on this VM. Heisenberg's initial review found an over-narrow provider/secret guard and overstated scope wording; both were addressed, and follow-up review passed with no blocking findings. |
+| 2026-06-15 | Main orchestrator | Complete | Hardened the `/intelligence` E2E smoke so it fails on page/console errors, fails closed on unexpected knowledge API requests, asserts the exact expected knowledge/status/activity/control endpoint set is hit, validates memory-query and schedule-run POST bodies, and covers the schedule-run control path. Carson's initial review found broad handler and POST-body validation gaps; both were addressed, and follow-up review passed with no blocking findings. |
 
 ## First Vertical Slice Candidate
 
@@ -741,6 +742,7 @@ The first slice should prove the integration shape without duplicating source in
 - Added `frontend/e2e/intelligence-page.spec.ts`, a deterministic Playwright smoke that authenticates through the existing `better-auth.session_token` middleware bypass and mocks `/api/proxy/knowledge/*`.
 - The smoke covers the unified Neura surface with scoped fixture data and no live integrations: source and knowledge inventory, Slack conversation/review/memory metadata, reasoning context, managed schedule/output activity, all-source refresh controls, and the memory-question flow.
 - Product-facing browser assertions scan the rendered page shell for implementation/provider copy and concrete secret/path/token-shaped values while allowing legitimate product terms such as reasoning tokens.
+- The smoke now records the mocked knowledge endpoint ledger, fails on unexpected knowledge requests, asserts the exact expected GET/POST status/activity/control endpoint set was reached, validates memory-query and schedule-run POST bodies, covers the schedule-run control path, and fails on browser page errors or console errors.
 - `frontend/playwright.config.ts` now accepts `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` and `E2E_RECORD_VIDEO=off` for unsupported local browser-cache environments. Defaults remain unchanged: bundled Chromium and video-on.
 - Validation passed: `bun run lint -- e2e/intelligence-page.spec.ts playwright.config.ts` and `E2E_BASE_URL=http://127.0.0.1:7891 PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium-browser E2E_RECORD_VIDEO=off bunx playwright test e2e/intelligence-page.spec.ts --config playwright.config.ts --project=chromium` (`1 passed`).
 
@@ -793,6 +795,7 @@ Parallel subagent review is required before PR:
 - Observed Cron Source Refresh Control review completed by Kuhn. Initial explicit-source matching blocker was addressed by making explicit source metadata authoritative before heuristic source matching, and follow-up review passed with no findings.
 - Circleback Meeting Source-Parity review completed by Beauvoir. Initial raw-content sanitizer bypass and duplicate-participant findings were addressed, and follow-up review passed with no findings.
 - Web Intelligence Browser Smoke review completed by Heisenberg. Initial provider/secret guard and execution-log wording findings were addressed, and follow-up review passed with no blocking findings.
+- Web Intelligence Browser Smoke hardening review completed by Carson. Initial broad-route and POST-body validation findings were addressed, and follow-up review passed with no blocking findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.
