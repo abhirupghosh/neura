@@ -139,6 +139,14 @@ def build_intelligence_status(
             detail="User-specific chat context stays keyed to the Neura user.",
         ),
         IntelligenceCapability(
+            key="memory_answers",
+            label="Memory answers",
+            scope="user",
+            status=_memory_query_status(settings=settings, context=context),
+            signals=("personal context", "source citations", "scoped answers"),
+            detail="Neura can answer scoped memory questions when the memory provider is enabled.",
+        ),
+        IntelligenceCapability(
             key="review_queue",
             label="Review queue",
             scope="user",
@@ -178,6 +186,7 @@ def build_intelligence_status(
         flags={
             "intelligence": settings.NEURA_INTELLIGENCE_ENABLED,
             "slack_control": settings.NEURA_SLACK_CONTROL_ENABLED,
+            "memory_query": settings.NEURA_MEMORY_QUERY_ENABLED,
             "automations": settings.AUTOMATIONS_ENABLED,
             "source_polling": settings.PHASE1_POLLING_ENABLED,
         },
@@ -223,6 +232,16 @@ def _automation_status(
     if not settings.AUTOMATIONS_ENABLED:
         return "disabled"
     return "available"
+
+
+def _memory_query_status(*, settings: Settings, context: Any | None) -> CapabilityStatus:
+    if not settings.NEURA_MEMORY_QUERY_ENABLED:
+        return "disabled"
+    if _has(context, "memory_query_service"):
+        return "ready"
+    if _has(context, "mcp_manager") or _has(context, "memory_store"):
+        return "available"
+    return "not_configured"
 
 
 def _automation_detail(managed_automations: tuple[ManagedAutomation, ...]) -> str:

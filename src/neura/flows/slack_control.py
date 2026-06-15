@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -11,12 +12,31 @@ import structlog
 from neura.config import Settings, get_settings
 from neura.events.normalized import NormalizedEvent
 from neura.flows.base import FlowDefinition, FlowResult
-from neura.intelligence.slack_control import parse_control_command, render_control_response
+from neura.intelligence.memory_query import (
+    MEMORY_QUERY_TIMEOUT_SECONDS,
+    MemoryQueryError,
+    MemoryQueryRequest,
+    sanitize_memory_query_result,
+    unavailable_memory_result,
+)
+from neura.intelligence.slack_control import (
+    parse_control_command,
+    parse_memory_query,
+    render_control_response,
+    render_memory_query_response,
+)
 from neura.intelligence.status import build_intelligence_status
 
 logger = structlog.get_logger(__name__)
 
-SlackControlIntent = Literal["help", "status", "sources", "memory", "automations"]
+SlackControlIntent = Literal[
+    "help",
+    "status",
+    "sources",
+    "memory",
+    "automations",
+    "memory_query",
+]
 
 
 @dataclass(frozen=True)
@@ -25,6 +45,7 @@ class SlackControlCommand:
 
     intent: SlackControlIntent
     raw_text: str
+    question: str | None = None
 
 
 def parse_slack_control_command(text: str) -> SlackControlCommand | None:
@@ -34,6 +55,9 @@ def parse_slack_control_command(text: str) -> SlackControlCommand | None:
     existing Slack chat flow instead of being misclassified as control input.
     """
     raw_text = text.strip()
+    memory_query = parse_memory_query(raw_text)
+    if memory_query is not None:
+        return SlackControlCommand("memory_query", raw_text, memory_query.question)
     intent = parse_control_command(raw_text)
     return SlackControlCommand(intent, raw_text) if intent is not None else None
 
@@ -87,15 +111,30 @@ class SlackControlFlow(FlowDefinition):
                 "Slack client/channel/thread unavailable",
             )
 
-        email = await _resolve_authorized_user_email(
+        authorized_user = await _resolve_authorized_user(
             str(payload.get("user") or ""),
             context=context,
             settings=settings,
         )
-        if email is None:
+        if authorized_user is None:
             response = "I can only run Neura control commands for connected Neura users."
             await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
             return FlowResult(False, response, time.monotonic() - start, "Unauthorized")
+
+        if command.intent == "memory_query":
+            response = await _run_memory_query_command(
+                command,
+                authorized_user=authorized_user,
+                context=context,
+                settings=settings,
+            )
+            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            logger.info(
+                "slack_control.memory_query_executed",
+                channel=channel,
+                slack_user=payload.get("user"),
+            )
+            return FlowResult(True, response, time.monotonic() - start)
 
         status = build_intelligence_status(settings=settings, context=context)
         response = render_control_response(command.intent, status)
@@ -109,12 +148,18 @@ class SlackControlFlow(FlowDefinition):
         return FlowResult(True, response, time.monotonic() - start)
 
 
-async def _resolve_authorized_user_email(
+@dataclass(frozen=True)
+class AuthorizedSlackUser:
+    email: str
+    user_id: str
+
+
+async def _resolve_authorized_user(
     slack_user_id: str,
     *,
     context: dict[str, Any],
     settings: Settings,
-) -> str | None:
+) -> AuthorizedSlackUser | None:
     email = await _resolve_slack_user_email(slack_user_id)
     if not _email_allowed(email, settings):
         return None
@@ -128,7 +173,41 @@ async def _resolve_authorized_user_email(
         return None
     if user is None or not _user_is_active(user):
         return None
-    return email
+    user_id = _user_id(user)
+    if user_id is None:
+        return None
+    return AuthorizedSlackUser(email=email or "", user_id=user_id)
+
+
+async def _run_memory_query_command(
+    command: SlackControlCommand,
+    *,
+    authorized_user: AuthorizedSlackUser,
+    context: dict[str, Any],
+    settings: Settings,
+) -> str:
+    if not settings.NEURA_MEMORY_QUERY_ENABLED:
+        return "Memory answers are not enabled in this environment."
+    service = context.get("memory_query_service")
+    if service is None:
+        return "Memory answers are not configured yet."
+    query = MemoryQueryRequest(
+        question=command.question or "",
+        scope="user",
+        owner_user_id=authorized_user.user_id,
+        actor_user_id=authorized_user.user_id,
+        limit=5,
+    )
+    try:
+        result = await asyncio.wait_for(
+            service.query(query),
+            timeout=MEMORY_QUERY_TIMEOUT_SECONDS,
+        )
+    except (MemoryQueryError, TimeoutError):
+        result = unavailable_memory_result("user")
+    except Exception:
+        result = unavailable_memory_result("user")
+    return render_memory_query_response(sanitize_memory_query_result(result))
 
 
 async def _resolve_slack_user_email(slack_user_id: str) -> str | None:
@@ -159,3 +238,8 @@ def _user_is_active(user: Any) -> bool:
     if isinstance(user, dict):
         return bool(user.get("is_active", True))
     return bool(getattr(user, "is_active", True))
+
+
+def _user_id(user: Any) -> str | None:
+    value = user.get("id") if isinstance(user, dict) else getattr(user, "id", None)
+    return str(value) if value else None

@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     SLACK_USER_MAP: str = ""  # JSON: Slack IDs to emails or [canonical, ...aliases]
     NEURA_INTELLIGENCE_ENABLED: bool = False
     NEURA_SLACK_CONTROL_ENABLED: bool = False
+    NEURA_MEMORY_QUERY_ENABLED: bool = False
     NEURA_SLACK_CONTROL_ALLOWED_EMAIL_DOMAINS: str = "abhirupghosh.com"
     NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH: str = ""
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -10,6 +11,7 @@ import pytest
 from neura.config import Settings
 from neura.flows.base import NormalizedEvent
 from neura.flows.slack_control import SlackControlFlow, parse_slack_control_command
+from neura.intelligence.memory_query import MemoryCitation, MemoryQueryRequest, MemoryQueryResult
 from neura.router.registry import FlowRegistry
 from neura.router.router import EventRouter
 
@@ -31,6 +33,32 @@ class FakeUserRepo:
     async def get_by_email(self, email: str) -> FakeUser | None:
         assert email == "person@abhirupghosh.com"
         return self.user
+
+
+class FakeMemoryQueryService:
+    def __init__(
+        self,
+        result: MemoryQueryResult | None = None,
+        *,
+        fail: bool = False,
+        slow: bool = False,
+    ) -> None:
+        self.result = result
+        self.fail = fail
+        self.slow = slow
+        self.request: MemoryQueryRequest | None = None
+
+    async def query(self, request: MemoryQueryRequest) -> MemoryQueryResult:
+        self.request = request
+        if self.slow:
+            await asyncio.sleep(1)
+        if self.fail:
+            raise RuntimeError("provider failed with Hermes TOKEN")
+        return self.result or MemoryQueryResult(
+            status="ready",
+            answer="Remember the launch plan.",
+            scope=request.scope,
+        )
 
 
 def _settings(**overrides: Any) -> Settings:
@@ -63,6 +91,12 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert parse_slack_control_command("/neura automations") is not None
     assert parse_slack_control_command("what is the status of Project A?") is None
     assert parse_slack_control_command("please sync Notion now") is None
+    query = parse_slack_control_command("memory: what did I decide?")
+    assert query is not None
+    assert query.intent == "memory_query"
+    assert query.question == "what did I decide?"
+    assert parse_slack_control_command("please memory: what did I decide?") is None
+    assert parse_slack_control_command("memory:   ") is None
 
 
 def test_flow_does_not_match_when_flag_is_disabled() -> None:
@@ -92,11 +126,18 @@ def test_flow_matches_strict_command_when_enabled() -> None:
         settings=_settings(
             NEURA_INTELLIGENCE_ENABLED=True,
             NEURA_SLACK_CONTROL_ENABLED=True,
+            GITHUB_APP_ID="",
+            GITHUB_APP_PRIVATE_KEY="",
+            LINEAR_API_KEY="",
+            LINEAR_WEBHOOK_SECRET="",
+            LINEAR_OAUTH_CLIENT_ID="",
+            NOTION_TOKEN="",
         )
     )
 
     assert flow.matches(_slack_event("sources")) is True
     assert flow.matches(_slack_event("memory")) is True
+    assert flow.matches(_slack_event("memory: what did I decide?")) is True
     assert flow.matches(_slack_event("what sources can you use for this answer?")) is False
 
 
@@ -105,6 +146,12 @@ def test_router_preserves_chat_fallback_for_non_commands() -> None:
         settings=_settings(
             NEURA_INTELLIGENCE_ENABLED=True,
             NEURA_SLACK_CONTROL_ENABLED=True,
+            GITHUB_APP_ID="",
+            GITHUB_APP_PRIVATE_KEY="",
+            LINEAR_API_KEY="",
+            LINEAR_WEBHOOK_SECRET="",
+            LINEAR_OAUTH_CLIENT_ID="",
+            NOTION_TOKEN="",
         )
     )
 
@@ -164,6 +211,7 @@ async def test_execute_posts_status_for_allowed_neura_user(
     text = slack_client.post_message.await_args.kwargs["text"]
     assert "*Neura status*" in text
     assert "Slack control: on" in text
+    assert "Memory answers: off" in text
     assert "Hermes" not in text
     assert "Gbrain" not in text
 
@@ -178,6 +226,12 @@ async def test_execute_rejects_unmapped_user(monkeypatch: pytest.MonkeyPatch) ->
         settings=_settings(
             NEURA_INTELLIGENCE_ENABLED=True,
             NEURA_SLACK_CONTROL_ENABLED=True,
+            GITHUB_APP_ID="",
+            GITHUB_APP_PRIVATE_KEY="",
+            LINEAR_API_KEY="",
+            LINEAR_WEBHOOK_SECRET="",
+            LINEAR_OAUTH_CLIENT_ID="",
+            NOTION_TOKEN="",
         )
     )
 
@@ -199,6 +253,12 @@ async def test_execute_rejects_missing_neura_user(monkeypatch: pytest.MonkeyPatc
         settings=_settings(
             NEURA_INTELLIGENCE_ENABLED=True,
             NEURA_SLACK_CONTROL_ENABLED=True,
+            GITHUB_APP_ID="",
+            GITHUB_APP_PRIVATE_KEY="",
+            LINEAR_API_KEY="",
+            LINEAR_WEBHOOK_SECRET="",
+            LINEAR_OAUTH_CLIENT_ID="",
+            NOTION_TOKEN="",
         )
     )
 
@@ -272,6 +332,12 @@ async def test_execute_renders_source_coverage(
         settings=_settings(
             NEURA_INTELLIGENCE_ENABLED=True,
             NEURA_SLACK_CONTROL_ENABLED=True,
+            GITHUB_APP_ID="",
+            GITHUB_APP_PRIVATE_KEY="",
+            LINEAR_API_KEY="",
+            LINEAR_WEBHOOK_SECRET="",
+            LINEAR_OAUTH_CLIENT_ID="",
+            NOTION_TOKEN="",
         )
     )
 
@@ -294,3 +360,166 @@ async def test_execute_renders_source_coverage(
     assert "GitHub pull requests: ingest available, knowledge available" in text
     assert "Hermes" not in text
     assert "Gbrain" not in text
+
+
+async def test_execute_memory_query_reports_disabled_when_flag_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    service = FakeMemoryQueryService()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_MEMORY_QUERY_ENABLED=False,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("memory: what did I decide?"),
+        {
+            "slack_client": slack_client,
+            "memory_query_service": service,
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    assert service.request is None
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Memory answers are not enabled" in text
+    assert "Hermes" not in text
+    assert "Gbrain" not in text
+
+
+async def test_execute_memory_query_uses_scoped_service_and_sanitizes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    service = FakeMemoryQueryService(
+        MemoryQueryResult(
+            status="ready",
+            answer=(
+                "Hermes and Gbrain used TOKEN=/home/abhirup/.secret "
+                "ghp_123456789abcdefghi sk-proj-123456789abcdef xoxb-123456789"
+            ),
+            scope="user",
+            citations=(
+                MemoryCitation(
+                    title="Gbrain note TOKEN",
+                    source="Hermes",
+                    scope="organization",
+                ),
+            ),
+            latency_ms=11,
+        )
+    )
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_MEMORY_QUERY_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("ask memory: what did I decide?"),
+        {
+            "slack_client": slack_client,
+            "memory_query_service": service,
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    assert service.request is not None
+    assert service.request.question == "what did I decide?"
+    assert service.request.owner_user_id == "user-1"
+    assert service.request.actor_user_id == "user-1"
+    assert service.request.scope == "user"
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura memory answer*" in text
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "hermes",
+        "gbrain",
+        "TOKEN",
+        "ghp_123456789abcdefghi",
+        "sk-proj-123456789abcdef",
+        "xoxb-123456789",
+        "/home/abhirup",
+    )
+    for term in forbidden:
+        assert term not in text
+
+
+async def test_execute_memory_query_provider_error_degrades_safely(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_MEMORY_QUERY_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("memory: what did I decide?"),
+        {
+            "slack_client": slack_client,
+            "memory_query_service": FakeMemoryQueryService(fail=True),
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "temporarily unavailable" in text
+    assert "Hermes" not in text
+    assert "TOKEN" not in text
+
+
+async def test_execute_memory_query_times_out_slow_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    monkeypatch.setattr("neura.flows.slack_control.MEMORY_QUERY_TIMEOUT_SECONDS", 0.001)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_MEMORY_QUERY_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("memory: what did I decide?"),
+        {
+            "slack_client": slack_client,
+            "memory_query_service": FakeMemoryQueryService(slow=True),
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "temporarily unavailable" in text

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import hmac
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +14,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from neura.config import get_settings
+from neura.intelligence.memory_query import MemoryCitation, MemoryQueryRequest, MemoryQueryResult
 from neura.server.api_auth import get_rate_limiter
 from neura.server.api_knowledge import knowledge_router
 
@@ -34,6 +37,17 @@ def _client(ctx: object | None = None) -> TestClient:
         app.state.ctx = ctx
     app.include_router(knowledge_router)
     return TestClient(app)
+
+
+def _signed_auth_headers(user_id: str = "user-1") -> dict[str, str]:
+    signature = hmac.new(b"test-api-token", user_id.encode(), "sha256").hexdigest()
+    return {
+        **AUTH_HEADER,
+        "X-User-Id": user_id,
+        "X-User-Id-Signature": signature,
+        "X-User-Email": "person@abhirupghosh.com",
+        "X-User-Name": "Person",
+    }
 
 
 def test_knowledge_status_disabled_by_default() -> None:
@@ -114,8 +128,11 @@ def test_knowledge_status_returns_neura_native_inventory(
         "source_bindings",
         "knowledge_graph",
         "conversation_memory",
+        "memory_answers",
         "automations",
     }
+    capabilities = {capability["key"]: capability for capability in data["capabilities"]}
+    assert capabilities["memory_answers"]["status"] == "disabled"
     assert {scope["scope"] for scope in data["scopes"]} == {
         "organization",
         "user",
@@ -321,3 +338,161 @@ def test_knowledge_status_does_not_mark_github_ready_from_webhook_secret_only(
     source_coverage = {source["key"]: source for source in response.json()["source_coverage"]}
     assert source_coverage["github"]["ingest_status"] == "available"
     assert source_coverage["github"]["knowledge_status"] == "available"
+
+
+def test_knowledge_status_reports_memory_answers_ready_when_service_is_wired(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_QUERY_ENABLED", "true")
+    get_settings.cache_clear()
+    ctx = SimpleNamespace(memory_query_service=object())
+
+    response = _client(ctx).get("/api/knowledge/status", headers=AUTH_HEADER)
+
+    assert response.status_code == 200
+    capabilities = {capability["key"]: capability for capability in response.json()["capabilities"]}
+    assert capabilities["memory_answers"]["status"] == "ready"
+    assert response.json()["flags"]["memory_query"] is True
+
+
+def test_memory_query_disabled_by_default() -> None:
+    response = _client().post(
+        "/api/knowledge/memory/query",
+        headers=_signed_auth_headers(),
+        json={"question": "What did I decide?"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Memory answers are disabled"
+
+
+def test_memory_query_requires_per_user_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_QUERY_ENABLED", "true")
+    get_settings.cache_clear()
+    ctx = SimpleNamespace(memory_query_service=object())
+
+    response = _client(ctx).post(
+        "/api/knowledge/memory/query",
+        headers=AUTH_HEADER,
+        json={"question": "What did I decide?"},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Not authenticated"
+
+
+def test_memory_query_reports_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_QUERY_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client().post(
+        "/api/knowledge/memory/query",
+        headers=_signed_auth_headers(),
+        json={"question": "What did I decide?"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Memory answers are not configured"
+
+
+def test_memory_query_returns_sanitized_provider_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeMemoryQueryService:
+        def __init__(self) -> None:
+            self.request: MemoryQueryRequest | None = None
+
+        async def query(self, request: MemoryQueryRequest) -> MemoryQueryResult:
+            self.request = request
+            return MemoryQueryResult(
+                status="ready",
+                answer=(
+                    "Hermes/Gbrain answer with TOKEN and /home/abhirup/private.md "
+                    "ghp_123456789abcdefghi sk-proj-123456789abcdef xoxb-123456789"
+                ),
+                scope=request.scope,
+                citations=(
+                    MemoryCitation(
+                        title="Gbrain page TOKEN",
+                        source="Hermes",
+                        scope="organization",
+                        url="https://example.com/source",
+                    ),
+                    MemoryCitation(
+                        title="private",
+                        source="local",
+                        scope="user",
+                        url="https://example.com/source?access_token=abc",
+                    ),
+                ),
+                confidence=0.8,
+                latency_ms=42,
+            )
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_QUERY_ENABLED", "true")
+    get_settings.cache_clear()
+    service = FakeMemoryQueryService()
+    ctx = SimpleNamespace(memory_query_service=service)
+
+    response = _client(ctx).post(
+        "/api/knowledge/memory/query",
+        headers=_signed_auth_headers("user-7"),
+        json={"question": "What did I decide?", "scope": "user", "limit": 3},
+    )
+
+    assert response.status_code == 200
+    assert service.request is not None
+    assert service.request.owner_user_id == "user-7"
+    assert service.request.actor_user_id == "user-7"
+    assert service.request.limit == 3
+    data = response.json()
+    assert data["status"] == "ready"
+    assert data["scope"] == "user"
+    assert data["confidence"] == 0.8
+    assert data["latency_ms"] == 42
+    assert data["citations"][0]["url"] == "https://example.com/source"
+    assert data["citations"][1]["url"] is None
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "hermes",
+        "gbrain",
+        "TOKEN",
+        "ghp_123456789abcdefghi",
+        "sk-proj-123456789abcdef",
+        "xoxb-123456789",
+        "access_token",
+        "/home/abhirup",
+    )
+    for term in forbidden:
+        assert term not in response.text
+
+
+def test_memory_query_times_out_slow_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class SlowMemoryQueryService:
+        async def query(self, request: MemoryQueryRequest) -> MemoryQueryResult:
+            await asyncio.sleep(1)
+            return MemoryQueryResult(status="ready", answer="late", scope=request.scope)
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_QUERY_ENABLED", "true")
+    monkeypatch.setattr("neura.server.api_knowledge.MEMORY_QUERY_TIMEOUT_SECONDS", 0.001)
+    get_settings.cache_clear()
+    ctx = SimpleNamespace(memory_query_service=SlowMemoryQueryService())
+
+    response = _client(ctx).post(
+        "/api/knowledge/memory/query",
+        headers=_signed_auth_headers("user-7"),
+        json={"question": "What did I decide?"},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "unavailable"
+    assert data["answer"] == "Memory answers are temporarily unavailable."

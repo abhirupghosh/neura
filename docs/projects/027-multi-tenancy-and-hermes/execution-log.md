@@ -99,6 +99,12 @@ Goal statement:
 | 2026-06-15 | Subagent Arendt | Complete | Parallel pre-PR review found two medium issues and one low issue: generic ingest repos overclaimed every source as ready, GitHub webhook-secret-only config overclaimed readiness, and Slack org-scoped source copy blurred DM/user privacy boundaries. All were addressed before commit/PR. |
 | 2026-06-15 | Subagent Leibniz | Complete | Follow-up pre-PR review found no blocking issues after source coverage fixes. Residual risk is explicitly limited to source wiring/configuration status, not proof of source binding, recent ingestion, or materialized freshness. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the source coverage slice passed: focused Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), source/Slack/materializer tests (`63 passed`; existing warnings only), API/Slack/bootstrap/config tests (`70 passed`; existing warnings only), and Leibniz follow-up tests (`18 passed`). |
+| 2026-06-15 | Subagent Gauss | Complete | Read-only sidecar recommended the Neura Memory Query seam as the next slice over cron ownership: add a provider-neutral, default-off contract first; do not wire live Hermes/Gbrain, fork source, or read the provider DB directly. |
+| 2026-06-15 | Main orchestrator | Complete | Added the Neura Memory Query seam: `NEURA_MEMORY_QUERY_ENABLED=false` default, `memory_query_service` context slot, provider-neutral DTO/service wrapper, `POST /api/knowledge/memory/query`, strict Slack `memory:` / `ask memory:` command, status capability, and sanitization tests. GitNexus impact was LOW for `build_intelligence_status`, `get_knowledge_status`, `render_control_response`, `parse_control_command`, `parse_slack_control_command`, `SlackControlFlow`, `create_app_context`, and `AppContext`; `Settings` remains CRITICAL due broad import fanout, so the setting edit is additive/default-off only. |
+| 2026-06-15 | Subagent Erdos | Complete | Parallel pre-PR review initially failed the memory-query seam on two issues: token-shaped secrets could pass sanitizer filters, and API/Slack timeout enforcement depended on provider convention. |
+| 2026-06-15 | Main orchestrator | Complete | Addressed Erdos findings: sanitizer now redacts common provider terms, local VM paths, secret assignments, token-shaped values, and unsafe credential/query URLs; both `POST /api/knowledge/memory/query` and Slack memory-query execution wrap arbitrary services in an outer timeout. |
+| 2026-06-15 | Subagent Erdos | Complete | Follow-up review passed with no findings after sanitizer and timeout hardening. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the memory-query seam passed: focused/adjacent suite (`105 passed`), API/Slack/provider suite (`31 passed`), poisoned-env source coverage regression, full `tests/` suite (`4401 passed`, `389 skipped`; existing warnings only), targeted Ruff check/format, docs index check, `git diff --check`, and GitNexus detect-changes. |
 
 ## First Vertical Slice Candidate
 
@@ -168,6 +174,15 @@ The first slice should prove the integration shape without duplicating source in
 - Added sanitized managed-schedule inventory from `NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH`. The path defaults blank and should be set via environment/Infisical for the internal VM. It exposes constrained schedule metadata only (`name`, whitelisted schedule label, `state`, `last_status`, parse-validated timestamps) and ignores commands, prompts, env, delivery targets, and error payloads.
 - Recognized Slack control commands return before Slack source-ingestion scheduling, preventing command/status chatter from being materialized as knowledge.
 
+## Neura Memory Query Seam
+
+- Added `NEURA_MEMORY_QUERY_ENABLED`, default `false`, so memory answers stay dormant unless explicitly enabled in environment/Infisical.
+- Added a provider-neutral `memory_query_service` slot on `AppContext` plus DTOs for scoped requests, citations, provider-neutral results, timeout wrapping, and output sanitization.
+- Added `POST /api/knowledge/memory/query`. The request body accepts a question, scope, and limit only; owner/actor identity is always derived from `request.state.user` after existing API auth verifies a per-user session or signed proxy identity.
+- Added strict Slack memory query grammar: `memory: <question>` and `ask memory: <question>`. The existing `memory` command remains a status view, and free-form Slack chat still falls through to the normal Neura chat path.
+- API and Slack output are sanitized for provider implementation names, obvious secret terms, and local VM paths. Live provider wiring remains intentionally absent until OAuth/client credentials and persistence policy are settled.
+- Current behavior is a contract and test-backed seam, not a live external-memory call. With the flag off it returns disabled; with the flag on and no service it returns not configured; with a service it scopes requests to the authenticated Neura user.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -175,6 +190,7 @@ Parallel subagent review is required before PR:
 - First review completed by Dalton; findings were addressed in the implementation.
 - Final-diff review completed by Volta; findings were addressed in the implementation.
 - Follow-up final-diff review completed by Ptolemy with no findings.
+- Memory-query seam review completed by Erdos; initial findings were addressed and follow-up review passed.
 - PR review gate is satisfied.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
@@ -183,5 +199,5 @@ Parallel subagent review is required before PR:
 ## Open Items
 
 - Confirm which existing Hermes crons are authoritative versus candidates for Neura ownership.
-- Confirm whether the first implementation should use local Gbrain CLI, HTTP MCP, or a stub provider behind a feature flag.
+- Confirm the live memory provider transport: local HTTP MCP with OAuth is still preferred from discovery, but no live provider is wired until credentials, timeouts, and audit policy are approved.
 - Confirm whether Slack control begins as slash-command-style text, app mention, or existing Neura Slack message path.

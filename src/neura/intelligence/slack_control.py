@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Literal
 
+from neura.intelligence.memory_query import MemoryQueryResult
 from neura.intelligence.status import (
     IntelligenceCapability,
     IntelligenceStatus,
@@ -14,6 +16,7 @@ from neura.intelligence.status import (
 ControlCommand = Literal["status", "sources", "memory", "automations", "help"]
 
 _MENTION_RE = re.compile(r"^<@[A-Z0-9]+>\s*")
+_MEMORY_QUERY_RE = re.compile(r"^(?:ask\s+memory|memory)\s*:\s*(?P<question>.+)$", re.I | re.S)
 _COMMAND_ALIASES: dict[str, ControlCommand] = {
     "status": "status",
     "neura status": "status",
@@ -41,15 +44,37 @@ _COMMAND_ALIASES: dict[str, ControlCommand] = {
 }
 
 
+@dataclass(frozen=True)
+class ParsedMemoryQuery:
+    """A strict Slack memory question parsed before chat fallback."""
+
+    question: str
+
+
 def parse_control_command(text: str) -> ControlCommand | None:
     """Return a control command only for exact, low-ambiguity phrases."""
-    cleaned = _MENTION_RE.sub("", text.strip()).strip()
+    cleaned = _clean_command_text(text)
     cleaned = re.sub(r"\s+", " ", cleaned).lower()
     if cleaned.startswith("/"):
         cleaned = cleaned[1:].strip()
     if cleaned.startswith("neura "):
         cleaned = cleaned.removeprefix("neura ").strip()
     return _COMMAND_ALIASES.get(cleaned)
+
+
+def parse_memory_query(text: str) -> ParsedMemoryQuery | None:
+    """Parse colon-prefixed memory questions without capturing free-form chat."""
+
+    cleaned = _clean_command_text(text)
+    if cleaned.startswith("/"):
+        cleaned = cleaned[1:].strip()
+    if cleaned.lower().startswith("neura "):
+        cleaned = cleaned[6:].strip()
+    match = _MEMORY_QUERY_RE.fullmatch(cleaned)
+    if not match:
+        return None
+    question = re.sub(r"\s+", " ", match.group("question").strip())
+    return ParsedMemoryQuery(question=question) if question else None
 
 
 def render_control_response(command: ControlCommand, status: IntelligenceStatus) -> str:
@@ -73,6 +98,7 @@ def _render_status(status: IntelligenceStatus) -> str:
             "*Neura status*",
             f"- Intelligence: {_flag_label(status.flags['intelligence'])}",
             f"- Slack control: {_flag_label(status.flags['slack_control'])}",
+            f"- Memory answers: {_flag_label(status.flags['memory_query'])}",
             "",
             "*Capabilities*",
             *capability_lines,
@@ -101,7 +127,7 @@ def _render_sources(status: IntelligenceStatus) -> str:
 
 
 def _render_memory(status: IntelligenceStatus) -> str:
-    keys = {"conversation_memory", "review_queue", "knowledge_graph"}
+    keys = {"conversation_memory", "memory_answers", "review_queue", "knowledge_graph"}
     return "\n".join(
         [
             "*Neura memory*",
@@ -112,6 +138,19 @@ def _render_memory(status: IntelligenceStatus) -> str:
             "- Slack mentions, DMs, chat turns, and brief actions stay user-scoped.",
         ]
     )
+
+
+def render_memory_query_response(result: MemoryQueryResult) -> str:
+    """Render a memory query answer for Slack without provider implementation terms."""
+
+    lines = ["*Neura memory answer*", result.answer]
+    if result.citations:
+        lines.extend(["", "*Citations*"])
+        for citation in result.citations[:5]:
+            lines.append(f"- {citation.title}: {citation.source} ({citation.scope})")
+    if result.status != "ready":
+        lines.extend(["", f"- Status: {_memory_query_status_label(result.status)}"])
+    return "\n".join(lines)
 
 
 def _render_automations(status: IntelligenceStatus) -> str:
@@ -186,3 +225,16 @@ def _automation_state(enabled: bool, state: str, last_status: str | None) -> str
     if last_status:
         return f"{enabled_label}, {state}, last {last_status}"
     return f"{enabled_label}, {state}"
+
+
+def _memory_query_status_label(status: str) -> str:
+    labels = {
+        "ready": "ready",
+        "partial": "partial",
+        "unavailable": "unavailable",
+    }
+    return labels.get(status, status)
+
+
+def _clean_command_text(text: str) -> str:
+    return _MENTION_RE.sub("", text.strip()).strip()

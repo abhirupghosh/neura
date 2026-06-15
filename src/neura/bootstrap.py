@@ -77,6 +77,7 @@ class AppContext:
 
     # Memory (NEURA-301-303)
     memory_store: Any | None = None
+    memory_query_service: Any | None = None
 
     # Queue
     queue_manager: Any | None = None

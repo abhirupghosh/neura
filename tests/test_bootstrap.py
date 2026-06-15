@@ -116,6 +116,7 @@ class TestCreateAppContext:
         assert ctx.action_repo is None
         assert ctx.task_repo is None
         assert ctx.repo_config_repo is None
+        assert ctx.memory_query_service is None
 
     def test_postgres_context_created_without_password(
         self,

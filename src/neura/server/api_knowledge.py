@@ -2,15 +2,26 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from neura.config import get_settings
+from neura.intelligence.memory_query import (
+    MEMORY_QUERY_TIMEOUT_SECONDS,
+    MemoryCitation,
+    MemoryQueryError,
+    MemoryQueryRequest,
+    MemoryQueryResult,
+    sanitize_memory_query_result,
+    unavailable_memory_result,
+)
 from neura.intelligence.status import build_intelligence_status
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.dependencies import get_current_user_id
 
 knowledge_router = APIRouter(
     prefix="/api/knowledge",
@@ -70,6 +81,28 @@ class KnowledgeStatusResponse(BaseModel):
     managed_automations: list[ManagedAutomationResponse]
     managed_automations_updated_at: str | None = None
     source_coverage: list[SourceCoverageResponse]
+
+
+class MemoryQueryRequestBody(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    scope: Literal["organization", "user", "workspace"] = "user"
+    limit: int = Field(default=5, ge=1, le=20)
+
+
+class MemoryCitationResponse(BaseModel):
+    title: str
+    source: str
+    scope: Literal["organization", "user", "workspace"]
+    url: str | None = None
+
+
+class MemoryQueryResponse(BaseModel):
+    status: Literal["ready", "partial", "unavailable"]
+    answer: str
+    scope: Literal["organization", "user", "workspace"]
+    citations: list[MemoryCitationResponse]
+    confidence: float | None = None
+    latency_ms: int | None = None
 
 
 @knowledge_router.get("/status", response_model=KnowledgeStatusResponse)
@@ -134,6 +167,70 @@ async def get_knowledge_status(request: Request) -> KnowledgeStatusResponse:
             )
             for source in status.source_coverage
         ],
+    )
+
+
+@knowledge_router.post("/memory/query", response_model=MemoryQueryResponse)
+async def query_memory(
+    body: MemoryQueryRequestBody,
+    request: Request,
+) -> MemoryQueryResponse:
+    """Ask a scoped Neura memory question through the configured provider."""
+
+    settings = get_settings()
+    if not (settings.NEURA_INTELLIGENCE_ENABLED and settings.NEURA_MEMORY_QUERY_ENABLED):
+        raise HTTPException(status_code=503, detail="Memory answers are disabled")
+
+    user_id = get_current_user_id(request)
+    ctx = getattr(request.app.state, "ctx", None)
+    service = _memory_query_service(ctx)
+    if service is None:
+        raise HTTPException(status_code=503, detail="Memory answers are not configured")
+
+    query = MemoryQueryRequest(
+        question=body.question,
+        scope=body.scope,
+        owner_user_id=user_id,
+        actor_user_id=user_id,
+        limit=body.limit,
+    )
+    try:
+        result = await asyncio.wait_for(
+            service.query(query),
+            timeout=MEMORY_QUERY_TIMEOUT_SECONDS,
+        )
+    except (MemoryQueryError, TimeoutError):
+        result = unavailable_memory_result(body.scope)
+    except Exception:
+        result = unavailable_memory_result(body.scope)
+    return _memory_query_response(sanitize_memory_query_result(result))
+
+
+def _memory_query_service(ctx: object | None) -> object | None:
+    if ctx is None:
+        return None
+    if isinstance(ctx, dict):
+        return ctx.get("memory_query_service")
+    return getattr(ctx, "memory_query_service", None)
+
+
+def _memory_query_response(result: MemoryQueryResult) -> MemoryQueryResponse:
+    return MemoryQueryResponse(
+        status=result.status,
+        answer=result.answer,
+        scope=result.scope,
+        citations=[_memory_citation_response(citation) for citation in result.citations],
+        confidence=result.confidence,
+        latency_ms=result.latency_ms,
+    )
+
+
+def _memory_citation_response(citation: MemoryCitation) -> MemoryCitationResponse:
+    return MemoryCitationResponse(
+        title=citation.title,
+        source=citation.source,
+        scope=citation.scope,
+        url=citation.url,
     )
 
 

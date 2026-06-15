@@ -2,6 +2,19 @@
 
 from __future__ import annotations
 
+from neura.intelligence.memory_query import (
+    DisabledMemoryQueryProvider,
+    MemoryCitation,
+    MemoryQueryError,
+    MemoryQueryProvider,
+    MemoryQueryRequest,
+    MemoryQueryResult,
+    MemoryQueryScope,
+    MemoryQueryService,
+    MemoryQueryStatus,
+    sanitize_memory_query_result,
+    unavailable_memory_result,
+)
 from neura.intelligence.status import (
     CapabilityStatus,
     IntelligenceCapability,
@@ -15,11 +28,22 @@ from neura.intelligence.status import (
 
 __all__ = [
     "CapabilityStatus",
+    "DisabledMemoryQueryProvider",
     "IntelligenceCapability",
     "IntelligenceCommand",
     "IntelligenceStatus",
     "ManagedAutomation",
+    "MemoryCitation",
+    "MemoryQueryError",
+    "MemoryQueryProvider",
+    "MemoryQueryRequest",
+    "MemoryQueryResult",
+    "MemoryQueryScope",
+    "MemoryQueryService",
+    "MemoryQueryStatus",
     "ScopeSummary",
     "SourceCoverage",
     "build_intelligence_status",
+    "sanitize_memory_query_result",
+    "unavailable_memory_result",
 ]
