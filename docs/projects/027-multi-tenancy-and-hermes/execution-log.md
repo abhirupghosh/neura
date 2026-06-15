@@ -91,6 +91,10 @@ Goal statement:
 | 2026-06-15 | Subagent Ohm | Complete | Parallel pre-PR review found two medium issues: GitHub conversation edges used delivery-scoped IDs, and deleted/dismissed conversation events could remain active in materialized memory. Both were addressed before commit/PR. |
 | 2026-06-15 | Subagent Popper | Complete | Follow-up pre-PR review found no blocking issues. One low docs wording issue was corrected so the execution log says the test proves conversation events emit only conversation/thread artifacts, not a seeded overwrite scenario. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the GitHub slice passed: focused Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), focused materializer tests (`33 passed`), related GitHub/source tests (`144 passed`; existing warnings only), and full `tests/` suite (`4381 passed`, `389 skipped`; existing warnings only). |
+| 2026-06-15 | Main orchestrator | Complete | Added the Notion source-parity hardening slice for metadata-first page materialization. GitNexus impact was LOW for `_notion_rows`, `_materialized_rows`, `SourceEventMaterializer`, `parse_notion_page`, and `build_notion_ingest_event`. |
+| 2026-06-15 | Subagent Descartes | Complete | Parallel pre-PR review found one medium issue and two low refinements: Notion `in_trash` lifecycle was missing, raw queue text/block retention was under-described, and unsalted page-body digests leaked equality. All were addressed before commit/PR. |
+| 2026-06-15 | Subagent Russell | Complete | Follow-up pre-PR review found no blocking issues after the Notion fixes. Residual risk is limited to existing already-queued Notion rows with stale normalized payloads until a future rematerialization/backfill slice. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the Notion slice passed: focused Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), related Notion/source tests (`51 passed`; existing warnings only), Russell's review tests (`56 passed`), and full `tests/` suite (`4383 passed`, `389 skipped`; existing warnings only). |
 
 ## First Vertical Slice Candidate
 
@@ -131,6 +135,16 @@ The first slice should prove the integration shape without duplicating source in
 - Kept materialized properties metadata-only: stable IDs, URLs, author login/type, timestamps, lifecycle status, review state, commit/path/line coordinates, repository metadata, and PR number/source key. Comment bodies, review bodies, diff hunks, and avatar URLs are not persisted in this Phase 1 materialized slice.
 - Skipped plain issue comments that are not attached to pull requests.
 - Added focused tests for PR issue comments, PR review comments, PR reviews, duplicate delivery stability, deleted comments, deleted review comments, dismissed reviews, conversation events emitting only conversation/thread artifacts, and plain issue-comment skipping.
+
+## Notion Source-Parity Slice
+
+- Kept the existing Notion ingestion adapter and queue behavior intact: page text and blocks can still be present in the raw normalized ingest event for source reprocessing and future ACL-aware memory work.
+- Hardened non-meeting Notion page materialization so Neura's organization knowledge artifact is a metadata-first source catalog record, not a plaintext page body store.
+- Materialized Notion page artifacts now keep page ID, title, URL, timestamps, parent reference metadata, active/archive/trash lifecycle, block count, block types, and text length.
+- Notion adapter normalization now preserves both legacy `archived` and current `in_trash` lifecycle flags; either makes the materialized page inactive.
+- Notion page artifact properties no longer include raw `text` or `blocks`. Notion meeting-note materialization remains separate and attendee-scoped.
+- Page-body digests are intentionally not stored in materialized properties; `last_edited_time` and future ACL-aware content stores should own content freshness checks.
+- Added focused tests for accessible pages, archived pages, trashed pages, lifecycle metadata, the raw-queue versus materialized-property boundary, and omission of raw page body/block payloads from materialized properties.
 
 ## Hegel Slack-Control Findings
 

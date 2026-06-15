@@ -489,13 +489,7 @@ def _notion_rows(
     )
     properties = {
         **page.properties,
-        "source_system": "notion",
-        "page_id": page_id,
-        "title": title,
-        "url": payload.get("url") or event.source_ref,
-        "text": payload.get("text") if isinstance(payload.get("text"), str) else "",
-        "last_edited_time": payload.get("last_edited_time"),
-        "created_time": payload.get("created_time"),
+        **_notion_page_properties(event, payload, page_id=page_id, title=title),
     }
     return (MaterializedEntity(**{**page.__dict__, "properties": properties}),), ()
 
@@ -519,6 +513,81 @@ def _notion_meeting_rows(
         source_system="notion",
         edge_type="ATTENDED",
     )
+
+
+def _notion_page_properties(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    *,
+    page_id: str,
+    title: str,
+) -> dict[str, Any]:
+    text = payload.get("text") if isinstance(payload.get("text"), str) else ""
+    archived = bool(payload.get("archived", False))
+    in_trash = bool(payload.get("in_trash", False))
+    active = not (archived or in_trash)
+    properties: dict[str, Any] = {
+        "source_system": "notion",
+        "page_id": page_id,
+        "title": title,
+        "url": payload.get("url") or event.source_ref,
+        "last_edited_time": payload.get("last_edited_time"),
+        "created_time": payload.get("created_time"),
+        "active": active,
+        "lifecycle": {
+            "active": active,
+            "status": _notion_lifecycle_status(archived=archived, in_trash=in_trash),
+        },
+        "content": {
+            "has_text": bool(text.strip()),
+            "text_length": len(text),
+            "block_count": _notion_block_count(payload.get("blocks")),
+            "block_types": _notion_block_types(payload.get("blocks")),
+        },
+    }
+    parent = _notion_parent_properties(payload.get("parent"))
+    if parent:
+        properties["parent"] = parent
+    return properties
+
+
+def _notion_lifecycle_status(*, archived: bool, in_trash: bool) -> str:
+    if in_trash:
+        return "trashed"
+    if archived:
+        return "archived"
+    return "active"
+
+
+def _notion_block_count(value: Any) -> int:
+    return len(value) if isinstance(value, list) else 0
+
+
+def _notion_block_types(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    types: list[str] = []
+    for block in value:
+        if not isinstance(block, dict):
+            continue
+        block_type = block.get("type")
+        if isinstance(block_type, str) and block_type and block_type not in types:
+            types.append(block_type)
+    return types[:20]
+
+
+def _notion_parent_properties(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    parent_type = value.get("type")
+    if not isinstance(parent_type, str) or not parent_type:
+        return {}
+    properties: dict[str, Any] = {"type": parent_type}
+    for key in ("page_id", "database_id", "workspace"):
+        item = value.get(key)
+        if isinstance(item, str) and item:
+            properties[key] = item
+    return properties
 
 
 def _slack_rows(

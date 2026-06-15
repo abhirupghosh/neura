@@ -32,6 +32,7 @@ def parse_notion_page(
             "last_edited_time": page.get("last_edited_time"),
             "created_time": page.get("created_time"),
             "archived": bool(page.get("archived", False)),
+            "in_trash": bool(page.get("in_trash", False)),
             "text": _blocks_text(blocks or []),
             "blocks": blocks or [],
             "visibility_scope": {

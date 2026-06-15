@@ -456,6 +456,7 @@ async def test_phase_1_materializer_creates_notion_page_artifact_for_accessible_
                     "title": [{"plain_text": "Product plan"}],
                 }
             },
+            "parent": {"type": "database_id", "database_id": "database-1"},
         },
         blocks=[
             {
@@ -464,6 +465,9 @@ async def test_phase_1_materializer_creates_notion_page_artifact_for_accessible_
             }
         ],
     )
+    raw_payload = draft.payload["normalized_event"]["payload"]
+    assert raw_payload["text"] == "All shared page text."
+    assert raw_payload["blocks"][0]["type"] == "paragraph"
 
     await SourceEventMaterializer(db).materialize(_record(draft))
 
@@ -475,8 +479,91 @@ async def test_phase_1_materializer_creates_notion_page_artifact_for_accessible_
     assert artifact[9] == "notion:ws-1:page-1"
     assert properties["subtype"] == "notion_page"
     assert properties["page_id"] == "page-1"
-    assert properties["text"] == "All shared page text."
+    assert properties["active"] is True
+    assert properties["lifecycle"] == {"active": True, "status": "active"}
+    assert properties["content"] == {
+        "has_text": True,
+        "text_length": len("All shared page text."),
+        "block_count": 1,
+        "block_types": ["paragraph"],
+    }
+    assert properties["parent"] == {"type": "database_id", "database_id": "database-1"}
+    assert "text" not in properties
+    assert "blocks" not in properties
     assert visibility_scope["scope"] == "notion_integration_access"
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_marks_archived_notion_page_inactive_without_body() -> None:
+    db = RecordingDb()
+    draft = build_notion_ingest_event(
+        {
+            "id": "page-archived",
+            "url": "https://notion.so/page-archived",
+            "workspace_id": "ws-1",
+            "archived": True,
+            "properties": {
+                "Name": {
+                    "type": "title",
+                    "title": [{"plain_text": "Archived research"}],
+                }
+            },
+        },
+        blocks=[
+            {
+                "type": "paragraph",
+                "paragraph": {"rich_text": [{"plain_text": "Archived body"}]},
+            }
+        ],
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    artifact = next(args for args in _entity_args(db) if args[2] == "artifact")
+    properties = json.loads(artifact[6])
+    assert properties["active"] is False
+    assert properties["lifecycle"] == {"active": False, "status": "archived"}
+    assert properties["content"]["has_text"] is True
+    assert properties["content"]["text_length"] == len("Archived body")
+    assert "text" not in properties
+    assert "blocks" not in properties
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_marks_trashed_notion_page_inactive_without_body() -> None:
+    db = RecordingDb()
+    draft = build_notion_ingest_event(
+        {
+            "id": "page-trashed",
+            "url": "https://notion.so/page-trashed",
+            "workspace_id": "ws-1",
+            "in_trash": True,
+            "properties": {
+                "Name": {
+                    "type": "title",
+                    "title": [{"plain_text": "Trashed research"}],
+                }
+            },
+        },
+        blocks=[
+            {
+                "type": "paragraph",
+                "paragraph": {"rich_text": [{"plain_text": "Trashed body"}]},
+            }
+        ],
+    )
+    assert draft.payload["normalized_event"]["payload"]["in_trash"] is True
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    artifact = next(args for args in _entity_args(db) if args[2] == "artifact")
+    properties = json.loads(artifact[6])
+    assert properties["active"] is False
+    assert properties["lifecycle"] == {"active": False, "status": "trashed"}
+    assert properties["content"]["has_text"] is True
+    assert properties["content"]["text_length"] == len("Trashed body")
+    assert "text" not in properties
+    assert "blocks" not in properties
 
 
 @pytest.mark.asyncio
