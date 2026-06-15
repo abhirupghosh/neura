@@ -155,6 +155,9 @@ def test_knowledge_status_returns_neura_native_inventory(
         {
             "key": "daily-source-refresh",
             "name": "Daily Source Refresh",
+            "category": "source_ingestion",
+            "source_keys": ["knowledge"],
+            "source_labels": ["Knowledge"],
             "schedule": "0 7 * * *",
             "enabled": True,
             "state": "scheduled",
@@ -165,6 +168,9 @@ def test_knowledge_status_returns_neura_native_inventory(
         {
             "key": "nightly-knowledge-refresh",
             "name": "Nightly knowledge refresh",
+            "category": "knowledge_refresh",
+            "source_keys": ["knowledge"],
+            "source_labels": ["Knowledge"],
             "schedule": "0 2 * * *",
             "enabled": True,
             "state": "scheduled",
@@ -236,6 +242,9 @@ def test_knowledge_status_sanitizes_all_manifest_response_fields(
         {
             "key": "github-pr-comment-ingest",
             "name": "GitHub PR comment ingest",
+            "category": "source_ingestion",
+            "source_keys": ["github"],
+            "source_labels": ["GitHub"],
             "schedule": "",
             "enabled": True,
             "state": "scheduled",

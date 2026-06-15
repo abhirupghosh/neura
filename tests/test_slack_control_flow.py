@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -295,16 +296,39 @@ async def test_execute_rejects_inactive_neura_user(monkeypatch: pytest.MonkeyPat
 
 async def test_execute_renders_read_only_automation_inventory(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
 ) -> None:
     async def fake_resolve(slack_user_id: str) -> str:
         return "person@abhirupghosh.com"
 
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "updated_at": "2026-06-15T06:02:07Z",
+                "jobs": [
+                    {
+                        "name": "Neura GitHub PR comments -> gbrain daily ingest",
+                        "schedule_display": "0 */12 * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                        "last_status": "ok",
+                        "last_run_at": "2026-06-15T00:03:48Z",
+                        "next_run_at": "2026-06-15T12:00:00Z",
+                        "prompt": "must not surface",
+                        "env": {"TOKEN": "must-not-surface"},
+                    }
+                ],
+            }
+        )
+    )
     monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
     slack_client = AsyncMock()
     flow = SlackControlFlow(
         settings=_settings(
             NEURA_INTELLIGENCE_ENABLED=True,
             NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH=str(manifest_path),
         )
     )
 
@@ -316,8 +340,14 @@ async def test_execute_renders_read_only_automation_inventory(
     assert result.success is True
     text = slack_client.post_message.await_args.kwargs["text"]
     assert "*Neura automations*" in text
+    assert "GitHub PR comment ingest" in text
+    assert "sources: GitHub, Knowledge" in text
+    assert "last run 2026-06-15T00:03:48Z" in text
+    assert "next 2026-06-15T12:00:00Z" in text
     assert "Secrets and tokens are never shown in Slack." in text
     assert "cron" not in text.lower()
+    assert "gbrain" not in text.lower()
+    assert "TOKEN" not in text
 
 
 async def test_execute_renders_source_coverage(

@@ -53,6 +53,9 @@ class CommandResponse(BaseModel):
 class ManagedAutomationResponse(BaseModel):
     key: str
     name: str
+    category: str
+    source_keys: list[str]
+    source_labels: list[str]
     schedule: str
     enabled: bool
     state: str
@@ -145,6 +148,9 @@ async def get_knowledge_status(request: Request) -> KnowledgeStatusResponse:
             ManagedAutomationResponse(
                 key=automation.key,
                 name=automation.name,
+                category=automation.category,
+                source_keys=list(automation.source_keys),
+                source_labels=list(automation.source_labels),
                 schedule=automation.schedule,
                 enabled=automation.enabled,
                 state=automation.state,

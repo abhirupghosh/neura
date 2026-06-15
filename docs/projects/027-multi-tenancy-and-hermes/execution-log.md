@@ -110,6 +110,9 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Addressed Gibbs' default-off finding: memory MCP configs are allowed only when memory query is enabled and both server/tool settings are present; bootstrap regressions cover disabled memory with server/tool configured and enabled memory with a missing tool setting. |
 | 2026-06-15 | Subagent Gibbs | Complete | Follow-up review passed with no findings. Gibbs verified the default-off fix and regression coverage. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the MCP memory provider slice passed: focused API/bootstrap/config/Slack/provider suite (`93 passed`), Gibbs follow-up review suite (`78 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), and full `tests/` suite (`4410 passed`, `389 skipped`; existing warnings only). |
+| 2026-06-15 | Main orchestrator | Complete | Added the automation source-coverage visibility slice. Neura's managed automation inventory now derives provider-neutral categories, source keys, source labels, and last/next timing from the sanitized manifest without reading commands, prompts, env, workdirs, delivery targets, or error payloads. GitNexus impact was LOW for `ManagedAutomation`, `_load_managed_automations`, `ManagedAutomationResponse`, and `_render_automations`. |
+| 2026-06-15 | Subagent James | Complete | Parallel pre-PR review passed with no findings. James verified provider-name/secret/path/URL safety, read-only behavior, additive API compatibility, Slack output safety, deterministic source labels, and focused test coverage. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the automation source-coverage slice passed: focused API/Slack/config suite (`70 passed`), James review suite (`70 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), VM manifest smoke test rendering 10 sanitized schedules without forbidden implementation/secret/URL/local-path terms, and full `tests/` suite (`4410 passed`, `389 skipped`; existing warnings only). |
 
 ## First Vertical Slice Candidate
 
@@ -197,6 +200,13 @@ The first slice should prove the integration shape without duplicating source in
 - Added bootstrap tests that a configured memory MCP server can be included without changing the default allowed MCP server list, while the default-off path stays unwired.
 - Added API and provider tests proving scoped user identity reaches the MCP adapter and the route still returns sanitized Neura memory responses.
 
+## Automation Source-Coverage Slice
+
+- Extended managed automation inventory with safe `category`, `source_keys`, and `source_labels` fields so Neura can show which scheduled intelligence work covers Slack, Notion, GitHub, Circleback, calendar, briefs, operations, and knowledge refreshes.
+- Source/category derivation uses only manifest identity fields already consumed for safe display names. It still ignores command, prompt, env, workdir, delivery target, delivery error, and run error fields.
+- Slack `automations` now shows source labels plus last/next run timing for visible schedules, while preserving the existing "no secrets/tokens" product posture.
+- API and Slack regression tests cover provider-term redaction, token suppression, safe source labels, and run timing display.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -206,13 +216,14 @@ Parallel subagent review is required before PR:
 - Follow-up final-diff review completed by Ptolemy with no findings.
 - Memory-query seam review completed by Erdos; initial findings were addressed and follow-up review passed.
 - MCP memory provider review completed by Gibbs; initial default-off config-safety finding was addressed and follow-up review passed.
-- PR review gate is satisfied for the current MCP memory provider slice.
+- Automation source-coverage review completed by James with no findings.
+- PR review gate is satisfied for the current automation source-coverage slice.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.
 
 ## Open Items
 
-- Confirm which existing Hermes crons are authoritative versus candidates for Neura ownership.
+- Confirm which existing provider schedules are authoritative versus candidates for Neura ownership; Neura now has source-aware visibility but still does not mutate those schedules.
 - Confirm the live memory provider transport: local HTTP MCP with OAuth is still preferred from discovery, but no live provider is wired until credentials, timeouts, and audit policy are approved.
 - Confirm whether Slack control begins as slash-command-style text, app mention, or existing Neura Slack message path.

@@ -10,6 +10,7 @@ from neura.intelligence.memory_query import MemoryQueryResult
 from neura.intelligence.status import (
     IntelligenceCapability,
     IntelligenceStatus,
+    ManagedAutomation,
     SourceCoverage,
 )
 
@@ -159,6 +160,8 @@ def _render_automations(status: IntelligenceStatus) -> str:
         (
             f"- {automation.name}: "
             f"{_automation_state(automation.enabled, automation.state, automation.last_status)}"
+            f"{_automation_sources(automation)}"
+            f"{_automation_timing(automation)}"
             f" ({automation.schedule or 'unscheduled'})"
         )
         for automation in status.managed_automations[:5]
@@ -225,6 +228,23 @@ def _automation_state(enabled: bool, state: str, last_status: str | None) -> str
     if last_status:
         return f"{enabled_label}, {state}, last {last_status}"
     return f"{enabled_label}, {state}"
+
+
+def _automation_sources(automation: ManagedAutomation) -> str:
+    if not automation.source_labels:
+        return ""
+    return f"; sources: {', '.join(automation.source_labels)}"
+
+
+def _automation_timing(automation: ManagedAutomation) -> str:
+    values: list[str] = []
+    if automation.last_run_at:
+        values.append(f"last run {automation.last_run_at}")
+    if automation.next_run_at:
+        values.append(f"next {automation.next_run_at}")
+    if not values:
+        return ""
+    return f"; {'; '.join(values)}"
 
 
 def _memory_query_status_label(status: str) -> str:

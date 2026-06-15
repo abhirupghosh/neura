@@ -50,6 +50,9 @@ class ManagedAutomation:
 
     key: str
     name: str
+    category: str
+    source_keys: tuple[str, ...]
+    source_labels: tuple[str, ...]
     schedule: str
     enabled: bool
     state: str
@@ -249,6 +252,11 @@ def _automation_detail(managed_automations: tuple[ManagedAutomation, ...]) -> st
         return "Scheduled work remains controlled by Neura's automation registry."
     count = len(managed_automations)
     suffix = "schedule" if count == 1 else "schedules"
+    source_labels = _managed_automation_source_labels(managed_automations)
+    if source_labels:
+        visible = ", ".join(source_labels[:5])
+        overflow = f", plus {len(source_labels) - 5} more" if len(source_labels) > 5 else ""
+        return f"Neura can see {count} managed {suffix} covering {visible}{overflow}."
     return f"Neura can see {count} managed {suffix} from the automation inventory."
 
 
@@ -278,11 +286,16 @@ def _load_managed_automations(
         name = _display_name_from_manifest(job.get("display_name"), raw_name)
         if not name:
             continue
+        category = _automation_category(raw_name, name)
+        source_keys = _automation_source_keys(raw_name, name)
         key = _automation_key(name)
         automations.append(
             ManagedAutomation(
                 key=key,
                 name=name,
+                category=category,
+                source_keys=source_keys,
+                source_labels=tuple(_SOURCE_KEY_LABELS[source] for source in source_keys),
                 schedule=_schedule_display(job),
                 enabled=bool(job.get("enabled", False)),
                 state=_safe_status(job.get("state"), allowed=_ALLOWED_STATES),
@@ -439,6 +452,84 @@ _SOURCE_COVERAGE_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "detail": "Pull request activity links code review discussions to Neura knowledge.",
     },
 )
+_SOURCE_KEY_LABELS: dict[str, str] = {
+    "slack": "Slack",
+    "notion": "Notion",
+    "linear": "Linear",
+    "github": "GitHub",
+    "circleback": "Circleback",
+    "calendar": "Calendar",
+    "knowledge": "Knowledge",
+    "briefs": "Briefs",
+    "operations": "Operations",
+}
+_SOURCE_KEY_TERMS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("slack", ("slack",)),
+    ("notion", ("notion",)),
+    ("linear", ("linear",)),
+    ("github", ("github", "pr comment", "pull request")),
+    ("circleback", ("circleback",)),
+    ("calendar", ("calendar", "meeting")),
+    ("briefs", ("brief", "digest", "report", "what-did-we-get-done", "progress")),
+    ("operations", ("order", "alert", "monitor")),
+    ("knowledge", ("knowledge", "brain", "dream", "daily sync", "source refresh")),
+)
+
+
+def _automation_category(raw_name: str | None, display_name: str) -> str:
+    haystack = _automation_haystack(raw_name, display_name)
+    if any(term in haystack for term in ("approval", "review gate")):
+        return "approval"
+    if any(
+        term in haystack
+        for term in (
+            "github",
+            "notion",
+            "linear",
+            "slack",
+            "circleback",
+            "source refresh",
+            "daily sync",
+            "ingest",
+            "import",
+            "sync",
+        )
+    ):
+        return "source_ingestion"
+    if any(term in haystack for term in ("dream", "knowledge", "brain")):
+        return "knowledge_refresh"
+    if any(
+        term in haystack
+        for term in ("brief", "digest", "report", "what-did-we-get-done", "progress")
+    ):
+        return "brief"
+    if any(term in haystack for term in ("alert", "monitor", "order")):
+        return "workflow_monitoring"
+    return "automation"
+
+
+def _automation_source_keys(raw_name: str | None, display_name: str) -> tuple[str, ...]:
+    haystack = _automation_haystack(raw_name, display_name)
+    keys: list[str] = []
+    for key, terms in _SOURCE_KEY_TERMS:
+        if any(term in haystack for term in terms):
+            keys.append(key)
+    return tuple(dict.fromkeys(keys))
+
+
+def _automation_haystack(raw_name: str | None, display_name: str) -> str:
+    return " ".join(part for part in (raw_name, display_name) if part).lower()
+
+
+def _managed_automation_source_labels(
+    managed_automations: tuple[ManagedAutomation, ...],
+) -> list[str]:
+    labels: list[str] = []
+    for automation in managed_automations:
+        for label in automation.source_labels:
+            if label not in labels:
+                labels.append(label)
+    return labels
 
 
 def _display_name_from_manifest(display_name: Any, raw_name: str | None) -> str | None:
