@@ -258,3 +258,39 @@ async def test_execute_renders_read_only_automation_inventory(
     assert "*Neura automations*" in text
     assert "Secrets and tokens are never shown in Slack." in text
     assert "cron" not in text.lower()
+
+
+async def test_execute_renders_source_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("sources"),
+        {
+            "slack_client": slack_client,
+            "ingest_event_repo": object(),
+            "project_integration_repo": object(),
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Source coverage*" in text
+    assert "Slack conversations: ingest ready, knowledge ready" in text
+    assert "Notion pages: ingest available, knowledge available" in text
+    assert "Linear issues: ingest available, knowledge available" in text
+    assert "GitHub pull requests: ingest available, knowledge available" in text
+    assert "Hermes" not in text
+    assert "Gbrain" not in text

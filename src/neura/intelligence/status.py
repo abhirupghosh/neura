@@ -59,6 +59,19 @@ class ManagedAutomation:
 
 
 @dataclass(frozen=True)
+class SourceCoverage:
+    """One source connector visible through Neura's control plane."""
+
+    key: str
+    label: str
+    scope: CapabilityScope
+    ingest_status: CapabilityStatus
+    knowledge_status: CapabilityStatus
+    signals: tuple[str, ...]
+    detail: str
+
+
+@dataclass(frozen=True)
 class IntelligenceStatus:
     """Snapshot of the unified Neura intelligence layer."""
 
@@ -70,6 +83,7 @@ class IntelligenceStatus:
     commands: tuple[IntelligenceCommand, ...]
     managed_automations: tuple[ManagedAutomation, ...]
     managed_automations_updated_at: str | None
+    source_coverage: tuple[SourceCoverage, ...]
 
 
 def build_intelligence_status(
@@ -172,6 +186,7 @@ def build_intelligence_status(
         commands=_commands(),
         managed_automations=managed_automations,
         managed_automations_updated_at=managed_automations_updated_at,
+        source_coverage=_source_coverage(settings=settings, context=context),
     )
 
 
@@ -264,6 +279,90 @@ def _load_managed_automations(
     return tuple(automations), _safe_timestamp(raw.get("updated_at"))
 
 
+def _source_coverage(
+    *,
+    settings: Settings,
+    context: Any | None,
+) -> tuple[SourceCoverage, ...]:
+    pipeline_available = _has(context, "ingest_event_repo") or _has(
+        context, "project_integration_repo"
+    )
+    coverage: list[SourceCoverage] = []
+    for definition in _SOURCE_COVERAGE_DEFINITIONS:
+        source_configured = _source_configured(
+            definition["key"],
+            settings=settings,
+            context=context,
+        )
+        coverage.append(
+            SourceCoverage(
+                key=definition["key"],
+                label=definition["label"],
+                scope=definition["scope"],
+                ingest_status=_source_ingest_status(
+                    settings=settings,
+                    pipeline_available=pipeline_available,
+                    source_configured=source_configured,
+                ),
+                knowledge_status=_source_knowledge_status(
+                    settings=settings,
+                    pipeline_available=pipeline_available,
+                    source_configured=source_configured,
+                ),
+                signals=definition["signals"],
+                detail=definition["detail"],
+            )
+        )
+    return tuple(coverage)
+
+
+def _source_ingest_status(
+    *,
+    settings: Settings,
+    pipeline_available: bool,
+    source_configured: bool,
+) -> CapabilityStatus:
+    if source_configured:
+        return "ready"
+    if pipeline_available or settings.PHASE1_POLLING_ENABLED:
+        return "available"
+    return "disabled"
+
+
+def _source_knowledge_status(
+    *,
+    settings: Settings,
+    pipeline_available: bool,
+    source_configured: bool,
+) -> CapabilityStatus:
+    if source_configured and pipeline_available:
+        return "ready"
+    if source_configured or pipeline_available or settings.PHASE1_POLLING_ENABLED:
+        return "available"
+    return "disabled"
+
+
+def _source_configured(
+    key: str,
+    *,
+    settings: Settings,
+    context: Any | None,
+) -> bool:
+    if key == "slack":
+        return _has(context, "slack_client") or bool(settings.SLACK_BOT_TOKEN)
+    if key == "notion":
+        return bool(settings.NOTION_TOKEN)
+    if key == "linear":
+        return bool(
+            settings.LINEAR_API_KEY
+            or settings.LINEAR_WEBHOOK_SECRET
+            or settings.LINEAR_OAUTH_CLIENT_ID
+        )
+    if key == "github":
+        return bool(settings.GITHUB_APP_ID and settings.GITHUB_APP_PRIVATE_KEY)
+    return False
+
+
 def _schedule_display(job: dict[str, Any]) -> str:
     display = _safe_schedule(job.get("schedule_display"))
     if display:
@@ -290,6 +389,36 @@ _SAFE_DISPLAY_TEXT_RE = re.compile(r"^[A-Za-z0-9 .,&()+:#-]+$")
 _TIMESTAMP_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
     r"(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$"
+)
+_SOURCE_COVERAGE_DEFINITIONS: tuple[dict[str, Any], ...] = (
+    {
+        "key": "slack",
+        "label": "Slack conversations",
+        "scope": "organization",
+        "signals": ("messages", "threads", "canvas meeting notes"),
+        "detail": "Channel activity can become scoped Neura memory.",
+    },
+    {
+        "key": "notion",
+        "label": "Notion pages",
+        "scope": "organization",
+        "signals": ("pages", "meeting notes", "page lifecycle"),
+        "detail": "Pages enter Neura as source metadata; meeting notes stay attendee-scoped.",
+    },
+    {
+        "key": "linear",
+        "label": "Linear issues",
+        "scope": "organization",
+        "signals": ("issues", "teams", "projects", "assignees"),
+        "detail": "Issue metadata links work, teams, projects, and assignees.",
+    },
+    {
+        "key": "github",
+        "label": "GitHub pull requests",
+        "scope": "organization",
+        "signals": ("pull requests", "reviews", "comments", "decision references"),
+        "detail": "Pull request activity links code review discussions to Neura knowledge.",
+    },
 )
 
 

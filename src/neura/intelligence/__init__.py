@@ -9,6 +9,7 @@ from neura.intelligence.status import (
     IntelligenceStatus,
     ManagedAutomation,
     ScopeSummary,
+    SourceCoverage,
     build_intelligence_status,
 )
 
@@ -19,5 +20,6 @@ __all__ = [
     "IntelligenceStatus",
     "ManagedAutomation",
     "ScopeSummary",
+    "SourceCoverage",
     "build_intelligence_status",
 ]

@@ -5,7 +5,11 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from neura.intelligence.status import IntelligenceCapability, IntelligenceStatus
+from neura.intelligence.status import (
+    IntelligenceCapability,
+    IntelligenceStatus,
+    SourceCoverage,
+)
 
 ControlCommand = Literal["status", "sources", "memory", "automations", "help"]
 
@@ -85,6 +89,9 @@ def _render_sources(status: IntelligenceStatus) -> str:
             "*Neura sources*",
             *_capability_lines(status, keys),
             "",
+            "*Source coverage*",
+            *[_format_source_coverage(source) for source in status.source_coverage],
+            "",
             "*Organization scope*",
             "- Shared source bindings, source events, and knowledge entities.",
             "- Data moves through webhooks, polling jobs, manual resyncs, "
@@ -149,6 +156,15 @@ def _capability_lines(status: IntelligenceStatus, keys: set[str]) -> list[str]:
 def _format_capability(capability: IntelligenceCapability) -> str:
     signals = ", ".join(capability.signals)
     return f"- {capability.label}: {_status_label(capability.status)} ({signals})"
+
+
+def _format_source_coverage(source: SourceCoverage) -> str:
+    signals = ", ".join(source.signals)
+    return (
+        f"- {source.label}: ingest {_status_label(source.ingest_status)}, "
+        f"knowledge {_status_label(source.knowledge_status)} "
+        f"({source.scope}; {signals})"
+    )
 
 
 def _status_label(status: str) -> str:

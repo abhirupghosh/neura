@@ -50,6 +50,16 @@ class ManagedAutomationResponse(BaseModel):
     next_run_at: str | None = None
 
 
+class SourceCoverageResponse(BaseModel):
+    key: str
+    label: str
+    scope: Literal["organization", "user", "workspace"]
+    ingest_status: Literal["ready", "available", "disabled", "not_configured"]
+    knowledge_status: Literal["ready", "available", "disabled", "not_configured"]
+    signals: list[str]
+    detail: str
+
+
 class KnowledgeStatusResponse(BaseModel):
     enabled: bool
     generated_at: datetime
@@ -59,6 +69,7 @@ class KnowledgeStatusResponse(BaseModel):
     commands: list[CommandResponse]
     managed_automations: list[ManagedAutomationResponse]
     managed_automations_updated_at: str | None = None
+    source_coverage: list[SourceCoverageResponse]
 
 
 @knowledge_router.get("/status", response_model=KnowledgeStatusResponse)
@@ -111,6 +122,18 @@ async def get_knowledge_status(request: Request) -> KnowledgeStatusResponse:
             for automation in status.managed_automations
         ],
         managed_automations_updated_at=status.managed_automations_updated_at,
+        source_coverage=[
+            SourceCoverageResponse(
+                key=source.key,
+                label=source.label,
+                scope=source.scope,
+                ingest_status=source.ingest_status,
+                knowledge_status=source.knowledge_status,
+                signals=list(source.signals),
+                detail=source.detail,
+            )
+            for source in status.source_coverage
+        ],
     )
 
 

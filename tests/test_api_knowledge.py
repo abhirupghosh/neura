@@ -85,6 +85,11 @@ def test_knowledge_status_returns_neura_native_inventory(
     monkeypatch.setenv("NEURA_SLACK_CONTROL_ENABLED", "true")
     monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
     monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    monkeypatch.setenv("GITHUB_APP_ID", "123")
+    monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY", "test-private-key")
+    monkeypatch.setenv("LINEAR_WEBHOOK_SECRET", "linear-webhook-secret")
+    monkeypatch.setenv("NOTION_TOKEN", "notion-token")
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "slack-token")
     get_settings.cache_clear()
     ctx = SimpleNamespace(
         slack_client=object(),
@@ -145,6 +150,21 @@ def test_knowledge_status_returns_neura_native_inventory(
             "next_run_at": "2026-06-16T02:00:00Z",
         },
     ]
+    source_coverage = {source["key"]: source for source in data["source_coverage"]}
+    assert set(source_coverage) == {"github", "linear", "notion", "slack"}
+    assert source_coverage["slack"] == {
+        "key": "slack",
+        "label": "Slack conversations",
+        "scope": "organization",
+        "ingest_status": "ready",
+        "knowledge_status": "ready",
+        "signals": ["messages", "threads", "canvas meeting notes"],
+        "detail": "Channel activity can become scoped Neura memory.",
+    }
+    assert source_coverage["notion"]["label"] == "Notion pages"
+    assert source_coverage["notion"]["knowledge_status"] == "ready"
+    assert source_coverage["linear"]["label"] == "Linear issues"
+    assert source_coverage["github"]["label"] == "GitHub pull requests"
     assert "Hermes" not in response.text
     assert "Gbrain" not in response.text
     assert "hermes" not in response.text
@@ -229,3 +249,75 @@ def test_knowledge_status_reports_ingestion_ready_when_polling_is_off(
     assert response.status_code == 200
     capabilities = {capability["key"]: capability for capability in response.json()["capabilities"]}
     assert capabilities["ingestion_queue"]["status"] == "ready"
+
+
+def test_knowledge_status_reports_source_coverage_disabled_without_queue_or_polling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in (
+        "GITHUB_APP_ID",
+        "GITHUB_APP_WEBHOOK_SECRET",
+        "LINEAR_API_KEY",
+        "LINEAR_WEBHOOK_SECRET",
+        "LINEAR_OAUTH_CLIENT_ID",
+        "NOTION_TOKEN",
+        "SLACK_BOT_TOKEN",
+    ):
+        monkeypatch.setenv(name, "")
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("PHASE1_POLLING_ENABLED", "false")
+    get_settings.cache_clear()
+
+    response = _client().get("/api/knowledge/status", headers=AUTH_HEADER)
+
+    assert response.status_code == 200
+    data = response.json()
+    source_coverage = {source["key"]: source for source in data["source_coverage"]}
+    assert set(source_coverage) == {"github", "linear", "notion", "slack"}
+    assert {source["ingest_status"] for source in source_coverage.values()} == {"disabled"}
+    assert {source["knowledge_status"] for source in source_coverage.values()} == {"disabled"}
+
+
+def test_knowledge_status_does_not_mark_unconfigured_sources_ready_from_queue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in (
+        "GITHUB_APP_ID",
+        "GITHUB_APP_PRIVATE_KEY",
+        "GITHUB_APP_WEBHOOK_SECRET",
+        "LINEAR_API_KEY",
+        "LINEAR_WEBHOOK_SECRET",
+        "LINEAR_OAUTH_CLIENT_ID",
+        "NOTION_TOKEN",
+        "SLACK_BOT_TOKEN",
+    ):
+        monkeypatch.setenv(name, "")
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("PHASE1_POLLING_ENABLED", "false")
+    get_settings.cache_clear()
+    ctx = SimpleNamespace(ingest_event_repo=object(), project_integration_repo=object())
+
+    response = _client(ctx).get("/api/knowledge/status", headers=AUTH_HEADER)
+
+    assert response.status_code == 200
+    source_coverage = {source["key"]: source for source in response.json()["source_coverage"]}
+    assert {source["ingest_status"] for source in source_coverage.values()} == {"available"}
+    assert {source["knowledge_status"] for source in source_coverage.values()} == {"available"}
+
+
+def test_knowledge_status_does_not_mark_github_ready_from_webhook_secret_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("GITHUB_APP_ID", "")
+    monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY", "")
+    monkeypatch.setenv("GITHUB_APP_WEBHOOK_SECRET", "webhook-secret-only")
+    get_settings.cache_clear()
+    ctx = SimpleNamespace(ingest_event_repo=object())
+
+    response = _client(ctx).get("/api/knowledge/status", headers=AUTH_HEADER)
+
+    assert response.status_code == 200
+    source_coverage = {source["key"]: source for source in response.json()["source_coverage"]}
+    assert source_coverage["github"]["ingest_status"] == "available"
+    assert source_coverage["github"]["knowledge_status"] == "available"
