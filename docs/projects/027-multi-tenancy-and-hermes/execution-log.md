@@ -440,6 +440,16 @@ The first slice should prove the integration shape without duplicating source in
 - Hume reviewed the current diff with no findings. Residual risk is limited to no browser/E2E visual pass for `/intelligence` and no separate assertion for the `available` memory capability label; static review confirmed the branch exists.
 - Verification completed for focused frontend knowledge client and `/intelligence` page tests (`18 passed`), full frontend tests (`639 passed`; existing Chromatic iframe abort noise only), frontend production build with `/intelligence` generated, targeted frontend lint, docs index check, whitespace check, and GitNexus graph rebuild (`34,624 nodes`, `60,935 edges`, `1103 clusters`, `300 flows`).
 
+## Observed Source Visibility Slice
+
+- Extended `/api/knowledge/sources` so known non-core source activity already present in Neura's ingest metadata, such as Figma or Railway, appears as observed source rows after the configured Slack, Notion, Linear, and GitHub coverage rows.
+- Observed source rows are metadata-only: source key, Neura-native label, aggregate event counts, safe timestamps, readiness labels, and generic signals. They do not expose payloads, source refs, error messages, URLs, local paths, provider names, prompts, commands, tokens, or credentials.
+- Slack `sources` now includes the same observed source activity rows in its recent source-activity section, while source coverage and managed schedule coverage remain anchored to configured Neura sources.
+- `/intelligence` renders observed source rows in the Sources table but keeps unsupported refresh controls disabled. Single-source and all-source refresh behavior remains limited to the existing supported source-refresh keys.
+- Focused regressions cover API metadata-only observed Figma activity, unknown provider-looking source exclusion, Slack observed Railway activity rendering, and dashboard disabled refresh controls for observed non-refresh sources.
+- Hubble reviewed the diff with no blocking findings. Its low product-copy finding was addressed by changing bulk refresh readiness copy from "visible sources" to "refreshable sources." Residual risks are limited to no browser/E2E visual pass for `/intelligence`, no separate Slack assertion for unknown observed-source exclusion, and no UI assertion that observed rows are absent from source-refresh results.
+- Verification completed for focused API/Slack tests (`2 passed`), related API/Slack backend coverage (`93 passed`), focused frontend knowledge client and `/intelligence` page tests (`19 passed`), targeted Ruff check/format, targeted frontend lint, docs index check, and whitespace check.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -468,6 +478,7 @@ Parallel subagent review is required before PR:
 - Slack All-Sources Refresh Control review completed by Franklin. Initial review found a shared all-sources automation could still run through non-ambiguous source lines when one overlapping source was ambiguous; the bulk helper now blocks ambiguous automation ids across the whole request, and follow-up review passed with no findings.
 - Web All-Sources Refresh Control review completed by Bernoulli with no findings.
 - Web Memory Readiness review completed by Hume with no findings.
+- Observed Source Visibility review completed by Hubble with no blocking findings; the low refreshable-source copy finding was addressed.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

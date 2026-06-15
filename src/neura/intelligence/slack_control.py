@@ -705,7 +705,9 @@ def _source_activity_lines(
         return [f"- Source activity metadata is unavailable: {labels}."]
     by_key = source_health_by_key(snapshot)
     lines: list[str] = []
+    covered_keys: set[str] = set()
     for source in status.source_coverage:
+        covered_keys.add(source.key)
         item = by_key.get(source.key)
         if item is None:
             lines.append(
@@ -714,6 +716,12 @@ def _source_activity_lines(
             )
             continue
         lines.append(_format_source_activity(source.label, item))
+    observed_items = sorted(
+        (item for item in snapshot.items if item.key not in covered_keys),
+        key=lambda item: item.label,
+    )
+    for item in observed_items:
+        lines.append(_format_source_activity(item.label, item))
     return lines
 
 

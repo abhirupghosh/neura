@@ -117,6 +117,16 @@ class FakeSourceHealthRepo:
                 "last_activity_at": "2026-06-15T07:00:00Z",
                 "last_processed_at": "2026-06-15T06:59:00Z",
             },
+            {
+                "source": "railway",
+                "total_events": 1,
+                "processed_events": 1,
+                "open_events": 0,
+                "failed_events": 0,
+                "last_activity_at": "2026-06-15T06:45:00Z",
+                "last_processed_at": "2026-06-15T06:44:00Z",
+                "source_ref": "https://secret.example/deployment",
+            },
         ]
 
 
@@ -675,6 +685,7 @@ async def test_execute_renders_source_coverage(
         "last processed 2026-06-15T08:00:00+00:00."
     ) in text
     assert "Notion pages: 2 events; 1 processed; 0 open; 1 failed" in text
+    assert "Railway deployments: 1 events; 1 processed; 0 open; 0 failed" in text
     assert "Slack conversations: no source activity visible in the last 30 days." in text
     assert "*Managed schedule coverage*" in text
     assert "GitHub pull requests: GitHub PR comment ingest" in text

@@ -121,6 +121,24 @@ const sourcesResponse = {
       last_event_at: "2026-06-15T10:30:00Z",
       last_processed_at: "2026-06-15T10:45:00Z",
     },
+    {
+      key: "figma",
+      label: "Figma files",
+      scope: "organization",
+      ingest_status: "ready",
+      knowledge_status: "available",
+      managed_automation_count: 0,
+      managed_automation_names: [],
+      signals: ["observed activity", "source metadata", "recent events"],
+      detail: "Recent source activity is visible in Neura.",
+      freshness_status: "active",
+      total_events: 1,
+      processed_events: 1,
+      open_events: 0,
+      failed_events: 0,
+      last_event_at: "2026-06-15T09:30:00Z",
+      last_processed_at: "2026-06-15T09:31:00Z",
+    },
   ],
 };
 
@@ -266,7 +284,9 @@ describe("IntelligencePage", () => {
     expect(container.textContent).toContain("Circleback incremental import");
     expect(container.textContent).toContain("Not controllable yet");
     expect(container.textContent).toContain("Memory answers are currently unavailable.");
-    expect(container.textContent).toContain("Ready to queue all visible sources");
+    expect(container.textContent).toContain("Ready to queue all refreshable sources");
+    expect(container.textContent).toContain("Figma files");
+    expect(container.textContent).toContain("No control available");
 
     const textarea = container.querySelector("textarea");
     expect(textarea).not.toBeNull();
@@ -486,6 +506,23 @@ describe("IntelligencePage", () => {
     expect(container.textContent).not.toContain("Hermes");
     expect(container.textContent).not.toContain("TOKEN");
     expect(container.textContent).not.toContain("/home/abhirup");
+  });
+
+  it("renders observed non-refresh sources without enabling refresh controls", async () => {
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    expect(container.textContent).toContain("Figma files");
+    expect(container.textContent).toContain("1 total");
+    const refreshButtons = Array.from(container.querySelectorAll("button")).filter(
+      (button) => button.textContent?.trim() === "Refresh",
+    );
+    expect(refreshButtons).toHaveLength(2);
+    expect(refreshButtons[0].hasAttribute("disabled")).toBe(false);
+    expect(refreshButtons[1].hasAttribute("disabled")).toBe(true);
+    refreshButtons[1].click();
+    expect(refreshKnowledgeSourceMock).not.toHaveBeenCalled();
   });
 
   it("shows sanitized all-source refresh errors", async () => {

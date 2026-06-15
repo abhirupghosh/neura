@@ -605,6 +605,16 @@ def test_knowledge_sources_returns_metadata_only(
                     "last_processed_at": "2026-06-15T06:59:00Z",
                 },
                 {
+                    "source": "figma",
+                    "total_events": 3,
+                    "processed_events": 2,
+                    "open_events": 1,
+                    "failed_events": 0,
+                    "last_activity_at": "2026-06-15T06:30:00Z",
+                    "last_processed_at": "2026-06-15T06:29:00Z",
+                    "event_payload": {"body": "must-not-surface"},
+                },
+                {
                     "source": "hermes",
                     "total_events": 99,
                     "processed_events": 99,
@@ -625,7 +635,7 @@ def test_knowledge_sources_returns_metadata_only(
     data = response.json()
     assert data["activity_window_days"] == 30
     sources = {source["key"]: source for source in data["sources"]}
-    assert set(sources) == {"github", "linear", "notion", "slack"}
+    assert set(sources) == {"figma", "github", "linear", "notion", "slack"}
     assert sources["github"]["freshness_status"] == "active"
     assert sources["github"]["total_events"] == 4
     assert sources["github"]["processed_events"] == 3
@@ -635,6 +645,24 @@ def test_knowledge_sources_returns_metadata_only(
     assert sources["github"]["last_processed_at"] == "2026-06-15T08:00:00+00:00"
     assert sources["notion"]["freshness_status"] == "active"
     assert sources["notion"]["failed_events"] == 1
+    assert sources["figma"] == {
+        "key": "figma",
+        "label": "Figma files",
+        "scope": "organization",
+        "ingest_status": "ready",
+        "knowledge_status": "available",
+        "freshness_status": "active",
+        "total_events": 3,
+        "processed_events": 2,
+        "open_events": 1,
+        "failed_events": 0,
+        "last_event_at": "2026-06-15T06:30:00Z",
+        "last_processed_at": "2026-06-15T06:29:00Z",
+        "managed_automation_count": 0,
+        "managed_automation_names": [],
+        "signals": ["observed activity", "source metadata", "recent events"],
+        "detail": "Recent source activity is visible in Neura.",
+    }
     assert sources["linear"]["freshness_status"] == "no_activity"
     assert sources["slack"]["freshness_status"] == "no_activity"
     forbidden = (

@@ -35,6 +35,7 @@ from neura.intelligence.source_control import (
     execute_source_refresh,
 )
 from neura.intelligence.source_health import (
+    SourceHealthItem,
     SourceHealthSnapshot,
     build_source_health_snapshot,
     source_freshness_status,
@@ -600,7 +601,9 @@ def _source_health_responses(
 ) -> list[SourceHealthResponse]:
     by_key = source_health_by_key(snapshot)
     responses: list[SourceHealthResponse] = []
+    covered_keys: set[str] = set()
     for source in source_coverage:
+        covered_keys.add(source.key)
         item = by_key.get(source.key)
         responses.append(
             SourceHealthResponse(
@@ -622,7 +625,33 @@ def _source_health_responses(
                 detail=source.detail,
             )
         )
+    observed_items = sorted(
+        (item for item in snapshot.items if item.key not in covered_keys),
+        key=lambda item: item.label,
+    )
+    responses.extend(_observed_source_health_response(item) for item in observed_items)
     return responses
+
+
+def _observed_source_health_response(item: SourceHealthItem) -> SourceHealthResponse:
+    return SourceHealthResponse(
+        key=item.key,
+        label=item.label,
+        scope="organization",
+        ingest_status="ready",
+        knowledge_status="available",
+        freshness_status="active",
+        total_events=item.total_events,
+        processed_events=item.processed_events,
+        open_events=item.open_events,
+        failed_events=item.failed_events,
+        last_event_at=item.last_event_at,
+        last_processed_at=item.last_processed_at,
+        managed_automation_count=0,
+        managed_automation_names=[],
+        signals=["observed activity", "source metadata", "recent events"],
+        detail="Recent source activity is visible in Neura.",
+    )
 
 
 def _source_refresh_response(result: SourceRefreshResult) -> SourceRefreshResponse:

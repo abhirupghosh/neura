@@ -1126,7 +1126,7 @@ function sourceRefreshAllControlLabel(
   if (state.status === "ready") return sourceRefreshAllResultLabel(state.results);
   if (!controlsEnabled) return "Controls off";
   if (!hasRefreshableSources) return "No refreshable sources visible";
-  return "Ready to queue all visible sources";
+  return "Ready to queue all refreshable sources";
 }
 
 function sourceRefreshAllResultLabel(results: SourceRefreshResponse[]): string {
