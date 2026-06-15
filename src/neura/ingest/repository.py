@@ -260,6 +260,81 @@ class IngestEventRepository(BaseRepository):
             tenant_id=event.tenant_id,
         )
 
+    async def notion_workspace_sync_status(
+        self,
+        *,
+        tenant_id: str,
+        workspace_id: str,
+    ) -> dict[str, Any]:
+        """Summarise ingest activity for one Notion workspace binding.
+
+        Aggregates the ``ingest_events`` rows whose ``source = 'notion'``
+        and whose stored provenance ``workspace_id`` matches, returning
+        the counts the settings UI shows (total / processed / pending /
+        failed) plus the most recent enqueue + processed timestamps. The
+        provenance lives at ``metadata->'provenance'->>'workspace_id'``
+        (Postgres JSONB) and is matched in Python on other dialects so the
+        method stays test-friendly under SQLite.
+        """
+        empty = {
+            "workspace_id": workspace_id,
+            "total_events": 0,
+            "processed_events": 0,
+            "pending_events": 0,
+            "failed_events": 0,
+            "last_enqueued_at": None,
+            "last_processed_at": None,
+        }
+        if not workspace_id:
+            return empty
+
+        if self._dialect == "postgres":
+            rows = await self._execute_scoped(
+                """
+                SELECT status, created_at, processed_at
+                FROM ingest_events
+                WHERE tenant_id = %s
+                  AND source = 'notion'
+                  AND metadata -> 'provenance' ->> 'workspace_id' = %s
+                """,
+                (tenant_id, workspace_id),
+                tenant_id=tenant_id,
+            )
+        else:
+            all_rows = await self._execute_scoped(
+                """
+                SELECT status, created_at, processed_at, metadata
+                FROM ingest_events
+                WHERE tenant_id = %s AND source = 'notion'
+                """,
+                (tenant_id,),
+                tenant_id=tenant_id,
+            )
+            rows = [
+                r
+                for r in all_rows
+                if _json_loads(_json_loads(r.get("metadata")).get("provenance")).get("workspace_id")
+                == workspace_id
+            ]
+
+        if not rows:
+            return empty
+
+        processed = sum(1 for r in rows if r.get("status") == "processed")
+        failed = sum(1 for r in rows if r.get("status") in ("failed", "dead"))
+        pending = sum(1 for r in rows if r.get("status") in PENDING_STATUSES)
+        enqueued_times = [r.get("created_at") for r in rows if r.get("created_at")]
+        processed_times = [r.get("processed_at") for r in rows if r.get("processed_at")]
+        return {
+            "workspace_id": workspace_id,
+            "total_events": len(rows),
+            "processed_events": processed,
+            "pending_events": pending,
+            "failed_events": failed,
+            "last_enqueued_at": max(enqueued_times) if enqueued_times else None,
+            "last_processed_at": max(processed_times) if processed_times else None,
+        }
+
     async def _execute_scoped(
         self,
         query: str,

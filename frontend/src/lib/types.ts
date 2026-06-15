@@ -463,7 +463,13 @@ export interface NotionIntegrationConfig extends IntegrationConfig {
   type: "notion";
   workspace_id: string;
   workspace_name: string;
+  /** Never returned by the API; only sent on create / token rotation. */
   notion_token?: string;
+  /**
+   * Pages/databases the user selected via the picker. Empty means ingest
+   * everything the token can see. Written back via PATCH /integrations/{id}.
+   */
+  page_ids?: string[];
 }
 
 export interface SlackIntegrationConfig extends IntegrationConfig {

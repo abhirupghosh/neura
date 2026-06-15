@@ -67,12 +67,19 @@ class GitHubIntegrationConfig(BaseModel):
 
 
 class NotionIntegrationConfig(BaseModel):
-    """Configuration for a Notion workspace integration."""
+    """Configuration for a Notion workspace integration.
+
+    ``page_ids`` is the optional scope a user picks via the page/database
+    picker — when empty the integration ingests every page the token can
+    see; when set, ingestion is scoped to those page/database IDs (and
+    their descendants). The picker writes this list back via ``PATCH``.
+    """
 
     type: Literal["notion"] = "notion"
     workspace_id: str
     workspace_name: str = ""
     notion_token: str
+    page_ids: list[str] = Field(default_factory=list)
 
     @field_validator("workspace_id")
     @classmethod
@@ -89,13 +96,31 @@ class NotionIntegrationConfig(BaseModel):
             raise ValueError("notion_token is required")
         return stripped
 
+    @field_validator("page_ids")
+    @classmethod
+    def validate_page_ids(cls, v: list[str]) -> list[str]:
+        # De-duplicate while preserving order, drop blanks/non-strings.
+        seen: set[str] = set()
+        out: list[str] = []
+        for raw in v or []:
+            pid = str(raw).strip()
+            if pid and pid not in seen:
+                seen.add(pid)
+                out.append(pid)
+        return out
+
     @classmethod
     def merge_config(
         cls,
         existing: NotionIntegrationConfig,
         updates: dict[str, Any],
     ) -> NotionIntegrationConfig:
-        """Shallow merge with immutability enforcement on workspace binding."""
+        """Shallow merge with immutability enforcement on workspace binding.
+
+        ``page_ids`` is mutable (the picker replaces the whole list);
+        ``notion_token`` may be rotated but not blanked; ``workspace_id``
+        is immutable once bound.
+        """
         if "workspace_id" in updates and updates["workspace_id"] != existing.workspace_id:
             raise ValueError("workspace_id is immutable after creation")
         if "notion_token" in updates and not str(updates["notion_token"]).strip():
