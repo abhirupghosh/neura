@@ -45,6 +45,7 @@ from neura.server.api_files import file_router
 from neura.server.api_github import github_project_router, github_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
 from neura.server.api_identities import identities_router
+from neura.server.api_knowledge import knowledge_router
 from neura.server.api_linear import linear_router
 from neura.server.api_me import register_api_me
 from neura.server.api_notion import notion_router
@@ -125,6 +126,7 @@ def create_app() -> FastAPI:
     application.include_router(browser_test_router)
     application.include_router(auth_router)
     application.include_router(linear_router)
+    application.include_router(knowledge_router)
     application.include_router(slack_router)
     application.include_router(github_app_router)
     application.include_router(github_app_public_router)
@@ -279,10 +281,9 @@ def create_app() -> FastAPI:
             logger.warning("slack.unexpected_event_type", type=type(event).__name__)
             return
 
-        _schedule_slack_ingest_event(ctx, event)
-
         flow = ctx.event_router.route(event)
         if flow is None:
+            _schedule_slack_ingest_event(ctx, event)
             logger.info("slack.no_matching_flow", event_type=event.event_type)
             return
 
@@ -295,11 +296,26 @@ def create_app() -> FastAPI:
             "llm_usage_repo": ctx.llm_usage_repo,
             "graph_grounding_service": ctx.graph_grounding_service,
             "user_repo": ctx.user_repo,
+            "ingest_event_repo": ctx.ingest_event_repo,
+            "automation_repo": ctx.automation_repo,
+            "automation_run_repo": ctx.automation_run_repo,
+            "queue_manager": ctx.queue_manager,
             # Project 016 — to-do capture branch (gated by TODO_CAPTURE_ENABLED).
             "todo_repo": ctx.todo_repo,
             "user_identity_link_repo": ctx.user_identity_link_repo,
         }
 
+        if flow.name == "slack-control":
+            result = await flow.execute(event, flow_context)
+            logger.info(
+                "slack.flow_executed",
+                flow=flow.name,
+                success=result.success,
+                duration=result.duration_seconds,
+            )
+            return
+
+        _schedule_slack_ingest_event(ctx, event)
         result = await flow.execute(event, flow_context)
         logger.info(
             "slack.flow_executed",

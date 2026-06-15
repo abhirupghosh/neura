@@ -12,6 +12,7 @@ from neura.brainstorm import DeterministicGraphGroundingService
 from neura.config import Settings
 from neura.flows.coding_session import CodingSessionFlow
 from neura.flows.merge_cleanup import MergeCleanupFlow
+from neura.flows.slack_control import SlackControlFlow
 from neura.flows.slack_mention import SlackMentionFlow
 from neura.flows.slack_thread_reply import SlackThreadReplyFlow
 from neura.github.pr_tracker import PRTracker
@@ -184,6 +185,10 @@ def create_app_context(settings: Settings) -> AppContext:
 
     # 6. Flow registry
     flow_registry = FlowRegistry()
+    # Internal Slack command-control surface. Gated at match time by
+    # NEURA_SLACK_CONTROL_ENABLED and intentionally registered before the
+    # free-form Slack chat flows so explicit commands can intercept cleanly.
+    flow_registry.register(SlackControlFlow(settings=settings))
     flow_registry.register(SlackMentionFlow())
     flow_registry.register(SlackThreadReplyFlow())
     flow_registry.register(

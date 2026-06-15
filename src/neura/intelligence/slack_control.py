@@ -1,0 +1,172 @@
+"""Slack command handling for Neura-native knowledge and automation status."""
+
+from __future__ import annotations
+
+import re
+from typing import Literal
+
+from neura.intelligence.status import IntelligenceCapability, IntelligenceStatus
+
+ControlCommand = Literal["status", "sources", "memory", "automations", "help"]
+
+_MENTION_RE = re.compile(r"^<@[A-Z0-9]+>\s*")
+_COMMAND_ALIASES: dict[str, ControlCommand] = {
+    "status": "status",
+    "neura status": "status",
+    "control status": "status",
+    "knowledge status": "status",
+    "sources": "sources",
+    "source status": "sources",
+    "integrations": "sources",
+    "knowledge sources": "sources",
+    "source map": "sources",
+    "ingestion": "sources",
+    "ingestion status": "sources",
+    "memory": "memory",
+    "memory status": "memory",
+    "review queue": "memory",
+    "review queue status": "memory",
+    "automations": "automations",
+    "automation status": "automations",
+    "scheduled work": "automations",
+    "background work": "automations",
+    "cron": "automations",
+    "cron status": "automations",
+    "help": "help",
+    "commands": "help",
+}
+
+
+def parse_control_command(text: str) -> ControlCommand | None:
+    """Return a control command only for exact, low-ambiguity phrases."""
+    cleaned = _MENTION_RE.sub("", text.strip()).strip()
+    cleaned = re.sub(r"\s+", " ", cleaned).lower()
+    if cleaned.startswith("/"):
+        cleaned = cleaned[1:].strip()
+    if cleaned.startswith("neura "):
+        cleaned = cleaned.removeprefix("neura ").strip()
+    return _COMMAND_ALIASES.get(cleaned)
+
+
+def render_control_response(command: ControlCommand, status: IntelligenceStatus) -> str:
+    if command == "sources":
+        return _render_sources(status)
+    if command == "memory":
+        return _render_memory(status)
+    if command == "automations":
+        return _render_automations(status)
+    if command == "help":
+        return _render_help(status)
+    return _render_status(status)
+
+
+def _render_status(status: IntelligenceStatus) -> str:
+    capability_lines = [
+        f"- {_cap.label}: {_status_label(_cap.status)}" for _cap in status.capabilities
+    ]
+    return "\n".join(
+        [
+            "*Neura status*",
+            f"- Intelligence: {_flag_label(status.flags['intelligence'])}",
+            f"- Slack control: {_flag_label(status.flags['slack_control'])}",
+            "",
+            "*Capabilities*",
+            *capability_lines,
+            "",
+            "Use `sources`, `memory`, `automations`, or `help` for more detail.",
+        ]
+    )
+
+
+def _render_sources(status: IntelligenceStatus) -> str:
+    keys = {"slack_conversations", "source_bindings", "ingestion_queue", "knowledge_graph"}
+    return "\n".join(
+        [
+            "*Neura sources*",
+            *_capability_lines(status, keys),
+            "",
+            "*Organization scope*",
+            "- Shared source bindings, source events, and knowledge entities.",
+            "- Data moves through webhooks, polling jobs, manual resyncs, "
+            "and scheduled automation runs.",
+        ]
+    )
+
+
+def _render_memory(status: IntelligenceStatus) -> str:
+    keys = {"conversation_memory", "review_queue", "knowledge_graph"}
+    return "\n".join(
+        [
+            "*Neura memory*",
+            *_capability_lines(status, keys),
+            "",
+            "*User scope*",
+            "- Conversation memory, preferences, review items, and identity links.",
+            "- Slack mentions, DMs, chat turns, and brief actions stay user-scoped.",
+        ]
+    )
+
+
+def _render_automations(status: IntelligenceStatus) -> str:
+    keys = {"automations", "ingestion_queue", "reasoning_tools"}
+    automation_lines = [
+        (
+            f"- {automation.name}: "
+            f"{_automation_state(automation.enabled, automation.state, automation.last_status)}"
+            f" ({automation.schedule or 'unscheduled'})"
+        )
+        for automation in status.managed_automations[:5]
+    ]
+    if len(status.managed_automations) > 5:
+        automation_lines.append(f"- plus {len(status.managed_automations) - 5} more")
+    if not automation_lines:
+        automation_lines = ["- No managed schedules are visible from the local manifest."]
+    return "\n".join(
+        [
+            "*Neura automations*",
+            *_capability_lines(status, keys),
+            "",
+            "*Managed schedules*",
+            *automation_lines,
+            "",
+            f"- Scheduled automations: {_flag_label(status.flags['automations'])}",
+            f"- Source polling: {_flag_label(status.flags['source_polling'])}",
+            "- Secrets and tokens are never shown in Slack.",
+        ]
+    )
+
+
+def _render_help(status: IntelligenceStatus) -> str:
+    lines = [f"- `{command.name}`: {command.description}" for command in status.commands]
+    return "\n".join(["*Neura commands*", *lines])
+
+
+def _capability_lines(status: IntelligenceStatus, keys: set[str]) -> list[str]:
+    by_key = {capability.key: capability for capability in status.capabilities}
+    return [_format_capability(by_key[key]) for key in sorted(keys) if key in by_key]
+
+
+def _format_capability(capability: IntelligenceCapability) -> str:
+    signals = ", ".join(capability.signals)
+    return f"- {capability.label}: {_status_label(capability.status)} ({signals})"
+
+
+def _status_label(status: str) -> str:
+    labels = {
+        "ready": "ready",
+        "available": "available",
+        "disabled": "disabled",
+        "not_configured": "not configured",
+    }
+    return labels.get(status, status)
+
+
+def _flag_label(enabled: bool) -> str:
+    return "on" if enabled else "off"
+
+
+def _automation_state(enabled: bool, state: str, last_status: str | None) -> str:
+    enabled_label = "enabled" if enabled else "paused"
+    if last_status:
+        return f"{enabled_label}, {state}, last {last_status}"
+    return f"{enabled_label}, {state}"
