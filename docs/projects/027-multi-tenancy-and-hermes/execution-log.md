@@ -350,6 +350,20 @@ The first slice should prove the integration shape without duplicating source in
 - Cicero and Dirac review fixes made the backend review test date-independent and added Data Map loading/error states plus direct regressions for both states.
 - Added frontend and backend regressions for proxy routing, owner-scoped review reads, no content leakage, unavailable review-store reporting, safe unavailable labels, dashboard rendering, and Data Map loading/error behavior.
 
+## Web Source Refresh Control Slice
+
+- Added `POST /api/knowledge/sources/{source_key}/refresh`, gated by `NEURA_INTELLIGENCE_ENABLED`, `AUTOMATIONS_ENABLED`, and `NEURA_SLACK_SOURCE_REFRESH_ENABLED`, so the web dashboard can use the same default-off source-refresh control path already exposed through Slack.
+- The web API requires a signed Neura user identity before queueing and delegates authorization to `execute_source_refresh`, preserving the existing admin-only source-refresh policy and existing automation repository plus queue-manager execution path.
+- Supported source keys are limited to `github`, `linear`, `notion`, and `slack`; unknown keys fail FastAPI validation before any repository or queue access.
+- Added `refreshKnowledgeSource` to the frontend knowledge client, routed through `/api/proxy/knowledge`, and added a Source Refresh control column to `/intelligence` Source Health.
+- The dashboard enables refresh buttons only when both automations and source-refresh flags are true. Unsupported sources, disabled controls, and loading states are non-mutating and visibly disabled.
+- API and UI responses remain control metadata only: source key, status, automation id, run id, and enqueue state. They do not expose source contents, automation prompts, resolved inputs, commands, local paths, tokens, provider internals, or implementation-provider names.
+- Backend regressions cover default-off behavior, controls-off behavior, per-user session requirement, unknown source-key validation, non-admin no-repo-access behavior, admin queue dispatch, and API content-leak boundaries.
+- Frontend regressions cover proxy routing, queue success rendering, disabled control flags, and sanitized error copy that hides backend/provider details.
+- Einstein's parallel review found no findings on the original diff and no findings on the final diff after the unknown-source regression was added.
+- Verification completed for focused backend, related Slack source-refresh coverage, full backend, focused frontend, full frontend, frontend build, frontend lint, Ruff, and whitespace checks. Frontend lint retains existing warnings outside this slice.
+- The production Browser E2E runbook was not executed for this button because the canonical harness targets chat/auth flows, while this control is feature-flagged off and admin-only in production. This should be covered by a dedicated `/intelligence` E2E once the source-refresh flag and admin test identity are available in a safe environment.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -370,6 +384,7 @@ Parallel subagent review is required before PR:
 - Web intelligence dashboard review completed by Schrodinger; initial findings were addressed, and follow-up review passed with no findings.
 - Schedule ownership reconciliation review completed by Mill; initial findings were addressed, and follow-up review passed with no findings.
 - Web Review and Data Map parity review completed by Cicero, Dirac, and Planck. Initial date-dependent test and Data Map loading/error coverage findings were addressed; final follow-up review passed with no findings.
+- Web Source Refresh Control review completed by Einstein. Initial review passed with no findings; final follow-up after adding the unknown-source regression also passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

@@ -30,7 +30,9 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import {
   isKnowledgeDisabled,
+  KnowledgeApiError,
   queryKnowledgeMemory,
+  refreshKnowledgeSource,
   readKnowledgeActivity,
   readKnowledgeReview,
   readKnowledgeSchedules,
@@ -38,12 +40,12 @@ import {
   readKnowledgeStatus,
   type ActivityItemResponse,
   type DataSurfaceResponse,
-  type KnowledgeApiError,
   type KnowledgeReviewQueueResponse,
   type KnowledgeScheduleReconciliationResponse,
   type KnowledgeSourcesResponse,
   type KnowledgeStatusResponse,
   type MemoryQueryResponse,
+  type SourceRefreshResponse,
   type ScheduleOwnershipItemResponse,
   type SourceHealthResponse,
 } from "@/lib/knowledge";
@@ -54,18 +56,27 @@ type MemoryState =
   | { status: "ready"; result: MemoryQueryResponse }
   | { status: "error"; message: string };
 
+type SourceRefreshState =
+  | { status: "loading" }
+  | { status: "ready"; result: SourceRefreshResponse }
+  | { status: "error"; message: string };
+
 const UNAVAILABLE_METADATA_LABELS: Record<string, string> = {
   automation_registry: "Automation registry",
   automation_runs: "Automation activity",
   review_items: "Review items",
   source_events: "Source activity",
 };
+const SOURCE_REFRESH_KEYS = new Set(["github", "linear", "notion", "slack"]);
 
 export default function IntelligencePage() {
   const [question, setQuestion] = useState("");
   const [memoryState, setMemoryState] = useState<MemoryState>({
     status: "idle",
   });
+  const [sourceRefreshState, setSourceRefreshState] = useState<
+    Record<string, SourceRefreshState | undefined>
+  >({});
   const statusQuery = useSWR("knowledge-status", readKnowledgeStatus);
   const sourcesQuery = useSWR("knowledge-sources", readKnowledgeSources);
   const activityQuery = useSWR("knowledge-activity", () =>
@@ -79,6 +90,9 @@ export default function IntelligencePage() {
     isKnowledgeDisabled(activityQuery.error) &&
     isKnowledgeDisabled(reviewQuery.error);
   const canAskMemory = statusQuery.data?.flags.memory_query === true;
+  const canRefreshSources =
+    statusQuery.data?.flags.automations === true &&
+    statusQuery.data?.flags.source_refresh === true;
   const canLoadSchedules = statusQuery.data?.flags.schedule_reconciliation === true;
   const schedulesQuery = useSWR(
     canLoadSchedules ? "knowledge-schedules" : null,
@@ -102,6 +116,26 @@ export default function IntelligencePage() {
         status: "error",
         message: errorMessage(error),
       });
+    }
+  }
+
+  async function handleSourceRefresh(sourceKey: string) {
+    if (!isSourceRefreshKey(sourceKey)) return;
+    setSourceRefreshState((current) => ({
+      ...current,
+      [sourceKey]: { status: "loading" },
+    }));
+    try {
+      const result = await refreshKnowledgeSource(sourceKey);
+      setSourceRefreshState((current) => ({
+        ...current,
+        [sourceKey]: { status: "ready", result },
+      }));
+    } catch (error) {
+      setSourceRefreshState((current) => ({
+        ...current,
+        [sourceKey]: { status: "error", message: sourceRefreshErrorMessage(error) },
+      }));
     }
   }
 
@@ -129,6 +163,9 @@ export default function IntelligencePage() {
           sources={sourcesQuery.data}
           isLoading={sourcesQuery.isLoading}
           error={sourcesQuery.error}
+          canRefreshSources={canRefreshSources}
+          refreshState={sourceRefreshState}
+          onRefresh={handleSourceRefresh}
         />
         <MemoryPanel
           question={question}
@@ -262,10 +299,16 @@ function SourceHealthPanel({
   sources,
   isLoading,
   error,
+  canRefreshSources,
+  refreshState,
+  onRefresh,
 }: {
   sources?: KnowledgeSourcesResponse;
   isLoading: boolean;
   error: unknown;
+  canRefreshSources: boolean;
+  refreshState: Record<string, SourceRefreshState | undefined>;
+  onRefresh: (sourceKey: string) => void;
 }) {
   return (
     <section className="rounded-md border bg-card" data-testid="source-health-panel">
@@ -283,7 +326,12 @@ function SourceHealthPanel({
       ) : error ? (
         <PanelError message={errorMessage(error)} />
       ) : sources ? (
-        <SourceHealthTable sources={sources.sources} />
+        <SourceHealthTable
+          sources={sources.sources}
+          canRefreshSources={canRefreshSources}
+          refreshState={refreshState}
+          onRefresh={onRefresh}
+        />
       ) : null}
       {unavailableMetadataMessage(sources?.unavailable) ? (
         <div className="border-t px-4 py-3 text-xs text-muted-foreground">
@@ -294,7 +342,17 @@ function SourceHealthPanel({
   );
 }
 
-function SourceHealthTable({ sources }: { sources: SourceHealthResponse[] }) {
+function SourceHealthTable({
+  sources,
+  canRefreshSources,
+  refreshState,
+  onRefresh,
+}: {
+  sources: SourceHealthResponse[];
+  canRefreshSources: boolean;
+  refreshState: Record<string, SourceRefreshState | undefined>;
+  onRefresh: (sourceKey: string) => void;
+}) {
   return (
     <Table>
       <TableHeader>
@@ -304,6 +362,7 @@ function SourceHealthTable({ sources }: { sources: SourceHealthResponse[] }) {
           <TableHead>Events</TableHead>
           <TableHead>Last Activity</TableHead>
           <TableHead>Schedules</TableHead>
+          <TableHead>Control</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -346,10 +405,51 @@ function SourceHealthTable({ sources }: { sources: SourceHealthResponse[] }) {
                 <span className="text-muted-foreground">None visible</span>
               )}
             </TableCell>
+            <TableCell className="whitespace-normal text-sm">
+              <SourceRefreshControl
+                source={source}
+                enabled={canRefreshSources}
+                state={refreshState[source.key]}
+                onRefresh={onRefresh}
+              />
+            </TableCell>
           </TableRow>
         ))}
       </TableBody>
     </Table>
+  );
+}
+
+function SourceRefreshControl({
+  source,
+  enabled,
+  state,
+  onRefresh,
+}: {
+  source: SourceHealthResponse;
+  enabled: boolean;
+  state?: SourceRefreshState;
+  onRefresh: (sourceKey: string) => void;
+}) {
+  const canRefresh = enabled && isSourceRefreshKey(source.key);
+  return (
+    <div className="space-y-2">
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={!canRefresh || state?.status === "loading"}
+        onClick={() => onRefresh(source.key)}
+      >
+        <RefreshCcw
+          className={`mr-2 size-4 ${state?.status === "loading" ? "animate-spin" : ""}`}
+        />
+        Refresh
+      </Button>
+      <div className="text-xs text-muted-foreground">
+        {sourceRefreshControlLabel(source.key, enabled, state)}
+      </div>
+    </div>
   );
 }
 
@@ -776,6 +876,52 @@ function compactList(items: string[]): string {
   const visible = items.slice(0, 2).join(", ");
   const remaining = items.length - 2;
   return remaining > 0 ? `${visible}, +${remaining}` : visible;
+}
+
+function isSourceRefreshKey(
+  value: string,
+): value is SourceRefreshResponse["source_key"] {
+  return SOURCE_REFRESH_KEYS.has(value);
+}
+
+function sourceRefreshControlLabel(
+  sourceKey: string,
+  enabled: boolean,
+  state?: SourceRefreshState,
+): string {
+  if (!isSourceRefreshKey(sourceKey)) return "No control available";
+  if (state?.status === "loading") return "Queueing refresh...";
+  if (state?.status === "error") return state.message;
+  if (state?.status === "ready") return sourceRefreshResultLabel(state.result);
+  return enabled ? "Ready to queue" : "Controls off";
+}
+
+function sourceRefreshResultLabel(result: SourceRefreshResponse): string {
+  if (result.status === "queued") {
+    const runLabel = result.run_id ? `Run ${result.run_id}` : "Run created";
+    return result.enqueued ? `${runLabel} queued` : `${runLabel} created`;
+  }
+  const labels: Record<SourceRefreshResponse["status"], string> = {
+    queued: "Refresh queued",
+    not_configured: "Controls not configured",
+    not_found: "No refresh automation",
+    not_authorized: "Not authorized",
+    ambiguous: "Multiple matches",
+    unavailable: "Temporarily unavailable",
+  };
+  return labels[result.status];
+}
+
+function sourceRefreshErrorMessage(error: unknown): string {
+  if (error instanceof KnowledgeApiError) {
+    if (error.status === 401 || error.status === 403) return "Not authorized";
+    if (error.status === 503) return "Controls unavailable";
+    return "Refresh not queued";
+  }
+  if (error instanceof Error && error.message === "Failed to fetch") {
+    return "Controls unavailable";
+  }
+  return "Refresh not queued";
 }
 
 function scheduleControlLabel(item: ScheduleOwnershipItemResponse): string {

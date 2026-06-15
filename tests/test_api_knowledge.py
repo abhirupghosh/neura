@@ -46,7 +46,7 @@ def _client(ctx: object | None = None) -> TestClient:
     return TestClient(app)
 
 
-def _signed_auth_headers(user_id: str = "user-1") -> dict[str, str]:
+def _signed_auth_headers(user_id: str = "user-1", *, role: str = "viewer") -> dict[str, str]:
     signature = hmac.new(b"test-api-token", user_id.encode(), "sha256").hexdigest()
     return {
         **AUTH_HEADER,
@@ -54,6 +54,7 @@ def _signed_auth_headers(user_id: str = "user-1") -> dict[str, str]:
         "X-User-Id-Signature": signature,
         "X-User-Email": "person@abhirupghosh.com",
         "X-User-Name": "Person",
+        "X-User-Role": role,
     }
 
 
@@ -83,6 +84,13 @@ def test_knowledge_review_disabled_by_default() -> None:
 
     assert response.status_code == 503
     assert response.json()["detail"] == "Review queue is disabled"
+
+
+def test_knowledge_source_refresh_disabled_by_default() -> None:
+    response = _client().post("/api/knowledge/sources/github/refresh", headers=AUTH_HEADER)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Source refresh is disabled"
 
 
 def test_knowledge_schedules_reconciles_metadata_without_content_leak(
@@ -682,6 +690,180 @@ def test_knowledge_sources_reports_unavailable_source_events(
     data = response.json()
     assert data["unavailable"] == ["source_events"]
     assert {source["freshness_status"] for source in data["sources"]} == {"unavailable"}
+
+
+def test_knowledge_source_refresh_controls_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client().post(
+        "/api/knowledge/sources/github/refresh",
+        headers=_signed_auth_headers(role="admin"),
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Source refresh controls are disabled"
+
+
+def test_knowledge_source_refresh_requires_per_user_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client().post("/api/knowledge/sources/github/refresh", headers=AUTH_HEADER)
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Not authenticated"
+
+
+def test_knowledge_source_refresh_rejects_unknown_source_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client().post(
+        "/api/knowledge/sources/calendar/refresh",
+        headers=_signed_auth_headers(role="admin"),
+    )
+
+    assert response.status_code == 422
+
+
+def test_knowledge_source_refresh_reports_not_authorized_without_repo_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FailingAutomationRepo:
+        async def list(self, **_: object) -> list[dict]:
+            raise AssertionError("viewer should not inspect refresh automations")
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", "true")
+    get_settings.cache_clear()
+    ctx = SimpleNamespace(
+        automation_repo=FailingAutomationRepo(),
+        automation_run_repo=object(),
+        queue_manager=object(),
+    )
+
+    response = _client(ctx).post(
+        "/api/knowledge/sources/github/refresh",
+        headers=_signed_auth_headers("user-7"),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "not_authorized",
+        "source_key": "github",
+        "automation_id": None,
+        "run_id": None,
+        "enqueued": None,
+    }
+
+
+def test_knowledge_source_refresh_queues_admin_metadata_without_content_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeAutomationRepo:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        async def list(self, *, scope: str, paused: bool) -> list[dict]:
+            self.calls.append({"scope": scope, "paused": paused})
+            return [
+                {
+                    "id": "auto-github-refresh",
+                    "scope": "org",
+                    "kind": "github_source_refresh",
+                    "name": "GitHub source refresh",
+                    "paused": False,
+                    "inputs": {
+                        "source_key": "github",
+                        "refresh_source": True,
+                        "prompt": "Hermes Gbrain TOKEN must-not-surface",
+                        "workdir": "/home/abhirup/private",
+                    },
+                }
+            ]
+
+    class FakeAutomationRunRepo:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        async def create(
+            self,
+            *,
+            automation_id: str,
+            scheduled_for: datetime,
+            inputs_resolved: dict,
+        ) -> dict[str, str]:
+            self.calls.append(
+                {
+                    "automation_id": automation_id,
+                    "scheduled_for": scheduled_for,
+                    "inputs_resolved": inputs_resolved,
+                }
+            )
+            return {"id": "run-github-refresh"}
+
+    class FakeQueueManager:
+        def __init__(self) -> None:
+            self.run_ids: list[str] = []
+
+        async def enqueue_automation_run(self, run_id: str) -> None:
+            self.run_ids.append(run_id)
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", "true")
+    get_settings.cache_clear()
+    automation_repo = FakeAutomationRepo()
+    run_repo = FakeAutomationRunRepo()
+    queue_manager = FakeQueueManager()
+    ctx = SimpleNamespace(
+        automation_repo=automation_repo,
+        automation_run_repo=run_repo,
+        queue_manager=queue_manager,
+    )
+
+    response = _client(ctx).post(
+        "/api/knowledge/sources/github/refresh",
+        headers=_signed_auth_headers("admin-1", role="admin"),
+    )
+
+    assert response.status_code == 200
+    assert automation_repo.calls == [{"scope": "org", "paused": False}]
+    assert len(run_repo.calls) == 1
+    assert run_repo.calls[0]["automation_id"] == "auto-github-refresh"
+    assert isinstance(run_repo.calls[0]["scheduled_for"], datetime)
+    assert run_repo.calls[0]["inputs_resolved"]["source_key"] == "github"
+    assert queue_manager.run_ids == ["run-github-refresh"]
+    assert response.json() == {
+        "status": "queued",
+        "source_key": "github",
+        "automation_id": "auto-github-refresh",
+        "run_id": "run-github-refresh",
+        "enqueued": True,
+    }
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "must-not-surface",
+        "/home/abhirup",
+        "prompt",
+        "workdir",
+    )
+    for term in forbidden:
+        assert term not in response.text
 
 
 def test_knowledge_activity_disabled_by_default() -> None:

@@ -81,6 +81,22 @@ export interface KnowledgeSourcesResponse {
   unavailable: string[];
 }
 
+export type SourceRefreshStatus =
+  | "queued"
+  | "not_configured"
+  | "not_found"
+  | "not_authorized"
+  | "ambiguous"
+  | "unavailable";
+
+export interface SourceRefreshResponse {
+  status: SourceRefreshStatus;
+  source_key: "github" | "linear" | "notion" | "slack";
+  automation_id: string | null;
+  run_id: string | null;
+  enqueued: boolean | null;
+}
+
 export interface ActivityItemResponse {
   key: string;
   kind: "source_event" | "automation_run";
@@ -213,6 +229,14 @@ export function readKnowledgeStatus(): Promise<KnowledgeStatusResponse> {
 
 export function readKnowledgeSources(): Promise<KnowledgeSourcesResponse> {
   return knowledgeFetch<KnowledgeSourcesResponse>("/sources");
+}
+
+export function refreshKnowledgeSource(
+  sourceKey: SourceRefreshResponse["source_key"],
+): Promise<SourceRefreshResponse> {
+  return knowledgeFetch<SourceRefreshResponse>(`/sources/${sourceKey}/refresh`, {
+    method: "POST",
+  });
 }
 
 export function readKnowledgeActivity(

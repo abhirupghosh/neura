@@ -8,6 +8,7 @@ import {
   readKnowledgeSchedules,
   readKnowledgeSources,
   readKnowledgeStatus,
+  refreshKnowledgeSource,
 } from "./knowledge";
 
 beforeEach(() => {
@@ -43,6 +44,10 @@ describe("knowledge API client", () => {
 
     await readKnowledgeReview();
     expect(lastFetchCall().url).toBe("/api/proxy/knowledge/review");
+
+    await refreshKnowledgeSource("github");
+    expect(lastFetchCall().url).toBe("/api/proxy/knowledge/sources/github/refresh");
+    expect(lastFetchCall().init?.method).toBe("POST");
   });
 
   it("throws a typed disabled error with backend detail", async () => {

@@ -22,6 +22,11 @@ from neura.intelligence.memory_query import (
 )
 from neura.intelligence.review_queue import build_review_queue_snapshot
 from neura.intelligence.schedule_reconciliation import build_schedule_reconciliation
+from neura.intelligence.source_control import (
+    SourceRefreshRequest,
+    SourceRefreshResult,
+    execute_source_refresh,
+)
 from neura.intelligence.source_health import (
     SourceHealthSnapshot,
     build_source_health_snapshot,
@@ -135,6 +140,21 @@ class KnowledgeSourcesResponse(BaseModel):
     activity_window_days: int
     sources: list[SourceHealthResponse]
     unavailable: list[str]
+
+
+class SourceRefreshResponse(BaseModel):
+    status: Literal[
+        "queued",
+        "not_configured",
+        "not_found",
+        "not_authorized",
+        "ambiguous",
+        "unavailable",
+    ]
+    source_key: Literal["github", "linear", "notion", "slack"]
+    automation_id: str | None = None
+    run_id: str | None = None
+    enqueued: bool | None = None
 
 
 class ScheduleOwnershipItemResponse(BaseModel):
@@ -316,6 +336,32 @@ async def get_knowledge_sources(request: Request) -> KnowledgeSourcesResponse:
     )
 
 
+@knowledge_router.post("/sources/{source_key}/refresh", response_model=SourceRefreshResponse)
+async def refresh_knowledge_source(
+    source_key: Literal["github", "linear", "notion", "slack"],
+    request: Request,
+) -> SourceRefreshResponse:
+    """Queue a configured source refresh automation without exposing source contents."""
+
+    settings = get_settings()
+    if not settings.NEURA_INTELLIGENCE_ENABLED:
+        raise HTTPException(status_code=503, detail="Source refresh is disabled")
+    if not (settings.AUTOMATIONS_ENABLED and settings.NEURA_SLACK_SOURCE_REFRESH_ENABLED):
+        raise HTTPException(status_code=503, detail="Source refresh controls are disabled")
+
+    user_id = get_current_user_id(request)
+    ctx = getattr(request.app.state, "ctx", None)
+    result = await execute_source_refresh(
+        context=ctx,
+        request=SourceRefreshRequest(
+            source_key=source_key,
+            actor_user_id=user_id,
+            actor_role=_current_user_role(request),
+        ),
+    )
+    return _source_refresh_response(result)
+
+
 @knowledge_router.get("/schedules", response_model=KnowledgeScheduleReconciliationResponse)
 async def get_knowledge_schedules(request: Request) -> KnowledgeScheduleReconciliationResponse:
     """Return read-only schedule ownership reconciliation metadata."""
@@ -457,6 +503,12 @@ def _memory_query_service(ctx: object | None) -> object | None:
     return getattr(ctx, "memory_query_service", None)
 
 
+def _current_user_role(request: Request) -> str | None:
+    user = getattr(request.state, "user", None)
+    role = user.get("role") if isinstance(user, dict) else getattr(user, "role", None)
+    return str(role) if role else None
+
+
 def _source_health_responses(
     source_coverage: tuple,
     snapshot: SourceHealthSnapshot,
@@ -486,6 +538,16 @@ def _source_health_responses(
             )
         )
     return responses
+
+
+def _source_refresh_response(result: SourceRefreshResult) -> SourceRefreshResponse:
+    return SourceRefreshResponse(
+        status=result.status,
+        source_key=result.source_key,
+        automation_id=result.automation_id,
+        run_id=result.run_id,
+        enqueued=result.enqueued,
+    )
 
 
 def _memory_query_response(result: MemoryQueryResult) -> MemoryQueryResponse:

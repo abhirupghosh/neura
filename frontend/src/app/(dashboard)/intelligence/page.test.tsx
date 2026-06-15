@@ -4,7 +4,11 @@ import useSWR from "swr";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import IntelligencePage, { unavailableMetadataMessage } from "./page";
-import { queryKnowledgeMemory } from "@/lib/knowledge";
+import {
+  KnowledgeApiError,
+  queryKnowledgeMemory,
+  refreshKnowledgeSource,
+} from "@/lib/knowledge";
 
 const knowledgeMocks = vi.hoisted(() => ({
   queryKnowledgeMemory: vi.fn(),
@@ -13,6 +17,7 @@ const knowledgeMocks = vi.hoisted(() => ({
   readKnowledgeSchedules: vi.fn(),
   readKnowledgeSources: vi.fn(),
   readKnowledgeStatus: vi.fn(),
+  refreshKnowledgeSource: vi.fn(),
 }));
 
 vi.mock("@/lib/knowledge", async (importOriginal) => {
@@ -25,6 +30,7 @@ vi.mock("@/lib/knowledge", async (importOriginal) => {
     readKnowledgeSchedules: knowledgeMocks.readKnowledgeSchedules,
     readKnowledgeSources: knowledgeMocks.readKnowledgeSources,
     readKnowledgeStatus: knowledgeMocks.readKnowledgeStatus,
+    refreshKnowledgeSource: knowledgeMocks.refreshKnowledgeSource,
   };
 });
 
@@ -39,6 +45,7 @@ const statusResponse = {
     automations: true,
     memory_query: false,
     schedule_reconciliation: true,
+    source_refresh: true,
   },
   capabilities: [
     {
@@ -167,6 +174,7 @@ const reviewResponse = {
 
 const useSWRMock = vi.mocked(useSWR);
 const queryKnowledgeMemoryMock = vi.mocked(queryKnowledgeMemory);
+const refreshKnowledgeSourceMock = vi.mocked(refreshKnowledgeSource);
 
 describe("IntelligencePage", () => {
   let container: HTMLDivElement;
@@ -253,6 +261,102 @@ describe("IntelligencePage", () => {
     expect(askButton).not.toBeNull();
     expect(askButton!.hasAttribute("disabled")).toBe(true);
     expect(queryKnowledgeMemoryMock).not.toHaveBeenCalled();
+  });
+
+  it("queues source refreshes through the Neura web control surface", async () => {
+    refreshKnowledgeSourceMock.mockResolvedValue({
+      status: "queued",
+      source_key: "slack",
+      automation_id: "auto-slack-refresh",
+      run_id: "run-slack-refresh",
+      enqueued: true,
+    });
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    expect(container.textContent).toContain("Ready to queue");
+    const refreshButton = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent?.includes("Refresh"),
+    );
+    expect(refreshButton).not.toBeNull();
+
+    await act(async () => {
+      refreshButton!.click();
+      await Promise.resolve();
+    });
+
+    expect(refreshKnowledgeSourceMock).toHaveBeenCalledWith("slack");
+    expect(container.textContent).toContain("Run run-slack-refresh queued");
+    expect(container.textContent).not.toContain("auto-slack-refresh");
+    expect(container.textContent).not.toContain("Hermes");
+    expect(container.textContent).not.toContain("Gbrain");
+  });
+
+  it("keeps source refresh controls disabled when the control flag is off", async () => {
+    useSWRMock.mockImplementation((key: unknown) => {
+      if (key === null) {
+        return { data: undefined, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-status") {
+        return {
+          data: {
+            ...statusResponse,
+            flags: { ...statusResponse.flags, source_refresh: false },
+          },
+          isLoading: false,
+        } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-sources") {
+        return { data: sourcesResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-schedules") {
+        return { data: schedulesResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-review") {
+        return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      return { data: activityResponse, isLoading: false } as ReturnType<typeof useSWR>;
+    });
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    const refreshButton = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent?.includes("Refresh"),
+    );
+    expect(refreshButton).not.toBeNull();
+    expect(refreshButton!.hasAttribute("disabled")).toBe(true);
+    expect(container.textContent).toContain("Controls off");
+    refreshButton!.click();
+    expect(refreshKnowledgeSourceMock).not.toHaveBeenCalled();
+  });
+
+  it("shows sanitized source refresh errors", async () => {
+    refreshKnowledgeSourceMock.mockRejectedValue(
+      new KnowledgeApiError(503, "Hermes TOKEN /home/abhirup/private"),
+    );
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    const refreshButton = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent?.includes("Refresh"),
+    );
+    expect(refreshButton).not.toBeNull();
+
+    await act(async () => {
+      refreshButton!.click();
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain("Controls unavailable");
+    expect(container.textContent).not.toContain("Hermes");
+    expect(container.textContent).not.toContain("TOKEN");
+    expect(container.textContent).not.toContain("/home/abhirup");
   });
 
   it("keeps schedule ownership quiet when the endpoint flag is off", async () => {
