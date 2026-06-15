@@ -813,6 +813,10 @@ def _commands() -> tuple[IntelligenceCommand, ...]:
             description="Queue a configured source refresh when controls are enabled.",
         ),
         IntelligenceCommand(
+            name="refresh sources",
+            description="Queue all configured source refreshes when controls are enabled.",
+        ),
+        IntelligenceCommand(
             name="run automation:<id>",
             description="Queue a visible Neura automation now when controls are enabled.",
         ),

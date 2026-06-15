@@ -61,6 +61,14 @@ class SourceRefreshRequest:
 
 
 @dataclass(frozen=True)
+class SourceRefreshAllRequest:
+    """One authorized request to refresh all organization source areas."""
+
+    actor_user_id: str
+    actor_role: str | None = None
+
+
+@dataclass(frozen=True)
 class SourceRefreshResult:
     """Safe result envelope for source refresh control surfaces."""
 
@@ -103,7 +111,133 @@ async def execute_source_refresh(
         return _result("ambiguous", request)
 
     automation = matches[0]
+    return await _queue_source_refresh_run(context=context, request=request, automation=automation)
+
+
+async def execute_all_source_refreshes(
+    *,
+    context: Any,
+    request: SourceRefreshAllRequest,
+) -> tuple[SourceRefreshResult, ...]:
+    """Queue configured source refresh automations once across all source areas."""
+
+    if str(request.actor_role or "").lower() != "admin":
+        return tuple(
+            _result(
+                "not_authorized",
+                SourceRefreshRequest(
+                    source_key=source_key,
+                    actor_user_id=request.actor_user_id,
+                    actor_role=request.actor_role,
+                ),
+            )
+            for source_key in SOURCE_REFRESH_KEYS
+        )
+
+    automation_repo = _ctx_value(context, "automation_repo")
+    run_repo = _ctx_value(context, "automation_run_repo")
+    queue_manager = _ctx_value(context, "queue_manager")
+    if automation_repo is None or run_repo is None or queue_manager is None:
+        return tuple(
+            _result(
+                "not_configured",
+                SourceRefreshRequest(
+                    source_key=source_key,
+                    actor_user_id=request.actor_user_id,
+                    actor_role=request.actor_role,
+                ),
+            )
+            for source_key in SOURCE_REFRESH_KEYS
+        )
+
+    try:
+        rows = await automation_repo.list(scope="org", paused=False)
+    except Exception:
+        return tuple(
+            _result(
+                "unavailable",
+                SourceRefreshRequest(
+                    source_key=source_key,
+                    actor_user_id=request.actor_user_id,
+                    actor_role=request.actor_role,
+                ),
+            )
+            for source_key in SOURCE_REFRESH_KEYS
+        )
+
+    matches_by_source: dict[SourceRefreshKey, list[dict[str, Any]]] = {}
+    blocked_automation_ids: set[str] = set()
+    for source_key in SOURCE_REFRESH_KEYS:
+        matches_by_source[source_key] = [
+            row
+            for row in rows
+            if isinstance(row, dict) and _matches_source_refresh(row, source_key)
+        ]
+        if len(matches_by_source[source_key]) > 1:
+            blocked_automation_ids.update(
+                str(row.get("id") or "") for row in matches_by_source[source_key]
+            )
+    blocked_automation_ids.discard("")
+
+    selected: dict[SourceRefreshKey, dict[str, Any]] = {}
+    results: dict[SourceRefreshKey, SourceRefreshResult] = {}
+    for source_key in SOURCE_REFRESH_KEYS:
+        source_request = SourceRefreshRequest(
+            source_key=source_key,
+            actor_user_id=request.actor_user_id,
+            actor_role=request.actor_role,
+        )
+        matches = matches_by_source[source_key]
+        if not matches:
+            results[source_key] = _result("not_found", source_request)
+        elif len(matches) > 1 or str(matches[0].get("id") or "") in blocked_automation_ids:
+            results[source_key] = _result("ambiguous", source_request)
+        else:
+            selected[source_key] = matches[0]
+
+    queued_by_automation_id: dict[str, SourceRefreshResult] = {}
+    for source_key in SOURCE_REFRESH_KEYS:
+        automation = selected.get(source_key)
+        if automation is None:
+            continue
+        source_request = SourceRefreshRequest(
+            source_key=source_key,
+            actor_user_id=request.actor_user_id,
+            actor_role=request.actor_role,
+        )
+        automation_id = str(automation.get("id") or "")
+        if not automation_id:
+            results[source_key] = _result("unavailable", source_request)
+            continue
+        if automation_id not in queued_by_automation_id:
+            queued_by_automation_id[automation_id] = await _queue_source_refresh_run(
+                context=context,
+                request=source_request,
+                automation=automation,
+            )
+        queued = queued_by_automation_id[automation_id]
+        results[source_key] = SourceRefreshResult(
+            status=queued.status,
+            source_key=source_key,
+            automation_id=queued.automation_id,
+            run_id=queued.run_id,
+            enqueued=queued.enqueued,
+        )
+
+    return tuple(results[source_key] for source_key in SOURCE_REFRESH_KEYS)
+
+
+async def _queue_source_refresh_run(
+    *,
+    context: Any,
+    request: SourceRefreshRequest,
+    automation: dict[str, Any],
+) -> SourceRefreshResult:
+    run_repo = _ctx_value(context, "automation_run_repo")
+    queue_manager = _ctx_value(context, "queue_manager")
     automation_id = str(automation.get("id") or "")
+    if run_repo is None or queue_manager is None:
+        return _result("not_configured", request, automation_id=automation_id or None)
     if not automation_id:
         return _result("unavailable", request)
 
@@ -216,9 +350,11 @@ def _result(
 
 __all__ = [
     "SOURCE_REFRESH_KEYS",
+    "SourceRefreshAllRequest",
     "SourceRefreshKey",
     "SourceRefreshRequest",
     "SourceRefreshResult",
     "SourceRefreshStatus",
+    "execute_all_source_refreshes",
     "execute_source_refresh",
 ]

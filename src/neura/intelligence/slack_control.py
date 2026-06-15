@@ -64,6 +64,10 @@ _SOURCE_REFRESH_RE = re.compile(
     r"(?P<source_key>github|linear|notion|slack)$",
     re.I,
 )
+_SOURCE_REFRESH_ALL_RE = re.compile(
+    r"^(?P<action>refresh|sync)\s+(?:all\s+)?sources$",
+    re.I,
+)
 _COMMAND_ALIASES: dict[str, ControlCommand] = {
     "status": "status",
     "neura status": "status",
@@ -136,6 +140,13 @@ class ParsedSourceRefresh:
 
     action: SourceRefreshActionCommand
     source_key: SourceRefreshKey
+
+
+@dataclass(frozen=True)
+class ParsedSourceRefreshAll:
+    """A strict Slack all-sources refresh command parsed before chat fallback."""
+
+    action: SourceRefreshActionCommand
 
 
 def parse_control_command(text: str) -> ControlCommand | None:
@@ -226,6 +237,24 @@ def parse_source_refresh(text: str) -> ParsedSourceRefresh | None:
         action=cast(SourceRefreshActionCommand, action),
         source_key=cast(SourceRefreshKey, source_key),
     )
+
+
+def parse_source_refresh_all(text: str) -> ParsedSourceRefreshAll | None:
+    """Parse exact all-sources refresh commands without capturing free-form chat."""
+
+    cleaned = _clean_command_text(text)
+    if cleaned.startswith("/"):
+        cleaned = cleaned[1:].strip()
+    if cleaned.lower().startswith("neura "):
+        cleaned = cleaned[6:].strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    match = _SOURCE_REFRESH_ALL_RE.fullmatch(cleaned)
+    if not match:
+        return None
+    action = match.group("action").lower()
+    if action not in {"refresh", "sync"}:
+        return None
+    return ParsedSourceRefreshAll(action=cast(SourceRefreshActionCommand, action))
 
 
 def render_control_response(command: ControlCommand, status: IntelligenceStatus) -> str:
@@ -422,6 +451,27 @@ def render_source_refresh_response(result: SourceRefreshResult) -> str:
             "",
             "- Output is control metadata only; source contents, prompts, commands, "
             "paths, and secrets stay hidden.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def render_source_refresh_all_response(results: tuple[SourceRefreshResult, ...]) -> str:
+    lines = ["*Neura source refresh*"]
+    if results:
+        lines.append("*Sources*")
+        for result in results:
+            lines.append(
+                f"- {_source_key_label(result.source_key)}: "
+                f"{_source_refresh_result_summary(result)}."
+            )
+    else:
+        lines.append("- No source refresh results are available.")
+    lines.extend(
+        [
+            "",
+            "- Output is control metadata only; source contents, prompts, commands, "
+            "paths, run ids, automation ids, and secrets stay hidden.",
         ]
     )
     return "\n".join(lines)
@@ -798,6 +848,19 @@ def _source_key_label(source_key: str) -> str:
         "slack": "Slack",
     }
     return labels.get(source_key, "Source")
+
+
+def _source_refresh_result_summary(result: SourceRefreshResult) -> str:
+    if result.status == "queued":
+        return "refresh queued" if result.enqueued else "refresh created but not queued"
+    labels = {
+        "not_configured": "controls not configured",
+        "not_found": "no configured refresh automation found",
+        "not_authorized": "not authorized",
+        "ambiguous": "multiple refresh automations matched",
+        "unavailable": "temporarily unavailable",
+    }
+    return labels.get(result.status, "temporarily unavailable")
 
 
 def _memory_query_status_label(status: str) -> str:

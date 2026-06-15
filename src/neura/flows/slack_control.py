@@ -33,6 +33,7 @@ from neura.intelligence.slack_control import (
     parse_memory_query,
     parse_schedule_action,
     parse_source_refresh,
+    parse_source_refresh_all,
     render_activity_response,
     render_automation_action_response,
     render_control_response,
@@ -40,12 +41,15 @@ from neura.intelligence.slack_control import (
     render_review_queue_response,
     render_schedule_action_response,
     render_schedule_reconciliation_response,
+    render_source_refresh_all_response,
     render_source_refresh_response,
     render_sources_response,
 )
 from neura.intelligence.source_control import (
+    SourceRefreshAllRequest,
     SourceRefreshKey,
     SourceRefreshRequest,
+    execute_all_source_refreshes,
     execute_source_refresh,
 )
 from neura.intelligence.source_health import build_source_health_snapshot
@@ -67,6 +71,7 @@ SlackControlIntent = Literal[
     "automation_action",
     "schedule_action",
     "source_refresh",
+    "source_refresh_all",
 ]
 
 
@@ -116,6 +121,13 @@ def parse_slack_control_command(text: str) -> SlackControlCommand | None:
             raw_text,
             action=source_refresh.action,
             source_key=source_refresh.source_key,
+        )
+    source_refresh_all = parse_source_refresh_all(raw_text)
+    if source_refresh_all is not None:
+        return SlackControlCommand(
+            "source_refresh_all",
+            raw_text,
+            action=source_refresh_all.action,
         )
     intent = parse_control_command(raw_text)
     return SlackControlCommand(intent, raw_text) if intent is not None else None
@@ -296,6 +308,21 @@ class SlackControlFlow(FlowDefinition):
             )
             return FlowResult(True, response, time.monotonic() - start)
 
+        if command.intent == "source_refresh_all":
+            response = await _run_all_source_refresh_command(
+                command,
+                authorized_user=authorized_user,
+                context=context,
+                settings=settings,
+            )
+            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            logger.info(
+                "slack_control.source_refresh_all_executed",
+                channel=channel,
+                slack_user=payload.get("user"),
+            )
+            return FlowResult(True, response, time.monotonic() - start)
+
         status = build_intelligence_status(settings=settings, context=context)
         response = render_control_response(command.intent, status)
         await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
@@ -447,6 +474,27 @@ async def _run_source_refresh_command(
         ),
     )
     return render_source_refresh_response(result)
+
+
+async def _run_all_source_refresh_command(
+    command: SlackControlCommand,
+    *,
+    authorized_user: AuthorizedSlackUser,
+    context: dict[str, Any],
+    settings: Settings,
+) -> str:
+    if not (settings.AUTOMATIONS_ENABLED and settings.NEURA_SLACK_SOURCE_REFRESH_ENABLED):
+        return "Source refresh controls are not enabled in this environment."
+    if command.action not in {"refresh", "sync"}:
+        return "Source refresh command was not recognized."
+    results = await execute_all_source_refreshes(
+        context=context,
+        request=SourceRefreshAllRequest(
+            actor_user_id=authorized_user.user_id,
+            actor_role=authorized_user.role,
+        ),
+    )
+    return render_source_refresh_all_response(results)
 
 
 async def _resolve_slack_user_email(slack_user_id: str) -> str | None:

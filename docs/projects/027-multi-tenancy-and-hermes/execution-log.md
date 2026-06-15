@@ -407,6 +407,17 @@ The first slice should prove the integration shape without duplicating source in
 - GitNexus impact was LOW for the Slack parser/flow symbols and HIGH for `_commands`; the `_commands` edit is additive help/status copy only and does not change data access or execution behavior.
 - Focused verification completed for Slack control and API knowledge tests (`83 passed`), targeted Ruff, and whitespace checks.
 
+## Slack All-Sources Refresh Control Slice
+
+- Added strict Slack command forms `refresh sources` and `sync all sources` so operators can queue every configured Neura source refresh from Slack without naming internal automation ids.
+- Added `execute_all_source_refreshes` as the shared source-control primitive. It lists source refresh automation rows once, evaluates GitHub, Linear, Notion, and Slack independently with the existing conservative matcher, and deduplicates shared automation rows so a single all-sources automation is queued only once.
+- Review hardening made the bulk helper fail closed when any shared automation participates in an ambiguous source match; that automation is blocked for every source in the same bulk request rather than being queued through a non-ambiguous source line.
+- The command remains behind existing default-off gates: `NEURA_INTELLIGENCE_ENABLED`, `NEURA_SLACK_CONTROL_ENABLED`, `AUTOMATIONS_ENABLED`, and `NEURA_SLACK_SOURCE_REFRESH_ENABLED`.
+- Authorization remains admin-only. Non-admin requests return sanitized per-source "not authorized" status without touching the automation registry.
+- Slack output is per-source control metadata only: queued, created but not queued, not configured, no configured refresh automation, not authorized, multiple matches, or temporarily unavailable. It hides automation ids, run ids, prompts, commands, local paths, inputs, tokens, source contents, provider internals, and implementation names.
+- GitNexus impact was LOW for the Slack parser/flow symbols, HIGH for `execute_source_refresh` because it is shared with the knowledge API, and HIGH for `_commands`; the shared single-source public behavior is preserved and `_commands` remains additive help/status copy only.
+- Verification completed for focused Slack control and API knowledge tests (`88 passed`), related backend coverage (`141 passed`), docs index check, targeted Ruff, whitespace checks, and the full backend suite (`4479 passed`, `389 skipped`; existing warnings only).
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -432,6 +443,7 @@ Parallel subagent review is required before PR:
 - Slack Control Product-Copy Hardening review completed by Curie. Initial wording and queue-failure coverage findings were addressed; follow-up review passed with no findings.
 - Local Neura Memory MCP Template review completed by Pauli with no findings.
 - Slack Schedule-Key Run Control review completed by Galileo and Hilbert. Galileo found duplicate schedule keys could select the first match and asked for negative coverage; the resolver now fails closed on duplicate schedule items, ambiguous row matches, disabled controls, and authorization failures, and Hilbert follow-up passed with no findings.
+- Slack All-Sources Refresh Control review completed by Franklin. Initial review found a shared all-sources automation could still run through non-ambiguous source lines when one overlapping source was ambiguous; the bulk helper now blocks ambiguous automation ids across the whole request, and follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.
