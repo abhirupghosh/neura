@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Iterable
 from pathlib import Path
 
 import yaml
@@ -22,9 +23,13 @@ def set_mcp_env_overrides(overrides: dict[str, str]) -> None:
     _overrides.update(overrides)
 
 
-def clear_mcp_env_overrides() -> None:
-    """Remove all module-level env overrides."""
-    _overrides.clear()
+def clear_mcp_env_overrides(keys: Iterable[str] | None = None) -> None:
+    """Remove module-level env overrides."""
+    if keys is None:
+        _overrides.clear()
+        return
+    for key in keys:
+        _overrides.pop(key, None)
 
 
 def _resolve_value(val: str) -> str:

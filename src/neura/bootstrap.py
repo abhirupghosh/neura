@@ -217,26 +217,7 @@ def create_app_context(settings: Settings) -> AppContext:
     queue_manager = QueueManager()
 
     # 9b. MCP source tools for the persisted chat harness.
-    mcp_manager = None
-    mcp_configs: list[Any] = []
-    if _MCP_SERVERS_DIR.is_dir():
-        from neura.mcp.client_manager import MCPClientManager
-        from neura.mcp.server_config import load_mcp_configs
-
-        allowed_mcp_server_names = _allowed_mcp_server_names(settings)
-        mcp_configs = [
-            config
-            for config in load_mcp_configs(_MCP_SERVERS_DIR)
-            if config.name in allowed_mcp_server_names and _mcp_config_has_required_auth(config)
-        ]
-        if mcp_configs:
-            mcp_manager = MCPClientManager()
-            logger.info("bootstrap.mcp_configs_loaded", count=len(mcp_configs))
-
-    memory_query_service = _build_memory_query_service(
-        settings=settings,
-        mcp_manager=mcp_manager,
-    )
+    mcp_manager, mcp_configs, memory_query_service = build_mcp_runtime(settings)
 
     # 10. Validate browser test encryption key at startup
     if settings.BROWSER_TEST_ENCRYPTION_KEY:
@@ -603,6 +584,32 @@ def _is_database_configured(settings: Settings) -> bool:
         or (settings.POSTGRES_HOST and settings.POSTGRES_DATABASE and not default_local)
         or settings.POSTGRES_DATABASE != "neura"
     )
+
+
+def build_mcp_runtime(settings: Settings) -> tuple[Any | None, list[Any], Any | None]:
+    """Build MCP manager/configs and the optional memory query service."""
+
+    mcp_manager = None
+    mcp_configs: list[Any] = []
+    if _MCP_SERVERS_DIR.is_dir():
+        from neura.mcp.client_manager import MCPClientManager
+        from neura.mcp.server_config import load_mcp_configs
+
+        allowed_mcp_server_names = _allowed_mcp_server_names(settings)
+        mcp_configs = [
+            config
+            for config in load_mcp_configs(_MCP_SERVERS_DIR)
+            if config.name in allowed_mcp_server_names and _mcp_config_has_required_auth(config)
+        ]
+        if mcp_configs:
+            mcp_manager = MCPClientManager()
+            logger.info("bootstrap.mcp_configs_loaded", count=len(mcp_configs))
+
+    memory_query_service = _build_memory_query_service(
+        settings=settings,
+        mcp_manager=mcp_manager,
+    )
+    return mcp_manager, mcp_configs, memory_query_service
 
 
 def _mcp_config_has_required_auth(config: Any) -> bool:

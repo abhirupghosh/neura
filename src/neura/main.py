@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
+from typing import Any
 
 import dotenv
 import structlog
@@ -74,6 +75,89 @@ dotenv.load_dotenv()
 
 logger = structlog.get_logger(__name__)
 
+_MEMORY_MCP_CREDENTIAL_OVERRIDE_KEYS = (
+    "NEURA_MEMORY_MCP_TOKEN_URL",
+    "NEURA_MEMORY_MCP_CLIENT_ID",
+    "NEURA_MEMORY_MCP_CLIENT_SECRET",
+    "NEURA_MEMORY_MCP_SCOPE",
+)
+
+
+def _clear_memory_mcp_credential_overrides() -> None:
+    """Clear only DB-backed memory MCP credential overrides."""
+
+    from neura.mcp.server_config import clear_mcp_env_overrides
+
+    clear_mcp_env_overrides(_MEMORY_MCP_CREDENTIAL_OVERRIDE_KEYS)
+
+
+def _memory_mcp_db_credentials_enabled(settings: object) -> bool:
+    """Return whether startup should load DB-stored memory MCP credentials."""
+
+    return bool(
+        getattr(settings, "NEURA_INTELLIGENCE_ENABLED", False)
+        and getattr(settings, "NEURA_MEMORY_QUERY_ENABLED", False)
+        and getattr(settings, "NEURA_MEMORY_CREDENTIALS_ENABLED", False)
+    )
+
+
+async def _configure_memory_mcp_from_db(ctx: Any, settings: object) -> bool:
+    """Load encrypted memory MCP credentials and rebuild the MCP runtime."""
+
+    _clear_memory_mcp_credential_overrides()
+    if not _memory_mcp_db_credentials_enabled(settings):
+        return False
+
+    repo = getattr(ctx, "memory_mcp_credentials_repo", None)
+    if repo is None:
+        logger.info("memory_mcp.credentials_skipped", reason="credential_store_unavailable")
+        return False
+
+    try:
+        from neura.intelligence.memory_credentials import resolve_active_memory_credential
+
+        credential = await resolve_active_memory_credential(repo)
+    except Exception as exc:  # noqa: BLE001 - memory bridge must degrade at startup
+        logger.warning(
+            "memory_mcp.credentials_skipped",
+            reason="credential_resolution_failed",
+            error_type=type(exc).__name__,
+        )
+        return False
+
+    if not credential:
+        logger.info("memory_mcp.credentials_skipped", reason="credential_not_configured")
+        return False
+
+    token_url = str(credential.get("token_url") or "").strip()
+    client_id = str(credential.get("client_id") or "").strip()
+    client_secret = str(credential.get("client_secret") or "").strip()
+    scope = str(credential.get("scope") or "read").strip() or "read"
+    if not (token_url and client_id and client_secret):
+        logger.warning("memory_mcp.credentials_skipped", reason="credential_incomplete")
+        return False
+
+    from neura.bootstrap import build_mcp_runtime
+    from neura.mcp.server_config import set_mcp_env_overrides
+
+    set_mcp_env_overrides(
+        {
+            "NEURA_MEMORY_MCP_TOKEN_URL": token_url,
+            "NEURA_MEMORY_MCP_CLIENT_ID": client_id,
+            "NEURA_MEMORY_MCP_CLIENT_SECRET": client_secret,
+            "NEURA_MEMORY_MCP_SCOPE": scope,
+        }
+    )
+    mcp_manager, mcp_configs, memory_query_service = build_mcp_runtime(settings)
+    ctx.mcp_manager = mcp_manager
+    ctx.mcp_configs = mcp_configs
+    ctx.memory_query_service = memory_query_service
+    logger.info(
+        "memory_mcp.credentials_loaded_from_store",
+        runtime_ready=memory_query_service is not None,
+    )
+    return True
+
 
 def create_app() -> FastAPI:
     """Build the FastAPI application with security middleware.
@@ -92,6 +176,7 @@ def create_app() -> FastAPI:
 
     settings = get_settings()
     setup_logging(settings.LOG_LEVEL)
+    _clear_memory_mcp_credential_overrides()
 
     # Lifespan is constructed AFTER the rest of create_app() finishes
     # registering routers and on_event handlers, then attached to the
@@ -394,6 +479,7 @@ def create_app() -> FastAPI:
 
     @application.on_event("startup")
     async def _start_chat_mcp_servers() -> None:
+        await _configure_memory_mcp_from_db(ctx, settings)
         if ctx.mcp_manager and ctx.mcp_configs:
             await ctx.mcp_manager.start_all(ctx.mcp_configs)
 

@@ -10,6 +10,7 @@ from neura.bootstrap import AppContext, create_app_context
 from neura.brainstorm import DeterministicGraphGroundingService
 from neura.config import Settings
 from neura.intelligence.memory_query import MemoryQueryService
+from neura.mcp.server_config import clear_mcp_env_overrides, set_mcp_env_overrides
 from neura.meetings import MeetingIntelligenceService, MeetingPreferenceRepository
 from neura.router.registry import FlowRegistry
 from neura.router.router import EventRouter
@@ -24,6 +25,13 @@ _DB_ENV_VARS = (
     "POSTGRES_PASSWORD",
     "POSTGRES_DATABASE",
 )
+
+
+@pytest.fixture(autouse=True)
+def _clear_mcp_overrides():
+    clear_mcp_env_overrides()
+    yield
+    clear_mcp_env_overrides()
 
 
 @pytest.fixture
@@ -329,6 +337,50 @@ class TestCreateAppContext:
         assert ctx.memory_query_service is None
         assert ctx.mcp_manager is None
         assert ctx.mcp_configs == []
+
+    def test_mcp_runtime_can_load_memory_template_from_db_overrides(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path,
+    ) -> None:
+        for env_var in _DB_ENV_VARS:
+            monkeypatch.delenv(env_var, raising=False)
+        mcp_dir = tmp_path / "mcp_servers"
+        mcp_dir.mkdir()
+        template = bootstrap._SRC_ROOT / "mcp_servers" / "neura-memory.yaml"
+        (mcp_dir / "neura-memory.yaml").write_text(template.read_text())
+        monkeypatch.setattr(bootstrap, "_MCP_SERVERS_DIR", mcp_dir)
+        monkeypatch.delenv("NEURA_MEMORY_MCP_CLIENT_ID", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_MCP_CLIENT_SECRET", raising=False)
+        set_mcp_env_overrides(
+            {
+                "NEURA_MEMORY_MCP_TOKEN_URL": "http://127.0.0.1:8765/db-token",
+                "NEURA_MEMORY_MCP_CLIENT_ID": "db-memory-client",
+                "NEURA_MEMORY_MCP_CLIENT_SECRET": "db-memory-secret",
+                "NEURA_MEMORY_MCP_SCOPE": "read",
+            }
+        )
+
+        manager, configs, service = bootstrap.build_mcp_runtime(
+            Settings(
+                _env_file=None,
+                GITHUB_WEBHOOK_SECRET="test-secret",
+                SLACK_BOT_TOKEN="",
+                NEURA_MEMORY_QUERY_ENABLED=True,
+                NEURA_MEMORY_MCP_SERVER_NAME="neura-memory",
+                NEURA_MEMORY_MCP_TOOL_NAME="query",
+            )
+        )
+
+        assert manager is not None
+        assert isinstance(service, MemoryQueryService)
+        assert [config.name for config in configs] == ["neura-memory"]
+        assert configs[0].resolve_oauth_client_credentials() == {
+            "token_url": "http://127.0.0.1:8765/db-token",
+            "client_id": "db-memory-client",
+            "client_secret": "db-memory-secret",
+            "scope": "read",
+        }
 
     def test_postgres_context_created_without_password(
         self,

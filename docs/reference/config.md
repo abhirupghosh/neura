@@ -134,7 +134,7 @@ Set on `prod` only — `dev` and `staging` import from `prod`.
 | `CODEX_API_KEY` | `""` | Codex API-key mode. |
 | `CODEX_TOKEN_ENCRYPTION_KEY` | `""` | Fernet for ChatGPT JWTs. |
 | `DEVIN_TOKEN_ENCRYPTION_KEY` | `""` | Fernet for Devin API keys. |
-| `NEURA_MEMORY_CREDENTIALS_ENABLED` | `false` | Enables admin storage/revoke API for encrypted Neura memory credentials. |
+| `NEURA_MEMORY_CREDENTIALS_ENABLED` | `false` | Enables admin storage/revoke API for encrypted Neura memory credentials and startup injection into the memory MCP runtime. |
 | `NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY` | `""` | Fernet for encrypted Neura memory OAuth client secrets. |
 
 ## Postgres / Redis
