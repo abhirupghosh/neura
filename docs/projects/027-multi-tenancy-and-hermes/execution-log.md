@@ -86,6 +86,11 @@ Goal statement:
 | 2026-06-15 | Subagent Tesla | Complete | Parallel pre-PR review found three blockers: Linear issue identity used mutable identifiers, Linear issue properties persisted too much plaintext source content for Phase 1, and GitNexus tool names drifted in repo instructions. All were addressed before commit/PR. |
 | 2026-06-15 | Subagent Ampere | Complete | Follow-up review found no blocking issues after the Linear fixes. Residual risk is intentionally limited to minimal org-level Linear metadata until ACL/data-residency work lands. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the Linear slice passed: focused Ruff checks, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), related Linear/source tests (`126 passed`), and full `tests/` suite (`4373 passed`, `389 skipped`; existing warnings only). |
+| 2026-06-15 | Main orchestrator | Complete | Rebuilt the GitNexus graph in a detached `tmux` background task; `gitnexus@latest analyze --skip-agents-md` exited 0 and reports `33,563 nodes`, `59,066 edges`, `1,078 clusters`, and `300 flows` for commit `2d665f5`. |
+| 2026-06-15 | Main orchestrator | Complete | Added the GitHub source-parity follow-up slice for PR conversation webhook materialization. GitNexus impact was LOW for `_github_rows`, `_materialized_rows`, `SourceEventMaterializer`, and `build_github_ingest_event`; `_edge` was MEDIUM, so the fix kept shared edge behavior untouched and added a GitHub-specific durable edge helper. |
+| 2026-06-15 | Subagent Ohm | Complete | Parallel pre-PR review found two medium issues: GitHub conversation edges used delivery-scoped IDs, and deleted/dismissed conversation events could remain active in materialized memory. Both were addressed before commit/PR. |
+| 2026-06-15 | Subagent Popper | Complete | Follow-up pre-PR review found no blocking issues. One low docs wording issue was corrected so the execution log says the test proves conversation events emit only conversation/thread artifacts, not a seeded overwrite scenario. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the GitHub slice passed: focused Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), focused materializer tests (`33 passed`), related GitHub/source tests (`144 passed`; existing warnings only), and full `tests/` suite (`4381 passed`, `389 skipped`; existing warnings only). |
 
 ## First Vertical Slice Candidate
 
@@ -114,6 +119,18 @@ The first slice should prove the integration shape without duplicating source in
 - Kept Phase 1 issue artifact properties to minimal metadata. Full issue descriptions, titles, and assignee payloads are left for a later ACL-aware content model.
 - Preserved workspace visibility scope from normalized payload/provenance and falls back to Linear organization/team/project identifiers.
 - Added focused tests for issue materialization and for skipping non-issue Linear events.
+
+## GitHub Source-Parity Slice
+
+- Added Phase 1 materialization for GitHub PR conversation webhooks already accepted by Neura: `issue_comment`, `pull_request_review_comment`, and `pull_request_review`.
+- Materialized PR issue comments as `github_pr_issue_comment` artifacts, review comments as `github_pr_review_comment` artifacts, and PR reviews as `github_pr_review` artifacts.
+- Linked each conversation artifact to a stable `github_pr_thread` artifact with `GITHUB_COMMENT_ON_PR`, `GITHUB_REVIEW_COMMENT_ON_PR`, or `GITHUB_REVIEW_ON_PR` edges.
+- GitHub conversation edges use a durable hashed `source_id`, so edited/redelivered comments update the same edge instead of creating delivery-specific duplicates.
+- Deleted comments, deleted review comments, and dismissed reviews upsert the same materialized artifact with `active=false` lifecycle metadata and mark the corresponding conversation edge inactive.
+- Deliberately did not upsert the existing `github_pr` artifact from comment/review payloads, because those webhook payloads are thin and could overwrite richer PR metadata captured from `pull_request` events.
+- Kept materialized properties metadata-only: stable IDs, URLs, author login/type, timestamps, lifecycle status, review state, commit/path/line coordinates, repository metadata, and PR number/source key. Comment bodies, review bodies, diff hunks, and avatar URLs are not persisted in this Phase 1 materialized slice.
+- Skipped plain issue comments that are not attached to pull requests.
+- Added focused tests for PR issue comments, PR review comments, PR reviews, duplicate delivery stability, deleted comments, deleted review comments, dismissed reviews, conversation events emitting only conversation/thread artifacts, and plain issue-comment skipping.
 
 ## Hegel Slack-Control Findings
 

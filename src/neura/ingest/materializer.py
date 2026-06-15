@@ -765,6 +765,13 @@ def _github_rows(
     event: IngestEventRecord,
     payload: dict[str, Any],
 ) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    if event.event_type in {
+        "issue_comment",
+        "pull_request_review_comment",
+        "pull_request_review",
+    }:
+        return _github_pr_conversation_rows(event, payload)
+
     if event.event_type != "pull_request":
         return (), ()
     raw_event = event.payload.get("raw_event")
@@ -828,6 +835,91 @@ def _github_rows(
         for decision, decision_ref in zip(decisions, decision_refs, strict=True)
     )
     return (artifact, *decisions), edges
+
+
+def _github_pr_conversation_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    raw_event = event.payload.get("raw_event")
+    if not isinstance(raw_event, dict):
+        raw_event = payload
+
+    repository = raw_event.get("repository")
+    repo = repository if isinstance(repository, dict) else {}
+    repo_full_name = _github_repo_full_name_from_event(event, repo)
+    pr_number = _github_conversation_pr_number(event, raw_event)
+    if pr_number is None:
+        return (), ()
+
+    item = _github_conversation_item(event.event_type, raw_event)
+    if item is None:
+        return (), ()
+    item_id = _github_conversation_item_id(item)
+    if not item_id:
+        return (), ()
+
+    kind = _github_conversation_kind(event.event_type)
+    subtype = _github_conversation_subtype(kind)
+    source_key = _github_conversation_source_key(kind, item_id)
+    source_ref = str(item.get("html_url") or event.source_ref or "")
+    visibility_scope = _github_visibility_scope(event, payload, repo)
+    action = _github_conversation_action(event, raw_event)
+    removed = _github_conversation_is_removed(event.event_type, item, action)
+    comment = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "artifact"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=_github_conversation_slug(kind, item_id),
+        display_name=_github_conversation_display_name(kind, repo_full_name, pr_number),
+        properties=_github_conversation_properties(
+            event=event,
+            item=item,
+            kind=kind,
+            subtype=subtype,
+            source_key=source_key,
+            repo=repo,
+            repo_full_name=repo_full_name,
+            pr_number=pr_number,
+            pr_url=_github_pr_url(raw_event, repo_full_name, pr_number),
+            action=action,
+            active=not removed,
+        ),
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+            "phase": "phase_1_source_parity",
+            "provenance": {
+                "adapter": "github",
+                "event_type": event.event_type,
+                "action": raw_event.get("action"),
+                "delivery": event.provenance.get("delivery"),
+                "source_ref": source_ref or None,
+            },
+        },
+        source=event.source,
+        source_id=source_key,
+        source_ref=source_ref,
+        visibility_scope=visibility_scope,
+    )
+    thread = _github_pr_thread_entity(
+        event,
+        repo_full_name=repo_full_name,
+        pr_number=pr_number,
+        pr_url=_github_pr_url(raw_event, repo_full_name, pr_number),
+        visibility_scope=visibility_scope,
+    )
+    edge = _github_conversation_edge(
+        event,
+        comment,
+        thread,
+        kind,
+        visibility_scope,
+        action=action,
+        active=not removed,
+    )
+    return (comment, thread), (edge,)
 
 
 def _linear_rows(
@@ -1062,6 +1154,353 @@ def _event_action(event: IngestEventRecord) -> str | None:
         return None
     action = normalized.get("action")
     return action if isinstance(action, str) and action else None
+
+
+def _github_repo_full_name_from_event(
+    event: IngestEventRecord,
+    repository: dict[str, Any],
+) -> str:
+    value = str(repository.get("full_name") or "").strip()
+    if value:
+        return value
+    owner = str(event.provenance.get("repo_owner") or "").strip()
+    name = str(event.provenance.get("repo_name") or "").strip()
+    if owner and name:
+        return f"{owner}/{name}"
+    normalized = event.payload.get("normalized_event")
+    if isinstance(normalized, dict):
+        owner = str(normalized.get("repo_owner") or "").strip()
+        name = str(normalized.get("repo_name") or "").strip()
+        if owner and name:
+            return f"{owner}/{name}"
+    return ""
+
+
+def _github_conversation_pr_number(
+    event: IngestEventRecord,
+    raw_event: dict[str, Any],
+) -> int | None:
+    pull_request = raw_event.get("pull_request")
+    if isinstance(pull_request, dict):
+        number = _github_pr_number(pull_request)
+        if number is not None:
+            return number
+
+    issue = raw_event.get("issue")
+    if isinstance(issue, dict) and isinstance(issue.get("pull_request"), dict):
+        number = issue.get("number")
+        if isinstance(number, int):
+            return number
+        if isinstance(number, str) and number.isdigit():
+            return int(number)
+
+    normalized = event.payload.get("normalized_event")
+    if isinstance(normalized, dict):
+        number = normalized.get("pr_number")
+        if isinstance(number, int):
+            return number
+        if isinstance(number, str) and number.isdigit():
+            return int(number)
+    return None
+
+
+def _github_conversation_item(
+    event_type: str,
+    raw_event: dict[str, Any],
+) -> dict[str, Any] | None:
+    if event_type in {"issue_comment", "pull_request_review_comment"}:
+        issue = raw_event.get("issue")
+        if event_type == "issue_comment" and not (
+            isinstance(issue, dict) and isinstance(issue.get("pull_request"), dict)
+        ):
+            return None
+        comment = raw_event.get("comment")
+        return comment if isinstance(comment, dict) else None
+    if event_type == "pull_request_review":
+        review = raw_event.get("review")
+        return review if isinstance(review, dict) else None
+    return None
+
+
+def _github_conversation_item_id(item: dict[str, Any]) -> str:
+    value = item.get("id")
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return ""
+
+
+def _github_conversation_kind(event_type: str) -> str:
+    if event_type == "pull_request_review_comment":
+        return "review_comment"
+    if event_type == "pull_request_review":
+        return "review"
+    return "issue_comment"
+
+
+def _github_conversation_subtype(kind: str) -> str:
+    if kind == "review_comment":
+        return "github_pr_review_comment"
+    if kind == "review":
+        return "github_pr_review"
+    return "github_pr_issue_comment"
+
+
+def _github_conversation_source_key(kind: str, item_id: str) -> str:
+    return f"github-pr-comment:{kind}:{item_id}"[:255]
+
+
+def _github_conversation_action(
+    event: IngestEventRecord,
+    raw_event: dict[str, Any],
+) -> str | None:
+    action = raw_event.get("action")
+    if isinstance(action, str) and action.strip():
+        return action.strip().lower()
+    normalized = event.payload.get("normalized_event")
+    if isinstance(normalized, dict):
+        action = normalized.get("action")
+        if isinstance(action, str) and action.strip():
+            return action.strip().lower()
+    return None
+
+
+def _github_conversation_is_removed(
+    event_type: str,
+    item: dict[str, Any],
+    action: str | None,
+) -> bool:
+    if action == "deleted" and event_type in {"issue_comment", "pull_request_review_comment"}:
+        return True
+    if action == "dismissed" and event_type == "pull_request_review":
+        return True
+    state = item.get("state")
+    return (
+        event_type == "pull_request_review"
+        and isinstance(state, str)
+        and state.lower() == "dismissed"
+    )
+
+
+def _github_conversation_lifecycle(
+    action: str | None,
+    *,
+    active: bool,
+) -> dict[str, Any]:
+    return {
+        "active": active,
+        "status": "active" if active else "removed",
+        "action": action,
+    }
+
+
+def _github_conversation_slug(kind: str, item_id: str) -> str:
+    return _slug("github-pr-comment", f"{kind}-{item_id}")
+
+
+def _github_conversation_display_name(
+    kind: str,
+    repo_full_name: str,
+    pr_number: int,
+) -> str:
+    labels = {
+        "issue_comment": "issue comment",
+        "review_comment": "review comment",
+        "review": "review",
+    }
+    repo_prefix = f"{repo_full_name} " if repo_full_name else ""
+    return f"{repo_prefix}#{pr_number} {labels.get(kind, 'comment')}"[:255]
+
+
+def _github_conversation_properties(
+    *,
+    event: IngestEventRecord,
+    item: dict[str, Any],
+    kind: str,
+    subtype: str,
+    source_key: str,
+    repo: dict[str, Any],
+    repo_full_name: str,
+    pr_number: int,
+    pr_url: str,
+    action: str | None,
+    active: bool,
+) -> dict[str, Any]:
+    return {
+        "subtype": subtype,
+        "source_system": "github",
+        "source_event_id": event.source_event_id,
+        "source_key": source_key,
+        "active": active,
+        "lifecycle": _github_conversation_lifecycle(action, active=active),
+        "comment": _github_conversation_comment_properties(item, kind),
+        "pr": {
+            "number": pr_number,
+            "source_key": _github_pr_source_key(repo_full_name, pr_number),
+            "url": pr_url,
+        },
+        "repository": {
+            "id": repo.get("id"),
+            "node_id": repo.get("node_id"),
+            "owner": _github_repo_owner(repo),
+            "name": repo.get("name"),
+            "full_name": repo_full_name or repo.get("full_name"),
+            "html_url": repo.get("html_url"),
+            "private": bool(repo.get("private", False)),
+            "visibility": repo.get("visibility"),
+        },
+    }
+
+
+def _github_conversation_comment_properties(
+    item: dict[str, Any],
+    kind: str,
+) -> dict[str, Any]:
+    user = item.get("user")
+    author = user if isinstance(user, dict) else {}
+    properties: dict[str, Any] = {
+        "id": item.get("id"),
+        "node_id": item.get("node_id"),
+        "kind": kind,
+        "url": item.get("html_url"),
+        "author_login": author.get("login"),
+        "author_type": author.get("type"),
+        "created_at": item.get("created_at") or item.get("submitted_at"),
+        "updated_at": item.get("updated_at"),
+    }
+    for key in (
+        "state",
+        "path",
+        "commit_id",
+        "original_commit_id",
+        "line",
+        "original_line",
+        "start_line",
+        "original_start_line",
+        "side",
+        "start_side",
+        "pull_request_review_id",
+        "in_reply_to_id",
+        "submitted_at",
+    ):
+        value = item.get(key)
+        if value is not None:
+            properties[key] = value
+    return properties
+
+
+def _github_pr_url(
+    raw_event: dict[str, Any],
+    repo_full_name: str,
+    pr_number: int,
+) -> str:
+    pull_request = raw_event.get("pull_request")
+    if isinstance(pull_request, dict):
+        html_url = pull_request.get("html_url")
+        if isinstance(html_url, str) and html_url:
+            return html_url
+    issue = raw_event.get("issue")
+    if isinstance(issue, dict):
+        html_url = issue.get("html_url")
+        if isinstance(html_url, str) and html_url:
+            return html_url
+    if repo_full_name:
+        return f"https://github.com/{repo_full_name}/pull/{pr_number}"
+    return ""
+
+
+def _github_pr_thread_entity(
+    event: IngestEventRecord,
+    *,
+    repo_full_name: str,
+    pr_number: int,
+    pr_url: str,
+    visibility_scope: dict[str, Any],
+) -> MaterializedEntity:
+    source_key = f"github-pr-thread:{repo_full_name or 'unknown-repo'}#{pr_number}"[:255]
+    return MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "artifact"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=_slug("github-pr-thread", f"{repo_full_name or 'unknown-repo'}-{pr_number}"),
+        display_name=_github_pr_thread_display_name(repo_full_name, pr_number),
+        properties={
+            "subtype": "github_pr_thread",
+            "source_system": "github",
+            "source_event_id": event.source_event_id,
+            "source_key": source_key,
+            "repository": repo_full_name,
+            "pr_number": pr_number,
+        },
+        metadata={"materialized_from": "ingest_event", "source": event.source},
+        source=event.source,
+        source_id=source_key,
+        source_ref=pr_url or event.source_ref,
+        visibility_scope=visibility_scope,
+    )
+
+
+def _github_pr_thread_display_name(repo_full_name: str, pr_number: int) -> str:
+    repo_prefix = f"{repo_full_name} " if repo_full_name else ""
+    return f"{repo_prefix}#{pr_number} conversation"[:255]
+
+
+def _github_conversation_edge_type(kind: str) -> str:
+    if kind == "review":
+        return "GITHUB_REVIEW_ON_PR"
+    if kind == "review_comment":
+        return "GITHUB_REVIEW_COMMENT_ON_PR"
+    return "GITHUB_COMMENT_ON_PR"
+
+
+def _github_conversation_edge(
+    event: IngestEventRecord,
+    comment: MaterializedEntity,
+    thread: MaterializedEntity,
+    kind: str,
+    visibility_scope: dict[str, Any],
+    *,
+    action: str | None,
+    active: bool,
+) -> MaterializedEdge:
+    edge_type = _github_conversation_edge_type(kind)
+    edge_source_id = _github_conversation_edge_source_id(comment, thread, edge_type)
+    return MaterializedEdge(
+        id=_stable_uuid(event.tenant_id, edge_source_id, comment.id, thread.id, edge_type),
+        tenant_id=event.tenant_id,
+        from_entity_id=comment.id,
+        to_entity_id=thread.id,
+        edge_type=edge_type,
+        source=event.source,
+        source_id=edge_source_id,
+        source_ref=comment.source_ref or thread.source_ref or event.source_ref,
+        properties={
+            "visibility_scope": visibility_scope,
+            "kind": kind,
+            "active": active,
+            "lifecycle": _github_conversation_lifecycle(action, active=active),
+        },
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+        },
+    )
+
+
+def _github_conversation_edge_source_id(
+    comment: MaterializedEntity,
+    thread: MaterializedEntity,
+    edge_type: str,
+) -> str:
+    parts = (
+        comment.source_id or comment.id,
+        thread.source_id or thread.id,
+        edge_type,
+    )
+    digest = hashlib.sha256("|".join(parts).encode()).hexdigest()[:32]
+    return f"github-pr-conversation-edge:{digest}"
 
 
 def _github_pr_number(pull_request: dict[str, Any]) -> int | None:

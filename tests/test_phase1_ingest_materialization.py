@@ -857,6 +857,413 @@ async def test_phase_2a_materializer_creates_github_pr_artifact_and_decision_edg
 
 
 @pytest.mark.asyncio
+async def test_phase_1_materializer_creates_github_issue_comment_artifact_and_thread_edge() -> None:
+    db = RecordingDb()
+    draft = build_github_ingest_event(
+        {"x-github-event": "issue_comment", "x-github-delivery": "comment-delivery-1"},
+        {
+            "action": "created",
+            "repository": {
+                "id": 1,
+                "full_name": "abhirupghosh/neura",
+                "name": "neura",
+                "private": True,
+                "visibility": "private",
+                "html_url": "https://github.com/abhirupghosh/neura",
+                "owner": {"login": "abhirupghosh"},
+            },
+            "sender": {"login": "reviewer"},
+            "issue": {
+                "id": 9001,
+                "number": 42,
+                "html_url": "https://github.com/abhirupghosh/neura/pull/42",
+                "pull_request": {
+                    "url": "https://api.github.com/repos/abhirupghosh/neura/pulls/42"
+                },
+            },
+            "comment": {
+                "id": 5001,
+                "node_id": "IC_kwDO",
+                "body": "Please wire this into Neura memory.",
+                "html_url": "https://github.com/abhirupghosh/neura/pull/42#issuecomment-5001",
+                "created_at": "2026-06-15T06:00:00Z",
+                "updated_at": "2026-06-15T06:01:00Z",
+                "user": {
+                    "login": "reviewer",
+                    "type": "User",
+                    "avatar_url": "https://avatars.githubusercontent.com/u/1",
+                },
+            },
+        },
+        tenant_id="tenant-github",
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    entities = _entity_args(db)
+    edges = _edge_args(db)
+    artifacts_by_subtype = {
+        json.loads(args[6])["subtype"]: args for args in entities if args[2] == "artifact"
+    }
+    assert set(artifacts_by_subtype) == {"github_pr_issue_comment", "github_pr_thread"}
+    comment = artifacts_by_subtype["github_pr_issue_comment"]
+    thread = artifacts_by_subtype["github_pr_thread"]
+    properties = json.loads(comment[6])
+    visibility_scope = json.loads(comment[11])
+    assert comment[1] == "tenant-github"
+    assert comment[9] == "github-pr-comment:issue_comment:5001"
+    assert properties["comment"]["id"] == 5001
+    assert properties["comment"]["kind"] == "issue_comment"
+    assert properties["comment"]["author_login"] == "reviewer"
+    assert properties["active"] is True
+    assert properties["lifecycle"] == {
+        "active": True,
+        "status": "active",
+        "action": "created",
+    }
+    assert "body" not in properties["comment"]
+    assert "avatar_url" not in properties["comment"]
+    assert properties["pr"]["number"] == 42
+    assert properties["pr"]["source_key"] == "github-pr:abhirupghosh/neura#42"
+    assert visibility_scope == {
+        "scope": "workspace",
+        "source": "github",
+        "repository": "abhirupghosh/neura",
+        "private": True,
+        "visibility": "private",
+    }
+    assert thread[9] == "github-pr-thread:abhirupghosh/neura#42"
+    assert len(edges) == 1
+    assert edges[0][2:5] == (comment[0], thread[0], "GITHUB_COMMENT_ON_PR")
+    edge_properties = json.loads(edges[0][9])
+    assert edge_properties["active"] is True
+    assert edge_properties["lifecycle"]["status"] == "active"
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_creates_github_review_comment_without_body_or_diff() -> None:
+    db = RecordingDb()
+    draft = build_github_ingest_event(
+        {
+            "x-github-event": "pull_request_review_comment",
+            "x-github-delivery": "review-comment-delivery-1",
+        },
+        {
+            "action": "created",
+            "repository": {
+                "full_name": "abhirupghosh/neura",
+                "private": True,
+                "visibility": "private",
+            },
+            "sender": {"login": "reviewer"},
+            "pull_request": {
+                "id": 1001,
+                "number": 42,
+                "html_url": "https://github.com/abhirupghosh/neura/pull/42",
+            },
+            "comment": {
+                "id": 6001,
+                "node_id": "PRRC_kwDO",
+                "body": "This line needs a guard.",
+                "diff_hunk": "@@ -1,2 +1,2 @@\n-secret\n+guarded",
+                "path": "src/neura/example.py",
+                "line": 12,
+                "side": "RIGHT",
+                "commit_id": "head-sha",
+                "pull_request_review_id": 7001,
+                "html_url": "https://github.com/abhirupghosh/neura/pull/42#discussion_r6001",
+                "created_at": "2026-06-15T06:02:00Z",
+                "user": {"login": "reviewer", "type": "User"},
+            },
+        },
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    entities = _entity_args(db)
+    edges = _edge_args(db)
+    artifacts_by_subtype = {
+        json.loads(args[6])["subtype"]: args for args in entities if args[2] == "artifact"
+    }
+    comment = artifacts_by_subtype["github_pr_review_comment"]
+    thread = artifacts_by_subtype["github_pr_thread"]
+    properties = json.loads(comment[6])
+    assert comment[9] == "github-pr-comment:review_comment:6001"
+    assert properties["comment"]["path"] == "src/neura/example.py"
+    assert properties["comment"]["line"] == 12
+    assert properties["comment"]["pull_request_review_id"] == 7001
+    assert "body" not in properties["comment"]
+    assert "diff_hunk" not in properties["comment"]
+    assert len(edges) == 1
+    assert edges[0][2:5] == (comment[0], thread[0], "GITHUB_REVIEW_COMMENT_ON_PR")
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_creates_github_review_artifact_and_thread_edge() -> None:
+    db = RecordingDb()
+    draft = build_github_ingest_event(
+        {"x-github-event": "pull_request_review", "x-github-delivery": "review-delivery-1"},
+        {
+            "action": "submitted",
+            "repository": {
+                "full_name": "abhirupghosh/neura",
+                "private": True,
+                "visibility": "private",
+            },
+            "sender": {"login": "reviewer"},
+            "pull_request": {
+                "id": 1001,
+                "number": 42,
+                "html_url": "https://github.com/abhirupghosh/neura/pull/42",
+            },
+            "review": {
+                "id": 7001,
+                "node_id": "PRR_kwDO",
+                "body": "Approved with one follow-up.",
+                "state": "approved",
+                "commit_id": "head-sha",
+                "html_url": "https://github.com/abhirupghosh/neura/pull/42#pullrequestreview-7001",
+                "submitted_at": "2026-06-15T06:03:00Z",
+                "user": {"login": "reviewer", "type": "User"},
+            },
+        },
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    entities = _entity_args(db)
+    edges = _edge_args(db)
+    artifacts_by_subtype = {
+        json.loads(args[6])["subtype"]: args for args in entities if args[2] == "artifact"
+    }
+    review = artifacts_by_subtype["github_pr_review"]
+    thread = artifacts_by_subtype["github_pr_thread"]
+    properties = json.loads(review[6])
+    assert review[9] == "github-pr-comment:review:7001"
+    assert properties["comment"]["state"] == "approved"
+    assert properties["comment"]["commit_id"] == "head-sha"
+    assert properties["comment"]["submitted_at"] == "2026-06-15T06:03:00Z"
+    assert "body" not in properties["comment"]
+    assert len(edges) == 1
+    assert edges[0][2:5] == (review[0], thread[0], "GITHUB_REVIEW_ON_PR")
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_uses_stable_github_conversation_edge_source_id() -> None:
+    db = RecordingDb()
+    payload = {
+        "action": "edited",
+        "repository": {
+            "full_name": "abhirupghosh/neura",
+            "private": True,
+            "visibility": "private",
+        },
+        "sender": {"login": "reviewer"},
+        "issue": {
+            "id": 9001,
+            "number": 42,
+            "html_url": "https://github.com/abhirupghosh/neura/pull/42",
+            "pull_request": {
+                "url": "https://api.github.com/repos/abhirupghosh/neura/pulls/42"
+            },
+        },
+        "comment": {
+            "id": 5001,
+            "node_id": "IC_kwDO",
+            "body": "Edited body should not be materialized.",
+            "html_url": "https://github.com/abhirupghosh/neura/pull/42#issuecomment-5001",
+            "created_at": "2026-06-15T06:00:00Z",
+            "updated_at": "2026-06-15T06:04:00Z",
+            "user": {"login": "reviewer", "type": "User"},
+        },
+    }
+    first = build_github_ingest_event(
+        {"x-github-event": "issue_comment", "x-github-delivery": "comment-delivery-1"},
+        payload,
+    )
+    second = build_github_ingest_event(
+        {"x-github-event": "issue_comment", "x-github-delivery": "comment-delivery-2"},
+        payload,
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(first))
+    await SourceEventMaterializer(db).materialize(_record(second))
+
+    edges = _edge_args(db)
+    assert len(edges) == 2
+    assert edges[0][0] == edges[1][0]
+    assert edges[0][7] == edges[1][7]
+    assert edges[0][7].startswith("github-pr-conversation-edge:")
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_marks_deleted_github_issue_comment_inactive() -> None:
+    db = RecordingDb()
+    draft = build_github_ingest_event(
+        {"x-github-event": "issue_comment", "x-github-delivery": "comment-delete-1"},
+        {
+            "action": "deleted",
+            "repository": {
+                "full_name": "abhirupghosh/neura",
+                "private": True,
+                "visibility": "private",
+            },
+            "sender": {"login": "reviewer"},
+            "issue": {
+                "id": 9001,
+                "number": 42,
+                "html_url": "https://github.com/abhirupghosh/neura/pull/42",
+                "pull_request": {
+                    "url": "https://api.github.com/repos/abhirupghosh/neura/pulls/42"
+                },
+            },
+            "comment": {
+                "id": 5001,
+                "body": "Deleted body should not be materialized.",
+                "html_url": "https://github.com/abhirupghosh/neura/pull/42#issuecomment-5001",
+                "user": {"login": "reviewer", "type": "User"},
+            },
+        },
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    artifacts_by_subtype = {
+        json.loads(args[6])["subtype"]: args for args in _entity_args(db) if args[2] == "artifact"
+    }
+    comment = artifacts_by_subtype["github_pr_issue_comment"]
+    properties = json.loads(comment[6])
+    assert properties["active"] is False
+    assert properties["lifecycle"] == {
+        "active": False,
+        "status": "removed",
+        "action": "deleted",
+    }
+    assert "body" not in properties["comment"]
+    edges = _edge_args(db)
+    assert len(edges) == 1
+    edge_properties = json.loads(edges[0][9])
+    assert edge_properties["active"] is False
+    assert edge_properties["lifecycle"]["status"] == "removed"
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_marks_deleted_github_review_comment_inactive() -> None:
+    db = RecordingDb()
+    draft = build_github_ingest_event(
+        {
+            "x-github-event": "pull_request_review_comment",
+            "x-github-delivery": "review-comment-delete-1",
+        },
+        {
+            "action": "deleted",
+            "repository": {
+                "full_name": "abhirupghosh/neura",
+                "private": True,
+                "visibility": "private",
+            },
+            "sender": {"login": "reviewer"},
+            "pull_request": {
+                "id": 1001,
+                "number": 42,
+                "html_url": "https://github.com/abhirupghosh/neura/pull/42",
+            },
+            "comment": {
+                "id": 6001,
+                "body": "Deleted review body should not be materialized.",
+                "diff_hunk": "@@ -1,2 +1,2 @@\n-secret\n+guarded",
+                "path": "src/neura/example.py",
+                "html_url": "https://github.com/abhirupghosh/neura/pull/42#discussion_r6001",
+                "user": {"login": "reviewer", "type": "User"},
+            },
+        },
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    artifacts_by_subtype = {
+        json.loads(args[6])["subtype"]: args for args in _entity_args(db) if args[2] == "artifact"
+    }
+    comment = artifacts_by_subtype["github_pr_review_comment"]
+    properties = json.loads(comment[6])
+    assert properties["active"] is False
+    assert properties["lifecycle"]["action"] == "deleted"
+    assert "body" not in properties["comment"]
+    assert "diff_hunk" not in properties["comment"]
+    edge_properties = json.loads(_edge_args(db)[0][9])
+    assert edge_properties["active"] is False
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_marks_dismissed_github_review_inactive() -> None:
+    db = RecordingDb()
+    draft = build_github_ingest_event(
+        {"x-github-event": "pull_request_review", "x-github-delivery": "review-dismissed-1"},
+        {
+            "action": "dismissed",
+            "repository": {
+                "full_name": "abhirupghosh/neura",
+                "private": True,
+                "visibility": "private",
+            },
+            "sender": {"login": "reviewer"},
+            "pull_request": {
+                "id": 1001,
+                "number": 42,
+                "html_url": "https://github.com/abhirupghosh/neura/pull/42",
+            },
+            "review": {
+                "id": 7001,
+                "body": "Dismissed body should not be materialized.",
+                "state": "dismissed",
+                "commit_id": "head-sha",
+                "html_url": "https://github.com/abhirupghosh/neura/pull/42#pullrequestreview-7001",
+                "submitted_at": "2026-06-15T06:03:00Z",
+                "user": {"login": "reviewer", "type": "User"},
+            },
+        },
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    artifacts_by_subtype = {
+        json.loads(args[6])["subtype"]: args for args in _entity_args(db) if args[2] == "artifact"
+    }
+    review = artifacts_by_subtype["github_pr_review"]
+    properties = json.loads(review[6])
+    assert properties["active"] is False
+    assert properties["lifecycle"] == {
+        "active": False,
+        "status": "removed",
+        "action": "dismissed",
+    }
+    assert properties["comment"]["state"] == "dismissed"
+    assert "body" not in properties["comment"]
+    edge_properties = json.loads(_edge_args(db)[0][9])
+    assert edge_properties["active"] is False
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_skips_github_issue_comment_not_on_pull_request() -> None:
+    db = RecordingDb()
+    draft = build_github_ingest_event(
+        {"x-github-event": "issue_comment", "x-github-delivery": "plain-issue-comment-1"},
+        {
+            "action": "created",
+            "repository": {"full_name": "owner/repo"},
+            "sender": {"login": "reviewer"},
+            "issue": {"id": 9002, "number": 7},
+            "comment": {"id": 5002, "body": "Plain issue comment"},
+        },
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    assert _entity_args(db) == []
+    assert _edge_args(db) == []
+
+
+@pytest.mark.asyncio
 async def test_webhook_safe_enqueue_materializes_github_pull_request_immediately() -> None:
     db = RecordingDb()
     draft = build_github_ingest_event(
