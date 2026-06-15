@@ -7,7 +7,9 @@ import {
   Bot,
   BrainCircuit,
   CalendarClock,
+  ClipboardList,
   Database,
+  Network,
   type LucideIcon,
   RefreshCcw,
   Send,
@@ -30,11 +32,14 @@ import {
   isKnowledgeDisabled,
   queryKnowledgeMemory,
   readKnowledgeActivity,
+  readKnowledgeReview,
   readKnowledgeSchedules,
   readKnowledgeSources,
   readKnowledgeStatus,
   type ActivityItemResponse,
+  type DataSurfaceResponse,
   type KnowledgeApiError,
+  type KnowledgeReviewQueueResponse,
   type KnowledgeScheduleReconciliationResponse,
   type KnowledgeSourcesResponse,
   type KnowledgeStatusResponse,
@@ -52,6 +57,7 @@ type MemoryState =
 const UNAVAILABLE_METADATA_LABELS: Record<string, string> = {
   automation_registry: "Automation registry",
   automation_runs: "Automation activity",
+  review_items: "Review items",
   source_events: "Source activity",
 };
 
@@ -65,11 +71,13 @@ export default function IntelligencePage() {
   const activityQuery = useSWR("knowledge-activity", () =>
     readKnowledgeActivity(8),
   );
+  const reviewQuery = useSWR("knowledge-review", readKnowledgeReview);
 
   const disabled =
     isKnowledgeDisabled(statusQuery.error) &&
     isKnowledgeDisabled(sourcesQuery.error) &&
-    isKnowledgeDisabled(activityQuery.error);
+    isKnowledgeDisabled(activityQuery.error) &&
+    isKnowledgeDisabled(reviewQuery.error);
   const canAskMemory = statusQuery.data?.flags.memory_query === true;
   const canLoadSchedules = statusQuery.data?.flags.schedule_reconciliation === true;
   const schedulesQuery = useSWR(
@@ -136,6 +144,18 @@ export default function IntelligencePage() {
         isLoading={activityQuery.isLoading}
         error={activityQuery.error}
       />
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(360px,0.75fr)]">
+        <DataMapPanel
+          surfaces={statusQuery.data?.data_surfaces ?? []}
+          isLoading={statusQuery.isLoading}
+          error={statusQuery.error}
+        />
+        <ReviewQueuePanel
+          review={reviewQuery.data}
+          isLoading={reviewQuery.isLoading}
+          error={reviewQuery.error}
+        />
+      </div>
       <ScheduleOwnershipPanel
         enabled={canLoadSchedules}
         schedules={schedulesQuery.data}
@@ -464,6 +484,139 @@ function ActivityPanel({
   );
 }
 
+function DataMapPanel({
+  surfaces,
+  isLoading,
+  error,
+}: {
+  surfaces: DataSurfaceResponse[];
+  isLoading: boolean;
+  error: unknown;
+}) {
+  return (
+    <section className="rounded-md border bg-card" data-testid="data-map-panel">
+      <PanelHeader
+        icon={Network}
+        title="Data Map"
+        detail={surfaces.length ? `${surfaces.length} surfaces` : "Storage boundaries"}
+      />
+      {isLoading ? (
+        <LoadingRows rows={4} />
+      ) : error ? (
+        <PanelError message={errorMessage(error)} />
+      ) : surfaces.length ? (
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Surface</TableHead>
+              <TableHead>Scope</TableHead>
+              <TableHead>Records</TableHead>
+              <TableHead>Controls</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {surfaces.map((surface) => (
+              <TableRow key={surface.key}>
+                <TableCell className="whitespace-normal">
+                  <div className="font-medium">{surface.label}</div>
+                  <div className="text-xs text-muted-foreground">
+                    {compactList(surface.receives)}
+                  </div>
+                </TableCell>
+                <TableCell>
+                  <StatusBadge status={surface.scope} dot />
+                </TableCell>
+                <TableCell className="whitespace-normal text-sm">
+                  {compactList(surface.records)}
+                </TableCell>
+                <TableCell className="whitespace-normal text-sm">
+                  {compactList(surface.controls)}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      ) : (
+        <div className="p-4 text-sm text-muted-foreground">
+          No data-map metadata is visible.
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ReviewQueuePanel({
+  review,
+  isLoading,
+  error,
+}: {
+  review?: KnowledgeReviewQueueResponse;
+  isLoading: boolean;
+  error: unknown;
+}) {
+  return (
+    <section className="rounded-md border bg-card" data-testid="review-queue-panel">
+      <PanelHeader
+        icon={ClipboardList}
+        title="Review Queue"
+        detail={review ? `${review.open_count} open` : "Owned metadata"}
+      />
+      {isLoading ? (
+        <LoadingRows rows={4} />
+      ) : error ? (
+        <PanelError message={reviewErrorMessage(error)} />
+      ) : review ? (
+        <div className="space-y-4 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <StatusBadge status={review.status} dot />
+            <span className="text-xs text-muted-foreground">
+              Latest metadata: {formatDateTime(review.latest_item_at)}
+            </span>
+          </div>
+          <div className="grid gap-px overflow-hidden rounded-md bg-border sm:grid-cols-3">
+            <ReviewMetric label="Open" value={review.open_count} />
+            <ReviewMetric label="Overdue" value={review.overdue_count} />
+            <ReviewMetric label="Due soon" value={review.due_soon_count} />
+          </div>
+          <div className="grid gap-2 text-sm sm:grid-cols-2">
+            <ReviewBreakdown label="Suggested" value={review.suggested_count} />
+            <ReviewBreakdown label="Active" value={review.active_count} />
+            <ReviewBreakdown label="Snoozed" value={review.snoozed_count} />
+            <ReviewBreakdown label="Other" value={review.other_count} />
+          </div>
+        </div>
+      ) : (
+        <div className="p-4 text-sm text-muted-foreground">
+          No review metadata is visible.
+        </div>
+      )}
+      {unavailableMetadataMessage(review?.unavailable) ? (
+        <div className="border-t px-4 py-3 text-xs text-muted-foreground">
+          {unavailableMetadataMessage(review?.unavailable)}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function ReviewMetric({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="bg-card p-3">
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className="mt-1 text-2xl font-semibold leading-none">{value}</div>
+    </div>
+  );
+}
+
+function ReviewBreakdown({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-md border px-3 py-2">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="font-medium">{value}</span>
+    </div>
+  );
+}
+
 function ScheduleOwnershipPanel({
   enabled,
   schedules,
@@ -618,6 +771,13 @@ export function unavailableMetadataMessage(
   return `Unavailable metadata: ${visible}.`;
 }
 
+function compactList(items: string[]): string {
+  if (!items.length) return "None visible";
+  const visible = items.slice(0, 2).join(", ");
+  const remaining = items.length - 2;
+  return remaining > 0 ? `${visible}, +${remaining}` : visible;
+}
+
 function scheduleControlLabel(item: ScheduleOwnershipItemResponse): string {
   if (item.control_status === "controllable" && item.neura_automation_ids[0]) {
     return `automation:${item.neura_automation_ids[0]}`;
@@ -630,6 +790,13 @@ function scheduleControlLabel(item: ScheduleOwnershipItemResponse): string {
     ambiguous: `${item.neura_automation_ids.length} automation matches`,
   };
   return labels[item.control_status] ?? item.control_status;
+}
+
+function reviewErrorMessage(error: unknown): string {
+  if (isKnowledgeDisabled(error)) {
+    return "Review queue is currently unavailable.";
+  }
+  return errorMessage(error);
 }
 
 function scheduleErrorMessage(error: unknown): string {

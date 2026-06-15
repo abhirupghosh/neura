@@ -133,6 +133,20 @@ export interface KnowledgeScheduleReconciliationResponse {
   unavailable: string[];
 }
 
+export interface KnowledgeReviewQueueResponse {
+  generated_at: string;
+  status: "ready" | "not_configured" | "unavailable";
+  open_count: number;
+  suggested_count: number;
+  active_count: number;
+  snoozed_count: number;
+  other_count: number;
+  overdue_count: number;
+  due_soon_count: number;
+  latest_item_at: string | null;
+  unavailable: string[];
+}
+
 export interface MemoryCitationResponse {
   title: string;
   source: string;
@@ -211,6 +225,10 @@ export function readKnowledgeActivity(
 
 export function readKnowledgeSchedules(): Promise<KnowledgeScheduleReconciliationResponse> {
   return knowledgeFetch<KnowledgeScheduleReconciliationResponse>("/schedules");
+}
+
+export function readKnowledgeReview(): Promise<KnowledgeReviewQueueResponse> {
+  return knowledgeFetch<KnowledgeReviewQueueResponse>("/review");
 }
 
 export function queryKnowledgeMemory(data: {

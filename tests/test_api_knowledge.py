@@ -78,6 +78,13 @@ def test_knowledge_schedules_disabled_by_default() -> None:
     assert response.json()["detail"] == "Schedule ownership is disabled"
 
 
+def test_knowledge_review_disabled_by_default() -> None:
+    response = _client().get("/api/knowledge/review", headers=AUTH_HEADER)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Review queue is disabled"
+
+
 def test_knowledge_schedules_reconciles_metadata_without_content_leak(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -695,6 +702,125 @@ def test_knowledge_activity_requires_per_user_session(
 
     assert response.status_code == 401
     assert response.json()["detail"] == "Not authenticated"
+
+
+def test_knowledge_review_requires_per_user_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+    ctx = SimpleNamespace(todo_repo=object())
+
+    response = _client(ctx).get("/api/knowledge/review", headers=AUTH_HEADER)
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Not authenticated"
+
+
+def test_knowledge_review_returns_owner_metadata_without_content_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeReviewRepo:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+            self.now = datetime.now(UTC)
+
+        async def list_todos(
+            self,
+            *,
+            owner_user_id: str,
+            include_terminal: bool,
+        ) -> list[dict]:
+            self.calls.append(
+                {
+                    "owner_user_id": owner_user_id,
+                    "include_terminal": include_terminal,
+                }
+            )
+            now = self.now
+            return [
+                {
+                    "id": "todo-secret",
+                    "title": "Hermes TOKEN must not surface",
+                    "notes": "/home/abhirup/private must not surface",
+                    "status": "suggested",
+                    "due_at": now - timedelta(hours=1),
+                    "created_at": now - timedelta(days=2),
+                    "updated_at": now - timedelta(hours=2),
+                    "source_ref": "https://secret.example/review",
+                    "raw_excerpt": "Gbrain excerpt must not surface",
+                },
+                {
+                    "id": "todo-active",
+                    "title": "Launch plan must not surface",
+                    "status": "active",
+                    "due_at": now + timedelta(days=2),
+                    "created_at": now - timedelta(days=1),
+                    "updated_at": now - timedelta(hours=1),
+                },
+                {
+                    "id": "todo-snoozed",
+                    "title": "Private snoozed title",
+                    "status": "snoozed",
+                    "due_at": None,
+                    "created_at": now,
+                    "updated_at": now,
+                },
+                {
+                    "id": "todo-done",
+                    "title": "Terminal item must not count",
+                    "status": "done",
+                    "due_at": now - timedelta(days=3),
+                    "created_at": now,
+                    "updated_at": now,
+                },
+            ]
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+    repo = FakeReviewRepo()
+    response = _client(SimpleNamespace(todo_repo=repo)).get(
+        "/api/knowledge/review",
+        headers=_signed_auth_headers("user-7"),
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert repo.calls == [{"owner_user_id": "user-7", "include_terminal": False}]
+    assert data["status"] == "ready"
+    assert data["open_count"] == 3
+    assert data["suggested_count"] == 1
+    assert data["active_count"] == 1
+    assert data["snoozed_count"] == 1
+    assert data["other_count"] == 0
+    assert data["overdue_count"] == 1
+    assert data["due_soon_count"] == 1
+    assert data["latest_item_at"] == repo.now.isoformat()
+    assert data["unavailable"] == []
+    assert "Launch plan" not in response.text
+    assert "must not surface" not in response.text
+    assert "example.invalid" not in response.text
+    assert "secret.example" not in response.text
+    assert "Hermes" not in response.text
+    assert "Gbrain" not in response.text
+    assert "TOKEN" not in response.text
+    assert "/home/abhirup" not in response.text
+
+
+def test_knowledge_review_reports_unavailable_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace()).get(
+        "/api/knowledge/review",
+        headers=_signed_auth_headers("user-7"),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "not_configured"
+    assert response.json()["unavailable"] == ["review_items"]
 
 
 def test_knowledge_activity_returns_metadata_only(

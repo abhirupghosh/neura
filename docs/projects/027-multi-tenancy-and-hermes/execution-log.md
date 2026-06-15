@@ -149,6 +149,11 @@ Goal statement:
 | 2026-06-15 | Subagent Mill | Complete | Parallel review found three blocking schedule-ownership issues and one sanitizer risk: control status ignored the Slack automation-control flag, matching could over-claim same-source schedules, the dashboard fetched the disabled endpoint by default, and `mcp` terms were not sanitized. All were addressed. |
 | 2026-06-15 | Subagent Mill | Complete | Follow-up review passed with no findings. Mill verified control-status gating, exact-only matching, conditional dashboard fetching, quiet disabled rendering, and `mcp` sanitizer coverage. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the schedule ownership reconciliation slice passed: focused backend suite (`99 passed`), focused frontend client/page tests (`6 passed`), targeted Ruff check, docs index check, frontend lint/build/full tests (`627 passed`), `git diff --check`, and full backend suite (`4445 passed`, `389 skipped`; existing warnings only). Full `ruff check .` remains blocked by pre-existing unrelated style issues in `scripts/cutover_remap_telemetry.py`; targeted Ruff for changed files passed. |
+| 2026-06-15 | Main orchestrator | Complete | Added the web Review Queue and Data Map parity slice: `GET /api/knowledge/review` returns owner-scoped review metadata only, `/intelligence` now shows Review Queue counts and the Neura data map from `/status`, and the frontend client routes `/review` through the existing knowledge proxy. |
+| 2026-06-15 | Subagent Cicero | Complete | Parallel review found two issues: the review endpoint test used a hardcoded date while production used the current clock, and the Data Map panel could show an empty state while `/status` was loading or failed. Both were addressed. |
+| 2026-06-15 | Subagent Dirac | Complete | Follow-up review verified the date-dependent test fix and content-safety posture, then found one remaining low test gap for Data Map error-state coverage. The missing regression was added. |
+| 2026-06-15 | Subagent Planck | Complete | Final follow-up review passed with no findings. Planck verified Data Map loading/error coverage, the date-independent review fixture, and the focused API/page tests. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the web Review Queue and Data Map parity slice passed: focused backend suite (`31 passed`), focused frontend client/page tests (`8 passed`), related backend suite (`103 passed`), targeted Ruff check, docs index check, `git diff --check`, frontend lint (`0 errors`, existing warnings only), full frontend tests (`629 passed`; existing noisy `chromatic.example.com` fetch warnings only), frontend production build with `/intelligence` generated, and full backend suite (`4449 passed`, `389 skipped`; existing warnings only). |
 
 ## First Vertical Slice Candidate
 
@@ -336,6 +341,15 @@ The first slice should prove the integration shape without duplicating source in
 - API, Slack, and dashboard output show sanitized labels, source areas, schedule expressions, safe automation ids, and status labels only. They do not expose source contents, raw inputs, local paths, credentials, provider implementation names, or operational command fields.
 - Mill review fixes tightened this slice: `controllable` now requires both automation and Slack automation-control flags, schedule matching is exact managed-key or exact identity only, the dashboard does not call the schedules endpoint unless the status flag is on, disabled UI rendering is quiet, and `mcp` is treated as implementation copy by manifest and row sanitizers.
 
+## Web Review and Data Map Slice
+
+- Added `GET /api/knowledge/review`, gated by `NEURA_INTELLIGENCE_ENABLED`, using the existing signed Neura user identity and `build_review_queue_snapshot` to return only owner-scoped review counts, due buckets, latest metadata timestamp, status, and unavailable-store markers.
+- The review endpoint deliberately omits review item titles, notes, source refs, raw excerpts, links, prompts, commands, local paths, provider internals, and source contents.
+- Added a Review Queue panel to `/intelligence` so the web surface now matches the existing Slack `review` control-plane surface for open, overdue, due-soon, suggested, active, snoozed, and other review metadata.
+- Added a Data Map panel to `/intelligence` using the existing `data_surfaces` status model, so organization, user, and workspace data boundaries are visible in the unified Neura interface.
+- Cicero and Dirac review fixes made the backend review test date-independent and added Data Map loading/error states plus direct regressions for both states.
+- Added frontend and backend regressions for proxy routing, owner-scoped review reads, no content leakage, unavailable review-store reporting, safe unavailable labels, dashboard rendering, and Data Map loading/error behavior.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -355,6 +369,7 @@ Parallel subagent review is required before PR:
 - Review Queue metadata review completed by Averroes with no findings.
 - Web intelligence dashboard review completed by Schrodinger; initial findings were addressed, and follow-up review passed with no findings.
 - Schedule ownership reconciliation review completed by Mill; initial findings were addressed, and follow-up review passed with no findings.
+- Web Review and Data Map parity review completed by Cicero, Dirac, and Planck. Initial date-dependent test and Data Map loading/error coverage findings were addressed; final follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

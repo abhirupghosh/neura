@@ -9,6 +9,7 @@ import { queryKnowledgeMemory } from "@/lib/knowledge";
 const knowledgeMocks = vi.hoisted(() => ({
   queryKnowledgeMemory: vi.fn(),
   readKnowledgeActivity: vi.fn(),
+  readKnowledgeReview: vi.fn(),
   readKnowledgeSchedules: vi.fn(),
   readKnowledgeSources: vi.fn(),
   readKnowledgeStatus: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock("@/lib/knowledge", async (importOriginal) => {
     ...actual,
     queryKnowledgeMemory: knowledgeMocks.queryKnowledgeMemory,
     readKnowledgeActivity: knowledgeMocks.readKnowledgeActivity,
+    readKnowledgeReview: knowledgeMocks.readKnowledgeReview,
     readKnowledgeSchedules: knowledgeMocks.readKnowledgeSchedules,
     readKnowledgeSources: knowledgeMocks.readKnowledgeSources,
     readKnowledgeStatus: knowledgeMocks.readKnowledgeStatus,
@@ -51,7 +53,35 @@ const statusResponse = {
   managed_automations: [],
   managed_automations_updated_at: null,
   source_coverage: [],
-  data_surfaces: [],
+  data_surfaces: [
+    {
+      key: "source_events",
+      label: "Source events",
+      scope: "organization",
+      records: ["webhook deliveries", "polling snapshots", "manual resync requests"],
+      receives: ["source webhooks", "scheduled source pulls"],
+      controls: ["deduplication", "processing state"],
+      detail: "Raw source changes enter Neura here before becoming knowledge.",
+    },
+    {
+      key: "review_queue",
+      label: "Review queue",
+      scope: "user",
+      records: ["captured commitments", "brief actions", "review decisions"],
+      receives: ["Slack mentions", "brief actions", "automation review gates"],
+      controls: ["owner user", "item state", "source link"],
+      detail: "Human-reviewable work stays user-scoped.",
+    },
+    {
+      key: "reasoning_context",
+      label: "Reasoning context",
+      scope: "workspace",
+      records: ["tool results", "retrieval context", "citations"],
+      receives: ["memory questions", "workspace tool calls", "source evidence"],
+      controls: ["tool configuration", "timeout posture", "sanitized answers"],
+      detail: "Scoped intelligence context.",
+    },
+  ],
 };
 
 const sourcesResponse = {
@@ -121,6 +151,20 @@ const schedulesResponse = {
   ],
 };
 
+const reviewResponse = {
+  generated_at: "2026-06-15T11:00:00Z",
+  status: "ready",
+  open_count: 3,
+  suggested_count: 1,
+  active_count: 1,
+  snoozed_count: 1,
+  other_count: 0,
+  overdue_count: 1,
+  due_soon_count: 1,
+  latest_item_at: "2026-06-15T10:45:00Z",
+  unavailable: ["review_items"],
+};
+
 const useSWRMock = vi.mocked(useSWR);
 const queryKnowledgeMemoryMock = vi.mocked(queryKnowledgeMemory);
 
@@ -141,6 +185,9 @@ describe("IntelligencePage", () => {
       }
       if (key === "knowledge-schedules") {
         return { data: schedulesResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-review") {
+        return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
       return { data: activityResponse, isLoading: false } as ReturnType<typeof useSWR>;
     });
@@ -171,10 +218,21 @@ describe("IntelligencePage", () => {
     expect(container.textContent).toContain(
       "Unavailable metadata: Automation registry.",
     );
+    expect(container.textContent).toContain(
+      "Unavailable metadata: Review items.",
+    );
     expect(container.textContent).not.toContain("source_events");
     expect(container.textContent).not.toContain("automation_runs");
     expect(container.textContent).not.toContain("automation_registry");
+    expect(container.textContent).not.toContain("review_items");
     expect(container.textContent).not.toContain("raw_internal_table");
+    expect(container.textContent).toContain("Data Map");
+    expect(container.textContent).toContain("Source events");
+    expect(container.textContent).toContain("Reasoning context");
+    expect(container.textContent).toContain("Review Queue");
+    expect(container.textContent).toContain("3 open");
+    expect(container.textContent).toContain("Suggested");
+    expect(container.textContent).toContain("Overdue");
     expect(container.textContent).toContain("Schedule Ownership");
     expect(container.textContent).toContain("GitHub PR comment ingest");
     expect(container.textContent).toContain("automation:auto-github-source");
@@ -217,6 +275,9 @@ describe("IntelligencePage", () => {
       if (key === "knowledge-activity") {
         return { data: activityResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
+      if (key === "knowledge-review") {
+        return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
       return { data: undefined, isLoading: false } as ReturnType<typeof useSWR>;
     });
 
@@ -227,6 +288,61 @@ describe("IntelligencePage", () => {
     expect(container.textContent).toContain("Schedule ownership is currently unavailable.");
     expect(container.textContent).not.toContain("GitHub PR comment ingest");
     expect(useSWRMock).toHaveBeenCalledWith(null, expect.any(Function));
+  });
+
+  it("does not show an empty data map while status metadata is loading", async () => {
+    useSWRMock.mockImplementation((key: unknown) => {
+      if (key === null) {
+        return { data: undefined, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-status") {
+        return { data: undefined, isLoading: true } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-sources") {
+        return { data: sourcesResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-review") {
+        return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      return { data: activityResponse, isLoading: false } as ReturnType<typeof useSWR>;
+    });
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    expect(container.textContent).toContain("Data Map");
+    expect(container.textContent).not.toContain("No data-map metadata is visible.");
+  });
+
+  it("shows the status error state instead of an empty data map", async () => {
+    useSWRMock.mockImplementation((key: unknown) => {
+      if (key === null) {
+        return { data: undefined, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-status") {
+        return {
+          data: undefined,
+          isLoading: false,
+          error: new Error("Status metadata unavailable"),
+        } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-sources") {
+        return { data: sourcesResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-review") {
+        return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      return { data: activityResponse, isLoading: false } as ReturnType<typeof useSWR>;
+    });
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    expect(container.textContent).toContain("Data Map");
+    expect(container.textContent).toContain("Status metadata unavailable");
+    expect(container.textContent).not.toContain("No data-map metadata is visible.");
   });
 });
 

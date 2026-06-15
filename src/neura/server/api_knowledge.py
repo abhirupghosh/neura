@@ -20,6 +20,7 @@ from neura.intelligence.memory_query import (
     sanitize_memory_query_result,
     unavailable_memory_result,
 )
+from neura.intelligence.review_queue import build_review_queue_snapshot
 from neura.intelligence.schedule_reconciliation import build_schedule_reconciliation
 from neura.intelligence.source_health import (
     SourceHealthSnapshot,
@@ -162,6 +163,20 @@ class KnowledgeScheduleReconciliationResponse(BaseModel):
     generated_at: datetime
     status: Literal["ready", "disabled", "not_configured", "unavailable"]
     items: list[ScheduleOwnershipItemResponse]
+    unavailable: list[str]
+
+
+class KnowledgeReviewQueueResponse(BaseModel):
+    generated_at: datetime
+    status: Literal["ready", "not_configured", "unavailable"]
+    open_count: int
+    suggested_count: int
+    active_count: int
+    snoozed_count: int
+    other_count: int
+    overdue_count: int
+    due_soon_count: int
+    latest_item_at: str | None = None
     unavailable: list[str]
 
 
@@ -368,6 +383,32 @@ async def get_knowledge_activity(
             )
             for item in snapshot.items
         ],
+        unavailable=list(snapshot.unavailable),
+    )
+
+
+@knowledge_router.get("/review", response_model=KnowledgeReviewQueueResponse)
+async def get_knowledge_review(request: Request) -> KnowledgeReviewQueueResponse:
+    """Return owner-scoped review queue metadata without review item contents."""
+
+    settings = get_settings()
+    if not settings.NEURA_INTELLIGENCE_ENABLED:
+        raise HTTPException(status_code=503, detail="Review queue is disabled")
+
+    ctx = getattr(request.app.state, "ctx", None)
+    user_id = get_current_user_id(request)
+    snapshot = await build_review_queue_snapshot(context=ctx, owner_user_id=user_id)
+    return KnowledgeReviewQueueResponse(
+        generated_at=snapshot.generated_at,
+        status=snapshot.status,
+        open_count=snapshot.open_count,
+        suggested_count=snapshot.suggested_count,
+        active_count=snapshot.active_count,
+        snoozed_count=snapshot.snoozed_count,
+        other_count=snapshot.other_count,
+        overdue_count=snapshot.overdue_count,
+        due_soon_count=snapshot.due_soon_count,
+        latest_item_at=snapshot.latest_item_at,
         unavailable=list(snapshot.unavailable),
     )
 
