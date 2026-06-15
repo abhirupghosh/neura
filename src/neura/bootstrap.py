@@ -78,6 +78,7 @@ class AppContext:
     # Memory (NEURA-301-303)
     memory_store: Any | None = None
     memory_query_service: Any | None = None
+    memory_mcp_credentials_repo: Any | None = None
 
     # Queue
     queue_manager: Any | None = None
@@ -261,6 +262,20 @@ def create_app_context(settings: Settings) -> AppContext:
             )
         logger.info("bootstrap.codex_encryption_key_valid")
 
+    # 10c. Validate Neura memory credential encryption key at startup
+    if settings.NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY:
+        from neura.intelligence.memory_credentials import (
+            validate_encryption_key as validate_memory_credential_key,
+        )
+
+        if not validate_memory_credential_key(settings.NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY):
+            raise ValueError(
+                "NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY is configured but invalid. "
+                "Generate a valid Fernet key with: python -c "
+                "'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'"
+            )
+        logger.info("bootstrap.memory_credential_encryption_key_valid")
+
     # 11. Browser test DB repositories (when Postgres is configured)
     browser_test_repo = None
     browser_test_run_repo = None
@@ -294,6 +309,7 @@ def create_app_context(settings: Settings) -> AppContext:
     telemetry_parallelism_repo = None
     todo_repo = None
     user_codex_auth_repo = None
+    memory_mcp_credentials_repo = None
     user_identity_link_repo = None
     github_pr_repo = None
     github_pr_comment_repo = None
@@ -405,6 +421,14 @@ def create_app_context(settings: Settings) -> AppContext:
             )
 
             user_codex_auth_repo = UserCodexAuthRepository(db_pool)
+
+            # Encrypted internal memory MCP credential store. Runtime MCP
+            # config injection remains a separate startup-order slice.
+            from neura.db.repositories.memory_mcp_credentials_repo import (
+                MemoryMCPCredentialsRepository,
+            )
+
+            memory_mcp_credentials_repo = MemoryMCPCredentialsRepository(db_pool)
 
             # Laptop-telemetry ingestion (NEURA-644 ingestion, NEURA-646 cutover).
             # The telemetry tables live in a separate Timescale instance
@@ -561,6 +585,7 @@ def create_app_context(settings: Settings) -> AppContext:
         telemetry_parallelism_repo=telemetry_parallelism_repo,
         todo_repo=todo_repo,
         user_codex_auth_repo=user_codex_auth_repo,
+        memory_mcp_credentials_repo=memory_mcp_credentials_repo,
         user_identity_link_repo=user_identity_link_repo,
         github_pr_repo=github_pr_repo,
         github_pr_comment_repo=github_pr_comment_repo,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from cryptography.fernet import Fernet
 
 import neura.bootstrap as bootstrap
 from neura.bootstrap import AppContext, create_app_context
@@ -48,6 +49,23 @@ class TestCreateAppContext:
     def test_returns_app_context(self, settings: Settings) -> None:
         ctx = create_app_context(settings)
         assert isinstance(ctx, AppContext)
+
+    def test_memory_credential_encryption_key_validated(
+        self,
+        settings: Settings,
+    ) -> None:
+        settings.NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY = Fernet.generate_key().decode()
+        ctx = create_app_context(settings)
+        assert isinstance(ctx, AppContext)
+
+    def test_invalid_memory_credential_encryption_key_raises(
+        self,
+        settings: Settings,
+    ) -> None:
+        settings.NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY = "not-a-fernet-key"
+
+        with pytest.raises(ValueError, match="NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY"):
+            create_app_context(settings)
 
     def test_slack_client_created_when_configured(
         self,

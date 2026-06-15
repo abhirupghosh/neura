@@ -167,6 +167,9 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Added durable OAuth client-credentials support for HTTP MCP configs and switched the committed `neura-memory` template from a short-lived bearer placeholder to token URL/client ID/client secret/scope placeholders. Static-header MCP configs remain supported. GitNexus impact was LOW for `MCPServerConfig`, `HttpTransport`, `_create_transport`, `_mcp_config_has_required_auth`, and `load_mcp_configs`; no execution flows were marked affected. |
 | 2026-06-15 | Subagent Sartre | Complete | Parallel pre-commit review passed with no blocking findings. Sartre verified fail-closed memory-template loading, static-header MCP compatibility, and no real-looking credentials in scoped changed files; it flagged integration-style header-test gaps and cached-token 401 behavior, which were addressed before commit. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the durable memory MCP OAuth slice passed: focused MCP/bootstrap suite plus memory/API coverage (`156 passed`, one existing async-mock warning), targeted Ruff format/check, docs index check, whitespace check, and product/provider surface scan over changed source diffs. |
+| 2026-06-15 | Main orchestrator | Complete | Refreshed the GitNexus graph in a detached background task; `node .gitnexus/run.cjs status` reports the repo indexed and up to date for commit `ed15066`. |
+| 2026-06-15 | Main orchestrator | Active | Added the encrypted Neura memory credential storage slice: default-off admin status/store/revoke API, tenant-keyed RLS table, raw-SQL tenant-scoped repository, Fernet encrypted client-secret helper, bootstrap repository wiring, and config docs. Runtime MCP startup still uses env/Infisical credentials until a separate startup-order refactor can inject DB-backed credentials. GitNexus impact was CRITICAL for additive `Settings` fanout and LOW for `AppContext`, `create_app_context`, and `knowledge_router`. Focused tests and targeted Ruff passed before review. |
+| 2026-06-15 | Subagent Locke | Complete | Parallel pre-commit review found two credential-leak blockers: raw token URLs could be reflected in status responses, and FastAPI/Pydantic validation plus raw scope status could echo secret/provider-looking credential input. Fixes removed raw token URL and raw scope from status payloads, replaced the credential write model with sanitized manual JSON parsing, rejected unsafe token URLs/scopes, and added non-reflection regressions. Final Locke follow-up passed with no blocking findings. |
 
 ## First Vertical Slice Candidate
 
@@ -281,6 +284,15 @@ The first slice should prove the integration shape without duplicating source in
 - Kept the bootstrap auth guard fail-closed for the committed memory template: OAuth configs are skipped until token URL, client ID, and client secret resolve non-empty from environment/Infisical. Optional scope defaults to `read`.
 - Added integration-style HTTP tests proving token requests omit MCP/static auth headers, MCP requests receive the minted bearer token, static `Authorization` headers still work without OAuth, cached tokens are reused, and cached OAuth tokens are refetched once after a `401`.
 - The durable credential still must be provisioned outside source control. This slice adds the runtime mechanism only; it does not persist secrets in Neura DB tables or docs.
+
+## Encrypted Neura Memory Credential Store Slice
+
+- Added a Postgres-only `memory_mcp_credentials` table keyed by `tenant_id` and credential key, with `FORCE ROW LEVEL SECURITY` using the existing `app.current_tenant_id` GUC.
+- Added a raw-SQL `MemoryMCPCredentialsRepository` that applies the existing tenant scope in its own transaction for status, active lookup, upsert, and soft-revoke.
+- Added Fernet encryption helpers and service functions for memory OAuth client secrets, using `NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY`. Plaintext secrets are encrypted before repository writes and decrypted only through the future runtime-resolution helper.
+- Added default-off `NEURA_MEMORY_CREDENTIALS_ENABLED=false` and admin-only `GET` / `POST` / `DELETE /api/knowledge/memory/credentials`. Responses expose only configured/revoked state, token-URL configured state, scope configured state, timestamp metadata, and client-id suffix; they do not return full client ids, raw scopes, token URLs, client secrets, ciphertext, tokens, provider payloads, or implementation names.
+- Added explicit consent on credential writes, encryption-key startup validation, `.env.example` and config-reference documentation, and focused regressions for default-off, admin-only, missing store, missing key, no-secret responses, encryption, status, revoke, and invalid token URL behavior.
+- This slice deliberately does not inject DB-stored credentials into the MCP runtime. `create_app_context()` still loads MCP YAML synchronously before async repositories are available; DB-backed runtime injection needs a separate startup-order slice.
 
 ## Automation Source-Coverage Slice
 
@@ -547,6 +559,7 @@ Parallel subagent review is required before PR:
 - Web Schedule Automation Run Control review completed by Sagan; raw automation-id UI copy and the untested pause/resume web contract were addressed before commit. Dewey follow-up found no code regressions after the adjacent source-refresh run-id UI copy cleanup; the staging gap was addressed before commit.
 - Slack Control Product-Copy Hardening review completed by Curie. Initial wording and queue-failure coverage findings were addressed; follow-up review passed with no findings.
 - Local Neura Memory MCP Template review completed by Pauli with no findings.
+- Encrypted Neura Memory Credential Store review completed by Locke. Initial token-URL/status and validation/scope reflection findings were addressed; final follow-up review passed with no blocking findings.
 - Slack Schedule-Key Run Control review completed by Galileo and Hilbert. Galileo found duplicate schedule keys could select the first match and asked for negative coverage; the resolver now fails closed on duplicate schedule items, ambiguous row matches, disabled controls, and authorization failures, and Hilbert follow-up passed with no findings.
 - Slack All-Sources Refresh Control review completed by Franklin. Initial review found a shared all-sources automation could still run through non-ambiguous source lines when one overlapping source was ambiguous; the bulk helper now blocks ambiguous automation ids across the whole request, and follow-up review passed with no findings.
 - Web All-Sources Refresh Control review completed by Bernoulli with no findings.
@@ -564,5 +577,5 @@ Parallel subagent review is required before PR:
 ## Open Items
 
 - Confirm which existing provider schedules are authoritative versus candidates for Neura ownership; Neura now has a read-only ownership map but still does not mutate those schedules.
-- Confirm durable live memory credentials and policy: local HTTP MCP with OAuth is now smoke-verified through Neura's memory route, but standing runtime wiring still requires approved credential storage, timeout posture, audit policy, and data-residency boundaries.
+- Confirm durable live memory credentials and policy: encrypted status/store/revoke now exists behind a default-off admin API, but standing runtime wiring still requires approved credential provisioning, DB-to-MCP startup injection, timeout posture, audit policy, and data-residency boundaries.
 - Confirm whether Slack control begins as slash-command-style text, app mention, or existing Neura Slack message path.

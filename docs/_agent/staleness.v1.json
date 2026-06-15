@@ -2465,7 +2465,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "082fc74ecce7e1d92da9c114f687096e0e1307fffddacaee5791451b741d0e17",
+      "content_hash": "f85119ddd716554fa6e6a2c6b5ac54fd610d6e8d68b2a76089ceb527a80cef1c",
       "doc_id": "reference.config",
       "embedding_coverage": {
         "expected_chunks": 1,

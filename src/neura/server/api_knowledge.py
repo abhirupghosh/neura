@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from typing import Literal
+from typing import Literal, TypedDict
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from neura.config import get_settings
+from neura.errors import CredentialDecryptionError
 from neura.intelligence.activity import build_activity_snapshot
 from neura.intelligence.automation_control import (
     AutomationControlRequest,
@@ -21,6 +22,12 @@ from neura.intelligence.conversation_activity import (
     build_conversation_activity_snapshot,
 )
 from neura.intelligence.knowledge_store import build_knowledge_store_snapshot
+from neura.intelligence.memory_credentials import (
+    MemoryCredentialError,
+    get_memory_credential_status,
+    revoke_memory_credential,
+    store_memory_credential,
+)
 from neura.intelligence.memory_query import (
     MEMORY_QUERY_TIMEOUT_SECONDS,
     MemoryCitation,
@@ -56,6 +63,14 @@ knowledge_router = APIRouter(
     tags=["knowledge"],
     dependencies=[Depends(rate_limit_dependency), Depends(api_auth_dependency)],
 )
+
+
+class _MemoryCredentialUploadPayload(TypedDict):
+    token_url: str
+    client_id: str
+    client_secret: str
+    scope: str
+    consent: bool
 
 
 class CapabilityResponse(BaseModel):
@@ -342,6 +357,16 @@ class MemoryQueryResponse(BaseModel):
     citations: list[MemoryCitationResponse]
     confidence: float | None = None
     latency_ms: int | None = None
+
+
+class MemoryCredentialStatusResponse(BaseModel):
+    configured: bool
+    revoked: bool = False
+    token_url_configured: bool = False
+    scope_configured: bool = False
+    client_id_suffix: str | None = None
+    updated_at: str | None = None
+    revoked_at: str | None = None
 
 
 @knowledge_router.get("/status", response_model=KnowledgeStatusResponse)
@@ -818,6 +843,68 @@ async def query_memory(
     return _memory_query_response(sanitize_memory_query_result(result))
 
 
+@knowledge_router.get(
+    "/memory/credentials",
+    response_model=MemoryCredentialStatusResponse,
+)
+async def get_memory_credentials(request: Request) -> MemoryCredentialStatusResponse:
+    """Return secrets-free Neura memory credential status."""
+
+    _require_memory_credential_controls()
+    _require_admin_user_id(request)
+    status = await get_memory_credential_status(_memory_credential_repo(request))
+    return _memory_credential_response(status)
+
+
+@knowledge_router.post(
+    "/memory/credentials",
+    response_model=MemoryCredentialStatusResponse,
+)
+async def put_memory_credentials(
+    request: Request,
+) -> MemoryCredentialStatusResponse:
+    """Validate, encrypt, and store Neura memory OAuth credentials."""
+
+    _require_memory_credential_controls()
+    body = await _memory_credential_upload(request)
+    if not body["consent"]:
+        raise HTTPException(
+            400,
+            "Consent required: set consent=true to store Neura memory credentials.",
+        )
+    user_id = _require_admin_user_id(request)
+    try:
+        status = await store_memory_credential(
+            _memory_credential_repo(request),
+            token_url=body["token_url"],
+            client_id=body["client_id"],
+            client_secret=body["client_secret"],
+            scope=body["scope"],
+            updated_by_user_id=user_id,
+        )
+    except MemoryCredentialError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except CredentialDecryptionError as exc:
+        raise HTTPException(503, "Memory credential encryption is not configured") from exc
+    return _memory_credential_response(status)
+
+
+@knowledge_router.delete(
+    "/memory/credentials",
+    response_model=MemoryCredentialStatusResponse,
+)
+async def delete_memory_credentials(request: Request) -> MemoryCredentialStatusResponse:
+    """Soft-revoke Neura memory credentials without deleting audit metadata."""
+
+    _require_memory_credential_controls()
+    user_id = _require_admin_user_id(request)
+    status = await revoke_memory_credential(
+        _memory_credential_repo(request),
+        updated_by_user_id=user_id,
+    )
+    return _memory_credential_response(status)
+
+
 def _memory_query_service(ctx: object | None) -> object | None:
     if ctx is None:
         return None
@@ -832,10 +919,85 @@ def _current_user_role(request: Request) -> str | None:
     return str(role) if role else None
 
 
+def _require_admin_user_id(request: Request) -> str:
+    user_id = get_current_user_id(request)
+    if _current_user_role(request) != "admin":
+        raise HTTPException(403, "Admin access required")
+    return user_id
+
+
 def _current_user_email(request: Request) -> str | None:
     user = getattr(request.state, "user", None)
     email = user.get("email") if isinstance(user, dict) else getattr(user, "email", None)
     return str(email) if email else None
+
+
+def _require_memory_credential_controls() -> None:
+    settings = get_settings()
+    if not (settings.NEURA_INTELLIGENCE_ENABLED and settings.NEURA_MEMORY_CREDENTIALS_ENABLED):
+        raise HTTPException(status_code=503, detail="Memory credential storage is disabled")
+
+
+async def _memory_credential_upload(request: Request) -> _MemoryCredentialUploadPayload:
+    try:
+        payload = await request.json()
+    except ValueError as exc:
+        raise HTTPException(400, "Invalid memory credential payload") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(400, "Invalid memory credential payload")
+    return {
+        "token_url": _credential_string(payload, "token_url", max_length=2000),
+        "client_id": _credential_string(payload, "client_id", max_length=512),
+        "client_secret": _credential_string(payload, "client_secret", max_length=4096),
+        "scope": _credential_string(payload, "scope", max_length=512, default="read"),
+        "consent": payload.get("consent") is True,
+    }
+
+
+def _credential_string(
+    payload: dict[object, object],
+    key: str,
+    *,
+    max_length: int,
+    default: str | None = None,
+) -> str:
+    value = payload.get(key, default)
+    if not isinstance(value, str) or not value.strip():
+        raise HTTPException(400, "Invalid memory credential payload")
+    if len(value) > max_length:
+        raise HTTPException(400, "Memory credential payload is too large")
+    return value
+
+
+def _memory_credential_repo(request: Request) -> object:
+    ctx = getattr(request.app.state, "ctx", None)
+    repo = getattr(ctx, "memory_mcp_credentials_repo", None) if ctx else None
+    if repo is None:
+        raise HTTPException(503, "Memory credential store unavailable")
+    return repo
+
+
+def _memory_credential_response(status: dict[str, object]) -> MemoryCredentialStatusResponse:
+    return MemoryCredentialStatusResponse(
+        configured=bool(status.get("configured")),
+        revoked=bool(status.get("revoked")),
+        token_url_configured=bool(status.get("token_url_configured")),
+        scope_configured=bool(status.get("scope_configured")),
+        client_id_suffix=(
+            status.get("client_id_suffix")
+            if isinstance(status.get("client_id_suffix"), str)
+            else None
+        ),
+        updated_at=_iso(status.get("updated_at")),
+        revoked_at=_iso(status.get("revoked_at")),
+    )
+
+
+def _iso(value: object) -> str | None:
+    if value is None:
+        return None
+    isoformat = getattr(value, "isoformat", None)
+    return isoformat() if callable(isoformat) else str(value)
 
 
 def _source_health_responses(

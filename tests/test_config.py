@@ -106,6 +106,8 @@ class TestSettings:
         monkeypatch.delenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", raising=False)
         monkeypatch.delenv("NEURA_SCHEDULE_RECONCILIATION_ENABLED", raising=False)
         monkeypatch.delenv("NEURA_MEMORY_QUERY_ENABLED", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_CREDENTIALS_ENABLED", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY", raising=False)
         monkeypatch.delenv("NEURA_MEMORY_MCP_SERVER_NAME", raising=False)
         monkeypatch.delenv("NEURA_MEMORY_MCP_TOOL_NAME", raising=False)
         settings = Settings(_env_file=None)
@@ -113,6 +115,8 @@ class TestSettings:
         assert settings.NEURA_SLACK_SOURCE_REFRESH_ENABLED is False
         assert settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED is False
         assert settings.NEURA_MEMORY_QUERY_ENABLED is False
+        assert settings.NEURA_MEMORY_CREDENTIALS_ENABLED is False
+        assert settings.NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY == ""
         assert settings.NEURA_MEMORY_MCP_SERVER_NAME == ""
         assert settings.NEURA_MEMORY_MCP_TOOL_NAME == ""
 

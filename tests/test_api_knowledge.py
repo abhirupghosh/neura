@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -56,6 +57,41 @@ def _signed_auth_headers(user_id: str = "user-1", *, role: str = "viewer") -> di
         "X-User-Name": "Person",
         "X-User-Role": role,
     }
+
+
+class FakeMemoryCredentialRepo:
+    def __init__(self) -> None:
+        self.row: dict | None = None
+
+    async def upsert(self, **kwargs):
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        self.row = {
+            "credential_key": kwargs["credential_key"],
+            "tenant_id": kwargs["tenant_id"],
+            "token_url": kwargs["token_url"],
+            "client_id": kwargs["client_id"],
+            "client_secret_encrypted": kwargs["client_secret_encrypted"],
+            "scope": kwargs["scope"],
+            "created_at": now,
+            "updated_at": now,
+            "revoked_at": None,
+        }
+        return dict(self.row)
+
+    async def get(self, **_kwargs):
+        return dict(self.row) if self.row else None
+
+    async def get_active(self, **_kwargs):
+        if not self.row or self.row.get("revoked_at") is not None:
+            return None
+        return dict(self.row)
+
+    async def revoke(self, **_kwargs):
+        if self.row and self.row.get("revoked_at") is None:
+            now = datetime(2026, 6, 15, 12, 5, tzinfo=UTC)
+            self.row["revoked_at"] = now
+            self.row["updated_at"] = now
+        return dict(self.row) if self.row else None
 
 
 def test_knowledge_status_disabled_by_default() -> None:
@@ -137,6 +173,211 @@ def test_knowledge_automation_control_disabled_by_default() -> None:
 
     assert response.status_code == 503
     assert response.json()["detail"] == "Automation control is disabled"
+
+
+def test_memory_credentials_disabled_by_default() -> None:
+    response = _client(SimpleNamespace(memory_mcp_credentials_repo=FakeMemoryCredentialRepo())).get(
+        "/api/knowledge/memory/credentials",
+        headers=_signed_auth_headers(role="admin"),
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Memory credential storage is disabled"
+
+
+def test_memory_credentials_require_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_CREDENTIALS_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace(memory_mcp_credentials_repo=FakeMemoryCredentialRepo())).get(
+        "/api/knowledge/memory/credentials",
+        headers=_signed_auth_headers(role="viewer"),
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Admin access required"
+
+
+def test_memory_credentials_store_status_and_revoke_without_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = Fernet.generate_key().decode()
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_CREDENTIALS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY", key)
+    get_settings.cache_clear()
+    repo = FakeMemoryCredentialRepo()
+    client = _client(SimpleNamespace(memory_mcp_credentials_repo=repo))
+
+    missing_consent = client.post(
+        "/api/knowledge/memory/credentials",
+        headers=_signed_auth_headers(role="admin"),
+        json={
+            "token_url": "http://127.0.0.1:8765/token",
+            "client_id": "memory-client-abcdef",
+            "client_secret": "secret-value",
+            "scope": "read",
+        },
+    )
+    assert missing_consent.status_code == 400
+
+    stored = client.post(
+        "/api/knowledge/memory/credentials",
+        headers=_signed_auth_headers(role="admin"),
+        json={
+            "token_url": "http://127.0.0.1:8765/token",
+            "client_id": "memory-client-abcdef",
+            "client_secret": "secret-value",
+            "scope": "read",
+            "consent": True,
+        },
+    )
+    assert stored.status_code == 200
+    payload = stored.json()
+    assert payload == {
+        "configured": True,
+        "revoked": False,
+        "token_url_configured": True,
+        "scope_configured": True,
+        "client_id_suffix": "cdef",
+        "updated_at": "2026-06-15T12:00:00+00:00",
+        "revoked_at": None,
+    }
+    assert "memory-client-abcdef" not in stored.text
+    assert "secret-value" not in stored.text
+    assert repo.row is not None
+    assert repo.row["client_secret_encrypted"] != "secret-value"
+
+    status = client.get(
+        "/api/knowledge/memory/credentials",
+        headers=_signed_auth_headers(role="admin"),
+    )
+    assert status.status_code == 200
+    assert status.json()["client_id_suffix"] == "cdef"
+    assert "secret-value" not in status.text
+
+    revoked = client.delete(
+        "/api/knowledge/memory/credentials",
+        headers=_signed_auth_headers(role="admin"),
+    )
+    assert revoked.status_code == 200
+    assert revoked.json()["configured"] is False
+    assert revoked.json()["revoked"] is True
+    assert "secret-value" not in revoked.text
+
+
+def test_memory_credentials_validation_does_not_echo_large_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_CREDENTIALS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    get_settings.cache_clear()
+    client = _client(SimpleNamespace(memory_mcp_credentials_repo=FakeMemoryCredentialRepo()))
+    oversized_secret = "secret-value-" * 400
+
+    response = client.post(
+        "/api/knowledge/memory/credentials",
+        headers=_signed_auth_headers(role="admin"),
+        json={
+            "token_url": "https://provider.example.test/token",
+            "client_id": "memory-client-abcdef",
+            "client_secret": oversized_secret,
+            "scope": "read",
+            "consent": True,
+        },
+    )
+
+    assert response.status_code == 400
+    assert oversized_secret not in response.text
+    assert "secret-value" not in response.text
+
+
+def test_memory_credentials_require_store_and_encryption_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_CREDENTIALS_ENABLED", "true")
+    monkeypatch.delenv("NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY", raising=False)
+    get_settings.cache_clear()
+
+    unavailable = _client().get(
+        "/api/knowledge/memory/credentials",
+        headers=_signed_auth_headers(role="admin"),
+    )
+    assert unavailable.status_code == 503
+    assert unavailable.json()["detail"] == "Memory credential store unavailable"
+
+    no_key = _client(SimpleNamespace(memory_mcp_credentials_repo=FakeMemoryCredentialRepo())).post(
+        "/api/knowledge/memory/credentials",
+        headers=_signed_auth_headers(role="admin"),
+        json={
+            "token_url": "http://127.0.0.1:8765/token",
+            "client_id": "memory-client-abcdef",
+            "client_secret": "secret-value",
+            "scope": "read",
+            "consent": True,
+        },
+    )
+    assert no_key.status_code == 503
+    assert no_key.json()["detail"] == "Memory credential encryption is not configured"
+
+
+def test_memory_credentials_reject_unsafe_token_url_without_reflection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_CREDENTIALS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    get_settings.cache_clear()
+    client = _client(SimpleNamespace(memory_mcp_credentials_repo=FakeMemoryCredentialRepo()))
+    unsafe_url = "https://client:secret@provider.example.test/token?client_secret=leak"
+
+    response = client.post(
+        "/api/knowledge/memory/credentials",
+        headers=_signed_auth_headers(role="admin"),
+        json={
+            "token_url": unsafe_url,
+            "client_id": "memory-client-abcdef",
+            "client_secret": "secret-value",
+            "scope": "read",
+            "consent": True,
+        },
+    )
+
+    assert response.status_code == 400
+    assert "provider.example.test" not in response.text
+    assert "client_secret=leak" not in response.text
+    assert "secret-value" not in response.text
+
+
+def test_memory_credentials_reject_scope_without_reflection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_CREDENTIALS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    get_settings.cache_clear()
+    client = _client(SimpleNamespace(memory_mcp_credentials_repo=FakeMemoryCredentialRepo()))
+    unsafe_scope = "read client_secret=leak"
+
+    response = client.post(
+        "/api/knowledge/memory/credentials",
+        headers=_signed_auth_headers(role="admin"),
+        json={
+            "token_url": "https://provider.example.test/token",
+            "client_id": "memory-client-abcdef",
+            "client_secret": "secret-value",
+            "scope": unsafe_scope,
+            "consent": True,
+        },
+    )
+
+    assert response.status_code == 400
+    assert unsafe_scope not in response.text
+    assert "client_secret=leak" not in response.text
+    assert "secret-value" not in response.text
 
 
 def test_knowledge_schedules_reconciles_metadata_without_content_leak(
