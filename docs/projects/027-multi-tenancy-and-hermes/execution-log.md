@@ -163,6 +163,7 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Addressed Archimedes' finding: Slack thread activity now filters to the owner first, assigns owner-local keys, normalizes exact email comparisons case-insensitively, and covers another user's earlier thread in API/Slack regressions. |
 | 2026-06-15 | Subagent Aristotle | Complete | Follow-up pre-commit review passed with no blocking findings. Residual risks are limited to no browser/E2E visual pass for `/intelligence` and exact-address matching hiding alias-linked Slack metadata rather than leaking it. |
 | 2026-06-15 | Main orchestrator | Complete | Conversation Activity metadata slice committed locally after final gates: focused backend (`5 passed`), focused frontend (`19 passed`), targeted Ruff/format, frontend lint (`0 errors`, existing unrelated warnings), docs index check, whitespace check, and GitNexus staged detect (`medium`, 1 affected flow: `IntelligencePage`). |
+| 2026-06-15 | Main orchestrator | Complete | Live Memory MCP smoke verified the existing Neura memory seam against the local VM memory provider over HTTP MCP. A temporary read-only OAuth client was minted, used only for the smoke, revoked, and the token file removed. No credential, client id, answer text, or raw provider output was recorded. |
 
 ## First Vertical Slice Candidate
 
@@ -257,6 +258,17 @@ The first slice should prove the integration shape without duplicating source in
 - The template remains inert unless `NEURA_MEMORY_QUERY_ENABLED=true`, `NEURA_MEMORY_MCP_SERVER_NAME=neura-memory`, `NEURA_MEMORY_MCP_TOOL_NAME=query`, and a non-empty bearer token are present.
 - Tests cover the committed template's default URL, bearer-token resolution, bootstrap wiring with token present, and bootstrap skip behavior with the token absent.
 - Verification completed for bootstrap/config/MCP server config (`78 passed`), related memory/API/Slack coverage (`162 passed`), Pauli review suites (`37 passed` and `90 passed`), targeted Ruff, docs index check, whitespace checks, focused secret/provider scan over changed files, and full backend suite (`4468 passed`, `389 skipped`; existing warnings only).
+
+## Live Memory MCP Smoke
+
+- Started the local VM memory provider with `gbrain serve --http --port <ephemeral-port>` and confirmed `/health` reported a Postgres-backed server.
+- Confirmed unauthenticated MCP JSON-RPC requests return `401`, so runtime Neura memory access requires an explicit credential rather than open localhost access.
+- Minted a temporary read-only OAuth client through the memory provider's supported `client_credentials` flow, exchanged it for a one-hour read-scoped access token, and did not persist the credential in Neura config, docs, git, or env files.
+- Exercised the existing `mcp_servers/neura-memory.yaml` template through Neura's real `MCPClientManager` and `MCPMemoryQueryProvider`. The live call connected to one `neura-memory` server, discovered 81 tools, found the `query` tool, returned `ready` organization-scope memory metadata, and completed in 473 ms.
+- Exercised the actual `/api/knowledge/memory/query` FastAPI route in-process with signed Neura user headers and the live MCP-backed memory service in `app.state.ctx`. The route returned HTTP 200, `ready`, organization scope, integer latency metadata, and no forbidden implementation/provider terms, local paths, or token-shaped strings in the API response.
+- The smoke printed only response metadata (`status`, `scope`, answer length, citation count, latency type, and forbidden-term boolean). It did not print or store answer content, source content, OAuth secrets, access tokens, client identifiers, admin tokens, local provider internals, or raw MCP payloads.
+- Revoked the temporary OAuth client after the smoke, verified tokens and authorization codes were purged by cascade, removed the temporary token file, and stopped the throwaway local HTTP MCP server.
+- Standing production wiring is still intentionally not enabled by default. A durable Neura memory credential must be provisioned through Infisical or encrypted-at-rest storage before enabling this in a long-running environment.
 
 ## Automation Source-Coverage Slice
 
@@ -532,6 +544,7 @@ Parallel subagent review is required before PR:
 - Reasoning Activity metadata review completed by Kierkegaard. Initial low findings on product-copy wording, SQL over-selection, and execution-log token wording were addressed, and follow-up review passed with no findings.
 - Brief Activity metadata review completed by Plato with no blocking findings. The low scope-copy finding was addressed before commit.
 - Materialized Knowledge Inventory review completed by Godel with no blocking findings; execution-log status was updated before commit.
+- Live Memory MCP Smoke review completed by Ramanujan with no blocking findings; the review-gate line was updated before commit.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.
@@ -539,5 +552,5 @@ Parallel subagent review is required before PR:
 ## Open Items
 
 - Confirm which existing provider schedules are authoritative versus candidates for Neura ownership; Neura now has a read-only ownership map but still does not mutate those schedules.
-- Confirm the live memory provider transport: local HTTP MCP with OAuth is still preferred from discovery, but no live provider is wired until credentials, timeouts, and audit policy are approved.
+- Confirm durable live memory credentials and policy: local HTTP MCP with OAuth is now smoke-verified through Neura's memory route, but standing runtime wiring still requires approved credential storage, timeout posture, audit policy, and data-residency boundaries.
 - Confirm whether Slack control begins as slash-command-style text, app mention, or existing Neura Slack message path.
