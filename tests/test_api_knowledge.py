@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -62,6 +62,13 @@ def test_knowledge_status_disabled_by_default() -> None:
 
     assert response.status_code == 503
     assert response.json()["detail"] == "Knowledge status is disabled"
+
+
+def test_knowledge_sources_disabled_by_default() -> None:
+    response = _client().get("/api/knowledge/sources", headers=AUTH_HEADER)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Knowledge sources are disabled"
 
 
 def test_knowledge_status_returns_neura_native_inventory(
@@ -241,6 +248,146 @@ def test_knowledge_status_returns_neura_native_inventory(
     assert "gbrain" not in response.text
     assert "TOKEN" not in response.text
     assert "cron" not in response.text.lower()
+
+
+def test_knowledge_sources_returns_metadata_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeSourceHealthRepo:
+        async def source_activity_summary(
+            self,
+            *,
+            tenant_id: str,
+            recent_after: datetime,
+        ) -> list[dict]:
+            assert tenant_id == "platform"
+            assert recent_after.tzinfo is None
+            return [
+                {
+                    "source": "github",
+                    "total_events": 4,
+                    "processed_events": 3,
+                    "open_events": 1,
+                    "failed_events": 0,
+                    "last_activity_at": datetime(2026, 6, 15, 8, 1, tzinfo=UTC),
+                    "last_processed_at": datetime(2026, 6, 15, 8, 0, tzinfo=UTC),
+                    "event_payload": {"body": "Hermes TOKEN ghp_123456789abcdefghi"},
+                    "source_ref": "https://secret.example/source",
+                    "error_message": "must-not-surface",
+                },
+                {
+                    "source": "notion",
+                    "total_events": 2,
+                    "processed_events": 1,
+                    "open_events": 0,
+                    "failed_events": 1,
+                    "last_activity_at": "2026-06-15T07:00:00Z",
+                    "last_processed_at": "2026-06-15T06:59:00Z",
+                },
+                {
+                    "source": "hermes",
+                    "total_events": 99,
+                    "processed_events": 99,
+                    "last_activity_at": "2026-06-15T09:00:00Z",
+                },
+            ]
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("GITHUB_APP_ID", "123")
+    monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY", "test-private-key")
+    monkeypatch.setenv("NOTION_TOKEN", "notion-token")
+    get_settings.cache_clear()
+    ctx = SimpleNamespace(ingest_event_repo=FakeSourceHealthRepo())
+
+    response = _client(ctx).get("/api/knowledge/sources", headers=AUTH_HEADER)
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["activity_window_days"] == 30
+    sources = {source["key"]: source for source in data["sources"]}
+    assert set(sources) == {"github", "linear", "notion", "slack"}
+    assert sources["github"]["freshness_status"] == "active"
+    assert sources["github"]["total_events"] == 4
+    assert sources["github"]["processed_events"] == 3
+    assert sources["github"]["open_events"] == 1
+    assert sources["github"]["failed_events"] == 0
+    assert sources["github"]["last_event_at"] == "2026-06-15T08:01:00+00:00"
+    assert sources["github"]["last_processed_at"] == "2026-06-15T08:00:00+00:00"
+    assert sources["notion"]["freshness_status"] == "active"
+    assert sources["notion"]["failed_events"] == 1
+    assert sources["linear"]["freshness_status"] == "no_activity"
+    assert sources["slack"]["freshness_status"] == "no_activity"
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "hermes",
+        "gbrain",
+        "TOKEN",
+        "ghp_123456789abcdefghi",
+        "https://secret.example",
+        "event_payload",
+        "source_ref",
+        "error_message",
+        "must-not-surface",
+    )
+    for term in forbidden:
+        assert term not in response.text
+
+
+def test_knowledge_sources_excludes_activity_outside_recent_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeSourceHealthRepo:
+        async def source_activity_summary(
+            self,
+            *,
+            tenant_id: str,
+            recent_after: datetime,
+        ) -> list[dict]:
+            assert tenant_id == "platform"
+            stale_activity = recent_after - timedelta(days=1)
+            return (
+                [
+                    {
+                        "source": "github",
+                        "total_events": 1,
+                        "processed_events": 1,
+                        "open_events": 0,
+                        "failed_events": 0,
+                        "last_activity_at": stale_activity,
+                        "last_processed_at": stale_activity,
+                    }
+                ]
+                if stale_activity >= recent_after
+                else []
+            )
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace(ingest_event_repo=FakeSourceHealthRepo())).get(
+        "/api/knowledge/sources",
+        headers=AUTH_HEADER,
+    )
+
+    assert response.status_code == 200
+    sources = {source["key"]: source for source in response.json()["sources"]}
+    assert sources["github"]["freshness_status"] == "no_activity"
+    assert sources["github"]["total_events"] == 0
+
+
+def test_knowledge_sources_reports_unavailable_source_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace()).get("/api/knowledge/sources", headers=AUTH_HEADER)
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["unavailable"] == ["source_events"]
+    assert {source["freshness_status"] for source in data["sources"]} == {"unavailable"}
 
 
 def test_knowledge_activity_disabled_by_default() -> None:

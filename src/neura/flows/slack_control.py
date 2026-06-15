@@ -36,12 +36,14 @@ from neura.intelligence.slack_control import (
     render_memory_query_response,
     render_review_queue_response,
     render_source_refresh_response,
+    render_sources_response,
 )
 from neura.intelligence.source_control import (
     SourceRefreshKey,
     SourceRefreshRequest,
     execute_source_refresh,
 )
+from neura.intelligence.source_health import build_source_health_snapshot
 from neura.intelligence.status import build_intelligence_status
 
 logger = structlog.get_logger(__name__)
@@ -186,6 +188,18 @@ class SlackControlFlow(FlowDefinition):
             await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
             logger.info(
                 "slack_control.activity_executed",
+                channel=channel,
+                slack_user=payload.get("user"),
+            )
+            return FlowResult(True, response, time.monotonic() - start)
+
+        if command.intent == "sources":
+            status = build_intelligence_status(settings=settings, context=context)
+            snapshot = await build_source_health_snapshot(context=context)
+            response = render_sources_response(status, snapshot)
+            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            logger.info(
+                "slack_control.sources_executed",
                 channel=channel,
                 slack_user=payload.get("user"),
             )

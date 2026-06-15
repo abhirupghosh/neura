@@ -369,6 +369,40 @@ class IngestEventRepository(BaseRepository):
             tenant_id=tenant_id,
         )
 
+    async def source_activity_summary(
+        self,
+        *,
+        tenant_id: str,
+        recent_after: datetime,
+    ) -> list[dict[str, Any]]:
+        """Return recent per-source ingest counts and timestamps without payloads."""
+
+        return await self._execute_scoped(
+            """
+            SELECT
+                source,
+                COUNT(*) AS total_events,
+                SUM(CASE WHEN status = 'processed' THEN 1 ELSE 0 END) AS processed_events,
+                SUM(
+                    CASE
+                        WHEN status IN ('pending', 'retry', 'processing') THEN 1
+                        ELSE 0
+                    END
+                ) AS open_events,
+                SUM(CASE WHEN status IN ('failed', 'dead') THEN 1 ELSE 0 END) AS failed_events,
+                MAX(created_at) AS last_enqueued_at,
+                MAX(processed_at) AS last_processed_at,
+                MAX(COALESCE(processed_at, updated_at, created_at)) AS last_activity_at
+            FROM ingest_events
+            WHERE tenant_id = %s
+              AND COALESCE(processed_at, updated_at, created_at) >= %s
+            GROUP BY source
+            ORDER BY source ASC
+            """,
+            (tenant_id, recent_after),
+            tenant_id=tenant_id,
+        )
+
     async def _execute_scoped(
         self,
         query: str,

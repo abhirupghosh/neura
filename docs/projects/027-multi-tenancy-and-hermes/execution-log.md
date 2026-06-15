@@ -138,6 +138,9 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Added the Review Queue metadata slice: Slack `review` summarizes owner-scoped non-terminal review-item metadata from the existing to-do repository without listing item titles, notes, source excerpts, links, prompts, commands, paths, tokens, or provider internals. GitNexus impact was LOW for the Slack flow/renderers; `TodoRepository` import fanout is MEDIUM, so this slice uses its existing owner-scoped `list_todos` contract without changing the repository. |
 | 2026-06-15 | Subagent Averroes | Complete | Parallel pre-commit review passed with no findings. Averroes verified read-only behavior, owner scoping through the resolved Neura user id, metadata-only Slack rendering, and focused test coverage. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the Review Queue metadata slice passed: focused Slack suite (`29 passed`), related API/Slack/to-do suite (`54 passed`, `24 skipped`), targeted Ruff check/format, docs index check, `git diff --check`, Averroes review with no findings, and full `tests/` suite (`4433 passed`, `389 skipped`; existing warnings only). |
+| 2026-06-15 | Main orchestrator | Complete | Added the Source Health metadata slice: API/Slack source surfaces now show recent source activity from a metadata-only, 30-day `ingest_events` summary. The query selects source key, status counts, and timestamps only, uses the current single-tenant `platform` default, and passes a naive UTC cutoff to match existing timestamp-without-timezone ingest columns. GitNexus impact was MEDIUM for `IngestEventRepository` due import fanout and LOW for Slack/API render paths. |
+| 2026-06-15 | Subagent Lorentz | Complete | Parallel pre-commit review found and verified fixes for two source-health issues: all-time rows were initially labeled active, and the first recency cutoff used an aware timestamp against plain ingest timestamp columns. Lorentz’s final follow-up passed with no leak/copy/SQL/test findings; residual scaling risk is the non-index-friendly `COALESCE(...) >= cutoff` predicate if this becomes high-traffic UI. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the Source Health metadata slice passed: targeted Ruff format/check, `git diff --check`, focused API/Slack/repository suite (`59 passed`), broader ingest/API/Slack/repository suite (`69 passed`), docs index check, product-surface leak scan with no forbidden output hits, Lorentz final review PASS, and final full `tests/` run (`4438 passed`, `389 skipped`; existing warnings only). |
 
 ## First Vertical Slice Candidate
 
@@ -295,6 +298,13 @@ The first slice should prove the integration shape without duplicating source in
 - The slice remains read-only. It does not list or mutate individual review items.
 - Slack output intentionally omits item titles, notes, source links, raw excerpts, prompts, commands, local paths, tokens, credentials, provider internals, and implementation-provider names.
 - Focused regressions cover owner-scoped repository invocation, terminal item exclusion, due-bucket counts, unavailable-store behavior, and product-copy redaction.
+
+## Source Health Metadata Slice
+
+- Add a grouped 30-day source-activity summary for `ingest_events` that selects only source key, status counts, and timestamps.
+- Add `GET /api/knowledge/sources` to return source coverage plus recent source freshness metadata for Slack, Notion, Linear, and GitHub, including the activity window.
+- Slack `sources` now includes a recent source-activity section with the same 30-day window when source metadata is available.
+- The slice is read-only and does not inspect raw source payloads, source refs, source IDs, error messages, prompts, commands, paths, tokens, credentials, provider internals, or implementation-provider names.
 
 ## Review Gate
 

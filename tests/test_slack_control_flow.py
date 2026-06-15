@@ -86,6 +86,39 @@ class FakeIngestActivityRepo:
         ]
 
 
+class FakeSourceHealthRepo:
+    async def source_activity_summary(
+        self,
+        *,
+        tenant_id: str,
+        recent_after: datetime,
+    ) -> list[dict]:
+        assert tenant_id == "platform"
+        assert recent_after.tzinfo is None
+        return [
+            {
+                "source": "github",
+                "total_events": 4,
+                "processed_events": 3,
+                "open_events": 1,
+                "failed_events": 0,
+                "last_activity_at": datetime(2026, 6, 15, 8, 1, tzinfo=UTC),
+                "last_processed_at": datetime(2026, 6, 15, 8, 0, tzinfo=UTC),
+                "event_payload": {"body": "Hermes TOKEN"},
+                "source_ref": "https://secret.example/source",
+            },
+            {
+                "source": "notion",
+                "total_events": 2,
+                "processed_events": 1,
+                "open_events": 0,
+                "failed_events": 1,
+                "last_activity_at": "2026-06-15T07:00:00Z",
+                "last_processed_at": "2026-06-15T06:59:00Z",
+            },
+        ]
+
+
 class FakeAutomationRunActivityRepo:
     async def list_recent_activity(
         self,
@@ -583,7 +616,7 @@ async def test_execute_renders_source_coverage(
         _slack_event("sources"),
         {
             "slack_client": slack_client,
-            "ingest_event_repo": object(),
+            "ingest_event_repo": FakeSourceHealthRepo(),
             "project_integration_repo": object(),
             "user_repo": FakeUserRepo(),
         },
@@ -596,12 +629,22 @@ async def test_execute_renders_source_coverage(
     assert "Notion pages: ingest available, knowledge available" in text
     assert "Linear issues: ingest available, knowledge available" in text
     assert "GitHub pull requests: ingest available, knowledge available" in text
+    assert "*Recent source activity (last 30 days)*" in text
+    assert (
+        "GitHub pull requests: 4 events; 3 processed; 1 open; 0 failed; "
+        "last activity 2026-06-15T08:01:00+00:00; "
+        "last processed 2026-06-15T08:00:00+00:00."
+    ) in text
+    assert "Notion pages: 2 events; 1 processed; 0 open; 1 failed" in text
+    assert "Slack conversations: no source activity visible in the last 30 days." in text
     assert "*Managed schedule coverage*" in text
     assert "GitHub pull requests: GitHub PR comment ingest" in text
     assert "Notion pages: Notion meeting autofill" in text
     assert "No managed schedule visible for: Slack conversations, Linear issues." in text
     assert "Hermes" not in text
     assert "Gbrain" not in text
+    assert "TOKEN" not in text
+    assert "secret.example" not in text
 
 
 async def test_execute_renders_neura_data_map(

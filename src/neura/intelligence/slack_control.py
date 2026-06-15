@@ -15,6 +15,11 @@ from neura.intelligence.source_control import (
     SourceRefreshKey,
     SourceRefreshResult,
 )
+from neura.intelligence.source_health import (
+    SourceHealthItem,
+    SourceHealthSnapshot,
+    source_health_by_key,
+)
 from neura.intelligence.status import (
     DataSurface,
     IntelligenceCapability,
@@ -181,7 +186,7 @@ def parse_source_refresh(text: str) -> ParsedSourceRefresh | None:
 
 def render_control_response(command: ControlCommand, status: IntelligenceStatus) -> str:
     if command == "sources":
-        return _render_sources(status)
+        return render_sources_response(status)
     if command == "data":
         return _render_data(status)
     if command == "memory":
@@ -193,6 +198,43 @@ def render_control_response(command: ControlCommand, status: IntelligenceStatus)
     if command == "help":
         return _render_help(status)
     return _render_status(status)
+
+
+def render_sources_response(
+    status: IntelligenceStatus,
+    snapshot: SourceHealthSnapshot | None = None,
+) -> str:
+    lines = [
+        "*Neura sources*",
+        *_capability_lines(
+            status,
+            {"slack_conversations", "source_bindings", "ingestion_queue", "knowledge_graph"},
+        ),
+        "",
+        "*Source coverage*",
+        *[_format_source_coverage(source) for source in status.source_coverage],
+    ]
+    if snapshot is not None:
+        lines.extend(
+            [
+                "",
+                f"*Recent source activity (last {snapshot.activity_window_days} days)*",
+                *_source_activity_lines(status, snapshot),
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            "*Managed schedule coverage*",
+            *_source_schedule_coverage_lines(status),
+            "",
+            "*Organization scope*",
+            "- Shared source bindings, source events, and knowledge entities.",
+            "- Data moves through webhooks, polling jobs, manual resyncs, "
+            "and scheduled automation runs.",
+        ]
+    )
+    return "\n".join(lines)
 
 
 def render_activity_response(snapshot: ActivitySnapshot) -> str:
@@ -339,24 +381,7 @@ def _render_status(status: IntelligenceStatus) -> str:
 
 
 def _render_sources(status: IntelligenceStatus) -> str:
-    keys = {"slack_conversations", "source_bindings", "ingestion_queue", "knowledge_graph"}
-    return "\n".join(
-        [
-            "*Neura sources*",
-            *_capability_lines(status, keys),
-            "",
-            "*Source coverage*",
-            *[_format_source_coverage(source) for source in status.source_coverage],
-            "",
-            "*Managed schedule coverage*",
-            *_source_schedule_coverage_lines(status),
-            "",
-            "*Organization scope*",
-            "- Shared source bindings, source events, and knowledge entities.",
-            "- Data moves through webhooks, polling jobs, manual resyncs, "
-            "and scheduled automation runs.",
-        ]
-    )
+    return render_sources_response(status)
 
 
 def _render_memory(status: IntelligenceStatus) -> str:
@@ -502,6 +527,41 @@ def _source_schedule_coverage_lines(status: IntelligenceStatus) -> list[str]:
     if uncovered:
         lines.append(f"- No managed schedule visible for: {', '.join(uncovered)}.")
     return lines
+
+
+def _source_activity_lines(
+    status: IntelligenceStatus,
+    snapshot: SourceHealthSnapshot,
+) -> list[str]:
+    if snapshot.unavailable:
+        labels = ", ".join(_activity_store_label(store) for store in snapshot.unavailable)
+        return [f"- Source activity metadata is unavailable: {labels}."]
+    by_key = source_health_by_key(snapshot)
+    lines: list[str] = []
+    for source in status.source_coverage:
+        item = by_key.get(source.key)
+        if item is None:
+            lines.append(
+                f"- {source.label}: no source activity visible "
+                f"in the last {snapshot.activity_window_days} days."
+            )
+            continue
+        lines.append(_format_source_activity(source.label, item))
+    return lines
+
+
+def _format_source_activity(label: str, item: SourceHealthItem) -> str:
+    parts = [
+        f"{item.total_events} events",
+        f"{item.processed_events} processed",
+        f"{item.open_events} open",
+        f"{item.failed_events} failed",
+    ]
+    if item.last_event_at:
+        parts.append(f"last activity {item.last_event_at}")
+    if item.last_processed_at:
+        parts.append(f"last processed {item.last_processed_at}")
+    return f"- {label}: {'; '.join(parts)}."
 
 
 def _format_data_surface(surface: DataSurface) -> str:

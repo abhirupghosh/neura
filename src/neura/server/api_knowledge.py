@@ -20,6 +20,12 @@ from neura.intelligence.memory_query import (
     sanitize_memory_query_result,
     unavailable_memory_result,
 )
+from neura.intelligence.source_health import (
+    SourceHealthSnapshot,
+    build_source_health_snapshot,
+    source_freshness_status,
+    source_health_by_key,
+)
 from neura.intelligence.status import build_intelligence_status
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 from neura.server.dependencies import get_current_user_id
@@ -77,6 +83,25 @@ class SourceCoverageResponse(BaseModel):
     detail: str
 
 
+class SourceHealthResponse(BaseModel):
+    key: str
+    label: str
+    scope: Literal["organization", "user", "workspace"]
+    ingest_status: Literal["ready", "available", "disabled", "not_configured"]
+    knowledge_status: Literal["ready", "available", "disabled", "not_configured"]
+    freshness_status: Literal["active", "no_activity", "unavailable"]
+    total_events: int
+    processed_events: int
+    open_events: int
+    failed_events: int
+    last_event_at: str | None = None
+    last_processed_at: str | None = None
+    managed_automation_count: int
+    managed_automation_names: list[str]
+    signals: list[str]
+    detail: str
+
+
 class DataSurfaceResponse(BaseModel):
     key: str
     label: str
@@ -100,6 +125,13 @@ class ActivityItemResponse(BaseModel):
 class KnowledgeActivityResponse(BaseModel):
     generated_at: datetime
     items: list[ActivityItemResponse]
+    unavailable: list[str]
+
+
+class KnowledgeSourcesResponse(BaseModel):
+    generated_at: datetime
+    activity_window_days: int
+    sources: list[SourceHealthResponse]
     unavailable: list[str]
 
 
@@ -220,6 +252,25 @@ async def get_knowledge_status(request: Request) -> KnowledgeStatusResponse:
     )
 
 
+@knowledge_router.get("/sources", response_model=KnowledgeSourcesResponse)
+async def get_knowledge_sources(request: Request) -> KnowledgeSourcesResponse:
+    """Return source coverage plus recent source-health metadata."""
+
+    settings = get_settings()
+    if not settings.NEURA_INTELLIGENCE_ENABLED:
+        raise HTTPException(status_code=503, detail="Knowledge sources are disabled")
+
+    ctx = getattr(request.app.state, "ctx", None)
+    status = build_intelligence_status(settings=settings, context=ctx)
+    snapshot = await build_source_health_snapshot(context=ctx)
+    return KnowledgeSourcesResponse(
+        generated_at=snapshot.generated_at,
+        activity_window_days=snapshot.activity_window_days,
+        sources=_source_health_responses(status.source_coverage, snapshot),
+        unavailable=list(snapshot.unavailable),
+    )
+
+
 @knowledge_router.get("/activity", response_model=KnowledgeActivityResponse)
 async def get_knowledge_activity(
     request: Request,
@@ -299,6 +350,37 @@ def _memory_query_service(ctx: object | None) -> object | None:
     if isinstance(ctx, dict):
         return ctx.get("memory_query_service")
     return getattr(ctx, "memory_query_service", None)
+
+
+def _source_health_responses(
+    source_coverage: tuple,
+    snapshot: SourceHealthSnapshot,
+) -> list[SourceHealthResponse]:
+    by_key = source_health_by_key(snapshot)
+    responses: list[SourceHealthResponse] = []
+    for source in source_coverage:
+        item = by_key.get(source.key)
+        responses.append(
+            SourceHealthResponse(
+                key=source.key,
+                label=source.label,
+                scope=source.scope,
+                ingest_status=source.ingest_status,
+                knowledge_status=source.knowledge_status,
+                freshness_status=source_freshness_status(snapshot=snapshot, item=item),
+                total_events=item.total_events if item else 0,
+                processed_events=item.processed_events if item else 0,
+                open_events=item.open_events if item else 0,
+                failed_events=item.failed_events if item else 0,
+                last_event_at=item.last_event_at if item else None,
+                last_processed_at=item.last_processed_at if item else None,
+                managed_automation_count=source.managed_automation_count,
+                managed_automation_names=list(source.managed_automation_names),
+                signals=list(source.signals),
+                detail=source.detail,
+            )
+        )
+    return responses
 
 
 def _memory_query_response(result: MemoryQueryResult) -> MemoryQueryResponse:
