@@ -1,0 +1,531 @@
+"use client";
+
+import { FormEvent, useMemo, useState } from "react";
+import useSWR from "swr";
+import {
+  Activity,
+  Bot,
+  BrainCircuit,
+  Database,
+  type LucideIcon,
+  RefreshCcw,
+  Send,
+} from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
+import { StatusBadge } from "@/components/ui/status-badge";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  isKnowledgeDisabled,
+  queryKnowledgeMemory,
+  readKnowledgeActivity,
+  readKnowledgeSources,
+  readKnowledgeStatus,
+  type ActivityItemResponse,
+  type KnowledgeApiError,
+  type KnowledgeSourcesResponse,
+  type KnowledgeStatusResponse,
+  type MemoryQueryResponse,
+  type SourceHealthResponse,
+} from "@/lib/knowledge";
+
+type MemoryState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "ready"; result: MemoryQueryResponse }
+  | { status: "error"; message: string };
+
+const UNAVAILABLE_METADATA_LABELS: Record<string, string> = {
+  automation_runs: "Automation activity",
+  source_events: "Source activity",
+};
+
+export default function IntelligencePage() {
+  const [question, setQuestion] = useState("");
+  const [memoryState, setMemoryState] = useState<MemoryState>({
+    status: "idle",
+  });
+  const statusQuery = useSWR("knowledge-status", readKnowledgeStatus);
+  const sourcesQuery = useSWR("knowledge-sources", readKnowledgeSources);
+  const activityQuery = useSWR("knowledge-activity", () =>
+    readKnowledgeActivity(8),
+  );
+
+  const disabled =
+    isKnowledgeDisabled(statusQuery.error) &&
+    isKnowledgeDisabled(sourcesQuery.error) &&
+    isKnowledgeDisabled(activityQuery.error);
+  const canAskMemory = statusQuery.data?.flags.memory_query === true;
+
+  async function handleAsk(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmed = question.trim();
+    if (!trimmed || memoryState.status === "loading" || !canAskMemory) return;
+    setMemoryState({ status: "loading" });
+    try {
+      const result = await queryKnowledgeMemory({
+        question: trimmed,
+        scope: "user",
+        limit: 5,
+      });
+      setMemoryState({ status: "ready", result });
+    } catch (error) {
+      setMemoryState({
+        status: "error",
+        message: errorMessage(error),
+      });
+    }
+  }
+
+  if (disabled) {
+    return (
+      <EmptyState
+        icon={BrainCircuit}
+        title="Intelligence is not enabled"
+        description="Neura intelligence surfaces are currently unavailable."
+      />
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      <PageHeader />
+      <StatusSummary
+        status={statusQuery.data}
+        sources={sourcesQuery.data}
+        isLoading={statusQuery.isLoading || sourcesQuery.isLoading}
+        error={statusQuery.error}
+      />
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1.4fr)_minmax(340px,0.8fr)]">
+        <SourceHealthPanel
+          sources={sourcesQuery.data}
+          isLoading={sourcesQuery.isLoading}
+          error={sourcesQuery.error}
+        />
+        <MemoryPanel
+          question={question}
+          memoryState={memoryState}
+          canAskMemory={canAskMemory}
+          onQuestionChange={setQuestion}
+          onSubmit={handleAsk}
+        />
+      </div>
+      <ActivityPanel
+        items={activityQuery.data?.items}
+        unavailable={activityQuery.data?.unavailable ?? []}
+        isLoading={activityQuery.isLoading}
+        error={activityQuery.error}
+      />
+    </div>
+  );
+}
+
+function PageHeader() {
+  return (
+    <div className="flex flex-col gap-2 md:flex-row md:items-end md:justify-between">
+      <div>
+        <h1 className="text-2xl font-bold">Intelligence</h1>
+        <p className="text-sm text-muted-foreground">
+          Knowledge sources, memory, and scheduled work.
+        </p>
+      </div>
+      <Badge variant="outline" className="w-fit">
+        Neura
+      </Badge>
+    </div>
+  );
+}
+
+function StatusSummary({
+  status,
+  sources,
+  isLoading,
+  error,
+}: {
+  status?: KnowledgeStatusResponse;
+  sources?: KnowledgeSourcesResponse;
+  isLoading: boolean;
+  error: unknown;
+}) {
+  const metrics = useMemo(() => {
+    const capabilities = status?.capabilities ?? [];
+    const ready = capabilities.filter((item) => item.status === "ready").length;
+    const available = capabilities.filter(
+      (item) => item.status === "ready" || item.status === "available",
+    ).length;
+    const activeSources =
+      sources?.sources.filter((source) => source.freshness_status === "active")
+        .length ?? 0;
+    return [
+      {
+        label: "Capabilities",
+        value: capabilities.length ? `${available}/${capabilities.length}` : "-",
+        detail: ready ? `${ready} ready` : "No ready capability visible",
+        icon: BrainCircuit,
+      },
+      {
+        label: "Sources",
+        value: sources ? `${activeSources}/${sources.sources.length}` : "-",
+        detail: sources
+          ? `${sources.activity_window_days} day activity window`
+          : "No source status visible",
+        icon: Database,
+      },
+      {
+        label: "Automations",
+        value: String(status?.managed_automations.length ?? "-"),
+        detail: status?.flags.automations ? "Enabled" : "Disabled",
+        icon: Bot,
+      },
+      {
+        label: "Memory Answers",
+        value: flagValue(status?.flags.memory_query),
+        detail: status?.flags.memory_query ? "Enabled" : "Disabled",
+        icon: Activity,
+      },
+    ];
+  }, [sources, status]);
+
+  return (
+    <section className="rounded-md border bg-card" data-testid="intelligence-summary">
+      <div className="grid gap-px overflow-hidden rounded-md bg-border sm:grid-cols-2 xl:grid-cols-4">
+        {metrics.map((metric) => (
+          <div key={metric.label} className="bg-card p-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-muted-foreground">
+                  {metric.label}
+                </p>
+                <p className="mt-1 text-2xl font-semibold leading-none">
+                  {isLoading ? "..." : metric.value}
+                </p>
+              </div>
+              <metric.icon className="size-5 shrink-0 text-muted-foreground" />
+            </div>
+            <p className="mt-2 truncate text-xs text-muted-foreground">
+              {error ? errorMessage(error) : metric.detail}
+            </p>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function SourceHealthPanel({
+  sources,
+  isLoading,
+  error,
+}: {
+  sources?: KnowledgeSourcesResponse;
+  isLoading: boolean;
+  error: unknown;
+}) {
+  return (
+    <section className="rounded-md border bg-card" data-testid="source-health-panel">
+      <PanelHeader
+        icon={Database}
+        title="Sources"
+        detail={
+          sources
+            ? `Last ${sources.activity_window_days} days`
+            : "Current source status"
+        }
+      />
+      {isLoading ? (
+        <LoadingRows rows={4} />
+      ) : error ? (
+        <PanelError message={errorMessage(error)} />
+      ) : sources ? (
+        <SourceHealthTable sources={sources.sources} />
+      ) : null}
+      {unavailableMetadataMessage(sources?.unavailable) ? (
+        <div className="border-t px-4 py-3 text-xs text-muted-foreground">
+          {unavailableMetadataMessage(sources?.unavailable)}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function SourceHealthTable({ sources }: { sources: SourceHealthResponse[] }) {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Source</TableHead>
+          <TableHead>Status</TableHead>
+          <TableHead>Events</TableHead>
+          <TableHead>Last Activity</TableHead>
+          <TableHead>Schedules</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {sources.map((source) => (
+          <TableRow key={source.key}>
+            <TableCell className="whitespace-normal">
+              <div className="font-medium">{source.label}</div>
+              <div className="text-xs text-muted-foreground">
+                {source.scope}
+              </div>
+            </TableCell>
+            <TableCell>
+              <StatusBadge status={source.freshness_status} dot />
+            </TableCell>
+            <TableCell className="whitespace-normal text-sm">
+              <div>{source.total_events} total</div>
+              <div className="text-xs text-muted-foreground">
+                {source.processed_events} processed, {source.open_events} open,{" "}
+                {source.failed_events} failed
+              </div>
+            </TableCell>
+            <TableCell className="whitespace-normal text-sm">
+              {formatDateTime(source.last_event_at)}
+            </TableCell>
+            <TableCell className="whitespace-normal text-sm">
+              {source.managed_automation_count ? (
+                <div className="flex flex-wrap gap-1">
+                  {source.managed_automation_names.slice(0, 3).map((name) => (
+                    <Badge key={name} variant="secondary">
+                      {name}
+                    </Badge>
+                  ))}
+                  {source.managed_automation_names.length > 3 ? (
+                    <Badge variant="outline">
+                      +{source.managed_automation_names.length - 3}
+                    </Badge>
+                  ) : null}
+                </div>
+              ) : (
+                <span className="text-muted-foreground">None visible</span>
+              )}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+function MemoryPanel({
+  question,
+  memoryState,
+  canAskMemory,
+  onQuestionChange,
+  onSubmit,
+}: {
+  question: string;
+  memoryState: MemoryState;
+  canAskMemory: boolean;
+  onQuestionChange: (value: string) => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+  return (
+    <section className="rounded-md border bg-card" data-testid="memory-panel">
+      <PanelHeader icon={BrainCircuit} title="Memory" detail="Personal scope" />
+      <form className="space-y-3 p-4" onSubmit={onSubmit}>
+        <Textarea
+          value={question}
+          onChange={(event) => onQuestionChange(event.target.value)}
+          placeholder="Ask a memory question"
+          rows={4}
+        />
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-xs text-muted-foreground">
+            {canAskMemory
+              ? "Answers use your Neura identity."
+              : "Memory answers are currently unavailable."}
+          </p>
+          <Button type="submit" size="sm" disabled={!question.trim() || !canAskMemory}>
+            {memoryState.status === "loading" ? (
+              <RefreshCcw className="mr-2 size-4 animate-spin" />
+            ) : (
+              <Send className="mr-2 size-4" />
+            )}
+            Ask
+          </Button>
+        </div>
+      </form>
+      <MemoryResult state={memoryState} />
+    </section>
+  );
+}
+
+function MemoryResult({ state }: { state: MemoryState }) {
+  if (state.status === "idle") return null;
+  if (state.status === "loading") {
+    return <div className="border-t p-4 text-sm text-muted-foreground">Loading answer...</div>;
+  }
+  if (state.status === "error") {
+    return <PanelError message={state.message} />;
+  }
+  return (
+    <div className="space-y-3 border-t p-4">
+      <div className="flex items-center gap-2">
+        <StatusBadge status={state.result.status} dot />
+        {state.result.latency_ms ? (
+          <span className="text-xs text-muted-foreground">
+            {state.result.latency_ms} ms
+          </span>
+        ) : null}
+      </div>
+      <p className="whitespace-pre-wrap text-sm leading-6">{state.result.answer}</p>
+      {state.result.citations.length ? (
+        <div className="space-y-1">
+          {state.result.citations.slice(0, 4).map((citation) => (
+            <div
+              key={`${citation.title}-${citation.scope}`}
+              className="text-xs text-muted-foreground"
+            >
+              {citation.title} · {citation.scope}
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ActivityPanel({
+  items,
+  unavailable,
+  isLoading,
+  error,
+}: {
+  items?: ActivityItemResponse[];
+  unavailable: string[];
+  isLoading: boolean;
+  error: unknown;
+}) {
+  return (
+    <section className="rounded-md border bg-card" data-testid="activity-panel">
+      <PanelHeader icon={Activity} title="Activity" detail="Recent metadata" />
+      {isLoading ? (
+        <LoadingRows rows={5} />
+      ) : error ? (
+        <PanelError message={errorMessage(error)} />
+      ) : items?.length ? (
+        <div className="divide-y">
+          {items.map((item) => (
+            <div
+              key={item.key}
+              className="grid gap-3 px-4 py-3 text-sm md:grid-cols-[minmax(0,1fr)_140px_170px]"
+            >
+              <div className="min-w-0">
+                <div className="truncate font-medium">{item.label}</div>
+                <div className="truncate text-xs text-muted-foreground">
+                  {item.detail}
+                </div>
+              </div>
+              <StatusBadge status={item.status} dot className="self-start" />
+              <div className="text-xs text-muted-foreground md:text-right">
+                {formatDateTime(item.occurred_at)}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="p-4 text-sm text-muted-foreground">
+          No recent activity is visible.
+        </div>
+      )}
+      {unavailableMetadataMessage(unavailable) ? (
+        <div className="border-t px-4 py-3 text-xs text-muted-foreground">
+          {unavailableMetadataMessage(unavailable)}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function PanelHeader({
+  icon: Icon,
+  title,
+  detail,
+}: {
+  icon: LucideIcon;
+  title: string;
+  detail: string;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
+      <div className="flex min-w-0 items-center gap-2">
+        <Icon className="size-4 shrink-0 text-muted-foreground" />
+        <h2 className="truncate text-sm font-semibold">{title}</h2>
+      </div>
+      <span className="shrink-0 text-xs text-muted-foreground">{detail}</span>
+    </div>
+  );
+}
+
+function LoadingRows({ rows }: { rows: number }) {
+  return (
+    <div className="space-y-2 p-4">
+      {Array.from({ length: rows }).map((_, index) => (
+        <div
+          key={index}
+          className="h-10 animate-pulse rounded-md bg-muted/60"
+        />
+      ))}
+    </div>
+  );
+}
+
+function PanelError({ message }: { message: string }) {
+  return (
+    <div className="border-t border-surface-warning-border bg-surface-warning p-4 text-sm text-surface-warning-foreground">
+      {message}
+    </div>
+  );
+}
+
+function formatDateTime(value: string | null | undefined): string {
+  if (!value) return "No activity";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "No activity";
+  return date.toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+}
+
+function flagValue(value: boolean | undefined): string {
+  if (value === undefined) return "-";
+  return value ? "On" : "Off";
+}
+
+export function unavailableMetadataMessage(
+  unavailable: string[] | undefined,
+): string | null {
+  if (!unavailable?.length) return null;
+  const labels = unavailable
+    .map((key) => UNAVAILABLE_METADATA_LABELS[key])
+    .filter(Boolean);
+  const additionalCount = unavailable.length - labels.length;
+  const additional =
+    additionalCount > 0
+      ? `${additionalCount} additional metadata ${
+          additionalCount === 1 ? "area" : "areas"
+        }`
+      : "";
+  const visible = [...labels, additional].filter(Boolean).join(", ");
+  return `Unavailable metadata: ${visible}.`;
+}
+
+function errorMessage(error: unknown): string {
+  if (error && typeof error === "object" && "detail" in error) {
+    return String((error as KnowledgeApiError).detail);
+  }
+  if (error instanceof Error) return error.message;
+  return "Unable to load intelligence metadata.";
+}

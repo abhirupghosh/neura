@@ -1,0 +1,74 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  KnowledgeApiError,
+  queryKnowledgeMemory,
+  readKnowledgeActivity,
+  readKnowledgeSources,
+  readKnowledgeStatus,
+} from "./knowledge";
+
+beforeEach(() => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(JSON.stringify({ enabled: true }), { status: 200 })),
+  );
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+function lastFetchCall() {
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const [url, init] = fetchMock.mock.calls.at(-1) ?? [];
+  return { url: String(url), init };
+}
+
+describe("knowledge API client", () => {
+  it("routes status and source requests through the frontend proxy", async () => {
+    await readKnowledgeStatus();
+    expect(lastFetchCall().url).toBe("/api/proxy/knowledge/status");
+
+    await readKnowledgeSources();
+    expect(lastFetchCall().url).toBe("/api/proxy/knowledge/sources");
+
+    await readKnowledgeActivity(8);
+    expect(lastFetchCall().url).toBe("/api/proxy/knowledge/activity?limit=8");
+  });
+
+  it("throws a typed disabled error with backend detail", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ detail: "Knowledge status is disabled" }), {
+            status: 503,
+            headers: { "content-type": "application/json" },
+          }),
+      ),
+    );
+
+    await expect(readKnowledgeStatus()).rejects.toMatchObject({
+      status: 503,
+      detail: "Knowledge status is disabled",
+    } satisfies Partial<KnowledgeApiError>);
+  });
+
+  it("posts scoped memory questions without exposing implementation details", async () => {
+    await queryKnowledgeMemory({
+      question: "What did I decide?",
+      scope: "user",
+      limit: 3,
+    });
+
+    const { url, init } = lastFetchCall();
+    expect(url).toBe("/api/proxy/knowledge/memory/query");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      question: "What did I decide?",
+      scope: "user",
+      limit: 3,
+    });
+  });
+});

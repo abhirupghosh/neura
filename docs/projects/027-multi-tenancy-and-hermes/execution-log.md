@@ -141,6 +141,10 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Added the Source Health metadata slice: API/Slack source surfaces now show recent source activity from a metadata-only, 30-day `ingest_events` summary. The query selects source key, status counts, and timestamps only, uses the current single-tenant `platform` default, and passes a naive UTC cutoff to match existing timestamp-without-timezone ingest columns. GitNexus impact was MEDIUM for `IngestEventRepository` due import fanout and LOW for Slack/API render paths. |
 | 2026-06-15 | Subagent Lorentz | Complete | Parallel pre-commit review found and verified fixes for two source-health issues: all-time rows were initially labeled active, and the first recency cutoff used an aware timestamp against plain ingest timestamp columns. Lorentz’s final follow-up passed with no leak/copy/SQL/test findings; residual scaling risk is the non-index-friendly `COALESCE(...) >= cutoff` predicate if this becomes high-traffic UI. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the Source Health metadata slice passed: targeted Ruff format/check, `git diff --check`, focused API/Slack/repository suite (`59 passed`), broader ingest/API/Slack/repository suite (`69 passed`), docs index check, product-surface leak scan with no forbidden output hits, Lorentz final review PASS, and final full `tests/` run (`4438 passed`, `389 skipped`; existing warnings only). |
+| 2026-06-15 | Main orchestrator | Complete | Added the first Neura web intelligence dashboard slice. GitNexus impact was LOW for `GLOBAL_NAV_ITEMS`/`SidebarContent`; `apiFetch` impact was CRITICAL due broad frontend fanout, so this slice avoids modifying it and uses an isolated knowledge client against the existing Next proxy. |
+| 2026-06-15 | Subagent Schrodinger | Complete | Parallel pre-commit review found two frontend issues: raw unavailable metadata keys could leak through page copy, and the Memory Ask form stayed actionable when memory querying was disabled. Both were addressed before commit. |
+| 2026-06-15 | Subagent Schrodinger | Complete | Follow-up review passed with no findings. Schrodinger verified safe unavailable-label mapping, hidden unknown metadata keys, memory-query flag gating, and new component coverage for the prior residual gap. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the web intelligence dashboard slice passed: focused frontend client/page tests (`5 passed`), full frontend lint (`0 errors`, existing warnings only), production frontend build with `/intelligence` generated, docs index check, `git diff --check`, product-copy leak scan, and Playwright desktop/mobile smoke with mocked metadata-only knowledge APIs. |
 
 ## First Vertical Slice Candidate
 
@@ -306,6 +310,17 @@ The first slice should prove the integration shape without duplicating source in
 - Slack `sources` now includes a recent source-activity section with the same 30-day window when source metadata is available.
 - The slice is read-only and does not inspect raw source payloads, source refs, source IDs, error messages, prompts, commands, paths, tokens, credentials, provider internals, or implementation-provider names.
 
+## Web Intelligence Dashboard Slice
+
+- Added a first Neura-native dashboard at `/intelligence` for source status, recent activity metadata, managed schedule coverage, and user-scoped memory questions.
+- Added the sidebar `Intelligence` entry using the existing dashboard navigation pattern.
+- Added a narrow frontend knowledge client that calls `/api/proxy/knowledge/status`, `/sources`, `/activity`, and `/memory/query` without changing the high-fanout shared `apiFetch` helper.
+- The web copy stays Neura-native and does not expose provider implementation names. It labels the experience as Intelligence, Sources, Memory, Activity, Automations, and Neura.
+- The page remains read-only except for the existing default-off memory-query POST seam. Source, schedule, and activity panels display metadata only.
+- Focused frontend tests cover proxy routing, disabled-state error typing, activity query parameters, and provider-neutral memory query request shape.
+- Review fixes map unavailable backend metadata keys to safe Neura-native labels or additional-area counts, and disable the Memory Ask action unless `status.flags.memory_query` is true.
+- Browser smoke used the existing Better Auth cookie-presence test pattern plus intercepted `/api/proxy/knowledge/*` responses; screenshots were written under `/tmp/neura-intelligence-desktop.png` and `/tmp/neura-intelligence-mobile.png` and are not committed.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -323,6 +338,7 @@ Parallel subagent review is required before PR:
 - Slack source-refresh control review completed by Kepler; initial high/medium/low matcher findings were addressed, and the final follow-up review passed with no findings.
 - Review Queue control surface review completed by Herschel; initial scope-copy finding was addressed, and the final follow-up review passed with no findings.
 - Review Queue metadata review completed by Averroes with no findings.
+- Web intelligence dashboard review completed by Schrodinger; initial findings were addressed, and follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.
