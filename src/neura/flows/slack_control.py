@@ -43,6 +43,7 @@ from neura.intelligence.slack_control import (
     parse_control_command,
     parse_memory_credential_action,
     parse_memory_query,
+    parse_review_action,
     parse_schedule_action,
     parse_source_refresh,
     parse_source_refresh_all,
@@ -56,6 +57,7 @@ from neura.intelligence.slack_control import (
     render_memory_credential_response,
     render_memory_query_response,
     render_reasoning_activity_response,
+    render_review_action_response,
     render_review_queue_response,
     render_schedule_action_response,
     render_schedule_reconciliation_response,
@@ -89,6 +91,7 @@ SlackControlIntent = Literal[
     "memory_credentials",
     "admin_controls",
     "review",
+    "review_action",
     "automations",
     "schedules",
     "memory_query",
@@ -110,6 +113,7 @@ class SlackControlCommand:
     automation_id: str | None = None
     schedule_key: str | None = None
     source_key: str | None = None
+    review_item_id: str | None = None
 
 
 def parse_slack_control_command(text: str) -> SlackControlCommand | None:
@@ -159,6 +163,14 @@ def parse_slack_control_command(text: str) -> SlackControlCommand | None:
             "memory_credentials",
             raw_text,
             action=memory_credential_action.action,
+        )
+    review_action = parse_review_action(raw_text)
+    if review_action is not None:
+        return SlackControlCommand(
+            "review_action",
+            raw_text,
+            action=review_action.action,
+            review_item_id=review_action.review_item_id,
         )
     admin_controls = parse_admin_controls(raw_text)
     if admin_controls is not None:
@@ -270,6 +282,22 @@ class SlackControlFlow(FlowDefinition):
             )
             return FlowResult(True, response, time.monotonic() - start)
 
+        if command.intent == "review_action":
+            response = await _run_review_action_command(
+                command,
+                authorized_user=authorized_user,
+                context=context,
+                settings=settings,
+            )
+            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            logger.info(
+                "slack_control.review_action_executed",
+                channel=channel,
+                slack_user=payload.get("user"),
+                action=command.action,
+            )
+            return FlowResult(True, response, time.monotonic() - start)
+
         if command.intent == "activity":
             snapshot = await build_activity_snapshot(
                 context=context,
@@ -356,7 +384,11 @@ class SlackControlFlow(FlowDefinition):
                 owner_user_id=authorized_user.user_id,
             )
             status = build_intelligence_status(settings=settings, context=context)
-            response = render_review_queue_response(snapshot, status)
+            response = render_review_queue_response(
+                snapshot,
+                status,
+                review_control_enabled=settings.NEURA_SLACK_REVIEW_CONTROL_ENABLED,
+            )
             await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
             logger.info(
                 "slack_control.review_executed",
@@ -513,6 +545,46 @@ async def _run_memory_query_command(
     except Exception:
         result = unavailable_memory_result("user")
     return render_memory_query_response(sanitize_memory_query_result(result))
+
+
+async def _run_review_action_command(
+    command: SlackControlCommand,
+    *,
+    authorized_user: AuthorizedSlackUser,
+    context: dict[str, Any],
+    settings: Settings,
+) -> str:
+    if not settings.NEURA_SLACK_REVIEW_CONTROL_ENABLED:
+        return render_review_action_response(status="disabled")
+    repo = context.get("todo_repo")
+    if repo is None:
+        return render_review_action_response(status="not_configured")
+    review_item_id = command.review_item_id or ""
+    try:
+        if command.action == "complete":
+            row = await repo.complete(
+                review_item_id,
+                owner_user_id=authorized_user.user_id,
+                actor="user",
+                actor_user_id=authorized_user.user_id,
+            )
+            status = "completed"
+        elif command.action == "dismiss":
+            row = await repo.dismiss(
+                review_item_id,
+                owner_user_id=authorized_user.user_id,
+                actor="user",
+                actor_user_id=authorized_user.user_id,
+            )
+            status = "dismissed"
+        else:
+            return render_review_action_response(status="unavailable")
+    except Exception:
+        logger.warning("slack_control.review_action_failed", exc_info=True)
+        return render_review_action_response(status="unavailable")
+    if row is None:
+        return render_review_action_response(status="not_found")
+    return render_review_action_response(status=status)
 
 
 def _run_admin_controls_command(

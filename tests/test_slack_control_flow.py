@@ -333,10 +333,19 @@ class FakeAutomationRunActivityRepo:
 
 
 class FakeTodoReviewRepo:
-    def __init__(self, rows: list[dict[str, Any]], *, fail: bool = False) -> None:
+    def __init__(
+        self,
+        rows: list[dict[str, Any]],
+        *,
+        fail: bool = False,
+        action_row: dict[str, Any] | None = None,
+    ) -> None:
         self.rows = rows
         self.fail = fail
+        self.action_row = action_row
         self.calls: list[dict[str, Any]] = []
+        self.complete_calls: list[dict[str, Any]] = []
+        self.dismiss_calls: list[dict[str, Any]] = []
 
     async def list_todos(
         self,
@@ -355,6 +364,46 @@ class FakeTodoReviewRepo:
         if self.fail:
             raise RuntimeError("Hermes TOKEN /home/abhirup/private")
         return [dict(row) for row in self.rows]
+
+    async def complete(
+        self,
+        todo_id: str,
+        *,
+        owner_user_id: str,
+        actor: str = "user",
+        actor_user_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        self.complete_calls.append(
+            {
+                "todo_id": todo_id,
+                "owner_user_id": owner_user_id,
+                "actor": actor,
+                "actor_user_id": actor_user_id,
+            }
+        )
+        if self.fail:
+            raise RuntimeError("Hermes TOKEN /home/abhirup/private")
+        return dict(self.action_row) if self.action_row is not None else None
+
+    async def dismiss(
+        self,
+        todo_id: str,
+        *,
+        owner_user_id: str,
+        actor: str = "user",
+        actor_user_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        self.dismiss_calls.append(
+            {
+                "todo_id": todo_id,
+                "owner_user_id": owner_user_id,
+                "actor": actor,
+                "actor_user_id": actor_user_id,
+            }
+        )
+        if self.fail:
+            raise RuntimeError("Hermes TOKEN /home/abhirup/private")
+        return dict(self.action_row) if self.action_row is not None else None
 
 
 class FakeAutomationControlRepo:
@@ -557,6 +606,16 @@ def test_parse_slack_control_command_is_strict() -> None:
     slash_review_command = parse_slack_control_command("/neura review status")
     assert slash_review_command is not None
     assert slash_review_command.intent == "review"
+    complete_review = parse_slack_control_command("complete review:todo-1")
+    assert complete_review is not None
+    assert complete_review.intent == "review_action"
+    assert complete_review.action == "complete"
+    assert complete_review.review_item_id == "todo-1"
+    dismiss_review = parse_slack_control_command("/neura dismiss review:todo_2")
+    assert dismiss_review is not None
+    assert dismiss_review.intent == "review_action"
+    assert dismiss_review.action == "dismiss"
+    assert dismiss_review.review_item_id == "todo_2"
     assert parse_slack_control_command("what is the status of Project A?") is None
     assert parse_slack_control_command("what activity happened for Priya?") is None
     assert parse_slack_control_command("what data did Priya send?") is None
@@ -566,6 +625,13 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert parse_slack_control_command("what briefs did Priya get?") is None
     assert parse_slack_control_command("what schedule is next?") is None
     assert parse_slack_control_command("what should I review?") is None
+    assert parse_slack_control_command("please complete review:todo-1") is None
+    assert parse_slack_control_command("neura complete review:todo-1") is None
+    assert parse_slack_control_command("neura dismiss review:todo-1") is None
+    assert parse_slack_control_command("/complete review:todo-1") is None
+    assert parse_slack_control_command("complete review:https://example.com") is None
+    assert parse_slack_control_command("dismiss review:") is None
+    assert parse_slack_control_command("archive review:todo-1") is None
     assert parse_slack_control_command("please run automation:auto-1") is None
     assert parse_slack_control_command("run automation:https://example.com") is None
     assert parse_slack_control_command("please run schedule:github-pr-comment-ingest") is None
@@ -792,6 +858,8 @@ async def test_execute_help_omits_hidden_admin_control_templates(
     assert "pause automation:<id>" not in text
     assert "resume automation:<id>" not in text
     assert "run schedule:<key>" not in text
+    assert "complete review:<item-id>" not in text
+    assert "dismiss review:<item-id>" not in text
 
 
 async def test_execute_admin_controls_lists_enabled_admin_commands(
@@ -1606,6 +1674,7 @@ async def test_execute_renders_neura_review_queue(
         settings=_settings(
             NEURA_INTELLIGENCE_ENABLED=True,
             NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SLACK_REVIEW_CONTROL_ENABLED=True,
         )
     )
 
@@ -1638,6 +1707,9 @@ async def test_execute_renders_neura_review_queue(
     assert "Overdue: 1" in text
     assert "Due soon: 1" in text
     assert "Latest item metadata update:" in text
+    assert "Review item controls: on" in text
+    assert "`complete review:<item-id>`" in text
+    assert "`dismiss review:<item-id>`" in text
     assert "Captured commitments, brief actions, and review decisions stay user-scoped." in text
     assert "*Organization inputs*" in text
     assert "Automation review gates can add review work" in text
@@ -1649,6 +1721,200 @@ async def test_execute_renders_neura_review_queue(
     assert "Gbrain" not in text
     assert "TOKEN" not in text
     assert "/home/abhirup" not in text
+
+
+async def test_execute_review_action_is_default_off_without_repo_access(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    todo_repo = FakeTodoReviewRepo(
+        [],
+        action_row={
+            "id": "todo-1",
+            "title": "Hermes TOKEN must not surface",
+            "status": "done",
+        },
+    )
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SLACK_REVIEW_CONTROL_ENABLED=False,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("complete review:todo-1"),
+        {
+            "slack_client": slack_client,
+            "todo_repo": todo_repo,
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Review item controls are not enabled" in text
+    assert todo_repo.complete_calls == []
+    assert "todo-1" not in text
+    assert "Hermes" not in text
+    assert "TOKEN" not in text
+
+
+async def test_execute_review_complete_uses_owner_scoped_repo_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    todo_repo = FakeTodoReviewRepo(
+        [],
+        action_row={
+            "id": "todo-1",
+            "title": "Private title must not surface",
+            "notes": "/home/abhirup/private must not surface",
+            "status": "done",
+        },
+    )
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SLACK_REVIEW_CONTROL_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("complete review:todo-1"),
+        {
+            "slack_client": slack_client,
+            "todo_repo": todo_repo,
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    assert todo_repo.complete_calls == [
+        {
+            "todo_id": "todo-1",
+            "owner_user_id": "user-1",
+            "actor": "user",
+            "actor_user_id": "user-1",
+        }
+    ]
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura review control*" in text
+    assert "Review item completed." in text
+    assert "control metadata only" in text
+    assert "todo-1" not in text
+    assert "Private title" not in text
+    assert "/home/abhirup" not in text
+    assert "Hermes" not in text
+    assert "TOKEN" not in text
+
+
+async def test_execute_review_dismiss_uses_owner_scoped_repo_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    todo_repo = FakeTodoReviewRepo(
+        [],
+        action_row={
+            "id": "todo-2",
+            "title": "Private title must not surface",
+            "status": "dismissed",
+        },
+    )
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SLACK_REVIEW_CONTROL_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("/neura dismiss review:todo-2"),
+        {
+            "slack_client": slack_client,
+            "todo_repo": todo_repo,
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    assert todo_repo.dismiss_calls == [
+        {
+            "todo_id": "todo-2",
+            "owner_user_id": "user-1",
+            "actor": "user",
+            "actor_user_id": "user-1",
+        }
+    ]
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Review item dismissed." in text
+    assert "todo-2" not in text
+    assert "Private title" not in text
+
+
+async def test_execute_review_action_not_found_and_unavailable_do_not_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SLACK_REVIEW_CONTROL_ENABLED=True,
+        )
+    )
+
+    not_found_repo = FakeTodoReviewRepo([])
+    not_found = await flow.execute(
+        _slack_event("complete review:missing-todo"),
+        {
+            "slack_client": slack_client,
+            "todo_repo": not_found_repo,
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert not_found.success is True
+    not_found_text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Review item was not found for your Neura user." in not_found_text
+    assert "missing-todo" not in not_found_text
+
+    slack_client.reset_mock()
+    unavailable = await flow.execute(
+        _slack_event("dismiss review:todo-3"),
+        {
+            "slack_client": slack_client,
+            "todo_repo": FakeTodoReviewRepo([], fail=True),
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert unavailable.success is True
+    unavailable_text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Review item control is temporarily unavailable." in unavailable_text
+    assert "todo-3" not in unavailable_text
+    assert "Hermes" not in unavailable_text
+    assert "TOKEN" not in unavailable_text
+    assert "/home/abhirup" not in unavailable_text
 
 
 async def test_execute_renders_review_queue_unavailable_without_content_leak(

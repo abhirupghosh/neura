@@ -188,6 +188,11 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Active | Addressed Parfit's findings: public Slack help filters hidden control templates, `/admin controls` now falls through, and focused Slack regressions cover both boundaries. |
 | 2026-06-15 | Subagent Parfit | Complete | Follow-up review passed with no findings after help-filter and parser hardening. Residual risk is limited to future mutating command inventory entries needing the same help-filter treatment. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the Slack admin controls inventory slice passed: targeted Ruff check, focused Slack tests (`58 passed`), adjacent API/bootstrap/config/Slack suite (`188 passed`), docs index check, whitespace check, and Parfit follow-up review. |
+| 2026-06-15 | Main orchestrator | Active | Added the default-off Slack Review Item Control slice. Exact `complete review:<item-id>` and `dismiss review:<item-id>` commands use the existing owner-scoped to-do repository complete/dismiss boundary and return metadata-only Slack copy. GitNexus impact was CRITICAL for additive `Settings` fanout, LOW for Slack parser/flow/render paths, and MEDIUM for the reused `TodoRepository` import fanout; no repository symbols changed. Focused Ruff and Slack/config tests passed before review (`103 passed`). |
+| 2026-06-15 | Subagent Mencius | Complete | Parallel pre-commit review found one medium grammar issue: bare `neura complete review:<item-id>` was accepted even though the documented mutating grammar allows only exact commands plus the `/neura` wrapper. |
+| 2026-06-15 | Main orchestrator | Active | Addressed Mencius' grammar finding by rejecting bare `neura` prefixes for review-item actions while keeping exact commands and `/neura` slash forms; parser regressions now cover both rejected bare-prefix forms. |
+| 2026-06-15 | Subagent Mencius | Complete | Follow-up review passed with no findings. Mencius verified the grammar fix, default-off repository boundary, owner-scoped complete/dismiss calls, and execution-log accuracy. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the Slack Review Item Control slice passed: targeted Ruff check, focused Slack/config tests (`103 passed`), adjacent API/Slack/config/to-do suite (`178 passed`, `24 skipped`), docs index check, whitespace check, and Mencius follow-up review. |
 
 ## First Vertical Slice Candidate
 
@@ -420,6 +425,19 @@ The first slice should prove the integration shape without duplicating source in
 - Slack output intentionally omits item titles, notes, source links, raw excerpts, prompts, commands, local paths, tokens, credentials, provider internals, and implementation-provider names.
 - Focused regressions cover owner-scoped repository invocation, terminal item exclusion, due-bucket counts, unavailable-store behavior, and product-copy redaction.
 
+## Slack Review Item Control Slice
+
+- Added `NEURA_SLACK_REVIEW_CONTROL_ENABLED`, default `false`, as a separate gate beyond the existing intelligence and Slack control flags.
+- Added exact Slack command forms `complete review:<item-id>` and `dismiss review:<item-id>` after the optional `/neura` wrapper. Free-form phrasing and non-`/neura` slash forms such as `/complete review:todo-1` still fall through to normal Slack handling.
+- Review hardening rejects bare `neura complete review:<item-id>` and `neura dismiss review:<item-id>` forms; only the exact command or slash-wrapped `/neura` command is accepted.
+- Disabled review-item controls return before touching the review store, even when a to-do repository is present in the flow context.
+- Enabled review-item controls require the existing Slack control gates, an allowed mapped Slack identity, and an active Neura user resolved from Slack identity.
+- The commands reuse the existing `TodoRepository.complete` and `TodoRepository.dismiss` methods with `owner_user_id=authorized_user.user_id` and `actor_user_id=authorized_user.user_id`. No new repository write path was introduced.
+- Slack responses are control metadata only: completed, dismissed, not found, disabled, not configured, or temporarily unavailable. They intentionally omit item ids, item titles, notes, source contents, source refs, prompts, commands, local paths, credential/API tokens, provider internals, implementation names, and raw exception details.
+- Public Slack `help` remains non-advertising for mutating review commands. The Review Queue panel lists the command templates only when review-item controls are enabled.
+- Focused regressions cover parser strictness, default-off no-repository-access behavior, owner-scoped complete and dismiss calls, not-found/unavailable non-leak behavior, review-queue enabled templates, public-help hiding, and default-off config.
+- Mencius' parallel review found the bare `neura` prefix grammar issue; the fix and follow-up review passed before commit.
+
 ## Source Health Metadata Slice
 
 - Add a grouped 30-day source-activity summary for `ingest_events` that selects only source key, status counts, and timestamps.
@@ -629,6 +647,7 @@ Parallel subagent review is required before PR:
 - Slack Memory Credential Control review completed by Goodall. Initial help-surface and grammar findings were addressed before commit.
 - Slack Memory Credential Control follow-up review completed by Goodall with no findings.
 - Slack Admin Controls Inventory review completed by Parfit. Initial public-help and slash-grammar findings were addressed, and follow-up review passed with no findings.
+- Slack Review Item Control review completed by Mencius. Initial bare-prefix grammar finding was addressed, and follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

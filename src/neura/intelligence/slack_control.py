@@ -40,6 +40,7 @@ AutomationActionCommand = Literal["run", "pause", "resume"]
 ScheduleActionCommand = Literal["run"]
 SourceRefreshActionCommand = Literal["refresh", "sync"]
 MemoryCredentialActionCommand = Literal["status", "revoke"]
+ReviewActionCommand = Literal["complete", "dismiss"]
 ControlCommand = Literal[
     "status",
     "sources",
@@ -77,6 +78,11 @@ _SOURCE_REFRESH_ALL_RE = re.compile(
     r"^(?P<action>refresh|sync)\s+(?:all\s+)?sources$",
     re.I,
 )
+_REVIEW_ACTION_RE = re.compile(
+    r"^(?P<action>complete|dismiss)\s+review\s*:\s*"
+    r"(?P<review_item_id>[A-Za-z0-9][A-Za-z0-9:_-]{0,127})$",
+    re.I,
+)
 _MEMORY_CREDENTIAL_STATUS_RE = re.compile(
     r"^memory\s+credentials$",
     re.I,
@@ -97,6 +103,8 @@ _PUBLIC_HELP_HIDDEN_COMMANDS = frozenset(
         "run schedule:<key>",
         "pause automation:<id>",
         "resume automation:<id>",
+        "complete review:<item-id>",
+        "dismiss review:<item-id>",
     }
 )
 _COMMAND_ALIASES: dict[str, ControlCommand] = {
@@ -202,6 +210,14 @@ class ParsedMemoryCredentialAction:
     """A strict memory credential command parsed before chat fallback."""
 
     action: MemoryCredentialActionCommand
+
+
+@dataclass(frozen=True)
+class ParsedReviewAction:
+    """A strict review-item action parsed before chat fallback."""
+
+    action: ReviewActionCommand
+    review_item_id: str
 
 
 @dataclass(frozen=True)
@@ -331,6 +347,31 @@ def parse_memory_credential_action(text: str) -> ParsedMemoryCredentialAction | 
     if _MEMORY_CREDENTIAL_REVOKE_RE.fullmatch(cleaned):
         return ParsedMemoryCredentialAction(action="revoke")
     return None
+
+
+def parse_review_action(text: str) -> ParsedReviewAction | None:
+    """Parse exact owner-scoped review item action commands."""
+
+    cleaned = _clean_command_text(text)
+    slash_wrapped = False
+    if cleaned.startswith("/"):
+        slash_wrapped = True
+        cleaned = cleaned[1:].strip()
+        if not cleaned.lower().startswith("neura "):
+            return None
+    if slash_wrapped and cleaned.lower().startswith("neura "):
+        cleaned = cleaned[6:].strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    match = _REVIEW_ACTION_RE.fullmatch(cleaned)
+    if not match:
+        return None
+    action = match.group("action").lower()
+    if action not in {"complete", "dismiss"}:
+        return None
+    return ParsedReviewAction(
+        action=cast(ReviewActionCommand, action),
+        review_item_id=match.group("review_item_id"),
+    )
 
 
 def parse_admin_controls(text: str) -> ParsedAdminControls | None:
@@ -540,6 +581,8 @@ def render_brief_activity_response(snapshot: BriefActivitySnapshot) -> str:
 def render_review_queue_response(
     snapshot: ReviewQueueSnapshot,
     status: IntelligenceStatus,
+    *,
+    review_control_enabled: bool = False,
 ) -> str:
     lines = ["*Neura review queue*", *_capability_lines(status, {"review_queue"})]
     lines.extend(["", "*Owned review metadata*"])
@@ -565,6 +608,17 @@ def render_review_queue_response(
     if snapshot.unavailable:
         labels = ", ".join(_review_store_label(store) for store in snapshot.unavailable)
         lines.extend(["", f"- Unavailable: {labels}."])
+    lines.extend(["", "*Review controls*"])
+    if review_control_enabled:
+        lines.extend(
+            [
+                "- Review item controls: on",
+                "- `complete review:<item-id>`",
+                "- `dismiss review:<item-id>`",
+            ]
+        )
+    else:
+        lines.append("- Review item controls: off")
     lines.extend(
         [
             "",
@@ -575,6 +629,32 @@ def render_review_queue_response(
             "- Automation review gates can add review work, but they do not change item ownership.",
             "- Review output is metadata-only; item titles, notes, source contents, prompts, "
             "commands, paths, and secrets stay hidden.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def render_review_action_response(*, status: str) -> str:
+    lines = ["*Neura review control*"]
+    if status == "disabled":
+        lines.append("- Review item controls are not enabled in this environment.")
+    elif status == "not_configured":
+        lines.append("- Review item storage is not configured in this environment.")
+    elif status == "not_found":
+        lines.append("- Review item was not found for your Neura user.")
+    elif status == "unavailable":
+        lines.append("- Review item control is temporarily unavailable.")
+    elif status == "completed":
+        lines.append("- Review item completed.")
+    elif status == "dismissed":
+        lines.append("- Review item dismissed.")
+    else:
+        lines.append("- Review item control state is unavailable.")
+    lines.extend(
+        [
+            "",
+            "- Output is control metadata only; item titles, notes, source contents, "
+            "prompts, paths, and secrets stay hidden.",
         ]
     )
     return "\n".join(lines)
