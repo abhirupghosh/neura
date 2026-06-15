@@ -10,6 +10,7 @@ import {
   ClipboardList,
   Database,
   Network,
+  Play,
   type LucideIcon,
   RefreshCcw,
   Send,
@@ -29,6 +30,7 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  controlKnowledgeAutomation,
   isKnowledgeDisabled,
   KnowledgeApiError,
   queryKnowledgeMemory,
@@ -39,6 +41,8 @@ import {
   readKnowledgeSources,
   readKnowledgeStatus,
   type ActivityItemResponse,
+  type AutomationControlAction,
+  type AutomationControlResponse,
   type DataSurfaceResponse,
   type KnowledgeReviewQueueResponse,
   type KnowledgeScheduleReconciliationResponse,
@@ -61,6 +65,11 @@ type SourceRefreshState =
   | { status: "ready"; result: SourceRefreshResponse }
   | { status: "error"; message: string };
 
+type AutomationControlState =
+  | { status: "loading"; action: AutomationControlAction }
+  | { status: "ready"; result: AutomationControlResponse }
+  | { status: "error"; message: string };
+
 const UNAVAILABLE_METADATA_LABELS: Record<string, string> = {
   automation_registry: "Automation registry",
   automation_runs: "Automation activity",
@@ -76,6 +85,9 @@ export default function IntelligencePage() {
   });
   const [sourceRefreshState, setSourceRefreshState] = useState<
     Record<string, SourceRefreshState | undefined>
+  >({});
+  const [automationControlState, setAutomationControlState] = useState<
+    Record<string, AutomationControlState | undefined>
   >({});
   const statusQuery = useSWR("knowledge-status", readKnowledgeStatus);
   const sourcesQuery = useSWR("knowledge-sources", readKnowledgeSources);
@@ -93,6 +105,9 @@ export default function IntelligencePage() {
   const canRefreshSources =
     statusQuery.data?.flags.automations === true &&
     statusQuery.data?.flags.source_refresh === true;
+  const canControlAutomations =
+    statusQuery.data?.flags.automations === true &&
+    statusQuery.data?.flags.automation_control === true;
   const canLoadSchedules = statusQuery.data?.flags.schedule_reconciliation === true;
   const schedulesQuery = useSWR(
     canLoadSchedules ? "knowledge-schedules" : null,
@@ -135,6 +150,31 @@ export default function IntelligencePage() {
       setSourceRefreshState((current) => ({
         ...current,
         [sourceKey]: { status: "error", message: sourceRefreshErrorMessage(error) },
+      }));
+    }
+  }
+
+  async function handleAutomationControl(
+    automationId: string,
+    action: AutomationControlAction,
+  ) {
+    setAutomationControlState((current) => ({
+      ...current,
+      [automationId]: { status: "loading", action },
+    }));
+    try {
+      const result = await controlKnowledgeAutomation(automationId, action);
+      setAutomationControlState((current) => ({
+        ...current,
+        [automationId]: { status: "ready", result },
+      }));
+    } catch (error) {
+      setAutomationControlState((current) => ({
+        ...current,
+        [automationId]: {
+          status: "error",
+          message: automationControlErrorMessage(error),
+        },
       }));
     }
   }
@@ -198,6 +238,9 @@ export default function IntelligencePage() {
         schedules={schedulesQuery.data}
         isLoading={schedulesQuery.isLoading}
         error={schedulesQuery.error}
+        canControlAutomations={canControlAutomations}
+        controlState={automationControlState}
+        onControl={handleAutomationControl}
       />
     </div>
   );
@@ -722,11 +765,17 @@ function ScheduleOwnershipPanel({
   schedules,
   isLoading,
   error,
+  canControlAutomations,
+  controlState,
+  onControl,
 }: {
   enabled: boolean;
   schedules?: KnowledgeScheduleReconciliationResponse;
   isLoading: boolean;
   error: unknown;
+  canControlAutomations: boolean;
+  controlState: Record<string, AutomationControlState | undefined>;
+  onControl: (automationId: string, action: AutomationControlAction) => void;
 }) {
   return (
     <section className="rounded-md border bg-card" data-testid="schedule-ownership-panel">
@@ -744,7 +793,12 @@ function ScheduleOwnershipPanel({
       ) : error ? (
         <PanelError message={scheduleErrorMessage(error)} />
       ) : schedules?.items.length ? (
-        <ScheduleOwnershipTable items={schedules.items} />
+        <ScheduleOwnershipTable
+          items={schedules.items}
+          canControlAutomations={canControlAutomations}
+          controlState={controlState}
+          onControl={onControl}
+        />
       ) : (
         <div className="p-4 text-sm text-muted-foreground">
           No schedule ownership metadata is visible.
@@ -759,7 +813,17 @@ function ScheduleOwnershipPanel({
   );
 }
 
-function ScheduleOwnershipTable({ items }: { items: ScheduleOwnershipItemResponse[] }) {
+function ScheduleOwnershipTable({
+  items,
+  canControlAutomations,
+  controlState,
+  onControl,
+}: {
+  items: ScheduleOwnershipItemResponse[];
+  canControlAutomations: boolean;
+  controlState: Record<string, AutomationControlState | undefined>;
+  onControl: (automationId: string, action: AutomationControlAction) => void;
+}) {
   return (
     <Table>
       <TableHeader>
@@ -782,7 +846,12 @@ function ScheduleOwnershipTable({ items }: { items: ScheduleOwnershipItemRespons
               <StatusBadge status={item.ownership_status} dot />
             </TableCell>
             <TableCell className="whitespace-normal text-sm">
-              {scheduleControlLabel(item)}
+              <ScheduleAutomationControl
+                item={item}
+                enabled={canControlAutomations}
+                state={automationControlStateForItem(item, controlState)}
+                onControl={onControl}
+              />
             </TableCell>
             <TableCell className="whitespace-normal text-sm">
               {item.source_labels.length ? item.source_labels.join(", ") : "General"}
@@ -794,6 +863,42 @@ function ScheduleOwnershipTable({ items }: { items: ScheduleOwnershipItemRespons
         ))}
       </TableBody>
     </Table>
+  );
+}
+
+function ScheduleAutomationControl({
+  item,
+  enabled,
+  state,
+  onControl,
+}: {
+  item: ScheduleOwnershipItemResponse;
+  enabled: boolean;
+  state?: AutomationControlState;
+  onControl: (automationId: string, action: AutomationControlAction) => void;
+}) {
+  const automationId = controllableAutomationId(item);
+  const canRun = Boolean(enabled && automationId);
+  if (!automationId) {
+    return <span className="text-muted-foreground">{scheduleControlLabel(item)}</span>;
+  }
+  return (
+    <div className="space-y-2">
+      <div className="text-xs text-muted-foreground">{scheduleControlLabel(item)}</div>
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={!canRun || state?.status === "loading"}
+        onClick={() => onControl(automationId, "run")}
+      >
+        <Play className="mr-2 size-4" />
+        Run
+      </Button>
+      <div className="text-xs text-muted-foreground">
+        {automationControlLabel(enabled, state)}
+      </div>
+    </div>
   );
 }
 
@@ -898,8 +1003,7 @@ function sourceRefreshControlLabel(
 
 function sourceRefreshResultLabel(result: SourceRefreshResponse): string {
   if (result.status === "queued") {
-    const runLabel = result.run_id ? `Run ${result.run_id}` : "Run created";
-    return result.enqueued ? `${runLabel} queued` : `${runLabel} created`;
+    return result.enqueued ? "Refresh queued" : "Refresh created";
   }
   const labels: Record<SourceRefreshResponse["status"], string> = {
     queued: "Refresh queued",
@@ -924,9 +1028,61 @@ function sourceRefreshErrorMessage(error: unknown): string {
   return "Refresh not queued";
 }
 
+function controllableAutomationId(
+  item: ScheduleOwnershipItemResponse,
+): string | undefined {
+  if (item.control_status !== "controllable") return undefined;
+  return item.neura_automation_ids[0];
+}
+
+function automationControlStateForItem(
+  item: ScheduleOwnershipItemResponse,
+  state: Record<string, AutomationControlState | undefined>,
+): AutomationControlState | undefined {
+  const automationId = controllableAutomationId(item);
+  return automationId ? state[automationId] : undefined;
+}
+
+function automationControlLabel(
+  enabled: boolean,
+  state?: AutomationControlState,
+): string {
+  if (state?.status === "loading") return "Queueing run...";
+  if (state?.status === "error") return state.message;
+  if (state?.status === "ready") return automationControlResultLabel(state.result);
+  return enabled ? "Ready to run" : "Controls off";
+}
+
+function automationControlResultLabel(result: AutomationControlResponse): string {
+  if (result.status === "queued") {
+    return result.enqueued ? "Run queued" : "Run created";
+  }
+  const labels: Record<AutomationControlResponse["status"], string> = {
+    queued: "Run queued",
+    updated: "Automation updated",
+    not_configured: "Controls not configured",
+    not_found: "Automation not found",
+    not_authorized: "Not authorized",
+    unavailable: "Temporarily unavailable",
+  };
+  return labels[result.status];
+}
+
+function automationControlErrorMessage(error: unknown): string {
+  if (error instanceof KnowledgeApiError) {
+    if (error.status === 401 || error.status === 403) return "Not authorized";
+    if (error.status === 503) return "Controls unavailable";
+    return "Command not queued";
+  }
+  if (error instanceof Error && error.message === "Failed to fetch") {
+    return "Controls unavailable";
+  }
+  return "Command not queued";
+}
+
 function scheduleControlLabel(item: ScheduleOwnershipItemResponse): string {
-  if (item.control_status === "controllable" && item.neura_automation_ids[0]) {
-    return `automation:${item.neura_automation_ids[0]}`;
+  if (item.control_status === "controllable") {
+    return "Managed by Neura";
   }
   const labels: Record<string, string> = {
     visible_only: "Not controllable yet",

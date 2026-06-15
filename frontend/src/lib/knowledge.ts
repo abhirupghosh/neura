@@ -97,6 +97,24 @@ export interface SourceRefreshResponse {
   enqueued: boolean | null;
 }
 
+export type AutomationControlAction = "run";
+
+export type AutomationControlStatus =
+  | "queued"
+  | "updated"
+  | "not_configured"
+  | "not_found"
+  | "not_authorized"
+  | "unavailable";
+
+export interface AutomationControlResponse {
+  status: AutomationControlStatus;
+  action: AutomationControlAction;
+  automation_id: string;
+  run_id: string | null;
+  enqueued: boolean | null;
+}
+
 export interface ActivityItemResponse {
   key: string;
   kind: "source_event" | "automation_run";
@@ -237,6 +255,19 @@ export function refreshKnowledgeSource(
   return knowledgeFetch<SourceRefreshResponse>(`/sources/${sourceKey}/refresh`, {
     method: "POST",
   });
+}
+
+export function controlKnowledgeAutomation(
+  automationId: string,
+  action: AutomationControlAction,
+): Promise<AutomationControlResponse> {
+  return knowledgeFetch<AutomationControlResponse>(
+    `/automations/${encodeURIComponent(automationId)}/control`,
+    {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    },
+  );
 }
 
 export function readKnowledgeActivity(

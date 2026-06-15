@@ -6,11 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import IntelligencePage, { unavailableMetadataMessage } from "./page";
 import {
   KnowledgeApiError,
+  controlKnowledgeAutomation,
   queryKnowledgeMemory,
   refreshKnowledgeSource,
 } from "@/lib/knowledge";
 
 const knowledgeMocks = vi.hoisted(() => ({
+  controlKnowledgeAutomation: vi.fn(),
   queryKnowledgeMemory: vi.fn(),
   readKnowledgeActivity: vi.fn(),
   readKnowledgeReview: vi.fn(),
@@ -24,6 +26,7 @@ vi.mock("@/lib/knowledge", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/knowledge")>();
   return {
     ...actual,
+    controlKnowledgeAutomation: knowledgeMocks.controlKnowledgeAutomation,
     queryKnowledgeMemory: knowledgeMocks.queryKnowledgeMemory,
     readKnowledgeActivity: knowledgeMocks.readKnowledgeActivity,
     readKnowledgeReview: knowledgeMocks.readKnowledgeReview,
@@ -43,6 +46,7 @@ const statusResponse = {
   generated_at: "2026-06-15T11:00:00Z",
   flags: {
     automations: true,
+    automation_control: true,
     memory_query: false,
     schedule_reconciliation: true,
     source_refresh: true,
@@ -173,6 +177,7 @@ const reviewResponse = {
 };
 
 const useSWRMock = vi.mocked(useSWR);
+const controlKnowledgeAutomationMock = vi.mocked(controlKnowledgeAutomation);
 const queryKnowledgeMemoryMock = vi.mocked(queryKnowledgeMemory);
 const refreshKnowledgeSourceMock = vi.mocked(refreshKnowledgeSource);
 
@@ -243,7 +248,8 @@ describe("IntelligencePage", () => {
     expect(container.textContent).toContain("Overdue");
     expect(container.textContent).toContain("Schedule Ownership");
     expect(container.textContent).toContain("GitHub PR comment ingest");
-    expect(container.textContent).toContain("automation:auto-github-source");
+    expect(container.textContent).toContain("Managed by Neura");
+    expect(container.textContent).not.toContain("automation:auto-github-source");
     expect(container.textContent).toContain("Circleback incremental import");
     expect(container.textContent).toContain("Not controllable yet");
     expect(container.textContent).toContain("Memory answers are currently unavailable.");
@@ -288,7 +294,8 @@ describe("IntelligencePage", () => {
     });
 
     expect(refreshKnowledgeSourceMock).toHaveBeenCalledWith("slack");
-    expect(container.textContent).toContain("Run run-slack-refresh queued");
+    expect(container.textContent).toContain("Refresh queued");
+    expect(container.textContent).not.toContain("run-slack-refresh");
     expect(container.textContent).not.toContain("auto-slack-refresh");
     expect(container.textContent).not.toContain("Hermes");
     expect(container.textContent).not.toContain("Gbrain");
@@ -350,6 +357,107 @@ describe("IntelligencePage", () => {
 
     await act(async () => {
       refreshButton!.click();
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain("Controls unavailable");
+    expect(container.textContent).not.toContain("Hermes");
+    expect(container.textContent).not.toContain("TOKEN");
+    expect(container.textContent).not.toContain("/home/abhirup");
+  });
+
+  it("queues schedule automation runs through the Neura web control surface", async () => {
+    controlKnowledgeAutomationMock.mockResolvedValue({
+      status: "queued",
+      action: "run",
+      automation_id: "auto-github-source",
+      run_id: "run-auto-source",
+      enqueued: true,
+    });
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    expect(container.textContent).toContain("Ready to run");
+    expect(container.textContent).toContain("Managed by Neura");
+    expect(container.textContent).not.toContain("automation:auto-github-source");
+    const runButton = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent?.includes("Run"),
+    );
+    expect(runButton).not.toBeNull();
+
+    await act(async () => {
+      runButton!.click();
+      await Promise.resolve();
+    });
+
+    expect(controlKnowledgeAutomationMock).toHaveBeenCalledWith(
+      "auto-github-source",
+      "run",
+    );
+    expect(container.textContent).toContain("Run queued");
+    expect(container.textContent).not.toContain("run-auto-source");
+    expect(container.textContent).not.toContain("Hermes");
+    expect(container.textContent).not.toContain("Gbrain");
+  });
+
+  it("keeps schedule automation controls disabled when the control flag is off", async () => {
+    useSWRMock.mockImplementation((key: unknown) => {
+      if (key === null) {
+        return { data: undefined, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-status") {
+        return {
+          data: {
+            ...statusResponse,
+            flags: { ...statusResponse.flags, automation_control: false },
+          },
+          isLoading: false,
+        } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-sources") {
+        return { data: sourcesResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-schedules") {
+        return { data: schedulesResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-review") {
+        return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      return { data: activityResponse, isLoading: false } as ReturnType<typeof useSWR>;
+    });
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    const runButton = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent?.includes("Run"),
+    );
+    expect(runButton).not.toBeNull();
+    expect(runButton!.hasAttribute("disabled")).toBe(true);
+    expect(container.textContent).toContain("Controls off");
+    runButton!.click();
+    expect(controlKnowledgeAutomationMock).not.toHaveBeenCalled();
+  });
+
+  it("shows sanitized schedule automation control errors", async () => {
+    controlKnowledgeAutomationMock.mockRejectedValue(
+      new KnowledgeApiError(503, "Hermes TOKEN /home/abhirup/private"),
+    );
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    const runButton = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent?.includes("Run"),
+    );
+    expect(runButton).not.toBeNull();
+
+    await act(async () => {
+      runButton!.click();
       await Promise.resolve();
     });
 

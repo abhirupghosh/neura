@@ -93,6 +93,17 @@ def test_knowledge_source_refresh_disabled_by_default() -> None:
     assert response.json()["detail"] == "Source refresh is disabled"
 
 
+def test_knowledge_automation_control_disabled_by_default() -> None:
+    response = _client().post(
+        "/api/knowledge/automations/auto-1/control",
+        headers=AUTH_HEADER,
+        json={"action": "run"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Automation control is disabled"
+
+
 def test_knowledge_schedules_reconciles_metadata_without_content_leak(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -851,6 +862,215 @@ def test_knowledge_source_refresh_queues_admin_metadata_without_content_leak(
         "source_key": "github",
         "automation_id": "auto-github-refresh",
         "run_id": "run-github-refresh",
+        "enqueued": True,
+    }
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "must-not-surface",
+        "/home/abhirup",
+        "prompt",
+        "workdir",
+    )
+    for term in forbidden:
+        assert term not in response.text
+
+
+def test_knowledge_automation_control_controls_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client().post(
+        "/api/knowledge/automations/auto-1/control",
+        headers=_signed_auth_headers(role="admin"),
+        json={"action": "run"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Automation controls are disabled"
+
+
+def test_knowledge_automation_control_requires_per_user_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_AUTOMATION_CONTROL_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client().post(
+        "/api/knowledge/automations/auto-1/control",
+        headers=AUTH_HEADER,
+        json={"action": "run"},
+    )
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Not authenticated"
+
+
+def test_knowledge_automation_control_rejects_unknown_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_AUTOMATION_CONTROL_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client().post(
+        "/api/knowledge/automations/auto-1/control",
+        headers=_signed_auth_headers(role="admin"),
+        json={"action": "delete"},
+    )
+
+    assert response.status_code == 422
+
+
+def test_knowledge_automation_control_rejects_pause_until_web_ui_supports_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_AUTOMATION_CONTROL_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client().post(
+        "/api/knowledge/automations/auto-1/control",
+        headers=_signed_auth_headers(role="admin"),
+        json={"action": "pause"},
+    )
+
+    assert response.status_code == 422
+
+
+def test_knowledge_automation_control_reports_not_authorized_without_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeAutomationRepo:
+        def __init__(self) -> None:
+            self.get_calls: list[str] = []
+
+        async def get(self, automation_id: str) -> dict[str, object]:
+            self.get_calls.append(automation_id)
+            return {
+                "id": automation_id,
+                "scope": "org",
+                "owner_user_id": "owner-1",
+                "inputs": {"prompt": "must-not-surface"},
+            }
+
+    class FailingRunRepo:
+        async def create(self, **_: object) -> dict[str, str]:
+            raise AssertionError("unauthorized caller should not create automation runs")
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_AUTOMATION_CONTROL_ENABLED", "true")
+    get_settings.cache_clear()
+    repo = FakeAutomationRepo()
+    ctx = SimpleNamespace(
+        automation_repo=repo,
+        automation_run_repo=FailingRunRepo(),
+        queue_manager=object(),
+    )
+
+    response = _client(ctx).post(
+        "/api/knowledge/automations/auto-1/control",
+        headers=_signed_auth_headers("viewer-1"),
+        json={"action": "run"},
+    )
+
+    assert response.status_code == 200
+    assert repo.get_calls == ["auto-1"]
+    assert response.json() == {
+        "status": "not_authorized",
+        "action": "run",
+        "automation_id": "auto-1",
+        "run_id": None,
+        "enqueued": None,
+    }
+    assert "must-not-surface" not in response.text
+
+
+def test_knowledge_automation_control_queues_admin_metadata_without_content_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeAutomationRepo:
+        def __init__(self) -> None:
+            self.get_calls: list[str] = []
+
+        async def get(self, automation_id: str) -> dict[str, object]:
+            self.get_calls.append(automation_id)
+            return {
+                "id": automation_id,
+                "scope": "org",
+                "owner_user_id": "owner-1",
+                "inputs": {
+                    "prompt": "Hermes Gbrain TOKEN must-not-surface",
+                    "workdir": "/home/abhirup/private",
+                },
+            }
+
+    class FakeAutomationRunRepo:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        async def create(
+            self,
+            *,
+            automation_id: str,
+            scheduled_for: datetime,
+            inputs_resolved: dict,
+        ) -> dict[str, str]:
+            self.calls.append(
+                {
+                    "automation_id": automation_id,
+                    "scheduled_for": scheduled_for,
+                    "inputs_resolved": inputs_resolved,
+                }
+            )
+            return {"id": "run-auto-1"}
+
+    class FakeQueueManager:
+        def __init__(self) -> None:
+            self.run_ids: list[str] = []
+
+        async def enqueue_automation_run(self, run_id: str) -> None:
+            self.run_ids.append(run_id)
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_AUTOMATION_CONTROL_ENABLED", "true")
+    get_settings.cache_clear()
+    repo = FakeAutomationRepo()
+    run_repo = FakeAutomationRunRepo()
+    queue_manager = FakeQueueManager()
+    ctx = SimpleNamespace(
+        automation_repo=repo,
+        automation_run_repo=run_repo,
+        queue_manager=queue_manager,
+    )
+
+    response = _client(ctx).post(
+        "/api/knowledge/automations/auto-1/control",
+        headers=_signed_auth_headers("admin-1", role="admin"),
+        json={"action": "run"},
+    )
+
+    assert response.status_code == 200
+    assert repo.get_calls == ["auto-1"]
+    assert len(run_repo.calls) == 1
+    assert run_repo.calls[0]["automation_id"] == "auto-1"
+    assert isinstance(run_repo.calls[0]["scheduled_for"], datetime)
+    assert run_repo.calls[0]["inputs_resolved"]["prompt"].startswith("Hermes")
+    assert queue_manager.run_ids == ["run-auto-1"]
+    assert response.json() == {
+        "status": "queued",
+        "action": "run",
+        "automation_id": "auto-1",
+        "run_id": "run-auto-1",
         "enqueued": True,
     }
     forbidden = (

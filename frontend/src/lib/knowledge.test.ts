@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   KnowledgeApiError,
+  controlKnowledgeAutomation,
   queryKnowledgeMemory,
   readKnowledgeActivity,
   readKnowledgeReview,
@@ -48,6 +49,15 @@ describe("knowledge API client", () => {
     await refreshKnowledgeSource("github");
     expect(lastFetchCall().url).toBe("/api/proxy/knowledge/sources/github/refresh");
     expect(lastFetchCall().init?.method).toBe("POST");
+
+    await controlKnowledgeAutomation("auto:source-1", "run");
+    expect(lastFetchCall().url).toBe(
+      "/api/proxy/knowledge/automations/auto%3Asource-1/control",
+    );
+    expect(lastFetchCall().init?.method).toBe("POST");
+    expect(JSON.parse(String(lastFetchCall().init?.body))).toEqual({
+      action: "run",
+    });
   });
 
   it("throws a typed disabled error with backend detail", async () => {
