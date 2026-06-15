@@ -38,6 +38,7 @@ import {
   refreshAllKnowledgeSources,
   refreshKnowledgeSource,
   readKnowledgeActivity,
+  readKnowledgeBriefs,
   readKnowledgeConversations,
   readKnowledgeReasoning,
   readKnowledgeReview,
@@ -48,6 +49,7 @@ import {
   type AutomationControlAction,
   type AutomationControlResponse,
   type CapabilityStatus,
+  type KnowledgeBriefsResponse,
   type ConversationActivityItemResponse,
   type DataSurfaceResponse,
   type KnowledgeConversationsResponse,
@@ -91,6 +93,8 @@ const UNAVAILABLE_METADATA_LABELS: Record<string, string> = {
   source_events: "Source activity",
   conversation_memory: "Conversation memory",
   reasoning_activity: "Reasoning activity",
+  brief_deliveries: "Brief deliveries",
+  brief_runs: "Brief runs",
 };
 const SOURCE_REFRESH_KEYS = new Set(["github", "linear", "notion", "slack"]);
 
@@ -118,6 +122,7 @@ export default function IntelligencePage() {
   const reasoningQuery = useSWR("knowledge-reasoning", () =>
     readKnowledgeReasoning(8),
   );
+  const briefsQuery = useSWR("knowledge-briefs", () => readKnowledgeBriefs(8));
   const reviewQuery = useSWR("knowledge-review", readKnowledgeReview);
 
   const disabled =
@@ -126,6 +131,7 @@ export default function IntelligencePage() {
     isKnowledgeDisabled(activityQuery.error) &&
     isKnowledgeDisabled(conversationsQuery.error) &&
     isKnowledgeDisabled(reasoningQuery.error) &&
+    isKnowledgeDisabled(briefsQuery.error) &&
     isKnowledgeDisabled(reviewQuery.error);
   const memoryAnswerStatus = memoryCapabilityStatus(statusQuery.data);
   const canAskMemory =
@@ -283,6 +289,11 @@ export default function IntelligencePage() {
         reasoning={reasoningQuery.data}
         isLoading={reasoningQuery.isLoading}
         error={reasoningQuery.error}
+      />
+      <BriefActivityPanel
+        briefs={briefsQuery.data}
+        isLoading={briefsQuery.isLoading}
+        error={briefsQuery.error}
       />
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(360px,0.75fr)]">
         <DataMapPanel
@@ -884,6 +895,82 @@ function ReasoningActivityTable({
   );
 }
 
+function BriefActivityPanel({
+  briefs,
+  isLoading,
+  error,
+}: {
+  briefs?: KnowledgeBriefsResponse;
+  isLoading: boolean;
+  error: unknown;
+}) {
+  return (
+    <section className="rounded-md border bg-card" data-testid="brief-activity-panel">
+      <PanelHeader
+        icon={ClipboardList}
+        title="Briefs"
+        detail={briefs ? `${briefs.items.length} items` : "Owner metadata"}
+      />
+      {isLoading ? (
+        <LoadingRows rows={4} />
+      ) : error ? (
+        <PanelError message={errorMessage(error)} />
+      ) : briefs?.items.length ? (
+        <BriefActivityTable items={briefs.items} />
+      ) : (
+        <div className="p-4 text-sm text-muted-foreground">
+          No brief metadata is visible.
+        </div>
+      )}
+      {unavailableMetadataMessage(briefs?.unavailable) ? (
+        <div className="border-t px-4 py-3 text-xs text-muted-foreground">
+          {unavailableMetadataMessage(briefs?.unavailable)}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function BriefActivityTable({
+  items,
+}: {
+  items: KnowledgeBriefsResponse["items"];
+}) {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Brief</TableHead>
+          <TableHead>Status</TableHead>
+          <TableHead>Scope</TableHead>
+          <TableHead>Last Activity</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {items.map((item) => (
+          <TableRow key={item.key}>
+            <TableCell className="whitespace-normal">
+              <div className="font-medium">{item.label}</div>
+              <div className="text-xs text-muted-foreground">
+                {briefKindLabel(item.kind)}
+              </div>
+            </TableCell>
+            <TableCell>
+              <StatusBadge status={item.status} dot />
+            </TableCell>
+            <TableCell className="whitespace-normal text-sm">
+              {item.scope}
+            </TableCell>
+            <TableCell className="whitespace-normal text-sm">
+              {formatDateTime(item.occurred_at)}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
 function DataMapPanel({
   surfaces,
   isLoading,
@@ -1243,6 +1330,11 @@ function compactList(items: string[]): string {
 function conversationKindLabel(item: ConversationActivityItemResponse): string {
   if (item.kind === "slack_thread") return "Slack thread metadata";
   return "Chat metadata";
+}
+
+function briefKindLabel(kind: KnowledgeBriefsResponse["items"][number]["kind"]): string {
+  if (kind === "meeting_delivery") return "Delivery metadata";
+  return "Run metadata";
 }
 
 function isSourceRefreshKey(

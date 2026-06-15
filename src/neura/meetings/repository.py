@@ -340,6 +340,29 @@ class MeetingPreferenceRepository(BaseRepository):
             tenant_id=tenant_id,
         )
 
+    async def list_recent_brief_deliveries_for_user(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        """Return recent owner-scoped meeting brief delivery metadata."""
+
+        bounded_limit = max(1, min(int(limit), 50))
+        return await self._execute_scoped(
+            f"""
+            SELECT meeting_id, starts_at, delivered_at
+            FROM {self.DELIVERY_TABLE}
+            WHERE tenant_id = %s
+              AND user_id = %s
+            ORDER BY delivered_at DESC, meeting_id DESC
+            LIMIT %s
+            """,
+            (tenant_id, user_id, bounded_limit),
+            tenant_id=tenant_id,
+        )
+
     async def _execute_scoped(
         self,
         query: str,

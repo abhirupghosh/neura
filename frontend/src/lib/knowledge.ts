@@ -169,6 +169,22 @@ export interface KnowledgeReasoningResponse {
   unavailable: string[];
 }
 
+export interface BriefActivityItemResponse {
+  key: string;
+  kind: "meeting_delivery" | "automation_run";
+  label: string;
+  scope: CapabilityScope;
+  status: string;
+  occurred_at: string | null;
+  detail: string;
+}
+
+export interface KnowledgeBriefsResponse {
+  generated_at: string;
+  items: BriefActivityItemResponse[];
+  unavailable: string[];
+}
+
 export type ScheduleOwnershipStatus =
   | "matched"
   | "visible_only"
@@ -335,6 +351,12 @@ export function readKnowledgeReasoning(
 ): Promise<KnowledgeReasoningResponse> {
   return knowledgeFetch<KnowledgeReasoningResponse>(
     `/reasoning?${new URLSearchParams({ limit: String(limit) })}`,
+  );
+}
+
+export function readKnowledgeBriefs(limit = 10): Promise<KnowledgeBriefsResponse> {
+  return knowledgeFetch<KnowledgeBriefsResponse>(
+    `/briefs?${new URLSearchParams({ limit: String(limit) })}`,
   );
 }
 

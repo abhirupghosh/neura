@@ -100,6 +100,13 @@ def test_knowledge_reasoning_disabled_by_default() -> None:
     assert response.json()["detail"] == "Reasoning activity is disabled"
 
 
+def test_knowledge_briefs_disabled_by_default() -> None:
+    response = _client().get("/api/knowledge/briefs", headers=AUTH_HEADER)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Brief activity is disabled"
+
+
 def test_knowledge_source_refresh_disabled_by_default() -> None:
     response = _client().post("/api/knowledge/sources/github/refresh", headers=AUTH_HEADER)
 
@@ -458,6 +465,7 @@ def test_knowledge_status_returns_neura_native_inventory(
         graph_grounding_service=object(),
         conversation_repo=object(),
         llm_usage_repo=object(),
+        meeting_preferences_repo=object(),
         todo_repo=object(),
         automation_repo=object(),
         mcp_manager=object(),
@@ -479,11 +487,13 @@ def test_knowledge_status_returns_neura_native_inventory(
         "knowledge_graph",
         "conversation_memory",
         "reasoning_activity",
+        "brief_activity",
         "memory_answers",
         "automations",
     }
     capabilities = {capability["key"]: capability for capability in data["capabilities"]}
     assert capabilities["memory_answers"]["status"] == "disabled"
+    assert capabilities["brief_activity"]["scope"] == "workspace"
     assert {scope["scope"] for scope in data["scopes"]} == {
         "organization",
         "user",
@@ -496,6 +506,7 @@ def test_knowledge_status_returns_neura_native_inventory(
         "data",
         "conversations",
         "reasoning",
+        "briefs",
         "memory",
         "review",
         "automations",
@@ -558,6 +569,7 @@ def test_knowledge_status_returns_neura_native_inventory(
         "user_memory",
         "conversation_activity",
         "reasoning_activity",
+        "brief_activity",
         "review_queue",
         "automation_activity",
         "reasoning_context",
@@ -590,6 +602,17 @@ def test_knowledge_status_returns_neura_native_inventory(
         "controls": ["owner user", "metadata-only output", "internal details hidden"],
         "detail": (
             "Inference work is visible without exposing prompts or sensitive runtime details."
+        ),
+    }
+    assert data_surfaces["brief_activity"] == {
+        "key": "brief_activity",
+        "label": "Brief activity",
+        "scope": "workspace",
+        "records": ["delivery metadata", "brief run state", "brief timestamps"],
+        "receives": ["meeting brief deliveries", "daily brief runs", "scheduled briefs"],
+        "controls": ["owner user", "item-level scope", "brief contents hidden"],
+        "detail": (
+            "Briefs are visible as scoped metadata without exposing generated brief bodies."
         ),
     }
     assert data_surfaces["review_queue"] == {
@@ -941,6 +964,171 @@ def test_knowledge_reasoning_returns_owner_metadata_only(
         "provider_request_id",
         "prompt_tokens",
         "completion_tokens",
+    )
+    for term in forbidden:
+        assert term not in response.text
+
+
+def test_knowledge_briefs_returns_owner_metadata_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeBriefDeliveryRepo:
+        async def list_recent_brief_deliveries_for_user(
+            self,
+            *,
+            tenant_id: str,
+            user_id: str,
+            limit: int,
+        ) -> list[dict]:
+            assert tenant_id == "platform"
+            assert user_id == "user-1"
+            assert limit == 8
+            return [
+                {
+                    "meeting_id": "meeting-secret-id",
+                    "starts_at": "2026-06-15T11:00:00Z",
+                    "delivered_at": datetime(2026, 6, 15, 10, 45, tzinfo=UTC),
+                    "title": "Hermes/Gbrain TOKEN planning",
+                    "source_ref": "/home/abhirup/private",
+                }
+            ]
+
+    class FakeBriefRunRepo:
+        async def list_recent_activity(
+            self,
+            *,
+            owner_user_id: str | None = None,
+            limit: int = 10,
+        ) -> list[dict]:
+            assert owner_user_id == "user-1"
+            assert limit == 24
+            return [
+                {
+                    "id": "run-secret-id",
+                    "automation_id": "automation-secret-id",
+                    "automation_name": "Hermes provider brief TOKEN",
+                    "kind": "todo_daily_brief",
+                    "scope": "user",
+                    "status": "succeeded",
+                    "scheduled_for": "2026-06-15T07:30:00Z",
+                    "finished_at": "2026-06-15T07:31:00Z",
+                    "error": {"trace": "trace-secret"},
+                    "inputs_resolved": {"prompt": "/home/abhirup/private"},
+                },
+                {
+                    "id": "ignored-non-brief",
+                    "kind": "source_refresh",
+                    "scope": "org",
+                    "status": "succeeded",
+                    "finished_at": "2026-06-15T07:00:00Z",
+                },
+            ]
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client(
+        SimpleNamespace(
+            meeting_preferences_repo=FakeBriefDeliveryRepo(),
+            automation_run_repo=FakeBriefRunRepo(),
+        )
+    ).get(
+        "/api/knowledge/briefs?limit=8",
+        headers=_signed_auth_headers(),
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["unavailable"] == []
+    assert data["items"] == [
+        {
+            "key": "brief:25b2d5edc862",
+            "kind": "meeting_delivery",
+            "label": "Meeting brief",
+            "scope": "user",
+            "status": "delivered",
+            "occurred_at": "2026-06-15T10:45:00+00:00",
+            "detail": "A meeting brief was delivered to your Neura workspace.",
+        },
+        {
+            "key": "brief:68c184db82c6",
+            "kind": "automation_run",
+            "label": "Daily to-do brief",
+            "scope": "user",
+            "status": "succeeded",
+            "occurred_at": "2026-06-15T07:31:00Z",
+            "detail": "Brief automation metadata is visible without the brief body.",
+        },
+    ]
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "/home/abhirup",
+        "meeting-secret-id",
+        "run-secret-id",
+        "automation-secret-id",
+        "ignored-non-brief",
+        "trace-secret",
+        "source_refresh",
+        "prompt",
+        "inputs_resolved",
+    )
+    for term in forbidden:
+        assert term not in response.text
+
+
+def test_knowledge_briefs_reports_partial_unavailable_and_org_run_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeBriefRunRepo:
+        async def list_recent_activity(
+            self,
+            *,
+            owner_user_id: str | None = None,
+            limit: int = 10,
+        ) -> list[dict]:
+            assert owner_user_id == "user-1"
+            assert limit == 12
+            return [
+                {
+                    "id": "digest-run-secret-id",
+                    "automation_name": "Hermes Gbrain TOKEN digest",
+                    "kind": "notion_daily_digest",
+                    "scope": "organization",
+                    "status": "succeeded",
+                    "finished_at": "2026-06-15T06:15:00Z",
+                    "inputs_resolved": {"prompt": "/home/abhirup/private"},
+                }
+            ]
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace(automation_run_repo=FakeBriefRunRepo())).get(
+        "/api/knowledge/briefs?limit=4",
+        headers=_signed_auth_headers(),
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["unavailable"] == ["brief_deliveries"]
+    assert len(data["items"]) == 1
+    item = data["items"][0]
+    assert item["key"].startswith("brief:")
+    assert item["kind"] == "automation_run"
+    assert item["label"] == "Knowledge digest"
+    assert item["scope"] == "organization"
+    assert item["status"] == "succeeded"
+    assert item["occurred_at"] == "2026-06-15T06:15:00Z"
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "/home/abhirup",
+        "digest-run-secret-id",
+        "prompt",
+        "inputs_resolved",
     )
     for term in forbidden:
         assert term not in response.text

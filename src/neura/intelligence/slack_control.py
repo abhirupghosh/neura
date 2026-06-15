@@ -8,6 +8,7 @@ from typing import Literal, cast
 
 from neura.intelligence.activity import ActivitySnapshot
 from neura.intelligence.automation_control import AutomationControlResult
+from neura.intelligence.brief_activity import BriefActivitySnapshot
 from neura.intelligence.conversation_activity import ConversationActivitySnapshot
 from neura.intelligence.memory_query import MemoryQueryResult
 from neura.intelligence.reasoning_activity import ReasoningActivitySnapshot
@@ -44,6 +45,7 @@ ControlCommand = Literal[
     "data",
     "conversations",
     "reasoning",
+    "briefs",
     "memory",
     "review",
     "automations",
@@ -102,6 +104,10 @@ _COMMAND_ALIASES: dict[str, ControlCommand] = {
     "reasoning activity": "reasoning",
     "inference": "reasoning",
     "inference activity": "reasoning",
+    "briefs": "briefs",
+    "brief activity": "briefs",
+    "daily briefs": "briefs",
+    "brief status": "briefs",
     "memory": "memory",
     "memory status": "memory",
     "review": "review",
@@ -279,6 +285,8 @@ def render_control_response(command: ControlCommand, status: IntelligenceStatus)
         return _render_conversations_status(status)
     if command == "reasoning":
         return _render_reasoning_status(status)
+    if command == "briefs":
+        return _render_briefs_status(status)
     if command == "memory":
         return _render_memory(status)
     if command == "review":
@@ -396,6 +404,29 @@ def render_reasoning_activity_response(snapshot: ReasoningActivitySnapshot) -> s
             "",
             "- Output is metadata-only; prompts, internal request details, "
             "sensitive runtime details, paths, and secrets stay hidden.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def render_brief_activity_response(snapshot: BriefActivitySnapshot) -> str:
+    lines = ["*Neura briefs*"]
+    if snapshot.items:
+        for item in snapshot.items[:10]:
+            when = f" at {item.occurred_at}" if item.occurred_at else ""
+            lines.append(
+                f"- {item.label}: {_status_label(item.status)}{when} ({item.scope}; {item.detail})"
+            )
+    else:
+        lines.append("- No brief metadata is visible for your Neura user.")
+    if snapshot.unavailable:
+        labels = ", ".join(_brief_store_label(store) for store in snapshot.unavailable)
+        lines.extend(["", f"- Unavailable: {labels}."])
+    lines.extend(
+        [
+            "",
+            "- Output is metadata-only; brief contents, meeting titles, run details, "
+            "prompts, paths, and secrets stay hidden.",
         ]
     )
     return "\n".join(lines)
@@ -595,7 +626,8 @@ def _render_status(status: IntelligenceStatus) -> str:
             *capability_lines,
             "",
             "Use `sources`, `activity`, `data`, `memory`, `review`, `reasoning`, "
-            "`automations`, `conversations`, `schedules`, or `help` for more detail.",
+            "`briefs`, `automations`, `conversations`, `schedules`, or `help` "
+            "for more detail.",
         ]
     )
 
@@ -643,6 +675,21 @@ def _render_reasoning_status(status: IntelligenceStatus) -> str:
             "- Recent inference metadata stays keyed to your Neura identity.",
             "- Prompts, internal request details, sensitive runtime details, paths, "
             "and secrets stay hidden.",
+        ]
+    )
+
+
+def _render_briefs_status(status: IntelligenceStatus) -> str:
+    keys = {"brief_activity", "review_queue", "automations"}
+    return "\n".join(
+        [
+            "*Neura briefs*",
+            *_capability_lines(status, keys),
+            "",
+            "*Scope*",
+            "- Meeting brief delivery metadata stays owner-scoped.",
+            "- Organization-visible brief automation metadata stays marked with item-level scope.",
+            "- Meeting titles, source excerpts, prompts, paths, and secrets stay hidden.",
         ]
     )
 
@@ -858,6 +905,14 @@ def _reasoning_store_label(store: str) -> str:
         "reasoning_activity": "reasoning activity",
     }
     return labels.get(store, "reasoning metadata")
+
+
+def _brief_store_label(store: str) -> str:
+    labels = {
+        "brief_deliveries": "brief deliveries",
+        "brief_runs": "brief runs",
+    }
+    return labels.get(store, "brief metadata")
 
 
 def _review_store_label(store: str) -> str:

@@ -16,6 +16,7 @@ from neura.intelligence.automation_control import (
     AutomationControlResult,
     execute_automation_control,
 )
+from neura.intelligence.brief_activity import build_brief_activity_snapshot
 from neura.intelligence.conversation_activity import (
     build_conversation_activity_snapshot,
 )
@@ -178,6 +179,22 @@ class ReasoningActivityItemResponse(BaseModel):
 class KnowledgeReasoningResponse(BaseModel):
     generated_at: datetime
     items: list[ReasoningActivityItemResponse]
+    unavailable: list[str]
+
+
+class BriefActivityItemResponse(BaseModel):
+    key: str
+    kind: Literal["meeting_delivery", "automation_run"]
+    label: str
+    scope: Literal["organization", "user", "workspace"]
+    status: str
+    occurred_at: str | None = None
+    detail: str
+
+
+class KnowledgeBriefsResponse(BaseModel):
+    generated_at: datetime
+    items: list[BriefActivityItemResponse]
     unavailable: list[str]
 
 
@@ -625,6 +642,43 @@ async def get_knowledge_reasoning(
                 status=item.status,
                 total_tokens=item.total_tokens,
                 reasoning_tokens=item.reasoning_tokens,
+                occurred_at=item.occurred_at,
+                detail=item.detail,
+            )
+            for item in snapshot.items
+        ],
+        unavailable=list(snapshot.unavailable),
+    )
+
+
+@knowledge_router.get("/briefs", response_model=KnowledgeBriefsResponse)
+async def get_knowledge_briefs(
+    request: Request,
+    limit: int = 10,
+) -> KnowledgeBriefsResponse:
+    """Return owner-visible brief metadata without brief contents."""
+
+    settings = get_settings()
+    if not settings.NEURA_INTELLIGENCE_ENABLED:
+        raise HTTPException(status_code=503, detail="Brief activity is disabled")
+
+    bounded_limit = max(1, min(int(limit), 20))
+    ctx = getattr(request.app.state, "ctx", None)
+    user_id = get_current_user_id(request)
+    snapshot = await build_brief_activity_snapshot(
+        context=ctx,
+        owner_user_id=user_id,
+        limit=bounded_limit,
+    )
+    return KnowledgeBriefsResponse(
+        generated_at=snapshot.generated_at,
+        items=[
+            BriefActivityItemResponse(
+                key=item.key,
+                kind=item.kind,
+                label=item.label,
+                scope=item.scope,
+                status=item.status,
                 occurred_at=item.occurred_at,
                 detail=item.detail,
             )

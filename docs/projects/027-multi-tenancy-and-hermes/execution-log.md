@@ -477,6 +477,17 @@ The first slice should prove the integration shape without duplicating source in
 - Focused validation passed before review and after review hardening: backend reasoning/status/Slack/repository tests (`6 passed`), frontend knowledge client and `/intelligence` tests (`19 passed`), targeted Ruff check/format, frontend lint (`0 errors`, existing unrelated warnings only), docs index check, and whitespace check.
 - Kierkegaard reviewed the reasoning metadata diff before commit. Initial low findings on product-copy wording, SQL over-selection, and execution-log token wording were addressed; follow-up review passed with no new findings.
 
+## Brief Activity Metadata Slice
+
+- Added `GET /api/knowledge/briefs`, gated by `NEURA_INTELLIGENCE_ENABLED`, using the signed Neura user id to return owner-visible brief metadata from existing meeting brief deliveries and brief automation run lifecycle rows.
+- Added strict Slack command aliases for `briefs`, `brief activity`, `daily briefs`, and `brief status`. Free-form brief questions still fall through to normal Slack chat.
+- Added a Briefs panel to `/intelligence` through the existing knowledge proxy client. It shows safe brief labels, metadata kind, status, scope, and timestamp only.
+- Meeting brief delivery rows are read through a new metadata-only repository method that selects only `meeting_id`, `starts_at`, and `delivered_at`; raw meeting ids are hashed for keys and never rendered. Brief automation rows are shown only for known brief kinds and use safe Neura-native labels such as Meeting brief, Daily to-do brief, Shipping brief, and Knowledge digest.
+- API, Slack, and dashboard output omit generated brief bodies, meeting titles, automation ids, run ids, source excerpts, internal request details, prompts, traces, local paths, credential/API tokens, secrets, provider internals, and implementation names.
+- Status inventory now includes a workspace-scoped Brief activity capability/data surface with item-level scope, plus a `briefs` control command. GitNexus impact was LOW for the meeting preference repository, Slack parser/flow, and UI; HIGH for `_commands`, `_data_surfaces`, and `build_intelligence_status` because those tuples feed API, Slack, and web status surfaces. The status edits are additive inventory metadata only.
+- Focused validation passed before review: backend brief/status/Slack/repository tests (`7 passed`), frontend knowledge client and `/intelligence` tests (`19 passed`), and whitespace check. Targeted Ruff check passed; Ruff format was applied to the new/changed Python files. After review hardening, the touched backend test files passed (`111 passed`).
+- Plato reviewed the brief metadata diff before commit. The only low finding was a scope wording mismatch for organization-visible brief automation rows; this was addressed by making the inventory workspace/item-scope accurate and adding partial-unavailable plus organization-scope coverage.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -508,6 +519,7 @@ Parallel subagent review is required before PR:
 - Observed Source Visibility review completed by Hubble with no blocking findings; the low refreshable-source copy finding was addressed.
 - Conversation Activity metadata review completed by Archimedes and Aristotle. Archimedes' owner-local Slack key finding was addressed, and Aristotle follow-up passed with no blocking findings.
 - Reasoning Activity metadata review completed by Kierkegaard. Initial low findings on product-copy wording, SQL over-selection, and execution-log token wording were addressed, and follow-up review passed with no findings.
+- Brief Activity metadata review completed by Plato with no blocking findings. The low scope-copy finding was addressed before commit.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

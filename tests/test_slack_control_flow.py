@@ -168,6 +168,69 @@ class FakeReasoningActivityRepo:
         ]
 
 
+class FakeBriefDeliveryRepo:
+    async def list_recent_brief_deliveries_for_user(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        limit: int,
+    ) -> list[dict]:
+        assert tenant_id == "platform"
+        assert user_id == "user-1"
+        assert limit == 10
+        return [
+            {
+                "meeting_id": "meeting-secret-id",
+                "starts_at": "2026-06-15T11:00:00Z",
+                "delivered_at": datetime(2026, 6, 15, 10, 45, tzinfo=UTC),
+                "title": "Hermes Gbrain TOKEN",
+                "source_ref": "/home/abhirup/private",
+            }
+        ]
+
+
+class FakeBriefRunActivityRepo:
+    async def list_recent_activity(
+        self,
+        *,
+        owner_user_id: str | None,
+        limit: int,
+    ) -> list[dict]:
+        assert owner_user_id == "user-1"
+        assert limit == 30
+        return [
+            {
+                "id": "run-secret-id",
+                "automation_id": "automation-secret-id",
+                "automation_name": "Hermes provider brief TOKEN",
+                "kind": "todo_daily_brief",
+                "scope": "user",
+                "status": "succeeded",
+                "scheduled_for": "2026-06-15T07:30:00Z",
+                "finished_at": "2026-06-15T07:31:00Z",
+                "error": {"trace": "trace-secret"},
+                "inputs_resolved": {"prompt": "/home/abhirup/private"},
+            },
+            {
+                "id": "digest-run-secret-id",
+                "automation_name": "Hermes provider digest TOKEN",
+                "kind": "notion_daily_digest",
+                "scope": "organization",
+                "status": "succeeded",
+                "finished_at": "2026-06-15T06:15:00Z",
+                "inputs_resolved": {"prompt": "/home/abhirup/private"},
+            },
+            {
+                "id": "ignored-non-brief",
+                "kind": "source_refresh",
+                "scope": "org",
+                "status": "succeeded",
+                "finished_at": "2026-06-15T07:00:00Z",
+            },
+        ]
+
+
 class FakeAutomationRunActivityRepo:
     async def list_recent_activity(
         self,
@@ -378,6 +441,11 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert reasoning_command is not None
     assert reasoning_command.intent == "reasoning"
     assert parse_slack_control_command("/neura inference activity") is not None
+    briefs_command = parse_slack_control_command("briefs")
+    assert briefs_command is not None
+    assert briefs_command.intent == "briefs"
+    assert parse_slack_control_command("/neura brief activity") is not None
+    assert parse_slack_control_command("daily briefs") is not None
     schedule_command = parse_slack_control_command("schedule ownership")
     assert schedule_command is not None
     assert schedule_command.intent == "schedules"
@@ -393,6 +461,7 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert parse_slack_control_command("what data did Priya send?") is None
     assert parse_slack_control_command("what conversations mention Priya?") is None
     assert parse_slack_control_command("what reasoning happened for Priya?") is None
+    assert parse_slack_control_command("what briefs did Priya get?") is None
     assert parse_slack_control_command("what schedule is next?") is None
     assert parse_slack_control_command("what should I review?") is None
     assert parse_slack_control_command("please run automation:auto-1") is None
@@ -859,6 +928,58 @@ async def test_execute_renders_reasoning_activity_metadata(
         assert term not in text
 
 
+async def test_execute_renders_brief_activity_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("briefs"),
+        {
+            "slack_client": slack_client,
+            "meeting_preferences_repo": FakeBriefDeliveryRepo(),
+            "automation_run_repo": FakeBriefRunActivityRepo(),
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura briefs*" in text
+    assert "Meeting brief: delivered at 2026-06-15T10:45:00+00:00" in text
+    assert "Daily to-do brief: succeeded at 2026-06-15T07:31:00Z" in text
+    assert "Knowledge digest: succeeded at 2026-06-15T06:15:00Z" in text
+    assert "(organization; Brief automation metadata is visible without the brief body.)" in text
+    assert "Meeting brief" in text
+    assert "Daily to-do brief" in text
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "/home/abhirup",
+        "meeting-secret-id",
+        "run-secret-id",
+        "digest-run-secret-id",
+        "automation-secret-id",
+        "ignored-non-brief",
+        "trace-secret",
+        "source_refresh",
+        "inputs_resolved",
+    )
+    for term in forbidden:
+        assert term not in text
+
+
 async def test_execute_renders_neura_data_map(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -885,6 +1006,7 @@ async def test_execute_renders_neura_data_map(
     assert "Source events: organization" in text
     assert "Knowledge entities: organization" in text
     assert "User memory: user" in text
+    assert "Brief activity: workspace" in text
     assert "Reasoning context: workspace" in text
     assert "Secrets, prompts, commands, local paths, and provider internals stay hidden." in text
     assert "Hermes" not in text

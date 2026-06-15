@@ -182,6 +182,21 @@ def build_intelligence_status(
             detail="Reasoning activity is visible as owner-scoped metadata.",
         ),
         IntelligenceCapability(
+            key="brief_activity",
+            label="Brief activity",
+            scope="workspace",
+            status=_ready_if(
+                _has(context, "meeting_preferences_repo")
+                or _has(context, "meeting_preferences_repository")
+                or _has(context, "automation_run_repo")
+            ),
+            signals=("meeting briefs", "daily briefs", "delivery metadata"),
+            detail=(
+                "Brief delivery and run metadata is visible with item-level scope "
+                "and without brief contents."
+            ),
+        ),
+        IntelligenceCapability(
             key="automations",
             label="Automations",
             scope="organization",
@@ -563,6 +578,17 @@ def _data_surfaces() -> tuple[DataSurface, ...]:
             ),
         ),
         DataSurface(
+            key="brief_activity",
+            label="Brief activity",
+            scope="workspace",
+            records=("delivery metadata", "brief run state", "brief timestamps"),
+            receives=("meeting brief deliveries", "daily brief runs", "scheduled briefs"),
+            controls=("owner user", "item-level scope", "brief contents hidden"),
+            detail=(
+                "Briefs are visible as scoped metadata without exposing generated brief bodies."
+            ),
+        ),
+        DataSurface(
             key="automation_activity",
             label="Automation activity",
             scope="organization",
@@ -836,6 +862,10 @@ def _commands() -> tuple[IntelligenceCommand, ...]:
         IntelligenceCommand(
             name="reasoning",
             description="Show owner-scoped reasoning and inference metadata.",
+        ),
+        IntelligenceCommand(
+            name="briefs",
+            description="Show owner-scoped brief delivery and run metadata.",
         ),
         IntelligenceCommand(name="memory", description="Show memory answer coverage."),
         IntelligenceCommand(name="review", description="Show review-queue coverage."),

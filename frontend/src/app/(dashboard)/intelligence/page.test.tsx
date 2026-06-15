@@ -16,6 +16,7 @@ const knowledgeMocks = vi.hoisted(() => ({
   controlKnowledgeAutomation: vi.fn(),
   queryKnowledgeMemory: vi.fn(),
   readKnowledgeActivity: vi.fn(),
+  readKnowledgeBriefs: vi.fn(),
   readKnowledgeConversations: vi.fn(),
   readKnowledgeReasoning: vi.fn(),
   readKnowledgeReview: vi.fn(),
@@ -33,6 +34,7 @@ vi.mock("@/lib/knowledge", async (importOriginal) => {
     controlKnowledgeAutomation: knowledgeMocks.controlKnowledgeAutomation,
     queryKnowledgeMemory: knowledgeMocks.queryKnowledgeMemory,
     readKnowledgeActivity: knowledgeMocks.readKnowledgeActivity,
+    readKnowledgeBriefs: knowledgeMocks.readKnowledgeBriefs,
     readKnowledgeConversations: knowledgeMocks.readKnowledgeConversations,
     readKnowledgeReasoning: knowledgeMocks.readKnowledgeReasoning,
     readKnowledgeReview: knowledgeMocks.readKnowledgeReview,
@@ -196,6 +198,31 @@ const reasoningResponse = {
   ],
 };
 
+const briefsResponse = {
+  generated_at: "2026-06-15T11:00:00Z",
+  unavailable: ["brief_deliveries"],
+  items: [
+    {
+      key: "brief-1",
+      kind: "meeting_delivery",
+      label: "Meeting brief",
+      scope: "user",
+      status: "delivered",
+      occurred_at: "2026-06-15T10:45:00Z",
+      detail: "A meeting brief was delivered to your Neura workspace.",
+    },
+    {
+      key: "brief-2",
+      kind: "automation_run",
+      label: "Daily to-do brief",
+      scope: "user",
+      status: "succeeded",
+      occurred_at: "2026-06-15T07:31:00Z",
+      detail: "Brief automation metadata is visible without the brief body.",
+    },
+  ],
+};
+
 const schedulesResponse = {
   enabled: true,
   generated_at: "2026-06-15T11:00:00Z",
@@ -284,6 +311,9 @@ describe("IntelligencePage", () => {
       if (key === "knowledge-reasoning") {
         return { data: reasoningResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
+      if (key === "knowledge-briefs") {
+        return { data: briefsResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
       if (key === "knowledge-review") {
         return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
@@ -325,10 +355,14 @@ describe("IntelligencePage", () => {
     expect(container.textContent).toContain(
       "Unavailable metadata: Reasoning activity.",
     );
+    expect(container.textContent).toContain(
+      "Unavailable metadata: Brief deliveries.",
+    );
     expect(container.textContent).not.toContain("source_events");
     expect(container.textContent).not.toContain("automation_runs");
     expect(container.textContent).not.toContain("automation_registry");
     expect(container.textContent).not.toContain("review_items");
+    expect(container.textContent).not.toContain("brief_deliveries");
     expect(container.textContent).not.toContain("raw_internal_table");
     expect(container.textContent).toContain("Data Map");
     expect(container.textContent).toContain("Source events");
@@ -356,6 +390,11 @@ describe("IntelligencePage", () => {
     expect(container.textContent).toContain("Slack reasoning");
     expect(container.textContent).toContain("180 reasoning tokens");
     expect(container.textContent).toContain("1200");
+    expect(container.textContent).toContain("Briefs");
+    expect(container.textContent).toContain("Meeting brief");
+    expect(container.textContent).toContain("Delivery metadata");
+    expect(container.textContent).toContain("Daily to-do brief");
+    expect(container.textContent).toContain("Run metadata");
     expect(container.textContent).not.toContain("Hermes");
     expect(container.textContent).not.toContain("Gbrain");
     expect(container.textContent).not.toContain("TOKEN");
@@ -542,6 +581,9 @@ describe("IntelligencePage", () => {
       if (key === "knowledge-reasoning") {
         return { data: reasoningResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
+      if (key === "knowledge-briefs") {
+        return { data: briefsResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
       if (key === "knowledge-review") {
         return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
@@ -690,6 +732,9 @@ describe("IntelligencePage", () => {
       if (key === "knowledge-reasoning") {
         return { data: reasoningResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
+      if (key === "knowledge-briefs") {
+        return { data: briefsResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
       if (key === "knowledge-review") {
         return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
@@ -761,6 +806,9 @@ describe("IntelligencePage", () => {
       if (key === "knowledge-reasoning") {
         return { data: reasoningResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
+      if (key === "knowledge-briefs") {
+        return { data: briefsResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
       if (key === "knowledge-review") {
         return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
@@ -792,6 +840,9 @@ describe("IntelligencePage", () => {
       }
       if (key === "knowledge-reasoning") {
         return { data: reasoningResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-briefs") {
+        return { data: briefsResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
       if (key === "knowledge-review") {
         return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
@@ -827,6 +878,9 @@ describe("IntelligencePage", () => {
       }
       if (key === "knowledge-reasoning") {
         return { data: reasoningResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-briefs") {
+        return { data: briefsResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
       if (key === "knowledge-review") {
         return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
@@ -880,6 +934,9 @@ function mockStatusResponse(status: typeof statusResponse) {
     }
     if (key === "knowledge-reasoning") {
       return { data: reasoningResponse, isLoading: false } as ReturnType<typeof useSWR>;
+    }
+    if (key === "knowledge-briefs") {
+      return { data: briefsResponse, isLoading: false } as ReturnType<typeof useSWR>;
     }
     if (key === "knowledge-review") {
       return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;

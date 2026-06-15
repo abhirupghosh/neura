@@ -18,6 +18,7 @@ from neura.intelligence.automation_control import (
     AutomationControlResult,
     execute_automation_control,
 )
+from neura.intelligence.brief_activity import build_brief_activity_snapshot
 from neura.intelligence.conversation_activity import (
     build_conversation_activity_snapshot,
 )
@@ -40,6 +41,7 @@ from neura.intelligence.slack_control import (
     parse_source_refresh_all,
     render_activity_response,
     render_automation_action_response,
+    render_brief_activity_response,
     render_control_response,
     render_conversation_activity_response,
     render_memory_query_response,
@@ -71,6 +73,7 @@ SlackControlIntent = Literal[
     "data",
     "conversations",
     "reasoning",
+    "briefs",
     "memory",
     "review",
     "automations",
@@ -265,6 +268,20 @@ class SlackControlFlow(FlowDefinition):
             await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
             logger.info(
                 "slack_control.reasoning_executed",
+                channel=channel,
+                slack_user=payload.get("user"),
+            )
+            return FlowResult(True, response, time.monotonic() - start)
+
+        if command.intent == "briefs":
+            snapshot = await build_brief_activity_snapshot(
+                context=context,
+                owner_user_id=authorized_user.user_id,
+            )
+            response = render_brief_activity_response(snapshot)
+            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            logger.info(
+                "slack_control.briefs_executed",
                 channel=channel,
                 slack_user=payload.get("user"),
             )
