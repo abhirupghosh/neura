@@ -6,6 +6,7 @@ import {
   Activity,
   Bot,
   BrainCircuit,
+  CalendarClock,
   Database,
   type LucideIcon,
   RefreshCcw,
@@ -29,13 +30,16 @@ import {
   isKnowledgeDisabled,
   queryKnowledgeMemory,
   readKnowledgeActivity,
+  readKnowledgeSchedules,
   readKnowledgeSources,
   readKnowledgeStatus,
   type ActivityItemResponse,
   type KnowledgeApiError,
+  type KnowledgeScheduleReconciliationResponse,
   type KnowledgeSourcesResponse,
   type KnowledgeStatusResponse,
   type MemoryQueryResponse,
+  type ScheduleOwnershipItemResponse,
   type SourceHealthResponse,
 } from "@/lib/knowledge";
 
@@ -46,6 +50,7 @@ type MemoryState =
   | { status: "error"; message: string };
 
 const UNAVAILABLE_METADATA_LABELS: Record<string, string> = {
+  automation_registry: "Automation registry",
   automation_runs: "Automation activity",
   source_events: "Source activity",
 };
@@ -66,6 +71,11 @@ export default function IntelligencePage() {
     isKnowledgeDisabled(sourcesQuery.error) &&
     isKnowledgeDisabled(activityQuery.error);
   const canAskMemory = statusQuery.data?.flags.memory_query === true;
+  const canLoadSchedules = statusQuery.data?.flags.schedule_reconciliation === true;
+  const schedulesQuery = useSWR(
+    canLoadSchedules ? "knowledge-schedules" : null,
+    readKnowledgeSchedules,
+  );
 
   async function handleAsk(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -125,6 +135,12 @@ export default function IntelligencePage() {
         unavailable={activityQuery.data?.unavailable ?? []}
         isLoading={activityQuery.isLoading}
         error={activityQuery.error}
+      />
+      <ScheduleOwnershipPanel
+        enabled={canLoadSchedules}
+        schedules={schedulesQuery.data}
+        isLoading={schedulesQuery.isLoading}
+        error={schedulesQuery.error}
       />
     </div>
   );
@@ -448,6 +464,86 @@ function ActivityPanel({
   );
 }
 
+function ScheduleOwnershipPanel({
+  enabled,
+  schedules,
+  isLoading,
+  error,
+}: {
+  enabled: boolean;
+  schedules?: KnowledgeScheduleReconciliationResponse;
+  isLoading: boolean;
+  error: unknown;
+}) {
+  return (
+    <section className="rounded-md border bg-card" data-testid="schedule-ownership-panel">
+      <PanelHeader
+        icon={CalendarClock}
+        title="Schedule Ownership"
+        detail={schedules ? `${schedules.items.length} schedules` : "Control coverage"}
+      />
+      {!enabled ? (
+        <div className="p-4 text-sm text-muted-foreground">
+          Schedule ownership is currently unavailable.
+        </div>
+      ) : isLoading ? (
+        <LoadingRows rows={4} />
+      ) : error ? (
+        <PanelError message={scheduleErrorMessage(error)} />
+      ) : schedules?.items.length ? (
+        <ScheduleOwnershipTable items={schedules.items} />
+      ) : (
+        <div className="p-4 text-sm text-muted-foreground">
+          No schedule ownership metadata is visible.
+        </div>
+      )}
+      {unavailableMetadataMessage(schedules?.unavailable) ? (
+        <div className="border-t px-4 py-3 text-xs text-muted-foreground">
+          {unavailableMetadataMessage(schedules?.unavailable)}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function ScheduleOwnershipTable({ items }: { items: ScheduleOwnershipItemResponse[] }) {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Schedule</TableHead>
+          <TableHead>Ownership</TableHead>
+          <TableHead>Control</TableHead>
+          <TableHead>Sources</TableHead>
+          <TableHead>Timing</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {items.map((item) => (
+          <TableRow key={item.key}>
+            <TableCell className="whitespace-normal">
+              <div className="font-medium">{item.name}</div>
+              <div className="text-xs text-muted-foreground">{item.scope}</div>
+            </TableCell>
+            <TableCell>
+              <StatusBadge status={item.ownership_status} dot />
+            </TableCell>
+            <TableCell className="whitespace-normal text-sm">
+              {scheduleControlLabel(item)}
+            </TableCell>
+            <TableCell className="whitespace-normal text-sm">
+              {item.source_labels.length ? item.source_labels.join(", ") : "General"}
+            </TableCell>
+            <TableCell className="whitespace-normal text-sm">
+              {item.schedule || "Unscheduled"}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
 function PanelHeader({
   icon: Icon,
   title,
@@ -520,6 +616,27 @@ export function unavailableMetadataMessage(
       : "";
   const visible = [...labels, additional].filter(Boolean).join(", ");
   return `Unavailable metadata: ${visible}.`;
+}
+
+function scheduleControlLabel(item: ScheduleOwnershipItemResponse): string {
+  if (item.control_status === "controllable" && item.neura_automation_ids[0]) {
+    return `automation:${item.neura_automation_ids[0]}`;
+  }
+  const labels: Record<string, string> = {
+    visible_only: "Not controllable yet",
+    not_enabled: "Controls off",
+    not_configured: "Registry not configured",
+    unavailable: "Registry unavailable",
+    ambiguous: `${item.neura_automation_ids.length} automation matches`,
+  };
+  return labels[item.control_status] ?? item.control_status;
+}
+
+function scheduleErrorMessage(error: unknown): string {
+  if (isKnowledgeDisabled(error)) {
+    return "Schedule ownership is currently unavailable.";
+  }
+  return errorMessage(error);
 }
 
 function errorMessage(error: unknown): string {

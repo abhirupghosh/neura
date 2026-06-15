@@ -4,6 +4,7 @@ import {
   KnowledgeApiError,
   queryKnowledgeMemory,
   readKnowledgeActivity,
+  readKnowledgeSchedules,
   readKnowledgeSources,
   readKnowledgeStatus,
 } from "./knowledge";
@@ -35,6 +36,9 @@ describe("knowledge API client", () => {
 
     await readKnowledgeActivity(8);
     expect(lastFetchCall().url).toBe("/api/proxy/knowledge/activity?limit=8");
+
+    await readKnowledgeSchedules();
+    expect(lastFetchCall().url).toBe("/api/proxy/knowledge/schedules");
   });
 
   it("throws a typed disabled error with backend detail", async () => {

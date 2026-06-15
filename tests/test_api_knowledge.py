@@ -71,6 +71,291 @@ def test_knowledge_sources_disabled_by_default() -> None:
     assert response.json()["detail"] == "Knowledge sources are disabled"
 
 
+def test_knowledge_schedules_disabled_by_default() -> None:
+    response = _client().get("/api/knowledge/schedules", headers=AUTH_HEADER)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Schedule ownership is disabled"
+
+
+def test_knowledge_schedules_reconciles_metadata_without_content_leak(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    class FakeScheduleAutomationRepo:
+        async def list(
+            self,
+            *,
+            scope: str | None = None,
+            owner_user_id: str | None = None,
+            paused: bool | None = None,
+        ) -> list[dict]:
+            assert scope == "org"
+            assert owner_user_id is None
+            assert paused is None
+            return [
+                {
+                    "id": "auto-github-source",
+                    "scope": "org",
+                    "kind": "github_pr_comment_ingest",
+                    "name": "GitHub PR comment ingest",
+                    "schedule_cron": "*/15 * * * *",
+                    "paused": False,
+                    "inputs": {
+                        "managed_schedule_key": "github-pr-comment-ingest",
+                        "TOKEN": "must-not-surface",
+                    },
+                },
+                {
+                    "id": "auto-circleback-1",
+                    "scope": "org",
+                    "kind": "circleback_import",
+                    "name": "Circleback source import",
+                    "schedule_cron": "*/30 * * * *",
+                    "paused": False,
+                    "inputs": {
+                        "source_key": "circleback",
+                        "managed_schedule_key": "circleback-incremental-import",
+                    },
+                },
+                {
+                    "id": "auto-circleback-2",
+                    "scope": "org",
+                    "kind": "circleback_source_sync",
+                    "name": "Circleback source sync",
+                    "schedule_cron": "*/30 * * * *",
+                    "paused": False,
+                    "inputs": {
+                        "source_key": "circleback",
+                        "managed_schedule_key": "circleback-incremental-import",
+                    },
+                },
+                {
+                    "id": "auto-github-loose",
+                    "scope": "org",
+                    "kind": "github_source_sync",
+                    "name": "GitHub source sync",
+                    "schedule_cron": "*/20 * * * *",
+                    "paused": False,
+                    "inputs": {"source_key": "github"},
+                },
+                {
+                    "id": "auto-linear",
+                    "scope": "org",
+                    "kind": "linear_source_sync",
+                    "name": "Linear source sync",
+                    "schedule_cron": "0 7 * * *",
+                    "paused": False,
+                    "inputs": {
+                        "source_key": "linear",
+                        "prompt": "must-not-surface",
+                        "url": "https://secret.example",
+                    },
+                },
+                {
+                    "id": "auto-notion-digest",
+                    "scope": "org",
+                    "kind": "notion_daily_digest",
+                    "name": "/home/abhirup/private notion digest",
+                    "schedule_cron": "0 9 * * *",
+                    "paused": False,
+                    "inputs": {"source_key": "notion"},
+                },
+                {
+                    "id": "auto-memory",
+                    "scope": "org",
+                    "kind": "mcp_memory_sync",
+                    "name": "mcp-memory-sync",
+                    "schedule_cron": "0 4 * * *",
+                    "paused": False,
+                    "inputs": {"source_key": "knowledge"},
+                },
+            ]
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "updated_at": "2026-06-15T06:02:07Z",
+                "jobs": [
+                    {
+                        "name": "github-pr-comments-ingest",
+                        "schedule_display": "*/15 * * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    },
+                    {
+                        "name": "circleback-incremental-import",
+                        "schedule_display": "*/30 * * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    },
+                    {
+                        "name": "notion-meeting-autofill",
+                        "schedule_display": "0 8 * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    },
+                    {
+                        "name": "github-source-refresh",
+                        "schedule_display": "*/20 * * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    },
+                ],
+            }
+        )
+    )
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SCHEDULE_RECONCILIATION_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_AUTOMATION_CONTROL_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace(automation_repo=FakeScheduleAutomationRepo())).get(
+        "/api/knowledge/schedules",
+        headers=AUTH_HEADER,
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["enabled"] is True
+    assert data["status"] == "ready"
+    assert data["unavailable"] == []
+    items = {item["key"]: item for item in data["items"]}
+    assert items["github-pr-comment-ingest"]["ownership_status"] == "matched"
+    assert items["github-pr-comment-ingest"]["control_status"] == "controllable"
+    assert items["github-pr-comment-ingest"]["neura_automation_ids"] == ["auto-github-source"]
+    assert items["circleback-incremental-import"]["ownership_status"] == "ambiguous"
+    assert items["circleback-incremental-import"]["control_status"] == "ambiguous"
+    assert set(items["circleback-incremental-import"]["neura_automation_ids"]) == {
+        "auto-circleback-1",
+        "auto-circleback-2",
+    }
+    assert items["notion-meeting-autofill"]["ownership_status"] == "visible_only"
+    assert items["notion-meeting-autofill"]["control_status"] == "visible_only"
+    assert items["github-source-refresh"]["ownership_status"] == "visible_only"
+    assert items["github-source-refresh"]["control_status"] == "visible_only"
+    assert items["neura-github-source-sync"]["ownership_status"] == "neura_only"
+    assert items["neura-github-source-sync"]["control_status"] == "controllable"
+    assert items["neura-linear-source-sync"]["ownership_status"] == "neura_only"
+    assert items["neura-linear-source-sync"]["control_status"] == "controllable"
+    assert "auto-linear" in items["neura-linear-source-sync"]["neura_automation_ids"]
+    assert any(
+        "Notion" in item["name"]
+        for item in data["items"]
+        if item["ownership_status"] == "neura_only"
+    )
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "MCP",
+        "hermes",
+        "gbrain",
+        "mcp",
+        "TOKEN",
+        "must-not-surface",
+        "https://secret.example",
+        "/home/abhirup",
+        "prompt",
+        "url",
+    )
+    for term in forbidden:
+        assert term not in response.text
+
+
+def test_knowledge_schedules_reports_registry_not_configured(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "github-pr-comments-ingest",
+                        "schedule_display": "*/15 * * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SCHEDULE_RECONCILIATION_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace()).get("/api/knowledge/schedules", headers=AUTH_HEADER)
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "not_configured"
+    assert data["unavailable"] == ["automation_registry"]
+    assert data["items"][0]["ownership_status"] == "visible_only"
+    assert data["items"][0]["control_status"] == "not_configured"
+
+
+def test_knowledge_schedules_requires_control_flag_for_controllable_status(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    class FakeScheduleAutomationRepo:
+        async def list(
+            self,
+            *,
+            scope: str | None = None,
+            owner_user_id: str | None = None,
+            paused: bool | None = None,
+        ) -> list[dict]:
+            return [
+                {
+                    "id": "auto-github-source",
+                    "scope": "org",
+                    "kind": "github_pr_comment_ingest",
+                    "name": "GitHub PR comment ingest",
+                    "schedule_cron": "*/15 * * * *",
+                    "paused": False,
+                    "inputs": {"managed_schedule_key": "github-pr-comment-ingest"},
+                }
+            ]
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "github-pr-comments-ingest",
+                        "schedule_display": "*/15 * * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SCHEDULE_RECONCILIATION_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_AUTOMATION_CONTROL_ENABLED", "false")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace(automation_repo=FakeScheduleAutomationRepo())).get(
+        "/api/knowledge/schedules",
+        headers=AUTH_HEADER,
+    )
+
+    assert response.status_code == 200
+    item = response.json()["items"][0]
+    assert item["ownership_status"] == "matched"
+    assert item["control_status"] == "not_enabled"
+
+
 def test_knowledge_status_returns_neura_native_inventory(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -139,6 +424,7 @@ def test_knowledge_status_returns_neura_native_inventory(
     assert data["flags"]["slack_control"] is True
     assert data["flags"]["automation_control"] is False
     assert data["flags"]["source_refresh"] is False
+    assert data["flags"]["schedule_reconciliation"] is False
     assert {capability["key"] for capability in data["capabilities"]} >= {
         "slack_conversations",
         "source_bindings",
@@ -162,6 +448,7 @@ def test_knowledge_status_returns_neura_native_inventory(
         "memory",
         "review",
         "automations",
+        "schedules",
         "refresh source:<key>",
         "run automation:<id>",
         "pause automation:<id>",
@@ -577,6 +864,37 @@ def test_knowledge_status_sanitizes_all_manifest_response_fields(
     )
     for term in forbidden:
         assert term not in response.text
+
+
+def test_knowledge_status_sanitizes_mcp_manifest_terms(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "mcp-memory-sync",
+                        "schedule_display": "0 4 * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    get_settings.cache_clear()
+
+    response = _client().get("/api/knowledge/status", headers=AUTH_HEADER)
+
+    assert response.status_code == 200
+    assert response.json()["managed_automations"][0]["name"] == "Memory Sync"
+    assert "MCP" not in response.text
+    assert "mcp" not in response.text
 
 
 def test_knowledge_status_reports_ingestion_ready_when_polling_is_off(

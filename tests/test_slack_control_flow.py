@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -292,6 +293,10 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert data_command.intent == "data"
     assert parse_slack_control_command("data map") is not None
     assert parse_slack_control_command("/neura data status") is not None
+    schedule_command = parse_slack_control_command("schedule ownership")
+    assert schedule_command is not None
+    assert schedule_command.intent == "schedules"
+    assert parse_slack_control_command("/neura schedules") is not None
     review_command = parse_slack_control_command("review queue")
     assert review_command is not None
     assert review_command.intent == "review"
@@ -301,6 +306,7 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert parse_slack_control_command("what is the status of Project A?") is None
     assert parse_slack_control_command("what activity happened for Priya?") is None
     assert parse_slack_control_command("what data did Priya send?") is None
+    assert parse_slack_control_command("what schedule is next?") is None
     assert parse_slack_control_command("what should I review?") is None
     assert parse_slack_control_command("please run automation:auto-1") is None
     assert parse_slack_control_command("run automation:https://example.com") is None
@@ -808,6 +814,146 @@ async def test_execute_renders_review_queue_unavailable_without_content_leak(
     assert "Hermes" not in text
     assert "TOKEN" not in text
     assert "/home/abhirup" not in text
+
+
+async def test_execute_schedule_ownership_reports_disabled_when_flag_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeSourceRefreshAutomationRepo(
+        [{"id": "auto-source-1", "kind": "github_source_sync", "name": "GitHub source sync"}]
+    )
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SCHEDULE_RECONCILIATION_ENABLED=False,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("schedules"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    assert automation_repo.list_calls == []
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Schedule ownership is not enabled" in text
+    assert "Hermes" not in text
+    assert "Gbrain" not in text
+
+
+async def test_execute_schedule_ownership_renders_safe_reconciliation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "github-pr-comments-ingest",
+                        "schedule_display": "*/15 * * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    },
+                    {
+                        "name": "circleback-incremental-import",
+                        "schedule_display": "*/30 * * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    },
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeSourceRefreshAutomationRepo(
+        [
+            {
+                "id": "auto-github-source",
+                "scope": "org",
+                "kind": "github_pr_comment_ingest",
+                "name": "GitHub PR comment ingest",
+                "schedule_cron": "*/15 * * * *",
+                "paused": False,
+                "inputs": {
+                    "managed_schedule_key": "github-pr-comment-ingest",
+                    "TOKEN": "must-not-surface",
+                },
+            },
+            {
+                "id": "auto-linear",
+                "scope": "org",
+                "kind": "linear_source_sync",
+                "name": "/home/abhirup/private linear sync",
+                "schedule_cron": "0 7 * * *",
+                "paused": False,
+                "inputs": {
+                    "source_key": "linear",
+                    "prompt": "must-not-surface",
+                    "url": "https://secret.example",
+                },
+            },
+        ]
+    )
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SCHEDULE_RECONCILIATION_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=True,
+            NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH=str(manifest_path),
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("schedule ownership"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "user_repo": FakeUserRepo(FakeUser(role="admin")),
+        },
+    )
+
+    assert result.success is True
+    assert automation_repo.list_calls == [{"scope": "org", "owner_user_id": None, "paused": None}]
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura schedule ownership*" in text
+    assert "GitHub PR comment ingest: matched" in text
+    assert "control automation:auto-github-source" in text
+    assert "Circleback incremental import: visible only" in text
+    assert "not controllable yet" in text
+    assert "Linear" in text
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "hermes",
+        "gbrain",
+        "TOKEN",
+        "must-not-surface",
+        "https://secret.example",
+        "/home/abhirup",
+        "prompt",
+        "url",
+    )
+    for term in forbidden:
+        assert term not in text
 
 
 async def test_execute_renders_neura_activity(

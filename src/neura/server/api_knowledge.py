@@ -20,6 +20,7 @@ from neura.intelligence.memory_query import (
     sanitize_memory_query_result,
     unavailable_memory_result,
 )
+from neura.intelligence.schedule_reconciliation import build_schedule_reconciliation
 from neura.intelligence.source_health import (
     SourceHealthSnapshot,
     build_source_health_snapshot,
@@ -132,6 +133,35 @@ class KnowledgeSourcesResponse(BaseModel):
     generated_at: datetime
     activity_window_days: int
     sources: list[SourceHealthResponse]
+    unavailable: list[str]
+
+
+class ScheduleOwnershipItemResponse(BaseModel):
+    key: str
+    name: str
+    scope: Literal["organization", "user", "workspace"]
+    source_keys: list[str]
+    source_labels: list[str]
+    schedule: str
+    enabled: bool
+    ownership_status: Literal["matched", "visible_only", "neura_only", "ambiguous"]
+    control_status: Literal[
+        "controllable",
+        "visible_only",
+        "not_enabled",
+        "not_configured",
+        "unavailable",
+        "ambiguous",
+    ]
+    neura_automation_ids: list[str]
+    detail: str
+
+
+class KnowledgeScheduleReconciliationResponse(BaseModel):
+    enabled: bool
+    generated_at: datetime
+    status: Literal["ready", "disabled", "not_configured", "unavailable"]
+    items: list[ScheduleOwnershipItemResponse]
     unavailable: list[str]
 
 
@@ -267,6 +297,40 @@ async def get_knowledge_sources(request: Request) -> KnowledgeSourcesResponse:
         generated_at=snapshot.generated_at,
         activity_window_days=snapshot.activity_window_days,
         sources=_source_health_responses(status.source_coverage, snapshot),
+        unavailable=list(snapshot.unavailable),
+    )
+
+
+@knowledge_router.get("/schedules", response_model=KnowledgeScheduleReconciliationResponse)
+async def get_knowledge_schedules(request: Request) -> KnowledgeScheduleReconciliationResponse:
+    """Return read-only schedule ownership reconciliation metadata."""
+
+    settings = get_settings()
+    if not (settings.NEURA_INTELLIGENCE_ENABLED and settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED):
+        raise HTTPException(status_code=503, detail="Schedule ownership is disabled")
+
+    ctx = getattr(request.app.state, "ctx", None)
+    snapshot = await build_schedule_reconciliation(settings=settings, context=ctx)
+    return KnowledgeScheduleReconciliationResponse(
+        enabled=snapshot.enabled,
+        generated_at=snapshot.generated_at,
+        status=snapshot.status,
+        items=[
+            ScheduleOwnershipItemResponse(
+                key=item.key,
+                name=item.name,
+                scope=item.scope,
+                source_keys=list(item.source_keys),
+                source_labels=list(item.source_labels),
+                schedule=item.schedule,
+                enabled=item.enabled,
+                ownership_status=item.ownership_status,
+                control_status=item.control_status,
+                neura_automation_ids=list(item.neura_automation_ids),
+                detail=item.detail,
+            )
+            for item in snapshot.items
+        ],
         unavailable=list(snapshot.unavailable),
     )
 

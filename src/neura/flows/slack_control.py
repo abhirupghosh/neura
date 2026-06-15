@@ -25,6 +25,7 @@ from neura.intelligence.memory_query import (
     unavailable_memory_result,
 )
 from neura.intelligence.review_queue import build_review_queue_snapshot
+from neura.intelligence.schedule_reconciliation import build_schedule_reconciliation
 from neura.intelligence.slack_control import (
     parse_automation_action,
     parse_control_command,
@@ -35,6 +36,7 @@ from neura.intelligence.slack_control import (
     render_control_response,
     render_memory_query_response,
     render_review_queue_response,
+    render_schedule_reconciliation_response,
     render_source_refresh_response,
     render_sources_response,
 )
@@ -57,6 +59,7 @@ SlackControlIntent = Literal[
     "memory",
     "review",
     "automations",
+    "schedules",
     "memory_query",
     "automation_action",
     "source_refresh",
@@ -215,6 +218,20 @@ class SlackControlFlow(FlowDefinition):
             await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
             logger.info(
                 "slack_control.review_executed",
+                channel=channel,
+                slack_user=payload.get("user"),
+            )
+            return FlowResult(True, response, time.monotonic() - start)
+
+        if command.intent == "schedules":
+            snapshot = await build_schedule_reconciliation(
+                settings=settings,
+                context=context,
+            )
+            response = render_schedule_reconciliation_response(snapshot)
+            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            logger.info(
+                "slack_control.schedules_executed",
                 channel=channel,
                 slack_user=payload.get("user"),
             )

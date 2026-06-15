@@ -207,6 +207,7 @@ def build_intelligence_status(
             "slack_control": settings.NEURA_SLACK_CONTROL_ENABLED,
             "automation_control": settings.NEURA_SLACK_AUTOMATION_CONTROL_ENABLED,
             "source_refresh": settings.NEURA_SLACK_SOURCE_REFRESH_ENABLED,
+            "schedule_reconciliation": settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED,
             "memory_query": settings.NEURA_MEMORY_QUERY_ENABLED,
             "automations": settings.AUTOMATIONS_ENABLED,
             "source_polling": settings.PHASE1_POLLING_ENABLED,
@@ -449,10 +450,10 @@ def _schedule_display(job: dict[str, Any]) -> str:
 _ALLOWED_STATES = frozenset({"scheduled", "running", "paused", "disabled", "unknown"})
 _ALLOWED_LAST_STATUSES = frozenset({"ok", "failed", "warning", "skipped", "unknown"})
 _AUTOMATION_KEY_RE = re.compile(r"[^a-z0-9]+")
-_PROVIDER_COPY_RE = re.compile(r"(?i)\b(?:hermes|gbrain|company[-_ ]brain)\b")
+_PROVIDER_COPY_RE = re.compile(r"(?i)\b(?:hermes|gbrain|company[-_ ]brain|mcp)\b")
 _UNSAFE_MANIFEST_RE = re.compile(
     r"(?i)\b(?:"
-    r"hermes|gbrain|company[-_ ]brain|token|secret|password|passwd|"
+    r"hermes|gbrain|company[-_ ]brain|mcp|token|secret|password|passwd|"
     r"api[-_ ]?key|bearer|authorization|webhook|https?|slack[-_ ]?bot"
     r")\b"
 )
@@ -803,6 +804,10 @@ def _commands() -> tuple[IntelligenceCommand, ...]:
         IntelligenceCommand(name="memory", description="Show memory answer coverage."),
         IntelligenceCommand(name="review", description="Show review-queue coverage."),
         IntelligenceCommand(name="automations", description="Show automation and brief coverage."),
+        IntelligenceCommand(
+            name="schedules",
+            description="Show schedule ownership and Neura control coverage.",
+        ),
         IntelligenceCommand(
             name="refresh source:<key>",
             description="Queue a configured source refresh when controls are enabled.",

@@ -145,6 +145,10 @@ Goal statement:
 | 2026-06-15 | Subagent Schrodinger | Complete | Parallel pre-commit review found two frontend issues: raw unavailable metadata keys could leak through page copy, and the Memory Ask form stayed actionable when memory querying was disabled. Both were addressed before commit. |
 | 2026-06-15 | Subagent Schrodinger | Complete | Follow-up review passed with no findings. Schrodinger verified safe unavailable-label mapping, hidden unknown metadata keys, memory-query flag gating, and new component coverage for the prior residual gap. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the web intelligence dashboard slice passed: focused frontend client/page tests (`5 passed`), full frontend lint (`0 errors`, existing warnings only), production frontend build with `/intelligence` generated, docs index check, `git diff --check`, product-copy leak scan, and Playwright desktop/mobile smoke with mocked metadata-only knowledge APIs. |
+| 2026-06-15 | Main orchestrator | Complete | Added the default-off schedule ownership reconciliation slice: `GET /api/knowledge/schedules`, Slack `schedules` / `schedule ownership`, and the `/intelligence` Schedule Ownership panel compare sanitized visible schedules against Neura automation rows as matched, visible-only, ambiguous, or Neura-only metadata. GitNexus reported CRITICAL impact for `Settings` and HIGH impact for `build_intelligence_status` / `_commands`; the edits are additive and gated by `NEURA_SCHEDULE_RECONCILIATION_ENABLED=false`. |
+| 2026-06-15 | Subagent Mill | Complete | Parallel review found three blocking schedule-ownership issues and one sanitizer risk: control status ignored the Slack automation-control flag, matching could over-claim same-source schedules, the dashboard fetched the disabled endpoint by default, and `mcp` terms were not sanitized. All were addressed. |
+| 2026-06-15 | Subagent Mill | Complete | Follow-up review passed with no findings. Mill verified control-status gating, exact-only matching, conditional dashboard fetching, quiet disabled rendering, and `mcp` sanitizer coverage. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the schedule ownership reconciliation slice passed: focused backend suite (`99 passed`), focused frontend client/page tests (`6 passed`), targeted Ruff check, docs index check, frontend lint/build/full tests (`627 passed`), `git diff --check`, and full backend suite (`4445 passed`, `389 skipped`; existing warnings only). Full `ruff check .` remains blocked by pre-existing unrelated style issues in `scripts/cutover_remap_telemetry.py`; targeted Ruff for changed files passed. |
 
 ## First Vertical Slice Candidate
 
@@ -321,6 +325,17 @@ The first slice should prove the integration shape without duplicating source in
 - Review fixes map unavailable backend metadata keys to safe Neura-native labels or additional-area counts, and disable the Memory Ask action unless `status.flags.memory_query` is true.
 - Browser smoke used the existing Better Auth cookie-presence test pattern plus intercepted `/api/proxy/knowledge/*` responses; screenshots were written under `/tmp/neura-intelligence-desktop.png` and `/tmp/neura-intelligence-mobile.png` and are not committed.
 
+## Schedule Ownership Reconciliation Slice
+
+- Added `NEURA_SCHEDULE_RECONCILIATION_ENABLED`, default `false`, as a separate gate for schedule ownership metadata.
+- Added `GET /api/knowledge/schedules`, which compares sanitized managed schedule inventory against Neura automation rows without importing, running, or mutating any external job.
+- Reconciliation states are `matched`, `visible_only`, `ambiguous`, and `neura_only`; control states show whether an automation id can be targeted, whether controls are off, or whether the registry is unavailable.
+- Added strict Slack aliases for `schedules`, `schedule status`, `schedule ownership`, and `managed schedules`. Free-form schedule questions still fall through to normal Slack chat.
+- Added a Schedule Ownership panel to `/intelligence` through the existing knowledge proxy client. The panel is tolerant of the new endpoint being disabled while the rest of the dashboard remains usable.
+- Matching is conservative and exact-only: explicit managed schedule keys win; otherwise only exact sanitized identity-key matches are accepted. Shared source/category labels alone never claim ownership.
+- API, Slack, and dashboard output show sanitized labels, source areas, schedule expressions, safe automation ids, and status labels only. They do not expose source contents, raw inputs, local paths, credentials, provider implementation names, or operational command fields.
+- Mill review fixes tightened this slice: `controllable` now requires both automation and Slack automation-control flags, schedule matching is exact managed-key or exact identity only, the dashboard does not call the schedules endpoint unless the status flag is on, disabled UI rendering is quiet, and `mcp` is treated as implementation copy by manifest and row sanitizers.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -339,12 +354,13 @@ Parallel subagent review is required before PR:
 - Review Queue control surface review completed by Herschel; initial scope-copy finding was addressed, and the final follow-up review passed with no findings.
 - Review Queue metadata review completed by Averroes with no findings.
 - Web intelligence dashboard review completed by Schrodinger; initial findings were addressed, and follow-up review passed with no findings.
+- Schedule ownership reconciliation review completed by Mill; initial findings were addressed, and follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.
 
 ## Open Items
 
-- Confirm which existing provider schedules are authoritative versus candidates for Neura ownership; Neura now has source-aware visibility but still does not mutate those schedules.
+- Confirm which existing provider schedules are authoritative versus candidates for Neura ownership; Neura now has a read-only ownership map but still does not mutate those schedules.
 - Confirm the live memory provider transport: local HTTP MCP with OAuth is still preferred from discovery, but no live provider is wired until credentials, timeouts, and audit policy are approved.
 - Confirm whether Slack control begins as slash-command-style text, app mention, or existing Neura Slack message path.

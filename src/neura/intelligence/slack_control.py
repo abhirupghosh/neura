@@ -10,6 +10,10 @@ from neura.intelligence.activity import ActivitySnapshot
 from neura.intelligence.automation_control import AutomationControlResult
 from neura.intelligence.memory_query import MemoryQueryResult
 from neura.intelligence.review_queue import ReviewQueueSnapshot
+from neura.intelligence.schedule_reconciliation import (
+    ScheduleOwnershipItem,
+    ScheduleReconciliationSnapshot,
+)
 from neura.intelligence.source_control import (
     SOURCE_REFRESH_KEYS,
     SourceRefreshKey,
@@ -38,6 +42,7 @@ ControlCommand = Literal[
     "memory",
     "review",
     "automations",
+    "schedules",
     "help",
 ]
 
@@ -87,6 +92,10 @@ _COMMAND_ALIASES: dict[str, ControlCommand] = {
     "background work": "automations",
     "cron": "automations",
     "cron status": "automations",
+    "schedules": "schedules",
+    "schedule status": "schedules",
+    "schedule ownership": "schedules",
+    "managed schedules": "schedules",
     "help": "help",
     "commands": "help",
 }
@@ -195,6 +204,8 @@ def render_control_response(command: ControlCommand, status: IntelligenceStatus)
         return _render_review(status)
     if command == "automations":
         return _render_automations(status)
+    if command == "schedules":
+        return _render_schedules_status(status)
     if command == "help":
         return _render_help(status)
     return _render_status(status)
@@ -358,6 +369,40 @@ def render_source_refresh_response(result: SourceRefreshResult) -> str:
     return "\n".join(lines)
 
 
+def render_schedule_reconciliation_response(snapshot: ScheduleReconciliationSnapshot) -> str:
+    lines = ["*Neura schedule ownership*"]
+    if snapshot.status == "disabled":
+        lines.append("- Schedule ownership is not enabled in this environment.")
+    elif snapshot.status == "not_configured":
+        lines.append(
+            "- Schedule ownership can see managed schedules, "
+            "but Neura's registry is not configured."
+        )
+    elif snapshot.status == "unavailable":
+        lines.append("- Schedule ownership metadata is temporarily unavailable.")
+
+    if snapshot.items:
+        lines.extend(["", "*Ownership map*"])
+        for item in snapshot.items[:8]:
+            lines.append(_format_schedule_ownership_item(item))
+        if len(snapshot.items) > 8:
+            lines.append(f"- plus {len(snapshot.items) - 8} more")
+    elif snapshot.status == "ready":
+        lines.append("- No schedules are visible from Neura metadata.")
+
+    if snapshot.unavailable:
+        labels = ", ".join(_schedule_store_label(store) for store in snapshot.unavailable)
+        lines.extend(["", f"- Unavailable: {labels}."])
+    lines.extend(
+        [
+            "",
+            "- Output is schedule metadata only; source contents and sensitive "
+            "operational details stay hidden.",
+        ]
+    )
+    return "\n".join(lines)
+
+
 def _render_status(status: IntelligenceStatus) -> str:
     capability_lines = [
         f"- {_cap.label}: {_status_label(_cap.status)}" for _cap in status.capabilities
@@ -369,13 +414,14 @@ def _render_status(status: IntelligenceStatus) -> str:
             f"- Slack control: {_flag_label(status.flags['slack_control'])}",
             f"- Automation controls: {_flag_label(status.flags['automation_control'])}",
             f"- Source refresh controls: {_flag_label(status.flags['source_refresh'])}",
+            f"- Schedule ownership: {_flag_label(status.flags['schedule_reconciliation'])}",
             f"- Memory answers: {_flag_label(status.flags['memory_query'])}",
             "",
             "*Capabilities*",
             *capability_lines,
             "",
             "Use `sources`, `activity`, `data`, `memory`, `review`, `automations`, "
-            "or `help` for more detail.",
+            "`schedules`, or `help` for more detail.",
         ]
     )
 
@@ -484,6 +530,19 @@ def _render_automations(status: IntelligenceStatus) -> str:
     )
 
 
+def _render_schedules_status(status: IntelligenceStatus) -> str:
+    return "\n".join(
+        [
+            "*Neura schedule ownership*",
+            f"- Schedule ownership: {_flag_label(status.flags['schedule_reconciliation'])}",
+            f"- Scheduled automations: {_flag_label(status.flags['automations'])}",
+            f"- Automation controls: {_flag_label(status.flags['automation_control'])}",
+            "",
+            "Use `schedules` when schedule ownership is enabled for the full map.",
+        ]
+    )
+
+
 def _render_help(status: IntelligenceStatus) -> str:
     lines = [f"- `{command.name}`: {command.description}" for command in status.commands]
     return "\n".join(["*Neura commands*", *lines])
@@ -581,6 +640,45 @@ def _review_store_label(store: str) -> str:
         "review_items": "review items",
     }
     return labels.get(store, "review store")
+
+
+def _schedule_store_label(store: str) -> str:
+    labels = {
+        "automation_registry": "automation registry",
+    }
+    return labels.get(store, "schedule metadata")
+
+
+def _format_schedule_ownership_item(item: ScheduleOwnershipItem) -> str:
+    sources = ", ".join(item.source_labels) if item.source_labels else "General"
+    schedule = item.schedule or "unscheduled"
+    return (
+        f"- {item.name}: {_ownership_label(item.ownership_status)}; "
+        f"{_control_label(item)}; {sources}; {schedule}"
+    )
+
+
+def _ownership_label(status: str) -> str:
+    labels = {
+        "matched": "matched",
+        "visible_only": "visible only",
+        "neura_only": "Neura only",
+        "ambiguous": "ambiguous",
+    }
+    return labels.get(status, status)
+
+
+def _control_label(item: ScheduleOwnershipItem) -> str:
+    if item.control_status == "controllable" and item.neura_automation_ids:
+        return f"control automation:{item.neura_automation_ids[0]}"
+    labels = {
+        "visible_only": "not controllable yet",
+        "not_enabled": "controls off",
+        "not_configured": "registry not configured",
+        "unavailable": "registry unavailable",
+        "ambiguous": f"{len(item.neura_automation_ids)} automation matches",
+    }
+    return labels.get(item.control_status, item.control_status)
 
 
 def _status_label(status: str) -> str:

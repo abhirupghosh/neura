@@ -97,6 +97,42 @@ export interface KnowledgeActivityResponse {
   unavailable: string[];
 }
 
+export type ScheduleOwnershipStatus =
+  | "matched"
+  | "visible_only"
+  | "neura_only"
+  | "ambiguous";
+
+export type ScheduleControlStatus =
+  | "controllable"
+  | "visible_only"
+  | "not_enabled"
+  | "not_configured"
+  | "unavailable"
+  | "ambiguous";
+
+export interface ScheduleOwnershipItemResponse {
+  key: string;
+  name: string;
+  scope: CapabilityScope;
+  source_keys: string[];
+  source_labels: string[];
+  schedule: string;
+  enabled: boolean;
+  ownership_status: ScheduleOwnershipStatus;
+  control_status: ScheduleControlStatus;
+  neura_automation_ids: string[];
+  detail: string;
+}
+
+export interface KnowledgeScheduleReconciliationResponse {
+  enabled: boolean;
+  generated_at: string;
+  status: "ready" | "disabled" | "not_configured" | "unavailable";
+  items: ScheduleOwnershipItemResponse[];
+  unavailable: string[];
+}
+
 export interface MemoryCitationResponse {
   title: string;
   source: string;
@@ -171,6 +207,10 @@ export function readKnowledgeActivity(
   return knowledgeFetch<KnowledgeActivityResponse>(
     `/activity?${new URLSearchParams({ limit: String(limit) })}`,
   );
+}
+
+export function readKnowledgeSchedules(): Promise<KnowledgeScheduleReconciliationResponse> {
+  return knowledgeFetch<KnowledgeScheduleReconciliationResponse>("/schedules");
 }
 
 export function queryKnowledgeMemory(data: {
