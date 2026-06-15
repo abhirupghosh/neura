@@ -97,6 +97,10 @@ export interface SourceRefreshResponse {
   enqueued: boolean | null;
 }
 
+export interface SourceRefreshAllResponse {
+  results: SourceRefreshResponse[];
+}
+
 export type AutomationControlAction = "run";
 
 export type AutomationControlStatus =
@@ -253,6 +257,12 @@ export function refreshKnowledgeSource(
   sourceKey: SourceRefreshResponse["source_key"],
 ): Promise<SourceRefreshResponse> {
   return knowledgeFetch<SourceRefreshResponse>(`/sources/${sourceKey}/refresh`, {
+    method: "POST",
+  });
+}
+
+export function refreshAllKnowledgeSources(): Promise<SourceRefreshAllResponse> {
+  return knowledgeFetch<SourceRefreshAllResponse>("/sources/refresh", {
     method: "POST",
   });
 }

@@ -9,6 +9,7 @@ import {
   readKnowledgeSchedules,
   readKnowledgeSources,
   readKnowledgeStatus,
+  refreshAllKnowledgeSources,
   refreshKnowledgeSource,
 } from "./knowledge";
 
@@ -48,6 +49,10 @@ describe("knowledge API client", () => {
 
     await refreshKnowledgeSource("github");
     expect(lastFetchCall().url).toBe("/api/proxy/knowledge/sources/github/refresh");
+    expect(lastFetchCall().init?.method).toBe("POST");
+
+    await refreshAllKnowledgeSources();
+    expect(lastFetchCall().url).toBe("/api/proxy/knowledge/sources/refresh");
     expect(lastFetchCall().init?.method).toBe("POST");
 
     await controlKnowledgeAutomation("auto:source-1", "run");

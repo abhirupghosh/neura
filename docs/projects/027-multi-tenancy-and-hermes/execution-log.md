@@ -418,6 +418,18 @@ The first slice should prove the integration shape without duplicating source in
 - GitNexus impact was LOW for the Slack parser/flow symbols, HIGH for `execute_source_refresh` because it is shared with the knowledge API, and HIGH for `_commands`; the shared single-source public behavior is preserved and `_commands` remains additive help/status copy only.
 - Verification completed for focused Slack control and API knowledge tests (`88 passed`), related backend coverage (`141 passed`), docs index check, targeted Ruff, whitespace checks, and the full backend suite (`4479 passed`, `389 skipped`; existing warnings only).
 
+## Web All-Sources Refresh Control Slice
+
+- Added `POST /api/knowledge/sources/refresh`, gated by `NEURA_INTELLIGENCE_ENABLED`, `AUTOMATIONS_ENABLED`, and `NEURA_SLACK_SOURCE_REFRESH_ENABLED`, so the web dashboard can queue all configured source refreshes through the same default-off source-control primitive used by Slack.
+- The API requires a signed Neura user identity and delegates authorization, matching, dedupe, ambiguity handling, run creation, and queue dispatch to `execute_all_source_refreshes`. It does not introduce a new scheduler or call external source systems directly.
+- Added `refreshAllKnowledgeSources` to the frontend knowledge client through the existing `/api/proxy/knowledge` route.
+- Added a `Refresh all` action to the `/intelligence` Sources panel. The action is disabled unless source refresh controls and automations are enabled and refreshable sources are visible.
+- The dashboard updates per-source refresh state from the aggregate response and renders only Neura-native product state such as queued, needs attention, unavailable, or controls off. It does not render automation ids, run ids, prompts, commands, paths, tokens, source contents, provider internals, or implementation names.
+- Backend regressions cover default-off behavior, controls-off behavior, per-user session requirement, non-admin no-registry-access behavior, admin aggregate queue dispatch, and API content-leak boundaries.
+- Frontend regressions cover proxy routing, disabled bulk controls, aggregate success copy, per-source state update, and sanitized error copy.
+- Review completed by Bernoulli with no findings. Residual risk is limited to no browser/E2E visual pass for `/intelligence` in this slice; API responses continue to include structured automation/run ids matching the existing per-source API contract, while dashboard copy does not render them.
+- Verification completed for API/Slack backend coverage (`93 passed`), related backend coverage (`146 passed`), focused frontend client/page tests (`16 passed`), full frontend tests (`637 passed`; existing Chromatic iframe abort noise only), frontend production build with `/intelligence` generated, targeted Ruff, targeted frontend lint, docs index check, whitespace check, and full backend suite (`4484 passed`, `389 skipped`; existing warnings only).
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -444,6 +456,7 @@ Parallel subagent review is required before PR:
 - Local Neura Memory MCP Template review completed by Pauli with no findings.
 - Slack Schedule-Key Run Control review completed by Galileo and Hilbert. Galileo found duplicate schedule keys could select the first match and asked for negative coverage; the resolver now fails closed on duplicate schedule items, ambiguous row matches, disabled controls, and authorization failures, and Hilbert follow-up passed with no findings.
 - Slack All-Sources Refresh Control review completed by Franklin. Initial review found a shared all-sources automation could still run through non-ambiguous source lines when one overlapping source was ambiguous; the bulk helper now blocks ambiguous automation ids across the whole request, and follow-up review passed with no findings.
+- Web All-Sources Refresh Control review completed by Bernoulli with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

@@ -28,8 +28,10 @@ from neura.intelligence.memory_query import (
 from neura.intelligence.review_queue import build_review_queue_snapshot
 from neura.intelligence.schedule_reconciliation import build_schedule_reconciliation
 from neura.intelligence.source_control import (
+    SourceRefreshAllRequest,
     SourceRefreshRequest,
     SourceRefreshResult,
+    execute_all_source_refreshes,
     execute_source_refresh,
 )
 from neura.intelligence.source_health import (
@@ -160,6 +162,10 @@ class SourceRefreshResponse(BaseModel):
     automation_id: str | None = None
     run_id: str | None = None
     enqueued: bool | None = None
+
+
+class SourceRefreshAllResponse(BaseModel):
+    results: list[SourceRefreshResponse]
 
 
 class AutomationControlRequestBody(BaseModel):
@@ -384,6 +390,30 @@ async def refresh_knowledge_source(
         ),
     )
     return _source_refresh_response(result)
+
+
+@knowledge_router.post("/sources/refresh", response_model=SourceRefreshAllResponse)
+async def refresh_all_knowledge_sources(request: Request) -> SourceRefreshAllResponse:
+    """Queue configured source refresh automations for every supported source."""
+
+    settings = get_settings()
+    if not settings.NEURA_INTELLIGENCE_ENABLED:
+        raise HTTPException(status_code=503, detail="Source refresh is disabled")
+    if not (settings.AUTOMATIONS_ENABLED and settings.NEURA_SLACK_SOURCE_REFRESH_ENABLED):
+        raise HTTPException(status_code=503, detail="Source refresh controls are disabled")
+
+    user_id = get_current_user_id(request)
+    ctx = getattr(request.app.state, "ctx", None)
+    results = await execute_all_source_refreshes(
+        context=ctx,
+        request=SourceRefreshAllRequest(
+            actor_user_id=user_id,
+            actor_role=_current_user_role(request),
+        ),
+    )
+    return SourceRefreshAllResponse(
+        results=[_source_refresh_response(result) for result in results]
+    )
 
 
 @knowledge_router.post(

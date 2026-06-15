@@ -8,6 +8,7 @@ import {
   KnowledgeApiError,
   controlKnowledgeAutomation,
   queryKnowledgeMemory,
+  refreshAllKnowledgeSources,
   refreshKnowledgeSource,
 } from "@/lib/knowledge";
 
@@ -19,6 +20,7 @@ const knowledgeMocks = vi.hoisted(() => ({
   readKnowledgeSchedules: vi.fn(),
   readKnowledgeSources: vi.fn(),
   readKnowledgeStatus: vi.fn(),
+  refreshAllKnowledgeSources: vi.fn(),
   refreshKnowledgeSource: vi.fn(),
 }));
 
@@ -33,6 +35,7 @@ vi.mock("@/lib/knowledge", async (importOriginal) => {
     readKnowledgeSchedules: knowledgeMocks.readKnowledgeSchedules,
     readKnowledgeSources: knowledgeMocks.readKnowledgeSources,
     readKnowledgeStatus: knowledgeMocks.readKnowledgeStatus,
+    refreshAllKnowledgeSources: knowledgeMocks.refreshAllKnowledgeSources,
     refreshKnowledgeSource: knowledgeMocks.refreshKnowledgeSource,
   };
 });
@@ -179,6 +182,7 @@ const reviewResponse = {
 const useSWRMock = vi.mocked(useSWR);
 const controlKnowledgeAutomationMock = vi.mocked(controlKnowledgeAutomation);
 const queryKnowledgeMemoryMock = vi.mocked(queryKnowledgeMemory);
+const refreshAllKnowledgeSourcesMock = vi.mocked(refreshAllKnowledgeSources);
 const refreshKnowledgeSourceMock = vi.mocked(refreshKnowledgeSource);
 
 describe("IntelligencePage", () => {
@@ -253,6 +257,7 @@ describe("IntelligencePage", () => {
     expect(container.textContent).toContain("Circleback incremental import");
     expect(container.textContent).toContain("Not controllable yet");
     expect(container.textContent).toContain("Memory answers are currently unavailable.");
+    expect(container.textContent).toContain("Ready to queue all visible sources");
 
     const textarea = container.querySelector("textarea");
     expect(textarea).not.toBeNull();
@@ -283,9 +288,7 @@ describe("IntelligencePage", () => {
     });
 
     expect(container.textContent).toContain("Ready to queue");
-    const refreshButton = Array.from(container.querySelectorAll("button")).find(
-      (button) => button.textContent?.includes("Refresh"),
-    );
+    const refreshButton = buttonByText(container, "Refresh");
     expect(refreshButton).not.toBeNull();
 
     await act(async () => {
@@ -294,6 +297,47 @@ describe("IntelligencePage", () => {
     });
 
     expect(refreshKnowledgeSourceMock).toHaveBeenCalledWith("slack");
+    expect(container.textContent).toContain("Refresh queued");
+    expect(container.textContent).not.toContain("run-slack-refresh");
+    expect(container.textContent).not.toContain("auto-slack-refresh");
+    expect(container.textContent).not.toContain("Hermes");
+    expect(container.textContent).not.toContain("Gbrain");
+  });
+
+  it("queues all source refreshes through the Neura web control surface", async () => {
+    refreshAllKnowledgeSourcesMock.mockResolvedValue({
+      results: [
+        {
+          status: "queued",
+          source_key: "slack",
+          automation_id: "auto-slack-refresh",
+          run_id: "run-slack-refresh",
+          enqueued: true,
+        },
+        {
+          status: "not_found",
+          source_key: "github",
+          automation_id: null,
+          run_id: null,
+          enqueued: null,
+        },
+      ],
+    });
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    const refreshAllButton = buttonByText(container, "Refresh all");
+    expect(refreshAllButton).not.toBeNull();
+
+    await act(async () => {
+      refreshAllButton!.click();
+      await Promise.resolve();
+    });
+
+    expect(refreshAllKnowledgeSourcesMock).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Source refresh: 1 queued, 1 need attention");
     expect(container.textContent).toContain("Refresh queued");
     expect(container.textContent).not.toContain("run-slack-refresh");
     expect(container.textContent).not.toContain("auto-slack-refresh");
@@ -331,14 +375,17 @@ describe("IntelligencePage", () => {
       root.render(<IntelligencePage />);
     });
 
-    const refreshButton = Array.from(container.querySelectorAll("button")).find(
-      (button) => button.textContent?.includes("Refresh"),
-    );
+    const refreshButton = buttonByText(container, "Refresh");
     expect(refreshButton).not.toBeNull();
     expect(refreshButton!.hasAttribute("disabled")).toBe(true);
+    const refreshAllButton = buttonByText(container, "Refresh all");
+    expect(refreshAllButton).not.toBeNull();
+    expect(refreshAllButton!.hasAttribute("disabled")).toBe(true);
     expect(container.textContent).toContain("Controls off");
     refreshButton!.click();
     expect(refreshKnowledgeSourceMock).not.toHaveBeenCalled();
+    refreshAllButton!.click();
+    expect(refreshAllKnowledgeSourcesMock).not.toHaveBeenCalled();
   });
 
   it("shows sanitized source refresh errors", async () => {
@@ -350,13 +397,34 @@ describe("IntelligencePage", () => {
       root.render(<IntelligencePage />);
     });
 
-    const refreshButton = Array.from(container.querySelectorAll("button")).find(
-      (button) => button.textContent?.includes("Refresh"),
-    );
+    const refreshButton = buttonByText(container, "Refresh");
     expect(refreshButton).not.toBeNull();
 
     await act(async () => {
       refreshButton!.click();
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain("Controls unavailable");
+    expect(container.textContent).not.toContain("Hermes");
+    expect(container.textContent).not.toContain("TOKEN");
+    expect(container.textContent).not.toContain("/home/abhirup");
+  });
+
+  it("shows sanitized all-source refresh errors", async () => {
+    refreshAllKnowledgeSourcesMock.mockRejectedValue(
+      new KnowledgeApiError(503, "Hermes TOKEN /home/abhirup/private"),
+    );
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    const refreshAllButton = buttonByText(container, "Refresh all");
+    expect(refreshAllButton).not.toBeNull();
+
+    await act(async () => {
+      refreshAllButton!.click();
       await Promise.resolve();
     });
 
@@ -557,6 +625,14 @@ describe("IntelligencePage", () => {
     expect(container.textContent).not.toContain("No data-map metadata is visible.");
   });
 });
+
+function buttonByText(container: HTMLElement, label: string): HTMLButtonElement | null {
+  return (
+    Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === label,
+    ) ?? null
+  );
+}
 
 describe("unavailableMetadataMessage", () => {
   it("maps internal unavailable keys to safe labels and hides unknown keys", () => {

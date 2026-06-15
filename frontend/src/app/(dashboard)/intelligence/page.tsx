@@ -34,6 +34,7 @@ import {
   isKnowledgeDisabled,
   KnowledgeApiError,
   queryKnowledgeMemory,
+  refreshAllKnowledgeSources,
   refreshKnowledgeSource,
   readKnowledgeActivity,
   readKnowledgeReview,
@@ -65,6 +66,12 @@ type SourceRefreshState =
   | { status: "ready"; result: SourceRefreshResponse }
   | { status: "error"; message: string };
 
+type SourceRefreshAllState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "ready"; results: SourceRefreshResponse[] }
+  | { status: "error"; message: string };
+
 type AutomationControlState =
   | { status: "loading"; action: AutomationControlAction }
   | { status: "ready"; result: AutomationControlResponse }
@@ -86,6 +93,8 @@ export default function IntelligencePage() {
   const [sourceRefreshState, setSourceRefreshState] = useState<
     Record<string, SourceRefreshState | undefined>
   >({});
+  const [sourceRefreshAllState, setSourceRefreshAllState] =
+    useState<SourceRefreshAllState>({ status: "idle" });
   const [automationControlState, setAutomationControlState] = useState<
     Record<string, AutomationControlState | undefined>
   >({});
@@ -154,6 +163,27 @@ export default function IntelligencePage() {
     }
   }
 
+  async function handleAllSourceRefresh() {
+    if (!canRefreshSources || sourceRefreshAllState.status === "loading") return;
+    setSourceRefreshAllState({ status: "loading" });
+    try {
+      const response = await refreshAllKnowledgeSources();
+      setSourceRefreshState((current) => {
+        const next = { ...current };
+        for (const result of response.results) {
+          next[result.source_key] = { status: "ready", result };
+        }
+        return next;
+      });
+      setSourceRefreshAllState({ status: "ready", results: response.results });
+    } catch (error) {
+      setSourceRefreshAllState({
+        status: "error",
+        message: sourceRefreshErrorMessage(error),
+      });
+    }
+  }
+
   async function handleAutomationControl(
     automationId: string,
     action: AutomationControlAction,
@@ -205,7 +235,9 @@ export default function IntelligencePage() {
           error={sourcesQuery.error}
           canRefreshSources={canRefreshSources}
           refreshState={sourceRefreshState}
+          allRefreshState={sourceRefreshAllState}
           onRefresh={handleSourceRefresh}
+          onRefreshAll={handleAllSourceRefresh}
         />
         <MemoryPanel
           question={question}
@@ -344,15 +376,29 @@ function SourceHealthPanel({
   error,
   canRefreshSources,
   refreshState,
+  allRefreshState,
   onRefresh,
+  onRefreshAll,
 }: {
   sources?: KnowledgeSourcesResponse;
   isLoading: boolean;
   error: unknown;
   canRefreshSources: boolean;
   refreshState: Record<string, SourceRefreshState | undefined>;
+  allRefreshState: SourceRefreshAllState;
   onRefresh: (sourceKey: string) => void;
+  onRefreshAll: () => void;
 }) {
+  const hasRefreshableSources =
+    sources?.sources.some((source) => isSourceRefreshKey(source.key)) ?? false;
+  const canRefreshAll = canRefreshSources && hasRefreshableSources;
+  const allRefreshLabel = isLoading
+    ? "Loading source controls..."
+    : sourceRefreshAllControlLabel(
+        canRefreshSources,
+        hasRefreshableSources,
+        allRefreshState,
+      );
   return (
     <section className="rounded-md border bg-card" data-testid="source-health-panel">
       <PanelHeader
@@ -364,6 +410,26 @@ function SourceHealthPanel({
             : "Current source status"
         }
       />
+      <div className="flex flex-col gap-3 border-b px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="text-xs text-muted-foreground">
+          {allRefreshLabel}
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="w-full sm:w-auto"
+          disabled={!canRefreshAll || allRefreshState.status === "loading"}
+          onClick={onRefreshAll}
+        >
+          <RefreshCcw
+            className={`mr-2 size-4 ${
+              allRefreshState.status === "loading" ? "animate-spin" : ""
+            }`}
+          />
+          Refresh all
+        </Button>
+      </div>
       {isLoading ? (
         <LoadingRows rows={4} />
       ) : error ? (
@@ -1014,6 +1080,32 @@ function sourceRefreshResultLabel(result: SourceRefreshResponse): string {
     unavailable: "Temporarily unavailable",
   };
   return labels[result.status];
+}
+
+function sourceRefreshAllControlLabel(
+  controlsEnabled: boolean,
+  hasRefreshableSources: boolean,
+  state: SourceRefreshAllState,
+): string {
+  if (state.status === "loading") return "Queueing source refreshes...";
+  if (state.status === "error") return state.message;
+  if (state.status === "ready") return sourceRefreshAllResultLabel(state.results);
+  if (!controlsEnabled) return "Controls off";
+  if (!hasRefreshableSources) return "No refreshable sources visible";
+  return "Ready to queue all visible sources";
+}
+
+function sourceRefreshAllResultLabel(results: SourceRefreshResponse[]): string {
+  if (!results.length) return "No source refreshes returned";
+  const queued = results.filter((result) => result.status === "queued").length;
+  const unavailable = results.filter((result) =>
+    ["not_configured", "unavailable"].includes(result.status),
+  ).length;
+  const needsAttention = results.length - queued - unavailable;
+  const parts = [`${queued} queued`];
+  if (needsAttention) parts.push(`${needsAttention} need attention`);
+  if (unavailable) parts.push(`${unavailable} unavailable`);
+  return `Source refresh: ${parts.join(", ")}`;
 }
 
 function sourceRefreshErrorMessage(error: unknown): string {

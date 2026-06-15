@@ -93,6 +93,13 @@ def test_knowledge_source_refresh_disabled_by_default() -> None:
     assert response.json()["detail"] == "Source refresh is disabled"
 
 
+def test_knowledge_all_source_refresh_disabled_by_default() -> None:
+    response = _client().post("/api/knowledge/sources/refresh", headers=AUTH_HEADER)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Source refresh is disabled"
+
+
 def test_knowledge_automation_control_disabled_by_default() -> None:
     response = _client().post(
         "/api/knowledge/automations/auto-1/control",
@@ -718,6 +725,21 @@ def test_knowledge_source_refresh_controls_disabled(
     assert response.json()["detail"] == "Source refresh controls are disabled"
 
 
+def test_knowledge_all_source_refresh_controls_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client().post(
+        "/api/knowledge/sources/refresh",
+        headers=_signed_auth_headers(role="admin"),
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Source refresh controls are disabled"
+
+
 def test_knowledge_source_refresh_requires_per_user_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -727,6 +749,20 @@ def test_knowledge_source_refresh_requires_per_user_session(
     get_settings.cache_clear()
 
     response = _client().post("/api/knowledge/sources/github/refresh", headers=AUTH_HEADER)
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Not authenticated"
+
+
+def test_knowledge_all_source_refresh_requires_per_user_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client().post("/api/knowledge/sources/refresh", headers=AUTH_HEADER)
 
     assert response.status_code == 401
     assert response.json()["detail"] == "Not authenticated"
@@ -746,6 +782,63 @@ def test_knowledge_source_refresh_rejects_unknown_source_key(
     )
 
     assert response.status_code == 422
+
+
+def test_knowledge_all_source_refresh_reports_not_authorized_without_repo_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FailingAutomationRepo:
+        async def list(self, **_: object) -> list[dict]:
+            raise AssertionError("viewer should not inspect refresh automations")
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", "true")
+    get_settings.cache_clear()
+    ctx = SimpleNamespace(
+        automation_repo=FailingAutomationRepo(),
+        automation_run_repo=object(),
+        queue_manager=object(),
+    )
+
+    response = _client(ctx).post(
+        "/api/knowledge/sources/refresh",
+        headers=_signed_auth_headers("user-7"),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "results": [
+            {
+                "status": "not_authorized",
+                "source_key": "github",
+                "automation_id": None,
+                "run_id": None,
+                "enqueued": None,
+            },
+            {
+                "status": "not_authorized",
+                "source_key": "linear",
+                "automation_id": None,
+                "run_id": None,
+                "enqueued": None,
+            },
+            {
+                "status": "not_authorized",
+                "source_key": "notion",
+                "automation_id": None,
+                "run_id": None,
+                "enqueued": None,
+            },
+            {
+                "status": "not_authorized",
+                "source_key": "slack",
+                "automation_id": None,
+                "run_id": None,
+                "enqueued": None,
+            },
+        ]
+    }
 
 
 def test_knowledge_source_refresh_reports_not_authorized_without_repo_calls(
@@ -863,6 +956,139 @@ def test_knowledge_source_refresh_queues_admin_metadata_without_content_leak(
         "automation_id": "auto-github-refresh",
         "run_id": "run-github-refresh",
         "enqueued": True,
+    }
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "must-not-surface",
+        "/home/abhirup",
+        "prompt",
+        "workdir",
+    )
+    for term in forbidden:
+        assert term not in response.text
+
+
+def test_knowledge_all_source_refresh_queues_admin_metadata_without_content_leak(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeAutomationRepo:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        async def list(self, *, scope: str, paused: bool) -> list[dict]:
+            self.calls.append({"scope": scope, "paused": paused})
+            return [
+                {
+                    "id": "auto-github-refresh",
+                    "scope": "org",
+                    "kind": "github_source_refresh",
+                    "name": "GitHub source refresh",
+                    "paused": False,
+                    "inputs": {
+                        "source_key": "github",
+                        "refresh_source": True,
+                        "prompt": "Hermes Gbrain TOKEN must-not-surface",
+                        "workdir": "/home/abhirup/private",
+                    },
+                },
+                {
+                    "id": "auto-linear-refresh",
+                    "scope": "org",
+                    "kind": "linear_source_refresh",
+                    "name": "Linear source refresh",
+                    "paused": False,
+                    "inputs": {"source_key": "linear", "refresh_source": True},
+                },
+            ]
+
+    class FakeAutomationRunRepo:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        async def create(
+            self,
+            *,
+            automation_id: str,
+            scheduled_for: datetime,
+            inputs_resolved: dict,
+        ) -> dict[str, str]:
+            self.calls.append(
+                {
+                    "automation_id": automation_id,
+                    "scheduled_for": scheduled_for,
+                    "inputs_resolved": inputs_resolved,
+                }
+            )
+            return {"id": f"run-{automation_id}"}
+
+    class FakeQueueManager:
+        def __init__(self) -> None:
+            self.run_ids: list[str] = []
+
+        async def enqueue_automation_run(self, run_id: str) -> None:
+            self.run_ids.append(run_id)
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", "true")
+    get_settings.cache_clear()
+    automation_repo = FakeAutomationRepo()
+    run_repo = FakeAutomationRunRepo()
+    queue_manager = FakeQueueManager()
+    ctx = SimpleNamespace(
+        automation_repo=automation_repo,
+        automation_run_repo=run_repo,
+        queue_manager=queue_manager,
+    )
+
+    response = _client(ctx).post(
+        "/api/knowledge/sources/refresh",
+        headers=_signed_auth_headers("admin-1", role="admin"),
+    )
+
+    assert response.status_code == 200
+    assert automation_repo.calls == [{"scope": "org", "paused": False}]
+    assert [call["automation_id"] for call in run_repo.calls] == [
+        "auto-github-refresh",
+        "auto-linear-refresh",
+    ]
+    assert queue_manager.run_ids == [
+        "run-auto-github-refresh",
+        "run-auto-linear-refresh",
+    ]
+    assert response.json() == {
+        "results": [
+            {
+                "status": "queued",
+                "source_key": "github",
+                "automation_id": "auto-github-refresh",
+                "run_id": "run-auto-github-refresh",
+                "enqueued": True,
+            },
+            {
+                "status": "queued",
+                "source_key": "linear",
+                "automation_id": "auto-linear-refresh",
+                "run_id": "run-auto-linear-refresh",
+                "enqueued": True,
+            },
+            {
+                "status": "not_found",
+                "source_key": "notion",
+                "automation_id": None,
+                "run_id": None,
+                "enqueued": None,
+            },
+            {
+                "status": "not_found",
+                "source_key": "slack",
+                "automation_id": None,
+                "run_id": None,
+                "enqueued": None,
+            },
+        ]
     }
     forbidden = (
         "Hermes",
