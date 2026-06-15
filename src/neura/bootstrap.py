@@ -583,6 +583,15 @@ def _is_database_configured(settings: Settings) -> bool:
 def _mcp_config_has_required_auth(config: Any) -> bool:
     """Skip chat MCP configs whose auth placeholders resolved empty."""
     values = [*config.resolve_env().values(), *config.resolve_headers().values()]
+    oauth = config.resolve_oauth_client_credentials()
+    if oauth is not None:
+        values.extend(
+            [
+                oauth.get("token_url", ""),
+                oauth.get("client_id", ""),
+                oauth.get("client_secret", ""),
+            ]
+        )
     for value in values:
         stripped = value.strip()
         if stripped in {"", "Bearer"} or stripped.endswith("Bearer"):

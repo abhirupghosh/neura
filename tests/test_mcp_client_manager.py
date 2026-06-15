@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -74,6 +75,30 @@ class TestMCPClientManager:
         config = MCPServerConfig(name="no-url", transport="http")
         with pytest.raises(MCPError, match="requires 'url'"):
             await mgr.start_server(config)
+
+    def test_create_http_transport_passes_oauth_client_credentials(self) -> None:
+        """HTTP server configs can carry OAuth client-credentials settings."""
+        config = MCPServerConfig(
+            name="oauth-http",
+            transport="http",
+            url="https://mcp.test/mcp",
+            oauth_client_credentials={
+                "token_url": "https://auth.test/token",
+                "client_id": "client-1",
+                "client_secret": "secret-1",
+                "scope": "read",
+            },
+        )
+
+        transport = MCPClientManager._create_transport(config)
+
+        assert isinstance(transport, HttpTransport)
+        assert transport._oauth_client_credentials == {
+            "token_url": "https://auth.test/token",
+            "client_id": "client-1",
+            "client_secret": "secret-1",
+            "scope": "read",
+        }
 
     @pytest.mark.asyncio
     async def test_start_all_handles_failures(self) -> None:
@@ -208,6 +233,78 @@ class TestHttpTransport:
         assert not root_route.called
         assert "application/json, text/event-stream" in route.calls[0].request.headers["accept"]
         assert route.calls[0].request.headers["mcp-protocol-version"] == "2024-11-05"
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_send_request_preserves_static_authorization_header(self) -> None:
+        route = respx.post("https://mcp.test/mcp").mock(
+            return_value=httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": []})
+        )
+        transport = HttpTransport(
+            "https://mcp.test/mcp",
+            headers={"Authorization": "Bearer static-token", "X-Client": "neura"},
+        )
+        await transport.start()
+        try:
+            result = await transport.send_request("tools/list")
+        finally:
+            await transport.stop()
+
+        assert result == []
+        request_headers = route.calls[0].request.headers
+        assert request_headers["authorization"] == "Bearer static-token"
+        assert request_headers["x-client"] == "neura"
+        assert request_headers["mcp-protocol-version"] == "2024-11-05"
+
+    @pytest.mark.asyncio
+    @respx.mock
+    async def test_send_request_keeps_oauth_token_request_separate_from_mcp_headers(self) -> None:
+        token_route = respx.post("https://auth.test/token").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "access_token": "oauth-token",
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                },
+            )
+        )
+        mcp_route = respx.post("https://mcp.test/mcp").mock(
+            return_value=httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": []})
+        )
+        transport = HttpTransport(
+            "https://mcp.test/mcp",
+            headers={"Authorization": "Bearer stale-static", "X-Client": "neura"},
+            oauth_client_credentials={
+                "token_url": "https://auth.test/token",
+                "client_id": "client-1",
+                "client_secret": "secret-1",
+                "scope": "read",
+            },
+        )
+        await transport.start()
+        try:
+            result = await transport.send_request("tools/list")
+        finally:
+            await transport.stop()
+
+        assert result == []
+        token_headers = token_route.calls[0].request.headers
+        token_form = parse_qs(token_route.calls[0].request.content.decode())
+        assert "authorization" not in token_headers
+        assert "mcp-protocol-version" not in token_headers
+        assert token_headers["content-type"] == "application/x-www-form-urlencoded"
+        assert token_form == {
+            "grant_type": ["client_credentials"],
+            "client_id": ["client-1"],
+            "client_secret": ["secret-1"],
+            "scope": ["read"],
+        }
+
+        mcp_headers = mcp_route.calls[0].request.headers
+        assert mcp_headers["authorization"] == "Bearer oauth-token"
+        assert mcp_headers["x-client"] == "neura"
+        assert mcp_headers["mcp-protocol-version"] == "2024-11-05"
 
     @pytest.mark.asyncio
     @respx.mock

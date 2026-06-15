@@ -255,7 +255,9 @@ class TestCreateAppContext:
         (mcp_dir / "neura-memory.yaml").write_text(template.read_text())
         monkeypatch.setattr(bootstrap, "_MCP_SERVERS_DIR", mcp_dir)
         monkeypatch.setenv("NEURA_MEMORY_MCP_URL", "http://127.0.0.1:8765/mcp")
-        monkeypatch.setenv("NEURA_MEMORY_MCP_BEARER_TOKEN", "test-memory-token")
+        monkeypatch.setenv("NEURA_MEMORY_MCP_TOKEN_URL", "http://127.0.0.1:8765/token")
+        monkeypatch.setenv("NEURA_MEMORY_MCP_CLIENT_ID", "test-memory-client")
+        monkeypatch.setenv("NEURA_MEMORY_MCP_CLIENT_SECRET", "test-memory-secret")
 
         ctx = create_app_context(
             Settings(
@@ -273,9 +275,14 @@ class TestCreateAppContext:
         assert [config.name for config in ctx.mcp_configs or []] == ["neura-memory"]
         config = (ctx.mcp_configs or [])[0]
         assert config.resolve_url() == "http://127.0.0.1:8765/mcp"
-        assert config.resolve_headers()["Authorization"] == "Bearer test-memory-token"
+        assert config.resolve_oauth_client_credentials() == {
+            "token_url": "http://127.0.0.1:8765/token",
+            "client_id": "test-memory-client",
+            "client_secret": "test-memory-secret",
+            "scope": "read",
+        }
 
-    def test_committed_neura_memory_template_is_skipped_without_token(
+    def test_committed_neura_memory_template_is_skipped_without_oauth_credentials(
         self,
         monkeypatch: pytest.MonkeyPatch,
         tmp_path,
@@ -287,7 +294,8 @@ class TestCreateAppContext:
         template = bootstrap._SRC_ROOT / "mcp_servers" / "neura-memory.yaml"
         (mcp_dir / "neura-memory.yaml").write_text(template.read_text())
         monkeypatch.setattr(bootstrap, "_MCP_SERVERS_DIR", mcp_dir)
-        monkeypatch.delenv("NEURA_MEMORY_MCP_BEARER_TOKEN", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_MCP_CLIENT_ID", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_MCP_CLIENT_SECRET", raising=False)
 
         ctx = create_app_context(
             Settings(
