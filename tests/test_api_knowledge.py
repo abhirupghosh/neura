@@ -131,6 +131,7 @@ def test_knowledge_status_returns_neura_native_inventory(
     assert data["flags"]["intelligence"] is True
     assert data["flags"]["slack_control"] is True
     assert data["flags"]["automation_control"] is False
+    assert data["flags"]["source_refresh"] is False
     assert {capability["key"] for capability in data["capabilities"]} >= {
         "slack_conversations",
         "source_bindings",
@@ -153,6 +154,7 @@ def test_knowledge_status_returns_neura_native_inventory(
         "data",
         "memory",
         "automations",
+        "refresh source:<key>",
         "run automation:<id>",
         "pause automation:<id>",
         "resume automation:<id>",

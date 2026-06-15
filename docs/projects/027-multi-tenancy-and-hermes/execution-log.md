@@ -131,6 +131,8 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Verification for the Slack automation-control slice passed: focused API/Slack/config suite (`81 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), final Zeno review with no findings, full `tests/` suite (`4426 passed`, `389 skipped`; existing warnings only), and post-commit GitNexus refresh for commit `a0f9f1b`. |
 | 2026-06-15 | Main orchestrator | Active | Added the read-only managed schedule-coverage slice for source parity: `/api/knowledge/status` source coverage now includes sanitized managed automation counts/names, and Slack `sources` shows which Slack/Notion/Linear/GitHub sources have visible managed schedules versus gaps. GitNexus impact was LOW for `SourceCoverage`, `_source_coverage`, `_format_source_coverage`, `_render_sources`, `SourceCoverageResponse`, and `get_knowledge_status`; Boole's parallel review passed with no findings. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the managed source schedule-coverage slice passed: focused API/Slack suite (`40 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), Boole review with no findings, and full `tests/` suite (`4426 passed`, `389 skipped`; existing warnings only). |
+| 2026-06-15 | Main orchestrator | Complete | Added the default-off Slack source-refresh control slice: strict `refresh source:<key>` and `sync source:<key>` commands can queue existing Neura source-refresh automations for Slack, Notion, Linear, and GitHub only when `NEURA_SLACK_SOURCE_REFRESH_ENABLED=true`, `AUTOMATIONS_ENABLED=true`, and the Slack actor is an admin. Kepler's parallel review findings were addressed. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the Slack source-refresh control slice passed: focused API/Slack/config suite (`86 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), Kepler final follow-up review with no findings, and full `tests/` suite (`4431 passed`, `389 skipped`; existing warnings only). |
 
 ## First Vertical Slice Candidate
 
@@ -259,6 +261,16 @@ The first slice should prove the integration shape without duplicating source in
 - Coverage is read-only and derived from the existing sanitized manifest parser; it still does not read or expose commands, prompts, env vars, workdirs, delivery targets, URLs, source contents, or provider implementation names.
 - This slice makes source-ingestion parity gaps visible before Neura mutates or owns live source schedules.
 
+## Slack Source Refresh Control Slice
+
+- Added `NEURA_SLACK_SOURCE_REFRESH_ENABLED`, default `false`, as a separate gate beyond existing Slack control and automation enablement.
+- Added strict Slack command parsing for `refresh source:<key>` and `sync source:<key>`, where `<key>` is one of `slack`, `notion`, `linear`, or `github`. Free-form phrases such as `please refresh source:github` still fall through to normal Slack chat.
+- Source refresh is admin-only and uses the existing Neura automation repositories plus queue manager; it does not call external source systems directly and does not introduce a new scheduler.
+- Matching is conservative: an automation must either declare an explicit source key in safe inputs or have both a source term and a refresh/sync/import/backfill-style term in safe identity fields. Ambiguous matches fail closed and require a specific automation command instead.
+- Slack output is control metadata only. It can show the source area and run id, but does not expose source contents, automation prompts, commands, paths, resolved inputs, tokens, credentials, or provider implementation details.
+- Kepler's parallel review found false-positive matcher risks: explicit `inputs.source_key` alone could queue non-refresh jobs, `pull request` names overlapped with a broad `pull` refresh term, and raw substring matching could treat words like `important` as `import`. All were addressed before commit.
+- Focused regressions cover the default-off gate, admin authorization, exact command parsing, conservative matching, non-refresh Notion/GitHub decoys, ambiguous-match failure, queue dispatch, and no prompt/secret/input leakage in Slack output.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -273,6 +285,7 @@ Parallel subagent review is required before PR:
 - Activity control surface review completed by Newton; initial user-scope visibility finding was addressed and follow-up review passed with no findings.
 - Slack automation-control review completed by Zeno; initial findings on `.env.example` documentation and admin non-owner coverage were addressed, and final follow-up review passed with no findings.
 - Managed source schedule-coverage review completed by Boole with no findings.
+- Slack source-refresh control review completed by Kepler; initial high/medium/low matcher findings were addressed, and the final follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

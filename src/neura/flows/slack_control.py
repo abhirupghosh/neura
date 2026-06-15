@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import structlog
 
@@ -28,10 +28,17 @@ from neura.intelligence.slack_control import (
     parse_automation_action,
     parse_control_command,
     parse_memory_query,
+    parse_source_refresh,
     render_activity_response,
     render_automation_action_response,
     render_control_response,
     render_memory_query_response,
+    render_source_refresh_response,
+)
+from neura.intelligence.source_control import (
+    SourceRefreshKey,
+    SourceRefreshRequest,
+    execute_source_refresh,
 )
 from neura.intelligence.status import build_intelligence_status
 
@@ -47,6 +54,7 @@ SlackControlIntent = Literal[
     "automations",
     "memory_query",
     "automation_action",
+    "source_refresh",
 ]
 
 
@@ -59,6 +67,7 @@ class SlackControlCommand:
     question: str | None = None
     action: str | None = None
     automation_id: str | None = None
+    source_key: str | None = None
 
 
 def parse_slack_control_command(text: str) -> SlackControlCommand | None:
@@ -78,6 +87,14 @@ def parse_slack_control_command(text: str) -> SlackControlCommand | None:
             raw_text,
             action=automation_action.action,
             automation_id=automation_action.automation_id,
+        )
+    source_refresh = parse_source_refresh(raw_text)
+    if source_refresh is not None:
+        return SlackControlCommand(
+            "source_refresh",
+            raw_text,
+            action=source_refresh.action,
+            source_key=source_refresh.source_key,
         )
     intent = parse_control_command(raw_text)
     return SlackControlCommand(intent, raw_text) if intent is not None else None
@@ -186,6 +203,22 @@ class SlackControlFlow(FlowDefinition):
             )
             return FlowResult(True, response, time.monotonic() - start)
 
+        if command.intent == "source_refresh":
+            response = await _run_source_refresh_command(
+                command,
+                authorized_user=authorized_user,
+                context=context,
+                settings=settings,
+            )
+            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            logger.info(
+                "slack_control.source_refresh_executed",
+                channel=channel,
+                slack_user=payload.get("user"),
+                source_key=command.source_key,
+            )
+            return FlowResult(True, response, time.monotonic() - start)
+
         status = build_intelligence_status(settings=settings, context=context)
         response = render_control_response(command.intent, status)
         await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
@@ -275,13 +308,35 @@ async def _run_automation_action_command(
     result = await execute_automation_control(
         context=context,
         request=AutomationControlRequest(
-            action=command.action,  # type: ignore[arg-type]
+            action=cast(Literal["run", "pause", "resume"], command.action),
             automation_id=command.automation_id,
             actor_user_id=authorized_user.user_id,
             actor_role=authorized_user.role,
         ),
     )
     return render_automation_action_response(result)
+
+
+async def _run_source_refresh_command(
+    command: SlackControlCommand,
+    *,
+    authorized_user: AuthorizedSlackUser,
+    context: dict[str, Any],
+    settings: Settings,
+) -> str:
+    if not (settings.AUTOMATIONS_ENABLED and settings.NEURA_SLACK_SOURCE_REFRESH_ENABLED):
+        return "Source refresh controls are not enabled in this environment."
+    if command.source_key not in {"github", "linear", "notion", "slack"}:
+        return "Source refresh command was not recognized."
+    result = await execute_source_refresh(
+        context=context,
+        request=SourceRefreshRequest(
+            source_key=cast(SourceRefreshKey, command.source_key),
+            actor_user_id=authorized_user.user_id,
+            actor_role=authorized_user.role,
+        ),
+    )
+    return render_source_refresh_response(result)
 
 
 async def _resolve_slack_user_email(slack_user_id: str) -> str | None:

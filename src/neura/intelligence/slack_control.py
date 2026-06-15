@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, cast
 
 from neura.intelligence.activity import ActivitySnapshot
 from neura.intelligence.automation_control import AutomationControlResult
 from neura.intelligence.memory_query import MemoryQueryResult
+from neura.intelligence.source_control import (
+    SOURCE_REFRESH_KEYS,
+    SourceRefreshKey,
+    SourceRefreshResult,
+)
 from neura.intelligence.status import (
     DataSurface,
     IntelligenceCapability,
@@ -18,6 +23,7 @@ from neura.intelligence.status import (
 )
 
 AutomationActionCommand = Literal["run", "pause", "resume"]
+SourceRefreshActionCommand = Literal["refresh", "sync"]
 ControlCommand = Literal[
     "status",
     "sources",
@@ -33,6 +39,11 @@ _MEMORY_QUERY_RE = re.compile(r"^(?:ask\s+memory|memory)\s*:\s*(?P<question>.+)$
 _AUTOMATION_ACTION_RE = re.compile(
     r"^(?P<action>run|pause|resume)\s+automation\s*:\s*"
     r"(?P<automation_id>[A-Za-z0-9][A-Za-z0-9:_-]{0,127})$",
+    re.I,
+)
+_SOURCE_REFRESH_RE = re.compile(
+    r"^(?P<action>refresh|sync)\s+source\s*:\s*"
+    r"(?P<source_key>github|linear|notion|slack)$",
     re.I,
 )
 _COMMAND_ALIASES: dict[str, ControlCommand] = {
@@ -86,6 +97,14 @@ class ParsedAutomationAction:
     automation_id: str
 
 
+@dataclass(frozen=True)
+class ParsedSourceRefresh:
+    """A strict Slack source refresh command parsed before chat fallback."""
+
+    action: SourceRefreshActionCommand
+    source_key: SourceRefreshKey
+
+
 def parse_control_command(text: str) -> ControlCommand | None:
     """Return a control command only for exact, low-ambiguity phrases."""
     cleaned = _clean_command_text(text)
@@ -128,8 +147,30 @@ def parse_automation_action(text: str) -> ParsedAutomationAction | None:
     if action not in {"run", "pause", "resume"}:
         return None
     return ParsedAutomationAction(
-        action=action,  # type: ignore[arg-type]
+        action=cast(AutomationActionCommand, action),
         automation_id=match.group("automation_id"),
+    )
+
+
+def parse_source_refresh(text: str) -> ParsedSourceRefresh | None:
+    """Parse exact source refresh commands without capturing free-form chat."""
+
+    cleaned = _clean_command_text(text)
+    if cleaned.startswith("/"):
+        cleaned = cleaned[1:].strip()
+    if cleaned.lower().startswith("neura "):
+        cleaned = cleaned[6:].strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    match = _SOURCE_REFRESH_RE.fullmatch(cleaned)
+    if not match:
+        return None
+    action = match.group("action").lower()
+    source_key = match.group("source_key").lower()
+    if action not in {"refresh", "sync"} or source_key not in SOURCE_REFRESH_KEYS:
+        return None
+    return ParsedSourceRefresh(
+        action=cast(SourceRefreshActionCommand, action),
+        source_key=cast(SourceRefreshKey, source_key),
     )
 
 
@@ -196,6 +237,35 @@ def render_automation_action_response(result: AutomationControlResult) -> str:
     return "\n".join(lines)
 
 
+def render_source_refresh_response(result: SourceRefreshResult) -> str:
+    lines = ["*Neura source refresh*"]
+    source_label = _source_key_label(result.source_key)
+    if result.status == "queued":
+        queue_state = "queued" if result.enqueued else "created but not queued"
+        lines.append(f"- {source_label} refresh {queue_state}: {result.run_id or 'pending'}")
+    elif result.status == "not_configured":
+        lines.append("- Source refresh controls are not configured in this environment.")
+    elif result.status == "not_found":
+        lines.append(f"- No configured {source_label} refresh automation was found.")
+    elif result.status == "not_authorized":
+        lines.append("- You are not authorized to refresh organization sources.")
+    elif result.status == "ambiguous":
+        lines.append(
+            f"- More than one {source_label} refresh automation matched; "
+            "use automation control for a specific run."
+        )
+    else:
+        lines.append("- Source refresh is temporarily unavailable.")
+    lines.extend(
+        [
+            "",
+            "- Output is control metadata only; source contents, prompts, commands, "
+            "paths, and secrets stay hidden.",
+        ]
+    )
+    return "\n".join(lines)
+
+
 def _render_status(status: IntelligenceStatus) -> str:
     capability_lines = [
         f"- {_cap.label}: {_status_label(_cap.status)}" for _cap in status.capabilities
@@ -206,6 +276,7 @@ def _render_status(status: IntelligenceStatus) -> str:
             f"- Intelligence: {_flag_label(status.flags['intelligence'])}",
             f"- Slack control: {_flag_label(status.flags['slack_control'])}",
             f"- Automation controls: {_flag_label(status.flags['automation_control'])}",
+            f"- Source refresh controls: {_flag_label(status.flags['source_refresh'])}",
             f"- Memory answers: {_flag_label(status.flags['memory_query'])}",
             "",
             "*Capabilities*",
@@ -313,6 +384,7 @@ def _render_automations(status: IntelligenceStatus) -> str:
             "",
             f"- Scheduled automations: {_flag_label(status.flags['automations'])}",
             f"- Automation controls: {_flag_label(status.flags['automation_control'])}",
+            f"- Source refresh controls: {_flag_label(status.flags['source_refresh'])}",
             f"- Source polling: {_flag_label(status.flags['source_polling'])}",
             "- Secrets and tokens are never shown in Slack.",
         ]
@@ -425,6 +497,16 @@ def _automation_timing(automation: ManagedAutomation) -> str:
     if not values:
         return ""
     return f"; {'; '.join(values)}"
+
+
+def _source_key_label(source_key: str) -> str:
+    labels = {
+        "github": "GitHub",
+        "linear": "Linear",
+        "notion": "Notion",
+        "slack": "Slack",
+    }
+    return labels.get(source_key, "Source")
 
 
 def _memory_query_status_label(status: str) -> str:

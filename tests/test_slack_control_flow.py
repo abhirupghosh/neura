@@ -126,6 +126,28 @@ class FakeAutomationControlRepo:
         return dict(self.row)
 
 
+class FakeSourceRefreshAutomationRepo:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.list_calls: list[dict[str, Any]] = []
+
+    async def list(
+        self,
+        *,
+        scope: str | None = None,
+        owner_user_id: str | None = None,
+        paused: bool | None = None,
+    ) -> list[dict[str, Any]]:
+        self.list_calls.append(
+            {
+                "scope": scope,
+                "owner_user_id": owner_user_id,
+                "paused": paused,
+            }
+        )
+        return [dict(row) for row in self.rows]
+
+
 class FakeAutomationControlRunRepo:
     def __init__(self) -> None:
         self.created: list[dict[str, Any]] = []
@@ -197,6 +219,16 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert pause_command.intent == "automation_action"
     assert pause_command.action == "pause"
     assert pause_command.automation_id == "auto_2"
+    source_refresh = parse_slack_control_command("refresh source:github")
+    assert source_refresh is not None
+    assert source_refresh.intent == "source_refresh"
+    assert source_refresh.action == "refresh"
+    assert source_refresh.source_key == "github"
+    source_sync = parse_slack_control_command("/neura sync source:notion")
+    assert source_sync is not None
+    assert source_sync.intent == "source_refresh"
+    assert source_sync.action == "sync"
+    assert source_sync.source_key == "notion"
     data_command = parse_slack_control_command("data")
     assert data_command is not None
     assert data_command.intent == "data"
@@ -207,6 +239,8 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert parse_slack_control_command("what data did Priya send?") is None
     assert parse_slack_control_command("please run automation:auto-1") is None
     assert parse_slack_control_command("run automation:https://example.com") is None
+    assert parse_slack_control_command("please refresh source:github") is None
+    assert parse_slack_control_command("refresh source:calendar") is None
     assert parse_slack_control_command("please sync Notion now") is None
     query = parse_slack_control_command("memory: what did I decide?")
     assert query is not None
@@ -808,6 +842,255 @@ async def test_execute_automation_action_runs_now_without_leaking_inputs(
     assert "raw-secret-value" not in text
     assert "Hermes" not in text
     assert "Gbrain" not in text
+
+
+async def test_execute_source_refresh_reports_disabled_when_flag_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeSourceRefreshAutomationRepo(
+        [{"id": "auto-source-1", "kind": "notion_source_sync", "name": "Notion source sync"}]
+    )
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_SOURCE_REFRESH_ENABLED=False,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("refresh source:notion"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "user_repo": FakeUserRepo(FakeUser(role="admin")),
+        },
+    )
+
+    assert result.success is True
+    assert automation_repo.list_calls == []
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Source refresh controls are not enabled" in text
+    assert "Hermes" not in text
+    assert "Gbrain" not in text
+
+
+async def test_execute_source_refresh_requires_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeSourceRefreshAutomationRepo(
+        [{"id": "auto-source-1", "kind": "github_source_sync", "name": "GitHub source sync"}]
+    )
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_SOURCE_REFRESH_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("refresh source:github"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "user_repo": FakeUserRepo(FakeUser(role="viewer")),
+        },
+    )
+
+    assert result.success is True
+    assert automation_repo.list_calls == []
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "not authorized" in text.lower()
+
+
+async def test_execute_source_refresh_queues_matching_refresh_without_leaking_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeSourceRefreshAutomationRepo(
+        [
+            {
+                "id": "auto-digest",
+                "scope": "org",
+                "kind": "notion_daily_digest",
+                "name": "Notion daily digest",
+                "inputs": {"source_key": "notion", "prompt": "must-not-run"},
+            },
+            {
+                "id": "auto-source-1",
+                "scope": "org",
+                "kind": "notion_source_sync",
+                "name": "Notion source sync",
+                "description": "Refresh Notion pages",
+                "inputs": {
+                    "source_key": "notion",
+                    "prompt": "must-not-surface",
+                    "TOKEN": "raw-secret-value",
+                },
+            },
+        ]
+    )
+    run_repo = FakeAutomationControlRunRepo()
+    queue_manager = FakeQueueManager()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_SOURCE_REFRESH_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("refresh source:notion"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "automation_run_repo": run_repo,
+            "queue_manager": queue_manager,
+            "user_repo": FakeUserRepo(FakeUser(user_id="admin-user", role="admin")),
+        },
+    )
+
+    assert result.success is True
+    assert automation_repo.list_calls == [{"scope": "org", "owner_user_id": None, "paused": False}]
+    assert run_repo.created[0]["automation_id"] == "auto-source-1"
+    assert run_repo.created[0]["inputs_resolved"] == {
+        "source_key": "notion",
+        "prompt": "must-not-surface",
+        "TOKEN": "raw-secret-value",
+    }
+    assert queue_manager.enqueued == ["run-123"]
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Notion refresh queued: run-123" in text
+    assert "must-not-surface" not in text
+    assert "TOKEN" not in text
+    assert "raw-secret-value" not in text
+    assert "Hermes" not in text
+    assert "Gbrain" not in text
+
+
+async def test_execute_source_refresh_ignores_pull_request_brief(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeSourceRefreshAutomationRepo(
+        [
+            {
+                "id": "auto-pr-brief",
+                "scope": "org",
+                "kind": "github_pull_request_daily_brief",
+                "name": "GitHub pull request daily brief",
+                "inputs": {"source_key": "github"},
+            },
+            {
+                "id": "auto-important",
+                "scope": "org",
+                "kind": "github_important_alert",
+                "name": "GitHub important alert",
+                "inputs": {"source_key": "github", "purpose": "important alert"},
+            },
+            {
+                "id": "auto-source-1",
+                "scope": "org",
+                "kind": "github_source_sync",
+                "name": "GitHub source sync",
+                "inputs": {"source_key": "github"},
+            },
+        ]
+    )
+    run_repo = FakeAutomationControlRunRepo()
+    queue_manager = FakeQueueManager()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_SOURCE_REFRESH_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("refresh source:github"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "automation_run_repo": run_repo,
+            "queue_manager": queue_manager,
+            "user_repo": FakeUserRepo(FakeUser(user_id="admin-user", role="admin")),
+        },
+    )
+
+    assert result.success is True
+    assert run_repo.created[0]["automation_id"] == "auto-source-1"
+    assert queue_manager.enqueued == ["run-123"]
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "GitHub refresh queued: run-123" in text
+    assert "More than one" not in text
+
+
+async def test_execute_source_refresh_fails_closed_for_ambiguous_matches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeSourceRefreshAutomationRepo(
+        [
+            {"id": "auto-source-1", "kind": "github_source_sync", "name": "GitHub source sync"},
+            {"id": "auto-source-2", "kind": "github_pr_ingest", "name": "GitHub PR ingest"},
+        ]
+    )
+    run_repo = FakeAutomationControlRunRepo()
+    queue_manager = FakeQueueManager()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_SOURCE_REFRESH_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("sync source:github"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "automation_run_repo": run_repo,
+            "queue_manager": queue_manager,
+            "user_repo": FakeUserRepo(FakeUser(role="admin")),
+        },
+    )
+
+    assert result.success is True
+    assert run_repo.created == []
+    assert queue_manager.enqueued == []
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "More than one GitHub refresh automation matched" in text
 
 
 async def test_execute_memory_query_reports_disabled_when_flag_is_off(

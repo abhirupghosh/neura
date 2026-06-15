@@ -206,6 +206,7 @@ def build_intelligence_status(
             "intelligence": settings.NEURA_INTELLIGENCE_ENABLED,
             "slack_control": settings.NEURA_SLACK_CONTROL_ENABLED,
             "automation_control": settings.NEURA_SLACK_AUTOMATION_CONTROL_ENABLED,
+            "source_refresh": settings.NEURA_SLACK_SOURCE_REFRESH_ENABLED,
             "memory_query": settings.NEURA_MEMORY_QUERY_ENABLED,
             "automations": settings.AUTOMATIONS_ENABLED,
             "source_polling": settings.PHASE1_POLLING_ENABLED,
@@ -792,6 +793,10 @@ def _commands() -> tuple[IntelligenceCommand, ...]:
         IntelligenceCommand(name="data", description="Show Neura data scope and control map."),
         IntelligenceCommand(name="memory", description="Show memory and review-queue coverage."),
         IntelligenceCommand(name="automations", description="Show automation and brief coverage."),
+        IntelligenceCommand(
+            name="refresh source:<key>",
+            description="Queue a configured source refresh when controls are enabled.",
+        ),
         IntelligenceCommand(
             name="run automation:<id>",
             description="Queue a visible Neura automation now when controls are enabled.",
