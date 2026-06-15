@@ -146,6 +146,28 @@ class FakeConversationActivityRepo:
         ]
 
 
+class FakeReasoningActivityRepo:
+    async def list_recent_for_user(self, user_id: str, *, limit: int) -> list[dict]:
+        assert user_id == "user-1"
+        assert limit == 10
+        return [
+            {
+                "id": "usage-secret-id",
+                "source": "slack",
+                "provider": "openrouter",
+                "model": "Hermes Gbrain TOKEN",
+                "provider_request_id": "trace-secret",
+                "prompt_tokens": 700,
+                "completion_tokens": 200,
+                "reasoning_tokens": 90,
+                "total_tokens": 900,
+                "cost_credits": 0.0987,
+                "metadata": {"prompt": "/home/abhirup/private"},
+                "created_at": datetime(2026, 6, 15, 10, 20, tzinfo=UTC),
+            }
+        ]
+
+
 class FakeAutomationRunActivityRepo:
     async def list_recent_activity(
         self,
@@ -352,6 +374,10 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert conversations_command is not None
     assert conversations_command.intent == "conversations"
     assert parse_slack_control_command("/neura chat activity") is not None
+    reasoning_command = parse_slack_control_command("reasoning")
+    assert reasoning_command is not None
+    assert reasoning_command.intent == "reasoning"
+    assert parse_slack_control_command("/neura inference activity") is not None
     schedule_command = parse_slack_control_command("schedule ownership")
     assert schedule_command is not None
     assert schedule_command.intent == "schedules"
@@ -366,6 +392,7 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert parse_slack_control_command("what activity happened for Priya?") is None
     assert parse_slack_control_command("what data did Priya send?") is None
     assert parse_slack_control_command("what conversations mention Priya?") is None
+    assert parse_slack_control_command("what reasoning happened for Priya?") is None
     assert parse_slack_control_command("what schedule is next?") is None
     assert parse_slack_control_command("what should I review?") is None
     assert parse_slack_control_command("please run automation:auto-1") is None
@@ -780,6 +807,53 @@ async def test_execute_renders_conversation_activity_metadata(
         "1718474400.000000",
         "must-not-surface",
         "must-not-surface-other",
+    )
+    for term in forbidden:
+        assert term not in text
+
+
+async def test_execute_renders_reasoning_activity_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("reasoning"),
+        {
+            "slack_client": slack_client,
+            "llm_usage_repo": FakeReasoningActivityRepo(),
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura reasoning activity*" in text
+    assert "Slack reasoning: recorded at 2026-06-15T10:20:00+00:00" in text
+    assert "900 tokens" in text
+    assert "90 reasoning tokens" in text
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "/home/abhirup",
+        "usage-secret-id",
+        "openrouter",
+        "trace-secret",
+        "0.0987",
+        "provider_request_id",
+        "prompt_tokens",
+        "completion_tokens",
     )
     for term in forbidden:
         assert term not in text

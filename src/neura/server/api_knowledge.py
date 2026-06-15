@@ -28,6 +28,7 @@ from neura.intelligence.memory_query import (
     sanitize_memory_query_result,
     unavailable_memory_result,
 )
+from neura.intelligence.reasoning_activity import build_reasoning_activity_snapshot
 from neura.intelligence.review_queue import build_review_queue_snapshot
 from neura.intelligence.schedule_reconciliation import build_schedule_reconciliation
 from neura.intelligence.source_control import (
@@ -160,6 +161,23 @@ class ConversationActivityItemResponse(BaseModel):
 class KnowledgeConversationsResponse(BaseModel):
     generated_at: datetime
     items: list[ConversationActivityItemResponse]
+    unavailable: list[str]
+
+
+class ReasoningActivityItemResponse(BaseModel):
+    key: str
+    label: str
+    scope: Literal["organization", "user", "workspace"]
+    status: Literal["recorded", "no_activity"]
+    total_tokens: int
+    reasoning_tokens: int
+    occurred_at: str | None = None
+    detail: str
+
+
+class KnowledgeReasoningResponse(BaseModel):
+    generated_at: datetime
+    items: list[ReasoningActivityItemResponse]
     unavailable: list[str]
 
 
@@ -570,6 +588,44 @@ async def get_knowledge_conversations(
                 status=item.status,
                 message_count=item.message_count,
                 last_activity_at=item.last_activity_at,
+                detail=item.detail,
+            )
+            for item in snapshot.items
+        ],
+        unavailable=list(snapshot.unavailable),
+    )
+
+
+@knowledge_router.get("/reasoning", response_model=KnowledgeReasoningResponse)
+async def get_knowledge_reasoning(
+    request: Request,
+    limit: int = 10,
+) -> KnowledgeReasoningResponse:
+    """Return owner-scoped reasoning metadata without prompts or provider details."""
+
+    settings = get_settings()
+    if not settings.NEURA_INTELLIGENCE_ENABLED:
+        raise HTTPException(status_code=503, detail="Reasoning activity is disabled")
+
+    bounded_limit = max(1, min(int(limit), 20))
+    ctx = getattr(request.app.state, "ctx", None)
+    user_id = get_current_user_id(request)
+    snapshot = await build_reasoning_activity_snapshot(
+        context=ctx,
+        owner_user_id=user_id,
+        limit=bounded_limit,
+    )
+    return KnowledgeReasoningResponse(
+        generated_at=snapshot.generated_at,
+        items=[
+            ReasoningActivityItemResponse(
+                key=item.key,
+                label=item.label,
+                scope=item.scope,
+                status=item.status,
+                total_tokens=item.total_tokens,
+                reasoning_tokens=item.reasoning_tokens,
+                occurred_at=item.occurred_at,
                 detail=item.detail,
             )
             for item in snapshot.items

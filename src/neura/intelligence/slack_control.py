@@ -10,6 +10,7 @@ from neura.intelligence.activity import ActivitySnapshot
 from neura.intelligence.automation_control import AutomationControlResult
 from neura.intelligence.conversation_activity import ConversationActivitySnapshot
 from neura.intelligence.memory_query import MemoryQueryResult
+from neura.intelligence.reasoning_activity import ReasoningActivitySnapshot
 from neura.intelligence.review_queue import ReviewQueueSnapshot
 from neura.intelligence.schedule_reconciliation import (
     ScheduleOwnershipItem,
@@ -42,6 +43,7 @@ ControlCommand = Literal[
     "activity",
     "data",
     "conversations",
+    "reasoning",
     "memory",
     "review",
     "automations",
@@ -96,6 +98,10 @@ _COMMAND_ALIASES: dict[str, ControlCommand] = {
     "chats": "conversations",
     "chat activity": "conversations",
     "slack chats": "conversations",
+    "reasoning": "reasoning",
+    "reasoning activity": "reasoning",
+    "inference": "reasoning",
+    "inference activity": "reasoning",
     "memory": "memory",
     "memory status": "memory",
     "review": "review",
@@ -271,6 +277,8 @@ def render_control_response(command: ControlCommand, status: IntelligenceStatus)
         return _render_data(status)
     if command == "conversations":
         return _render_conversations_status(status)
+    if command == "reasoning":
+        return _render_reasoning_status(status)
     if command == "memory":
         return _render_memory(status)
     if command == "review":
@@ -363,6 +371,31 @@ def render_conversation_activity_response(snapshot: ConversationActivitySnapshot
             "",
             "- Output is metadata-only; transcripts, prompts, Slack message text, "
             "thread ids, channel names, paths, and secrets stay hidden.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def render_reasoning_activity_response(snapshot: ReasoningActivitySnapshot) -> str:
+    lines = ["*Neura reasoning activity*"]
+    if snapshot.items:
+        for item in snapshot.items[:10]:
+            when = f" at {item.occurred_at}" if item.occurred_at else ""
+            lines.append(
+                f"- {item.label}: {_status_label(item.status)}{when} "
+                f"({item.scope}; {item.total_tokens} tokens; "
+                f"{item.reasoning_tokens} reasoning tokens; {item.detail})"
+            )
+    else:
+        lines.append("- No reasoning metadata is visible for your Neura user.")
+    if snapshot.unavailable:
+        labels = ", ".join(_reasoning_store_label(store) for store in snapshot.unavailable)
+        lines.extend(["", f"- Unavailable: {labels}."])
+    lines.extend(
+        [
+            "",
+            "- Output is metadata-only; prompts, internal request details, "
+            "sensitive runtime details, paths, and secrets stay hidden.",
         ]
     )
     return "\n".join(lines)
@@ -561,8 +594,8 @@ def _render_status(status: IntelligenceStatus) -> str:
             "*Capabilities*",
             *capability_lines,
             "",
-            "Use `sources`, `activity`, `data`, `memory`, `review`, `automations`, "
-            "`conversations`, `schedules`, or `help` for more detail.",
+            "Use `sources`, `activity`, `data`, `memory`, `review`, `reasoning`, "
+            "`automations`, `conversations`, `schedules`, or `help` for more detail.",
         ]
     )
 
@@ -595,6 +628,21 @@ def _render_conversations_status(status: IntelligenceStatus) -> str:
             "*User scope*",
             "- Chat and Slack thread metadata stays keyed to your Neura identity.",
             "- Use `conversations` from Slack or the Intelligence page for recent metadata.",
+        ]
+    )
+
+
+def _render_reasoning_status(status: IntelligenceStatus) -> str:
+    keys = {"reasoning_activity", "reasoning_tools", "memory_answers"}
+    return "\n".join(
+        [
+            "*Neura reasoning*",
+            *_capability_lines(status, keys),
+            "",
+            "*User scope*",
+            "- Recent inference metadata stays keyed to your Neura identity.",
+            "- Prompts, internal request details, sensitive runtime details, paths, "
+            "and secrets stay hidden.",
         ]
     )
 
@@ -803,6 +851,13 @@ def _conversation_store_label(store: str) -> str:
         "conversation_memory": "conversation memory",
     }
     return labels.get(store, "conversation metadata")
+
+
+def _reasoning_store_label(store: str) -> str:
+    labels = {
+        "reasoning_activity": "reasoning activity",
+    }
+    return labels.get(store, "reasoning metadata")
 
 
 def _review_store_label(store: str) -> str:

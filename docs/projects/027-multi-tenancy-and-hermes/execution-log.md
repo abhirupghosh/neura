@@ -466,6 +466,17 @@ The first slice should prove the integration shape without duplicating source in
 - Status inventory now includes a user-scoped Conversation activity data surface and a `conversations` control command. The GitNexus impact for `_commands` and `_data_surfaces` was HIGH because those tuples feed API, Slack, and web status surfaces; this slice only adds read-only inventory metadata and does not change existing command execution.
 - Focused validation passed before review: backend conversation/status/Slack tests (`5 passed`), frontend knowledge client and `/intelligence` tests (`19 passed`), targeted Ruff check/format, frontend lint (`0 errors`, existing unrelated warnings only), docs index check, and whitespace check. After Archimedes' fix, the owner-scoping API/Slack regressions pass (`2 passed`) with targeted Ruff still clean.
 
+## Reasoning Activity Metadata Slice
+
+- Added `GET /api/knowledge/reasoning`, gated by `NEURA_INTELLIGENCE_ENABLED`, using the signed Neura user id to return recent owner-scoped reasoning metadata from existing LLM usage events.
+- Added strict Slack command aliases for `reasoning`, `reasoning activity`, `inference`, and `inference activity`. Free-form reasoning questions still fall through to normal Slack chat.
+- Added a Reasoning panel to `/intelligence` through the existing knowledge proxy client. It intentionally shows safe reasoning labels, status, total usage token count, reasoning usage token count, and timestamp only.
+- The repository read path selects recent rows by `user_id` and deliberately does not select prompt token counts, completion token counts, provider, model, provider request id, metadata, or cost fields. API, Slack, and dashboard output omit prompts, internal request details, sensitive runtime details, source payloads, local paths, credential/API tokens, secrets, provider internals, and implementation names.
+- Unsafe or unknown usage sources collapse to the Neura label instead of rendering raw source text.
+- Status inventory now includes a user-scoped Reasoning activity capability, data surface, and `reasoning` control command. GitNexus impact was LOW for the repository/API/Slack/UI symbols and HIGH for `_commands`, `_data_surfaces`, and `build_intelligence_status` because those tuples feed API, Slack, and web status surfaces; this slice only adds read-only inventory metadata and a read-only metadata view.
+- Focused validation passed before review and after review hardening: backend reasoning/status/Slack/repository tests (`6 passed`), frontend knowledge client and `/intelligence` tests (`19 passed`), targeted Ruff check/format, frontend lint (`0 errors`, existing unrelated warnings only), docs index check, and whitespace check.
+- Kierkegaard reviewed the reasoning metadata diff before commit. Initial low findings on product-copy wording, SQL over-selection, and execution-log token wording were addressed; follow-up review passed with no new findings.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -496,6 +507,7 @@ Parallel subagent review is required before PR:
 - Web Memory Readiness review completed by Hume with no findings.
 - Observed Source Visibility review completed by Hubble with no blocking findings; the low refreshable-source copy finding was addressed.
 - Conversation Activity metadata review completed by Archimedes and Aristotle. Archimedes' owner-local Slack key finding was addressed, and Aristotle follow-up passed with no blocking findings.
+- Reasoning Activity metadata review completed by Kierkegaard. Initial low findings on product-copy wording, SQL over-selection, and execution-log token wording were addressed, and follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

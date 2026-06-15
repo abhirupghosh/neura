@@ -174,6 +174,14 @@ def build_intelligence_status(
             detail="User-owned review items are available when the to-do repository is wired.",
         ),
         IntelligenceCapability(
+            key="reasoning_activity",
+            label="Reasoning activity",
+            scope="user",
+            status=_ready_if(_has(context, "llm_usage_repo")),
+            signals=("chat completions", "Slack replies", "token metadata"),
+            detail="Reasoning activity is visible as owner-scoped metadata.",
+        ),
+        IntelligenceCapability(
             key="automations",
             label="Automations",
             scope="organization",
@@ -544,6 +552,17 @@ def _data_surfaces() -> tuple[DataSurface, ...]:
             detail="Human-reviewable work stays user-scoped before it affects Neura memory.",
         ),
         DataSurface(
+            key="reasoning_activity",
+            label="Reasoning activity",
+            scope="user",
+            records=("usage metadata", "token counts", "reasoning timestamps"),
+            receives=("chat completions", "Slack replies", "scheduled reasoning"),
+            controls=("owner user", "metadata-only output", "internal details hidden"),
+            detail=(
+                "Inference work is visible without exposing prompts or sensitive runtime details."
+            ),
+        ),
+        DataSurface(
             key="automation_activity",
             label="Automation activity",
             scope="organization",
@@ -813,6 +832,10 @@ def _commands() -> tuple[IntelligenceCommand, ...]:
         IntelligenceCommand(
             name="conversations",
             description="Show owner-scoped chat and Slack thread metadata.",
+        ),
+        IntelligenceCommand(
+            name="reasoning",
+            description="Show owner-scoped reasoning and inference metadata.",
         ),
         IntelligenceCommand(name="memory", description="Show memory answer coverage."),
         IntelligenceCommand(name="review", description="Show review-queue coverage."),

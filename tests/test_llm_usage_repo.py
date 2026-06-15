@@ -18,6 +18,18 @@ class RecordingUsageRepository(LLMUsageRepository):
 
     async def _execute(self, query: str, args: tuple = ()) -> list[dict]:
         self.queries.append((query, args))
+        if "ORDER BY created_at DESC, id DESC" in query:
+            return [
+                {
+                    "id": 7,
+                    "source": "chat",
+                    "prompt_tokens": 10,
+                    "completion_tokens": 5,
+                    "reasoning_tokens": 2,
+                    "total_tokens": 15,
+                    "created_at": datetime(2026, 5, 3),
+                }
+            ]
         if "SUM(prompt_tokens)" in query:
             return [
                 {
@@ -103,3 +115,24 @@ async def test_summarize_for_user_uses_grouping_whitelist() -> None:
     query, args = repo.queries[0]
     assert "GROUP BY model" in query
     assert args == ("u1", start, start, None, None)
+
+
+@pytest.mark.asyncio
+async def test_list_recent_for_user_selects_metadata_only() -> None:
+    repo = RecordingUsageRepository()
+
+    rows = await repo.list_recent_for_user("u1", limit=8)
+
+    assert rows[0]["source"] == "chat"
+    query, args = repo.queries[0]
+    assert "SELECT id, source, reasoning_tokens, total_tokens, created_at" in query
+    assert "provider_request_id" not in query
+    assert "provider" not in query
+    assert "model" not in query
+    assert "metadata" not in query
+    assert "cost_credits" not in query
+    assert "prompt_tokens" not in query
+    assert "completion_tokens" not in query
+    assert "WHERE user_id = %s" in query
+    assert "ORDER BY created_at DESC, id DESC" in query
+    assert args == ("u1", 8)

@@ -39,6 +39,7 @@ import {
   refreshKnowledgeSource,
   readKnowledgeActivity,
   readKnowledgeConversations,
+  readKnowledgeReasoning,
   readKnowledgeReview,
   readKnowledgeSchedules,
   readKnowledgeSources,
@@ -50,6 +51,7 @@ import {
   type ConversationActivityItemResponse,
   type DataSurfaceResponse,
   type KnowledgeConversationsResponse,
+  type KnowledgeReasoningResponse,
   type KnowledgeReviewQueueResponse,
   type KnowledgeScheduleReconciliationResponse,
   type KnowledgeSourcesResponse,
@@ -88,6 +90,7 @@ const UNAVAILABLE_METADATA_LABELS: Record<string, string> = {
   review_items: "Review items",
   source_events: "Source activity",
   conversation_memory: "Conversation memory",
+  reasoning_activity: "Reasoning activity",
 };
 const SOURCE_REFRESH_KEYS = new Set(["github", "linear", "notion", "slack"]);
 
@@ -112,6 +115,9 @@ export default function IntelligencePage() {
   const conversationsQuery = useSWR("knowledge-conversations", () =>
     readKnowledgeConversations(8),
   );
+  const reasoningQuery = useSWR("knowledge-reasoning", () =>
+    readKnowledgeReasoning(8),
+  );
   const reviewQuery = useSWR("knowledge-review", readKnowledgeReview);
 
   const disabled =
@@ -119,6 +125,7 @@ export default function IntelligencePage() {
     isKnowledgeDisabled(sourcesQuery.error) &&
     isKnowledgeDisabled(activityQuery.error) &&
     isKnowledgeDisabled(conversationsQuery.error) &&
+    isKnowledgeDisabled(reasoningQuery.error) &&
     isKnowledgeDisabled(reviewQuery.error);
   const memoryAnswerStatus = memoryCapabilityStatus(statusQuery.data);
   const canAskMemory =
@@ -271,6 +278,11 @@ export default function IntelligencePage() {
         conversations={conversationsQuery.data}
         isLoading={conversationsQuery.isLoading}
         error={conversationsQuery.error}
+      />
+      <ReasoningActivityPanel
+        reasoning={reasoningQuery.data}
+        isLoading={reasoningQuery.isLoading}
+        error={reasoningQuery.error}
       />
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(360px,0.75fr)]">
         <DataMapPanel
@@ -788,6 +800,82 @@ function ConversationActivityTable({
             </TableCell>
             <TableCell className="whitespace-normal text-sm">
               {formatDateTime(item.last_activity_at)}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
+function ReasoningActivityPanel({
+  reasoning,
+  isLoading,
+  error,
+}: {
+  reasoning?: KnowledgeReasoningResponse;
+  isLoading: boolean;
+  error: unknown;
+}) {
+  return (
+    <section className="rounded-md border bg-card" data-testid="reasoning-activity-panel">
+      <PanelHeader
+        icon={BrainCircuit}
+        title="Reasoning"
+        detail={reasoning ? `${reasoning.items.length} items` : "Owner metadata"}
+      />
+      {isLoading ? (
+        <LoadingRows rows={4} />
+      ) : error ? (
+        <PanelError message={errorMessage(error)} />
+      ) : reasoning?.items.length ? (
+        <ReasoningActivityTable items={reasoning.items} />
+      ) : (
+        <div className="p-4 text-sm text-muted-foreground">
+          No reasoning metadata is visible.
+        </div>
+      )}
+      {unavailableMetadataMessage(reasoning?.unavailable) ? (
+        <div className="border-t px-4 py-3 text-xs text-muted-foreground">
+          {unavailableMetadataMessage(reasoning?.unavailable)}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function ReasoningActivityTable({
+  items,
+}: {
+  items: KnowledgeReasoningResponse["items"];
+}) {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Reasoning</TableHead>
+          <TableHead>Status</TableHead>
+          <TableHead>Tokens</TableHead>
+          <TableHead>Last Activity</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {items.map((item) => (
+          <TableRow key={item.key}>
+            <TableCell className="whitespace-normal">
+              <div className="font-medium">{item.label}</div>
+              <div className="text-xs text-muted-foreground">
+                {item.reasoning_tokens} reasoning tokens
+              </div>
+            </TableCell>
+            <TableCell>
+              <StatusBadge status={item.status} dot />
+            </TableCell>
+            <TableCell className="whitespace-normal text-sm">
+              {item.total_tokens}
+            </TableCell>
+            <TableCell className="whitespace-normal text-sm">
+              {formatDateTime(item.occurred_at)}
             </TableCell>
           </TableRow>
         ))}

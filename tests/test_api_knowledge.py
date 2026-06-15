@@ -93,6 +93,13 @@ def test_knowledge_conversations_disabled_by_default() -> None:
     assert response.json()["detail"] == "Conversation activity is disabled"
 
 
+def test_knowledge_reasoning_disabled_by_default() -> None:
+    response = _client().get("/api/knowledge/reasoning", headers=AUTH_HEADER)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Reasoning activity is disabled"
+
+
 def test_knowledge_source_refresh_disabled_by_default() -> None:
     response = _client().post("/api/knowledge/sources/github/refresh", headers=AUTH_HEADER)
 
@@ -450,6 +457,7 @@ def test_knowledge_status_returns_neura_native_inventory(
         ingest_event_repo=object(),
         graph_grounding_service=object(),
         conversation_repo=object(),
+        llm_usage_repo=object(),
         todo_repo=object(),
         automation_repo=object(),
         mcp_manager=object(),
@@ -470,6 +478,7 @@ def test_knowledge_status_returns_neura_native_inventory(
         "source_bindings",
         "knowledge_graph",
         "conversation_memory",
+        "reasoning_activity",
         "memory_answers",
         "automations",
     }
@@ -486,6 +495,7 @@ def test_knowledge_status_returns_neura_native_inventory(
         "activity",
         "data",
         "conversations",
+        "reasoning",
         "memory",
         "review",
         "automations",
@@ -547,6 +557,7 @@ def test_knowledge_status_returns_neura_native_inventory(
         "knowledge_entities",
         "user_memory",
         "conversation_activity",
+        "reasoning_activity",
         "review_queue",
         "automation_activity",
         "reasoning_context",
@@ -569,6 +580,17 @@ def test_knowledge_status_returns_neura_native_inventory(
         "receives": ["chat turns", "Slack mentions", "Slack thread replies"],
         "controls": ["owner user", "identity link", "metadata-only output"],
         "detail": "Conversation activity is visible without exposing transcripts.",
+    }
+    assert data_surfaces["reasoning_activity"] == {
+        "key": "reasoning_activity",
+        "label": "Reasoning activity",
+        "scope": "user",
+        "records": ["usage metadata", "token counts", "reasoning timestamps"],
+        "receives": ["chat completions", "Slack replies", "scheduled reasoning"],
+        "controls": ["owner user", "metadata-only output", "internal details hidden"],
+        "detail": (
+            "Inference work is visible without exposing prompts or sensitive runtime details."
+        ),
     }
     assert data_surfaces["review_queue"] == {
         "key": "review_queue",
@@ -837,6 +859,88 @@ def test_knowledge_conversations_returns_metadata_only(
         "1718474400.000000",
         "must-not-surface",
         "must-not-surface-other",
+    )
+    for term in forbidden:
+        assert term not in response.text
+
+
+def test_knowledge_reasoning_returns_owner_metadata_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeReasoningRepo:
+        async def list_recent_for_user(self, user_id: str, *, limit: int) -> list[dict]:
+            assert user_id == "user-1"
+            assert limit == 8
+            return [
+                {
+                    "id": "usage-secret-id",
+                    "source": "slack",
+                    "provider": "openrouter",
+                    "model": "Hermes/Gbrain model TOKEN",
+                    "provider_request_id": "trace-secret",
+                    "prompt_tokens": 900,
+                    "completion_tokens": 300,
+                    "reasoning_tokens": 120,
+                    "total_tokens": 1200,
+                    "cost_credits": 0.0123,
+                    "metadata": {"prompt": "/home/abhirup/private"},
+                    "created_at": datetime(2026, 6, 15, 10, 20, tzinfo=UTC),
+                },
+                {
+                    "id": "usage-poisoned-source",
+                    "source": "Hermes TOKEN /home/abhirup",
+                    "reasoning_tokens": 3,
+                    "total_tokens": 7,
+                    "created_at": "2026-06-15T09:00:00Z",
+                },
+            ]
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace(llm_usage_repo=FakeReasoningRepo())).get(
+        "/api/knowledge/reasoning?limit=8",
+        headers=_signed_auth_headers(),
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["unavailable"] == []
+    assert data["items"] == [
+        {
+            "key": "reasoning:5c85f8705847",
+            "label": "Slack reasoning",
+            "scope": "user",
+            "status": "recorded",
+            "total_tokens": 1200,
+            "reasoning_tokens": 120,
+            "occurred_at": "2026-06-15T10:20:00+00:00",
+            "detail": "Reasoning metadata is visible for your Neura user.",
+        },
+        {
+            "key": "reasoning:212c6210befe",
+            "label": "Neura reasoning",
+            "scope": "user",
+            "status": "recorded",
+            "total_tokens": 7,
+            "reasoning_tokens": 3,
+            "occurred_at": "2026-06-15T09:00:00Z",
+            "detail": "Reasoning metadata is visible for your Neura user.",
+        },
+    ]
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "/home/abhirup",
+        "usage-secret-id",
+        "usage-poisoned-source",
+        "openrouter",
+        "trace-secret",
+        "0.0123",
+        "provider_request_id",
+        "prompt_tokens",
+        "completion_tokens",
     )
     for term in forbidden:
         assert term not in response.text

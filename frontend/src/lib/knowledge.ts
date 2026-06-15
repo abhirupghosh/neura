@@ -152,6 +152,23 @@ export interface KnowledgeConversationsResponse {
   unavailable: string[];
 }
 
+export interface ReasoningActivityItemResponse {
+  key: string;
+  label: string;
+  scope: CapabilityScope;
+  status: "recorded" | "no_activity";
+  total_tokens: number;
+  reasoning_tokens: number;
+  occurred_at: string | null;
+  detail: string;
+}
+
+export interface KnowledgeReasoningResponse {
+  generated_at: string;
+  items: ReasoningActivityItemResponse[];
+  unavailable: string[];
+}
+
 export type ScheduleOwnershipStatus =
   | "matched"
   | "visible_only"
@@ -310,6 +327,14 @@ export function readKnowledgeConversations(
 ): Promise<KnowledgeConversationsResponse> {
   return knowledgeFetch<KnowledgeConversationsResponse>(
     `/conversations?${new URLSearchParams({ limit: String(limit) })}`,
+  );
+}
+
+export function readKnowledgeReasoning(
+  limit = 10,
+): Promise<KnowledgeReasoningResponse> {
+  return knowledgeFetch<KnowledgeReasoningResponse>(
+    `/reasoning?${new URLSearchParams({ limit: String(limit) })}`,
   );
 }
 
