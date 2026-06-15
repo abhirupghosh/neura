@@ -15,6 +15,7 @@ from neura.flows.base import FlowDefinition, FlowResult
 from neura.intelligence.activity import build_activity_snapshot
 from neura.intelligence.automation_control import (
     AutomationControlRequest,
+    AutomationControlResult,
     execute_automation_control,
 )
 from neura.intelligence.memory_query import (
@@ -30,12 +31,14 @@ from neura.intelligence.slack_control import (
     parse_automation_action,
     parse_control_command,
     parse_memory_query,
+    parse_schedule_action,
     parse_source_refresh,
     render_activity_response,
     render_automation_action_response,
     render_control_response,
     render_memory_query_response,
     render_review_queue_response,
+    render_schedule_action_response,
     render_schedule_reconciliation_response,
     render_source_refresh_response,
     render_sources_response,
@@ -62,6 +65,7 @@ SlackControlIntent = Literal[
     "schedules",
     "memory_query",
     "automation_action",
+    "schedule_action",
     "source_refresh",
 ]
 
@@ -75,6 +79,7 @@ class SlackControlCommand:
     question: str | None = None
     action: str | None = None
     automation_id: str | None = None
+    schedule_key: str | None = None
     source_key: str | None = None
 
 
@@ -95,6 +100,14 @@ def parse_slack_control_command(text: str) -> SlackControlCommand | None:
             raw_text,
             action=automation_action.action,
             automation_id=automation_action.automation_id,
+        )
+    schedule_action = parse_schedule_action(raw_text)
+    if schedule_action is not None:
+        return SlackControlCommand(
+            "schedule_action",
+            raw_text,
+            action=schedule_action.action,
+            schedule_key=schedule_action.schedule_key,
         )
     source_refresh = parse_source_refresh(raw_text)
     if source_refresh is not None:
@@ -252,6 +265,21 @@ class SlackControlFlow(FlowDefinition):
             )
             return FlowResult(True, response, time.monotonic() - start)
 
+        if command.intent == "schedule_action":
+            response = await _run_schedule_action_command(
+                command,
+                authorized_user=authorized_user,
+                context=context,
+                settings=settings,
+            )
+            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            logger.info(
+                "slack_control.schedule_action_executed",
+                channel=channel,
+                slack_user=payload.get("user"),
+            )
+            return FlowResult(True, response, time.monotonic() - start)
+
         if command.intent == "source_refresh":
             response = await _run_source_refresh_command(
                 command,
@@ -366,6 +394,39 @@ async def _run_automation_action_command(
     return render_automation_action_response(result)
 
 
+async def _run_schedule_action_command(
+    command: SlackControlCommand,
+    *,
+    authorized_user: AuthorizedSlackUser,
+    context: dict[str, Any],
+    settings: Settings,
+) -> str:
+    if not (
+        settings.AUTOMATIONS_ENABLED
+        and settings.NEURA_SLACK_AUTOMATION_CONTROL_ENABLED
+        and settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED
+    ):
+        return "Schedule controls are not enabled in this environment."
+    if command.action != "run" or not command.schedule_key:
+        return "Schedule command was not recognized."
+    snapshot = await build_schedule_reconciliation(settings=settings, context=context)
+    automation_id = _automation_id_for_schedule_key(snapshot, command.schedule_key)
+    if automation_id is None:
+        return render_schedule_action_response(
+            AutomationControlResult(status="not_found", action="run", automation_id="")
+        )
+    result = await execute_automation_control(
+        context=context,
+        request=AutomationControlRequest(
+            action="run",
+            automation_id=automation_id,
+            actor_user_id=authorized_user.user_id,
+            actor_role=authorized_user.role,
+        ),
+    )
+    return render_schedule_action_response(result)
+
+
 async def _run_source_refresh_command(
     command: SlackControlCommand,
     *,
@@ -410,6 +471,25 @@ def _email_allowed(email: str | None, settings: Settings) -> bool:
         if item.strip()
     }
     return domain in allowed
+
+
+def _automation_id_for_schedule_key(snapshot: Any, schedule_key: str) -> str | None:
+    normalized_key = str(schedule_key or "").strip().lower()
+    matches = tuple(
+        item
+        for item in getattr(snapshot, "items", ()) or ()
+        if str(getattr(item, "key", "")).lower() == normalized_key
+    )
+    if len(matches) != 1:
+        return None
+    item = matches[0]
+    if getattr(item, "control_status", "") != "controllable":
+        return None
+    automation_ids = tuple(getattr(item, "neura_automation_ids", ()) or ())
+    if len(automation_ids) != 1:
+        return None
+    automation_id = str(automation_ids[0] or "")
+    return automation_id or None
 
 
 def _user_is_active(user: Any) -> bool:

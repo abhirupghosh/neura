@@ -397,6 +397,16 @@ The first slice should prove the integration shape without duplicating source in
 - Tests enforce that actual automation ids, run ids, implementation-provider internals, prompts, commands, local paths, tokens, and source contents stay out of Slack output. Source labels such as GitHub, Notion, Linear, and Slack remain intentional user-facing integration labels.
 - Verification completed for focused Slack control flow (`33 passed`), related backend coverage (`130 passed`), targeted Ruff, docs index check, whitespace, runtime-copy leak scan, and full backend suite (`4464 passed`, `389 skipped`; existing warnings only).
 
+## Slack Schedule-Key Run Control Slice
+
+- Added a strict Slack command form, `run schedule:<key>`, so operators can queue a controllable Neura schedule by its safe managed schedule key instead of needing a hidden automation id.
+- The command remains behind existing default-off gates: `NEURA_INTELLIGENCE_ENABLED`, `NEURA_SLACK_CONTROL_ENABLED`, `NEURA_SCHEDULE_RECONCILIATION_ENABLED`, `AUTOMATIONS_ENABLED`, and `NEURA_SLACK_AUTOMATION_CONTROL_ENABLED`.
+- Execution resolves the schedule key through the existing reconciliation snapshot and only queues a run when exactly one matched row is marked controllable. Missing, ambiguous, or non-controllable schedules return a sanitized not-controllable response without creating a run.
+- Review hardening made the resolver fail closed when duplicate schedule items share a key, when one schedule matches multiple Neura automation rows, when controls are off, or when the existing automation authorization helper rejects the actor.
+- Slack output stays Neura-native and metadata-only: it reports queued, not configured, not found, not authorized, or temporarily unavailable state while hiding automation ids, run ids, prompts, commands, local paths, inputs, tokens, provider internals, and implementation names.
+- GitNexus impact was LOW for the Slack parser/flow symbols and HIGH for `_commands`; the `_commands` edit is additive help/status copy only and does not change data access or execution behavior.
+- Focused verification completed for Slack control and API knowledge tests (`83 passed`), targeted Ruff, and whitespace checks.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -421,6 +431,7 @@ Parallel subagent review is required before PR:
 - Web Schedule Automation Run Control review completed by Sagan; raw automation-id UI copy and the untested pause/resume web contract were addressed before commit. Dewey follow-up found no code regressions after the adjacent source-refresh run-id UI copy cleanup; the staging gap was addressed before commit.
 - Slack Control Product-Copy Hardening review completed by Curie. Initial wording and queue-failure coverage findings were addressed; follow-up review passed with no findings.
 - Local Neura Memory MCP Template review completed by Pauli with no findings.
+- Slack Schedule-Key Run Control review completed by Galileo and Hilbert. Galileo found duplicate schedule keys could select the first match and asked for negative coverage; the resolver now fails closed on duplicate schedule items, ambiguous row matches, disabled controls, and authorization failures, and Hilbert follow-up passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

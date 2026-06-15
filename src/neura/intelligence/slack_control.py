@@ -33,6 +33,7 @@ from neura.intelligence.status import (
 )
 
 AutomationActionCommand = Literal["run", "pause", "resume"]
+ScheduleActionCommand = Literal["run"]
 SourceRefreshActionCommand = Literal["refresh", "sync"]
 ControlCommand = Literal[
     "status",
@@ -51,6 +52,11 @@ _MEMORY_QUERY_RE = re.compile(r"^(?:ask\s+memory|memory)\s*:\s*(?P<question>.+)$
 _AUTOMATION_ACTION_RE = re.compile(
     r"^(?P<action>run|pause|resume)\s+automation\s*:\s*"
     r"(?P<automation_id>[A-Za-z0-9][A-Za-z0-9:_-]{0,127})$",
+    re.I,
+)
+_SCHEDULE_ACTION_RE = re.compile(
+    r"^(?P<action>run)\s+schedule\s*:\s*"
+    r"(?P<schedule_key>[A-Za-z0-9][A-Za-z0-9_-]{0,127})$",
     re.I,
 )
 _SOURCE_REFRESH_RE = re.compile(
@@ -117,6 +123,14 @@ class ParsedAutomationAction:
 
 
 @dataclass(frozen=True)
+class ParsedScheduleAction:
+    """A strict Slack schedule action parsed before chat fallback."""
+
+    action: ScheduleActionCommand
+    schedule_key: str
+
+
+@dataclass(frozen=True)
 class ParsedSourceRefresh:
     """A strict Slack source refresh command parsed before chat fallback."""
 
@@ -168,6 +182,27 @@ def parse_automation_action(text: str) -> ParsedAutomationAction | None:
     return ParsedAutomationAction(
         action=cast(AutomationActionCommand, action),
         automation_id=match.group("automation_id"),
+    )
+
+
+def parse_schedule_action(text: str) -> ParsedScheduleAction | None:
+    """Parse exact schedule action commands without capturing free-form chat."""
+
+    cleaned = _clean_command_text(text)
+    if cleaned.startswith("/"):
+        cleaned = cleaned[1:].strip()
+    if cleaned.lower().startswith("neura "):
+        cleaned = cleaned[6:].strip()
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    match = _SCHEDULE_ACTION_RE.fullmatch(cleaned)
+    if not match:
+        return None
+    action = match.group("action").lower()
+    if action != "run":
+        return None
+    return ParsedScheduleAction(
+        action=cast(ScheduleActionCommand, action),
+        schedule_key=match.group("schedule_key").lower(),
     )
 
 
@@ -335,6 +370,29 @@ def render_automation_action_response(result: AutomationControlResult) -> str:
             "",
             "- Output is control metadata only; inputs, prompts, commands, paths, "
             "and secrets stay hidden.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def render_schedule_action_response(result: AutomationControlResult) -> str:
+    lines = ["*Neura schedule control*"]
+    if result.status == "queued":
+        run_state = "queued" if result.enqueued else "created but not queued"
+        lines.append(f"- Schedule run {run_state}.")
+    elif result.status == "not_configured":
+        lines.append("- Schedule controls are not configured in this environment.")
+    elif result.status == "not_found":
+        lines.append("- Schedule not found or not controllable in Neura.")
+    elif result.status == "not_authorized":
+        lines.append("- You are not authorized to run that schedule.")
+    else:
+        lines.append("- Schedule control is temporarily unavailable.")
+    lines.extend(
+        [
+            "",
+            "- Output is control metadata only; schedule internals, inputs, prompts, "
+            "commands, paths, and secrets stay hidden.",
         ]
     )
     return "\n".join(lines)

@@ -207,6 +207,19 @@ class FakeSourceRefreshAutomationRepo:
         return [dict(row) for row in self.rows]
 
 
+class FakeScheduleAutomationRepo(FakeSourceRefreshAutomationRepo):
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        super().__init__(rows)
+        self.get_calls: list[str] = []
+
+    async def get(self, automation_id: str) -> dict[str, Any] | None:
+        self.get_calls.append(automation_id)
+        for row in self.rows:
+            if row.get("id") == automation_id:
+                return dict(row)
+        return None
+
+
 class FakeAutomationControlRunRepo:
     def __init__(self) -> None:
         self.created: list[dict[str, Any]] = []
@@ -276,6 +289,11 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert run_command.intent == "automation_action"
     assert run_command.action == "run"
     assert run_command.automation_id == "auto-1"
+    schedule_run = parse_slack_control_command("run schedule:github-pr-comment-ingest")
+    assert schedule_run is not None
+    assert schedule_run.intent == "schedule_action"
+    assert schedule_run.action == "run"
+    assert schedule_run.schedule_key == "github-pr-comment-ingest"
     pause_command = parse_slack_control_command("/neura pause automation:auto_2")
     assert pause_command is not None
     assert pause_command.intent == "automation_action"
@@ -313,6 +331,8 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert parse_slack_control_command("what should I review?") is None
     assert parse_slack_control_command("please run automation:auto-1") is None
     assert parse_slack_control_command("run automation:https://example.com") is None
+    assert parse_slack_control_command("please run schedule:github-pr-comment-ingest") is None
+    assert parse_slack_control_command("run schedule:https://example.com") is None
     assert parse_slack_control_command("please refresh source:github") is None
     assert parse_slack_control_command("refresh source:calendar") is None
     assert parse_slack_control_command("please sync Notion now") is None
@@ -958,6 +978,458 @@ async def test_execute_schedule_ownership_renders_safe_reconciliation(
     )
     for term in forbidden:
         assert term not in text
+
+
+async def test_execute_schedule_action_runs_matched_schedule_without_leaking_ids(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "github-pr-comments-ingest",
+                        "schedule_display": "*/15 * * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeScheduleAutomationRepo(
+        [
+            {
+                "id": "auto-github-source",
+                "scope": "org",
+                "owner_user_id": "other-user",
+                "kind": "github_pr_comment_ingest",
+                "name": "GitHub PR comment ingest",
+                "schedule_cron": "*/15 * * * *",
+                "paused": False,
+                "inputs": {
+                    "managed_schedule_key": "github-pr-comment-ingest",
+                    "prompt": "must-not-surface",
+                    "TOKEN": "raw-secret-value",
+                    "workdir": "/home/abhirup/private",
+                },
+            }
+        ]
+    )
+    run_repo = FakeAutomationControlRunRepo()
+    queue_manager = FakeQueueManager()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SCHEDULE_RECONCILIATION_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=True,
+            NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH=str(manifest_path),
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("run schedule:github-pr-comment-ingest"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "automation_run_repo": run_repo,
+            "queue_manager": queue_manager,
+            "user_repo": FakeUserRepo(FakeUser(user_id="admin-user", role="admin")),
+        },
+    )
+
+    assert result.success is True
+    assert automation_repo.list_calls == [{"scope": "org", "owner_user_id": None, "paused": None}]
+    assert automation_repo.get_calls == ["auto-github-source"]
+    assert run_repo.created[0]["automation_id"] == "auto-github-source"
+    assert queue_manager.enqueued == ["run-123"]
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura schedule control*" in text
+    assert "Schedule run queued." in text
+    forbidden = (
+        "run-123",
+        "auto-github-source",
+        "must-not-surface",
+        "TOKEN",
+        "raw-secret-value",
+        "/home/abhirup",
+        "Hermes",
+        "Gbrain",
+    )
+    for term in forbidden:
+        assert term not in text
+
+
+async def test_execute_schedule_action_reports_not_controllable_without_run(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "github-pr-comments-ingest",
+                        "schedule_display": "*/15 * * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeScheduleAutomationRepo([])
+    run_repo = FakeAutomationControlRunRepo()
+    queue_manager = FakeQueueManager()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SCHEDULE_RECONCILIATION_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=True,
+            NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH=str(manifest_path),
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("run schedule:github-pr-comment-ingest"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "automation_run_repo": run_repo,
+            "queue_manager": queue_manager,
+            "user_repo": FakeUserRepo(FakeUser(user_id="admin-user", role="admin")),
+        },
+    )
+
+    assert result.success is True
+    assert automation_repo.get_calls == []
+    assert run_repo.created == []
+    assert queue_manager.enqueued == []
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Schedule not found or not controllable in Neura." in text
+    assert "auto-github-source" not in text
+    assert "run-123" not in text
+
+
+async def test_execute_schedule_action_fails_closed_on_duplicate_schedule_keys(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "github-pr-comments-ingest",
+                        "schedule_display": "*/15 * * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    },
+                    {
+                        "name": "github-pr-comments-ingest",
+                        "schedule_display": "*/30 * * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    },
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeScheduleAutomationRepo(
+        [
+            {
+                "id": "auto-github-source",
+                "scope": "org",
+                "owner_user_id": "other-user",
+                "kind": "github_pr_comment_ingest",
+                "name": "GitHub PR comment ingest",
+                "schedule_cron": "*/15 * * * *",
+                "paused": False,
+                "inputs": {"managed_schedule_key": "github-pr-comment-ingest"},
+            }
+        ]
+    )
+    run_repo = FakeAutomationControlRunRepo()
+    queue_manager = FakeQueueManager()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SCHEDULE_RECONCILIATION_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=True,
+            NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH=str(manifest_path),
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("run schedule:github-pr-comment-ingest"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "automation_run_repo": run_repo,
+            "queue_manager": queue_manager,
+            "user_repo": FakeUserRepo(FakeUser(user_id="admin-user", role="admin")),
+        },
+    )
+
+    assert result.success is True
+    assert automation_repo.get_calls == []
+    assert run_repo.created == []
+    assert queue_manager.enqueued == []
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Schedule not found or not controllable in Neura." in text
+    assert "auto-github-source" not in text
+    assert "run-123" not in text
+
+
+async def test_execute_schedule_action_fails_closed_on_ambiguous_automation_matches(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "github-pr-comments-ingest",
+                        "schedule_display": "*/15 * * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeScheduleAutomationRepo(
+        [
+            {
+                "id": "auto-github-source-1",
+                "scope": "org",
+                "owner_user_id": "other-user",
+                "kind": "github_pr_comment_ingest",
+                "name": "GitHub PR comment ingest",
+                "schedule_cron": "*/15 * * * *",
+                "paused": False,
+                "inputs": {"managed_schedule_key": "github-pr-comment-ingest"},
+            },
+            {
+                "id": "auto-github-source-2",
+                "scope": "org",
+                "owner_user_id": "other-user",
+                "kind": "github_pr_comment_ingest",
+                "name": "GitHub PR comment ingest backup",
+                "schedule_cron": "*/15 * * * *",
+                "paused": False,
+                "inputs": {"managed_schedule_key": "github-pr-comment-ingest"},
+            },
+        ]
+    )
+    run_repo = FakeAutomationControlRunRepo()
+    queue_manager = FakeQueueManager()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SCHEDULE_RECONCILIATION_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=True,
+            NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH=str(manifest_path),
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("run schedule:github-pr-comment-ingest"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "automation_run_repo": run_repo,
+            "queue_manager": queue_manager,
+            "user_repo": FakeUserRepo(FakeUser(user_id="admin-user", role="admin")),
+        },
+    )
+
+    assert result.success is True
+    assert automation_repo.get_calls == []
+    assert run_repo.created == []
+    assert queue_manager.enqueued == []
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Schedule not found or not controllable in Neura." in text
+    assert "auto-github-source-1" not in text
+    assert "auto-github-source-2" not in text
+
+
+async def test_execute_schedule_action_reports_disabled_when_controls_are_off(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "github-pr-comments-ingest",
+                        "schedule_display": "*/15 * * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeScheduleAutomationRepo(
+        [
+            {
+                "id": "auto-github-source",
+                "scope": "org",
+                "owner_user_id": "other-user",
+                "kind": "github_pr_comment_ingest",
+                "name": "GitHub PR comment ingest",
+                "schedule_cron": "*/15 * * * *",
+                "paused": False,
+                "inputs": {"managed_schedule_key": "github-pr-comment-ingest"},
+            }
+        ]
+    )
+    run_repo = FakeAutomationControlRunRepo()
+    queue_manager = FakeQueueManager()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SCHEDULE_RECONCILIATION_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=False,
+            NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH=str(manifest_path),
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("run schedule:github-pr-comment-ingest"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "automation_run_repo": run_repo,
+            "queue_manager": queue_manager,
+            "user_repo": FakeUserRepo(FakeUser(user_id="admin-user", role="admin")),
+        },
+    )
+
+    assert result.success is True
+    assert automation_repo.list_calls == []
+    assert automation_repo.get_calls == []
+    assert run_repo.created == []
+    assert queue_manager.enqueued == []
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Schedule controls are not enabled in this environment." in text
+    assert "auto-github-source" not in text
+
+
+async def test_execute_schedule_action_blocks_unowned_org_schedule_for_non_admin(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "github-pr-comments-ingest",
+                        "schedule_display": "*/15 * * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeScheduleAutomationRepo(
+        [
+            {
+                "id": "auto-github-source",
+                "scope": "org",
+                "owner_user_id": "other-user",
+                "kind": "github_pr_comment_ingest",
+                "name": "GitHub PR comment ingest",
+                "schedule_cron": "*/15 * * * *",
+                "paused": False,
+                "inputs": {"managed_schedule_key": "github-pr-comment-ingest"},
+            }
+        ]
+    )
+    run_repo = FakeAutomationControlRunRepo()
+    queue_manager = FakeQueueManager()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SCHEDULE_RECONCILIATION_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=True,
+            NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH=str(manifest_path),
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("run schedule:github-pr-comment-ingest"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "automation_run_repo": run_repo,
+            "queue_manager": queue_manager,
+            "user_repo": FakeUserRepo(FakeUser(user_id="member-user", role="member")),
+        },
+    )
+
+    assert result.success is True
+    assert automation_repo.get_calls == ["auto-github-source"]
+    assert run_repo.created == []
+    assert queue_manager.enqueued == []
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "You are not authorized to run that schedule." in text
+    assert "auto-github-source" not in text
+    assert "run-123" not in text
 
 
 async def test_execute_renders_neura_activity(
