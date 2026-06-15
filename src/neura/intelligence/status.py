@@ -246,6 +246,7 @@ def build_intelligence_status(
             "source_refresh": settings.NEURA_SLACK_SOURCE_REFRESH_ENABLED,
             "schedule_reconciliation": settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED,
             "memory_query": settings.NEURA_MEMORY_QUERY_ENABLED,
+            "memory_credentials": settings.NEURA_MEMORY_CREDENTIALS_ENABLED,
             "automations": settings.AUTOMATIONS_ENABLED,
             "source_polling": settings.PHASE1_POLLING_ENABLED,
         },

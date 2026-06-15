@@ -4,6 +4,7 @@ import {
   KnowledgeApiError,
   controlKnowledgeAutomation,
   queryKnowledgeMemory,
+  readKnowledgeMemoryCredentials,
   readKnowledgeActivity,
   readKnowledgeBriefs,
   readKnowledgeConversations,
@@ -15,6 +16,7 @@ import {
   readKnowledgeStatus,
   refreshAllKnowledgeSources,
   refreshKnowledgeSource,
+  revokeKnowledgeMemoryCredentials,
 } from "./knowledge";
 
 beforeEach(() => {
@@ -63,6 +65,9 @@ describe("knowledge API client", () => {
     await readKnowledgeReview();
     expect(lastFetchCall().url).toBe("/api/proxy/knowledge/review");
 
+    await readKnowledgeMemoryCredentials();
+    expect(lastFetchCall().url).toBe("/api/proxy/knowledge/memory/credentials");
+
     await refreshKnowledgeSource("github");
     expect(lastFetchCall().url).toBe("/api/proxy/knowledge/sources/github/refresh");
     expect(lastFetchCall().init?.method).toBe("POST");
@@ -79,6 +84,10 @@ describe("knowledge API client", () => {
     expect(JSON.parse(String(lastFetchCall().init?.body))).toEqual({
       action: "run",
     });
+
+    await revokeKnowledgeMemoryCredentials();
+    expect(lastFetchCall().url).toBe("/api/proxy/knowledge/memory/credentials");
+    expect(lastFetchCall().init?.method).toBe("DELETE");
   });
 
   it("throws a typed disabled error with backend detail", async () => {

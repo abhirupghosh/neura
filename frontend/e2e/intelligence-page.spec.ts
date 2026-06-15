@@ -13,9 +13,11 @@ const expectedKnowledgeRequests = [
   "GET /briefs",
   "GET /review",
   "GET /schedules",
+  "GET /memory/credentials",
   "POST /sources/refresh",
   "POST /memory/query",
   "POST /automations/auto-daily-source-refresh/control",
+  "DELETE /memory/credentials",
 ];
 
 async function authenticate(page: Page) {
@@ -104,6 +106,10 @@ async function mockKnowledgeApi(page: Page) {
       await fulfillJson(route, schedulesResponse);
       return;
     }
+    if (method === "GET" && path === "/memory/credentials") {
+      await fulfillJson(route, memoryCredentialStatusResponse);
+      return;
+    }
     if (method === "POST" && path === "/sources/refresh") {
       await fulfillJson(route, {
         results: [
@@ -168,6 +174,15 @@ async function mockKnowledgeApi(page: Page) {
       });
       return;
     }
+    if (method === "DELETE" && path === "/memory/credentials") {
+      await fulfillJson(route, {
+        ...memoryCredentialStatusResponse,
+        configured: false,
+        revoked: true,
+        revoked_at: "2026-06-15T11:58:00Z",
+      });
+      return;
+    }
 
     await route.fulfill({ status: 500, body: "Unexpected knowledge request" });
   });
@@ -211,6 +226,7 @@ const statusResponse = {
   flags: {
     automations: true,
     automation_control: true,
+    memory_credentials: true,
     memory_query: true,
     schedule_reconciliation: true,
     source_refresh: true,
@@ -480,6 +496,16 @@ const reviewResponse = {
   unavailable: [],
 };
 
+const memoryCredentialStatusResponse = {
+  configured: true,
+  revoked: false,
+  token_url_configured: true,
+  scope_configured: true,
+  client_id_suffix: "cdef",
+  updated_at: "2026-06-15T11:40:00Z",
+  revoked_at: null,
+};
+
 const schedulesResponse = {
   enabled: true,
   generated_at: "2026-06-15T12:00:00Z",
@@ -565,6 +591,10 @@ test("renders unified intelligence and control surfaces without implementation c
   await expect(page.getByTestId("schedule-ownership-panel")).toContainText(
     "Meeting Inference",
   );
+  await expect(page.getByTestId("memory-access-panel")).toContainText(
+    "Stored access configured",
+  );
+  await expect(page.getByTestId("memory-access-panel")).toContainText("...cdef");
 
   await main.getByRole("button", { name: "Refresh all" }).click();
   await expect(page.getByTestId("source-health-panel")).toContainText(
@@ -580,6 +610,11 @@ test("renders unified intelligence and control surfaces without implementation c
     .click();
   await expect(page.getByTestId("schedule-ownership-panel")).toContainText(
     "Run queued",
+  );
+
+  await page.getByTestId("memory-access-panel").getByRole("button", { name: "Revoke" }).click();
+  await expect(page.getByTestId("memory-access-panel")).toContainText(
+    "Stored access revoked.",
   );
 
   await main

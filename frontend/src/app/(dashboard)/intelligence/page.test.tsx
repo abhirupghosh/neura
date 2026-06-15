@@ -10,6 +10,7 @@ import {
   queryKnowledgeMemory,
   refreshAllKnowledgeSources,
   refreshKnowledgeSource,
+  revokeKnowledgeMemoryCredentials,
 } from "@/lib/knowledge";
 
 const knowledgeMocks = vi.hoisted(() => ({
@@ -18,6 +19,7 @@ const knowledgeMocks = vi.hoisted(() => ({
   readKnowledgeActivity: vi.fn(),
   readKnowledgeBriefs: vi.fn(),
   readKnowledgeConversations: vi.fn(),
+  readKnowledgeMemoryCredentials: vi.fn(),
   readKnowledgeReasoning: vi.fn(),
   readKnowledgeReview: vi.fn(),
   readKnowledgeSchedules: vi.fn(),
@@ -26,6 +28,7 @@ const knowledgeMocks = vi.hoisted(() => ({
   readKnowledgeStatus: vi.fn(),
   refreshAllKnowledgeSources: vi.fn(),
   refreshKnowledgeSource: vi.fn(),
+  revokeKnowledgeMemoryCredentials: vi.fn(),
 }));
 
 vi.mock("@/lib/knowledge", async (importOriginal) => {
@@ -37,6 +40,7 @@ vi.mock("@/lib/knowledge", async (importOriginal) => {
     readKnowledgeActivity: knowledgeMocks.readKnowledgeActivity,
     readKnowledgeBriefs: knowledgeMocks.readKnowledgeBriefs,
     readKnowledgeConversations: knowledgeMocks.readKnowledgeConversations,
+    readKnowledgeMemoryCredentials: knowledgeMocks.readKnowledgeMemoryCredentials,
     readKnowledgeReasoning: knowledgeMocks.readKnowledgeReasoning,
     readKnowledgeReview: knowledgeMocks.readKnowledgeReview,
     readKnowledgeSchedules: knowledgeMocks.readKnowledgeSchedules,
@@ -45,6 +49,7 @@ vi.mock("@/lib/knowledge", async (importOriginal) => {
     readKnowledgeStatus: knowledgeMocks.readKnowledgeStatus,
     refreshAllKnowledgeSources: knowledgeMocks.refreshAllKnowledgeSources,
     refreshKnowledgeSource: knowledgeMocks.refreshKnowledgeSource,
+    revokeKnowledgeMemoryCredentials: knowledgeMocks.revokeKnowledgeMemoryCredentials,
   };
 });
 
@@ -58,6 +63,7 @@ const statusResponse = {
   flags: {
     automations: true,
     automation_control: true,
+    memory_credentials: false,
     memory_query: false,
     schedule_reconciliation: true,
     source_refresh: true,
@@ -370,6 +376,16 @@ const reviewResponse = {
   unavailable: ["review_items"],
 };
 
+const memoryCredentialStatusResponse = {
+  configured: true,
+  revoked: false,
+  token_url_configured: true,
+  scope_configured: true,
+  client_id_suffix: "cdef",
+  updated_at: "2026-06-15T10:35:00Z",
+  revoked_at: null,
+};
+
 const memoryAnswersCapability = {
   key: "memory_answers",
   label: "Memory answers",
@@ -384,6 +400,9 @@ const controlKnowledgeAutomationMock = vi.mocked(controlKnowledgeAutomation);
 const queryKnowledgeMemoryMock = vi.mocked(queryKnowledgeMemory);
 const refreshAllKnowledgeSourcesMock = vi.mocked(refreshAllKnowledgeSources);
 const refreshKnowledgeSourceMock = vi.mocked(refreshKnowledgeSource);
+const revokeKnowledgeMemoryCredentialsMock = vi.mocked(
+  revokeKnowledgeMemoryCredentials,
+);
 
 describe("IntelligencePage", () => {
   let container: HTMLDivElement;
@@ -417,6 +436,12 @@ describe("IntelligencePage", () => {
       }
       if (key === "knowledge-review") {
         return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-memory-credentials") {
+        return {
+          data: memoryCredentialStatusResponse,
+          isLoading: false,
+        } as ReturnType<typeof useSWR>;
       }
       return { data: activityResponse, isLoading: false } as ReturnType<typeof useSWR>;
     });
@@ -637,6 +662,82 @@ describe("IntelligencePage", () => {
       limit: 5,
     });
     expect(container.textContent).toContain("Review the source ownership decision.");
+  });
+
+  it("hides memory access controls by default", async () => {
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    expect(container.textContent).not.toContain("Memory Access");
+    expect(container.textContent).not.toContain("...cdef");
+    expect(revokeKnowledgeMemoryCredentialsMock).not.toHaveBeenCalled();
+  });
+
+  it("renders memory access metadata and revokes stored access", async () => {
+    mockStatusResponse({
+      ...statusResponse,
+      flags: { ...statusResponse.flags, memory_credentials: true },
+    });
+    revokeKnowledgeMemoryCredentialsMock.mockResolvedValue({
+      configured: false,
+      revoked: true,
+      token_url_configured: true,
+      scope_configured: true,
+      client_id_suffix: "cdef",
+      updated_at: "2026-06-15T10:35:00Z",
+      revoked_at: "2026-06-15T10:45:00Z",
+    });
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    expect(container.textContent).toContain("Memory Access");
+    expect(container.textContent).toContain("Stored access configured");
+    expect(container.textContent).toContain("Connection fields");
+    expect(container.textContent).toContain("Complete");
+    expect(container.textContent).toContain("Identifier suffix");
+    expect(container.textContent).toContain("...cdef");
+    expect(container.textContent).not.toContain("memory-client-abcdef");
+    expect(container.textContent).not.toContain("secret-value");
+    expect(container.textContent).not.toContain("token_url");
+
+    const revokeButton = buttonByText(container, "Revoke");
+    expect(revokeButton).not.toBeNull();
+    expect(revokeButton!.hasAttribute("disabled")).toBe(false);
+
+    await act(async () => {
+      revokeButton!.click();
+      await Promise.resolve();
+    });
+
+    expect(revokeKnowledgeMemoryCredentialsMock).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Stored access revoked.");
+    expect(container.textContent).not.toContain("secret-value");
+    expect(container.textContent).not.toContain("Hermes");
+    expect(container.textContent).not.toContain("Gbrain");
+  });
+
+  it("hides unsafe memory access identifier suffix values", async () => {
+    mockStatusResponse(
+      {
+        ...statusResponse,
+        flags: { ...statusResponse.flags, memory_credentials: true },
+      },
+      {
+        ...memoryCredentialStatusResponse,
+        client_id_suffix: "memory-client-abcdef",
+      },
+    );
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    const panel = container.querySelector('[data-testid="memory-access-panel"]');
+    expect(panel?.textContent).toContain("Hidden");
+    expect(panel?.textContent).not.toContain("memory-client-abcdef");
   });
 
   it("queues source refreshes through the Neura web control surface", async () => {
@@ -1101,7 +1202,10 @@ function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
   textarea.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-function mockStatusResponse(status: typeof statusResponse) {
+function mockStatusResponse(
+  status: typeof statusResponse,
+  memoryCredentials: typeof memoryCredentialStatusResponse = memoryCredentialStatusResponse,
+) {
   useSWRMock.mockImplementation((key: unknown) => {
     if (key === null) {
       return { data: undefined, isLoading: false } as ReturnType<typeof useSWR>;
@@ -1129,6 +1233,12 @@ function mockStatusResponse(status: typeof statusResponse) {
     }
     if (key === "knowledge-review") {
       return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
+    }
+    if (key === "knowledge-memory-credentials") {
+      return {
+        data: memoryCredentials,
+        isLoading: false,
+      } as ReturnType<typeof useSWR>;
     }
     return { data: activityResponse, isLoading: false } as ReturnType<typeof useSWR>;
   });

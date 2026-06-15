@@ -746,6 +746,15 @@ The first slice should prove the integration shape without duplicating source in
 - `frontend/playwright.config.ts` now accepts `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` and `E2E_RECORD_VIDEO=off` for unsupported local browser-cache environments. Defaults remain unchanged: bundled Chromium and video-on.
 - Validation passed: `bun run lint -- e2e/intelligence-page.spec.ts playwright.config.ts` and `E2E_BASE_URL=http://127.0.0.1:7891 PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium-browser E2E_RECORD_VIDEO=off bunx playwright test e2e/intelligence-page.spec.ts --config playwright.config.ts --project=chromium` (`1 passed`).
 
+## Web Memory Access Metadata Control
+
+- Added a default-off Memory Access panel to `/intelligence`, gated by the existing Neura memory credential feature flag surfaced through `/api/knowledge/status`. With the flag off, the panel is not rendered and the existing default page is unchanged.
+- The panel reads only metadata from `/api/proxy/knowledge/memory/credentials` and can revoke stored access through the existing admin-only `DELETE /memory/credentials` path. It does not accept credential values, token URLs, secrets, or provider/runtime implementation names in the browser.
+- UI output is limited to configured/revoked/not-configured status, whether required connection fields are present, a bounded identifier suffix already exposed by the backend metadata contract, and the latest metadata timestamp.
+- The Playwright intelligence smoke now covers the credential metadata GET and revoke DELETE path, with exact endpoint-ledger assertions and no live integrations.
+- GitNexus impact was HIGH for `build_intelligence_status` because the status flags feed API, Slack, schedule, and web status surfaces. The edit is additive metadata only and leaves the default `memory_credentials=false`. The frontend page/client/test impacts were LOW; the shared `knowledgeFetch` helper was intentionally left unchanged.
+- Validation passed before review and after review fixes: targeted frontend lint, frontend `/intelligence` and knowledge-client Vitest tests (`23 passed`), focused backend knowledge API tests (`73 passed`), production frontend build, docs index check, whitespace check, and the Playwright intelligence smoke (`1 passed`).
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -796,6 +805,7 @@ Parallel subagent review is required before PR:
 - Circleback Meeting Source-Parity review completed by Beauvoir. Initial raw-content sanitizer bypass and duplicate-participant findings were addressed, and follow-up review passed with no findings.
 - Web Intelligence Browser Smoke review completed by Heisenberg. Initial provider/secret guard and execution-log wording findings were addressed, and follow-up review passed with no blocking findings.
 - Web Intelligence Browser Smoke hardening review completed by Carson. Initial broad-route and POST-body validation findings were addressed, and follow-up review passed with no blocking findings.
+- Web Memory Access Metadata Control review completed by Fermat. Initial default-off UI visibility finding was addressed by hiding the panel entirely unless the credential-control feature flag is enabled; the suffix display was also bounded defensively and covered by an invalid-suffix regression before final follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

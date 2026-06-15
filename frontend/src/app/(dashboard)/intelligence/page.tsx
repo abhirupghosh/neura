@@ -38,6 +38,7 @@ import {
   queryKnowledgeMemory,
   refreshAllKnowledgeSources,
   refreshKnowledgeSource,
+  readKnowledgeMemoryCredentials,
   readKnowledgeActivity,
   readKnowledgeBriefs,
   readKnowledgeConversations,
@@ -47,6 +48,7 @@ import {
   readKnowledgeStore,
   readKnowledgeSources,
   readKnowledgeStatus,
+  revokeKnowledgeMemoryCredentials,
   type ActivityItemResponse,
   type AutomationControlAction,
   type AutomationControlResponse,
@@ -61,6 +63,7 @@ import {
   type KnowledgeStoreResponse,
   type KnowledgeSourcesResponse,
   type KnowledgeStatusResponse,
+  type MemoryCredentialStatusResponse,
   type MemoryQueryResponse,
   type SourceRefreshResponse,
   type ScheduleOwnershipItemResponse,
@@ -87,6 +90,12 @@ type SourceRefreshAllState =
 type AutomationControlState =
   | { status: "loading"; action: AutomationControlAction }
   | { status: "ready"; result: AutomationControlResponse }
+  | { status: "error"; message: string };
+
+type MemoryCredentialControlState =
+  | { status: "idle" }
+  | { status: "loading" }
+  | { status: "ready"; result: MemoryCredentialStatusResponse }
   | { status: "error"; message: string };
 
 const UNAVAILABLE_METADATA_LABELS: Record<string, string> = {
@@ -126,6 +135,8 @@ export default function IntelligencePage() {
   const [automationControlState, setAutomationControlState] = useState<
     Record<string, AutomationControlState | undefined>
   >({});
+  const [memoryCredentialControlState, setMemoryCredentialControlState] =
+    useState<MemoryCredentialControlState>({ status: "idle" });
   const statusQuery = useSWR("knowledge-status", readKnowledgeStatus);
   const sourcesQuery = useSWR("knowledge-sources", readKnowledgeSources);
   const storeQuery = useSWR("knowledge-store", readKnowledgeStore);
@@ -161,9 +172,15 @@ export default function IntelligencePage() {
     statusQuery.data?.flags.automations === true &&
     statusQuery.data?.flags.automation_control === true;
   const canLoadSchedules = statusQuery.data?.flags.schedule_reconciliation === true;
+  const canLoadMemoryCredentials =
+    statusQuery.data?.flags.memory_credentials === true;
   const schedulesQuery = useSWR(
     canLoadSchedules ? "knowledge-schedules" : null,
     readKnowledgeSchedules,
+  );
+  const memoryCredentialsQuery = useSWR(
+    canLoadMemoryCredentials ? "knowledge-memory-credentials" : null,
+    readKnowledgeMemoryCredentials,
   );
 
   async function handleAsk(event: FormEvent<HTMLFormElement>) {
@@ -252,6 +269,28 @@ export default function IntelligencePage() {
     }
   }
 
+  async function handleMemoryCredentialRevoke() {
+    if (
+      !canLoadMemoryCredentials ||
+      memoryCredentialControlState.status === "loading"
+    ) {
+      return;
+    }
+    setMemoryCredentialControlState({ status: "loading" });
+    try {
+      const result = await revokeKnowledgeMemoryCredentials();
+      setMemoryCredentialControlState({ status: "ready", result });
+      if (typeof memoryCredentialsQuery.mutate === "function") {
+        void memoryCredentialsQuery.mutate(result, { revalidate: false });
+      }
+    } catch (error) {
+      setMemoryCredentialControlState({
+        status: "error",
+        message: memoryCredentialControlErrorMessage(error),
+      });
+    }
+  }
+
   if (disabled) {
     return (
       <EmptyState
@@ -282,16 +321,28 @@ export default function IntelligencePage() {
           onRefresh={handleSourceRefresh}
           onRefreshAll={handleAllSourceRefresh}
         />
-        <MemoryPanel
-          question={question}
-          memoryState={memoryState}
-          canAskMemory={canAskMemory}
-          memoryAnswerStatus={memoryAnswerStatus}
-          memoryAnswerDetail={memoryAnswerDetail}
-          memoryAnswersEnabled={statusQuery.data?.flags.memory_query === true}
-          onQuestionChange={setQuestion}
-          onSubmit={handleAsk}
-        />
+        <div className="space-y-4">
+          <MemoryPanel
+            question={question}
+            memoryState={memoryState}
+            canAskMemory={canAskMemory}
+            memoryAnswerStatus={memoryAnswerStatus}
+            memoryAnswerDetail={memoryAnswerDetail}
+            memoryAnswersEnabled={statusQuery.data?.flags.memory_query === true}
+            onQuestionChange={setQuestion}
+            onSubmit={handleAsk}
+          />
+          {canLoadMemoryCredentials ? (
+            <MemoryAccessPanel
+              enabled={canLoadMemoryCredentials}
+              status={memoryCredentialsQuery.data}
+              isLoading={memoryCredentialsQuery.isLoading}
+              error={memoryCredentialsQuery.error}
+              controlState={memoryCredentialControlState}
+              onRevoke={handleMemoryCredentialRevoke}
+            />
+          ) : null}
+        </div>
       </div>
       <KnowledgeStorePanel
         store={storeQuery.data}
@@ -813,6 +864,99 @@ function MemoryResult({ state }: { state: MemoryState }) {
           ))}
         </div>
       ) : null}
+    </div>
+  );
+}
+
+function MemoryAccessPanel({
+  enabled,
+  status,
+  isLoading,
+  error,
+  controlState,
+  onRevoke,
+}: {
+  enabled: boolean;
+  status?: MemoryCredentialStatusResponse;
+  isLoading: boolean;
+  error: unknown;
+  controlState: MemoryCredentialControlState;
+  onRevoke: () => void;
+}) {
+  const currentStatus =
+    controlState.status === "ready" ? controlState.result : status;
+  const canRevoke =
+    enabled &&
+    Boolean(currentStatus?.configured) &&
+    !currentStatus?.revoked &&
+    controlState.status !== "loading";
+  return (
+    <section className="rounded-md border bg-card" data-testid="memory-access-panel">
+      <PanelHeader icon={BrainCircuit} title="Memory Access" detail="Admin metadata" />
+      {!enabled ? (
+        <div className="p-4 text-sm text-muted-foreground">
+          Memory access controls are currently unavailable.
+        </div>
+      ) : isLoading ? (
+        <LoadingRows rows={3} />
+      ) : error ? (
+        <PanelError message={memoryCredentialControlErrorMessage(error)} />
+      ) : currentStatus ? (
+        <div className="space-y-4 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <StatusBadge
+              status={memoryCredentialStatus(currentStatus)}
+              tone={memoryCredentialStatusTone(currentStatus)}
+              dot
+            >
+              {memoryCredentialStatusLabel(currentStatus)}
+            </StatusBadge>
+            <span className="text-xs text-muted-foreground">
+              Latest metadata: {memoryCredentialMetadataTime(currentStatus)}
+            </span>
+          </div>
+          <div className="grid gap-px overflow-hidden rounded-md bg-border sm:grid-cols-2">
+            <MemoryAccessMetric
+              label="Connection fields"
+              value={memoryCredentialFieldLabel(currentStatus)}
+            />
+            <MemoryAccessMetric
+              label="Identifier suffix"
+              value={memoryCredentialIdentifierLabel(currentStatus.client_id_suffix)}
+            />
+          </div>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-xs text-muted-foreground">
+              {memoryCredentialControlLabel(controlState)}
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!canRevoke}
+              onClick={onRevoke}
+            >
+              {controlState.status === "loading" ? (
+                <RefreshCcw className="mr-2 size-4 animate-spin" />
+              ) : null}
+              Revoke
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="p-4 text-sm text-muted-foreground">
+          No memory access metadata is visible.
+        </div>
+      )}
+    </section>
+  );
+}
+
+function MemoryAccessMetric({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="bg-card p-3">
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className="mt-1 text-sm font-medium">{value}</div>
     </div>
   );
 }
@@ -1528,6 +1672,74 @@ function memoryReadinessLabel({
   if (status === "not_configured") return "Memory answers are not configured.";
   if (status === "available") return "Memory answers are not ready yet.";
   return "Memory status is loading.";
+}
+
+function memoryCredentialStatus(
+  status: MemoryCredentialStatusResponse,
+): string {
+  if (status.configured && !status.revoked) return "configured";
+  if (status.revoked) return "revoked";
+  return "not_configured";
+}
+
+function memoryCredentialStatusLabel(
+  status: MemoryCredentialStatusResponse,
+): string {
+  if (status.configured && !status.revoked) return "Stored access configured";
+  if (status.revoked) return "Stored access revoked";
+  return "Stored access not configured";
+}
+
+function memoryCredentialStatusTone(
+  status: MemoryCredentialStatusResponse,
+): StatusTone {
+  if (status.configured && !status.revoked) return "success";
+  if (status.revoked) return "warning";
+  return "neutral";
+}
+
+function memoryCredentialFieldLabel(
+  status: MemoryCredentialStatusResponse,
+): string {
+  return status.token_url_configured && status.scope_configured
+    ? "Complete"
+    : "Incomplete";
+}
+
+function memoryCredentialMetadataTime(
+  status: MemoryCredentialStatusResponse,
+): string {
+  return formatDateTime(status.revoked_at ?? status.updated_at);
+}
+
+function memoryCredentialIdentifierLabel(suffix: string | null): string {
+  if (!suffix || !/^[A-Za-z0-9_-]{1,12}$/.test(suffix)) return "Hidden";
+  return `...${suffix}`;
+}
+
+function memoryCredentialControlLabel(
+  state: MemoryCredentialControlState,
+): string {
+  if (state.status === "loading") return "Revoking stored access...";
+  if (state.status === "ready") {
+    return state.result.revoked
+      ? "Stored access revoked."
+      : "No active stored access was available to revoke.";
+  }
+  if (state.status === "error") return state.message;
+  return "Revoke only removes stored access metadata.";
+}
+
+function memoryCredentialControlErrorMessage(error: unknown): string {
+  if (error instanceof KnowledgeApiError) {
+    if (error.status === 401 || error.status === 403) return "Admin access required";
+    if (error.status === 503) return "Memory access controls unavailable";
+    return "Memory access command failed";
+  }
+  if (error instanceof Error && error.message === "Failed to fetch") {
+    return "Memory access controls unavailable";
+  }
+  return "Memory access metadata unavailable";
 }
 
 function sourceRefreshControlLabel(

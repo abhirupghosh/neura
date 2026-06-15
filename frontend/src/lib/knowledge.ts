@@ -289,6 +289,16 @@ export interface MemoryQueryResponse {
   latency_ms: number | null;
 }
 
+export interface MemoryCredentialStatusResponse {
+  configured: boolean;
+  revoked: boolean;
+  token_url_configured: boolean;
+  scope_configured: boolean;
+  client_id_suffix: string | null;
+  updated_at: string | null;
+  revoked_at: string | null;
+}
+
 export class KnowledgeApiError extends Error {
   status: number;
   detail: string;
@@ -422,6 +432,16 @@ export function queryKnowledgeMemory(data: {
       scope: data.scope,
       limit: data.limit ?? 5,
     }),
+  });
+}
+
+export function readKnowledgeMemoryCredentials(): Promise<MemoryCredentialStatusResponse> {
+  return knowledgeFetch<MemoryCredentialStatusResponse>("/memory/credentials");
+}
+
+export function revokeKnowledgeMemoryCredentials(): Promise<MemoryCredentialStatusResponse> {
+  return knowledgeFetch<MemoryCredentialStatusResponse>("/memory/credentials", {
+    method: "DELETE",
   });
 }
 
