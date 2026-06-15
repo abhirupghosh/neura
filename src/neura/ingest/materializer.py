@@ -27,6 +27,7 @@ PHASE_1_MATERIALIZED_SOURCES = frozenset(
         "teams",
         "outlook_calendar",
         "outlook_mailbox",
+        "circleback",
         "figma",
         "railway",
         "github",
@@ -366,6 +367,8 @@ def _materialized_rows(
         return _outlook_calendar_rows(event, payload)
     if event.source == "outlook_mailbox":
         return _outlook_mailbox_rows(event, payload)
+    if event.source == "circleback":
+        return _circleback_rows(event, payload)
     if event.source == "figma":
         return _figma_rows(event, payload)
     if event.source == "railway":
@@ -677,6 +680,52 @@ def _slack_meeting_rows(
     )
 
 
+def _circleback_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    meeting_id = _circleback_meeting_id(event, payload)
+    visibility_scope = _circleback_visibility_scope(event, payload)
+    title = _meeting_title(payload, fallback=f"Meeting {meeting_id}")
+    source_ref = _meeting_source_ref(event, payload)
+    attendees = _unique_meeting_attendees(_meeting_attendees(payload))
+    meeting = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, meeting_id, "meeting"),
+        tenant_id=event.tenant_id,
+        entity_type="meeting",
+        slug=_slug("meeting", meeting_id),
+        display_name=title[:255],
+        properties=_circleback_meeting_properties(
+            event=event,
+            payload=payload,
+            meeting_id=meeting_id,
+            title=title,
+            source_ref=source_ref,
+            attendees=attendees,
+        ),
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+            "phase": "phase_1_source_parity",
+            "provenance": {
+                "adapter": "circleback",
+                "event_type": event.event_type,
+                "source_ref": source_ref,
+            },
+        },
+        source=event.source,
+        source_id=meeting_id,
+        source_ref=source_ref,
+        visibility_scope=visibility_scope,
+    )
+    people = tuple(_meeting_person_entity(event, attendee) for attendee in attendees)
+    edges = tuple(
+        _circleback_participant_edge(event, person, meeting, visibility_scope) for person in people
+    )
+    return (meeting, *people), edges
+
+
 def _meeting_note_rows(
     event: IngestEventRecord,
     payload: dict[str, Any],
@@ -694,7 +743,7 @@ def _meeting_note_rows(
     title = _meeting_title(payload, fallback=f"Meeting notes {source_value}")
     meeting_id = str(payload.get("meeting_id") or source_value)
     source_ref = _meeting_source_ref(event, payload)
-    attendees = _meeting_attendees(payload)
+    attendees = _unique_meeting_attendees(_meeting_attendees(payload))
     meeting = MaterializedEntity(
         id=_stable_uuid(event.tenant_id, event.source, source_key, "meeting"),
         tenant_id=event.tenant_id,
@@ -2803,6 +2852,36 @@ def _edge(
     )
 
 
+def _circleback_participant_edge(
+    event: IngestEventRecord,
+    person: MaterializedEntity,
+    meeting: MaterializedEntity,
+    visibility_scope: dict[str, Any],
+) -> MaterializedEdge:
+    edge_type = "CIRCLEBACK_PARTICIPANT"
+    digest = hashlib.sha256(
+        f"{meeting.source_id or meeting.id}:{person.source_id or person.id}:{edge_type}".encode()
+    ).hexdigest()[:32]
+    source_id = f"circleback-participant-edge:{digest}"
+    return MaterializedEdge(
+        id=_stable_uuid(event.tenant_id, source_id, person.id, meeting.id, edge_type),
+        tenant_id=event.tenant_id,
+        from_entity_id=person.id,
+        to_entity_id=meeting.id,
+        edge_type=edge_type,
+        source=event.source,
+        source_id=source_id,
+        source_ref=meeting.source_ref,
+        properties={"visibility_scope": visibility_scope, "source_system": "circleback"},
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+            "phase": "phase_1_source_parity",
+        },
+    )
+
+
 def _calendar_people(
     event: IngestEventRecord,
     payload: dict[str, Any],
@@ -3060,6 +3139,268 @@ def _meeting_note_properties(
         if key in payload:
             properties[key] = payload[key]
     return properties
+
+
+def _circleback_meeting_id(event: IngestEventRecord, payload: dict[str, Any]) -> str:
+    for key in (
+        "meeting_id",
+        "circleback_meeting_id",
+        "recording_id",
+        "session_id",
+        "call_id",
+        "id",
+    ):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return event.source_event_id
+
+
+def _unique_meeting_attendees(attendees: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    unique: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for attendee in attendees:
+        key = _meeting_attendee_dedupe_key(attendee)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        unique.append(attendee)
+    return unique
+
+
+def _meeting_attendee_dedupe_key(attendee: dict[str, Any]) -> str:
+    for key in ("email", "user_id", "slack_user_id", "notion_user_id", "id", "name"):
+        value = attendee.get(key)
+        if isinstance(value, str) and value.strip():
+            return f"{key}:{value.strip().lower()}"
+    return ""
+
+
+def _circleback_meeting_properties(
+    *,
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    meeting_id: str,
+    title: str,
+    source_ref: str | None,
+    attendees: list[dict[str, Any]],
+) -> dict[str, Any]:
+    starts_at = _circleback_datetime_value(
+        payload.get("starts_at")
+        or payload.get("started_at")
+        or payload.get("start_time")
+        or payload.get("start")
+    )
+    ends_at = _circleback_datetime_value(
+        payload.get("ends_at")
+        or payload.get("ended_at")
+        or payload.get("end_time")
+        or payload.get("end")
+    )
+    active = _circleback_is_active(payload)
+    properties: dict[str, Any] = {
+        "id": meeting_id,
+        "title": title,
+        "subtype": "circleback_meeting",
+        "source_system": "circleback",
+        "source_event_id": event.source_event_id,
+        "circleback_meeting_id": meeting_id,
+        "starts_at": starts_at,
+        "ends_at": ends_at,
+        "duration_minutes": _circleback_duration_minutes(payload, starts_at, ends_at),
+        "attendees": attendees,
+        "content": _circleback_content_metadata(payload),
+        "active": active,
+        "lifecycle": _circleback_lifecycle(payload, active=active),
+        "source": {"circleback_meeting_id": meeting_id},
+        "source_links": [
+            {
+                "label": "Meeting record",
+                "url": source_ref,
+                "source_system": "circleback",
+            }
+        ],
+    }
+    organizer = _circleback_organizer(payload.get("organizer"))
+    if organizer:
+        properties["organizer"] = organizer
+    for key in ("location", "workspace_id", "calendar_event_id"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            properties[key] = value.strip()
+    return properties
+
+
+def _circleback_organizer(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    organizer: dict[str, Any] = {}
+    for key in ("id", "user_id", "name", "display_name", "email", "email_address", "address"):
+        item = value.get(key)
+        if isinstance(item, str) and item.strip():
+            organizer[key] = item.strip()
+    return organizer
+
+
+def _circleback_visibility_scope(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    scope = _circleback_safe_visibility_scope(_visibility_scope(event, payload))
+    if scope:
+        return scope
+    attendees = _unique_meeting_attendees(_meeting_attendees(payload))
+    participant_user_ids = [
+        str(attendee["user_id"]) for attendee in attendees if attendee.get("user_id")
+    ]
+    attendee_emails = [
+        str(attendee["email"]).lower()
+        for attendee in attendees
+        if isinstance(attendee.get("email"), str) and attendee.get("email")
+    ]
+    if participant_user_ids or attendee_emails:
+        return {
+            "scope": "calendar_participants",
+            "participant_user_ids": participant_user_ids,
+            "attendee_emails": attendee_emails,
+            "source": event.source,
+            "restricted": True,
+        }
+    return {"scope": "source_acl_unavailable", "source": event.source, "restricted": True}
+
+
+def _circleback_safe_visibility_scope(value: dict[str, Any]) -> dict[str, Any]:
+    if not value:
+        return {}
+    scope_name = value.get("scope")
+    if not isinstance(scope_name, str) or not scope_name.strip():
+        return {}
+    scope: dict[str, Any] = {"scope": scope_name.strip()}
+    for key in (
+        "source",
+        "workspace_id",
+        "organization_id",
+        "meeting_id",
+        "calendar_event_id",
+        "channel",
+    ):
+        item = value.get(key)
+        if isinstance(item, str) and item.strip():
+            scope[key] = item.strip()
+    for key in ("participant_user_ids", "attendee_emails", "slack_user_ids"):
+        items = _circleback_visibility_list(value.get(key), normalize=(key == "attendee_emails"))
+        if items:
+            scope[key] = items
+    restricted = value.get("restricted")
+    if isinstance(restricted, bool):
+        scope["restricted"] = restricted
+    return scope
+
+
+def _circleback_visibility_list(value: Any, *, normalize: bool) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    items: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            continue
+        safe_item = normalize_email(item) if normalize else item.strip()
+        if safe_item:
+            items.append(safe_item)
+    return list(dict.fromkeys(items))
+
+
+def _circleback_datetime_value(value: Any) -> str | None:
+    candidate = _calendar_datetime_value(value)
+    if isinstance(candidate, str) and candidate:
+        return candidate
+    if isinstance(value, dict):
+        for key in ("iso", "timestamp", "value"):
+            item = value.get(key)
+            if isinstance(item, str) and item.strip():
+                return item.strip()
+    return None
+
+
+def _circleback_duration_minutes(
+    payload: dict[str, Any],
+    starts_at: str | None,
+    ends_at: str | None,
+) -> int:
+    explicit = payload.get("duration_minutes")
+    if isinstance(explicit, int) and explicit > 0:
+        return explicit
+    if isinstance(explicit, float) and explicit > 0:
+        return int(explicit)
+    seconds = payload.get("duration_seconds")
+    if isinstance(seconds, int | float) and seconds > 0:
+        return max(1, int(seconds // 60))
+    return _duration_minutes(starts_at, ends_at)
+
+
+def _circleback_content_metadata(payload: dict[str, Any]) -> dict[str, Any]:
+    existing = payload.get("content")
+    if isinstance(existing, dict):
+        return {
+            "has_transcript": bool(existing.get("has_transcript", False)),
+            "transcript_length": _non_negative_int(existing.get("transcript_length")),
+            "has_summary": bool(existing.get("has_summary", False)),
+            "summary_length": _non_negative_int(existing.get("summary_length")),
+            "action_item_count": _non_negative_int(existing.get("action_item_count")),
+            "decision_count": _non_negative_int(existing.get("decision_count")),
+        }
+    transcript = _first_string(payload, ("transcript", "transcript_text", "transcript_plaintext"))
+    summary = _first_string(payload, ("summary", "notes", "minutes"))
+    return {
+        "has_transcript": bool(transcript),
+        "transcript_length": len(transcript),
+        "has_summary": bool(summary),
+        "summary_length": len(summary),
+        "action_item_count": len(_list_of_dicts(payload.get("action_items"))),
+        "decision_count": len(_list_of_dicts(payload.get("decisions"))),
+    }
+
+
+def _circleback_is_active(payload: dict[str, Any]) -> bool:
+    if payload.get("deleted_at") or payload.get("removed_at"):
+        return False
+    action = str(payload.get("action") or "").strip().lower()
+    status = str(payload.get("status") or payload.get("state") or "").strip().lower()
+    return action not in {"deleted", "removed"} and status not in {
+        "deleted",
+        "removed",
+        "archived",
+    }
+
+
+def _circleback_lifecycle(payload: dict[str, Any], *, active: bool) -> dict[str, Any]:
+    status = str(payload.get("status") or payload.get("state") or "").strip().lower()
+    action = str(payload.get("action") or "").strip().lower()
+    if payload.get("deleted_at") or status == "deleted" or action == "deleted":
+        lifecycle_status = "deleted"
+    elif payload.get("removed_at") or status == "removed" or action == "removed":
+        lifecycle_status = "removed"
+    elif status == "archived":
+        lifecycle_status = "archived"
+    else:
+        lifecycle_status = "active"
+    return {"active": active, "status": lifecycle_status}
+
+
+def _first_string(payload: dict[str, Any], keys: tuple[str, ...]) -> str:
+    for key in keys:
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _non_negative_int(value: Any) -> int:
+    if isinstance(value, int) and value >= 0:
+        return value
+    if isinstance(value, float) and value >= 0:
+        return int(value)
+    return 0
 
 
 def _meeting_minutes(payload: dict[str, Any]) -> str:

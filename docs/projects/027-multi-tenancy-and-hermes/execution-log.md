@@ -714,6 +714,14 @@ The first slice should prove the integration shape without duplicating source in
 - Validation passed: touched backend API/Slack/repository tests (`117 passed`), frontend knowledge client and `/intelligence` tests (`19 passed`), targeted Ruff check/format, docs index check, frontend lint, frontend production build, and `git diff --check`.
 - Godel completed the final independent pre-commit review with no blocking findings. Accepted residual risks: org-level aggregate counts can reveal cardinality of otherwise restricted org-brain rows, and the raw `(entity_type, source)` group limit is applied before unknown labels collapse into generic buckets, so extremely high-cardinality unknown sources could make bucket subtotals differ from global totals.
 
+## Circleback Meeting Source Parity
+
+- Added a metadata-only Circleback meeting adapter and Phase 1 materializer path so observed meeting-session data can become Neura meeting/person/participant-edge knowledge rows.
+- The adapter intentionally omits raw transcripts, summaries, action-item text, decisions, raw provider payloads, and unsafe visibility-scope fields from the queued normalized event. The materializer stores content availability and counts only, plus meeting time, lifecycle, participant identities, sanitized visibility scope, and stable relationship edges.
+- GitNexus impact was LOW for `PHASE_1_MATERIALIZED_SOURCES`, `_materialized_rows`, and `SourceEventMaterializer`; direct blast radius is limited to the materializer dispatch path used by ingest event processing.
+- Beauvoir's first review found a high `normalized=` sanitizer bypass and a low duplicate-participant issue. Both were addressed by sanitizing caller-supplied `NormalizedEvent` payloads and deduping Circleback participants before meeting properties, visibility fallback, people, and edges.
+- Validation passed after fixes: targeted Ruff format/check, focused materializer tests (`47 passed`), adjacent API/Slack source-status coverage (`138 passed`), docs index check, whitespace check, and GitNexus detect-changes (`low`, 0 affected processes). A stale local command attempted `tests/test_source_health.py`, but that file does not exist in this checkout; current adjacent source coverage lives in `tests/test_api_knowledge.py` and `tests/test_slack_control_flow.py`.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -759,6 +767,7 @@ Parallel subagent review is required before PR:
 - Linear Comment Source-Parity review completed by Epicurus with no blocking findings; follow-up review passed after adding explicit `issueId`-only webhook coverage.
 - Linear Project/Cycle/Label Source-Parity review completed by Nash. Initial project-overwrite blocker was addressed with insert-only issue-derived project containers, and follow-up review passed with no blockers.
 - Observed Cron Source Refresh Control review completed by Kuhn. Initial explicit-source matching blocker was addressed by making explicit source metadata authoritative before heuristic source matching, and follow-up review passed with no findings.
+- Circleback Meeting Source-Parity review completed by Beauvoir. Initial raw-content sanitizer bypass and duplicate-participant findings were addressed, and follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

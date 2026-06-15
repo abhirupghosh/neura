@@ -9,8 +9,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from neura.events.normalized import NormalizedEvent
 from neura.ingest.materializer import _WINDOWS_TIMEZONE_ALIASES, SourceEventMaterializer
 from neura.ingest.models import IngestEventDraft, IngestEventRecord
+from neura.server.adapters.circleback import build_circleback_ingest_event
 from neura.server.adapters.figma import build_figma_ingest_event
 from neura.server.adapters.github import build_github_ingest_event
 from neura.server.adapters.linear import build_linear_ingest_event
@@ -180,6 +182,219 @@ async def test_phase_1_materializer_creates_calendar_meeting_people_and_edges() 
     ]
     assert {args[4] for args in edges} == {"CALENDAR_INVITEE"}
     assert len(edges) == 3
+
+
+def test_circleback_ingest_event_drops_raw_meeting_content() -> None:
+    draft = build_circleback_ingest_event(
+        {
+            "id": "circleback-meeting-1",
+            "title": "Customer discovery",
+            "url": "https://meetings.example/circleback-meeting-1",
+            "started_at": "2030-01-01T18:00:00Z",
+            "ended_at": "2030-01-01T18:30:00Z",
+            "participants": [{"name": "Sapna Gupta", "email": "sapna@abhirupghosh.com"}],
+            "transcript": "SECRET transcript should not persist",
+            "summary": "SECRET summary should not persist",
+            "action_items": [{"title": "SECRET action should not persist"}],
+            "decisions": [{"title": "SECRET decision should not persist"}],
+            "visibility_scope": {
+                "scope": "calendar_participants",
+                "attendee_emails": ["sapna@abhirupghosh.com"],
+                "restricted": True,
+                "token": "SECRET visibility token should not persist",
+            },
+        }
+    )
+
+    serialized = json.dumps(draft.payload, sort_keys=True)
+    assert "SECRET transcript should not persist" not in serialized
+    assert "SECRET summary should not persist" not in serialized
+    assert "SECRET action should not persist" not in serialized
+    assert "SECRET decision should not persist" not in serialized
+    assert "SECRET visibility token should not persist" not in serialized
+    normalized_payload = draft.payload["normalized_event"]["payload"]
+    assert normalized_payload["content"] == {
+        "has_transcript": True,
+        "transcript_length": len("SECRET transcript should not persist"),
+        "has_summary": True,
+        "summary_length": len("SECRET summary should not persist"),
+        "action_item_count": 1,
+        "decision_count": 1,
+    }
+    assert normalized_payload["visibility_scope"] == {
+        "scope": "calendar_participants",
+        "attendee_emails": ["sapna@abhirupghosh.com"],
+        "restricted": True,
+    }
+
+
+def test_circleback_ingest_event_sanitizes_supplied_normalized_payload() -> None:
+    normalized = NormalizedEvent(
+        source="circleback",
+        event_type="meeting",
+        action="upsert",
+        payload={
+            "meeting_id": "circleback-normalized-1",
+            "title": "Normalized customer discovery",
+            "transcript": "SECRET normalized transcript should not persist",
+            "summary": "SECRET normalized summary should not persist",
+            "action_items": [{"title": "SECRET normalized action should not persist"}],
+            "decisions": [{"title": "SECRET normalized decision should not persist"}],
+            "participants": [{"name": "Sapna Gupta", "email": "sapna@abhirupghosh.com"}],
+        },
+    )
+
+    draft = build_circleback_ingest_event({}, normalized=normalized)
+
+    serialized = json.dumps(draft.payload, sort_keys=True)
+    assert "SECRET normalized transcript should not persist" not in serialized
+    assert "SECRET normalized summary should not persist" not in serialized
+    assert "SECRET normalized action should not persist" not in serialized
+    assert "SECRET normalized decision should not persist" not in serialized
+    payload = draft.payload["normalized_event"]["payload"]
+    assert payload["meeting_id"] == "circleback-normalized-1"
+    assert payload["content"] == {
+        "has_transcript": True,
+        "transcript_length": len("SECRET normalized transcript should not persist"),
+        "has_summary": True,
+        "summary_length": len("SECRET normalized summary should not persist"),
+        "action_item_count": 1,
+        "decision_count": 1,
+    }
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_creates_circleback_meeting_metadata_only() -> None:
+    db = RecordingDb()
+    draft = build_circleback_ingest_event(
+        {
+            "id": "circleback-meeting-1",
+            "title": "Customer discovery",
+            "url": "https://meetings.example/circleback-meeting-1",
+            "started_at": "2030-01-01T18:00:00Z",
+            "ended_at": "2030-01-01T18:30:00Z",
+            "participants": [
+                {"name": "Sapna Gupta", "email": "Sapna@Neura.ai", "role": "host"},
+                {"name": "Sapna Gupta", "email": "sapna@abhirupghosh.com", "role": "host"},
+                {"name": "Abhirup", "email": "abhirup@abhirupghosh.com", "role": "attendee"},
+            ],
+            "transcript": "SECRET transcript should not persist",
+            "summary": "SECRET summary should not persist",
+            "action_items": [{"title": "SECRET action should not persist"}],
+            "decisions": [{"title": "SECRET decision should not persist"}],
+        }
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    entities = _entity_args(db)
+    edges = _edge_args(db)
+    meeting = next(args for args in entities if args[2] == "meeting")
+    properties = json.loads(meeting[6])
+    visibility_scope = json.loads(meeting[11])
+    assert [args[2] for args in entities].count("meeting") == 1
+    assert [args[2] for args in entities].count("person") == 2
+    assert meeting[8] == "circleback"
+    assert meeting[9] == "circleback-meeting-1"
+    assert meeting[10] == "https://meetings.example/circleback-meeting-1"
+    assert properties["subtype"] == "circleback_meeting"
+    assert properties["title"] == "Customer discovery"
+    assert properties["starts_at"] == "2030-01-01T18:00:00Z"
+    assert properties["ends_at"] == "2030-01-01T18:30:00Z"
+    assert properties["duration_minutes"] == 30
+    assert properties["content"] == {
+        "has_transcript": True,
+        "transcript_length": len("SECRET transcript should not persist"),
+        "has_summary": True,
+        "summary_length": len("SECRET summary should not persist"),
+        "action_item_count": 1,
+        "decision_count": 1,
+    }
+    assert [attendee["email"] for attendee in properties["attendees"]] == [
+        "sapna@abhirupghosh.com",
+        "abhirup@abhirupghosh.com",
+    ]
+    assert properties["source"] == {"circleback_meeting_id": "circleback-meeting-1"}
+    assert properties["source_links"][0]["label"] == "Meeting record"
+    assert visibility_scope == {
+        "scope": "calendar_participants",
+        "participant_user_ids": [],
+        "attendee_emails": ["sapna@abhirupghosh.com", "abhirup@abhirupghosh.com"],
+        "source": "circleback",
+        "restricted": True,
+    }
+    assert {args[4] for args in edges} == {"CIRCLEBACK_PARTICIPANT"}
+    assert len(edges) == 2
+    assert all(args[7].startswith("circleback-participant-edge:") for args in edges)
+    serialized = json.dumps([json.loads(args[6]) for args in entities])
+    assert "SECRET transcript should not persist" not in serialized
+    assert "SECRET summary should not persist" not in serialized
+    assert "SECRET action should not persist" not in serialized
+    assert "SECRET decision should not persist" not in serialized
+    assert "action_items" not in properties
+    assert "decisions" not in properties
+    assert "minutes" not in properties
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_marks_deleted_circleback_meeting_inactive() -> None:
+    db = RecordingDb()
+    draft = build_circleback_ingest_event(
+        {
+            "id": "circleback-meeting-deleted",
+            "title": "Removed meeting",
+            "status": "deleted",
+            "deleted_at": "2030-01-02T00:00:00Z",
+            "participants": [{"name": "Sapna Gupta", "email": "sapna@abhirupghosh.com"}],
+        }
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    meeting = next(args for args in _entity_args(db) if args[2] == "meeting")
+    properties = json.loads(meeting[6])
+    assert properties["active"] is False
+    assert properties["lifecycle"] == {"active": False, "status": "deleted"}
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_sanitizes_circleback_visibility_scope() -> None:
+    db = RecordingDb()
+    draft = IngestEventDraft(
+        source="circleback",
+        source_event_id="circleback-meeting-visibility",
+        source_ref="https://meetings.example/circleback-meeting-visibility",
+        event_type="meeting",
+        payload={
+            "normalized_event": {
+                "payload": {
+                    "meeting_id": "circleback-meeting-visibility",
+                    "title": "Scoped meeting",
+                    "visibility_scope": {
+                        "scope": "calendar_participants",
+                        "attendee_emails": ["Sapna@Neura.ai"],
+                        "restricted": True,
+                        "token": "SECRET visibility token should not persist",
+                    },
+                    "participants": [{"email": "sapna@abhirupghosh.com"}],
+                }
+            }
+        },
+        provenance={"adapter": "circleback"},
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    meeting = next(args for args in _entity_args(db) if args[2] == "meeting")
+    visibility_scope = json.loads(meeting[11])
+    assert visibility_scope == {
+        "scope": "calendar_participants",
+        "attendee_emails": ["sapna@abhirupghosh.com"],
+        "restricted": True,
+    }
+    assert "SECRET visibility token should not persist" not in json.dumps(
+        [json.loads(args[9]) for args in _edge_args(db)]
+    )
 
 
 @pytest.mark.asyncio
