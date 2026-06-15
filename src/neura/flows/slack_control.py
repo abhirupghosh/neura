@@ -678,18 +678,22 @@ async def _run_schedule_action_command(
         and settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED
     ):
         return "Schedule controls are not enabled in this environment."
-    if command.action != "run" or not command.schedule_key:
+    if command.action not in {"run", "pause", "resume"} or not command.schedule_key:
         return "Schedule command was not recognized."
     snapshot = await build_schedule_reconciliation(settings=settings, context=context)
     automation_id = _automation_id_for_schedule_key(snapshot, command.schedule_key)
     if automation_id is None:
         return render_schedule_action_response(
-            AutomationControlResult(status="not_found", action="run", automation_id="")
+            AutomationControlResult(
+                status="not_found",
+                action=cast(Literal["run", "pause", "resume"], command.action),
+                automation_id="",
+            )
         )
     result = await execute_automation_control(
         context=context,
         request=AutomationControlRequest(
-            action="run",
+            action=cast(Literal["run", "pause", "resume"], command.action),
             automation_id=automation_id,
             actor_user_id=authorized_user.user_id,
             actor_role=authorized_user.role,

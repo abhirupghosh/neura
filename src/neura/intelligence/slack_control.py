@@ -37,7 +37,7 @@ from neura.intelligence.status import (
 )
 
 AutomationActionCommand = Literal["run", "pause", "resume"]
-ScheduleActionCommand = Literal["run"]
+ScheduleActionCommand = Literal["run", "pause", "resume"]
 SourceRefreshActionCommand = Literal["refresh", "sync"]
 MemoryCredentialActionCommand = Literal["status", "revoke"]
 ReviewActionCommand = Literal["complete", "dismiss"]
@@ -65,7 +65,7 @@ _AUTOMATION_ACTION_RE = re.compile(
     re.I,
 )
 _SCHEDULE_ACTION_RE = re.compile(
-    r"^(?P<action>run)\s+schedule\s*:\s*"
+    r"^(?P<action>run|pause|resume)\s+schedule\s*:\s*"
     r"(?P<schedule_key>[A-Za-z0-9][A-Za-z0-9_-]{0,127})$",
     re.I,
 )
@@ -101,6 +101,8 @@ _PUBLIC_HELP_HIDDEN_COMMANDS = frozenset(
         "refresh sources",
         "run automation:<id>",
         "run schedule:<key>",
+        "pause schedule:<key>",
+        "resume schedule:<key>",
         "pause automation:<id>",
         "resume automation:<id>",
         "complete review:<item-id>",
@@ -278,14 +280,17 @@ def parse_schedule_action(text: str) -> ParsedScheduleAction | None:
     cleaned = _clean_command_text(text)
     if cleaned.startswith("/"):
         cleaned = cleaned[1:].strip()
-    if cleaned.lower().startswith("neura "):
+        if not cleaned.lower().startswith("neura "):
+            return None
         cleaned = cleaned[6:].strip()
+    elif cleaned.lower().startswith("neura "):
+        return None
     cleaned = re.sub(r"\s+", " ", cleaned)
     match = _SCHEDULE_ACTION_RE.fullmatch(cleaned)
     if not match:
         return None
     action = match.group("action").lower()
-    if action != "run":
+    if action not in {"run", "pause", "resume"}:
         return None
     return ParsedScheduleAction(
         action=cast(ScheduleActionCommand, action),
@@ -691,12 +696,15 @@ def render_schedule_action_response(result: AutomationControlResult) -> str:
     if result.status == "queued":
         run_state = "queued" if result.enqueued else "created but not queued"
         lines.append(f"- Schedule run {run_state}.")
+    elif result.status == "updated":
+        action = "paused" if result.action == "pause" else "resumed"
+        lines.append(f"- Schedule {action}.")
     elif result.status == "not_configured":
         lines.append("- Schedule controls are not configured in this environment.")
     elif result.status == "not_found":
         lines.append("- Schedule not found or not controllable in Neura.")
     elif result.status == "not_authorized":
-        lines.append("- You are not authorized to run that schedule.")
+        lines.append("- You are not authorized to control that schedule.")
     else:
         lines.append("- Schedule control is temporarily unavailable.")
     lines.extend(
@@ -1036,7 +1044,13 @@ def render_admin_controls_response(
             ]
         )
     if schedule_control_enabled:
-        lines.extend(["- `schedules`", "- `run schedule:<schedule-key>`"])
+        lines.extend(
+            [
+                "- `schedules`",
+                "- `run schedule:<schedule-key>`",
+                "- `pause schedule:<schedule-key>` / `resume schedule:<schedule-key>`",
+            ]
+        )
     if memory_credentials_enabled:
         lines.extend(["- `memory credentials`", "- `revoke memory credentials`"])
     if len(lines) == 7:

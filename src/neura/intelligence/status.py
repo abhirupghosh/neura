@@ -927,6 +927,14 @@ def _commands() -> tuple[IntelligenceCommand, ...]:
             description="Queue a controllable Neura schedule by its safe schedule key.",
         ),
         IntelligenceCommand(
+            name="pause schedule:<key>",
+            description="Pause a controllable Neura schedule by its safe schedule key.",
+        ),
+        IntelligenceCommand(
+            name="resume schedule:<key>",
+            description="Resume a controllable Neura schedule by its safe schedule key.",
+        ),
+        IntelligenceCommand(
             name="pause automation:<id>",
             description="Pause a Neura automation you are allowed to edit.",
         ),

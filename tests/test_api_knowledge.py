@@ -766,6 +766,9 @@ def test_knowledge_status_returns_neura_native_inventory(
         "schedules",
         "refresh source:<key>",
         "run automation:<id>",
+        "run schedule:<key>",
+        "pause schedule:<key>",
+        "resume schedule:<key>",
         "pause automation:<id>",
         "resume automation:<id>",
     }

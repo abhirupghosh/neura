@@ -193,6 +193,9 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Active | Addressed Mencius' grammar finding by rejecting bare `neura` prefixes for review-item actions while keeping exact commands and `/neura` slash forms; parser regressions now cover both rejected bare-prefix forms. |
 | 2026-06-15 | Subagent Mencius | Complete | Follow-up review passed with no findings. Mencius verified the grammar fix, default-off repository boundary, owner-scoped complete/dismiss calls, and execution-log accuracy. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the Slack Review Item Control slice passed: targeted Ruff check, focused Slack/config tests (`103 passed`), adjacent API/Slack/config/to-do suite (`178 passed`, `24 skipped`), docs index check, whitespace check, and Mencius follow-up review. |
+| 2026-06-15 | Main orchestrator | Active | Added the Slack Schedule-Key Pause/Resume Control slice. Strict `pause schedule:<key>` and `resume schedule:<key>` commands resolve the same safe managed schedule key used by `run schedule:<key>`, then reuse the existing automation pause/resume authorization and update boundary. GitNexus impact was LOW for parser/flow/render paths and HIGH for `_commands` due status/API/Slack fanout; the `_commands` edit is additive command metadata only. Focused Ruff and API/Slack tests passed before review (`131 passed`). |
+| 2026-06-15 | Subagent Darwin | Complete | Review found slash-only schedule mutations such as `/pause schedule:<key>` were accidentally accepted; the parser now requires `/neura ...` for slash-prefixed schedule actions and rejects bare `neura pause/resume/run schedule:<key>` forms. Follow-up review passed with no findings. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the Slack Schedule-Key Pause/Resume Control slice passed: targeted Ruff check, focused Slack/API tests (`132 passed`), adjacent Slack/API/automation suite (`195 passed`), docs index check, whitespace check, and Darwin follow-up review. |
 
 ## First Vertical Slice Candidate
 
@@ -520,6 +523,17 @@ The first slice should prove the integration shape without duplicating source in
 - Slack output stays Neura-native and metadata-only: it reports queued, not configured, not found, not authorized, or temporarily unavailable state while hiding automation ids, run ids, prompts, commands, local paths, inputs, tokens, provider internals, and implementation names.
 - GitNexus impact was LOW for the Slack parser/flow symbols and HIGH for `_commands`; the `_commands` edit is additive help/status copy only and does not change data access or execution behavior.
 - Focused verification completed for Slack control and API knowledge tests (`83 passed`), targeted Ruff, and whitespace checks.
+
+## Slack Schedule-Key Pause/Resume Control Slice
+
+- Extended the existing schedule-key control grammar with strict `pause schedule:<key>` and `resume schedule:<key>` commands, plus optional `/neura` slash-wrapped forms.
+- The commands remain behind the existing default-off gates: `NEURA_INTELLIGENCE_ENABLED`, `NEURA_SLACK_CONTROL_ENABLED`, `NEURA_SCHEDULE_RECONCILIATION_ENABLED`, `AUTOMATIONS_ENABLED`, and `NEURA_SLACK_AUTOMATION_CONTROL_ENABLED`.
+- Execution reuses the existing schedule reconciliation snapshot and fails closed unless exactly one schedule item matches the key, the schedule is marked controllable, and exactly one Neura automation id is attached.
+- Pause/resume reuses `execute_automation_control`, so org schedules remain admin-or-owner controlled and user schedules remain owner-only. No new repository write path was introduced.
+- Pause/resume updates only the existing `paused` field through the automation repository; it does not create automation runs or enqueue queue jobs.
+- Slack output remains metadata-only: schedule paused/resumed, not configured, not found/not controllable, not authorized, or temporarily unavailable. It does not expose automation ids, run ids, prompts, commands, inputs, paths, tokens, source contents, provider internals, or implementation names.
+- Public Slack `help` remains non-advertising for mutating schedule commands; the hidden admin controls inventory lists the schedule-key run/pause/resume templates only when schedule controls are enabled.
+- Focused regressions cover strict parsing, rejection of slash-only and bare-`neura` mutating schedule forms, public-help hiding, admin inventory copy, API command inventory, pause/resume-by-schedule-key execution without run creation, existing run-by-schedule behavior, disabled controls, ambiguous schedules, and authorization denial.
 
 ## Slack All-Sources Refresh Control Slice
 
