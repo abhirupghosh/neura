@@ -220,6 +220,8 @@ Goal statement:
 | 2026-06-15 | Subagent Kuhn | Complete | Parallel review found one high blocker: explicit source metadata was not authoritative, so a `source_key: notion` digest refresh row could also match Briefs in all-source refresh. |
 | 2026-06-15 | Main orchestrator | Active | Addressed Kuhn's blocker by making explicit source fields hard-gate source matching before heuristic row-name matching, narrowing knowledge/operations heuristic terms, and adding negative Slack regressions for explicit-source cross-matches, broad operations jobs, and generic knowledge sync jobs. Focused Slack matcher/control regressions passed (`7 passed`). |
 | 2026-06-15 | Subagent Kuhn | Complete | Follow-up review passed with no findings. Kuhn verified the explicit-source hard gate, API/Slack/web key alignment, metadata-only Slack output, and the new negative coverage. Residual risk is limited to heuristic fallback for automation rows that omit explicit source metadata. |
+| 2026-06-15 | Main orchestrator | Complete | Rebuilt the GitNexus graph at current commit `d7c2d4e`; `node .gitnexus/run.cjs analyze` reported `35,443 nodes`, `62,593 edges`, `1,131 clusters`, and `300 flows`, and `status` then reported the index up to date. |
+| 2026-06-15 | Main orchestrator | Complete | Added a browser-level `/intelligence` E2E smoke with mocked Neura knowledge endpoints plus default-preserving Playwright config overrides for system Chromium and video-off runs on this VM. Heisenberg's initial review found an over-narrow provider/secret guard and overstated scope wording; both were addressed, and follow-up review passed with no blocking findings. |
 
 ## First Vertical Slice Candidate
 
@@ -734,6 +736,14 @@ The first slice should prove the integration shape without duplicating source in
 - Nietzsche's initial read-only review found a high token-shaped manifest-name leak, a medium request-time output scan cap risk, and a low symlink/cap coverage gap. Fixes added token-shape rejection before raw-name humanization, a request-wide output file-check budget, and coverage for symlinked output dirs/files plus cap enforcement. Follow-up review found no blocking findings.
 - Final validation passed after review fixes: focused backend edge tests (`6 passed`), touched API/Slack suites (`141 passed`), frontend knowledge client and `/intelligence` tests (`20 passed` through Vitest), targeted Ruff format/check, targeted frontend lint, frontend production build, live metadata smoke against the local managed schedule manifest/output root, and whitespace check. A stale direct `bun test` attempt failed because Bun's built-in runner does not provide Vitest `vi.hoisted`/`vi.stubGlobal`; rerunning with `bun run test -- ...` passed.
 
+## Web Intelligence Browser Smoke
+
+- Added `frontend/e2e/intelligence-page.spec.ts`, a deterministic Playwright smoke that authenticates through the existing `better-auth.session_token` middleware bypass and mocks `/api/proxy/knowledge/*`.
+- The smoke covers the unified Neura surface with scoped fixture data and no live integrations: source and knowledge inventory, Slack conversation/review/memory metadata, reasoning context, managed schedule/output activity, all-source refresh controls, and the memory-question flow.
+- Product-facing browser assertions scan the rendered page shell for implementation/provider copy and concrete secret/path/token-shaped values while allowing legitimate product terms such as reasoning tokens.
+- `frontend/playwright.config.ts` now accepts `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` and `E2E_RECORD_VIDEO=off` for unsupported local browser-cache environments. Defaults remain unchanged: bundled Chromium and video-on.
+- Validation passed: `bun run lint -- e2e/intelligence-page.spec.ts playwright.config.ts` and `E2E_BASE_URL=http://127.0.0.1:7891 PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium-browser E2E_RECORD_VIDEO=off bunx playwright test e2e/intelligence-page.spec.ts --config playwright.config.ts --project=chromium` (`1 passed`).
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -782,6 +792,7 @@ Parallel subagent review is required before PR:
 - Linear Project/Cycle/Label Source-Parity review completed by Nash. Initial project-overwrite blocker was addressed with insert-only issue-derived project containers, and follow-up review passed with no blockers.
 - Observed Cron Source Refresh Control review completed by Kuhn. Initial explicit-source matching blocker was addressed by making explicit source metadata authoritative before heuristic source matching, and follow-up review passed with no findings.
 - Circleback Meeting Source-Parity review completed by Beauvoir. Initial raw-content sanitizer bypass and duplicate-participant findings were addressed, and follow-up review passed with no findings.
+- Web Intelligence Browser Smoke review completed by Heisenberg. Initial provider/secret guard and execution-log wording findings were addressed, and follow-up review passed with no blocking findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.
