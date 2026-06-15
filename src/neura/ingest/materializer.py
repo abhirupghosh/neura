@@ -995,6 +995,8 @@ def _linear_rows(
     event: IngestEventRecord,
     payload: dict[str, Any],
 ) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    if event.event_type == "comment":
+        return _linear_comment_rows(event, payload)
     if event.event_type != "issue":
         return (), ()
 
@@ -1066,6 +1068,84 @@ def _linear_rows(
     return entities, tuple(edges)
 
 
+def _linear_comment_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    raw_event = event.payload.get("raw_event")
+    data = raw_event.get("data") if isinstance(raw_event, dict) else {}
+    raw_comment = data if isinstance(data, dict) else {}
+    comment_id = str(raw_comment.get("id") or payload.get("id") or "").strip()
+    if not comment_id:
+        return (), ()
+
+    raw_issue = _linear_comment_issue(raw_comment)
+    issue_id = _linear_comment_issue_id(raw_comment, raw_issue)
+    if not issue_id:
+        return (), ()
+
+    issue_identifier = _linear_comment_issue_identifier(raw_comment, raw_issue)
+    source_key = _linear_comment_source_key(comment_id)
+    issue_source_key = _linear_issue_source_key(issue_id)
+    thread_source_key = _linear_issue_thread_source_key(issue_id)
+    visibility_scope = _linear_visibility_scope(event, payload, raw_issue)
+    action = _event_action(event)
+    active = _linear_comment_is_active(raw_comment, action)
+    source_ref = str(raw_comment.get("url") or payload.get("url") or event.source_ref or "")
+    comment = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "artifact"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=_linear_comment_slug(comment_id),
+        display_name=_linear_comment_display_name(issue_identifier, issue_id),
+        properties=_linear_comment_properties(
+            event=event,
+            raw_comment=raw_comment,
+            raw_issue=raw_issue,
+            comment_id=comment_id,
+            source_key=source_key,
+            issue_id=issue_id,
+            issue_identifier=issue_identifier,
+            issue_source_key=issue_source_key,
+            action=action,
+            active=active,
+        ),
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+            "phase": "phase_1_source_parity",
+            "provenance": {
+                "adapter": "linear",
+                "event_type": event.event_type,
+                "action": action,
+                "source_ref": event.source_ref,
+            },
+        },
+        source=event.source,
+        source_id=source_key,
+        source_ref=source_ref,
+        visibility_scope=visibility_scope,
+    )
+    thread = _linear_issue_thread_entity(
+        event,
+        raw_issue=raw_issue,
+        issue_id=issue_id,
+        issue_identifier=issue_identifier,
+        source_key=thread_source_key,
+        visibility_scope=visibility_scope,
+    )
+    edge = _linear_comment_edge(
+        event,
+        comment,
+        thread,
+        visibility_scope,
+        action=action,
+        active=active,
+    )
+    return (comment, thread), (edge,)
+
+
 def _linear_issue_source_key(issue_id: str) -> str:
     return f"linear-issue:{issue_id}"[:255]
 
@@ -1079,6 +1159,26 @@ def _linear_issue_display_name(
     issue_id: str,
 ) -> str:
     return (identifier or issue_id)[:255]
+
+
+def _linear_issue_thread_source_key(issue_id: str) -> str:
+    return f"linear-issue-thread:{issue_id}"[:255]
+
+
+def _linear_comment_source_key(comment_id: str) -> str:
+    return f"linear-comment:{comment_id}"[:255]
+
+
+def _linear_comment_slug(comment_id: str) -> str:
+    return _slug("linear-comment", comment_id)
+
+
+def _linear_comment_display_name(
+    issue_identifier: str,
+    issue_id: str,
+) -> str:
+    issue_label = issue_identifier or issue_id
+    return f"{issue_label} comment"[:255]
 
 
 def _linear_issue_properties(
@@ -1111,6 +1211,189 @@ def _linear_issue_properties(
             "updated_at": raw_issue.get("updatedAt"),
             "archived_at": raw_issue.get("archivedAt"),
         },
+    }
+
+
+def _linear_comment_properties(
+    *,
+    event: IngestEventRecord,
+    raw_comment: dict[str, Any],
+    raw_issue: dict[str, Any],
+    comment_id: str,
+    source_key: str,
+    issue_id: str,
+    issue_identifier: str,
+    issue_source_key: str,
+    action: str | None,
+    active: bool,
+) -> dict[str, Any]:
+    author = raw_comment.get("user")
+    raw_author = author if isinstance(author, dict) else {}
+    return {
+        "subtype": "linear_comment",
+        "source_system": "linear",
+        "source_event_id": event.source_event_id,
+        "source_key": source_key,
+        "active": active,
+        "lifecycle": _linear_comment_lifecycle(action, active=active),
+        "comment": {
+            "id": comment_id,
+            "url": raw_comment.get("url") or event.source_ref,
+            "author_id": raw_author.get("id"),
+            "author_name": raw_author.get("name"),
+            "created_at": raw_comment.get("createdAt"),
+            "updated_at": raw_comment.get("updatedAt"),
+            "archived_at": raw_comment.get("archivedAt"),
+        },
+        "issue": {
+            "id": issue_id,
+            "identifier": issue_identifier or None,
+            "source_key": issue_source_key,
+            "url": raw_issue.get("url"),
+            "team_id": _nested_string(raw_issue, "team", "id"),
+            "team_key": _nested_string(raw_issue, "team", "key"),
+            "project_id": _nested_string(raw_issue, "project", "id"),
+        },
+    }
+
+
+def _linear_issue_thread_entity(
+    event: IngestEventRecord,
+    *,
+    raw_issue: dict[str, Any],
+    issue_id: str,
+    issue_identifier: str,
+    source_key: str,
+    visibility_scope: dict[str, Any],
+) -> MaterializedEntity:
+    return MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "artifact"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=_slug("linear-issue-thread", issue_id),
+        display_name=f"{issue_identifier or issue_id} discussion"[:255],
+        properties={
+            "subtype": "linear_issue_thread",
+            "source_system": "linear",
+            "source_event_id": event.source_event_id,
+            "source_key": source_key,
+            "issue": {
+                "id": issue_id,
+                "identifier": issue_identifier or None,
+                "source_key": _linear_issue_source_key(issue_id),
+                "url": raw_issue.get("url"),
+                "team_id": _nested_string(raw_issue, "team", "id"),
+                "team_key": _nested_string(raw_issue, "team", "key"),
+                "project_id": _nested_string(raw_issue, "project", "id"),
+            },
+        },
+        metadata={"materialized_from": "ingest_event", "source": event.source},
+        source=event.source,
+        source_id=source_key,
+        source_ref=str(raw_issue.get("url") or event.source_ref or ""),
+        visibility_scope=visibility_scope,
+    )
+
+
+def _linear_comment_edge(
+    event: IngestEventRecord,
+    comment: MaterializedEntity,
+    thread: MaterializedEntity,
+    visibility_scope: dict[str, Any],
+    *,
+    action: str | None,
+    active: bool,
+) -> MaterializedEdge:
+    edge_type = "LINEAR_COMMENT_ON_ISSUE"
+    edge_source_id = _linear_comment_edge_source_id(comment, thread, edge_type)
+    return MaterializedEdge(
+        id=_stable_uuid(event.tenant_id, edge_source_id, comment.id, thread.id, edge_type),
+        tenant_id=event.tenant_id,
+        from_entity_id=comment.id,
+        to_entity_id=thread.id,
+        edge_type=edge_type,
+        source=event.source,
+        source_id=edge_source_id,
+        source_ref=comment.source_ref or thread.source_ref or event.source_ref,
+        properties={
+            "visibility_scope": visibility_scope,
+            "active": active,
+            "lifecycle": _linear_comment_lifecycle(action, active=active),
+        },
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+        },
+    )
+
+
+def _linear_comment_edge_source_id(
+    comment: MaterializedEntity,
+    thread: MaterializedEntity,
+    edge_type: str,
+) -> str:
+    parts = (
+        comment.source_id or comment.id,
+        thread.source_id or thread.id,
+        edge_type,
+    )
+    digest = hashlib.sha256("|".join(parts).encode()).hexdigest()[:32]
+    return f"linear-comment-edge:{digest}"
+
+
+def _linear_comment_issue(raw_comment: dict[str, Any]) -> dict[str, Any]:
+    issue = raw_comment.get("issue")
+    return issue if isinstance(issue, dict) else {}
+
+
+def _linear_comment_issue_id(
+    raw_comment: dict[str, Any],
+    raw_issue: dict[str, Any],
+) -> str:
+    for value in (
+        raw_issue.get("id"),
+        raw_comment.get("issueId"),
+        raw_comment.get("issue_id"),
+    ):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _linear_comment_issue_identifier(
+    raw_comment: dict[str, Any],
+    raw_issue: dict[str, Any],
+) -> str:
+    for value in (
+        raw_issue.get("identifier"),
+        raw_comment.get("issueIdentifier"),
+        raw_comment.get("issue_identifier"),
+    ):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _linear_comment_is_active(
+    raw_comment: dict[str, Any],
+    action: str | None,
+) -> bool:
+    action_token = action.lower() if isinstance(action, str) else None
+    if action_token in {"archive", "archived", "delete", "deleted", "remove", "removed"}:
+        return False
+    return not bool(raw_comment.get("archivedAt"))
+
+
+def _linear_comment_lifecycle(
+    action: str | None,
+    *,
+    active: bool,
+) -> dict[str, Any]:
+    return {
+        "active": active,
+        "status": "active" if active else "removed",
+        "action": action,
     }
 
 

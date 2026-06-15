@@ -207,6 +207,9 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Active | Added the Managed Schedule Activity slice. `/api/knowledge/activity`, Slack `activity`, and the `/intelligence` Activity panel can now show sanitized managed schedule last-run metadata alongside source, automation, and control activity. GitNexus impact was LOW for activity/API/Slack/type surfaces; shared status-tone edits were avoided after GitNexus reported HIGH/CRITICAL shared badge fanout. |
 | 2026-06-15 | Subagent Turing | Complete | Parallel review found one low UI issue: managed schedule `ok` and `warning` statuses rendered as neutral badges. The fix stayed local to the Activity panel and left shared status badge behavior untouched. Follow-up review passed with no blocking findings. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the Managed Schedule Activity slice passed: focused backend activity/API/Slack tests (`2 passed`), `/intelligence` Vitest file (`17 passed`), targeted frontend lint, frontend production build with `/intelligence` generated, docs index check, whitespace check, and Turing follow-up review. |
+| 2026-06-15 | Main orchestrator | Active | Added the Linear Comment Source-Parity slice. Linear `Comment` webhooks with issue references now materialize metadata-only comment and issue-discussion artifacts without storing comment bodies or overwriting richer Linear issue artifacts. GitNexus impact was LOW for `_linear_rows`, `_linear_issue_properties`, and `SourceEventMaterializer`; shared `_edge` was MEDIUM, so comment relationships use a dedicated stable edge helper. |
+| 2026-06-15 | Subagent Epicurus | Complete | Parallel review found no blocking issues. Epicurus verified no comment body/description/title/text retention, stable source identities, no `linear_issue` overwrite, deleted-comment lifecycle handling, and explicit coverage for `issueId`-only comment payloads. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the Linear Comment Source-Parity slice passed: focused Linear materializer tests (`5 passed`), full materializer file (`39 passed`), related ingestion/Linear suite (`63 passed`), targeted Ruff check/format, docs index check, whitespace checks, Epicurus follow-up review, and GitNexus detect-changes (`low`, 0 affected processes). |
 
 ## First Vertical Slice Candidate
 
@@ -224,7 +227,7 @@ The first slice should prove the integration shape without duplicating source in
 - Hermes is actively running local cron jobs for company-brain sync, nightly dream cycle, Slack approval polling, Circleback imports, GitHub PR comment ingest, and Notion product-meetings autofill.
 - Duplicate authority exists across GitHub, Linear, Notion, Slack, and cron scheduling. Source systems should remain raw record authority; Neura should own product memory, source health, schedules, approvals, activity, summaries, and review decisions.
 - Do not fork or embed Gbrain yet. Put Gbrain/Hermes behind provider adapters and migrate one job at a time after Neura has a visible control plane.
-- Follow-up gap now addressed for Linear issue events: `src/neura/ingest/materializer.py` includes `linear` in `PHASE_1_MATERIALIZED_SOURCES` and materializes issue artifacts, team/project containers, assignee people, and scoped relationship edges. Linear comments, projects, cycles, and labels remain explicit future modeling work.
+- Follow-up gap now addressed for Linear issue events: `src/neura/ingest/materializer.py` includes `linear` in `PHASE_1_MATERIALIZED_SOURCES` and materializes issue artifacts, team/project containers, assignee people, and scoped relationship edges. Linear comments are now covered by the Linear Comment Source-Parity slice below. Linear projects, cycles, and labels remain explicit future modeling work.
 
 ## Linear Source-Parity Slice
 
@@ -235,6 +238,18 @@ The first slice should prove the integration shape without duplicating source in
 - Kept Phase 1 issue artifact properties to minimal metadata. Full issue descriptions, titles, and assignee payloads are left for a later ACL-aware content model.
 - Preserved workspace visibility scope from normalized payload/provenance and falls back to Linear organization/team/project identifiers.
 - Added focused tests for issue materialization and for skipping non-issue Linear events.
+
+## Linear Comment Source-Parity Slice
+
+- Added Phase 1 materialization for Linear `Comment` webhooks that include an issue reference.
+- Materialized each comment as a `linear_comment` artifact keyed by stable `linear-comment:<comment-id>` and each discussion container as a separate `linear_issue_thread` artifact keyed by stable `linear-issue-thread:<issue-id>`.
+- Deliberately did not upsert or overwrite the richer `linear_issue` artifact from comment payloads, because comment webhooks can be thin and should not replace issue metadata captured from issue events.
+- Linked comment artifacts to their issue discussion with a dedicated `LINEAR_COMMENT_ON_ISSUE` edge whose `source_id` is hashed from stable comment/thread identities, not from webhook delivery ids.
+- Kept comment materialized properties metadata-only: comment id, URL, author id/name, timestamps, lifecycle status, issue id/identifier/source key, and issue scope metadata. Comment body, description, title, text, and raw payload fields are not persisted in materialized entities or edges.
+- Deleted, removed, archived, or deleted-style comment actions mark the comment artifact and relationship inactive through lifecycle metadata.
+- Comments without any issue reference are skipped. Comments with only `issueId` are materialized with tenant/workspace-visible metadata and no team/project scope, because the webhook does not carry narrower Linear scope metadata.
+- Added focused tests for comment/thread materialization, no-body/no-description retention, stable redelivery edge identity, deleted-comment lifecycle, existing no-issue skip behavior, and `issueId`-only fallback visibility.
+- Epicurus reviewed the diff with no blocking findings. Residual risk is limited to `issueId`-only comment webhooks being workspace-visible metadata until a later Linear backfill can enrich team/project scope from the issue cache.
 
 ## GitHub Source-Parity Slice
 
@@ -707,6 +722,7 @@ Parallel subagent review is required before PR:
 - Slack Review Item Control review completed by Mencius. Initial bare-prefix grammar finding was addressed, and follow-up review passed with no findings.
 - Slack Control Activity Audit review completed by Chandrasekhar. Initial FORCE RLS tenant-GUC finding was addressed, and follow-up review passed with no blocking findings.
 - Managed Schedule Activity review completed by Turing. Initial low UI tone finding was addressed locally in the Activity panel, and follow-up review passed with no blocking findings.
+- Linear Comment Source-Parity review completed by Epicurus with no blocking findings; follow-up review passed after adding explicit `issueId`-only webhook coverage.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

@@ -864,6 +864,206 @@ async def test_phase_1_materializer_creates_linear_issue_artifact_and_scope_edge
 
 
 @pytest.mark.asyncio
+async def test_phase_1_materializer_creates_linear_comment_artifact_and_issue_thread() -> None:
+    db = RecordingDb()
+    draft = build_linear_ingest_event(
+        {
+            "type": "Comment",
+            "action": "create",
+            "organizationId": "org-1",
+            "webhookId": "comment-webhook-1",
+            "data": {
+                "id": "comment-1",
+                "body": "Comment body should not be materialized.",
+                "description": "Description should not be materialized.",
+                "url": "https://linear.app/platform/issue/ENG-42/comment/comment-1",
+                "createdAt": "2026-06-15T06:10:00Z",
+                "updatedAt": "2026-06-15T06:11:00Z",
+                "user": {"id": "linear-user-1", "name": "Sapna Gupta"},
+                "issue": {
+                    "id": "issue-1",
+                    "identifier": "ENG-42",
+                    "url": "https://linear.app/platform/issue/ENG-42/add-source-parity",
+                    "team": {"id": "team-1", "key": "ENG"},
+                    "project": {"id": "project-1", "name": "Neura"},
+                },
+            },
+        },
+        tenant_id="tenant-linear",
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    entities = _entity_args(db)
+    edges = _edge_args(db)
+    artifacts_by_subtype = {
+        json.loads(args[6])["subtype"]: args for args in entities if args[2] == "artifact"
+    }
+    comment = artifacts_by_subtype["linear_comment"]
+    thread = artifacts_by_subtype["linear_issue_thread"]
+    properties = json.loads(comment[6])
+    visibility_scope = json.loads(comment[11])
+    assert comment[1] == "tenant-linear"
+    assert comment[3] == "linear-comment-comment-1"
+    assert comment[9] == "linear-comment:comment-1"
+    assert comment[10] == "https://linear.app/platform/issue/ENG-42/comment/comment-1"
+    assert thread[9] == "linear-issue-thread:issue-1"
+    assert properties["comment"] == {
+        "id": "comment-1",
+        "url": "https://linear.app/platform/issue/ENG-42/comment/comment-1",
+        "author_id": "linear-user-1",
+        "author_name": "Sapna Gupta",
+        "created_at": "2026-06-15T06:10:00Z",
+        "updated_at": "2026-06-15T06:11:00Z",
+        "archived_at": None,
+    }
+    assert properties["issue"] == {
+        "id": "issue-1",
+        "identifier": "ENG-42",
+        "source_key": "linear-issue:issue-1",
+        "url": "https://linear.app/platform/issue/ENG-42/add-source-parity",
+        "team_id": "team-1",
+        "team_key": "ENG",
+        "project_id": "project-1",
+    }
+    assert properties["active"] is True
+    assert visibility_scope == {
+        "scope": "workspace",
+        "source": "linear",
+        "organization_id": "org-1",
+        "team_id": "team-1",
+        "project_id": "project-1",
+    }
+    assert len(edges) == 1
+    assert edges[0][2:5] == (comment[0], thread[0], "LINEAR_COMMENT_ON_ISSUE")
+    assert edges[0][7].startswith("linear-comment-edge:")
+    serialized = json.dumps([args[6] for args in entities] + [args[9] for args in edges])
+    assert "Comment body should not be materialized" not in serialized
+    assert "Description should not be materialized" not in serialized
+    assert "body" not in serialized
+    assert "description" not in serialized
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_uses_stable_linear_comment_edge_source_id() -> None:
+    db = RecordingDb()
+    payload = {
+        "type": "Comment",
+        "action": "update",
+        "organizationId": "org-1",
+        "data": {
+            "id": "comment-1",
+            "body": "Edited body should not change the materialized edge.",
+            "issue": {"id": "issue-1", "identifier": "ENG-42"},
+        },
+    }
+    first = build_linear_ingest_event(
+        {**payload, "webhookId": "comment-webhook-1"},
+        tenant_id="tenant-linear",
+    )
+    second = build_linear_ingest_event(
+        {**payload, "webhookId": "comment-webhook-2"},
+        tenant_id="tenant-linear",
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(first))
+    await SourceEventMaterializer(db).materialize(_record(second))
+
+    edges = _edge_args(db)
+    assert len(edges) == 2
+    assert edges[0][0] == edges[1][0]
+    assert edges[0][7] == edges[1][7]
+    assert edges[0][7].startswith("linear-comment-edge:")
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_creates_linear_comment_from_issue_id_only() -> None:
+    db = RecordingDb()
+    draft = build_linear_ingest_event(
+        {
+            "type": "Comment",
+            "action": "create",
+            "organizationId": "org-1",
+            "webhookId": "comment-webhook-1",
+            "data": {
+                "id": "comment-1",
+                "issueId": "issue-1",
+                "body": "IssueId-only body should not be materialized.",
+            },
+        },
+        tenant_id="tenant-linear",
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    entities = _entity_args(db)
+    comment = next(
+        args
+        for args in entities
+        if args[2] == "artifact" and json.loads(args[6])["subtype"] == "linear_comment"
+    )
+    thread = next(
+        args
+        for args in entities
+        if args[2] == "artifact" and json.loads(args[6])["subtype"] == "linear_issue_thread"
+    )
+    properties = json.loads(comment[6])
+    visibility_scope = json.loads(comment[11])
+    assert properties["issue"]["id"] == "issue-1"
+    assert properties["issue"]["identifier"] is None
+    assert thread[9] == "linear-issue-thread:issue-1"
+    assert visibility_scope == {
+        "scope": "workspace",
+        "source": "linear",
+        "organization_id": "org-1",
+        "team_id": None,
+        "project_id": None,
+    }
+    assert len(_edge_args(db)) == 1
+    assert "IssueId-only body should not be materialized" not in json.dumps(
+        [args[6] for args in entities]
+    )
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_marks_deleted_linear_comment_inactive() -> None:
+    db = RecordingDb()
+    draft = build_linear_ingest_event(
+        {
+            "type": "Comment",
+            "action": "remove",
+            "organizationId": "org-1",
+            "webhookId": "comment-webhook-1",
+            "data": {
+                "id": "comment-1",
+                "body": "Deleted body should not be materialized.",
+                "issue": {"id": "issue-1", "identifier": "ENG-42"},
+            },
+        },
+        tenant_id="tenant-linear",
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    comment = next(
+        args
+        for args in _entity_args(db)
+        if args[2] == "artifact" and json.loads(args[6])["subtype"] == "linear_comment"
+    )
+    properties = json.loads(comment[6])
+    edge_properties = json.loads(_edge_args(db)[0][9])
+    assert properties["active"] is False
+    assert properties["lifecycle"] == {
+        "active": False,
+        "status": "removed",
+        "action": "remove",
+    }
+    assert edge_properties["active"] is False
+    assert edge_properties["lifecycle"]["status"] == "removed"
+    assert "Deleted body should not be materialized" not in json.dumps(properties)
+
+
+@pytest.mark.asyncio
 async def test_phase_1_materializer_skips_non_issue_linear_events() -> None:
     db = RecordingDb()
     draft = build_linear_ingest_event(
