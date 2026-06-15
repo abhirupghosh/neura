@@ -24,6 +24,7 @@ from neura.intelligence.memory_query import (
     MemoryQueryService,
 )
 from neura.intelligence.memory_runtime import MemoryRuntimeStatus
+from neura.intelligence.source_health import build_source_health_snapshot
 from neura.server.api_auth import get_rate_limiter
 from neura.server.api_knowledge import knowledge_router
 
@@ -946,6 +947,27 @@ def test_knowledge_sources_returns_metadata_only(
                     "event_payload": {"body": "must-not-surface"},
                 },
                 {
+                    "source": "circleback",
+                    "total_events": 5,
+                    "processed_events": 5,
+                    "open_events": 0,
+                    "failed_events": 0,
+                    "last_activity_at": "2026-06-15T05:30:00Z",
+                    "last_processed_at": "2026-06-15T05:29:00Z",
+                    "event_payload": {"body": "Hermes transcript TOKEN"},
+                    "source_ref": "https://secret.example/circleback",
+                },
+                {
+                    "source": "knowledge",
+                    "total_events": 1,
+                    "processed_events": 1,
+                    "open_events": 0,
+                    "failed_events": 0,
+                    "last_activity_at": "2026-06-15T04:00:00Z",
+                    "last_processed_at": "2026-06-15T04:01:00Z",
+                    "error_message": "Gbrain /home/abhirup/private should not surface",
+                },
+                {
                     "source": "hermes",
                     "total_events": 99,
                     "processed_events": 99,
@@ -966,7 +988,15 @@ def test_knowledge_sources_returns_metadata_only(
     data = response.json()
     assert data["activity_window_days"] == 30
     sources = {source["key"]: source for source in data["sources"]}
-    assert set(sources) == {"figma", "github", "linear", "notion", "slack"}
+    assert set(sources) == {
+        "circleback",
+        "figma",
+        "github",
+        "knowledge",
+        "linear",
+        "notion",
+        "slack",
+    }
     assert sources["github"]["freshness_status"] == "active"
     assert sources["github"]["total_events"] == 4
     assert sources["github"]["processed_events"] == 3
@@ -994,6 +1024,42 @@ def test_knowledge_sources_returns_metadata_only(
         "signals": ["observed activity", "source metadata", "recent events"],
         "detail": "Recent source activity is visible in Neura.",
     }
+    assert sources["circleback"] == {
+        "key": "circleback",
+        "label": "Circleback",
+        "scope": "organization",
+        "ingest_status": "ready",
+        "knowledge_status": "available",
+        "freshness_status": "active",
+        "total_events": 5,
+        "processed_events": 5,
+        "open_events": 0,
+        "failed_events": 0,
+        "last_event_at": "2026-06-15T05:30:00Z",
+        "last_processed_at": "2026-06-15T05:29:00Z",
+        "managed_automation_count": 0,
+        "managed_automation_names": [],
+        "signals": ["observed activity", "source metadata", "recent events"],
+        "detail": "Recent source activity is visible in Neura.",
+    }
+    assert sources["knowledge"] == {
+        "key": "knowledge",
+        "label": "Knowledge refreshes",
+        "scope": "organization",
+        "ingest_status": "ready",
+        "knowledge_status": "available",
+        "freshness_status": "active",
+        "total_events": 1,
+        "processed_events": 1,
+        "open_events": 0,
+        "failed_events": 0,
+        "last_event_at": "2026-06-15T04:00:00Z",
+        "last_processed_at": "2026-06-15T04:01:00Z",
+        "managed_automation_count": 0,
+        "managed_automation_names": [],
+        "signals": ["observed activity", "source metadata", "recent events"],
+        "detail": "Recent source activity is visible in Neura.",
+    }
     assert sources["linear"]["freshness_status"] == "no_activity"
     assert sources["slack"]["freshness_status"] == "no_activity"
     forbidden = (
@@ -1008,6 +1074,8 @@ def test_knowledge_sources_returns_metadata_only(
         "source_ref",
         "error_message",
         "must-not-surface",
+        "transcript",
+        "private",
     )
     for term in forbidden:
         assert term not in response.text
@@ -1067,6 +1135,51 @@ def test_knowledge_sources_reports_unavailable_source_events(
     data = response.json()
     assert data["unavailable"] == ["source_events"]
     assert {source["freshness_status"] for source in data["sources"]} == {"unavailable"}
+
+
+async def test_source_health_includes_extended_observed_cron_sources() -> None:
+    class FakeSourceHealthRepo:
+        async def source_activity_summary(
+            self,
+            *,
+            tenant_id: str,
+            recent_after: datetime,
+        ) -> list[dict]:
+            assert tenant_id == "platform"
+            assert recent_after.tzinfo is None
+            return [
+                {
+                    "source": source,
+                    "total_events": index + 1,
+                    "processed_events": index + 1,
+                    "open_events": 0,
+                    "failed_events": 0,
+                    "last_activity_at": "2026-06-15T05:30:00Z",
+                    "last_processed_at": "2026-06-15T05:29:00Z",
+                    "event_payload": {"body": "Hermes TOKEN /home/abhirup/private"},
+                }
+                for index, source in enumerate(
+                    [
+                        "circleback",
+                        "calendar",
+                        "knowledge",
+                        "briefs",
+                        "operations",
+                        "hermes",
+                    ]
+                )
+            ]
+
+    snapshot = await build_source_health_snapshot(
+        context=SimpleNamespace(ingest_event_repo=FakeSourceHealthRepo())
+    )
+
+    items = {item.key: item for item in snapshot.items}
+    assert set(items) == {"briefs", "calendar", "circleback", "knowledge", "operations"}
+    assert items["calendar"].label == "Calendar events"
+    assert items["briefs"].label == "Briefs"
+    assert items["operations"].label == "Operations"
+    assert "hermes" not in items
 
 
 def test_knowledge_store_returns_aggregate_metadata_only(

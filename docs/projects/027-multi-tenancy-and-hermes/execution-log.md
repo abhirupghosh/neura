@@ -196,6 +196,9 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Active | Added the Slack Schedule-Key Pause/Resume Control slice. Strict `pause schedule:<key>` and `resume schedule:<key>` commands resolve the same safe managed schedule key used by `run schedule:<key>`, then reuse the existing automation pause/resume authorization and update boundary. GitNexus impact was LOW for parser/flow/render paths and HIGH for `_commands` due status/API/Slack fanout; the `_commands` edit is additive command metadata only. Focused Ruff and API/Slack tests passed before review (`131 passed`). |
 | 2026-06-15 | Subagent Darwin | Complete | Review found slash-only schedule mutations such as `/pause schedule:<key>` were accidentally accepted; the parser now requires `/neura ...` for slash-prefixed schedule actions and rejects bare `neura pause/resume/run schedule:<key>` forms. Follow-up review passed with no findings. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the Slack Schedule-Key Pause/Resume Control slice passed: targeted Ruff check, focused Slack/API tests (`132 passed`), adjacent Slack/API/automation suite (`195 passed`), docs index check, whitespace check, and Darwin follow-up review. |
+| 2026-06-15 | Main orchestrator | Active | Added the Extended Observed Source Visibility slice. Source health now recognizes Circleback, calendar, knowledge refreshes, briefs, and operations as safe observed source keys, matching the source categories already visible in managed schedule coverage. Focused API/Slack/source-health tests (`3 passed`), related API/Slack backend coverage (`133 passed`), and the `/intelligence` Vitest file (`17 passed`) passed before review. |
+| 2026-06-15 | Subagent Meitner | Complete | Parallel review found no runtime issues. Meitner verified that refresh/control boundaries remain limited to Slack, Notion, Linear, and GitHub; observed rows stay metadata-only; provider-looking `hermes` source metadata remains excluded; and the new direct source-health test closes the calendar/briefs/operations inclusion gap. The only finding was this execution-log staleness. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the Extended Observed Source Visibility slice passed: targeted Ruff check, focused API/Slack/source-health tests (`3 passed`), related API/Slack backend coverage (`133 passed`), `/intelligence` Vitest file (`17 passed`), targeted frontend lint, docs index check, whitespace check, Meitner review, and GitNexus index-only graph rebuild (`35,219 nodes`, `62,055 edges`, `1115 clusters`, `300 flows`). |
 
 ## First Vertical Slice Candidate
 
@@ -577,6 +580,17 @@ The first slice should prove the integration shape without duplicating source in
 - Focused regressions cover API metadata-only observed Figma activity, unknown provider-looking source exclusion, Slack observed Railway activity rendering, and dashboard disabled refresh controls for observed non-refresh sources.
 - Hubble reviewed the diff with no blocking findings. Its low product-copy finding was addressed by changing bulk refresh readiness copy from "visible sources" to "refreshable sources." Residual risks are limited to no browser/E2E visual pass for `/intelligence`, no separate Slack assertion for unknown observed-source exclusion, and no UI assertion that observed rows are absent from source-refresh results.
 - Verification completed for focused API/Slack tests (`2 passed`), related API/Slack backend coverage (`93 passed`), focused frontend knowledge client and `/intelligence` page tests (`19 passed`), targeted Ruff check/format, targeted frontend lint, docs index check, and whitespace check.
+
+## Extended Observed Source Visibility Slice
+
+- Extended the source-health observed-key whitelist to include Circleback, calendar, knowledge refreshes, briefs, and operations, matching the source categories already recognized by managed schedule coverage.
+- `/api/knowledge/sources` now renders these sources as observed activity rows when recent ingest metadata exists, after the configured Slack, Notion, Linear, and GitHub coverage rows.
+- Slack `sources` includes the same observed activity rows in the recent source-activity section.
+- `/intelligence` renders the observed rows with disabled per-source refresh controls and the existing "No control available" copy.
+- Single-source and all-source refresh remain limited to the existing refreshable source keys: Slack, Notion, Linear, and GitHub. This slice is visibility only.
+- Output remains metadata-only: source key, label, aggregate event counts, safe timestamps, freshness, and generic signals. It does not expose payloads, transcripts, source refs, error messages, URLs, local paths, tokens, provider internals, or implementation names.
+- Focused regressions cover Circleback and knowledge-refresh API/Slack visibility, direct source-health inclusion for Circleback, calendar, knowledge refreshes, briefs, and operations, unsupported-source refresh controls in the dashboard, and continued exclusion of provider-looking `hermes` source metadata.
+- Meitner reviewed the diff with no runtime findings. Its execution-log freshness finding was addressed in this section and the orchestration table.
 
 ## Conversation Activity Metadata Slice
 

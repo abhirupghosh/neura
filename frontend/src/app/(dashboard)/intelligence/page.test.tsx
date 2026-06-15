@@ -147,6 +147,24 @@ const sourcesResponse = {
       last_event_at: "2026-06-15T09:30:00Z",
       last_processed_at: "2026-06-15T09:31:00Z",
     },
+    {
+      key: "circleback",
+      label: "Circleback",
+      scope: "organization",
+      ingest_status: "ready",
+      knowledge_status: "available",
+      managed_automation_count: 0,
+      managed_automation_names: [],
+      signals: ["observed activity", "source metadata", "recent events"],
+      detail: "Recent source activity is visible in Neura.",
+      freshness_status: "active",
+      total_events: 5,
+      processed_events: 5,
+      open_events: 0,
+      failed_events: 0,
+      last_event_at: "2026-06-15T09:15:00Z",
+      last_processed_at: "2026-06-15T09:16:00Z",
+    },
   ],
 };
 
@@ -439,6 +457,7 @@ describe("IntelligencePage", () => {
     expect(container.textContent).toContain("Memory answers are currently unavailable.");
     expect(container.textContent).toContain("Ready to queue all refreshable sources");
     expect(container.textContent).toContain("Figma files");
+    expect(container.textContent).toContain("Circleback");
     expect(container.textContent).toContain("No control available");
     expect(container.textContent).toContain("Knowledge Store");
     expect(container.textContent).toContain("Entity inventory");
@@ -744,10 +763,12 @@ describe("IntelligencePage", () => {
     const refreshButtons = Array.from(container.querySelectorAll("button")).filter(
       (button) => button.textContent?.trim() === "Refresh",
     );
-    expect(refreshButtons).toHaveLength(2);
+    expect(refreshButtons).toHaveLength(3);
     expect(refreshButtons[0].hasAttribute("disabled")).toBe(false);
     expect(refreshButtons[1].hasAttribute("disabled")).toBe(true);
+    expect(refreshButtons[2].hasAttribute("disabled")).toBe(true);
     refreshButtons[1].click();
+    refreshButtons[2].click();
     expect(refreshKnowledgeSourceMock).not.toHaveBeenCalled();
   });
 

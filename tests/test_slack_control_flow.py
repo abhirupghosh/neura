@@ -167,6 +167,26 @@ class FakeSourceHealthRepo:
                 "last_processed_at": "2026-06-15T06:44:00Z",
                 "source_ref": "https://secret.example/deployment",
             },
+            {
+                "source": "circleback",
+                "total_events": 5,
+                "processed_events": 5,
+                "open_events": 0,
+                "failed_events": 0,
+                "last_activity_at": "2026-06-15T05:30:00Z",
+                "last_processed_at": "2026-06-15T05:29:00Z",
+                "event_payload": {"body": "Hermes transcript TOKEN"},
+            },
+            {
+                "source": "knowledge",
+                "total_events": 1,
+                "processed_events": 1,
+                "open_events": 0,
+                "failed_events": 0,
+                "last_activity_at": "2026-06-15T04:00:00Z",
+                "last_processed_at": "2026-06-15T04:01:00Z",
+                "error_message": "Gbrain /home/abhirup/private should not surface",
+            },
         ]
 
 
@@ -1392,6 +1412,8 @@ async def test_execute_renders_source_coverage(
     ) in text
     assert "Notion pages: 2 events; 1 processed; 0 open; 1 failed" in text
     assert "Railway deployments: 1 events; 1 processed; 0 open; 0 failed" in text
+    assert "Circleback: 5 events; 5 processed; 0 open; 0 failed" in text
+    assert "Knowledge refreshes: 1 events; 1 processed; 0 open; 0 failed" in text
     assert "Slack conversations: no source activity visible in the last 30 days." in text
     assert "*Managed schedule coverage*" in text
     assert "GitHub pull requests: GitHub PR comment ingest" in text
@@ -1401,6 +1423,8 @@ async def test_execute_renders_source_coverage(
     assert "Gbrain" not in text
     assert "TOKEN" not in text
     assert "secret.example" not in text
+    assert "transcript" not in text
+    assert "private" not in text
 
 
 async def test_execute_renders_conversation_activity_metadata(
