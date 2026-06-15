@@ -158,6 +158,11 @@ Goal statement:
 | 2026-06-15 | Subagent Curie | Complete | Follow-up review passed with no findings. Curie verified the implementation-provider wording, created-but-not-queued regression coverage, command compatibility, and Slack output without actual automation or run ids. |
 | 2026-06-15 | Main orchestrator | Complete | Added the local Neura memory MCP template slice: `mcp_servers/neura-memory.yaml` points the existing default-off memory-query seam at an HTTP MCP read adapter named `neura-memory` with tool `query`, gated by `NEURA_MEMORY_QUERY_ENABLED`, explicit server/tool settings, and a bearer token. GitNexus impact was LOW for the extended bootstrap/config test classes; no runtime symbols changed. |
 | 2026-06-15 | Subagent Pauli | Complete | Parallel pre-commit review passed with no findings. Pauli verified default-off gating, token-required loading, product-copy boundaries, config-loader correctness, and test coverage for the local Neura memory MCP template slice. |
+| 2026-06-15 | Main orchestrator | Active | Added the Conversation Activity metadata slice: `GET /api/knowledge/conversations`, Slack `conversations`, and the `/intelligence` Conversations panel expose owner-scoped chat and Slack-thread metadata only. GitNexus impact was LOW for `IntelligencePage`, Slack parser/render helpers, and `SlackControlFlow`; `_commands` and `_data_surfaces` were HIGH due status/API/Slack fanout, so edits are additive inventory rows only. Focused backend/frontend tests, targeted Ruff, frontend lint, docs index check, and whitespace checks passed before review. |
+| 2026-06-15 | Subagent Archimedes | Complete | Parallel pre-commit review found one medium owner-scoping leak: Slack thread keys used the global in-memory thread index before owner filtering, exposing cross-user hidden-thread cardinality/order through metadata keys. |
+| 2026-06-15 | Main orchestrator | Complete | Addressed Archimedes' finding: Slack thread activity now filters to the owner first, assigns owner-local keys, normalizes exact email comparisons case-insensitively, and covers another user's earlier thread in API/Slack regressions. |
+| 2026-06-15 | Subagent Aristotle | Complete | Follow-up pre-commit review passed with no blocking findings. Residual risks are limited to no browser/E2E visual pass for `/intelligence` and exact-address matching hiding alias-linked Slack metadata rather than leaking it. |
+| 2026-06-15 | Main orchestrator | Complete | Conversation Activity metadata slice committed locally after final gates: focused backend (`5 passed`), focused frontend (`19 passed`), targeted Ruff/format, frontend lint (`0 errors`, existing unrelated warnings), docs index check, whitespace check, and GitNexus staged detect (`medium`, 1 affected flow: `IntelligencePage`). |
 
 ## First Vertical Slice Candidate
 
@@ -450,6 +455,17 @@ The first slice should prove the integration shape without duplicating source in
 - Hubble reviewed the diff with no blocking findings. Its low product-copy finding was addressed by changing bulk refresh readiness copy from "visible sources" to "refreshable sources." Residual risks are limited to no browser/E2E visual pass for `/intelligence`, no separate Slack assertion for unknown observed-source exclusion, and no UI assertion that observed rows are absent from source-refresh results.
 - Verification completed for focused API/Slack tests (`2 passed`), related API/Slack backend coverage (`93 passed`), focused frontend knowledge client and `/intelligence` page tests (`19 passed`), targeted Ruff check/format, targeted frontend lint, docs index check, and whitespace check.
 
+## Conversation Activity Metadata Slice
+
+- Added `GET /api/knowledge/conversations`, gated by `NEURA_INTELLIGENCE_ENABLED`, using the signed Neura user id and request user email to build a metadata-only owner-scoped conversation snapshot.
+- Added strict Slack command aliases for `conversations`, `conversation activity`, `chats`, `chat activity`, and `slack chats`. Free-form conversation questions still fall through to normal Slack chat.
+- Added a Conversations panel to `/intelligence` through the existing knowledge proxy client. It shows generic conversation labels, metadata kind, status, message count, and safe timestamp only.
+- Chat rows come from the existing `conversation_repo.list_legacy_for_user(owner_user_id)` contract. Slack-thread rows come from the existing in-memory Slack thread store and are filtered to the resolved Neura email.
+- API, Slack, and dashboard output deliberately omit transcripts, prompts, titles, Slack message text, thread ids, channel names, source refs, tool payloads, local paths, tokens, secrets, provider internals, and implementation names.
+- Archimedes review found that Slack keys originally used the global thread-store index before owner filtering; the fix now builds owner-only thread rows before assigning `slack-thread-N`, avoiding hidden cross-user cardinality/order leakage.
+- Status inventory now includes a user-scoped Conversation activity data surface and a `conversations` control command. The GitNexus impact for `_commands` and `_data_surfaces` was HIGH because those tuples feed API, Slack, and web status surfaces; this slice only adds read-only inventory metadata and does not change existing command execution.
+- Focused validation passed before review: backend conversation/status/Slack tests (`5 passed`), frontend knowledge client and `/intelligence` tests (`19 passed`), targeted Ruff check/format, frontend lint (`0 errors`, existing unrelated warnings only), docs index check, and whitespace check. After Archimedes' fix, the owner-scoping API/Slack regressions pass (`2 passed`) with targeted Ruff still clean.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -479,6 +495,7 @@ Parallel subagent review is required before PR:
 - Web All-Sources Refresh Control review completed by Bernoulli with no findings.
 - Web Memory Readiness review completed by Hume with no findings.
 - Observed Source Visibility review completed by Hubble with no blocking findings; the low refreshable-source copy finding was addressed.
+- Conversation Activity metadata review completed by Archimedes and Aristotle. Archimedes' owner-local Slack key finding was addressed, and Aristotle follow-up passed with no blocking findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

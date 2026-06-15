@@ -6,6 +6,7 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -127,6 +128,21 @@ class FakeSourceHealthRepo:
                 "last_processed_at": "2026-06-15T06:44:00Z",
                 "source_ref": "https://secret.example/deployment",
             },
+        ]
+
+
+class FakeConversationActivityRepo:
+    async def list_legacy_for_user(self, user_id: str) -> list[dict]:
+        assert user_id == "user-1"
+        return [
+            {
+                "id": 11,
+                "legacy_session_id": "secret-session",
+                "title": "Hermes TOKEN /home/abhirup/private",
+                "message_count": 6,
+                "created_at": datetime(2026, 6, 15, 8, 0, tzinfo=UTC),
+                "updated_at": datetime(2026, 6, 15, 9, 0, tzinfo=UTC),
+            }
         ]
 
 
@@ -332,6 +348,10 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert data_command.intent == "data"
     assert parse_slack_control_command("data map") is not None
     assert parse_slack_control_command("/neura data status") is not None
+    conversations_command = parse_slack_control_command("conversations")
+    assert conversations_command is not None
+    assert conversations_command.intent == "conversations"
+    assert parse_slack_control_command("/neura chat activity") is not None
     schedule_command = parse_slack_control_command("schedule ownership")
     assert schedule_command is not None
     assert schedule_command.intent == "schedules"
@@ -345,6 +365,7 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert parse_slack_control_command("what is the status of Project A?") is None
     assert parse_slack_control_command("what activity happened for Priya?") is None
     assert parse_slack_control_command("what data did Priya send?") is None
+    assert parse_slack_control_command("what conversations mention Priya?") is None
     assert parse_slack_control_command("what schedule is next?") is None
     assert parse_slack_control_command("what should I review?") is None
     assert parse_slack_control_command("please run automation:auto-1") is None
@@ -695,6 +716,73 @@ async def test_execute_renders_source_coverage(
     assert "Gbrain" not in text
     assert "TOKEN" not in text
     assert "secret.example" not in text
+
+
+async def test_execute_renders_conversation_activity_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    monkeypatch.setattr(
+        "neura.intelligence.conversation_activity._list_slack_threads",
+        lambda: [
+            SimpleNamespace(
+                neura_user_email="other@abhirupghosh.com",
+                user_text="must-not-surface-other",
+                message_count=8,
+                created_at="2026-06-15T11:00:00Z",
+                last_activity="2026-06-15T11:00:00Z",
+            ),
+            SimpleNamespace(
+                neura_user_email="PERSON@abhirupghosh.com",
+                channel_name="secret-channel",
+                user_text="Gbrain TOKEN must-not-surface",
+                thread_ts="1718474400.000000",
+                message_count=4,
+                created_at="2026-06-15T10:00:00Z",
+                last_activity="2026-06-15T10:15:00Z",
+            ),
+        ],
+    )
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("conversations"),
+        {
+            "slack_client": slack_client,
+            "conversation_repo": FakeConversationActivityRepo(),
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura conversations*" in text
+    assert "Slack thread: active at 2026-06-15T10:15:00Z" in text
+    assert "Chat conversation: active at 2026-06-15T09:00:00+00:00" in text
+    assert "4 messages" in text
+    assert "6 messages" in text
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "/home/abhirup",
+        "secret-session",
+        "secret-channel",
+        "1718474400.000000",
+        "must-not-surface",
+        "must-not-surface-other",
+    )
+    for term in forbidden:
+        assert term not in text
 
 
 async def test_execute_renders_neura_data_map(

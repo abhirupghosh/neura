@@ -9,6 +9,7 @@ import {
   CalendarClock,
   ClipboardList,
   Database,
+  MessageSquare,
   Network,
   Play,
   type LucideIcon,
@@ -37,6 +38,7 @@ import {
   refreshAllKnowledgeSources,
   refreshKnowledgeSource,
   readKnowledgeActivity,
+  readKnowledgeConversations,
   readKnowledgeReview,
   readKnowledgeSchedules,
   readKnowledgeSources,
@@ -45,7 +47,9 @@ import {
   type AutomationControlAction,
   type AutomationControlResponse,
   type CapabilityStatus,
+  type ConversationActivityItemResponse,
   type DataSurfaceResponse,
+  type KnowledgeConversationsResponse,
   type KnowledgeReviewQueueResponse,
   type KnowledgeScheduleReconciliationResponse,
   type KnowledgeSourcesResponse,
@@ -83,6 +87,7 @@ const UNAVAILABLE_METADATA_LABELS: Record<string, string> = {
   automation_runs: "Automation activity",
   review_items: "Review items",
   source_events: "Source activity",
+  conversation_memory: "Conversation memory",
 };
 const SOURCE_REFRESH_KEYS = new Set(["github", "linear", "notion", "slack"]);
 
@@ -104,12 +109,16 @@ export default function IntelligencePage() {
   const activityQuery = useSWR("knowledge-activity", () =>
     readKnowledgeActivity(8),
   );
+  const conversationsQuery = useSWR("knowledge-conversations", () =>
+    readKnowledgeConversations(8),
+  );
   const reviewQuery = useSWR("knowledge-review", readKnowledgeReview);
 
   const disabled =
     isKnowledgeDisabled(statusQuery.error) &&
     isKnowledgeDisabled(sourcesQuery.error) &&
     isKnowledgeDisabled(activityQuery.error) &&
+    isKnowledgeDisabled(conversationsQuery.error) &&
     isKnowledgeDisabled(reviewQuery.error);
   const memoryAnswerStatus = memoryCapabilityStatus(statusQuery.data);
   const canAskMemory =
@@ -257,6 +266,11 @@ export default function IntelligencePage() {
         unavailable={activityQuery.data?.unavailable ?? []}
         isLoading={activityQuery.isLoading}
         error={activityQuery.error}
+      />
+      <ConversationActivityPanel
+        conversations={conversationsQuery.data}
+        isLoading={conversationsQuery.isLoading}
+        error={conversationsQuery.error}
       />
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(360px,0.75fr)]">
         <DataMapPanel
@@ -704,6 +718,84 @@ function ActivityPanel({
   );
 }
 
+function ConversationActivityPanel({
+  conversations,
+  isLoading,
+  error,
+}: {
+  conversations?: KnowledgeConversationsResponse;
+  isLoading: boolean;
+  error: unknown;
+}) {
+  return (
+    <section className="rounded-md border bg-card" data-testid="conversation-activity-panel">
+      <PanelHeader
+        icon={MessageSquare}
+        title="Conversations"
+        detail={
+          conversations ? `${conversations.items.length} items` : "Owner metadata"
+        }
+      />
+      {isLoading ? (
+        <LoadingRows rows={4} />
+      ) : error ? (
+        <PanelError message={errorMessage(error)} />
+      ) : conversations?.items.length ? (
+        <ConversationActivityTable items={conversations.items} />
+      ) : (
+        <div className="p-4 text-sm text-muted-foreground">
+          No conversation metadata is visible.
+        </div>
+      )}
+      {unavailableMetadataMessage(conversations?.unavailable) ? (
+        <div className="border-t px-4 py-3 text-xs text-muted-foreground">
+          {unavailableMetadataMessage(conversations?.unavailable)}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function ConversationActivityTable({
+  items,
+}: {
+  items: ConversationActivityItemResponse[];
+}) {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Conversation</TableHead>
+          <TableHead>Status</TableHead>
+          <TableHead>Messages</TableHead>
+          <TableHead>Last Activity</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {items.map((item) => (
+          <TableRow key={item.key}>
+            <TableCell className="whitespace-normal">
+              <div className="font-medium">{item.label}</div>
+              <div className="text-xs text-muted-foreground">
+                {conversationKindLabel(item)}
+              </div>
+            </TableCell>
+            <TableCell>
+              <StatusBadge status={item.status} dot />
+            </TableCell>
+            <TableCell className="whitespace-normal text-sm">
+              {item.message_count}
+            </TableCell>
+            <TableCell className="whitespace-normal text-sm">
+              {formatDateTime(item.last_activity_at)}
+            </TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
+
 function DataMapPanel({
   surfaces,
   isLoading,
@@ -1058,6 +1150,11 @@ function compactList(items: string[]): string {
   const visible = items.slice(0, 2).join(", ");
   const remaining = items.length - 2;
   return remaining > 0 ? `${visible}, +${remaining}` : visible;
+}
+
+function conversationKindLabel(item: ConversationActivityItemResponse): string {
+  if (item.kind === "slack_thread") return "Slack thread metadata";
+  return "Chat metadata";
 }
 
 function isSourceRefreshKey(

@@ -86,6 +86,13 @@ def test_knowledge_review_disabled_by_default() -> None:
     assert response.json()["detail"] == "Review queue is disabled"
 
 
+def test_knowledge_conversations_disabled_by_default() -> None:
+    response = _client().get("/api/knowledge/conversations", headers=AUTH_HEADER)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Conversation activity is disabled"
+
+
 def test_knowledge_source_refresh_disabled_by_default() -> None:
     response = _client().post("/api/knowledge/sources/github/refresh", headers=AUTH_HEADER)
 
@@ -478,6 +485,7 @@ def test_knowledge_status_returns_neura_native_inventory(
         "sources",
         "activity",
         "data",
+        "conversations",
         "memory",
         "review",
         "automations",
@@ -538,6 +546,7 @@ def test_knowledge_status_returns_neura_native_inventory(
         "source_events",
         "knowledge_entities",
         "user_memory",
+        "conversation_activity",
         "review_queue",
         "automation_activity",
         "reasoning_context",
@@ -552,6 +561,15 @@ def test_knowledge_status_returns_neura_native_inventory(
         "detail": "Raw source changes enter Neura here before becoming knowledge.",
     }
     assert data_surfaces["user_memory"]["scope"] == "user"
+    assert data_surfaces["conversation_activity"] == {
+        "key": "conversation_activity",
+        "label": "Conversation activity",
+        "scope": "user",
+        "records": ["chat metadata", "Slack thread metadata", "message counts"],
+        "receives": ["chat turns", "Slack mentions", "Slack thread replies"],
+        "controls": ["owner user", "identity link", "metadata-only output"],
+        "detail": "Conversation activity is visible without exposing transcripts.",
+    }
     assert data_surfaces["review_queue"] == {
         "key": "review_queue",
         "label": "Review queue",
@@ -736,6 +754,92 @@ def test_knowledge_sources_reports_unavailable_source_events(
     data = response.json()
     assert data["unavailable"] == ["source_events"]
     assert {source["freshness_status"] for source in data["sources"]} == {"unavailable"}
+
+
+def test_knowledge_conversations_returns_metadata_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeConversationActivityRepo:
+        async def list_legacy_for_user(self, user_id: str) -> list[dict]:
+            assert user_id == "user-1"
+            return [
+                {
+                    "id": 123,
+                    "legacy_session_id": "session-secret",
+                    "title": "Hermes TOKEN /home/abhirup/private plan",
+                    "message_count": 5,
+                    "created_at": datetime(2026, 6, 15, 9, 0, tzinfo=UTC),
+                    "updated_at": datetime(2026, 6, 15, 9, 45, tzinfo=UTC),
+                }
+            ]
+
+    monkeypatch.setattr(
+        "neura.intelligence.conversation_activity._list_slack_threads",
+        lambda: [
+            SimpleNamespace(
+                neura_user_email="other@abhirupghosh.com",
+                user_text="must-not-surface-other",
+                message_count=8,
+                created_at="2026-06-15T11:00:00Z",
+                last_activity="2026-06-15T11:00:00Z",
+            ),
+            SimpleNamespace(
+                neura_user_email="PERSON@abhirupghosh.com",
+                channel_name="secret-channel",
+                user_text="Gbrain TOKEN must-not-surface",
+                thread_ts="1718474400.000000",
+                message_count=4,
+                created_at="2026-06-15T10:00:00Z",
+                last_activity="2026-06-15T10:15:00Z",
+            ),
+        ],
+    )
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace(conversation_repo=FakeConversationActivityRepo())).get(
+        "/api/knowledge/conversations?limit=8",
+        headers=_signed_auth_headers(),
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["unavailable"] == []
+    assert data["items"] == [
+        {
+            "key": "slack-thread-0",
+            "kind": "slack_thread",
+            "label": "Slack thread",
+            "scope": "user",
+            "status": "active",
+            "message_count": 4,
+            "last_activity_at": "2026-06-15T10:15:00Z",
+            "detail": "Slack thread metadata is visible for your Neura user.",
+        },
+        {
+            "key": "chat-0",
+            "kind": "chat",
+            "label": "Chat conversation",
+            "scope": "user",
+            "status": "active",
+            "message_count": 5,
+            "last_activity_at": "2026-06-15T09:45:00+00:00",
+            "detail": "Chat metadata is visible for your Neura user.",
+        },
+    ]
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "/home/abhirup",
+        "session-secret",
+        "secret-channel",
+        "1718474400.000000",
+        "must-not-surface",
+        "must-not-surface-other",
+    )
+    for term in forbidden:
+        assert term not in response.text
 
 
 def test_knowledge_source_refresh_controls_disabled(

@@ -526,6 +526,15 @@ def _data_surfaces() -> tuple[DataSurface, ...]:
             detail="Personal context remains keyed to the authenticated Neura user.",
         ),
         DataSurface(
+            key="conversation_activity",
+            label="Conversation activity",
+            scope="user",
+            records=("chat metadata", "Slack thread metadata", "message counts"),
+            receives=("chat turns", "Slack mentions", "Slack thread replies"),
+            controls=("owner user", "identity link", "metadata-only output"),
+            detail="Conversation activity is visible without exposing transcripts.",
+        ),
+        DataSurface(
             key="review_queue",
             label="Review queue",
             scope="user",
@@ -801,6 +810,10 @@ def _commands() -> tuple[IntelligenceCommand, ...]:
         IntelligenceCommand(name="sources", description="Show source-ingestion coverage."),
         IntelligenceCommand(name="activity", description="Show recent Neura activity metadata."),
         IntelligenceCommand(name="data", description="Show Neura data scope and control map."),
+        IntelligenceCommand(
+            name="conversations",
+            description="Show owner-scoped chat and Slack thread metadata.",
+        ),
         IntelligenceCommand(name="memory", description="Show memory answer coverage."),
         IntelligenceCommand(name="review", description="Show review-queue coverage."),
         IntelligenceCommand(name="automations", description="Show automation and brief coverage."),

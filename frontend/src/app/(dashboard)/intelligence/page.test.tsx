@@ -16,6 +16,7 @@ const knowledgeMocks = vi.hoisted(() => ({
   controlKnowledgeAutomation: vi.fn(),
   queryKnowledgeMemory: vi.fn(),
   readKnowledgeActivity: vi.fn(),
+  readKnowledgeConversations: vi.fn(),
   readKnowledgeReview: vi.fn(),
   readKnowledgeSchedules: vi.fn(),
   readKnowledgeSources: vi.fn(),
@@ -31,6 +32,7 @@ vi.mock("@/lib/knowledge", async (importOriginal) => {
     controlKnowledgeAutomation: knowledgeMocks.controlKnowledgeAutomation,
     queryKnowledgeMemory: knowledgeMocks.queryKnowledgeMemory,
     readKnowledgeActivity: knowledgeMocks.readKnowledgeActivity,
+    readKnowledgeConversations: knowledgeMocks.readKnowledgeConversations,
     readKnowledgeReview: knowledgeMocks.readKnowledgeReview,
     readKnowledgeSchedules: knowledgeMocks.readKnowledgeSchedules,
     readKnowledgeSources: knowledgeMocks.readKnowledgeSources,
@@ -148,6 +150,33 @@ const activityResponse = {
   items: [],
 };
 
+const conversationsResponse = {
+  generated_at: "2026-06-15T11:00:00Z",
+  unavailable: ["conversation_memory"],
+  items: [
+    {
+      key: "slack-thread-0",
+      kind: "slack_thread",
+      label: "Slack thread",
+      scope: "user",
+      status: "active",
+      message_count: 4,
+      last_activity_at: "2026-06-15T10:15:00Z",
+      detail: "Slack thread metadata is visible for your Neura user.",
+    },
+    {
+      key: "chat-0",
+      kind: "chat",
+      label: "Chat conversation",
+      scope: "user",
+      status: "active",
+      message_count: 6,
+      last_activity_at: "2026-06-15T09:00:00Z",
+      detail: "Chat metadata is visible for your Neura user.",
+    },
+  ],
+};
+
 const schedulesResponse = {
   enabled: true,
   generated_at: "2026-06-15T11:00:00Z",
@@ -230,6 +259,9 @@ describe("IntelligencePage", () => {
       if (key === "knowledge-schedules") {
         return { data: schedulesResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
+      if (key === "knowledge-conversations") {
+        return { data: conversationsResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
       if (key === "knowledge-review") {
         return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
@@ -265,6 +297,9 @@ describe("IntelligencePage", () => {
     expect(container.textContent).toContain(
       "Unavailable metadata: Review items.",
     );
+    expect(container.textContent).toContain(
+      "Unavailable metadata: Conversation memory.",
+    );
     expect(container.textContent).not.toContain("source_events");
     expect(container.textContent).not.toContain("automation_runs");
     expect(container.textContent).not.toContain("automation_registry");
@@ -287,6 +322,14 @@ describe("IntelligencePage", () => {
     expect(container.textContent).toContain("Ready to queue all refreshable sources");
     expect(container.textContent).toContain("Figma files");
     expect(container.textContent).toContain("No control available");
+    expect(container.textContent).toContain("Conversations");
+    expect(container.textContent).toContain("Slack thread");
+    expect(container.textContent).toContain("Slack thread metadata");
+    expect(container.textContent).toContain("Chat conversation");
+    expect(container.textContent).toContain("Chat metadata");
+    expect(container.textContent).not.toContain("Hermes");
+    expect(container.textContent).not.toContain("Gbrain");
+    expect(container.textContent).not.toContain("TOKEN");
 
     const textarea = container.querySelector("textarea");
     expect(textarea).not.toBeNull();
@@ -462,6 +505,9 @@ describe("IntelligencePage", () => {
       if (key === "knowledge-schedules") {
         return { data: schedulesResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
+      if (key === "knowledge-conversations") {
+        return { data: conversationsResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
       if (key === "knowledge-review") {
         return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
@@ -604,6 +650,9 @@ describe("IntelligencePage", () => {
       if (key === "knowledge-schedules") {
         return { data: schedulesResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
+      if (key === "knowledge-conversations") {
+        return { data: conversationsResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
       if (key === "knowledge-review") {
         return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
@@ -669,6 +718,9 @@ describe("IntelligencePage", () => {
       if (key === "knowledge-activity") {
         return { data: activityResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
+      if (key === "knowledge-conversations") {
+        return { data: conversationsResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
       if (key === "knowledge-review") {
         return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
@@ -694,6 +746,9 @@ describe("IntelligencePage", () => {
       }
       if (key === "knowledge-sources") {
         return { data: sourcesResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-conversations") {
+        return { data: conversationsResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
       if (key === "knowledge-review") {
         return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
@@ -723,6 +778,9 @@ describe("IntelligencePage", () => {
       }
       if (key === "knowledge-sources") {
         return { data: sourcesResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-conversations") {
+        return { data: conversationsResponse, isLoading: false } as ReturnType<typeof useSWR>;
       }
       if (key === "knowledge-review") {
         return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
@@ -770,6 +828,9 @@ function mockStatusResponse(status: typeof statusResponse) {
     }
     if (key === "knowledge-schedules") {
       return { data: schedulesResponse, isLoading: false } as ReturnType<typeof useSWR>;
+    }
+    if (key === "knowledge-conversations") {
+      return { data: conversationsResponse, isLoading: false } as ReturnType<typeof useSWR>;
     }
     if (key === "knowledge-review") {
       return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;

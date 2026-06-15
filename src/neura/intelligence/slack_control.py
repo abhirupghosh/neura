@@ -8,6 +8,7 @@ from typing import Literal, cast
 
 from neura.intelligence.activity import ActivitySnapshot
 from neura.intelligence.automation_control import AutomationControlResult
+from neura.intelligence.conversation_activity import ConversationActivitySnapshot
 from neura.intelligence.memory_query import MemoryQueryResult
 from neura.intelligence.review_queue import ReviewQueueSnapshot
 from neura.intelligence.schedule_reconciliation import (
@@ -40,6 +41,7 @@ ControlCommand = Literal[
     "sources",
     "activity",
     "data",
+    "conversations",
     "memory",
     "review",
     "automations",
@@ -89,6 +91,11 @@ _COMMAND_ALIASES: dict[str, ControlCommand] = {
     "data status": "data",
     "data inventory": "data",
     "what data": "data",
+    "conversations": "conversations",
+    "conversation activity": "conversations",
+    "chats": "conversations",
+    "chat activity": "conversations",
+    "slack chats": "conversations",
     "memory": "memory",
     "memory status": "memory",
     "review": "review",
@@ -262,6 +269,8 @@ def render_control_response(command: ControlCommand, status: IntelligenceStatus)
         return render_sources_response(status)
     if command == "data":
         return _render_data(status)
+    if command == "conversations":
+        return _render_conversations_status(status)
     if command == "memory":
         return _render_memory(status)
     if command == "review":
@@ -330,6 +339,30 @@ def render_activity_response(snapshot: ActivitySnapshot) -> str:
             "",
             "- Activity output is metadata-only; source contents, prompts, commands, "
             "paths, and secrets stay hidden.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def render_conversation_activity_response(snapshot: ConversationActivitySnapshot) -> str:
+    lines = ["*Neura conversations*"]
+    if snapshot.items:
+        for item in snapshot.items[:10]:
+            when = f" at {item.last_activity_at}" if item.last_activity_at else ""
+            lines.append(
+                f"- {item.label}: {_status_label(item.status)}{when} "
+                f"({item.scope}; {item.message_count} messages; {item.detail})"
+            )
+    else:
+        lines.append("- No conversation metadata is visible for your Neura user.")
+    if snapshot.unavailable:
+        labels = ", ".join(_conversation_store_label(store) for store in snapshot.unavailable)
+        lines.extend(["", f"- Unavailable: {labels}."])
+    lines.extend(
+        [
+            "",
+            "- Output is metadata-only; transcripts, prompts, Slack message text, "
+            "thread ids, channel names, paths, and secrets stay hidden.",
         ]
     )
     return "\n".join(lines)
@@ -529,7 +562,7 @@ def _render_status(status: IntelligenceStatus) -> str:
             *capability_lines,
             "",
             "Use `sources`, `activity`, `data`, `memory`, `review`, `automations`, "
-            "`schedules`, or `help` for more detail.",
+            "`conversations`, `schedules`, or `help` for more detail.",
         ]
     )
 
@@ -548,6 +581,20 @@ def _render_memory(status: IntelligenceStatus) -> str:
             "*User scope*",
             "- Conversation memory, preferences, and identity links.",
             "- Slack mentions, DMs, and chat turns stay user-scoped.",
+        ]
+    )
+
+
+def _render_conversations_status(status: IntelligenceStatus) -> str:
+    keys = {"conversation_memory", "slack_conversations"}
+    return "\n".join(
+        [
+            "*Neura conversations*",
+            *_capability_lines(status, keys),
+            "",
+            "*User scope*",
+            "- Chat and Slack thread metadata stays keyed to your Neura identity.",
+            "- Use `conversations` from Slack or the Intelligence page for recent metadata.",
         ]
     )
 
@@ -749,6 +796,13 @@ def _activity_store_label(store: str) -> str:
         "automation_runs": "automation runs",
     }
     return labels.get(store, "activity store")
+
+
+def _conversation_store_label(store: str) -> str:
+    labels = {
+        "conversation_memory": "conversation memory",
+    }
+    return labels.get(store, "conversation metadata")
 
 
 def _review_store_label(store: str) -> str:

@@ -18,6 +18,9 @@ from neura.intelligence.automation_control import (
     AutomationControlResult,
     execute_automation_control,
 )
+from neura.intelligence.conversation_activity import (
+    build_conversation_activity_snapshot,
+)
 from neura.intelligence.memory_query import (
     MEMORY_QUERY_TIMEOUT_SECONDS,
     MemoryQueryError,
@@ -37,6 +40,7 @@ from neura.intelligence.slack_control import (
     render_activity_response,
     render_automation_action_response,
     render_control_response,
+    render_conversation_activity_response,
     render_memory_query_response,
     render_review_queue_response,
     render_schedule_action_response,
@@ -63,6 +67,7 @@ SlackControlIntent = Literal[
     "sources",
     "activity",
     "data",
+    "conversations",
     "memory",
     "review",
     "automations",
@@ -228,6 +233,21 @@ class SlackControlFlow(FlowDefinition):
             await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
             logger.info(
                 "slack_control.sources_executed",
+                channel=channel,
+                slack_user=payload.get("user"),
+            )
+            return FlowResult(True, response, time.monotonic() - start)
+
+        if command.intent == "conversations":
+            snapshot = await build_conversation_activity_snapshot(
+                context=context,
+                owner_user_id=authorized_user.user_id,
+                owner_email=authorized_user.email,
+            )
+            response = render_conversation_activity_response(snapshot)
+            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            logger.info(
+                "slack_control.conversations_executed",
                 channel=channel,
                 slack_user=payload.get("user"),
             )

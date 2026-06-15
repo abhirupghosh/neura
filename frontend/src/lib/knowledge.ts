@@ -135,6 +135,23 @@ export interface KnowledgeActivityResponse {
   unavailable: string[];
 }
 
+export interface ConversationActivityItemResponse {
+  key: string;
+  kind: "chat" | "slack_thread";
+  label: string;
+  scope: CapabilityScope;
+  status: "active" | "no_activity";
+  message_count: number;
+  last_activity_at: string | null;
+  detail: string;
+}
+
+export interface KnowledgeConversationsResponse {
+  generated_at: string;
+  items: ConversationActivityItemResponse[];
+  unavailable: string[];
+}
+
 export type ScheduleOwnershipStatus =
   | "matched"
   | "visible_only"
@@ -285,6 +302,14 @@ export function readKnowledgeActivity(
 ): Promise<KnowledgeActivityResponse> {
   return knowledgeFetch<KnowledgeActivityResponse>(
     `/activity?${new URLSearchParams({ limit: String(limit) })}`,
+  );
+}
+
+export function readKnowledgeConversations(
+  limit = 10,
+): Promise<KnowledgeConversationsResponse> {
+  return knowledgeFetch<KnowledgeConversationsResponse>(
+    `/conversations?${new URLSearchParams({ limit: String(limit) })}`,
   );
 }
 

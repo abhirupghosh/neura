@@ -16,6 +16,9 @@ from neura.intelligence.automation_control import (
     AutomationControlResult,
     execute_automation_control,
 )
+from neura.intelligence.conversation_activity import (
+    build_conversation_activity_snapshot,
+)
 from neura.intelligence.memory_query import (
     MEMORY_QUERY_TIMEOUT_SECONDS,
     MemoryCitation,
@@ -140,6 +143,23 @@ class ActivityItemResponse(BaseModel):
 class KnowledgeActivityResponse(BaseModel):
     generated_at: datetime
     items: list[ActivityItemResponse]
+    unavailable: list[str]
+
+
+class ConversationActivityItemResponse(BaseModel):
+    key: str
+    kind: Literal["chat", "slack_thread"]
+    label: str
+    scope: Literal["organization", "user", "workspace"]
+    status: Literal["active", "no_activity"]
+    message_count: int
+    last_activity_at: str | None = None
+    detail: str
+
+
+class KnowledgeConversationsResponse(BaseModel):
+    generated_at: datetime
+    items: list[ConversationActivityItemResponse]
     unavailable: list[str]
 
 
@@ -519,6 +539,45 @@ async def get_knowledge_activity(
     )
 
 
+@knowledge_router.get("/conversations", response_model=KnowledgeConversationsResponse)
+async def get_knowledge_conversations(
+    request: Request,
+    limit: int = 10,
+) -> KnowledgeConversationsResponse:
+    """Return owner-scoped conversation metadata without transcripts."""
+
+    settings = get_settings()
+    if not settings.NEURA_INTELLIGENCE_ENABLED:
+        raise HTTPException(status_code=503, detail="Conversation activity is disabled")
+
+    bounded_limit = max(1, min(int(limit), 20))
+    ctx = getattr(request.app.state, "ctx", None)
+    user_id = get_current_user_id(request)
+    snapshot = await build_conversation_activity_snapshot(
+        context=ctx,
+        owner_user_id=user_id,
+        owner_email=_current_user_email(request),
+        limit=bounded_limit,
+    )
+    return KnowledgeConversationsResponse(
+        generated_at=snapshot.generated_at,
+        items=[
+            ConversationActivityItemResponse(
+                key=item.key,
+                kind=item.kind,
+                label=item.label,
+                scope=item.scope,
+                status=item.status,
+                message_count=item.message_count,
+                last_activity_at=item.last_activity_at,
+                detail=item.detail,
+            )
+            for item in snapshot.items
+        ],
+        unavailable=list(snapshot.unavailable),
+    )
+
+
 @knowledge_router.get("/review", response_model=KnowledgeReviewQueueResponse)
 async def get_knowledge_review(request: Request) -> KnowledgeReviewQueueResponse:
     """Return owner-scoped review queue metadata without review item contents."""
@@ -593,6 +652,12 @@ def _current_user_role(request: Request) -> str | None:
     user = getattr(request.state, "user", None)
     role = user.get("role") if isinstance(user, dict) else getattr(user, "role", None)
     return str(role) if role else None
+
+
+def _current_user_email(request: Request) -> str | None:
+    user = getattr(request.state, "user", None)
+    email = user.get("email") if isinstance(user, dict) else getattr(user, "email", None)
+    return str(email) if email else None
 
 
 def _source_health_responses(
