@@ -119,6 +119,12 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Addressed Pascal's finding by adding `data` to `SlackControlIntent` and tightening the parser regression to assert `parse_slack_control_command("data").intent == "data"`. Focused API/Slack/config tests and targeted Ruff check/format passed after the fix. |
 | 2026-06-15 | Subagent Pascal | Complete | Follow-up review passed with no blocking issues. Pascal verified the stale type contract fix, exact-match Slack parsing, product-copy safety, and focused tests. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the data-map control surface slice passed: focused API/Slack/config suite (`71 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), and clean full `tests/` suite (`4411 passed`, `389 skipped`; existing warnings only). |
+| 2026-06-15 | Main orchestrator | Active | Added the Neura activity control surface slice: `/api/knowledge/activity` and strict Slack `activity` aliases now expose recent source-event and automation-run lifecycle metadata without raw source contents, prompts, commands, paths, traces, costs, or secrets. GitNexus impact was MEDIUM for the read-only ingest repository method and LOW for automation-run, Slack, and API helpers. |
+| 2026-06-15 | Main orchestrator | Complete | Focused verification for the activity slice passed: `tests/test_api_knowledge.py`, `tests/test_slack_control_flow.py`, `tests/test_notion_sync_helpers.py`, and `tests/test_automation_run_repo.py` (`58 passed`), plus targeted Ruff check/format. |
+| 2026-06-15 | Subagent Newton | Complete | Parallel pre-PR review found one medium issue: user-scoped automation-run metadata was visible without the existing automation visibility boundary. |
+| 2026-06-15 | Main orchestrator | Complete | Addressed Newton's finding: activity now requires a per-user API identity when enabled, Slack activity passes the authorized Neura user id, and automation-run activity SQL filters to org runs plus the caller's own user-scope runs. Focused verification now passes (`60 passed`) plus targeted Ruff check/format. |
+| 2026-06-15 | Subagent Newton | Complete | Follow-up review passed with no findings. Newton verified the original visibility issue is fixed and found no new product-copy, metadata-leak, or SQL-safety issues. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the activity slice passed after review fixes: focused activity/API/Slack/repository suite (`60 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), and full `tests/` suite (`4421 passed`, `389 skipped`; existing warnings only). |
 
 ## First Vertical Slice Candidate
 
@@ -221,6 +227,16 @@ The first slice should prove the integration shape without duplicating source in
 - Slack `data` output shows only Neura-owned labels, data boundaries, received inputs, and controls. It does not expose implementation-provider names, local paths, prompts, commands, secrets, source contents, or raw records.
 - Focused API and Slack tests cover the exact surface keys/scopes, strict command parsing, and product-copy redaction for implementation-provider names.
 
+## Neura Activity Slice
+
+- Added a metadata-only activity snapshot builder for recent source-event and automation-run lifecycle records.
+- Added `GET /api/knowledge/activity` behind the existing `NEURA_INTELLIGENCE_ENABLED` gate. It returns sanitized activity keys, labels, scopes, statuses, timestamps, and unavailable-store markers only.
+- Added strict Slack control aliases for `activity`, `activity status`, `recent activity`, and `audit trail`. Free-form activity questions still fall through to the normal Slack chat path.
+- Activity can include user-scoped automation metadata, so the API route now requires a per-user identity and Slack uses the already-authorized Neura user id.
+- Ingest-event activity SQL selects only lifecycle metadata (`id`, `tenant_id`, `source`, `event_type`, `status`, `attempts`, and timestamps) and omits raw payloads, source refs, source IDs, and error messages.
+- Automation-run activity SQL selects only visible run lifecycle metadata plus safe automation identity fields, filters to org runs plus the caller's own user-scope runs, and omits resolved inputs, fan-out context, errors, traces, model/tool config, token counts, and cost fields.
+- API and Slack regression tests cover default-off behavior, metadata-only output, unavailable-store reporting, strict command parsing, local-path redaction, implementation-provider redaction, and SQL column boundaries.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -232,7 +248,7 @@ Parallel subagent review is required before PR:
 - MCP memory provider review completed by Gibbs; initial default-off config-safety finding was addressed and follow-up review passed.
 - Automation source-coverage review completed by James with no findings.
 - Data-map control surface review completed by Pascal; initial stale type-contract finding was addressed and follow-up review passed.
-- PR review gate is satisfied for the current data-map control surface slice.
+- Activity control surface review completed by Newton; initial user-scope visibility finding was addressed and follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

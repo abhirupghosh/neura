@@ -335,6 +335,40 @@ class IngestEventRepository(BaseRepository):
             "last_processed_at": max(processed_times) if processed_times else None,
         }
 
+    async def list_recent_activity(
+        self,
+        *,
+        tenant_id: str,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        """Return recent ingest metadata without source payloads or references."""
+
+        if limit <= 0:
+            return []
+        limit = min(limit, 50)
+        return await self._execute_scoped(
+            f"""
+            SELECT
+                id,
+                tenant_id,
+                source,
+                event_type,
+                status,
+                attempts,
+                created_at,
+                updated_at,
+                processed_at
+            FROM ingest_events
+            WHERE tenant_id = %s
+            ORDER BY
+                COALESCE(processed_at, updated_at, created_at) DESC,
+                id DESC
+            LIMIT {limit}
+            """,
+            (tenant_id,),
+            tenant_id=tenant_id,
+        )
+
     async def _execute_scoped(
         self,
         query: str,

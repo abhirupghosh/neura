@@ -763,6 +763,7 @@ def _commands() -> tuple[IntelligenceCommand, ...]:
     return (
         IntelligenceCommand(name="status", description="Show Neura capability status."),
         IntelligenceCommand(name="sources", description="Show source-ingestion coverage."),
+        IntelligenceCommand(name="activity", description="Show recent Neura activity metadata."),
         IntelligenceCommand(name="data", description="Show Neura data scope and control map."),
         IntelligenceCommand(name="memory", description="Show memory and review-queue coverage."),
         IntelligenceCommand(name="automations", description="Show automation and brief coverage."),

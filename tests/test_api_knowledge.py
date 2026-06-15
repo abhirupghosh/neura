@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -147,6 +148,7 @@ def test_knowledge_status_returns_neura_native_inventory(
     assert {command["name"] for command in data["commands"]} >= {
         "status",
         "sources",
+        "activity",
         "data",
         "memory",
         "automations",
@@ -220,6 +222,126 @@ def test_knowledge_status_returns_neura_native_inventory(
     assert "gbrain" not in response.text
     assert "TOKEN" not in response.text
     assert "cron" not in response.text.lower()
+
+
+def test_knowledge_activity_disabled_by_default() -> None:
+    response = _client().get("/api/knowledge/activity", headers=AUTH_HEADER)
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "Knowledge activity is disabled"
+
+
+def test_knowledge_activity_requires_per_user_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+    ctx = SimpleNamespace(ingest_event_repo=object(), automation_run_repo=object())
+
+    response = _client(ctx).get("/api/knowledge/activity", headers=AUTH_HEADER)
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Not authenticated"
+
+
+def test_knowledge_activity_returns_metadata_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeIngestActivityRepo:
+        async def list_recent_activity(self, *, tenant_id: str, limit: int) -> list[dict]:
+            assert tenant_id == "platform"
+            assert limit == 5
+            return [
+                {
+                    "id": 123,
+                    "source": "github",
+                    "event_type": "pull_request_review",
+                    "status": "processed",
+                    "attempts": 1,
+                    "processed_at": datetime(2026, 6, 15, 8, 0, tzinfo=UTC),
+                    "event_payload": {"body": "Hermes TOKEN ghp_123456789abcdefghi"},
+                    "source_ref": "https://secret.example/source",
+                    "error_message": "must-not-surface",
+                }
+            ]
+
+    class FakeAutomationRunActivityRepo:
+        async def list_recent_activity(
+            self,
+            *,
+            owner_user_id: str | None,
+            limit: int,
+        ) -> list[dict]:
+            assert owner_user_id == "user-7"
+            assert limit == 5
+            return [
+                {
+                    "id": "run-secret",
+                    "automation_id": "auto-1",
+                    "automation_name": "/home/abhirup/neura daily sync",
+                    "kind": "notion_daily_digest",
+                    "scope": "org",
+                    "status": "succeeded",
+                    "finished_at": datetime(2026, 6, 15, 8, 30, tzinfo=UTC),
+                    "inputs_resolved": {"prompt": "do-not-show"},
+                    "error": {"detail": "secret"},
+                    "langfuse_trace_id": "trace-secret",
+                }
+            ]
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+    ctx = SimpleNamespace(
+        ingest_event_repo=FakeIngestActivityRepo(),
+        automation_run_repo=FakeAutomationRunActivityRepo(),
+    )
+
+    response = _client(ctx).get(
+        "/api/knowledge/activity?limit=5",
+        headers=_signed_auth_headers("user-7"),
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["unavailable"] == []
+    assert [item["kind"] for item in data["items"]] == ["automation_run", "source_event"]
+    assert data["items"][0]["label"] == "Notion Daily Digest run"
+    assert data["items"][0]["scope"] == "organization"
+    assert data["items"][0]["status"] == "succeeded"
+    assert data["items"][1]["label"] == "GitHub Pull Request Review"
+    assert data["items"][1]["status"] == "processed"
+    forbidden = (
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "ghp_123456789abcdefghi",
+        "https://secret.example",
+        "/home/abhirup",
+        "event_payload",
+        "source_ref",
+        "inputs_resolved",
+        "langfuse",
+        "trace-secret",
+        "do-not-show",
+    )
+    for term in forbidden:
+        assert term not in response.text
+
+
+def test_knowledge_activity_reports_unavailable_metadata_stores(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace()).get(
+        "/api/knowledge/activity",
+        headers=_signed_auth_headers("user-7"),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["items"] == []
+    assert set(response.json()["unavailable"]) == {"source_events", "automation_runs"}
 
 
 def test_knowledge_status_sanitizes_all_manifest_response_fields(

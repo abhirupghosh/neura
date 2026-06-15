@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Literal
 
+from neura.intelligence.activity import ActivitySnapshot
 from neura.intelligence.memory_query import MemoryQueryResult
 from neura.intelligence.status import (
     DataSurface,
@@ -15,7 +16,15 @@ from neura.intelligence.status import (
     SourceCoverage,
 )
 
-ControlCommand = Literal["status", "sources", "data", "memory", "automations", "help"]
+ControlCommand = Literal[
+    "status",
+    "sources",
+    "activity",
+    "data",
+    "memory",
+    "automations",
+    "help",
+]
 
 _MENTION_RE = re.compile(r"^<@[A-Z0-9]+>\s*")
 _MEMORY_QUERY_RE = re.compile(r"^(?:ask\s+memory|memory)\s*:\s*(?P<question>.+)$", re.I | re.S)
@@ -31,6 +40,10 @@ _COMMAND_ALIASES: dict[str, ControlCommand] = {
     "source map": "sources",
     "ingestion": "sources",
     "ingestion status": "sources",
+    "activity": "activity",
+    "activity status": "activity",
+    "recent activity": "activity",
+    "audit trail": "activity",
     "data": "data",
     "data map": "data",
     "data status": "data",
@@ -98,6 +111,29 @@ def render_control_response(command: ControlCommand, status: IntelligenceStatus)
     return _render_status(status)
 
 
+def render_activity_response(snapshot: ActivitySnapshot) -> str:
+    lines = ["*Neura activity*"]
+    if snapshot.items:
+        for item in snapshot.items[:10]:
+            when = f" at {item.occurred_at}" if item.occurred_at else ""
+            lines.append(
+                f"- {item.label}: {_status_label(item.status)}{when} ({item.scope}; {item.detail})"
+            )
+    else:
+        lines.append("- No recent activity is visible from Neura's metadata stores.")
+    if snapshot.unavailable:
+        labels = ", ".join(_activity_store_label(store) for store in snapshot.unavailable)
+        lines.extend(["", f"- Unavailable: {labels}."])
+    lines.extend(
+        [
+            "",
+            "- Activity output is metadata-only; source contents, prompts, commands, "
+            "paths, and secrets stay hidden.",
+        ]
+    )
+    return "\n".join(lines)
+
+
 def _render_status(status: IntelligenceStatus) -> str:
     capability_lines = [
         f"- {_cap.label}: {_status_label(_cap.status)}" for _cap in status.capabilities
@@ -112,7 +148,8 @@ def _render_status(status: IntelligenceStatus) -> str:
             "*Capabilities*",
             *capability_lines,
             "",
-            "Use `sources`, `data`, `memory`, `automations`, or `help` for more detail.",
+            "Use `sources`, `activity`, `data`, `memory`, `automations`, or `help` "
+            "for more detail.",
         ]
     )
 
@@ -243,12 +280,33 @@ def _format_data_surface(surface: DataSurface) -> str:
     return f"- {surface.label}: {surface.scope} ({surface.detail})"
 
 
+def _activity_store_label(store: str) -> str:
+    labels = {
+        "source_events": "source events",
+        "automation_runs": "automation runs",
+    }
+    return labels.get(store, "activity store")
+
+
 def _status_label(status: str) -> str:
     labels = {
         "ready": "ready",
         "available": "available",
         "disabled": "disabled",
         "not_configured": "not configured",
+        "processed": "processed",
+        "pending": "pending",
+        "retry": "retry",
+        "processing": "processing",
+        "failed": "failed",
+        "dead": "failed",
+        "queued": "queued",
+        "running": "running",
+        "succeeded": "succeeded",
+        "succeeded_with_truncation": "succeeded with truncation",
+        "succeeded_with_fallback": "succeeded with fallback",
+        "skipped": "skipped",
+        "unknown": "unknown",
     }
     return labels.get(status, status)
 

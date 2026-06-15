@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from neura.config import get_settings
+from neura.intelligence.activity import build_activity_snapshot
 from neura.intelligence.memory_query import (
     MEMORY_QUERY_TIMEOUT_SECONDS,
     MemoryCitation,
@@ -82,6 +83,22 @@ class DataSurfaceResponse(BaseModel):
     receives: list[str]
     controls: list[str]
     detail: str
+
+
+class ActivityItemResponse(BaseModel):
+    key: str
+    kind: Literal["source_event", "automation_run"]
+    label: str
+    scope: Literal["organization", "user", "workspace"]
+    status: str
+    occurred_at: str | None = None
+    detail: str
+
+
+class KnowledgeActivityResponse(BaseModel):
+    generated_at: datetime
+    items: list[ActivityItemResponse]
+    unavailable: list[str]
 
 
 class KnowledgeStatusResponse(BaseModel):
@@ -196,6 +213,43 @@ async def get_knowledge_status(request: Request) -> KnowledgeStatusResponse:
             )
             for surface in status.data_surfaces
         ],
+    )
+
+
+@knowledge_router.get("/activity", response_model=KnowledgeActivityResponse)
+async def get_knowledge_activity(
+    request: Request,
+    limit: int = 10,
+) -> KnowledgeActivityResponse:
+    """Return recent Neura activity metadata without source contents."""
+
+    settings = get_settings()
+    if not settings.NEURA_INTELLIGENCE_ENABLED:
+        raise HTTPException(status_code=503, detail="Knowledge activity is disabled")
+
+    bounded_limit = max(1, min(int(limit), 20))
+    ctx = getattr(request.app.state, "ctx", None)
+    user_id = get_current_user_id(request)
+    snapshot = await build_activity_snapshot(
+        context=ctx,
+        owner_user_id=user_id,
+        limit=bounded_limit,
+    )
+    return KnowledgeActivityResponse(
+        generated_at=snapshot.generated_at,
+        items=[
+            ActivityItemResponse(
+                key=item.key,
+                kind=item.kind,
+                label=item.label,
+                scope=item.scope,
+                status=item.status,
+                occurred_at=item.occurred_at,
+                detail=item.detail,
+            )
+            for item in snapshot.items
+        ],
+        unavailable=list(snapshot.unavailable),
     )
 
 

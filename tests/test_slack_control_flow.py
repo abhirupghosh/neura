@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -62,6 +63,44 @@ class FakeMemoryQueryService:
         )
 
 
+class FakeIngestActivityRepo:
+    async def list_recent_activity(self, *, tenant_id: str, limit: int) -> list[dict]:
+        assert tenant_id == "platform"
+        assert limit == 10
+        return [
+            {
+                "id": 101,
+                "source": "github",
+                "event_type": "pull_request_review",
+                "status": "processed",
+                "processed_at": datetime(2026, 6, 15, 8, 0, tzinfo=UTC),
+                "event_payload": {"body": "Hermes TOKEN"},
+            }
+        ]
+
+
+class FakeAutomationRunActivityRepo:
+    async def list_recent_activity(
+        self,
+        *,
+        owner_user_id: str | None,
+        limit: int,
+    ) -> list[dict]:
+        assert owner_user_id == "user-1"
+        assert limit == 10
+        return [
+            {
+                "id": "run-1",
+                "automation_name": "/home/abhirup/neura sync",
+                "kind": "notion_daily_digest",
+                "scope": "org",
+                "status": "succeeded",
+                "finished_at": datetime(2026, 6, 15, 8, 30, tzinfo=UTC),
+                "inputs_resolved": {"prompt": "must-not-surface"},
+            }
+        ]
+
+
 def _settings(**overrides: Any) -> Settings:
     return Settings(
         _env_file=None,
@@ -90,12 +129,16 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert parse_slack_control_command("<@U999> memory") is not None
     assert parse_slack_control_command("Neura source status") is not None
     assert parse_slack_control_command("/neura automations") is not None
+    activity_command = parse_slack_control_command("recent activity")
+    assert activity_command is not None
+    assert activity_command.intent == "activity"
     data_command = parse_slack_control_command("data")
     assert data_command is not None
     assert data_command.intent == "data"
     assert parse_slack_control_command("data map") is not None
     assert parse_slack_control_command("/neura data status") is not None
     assert parse_slack_control_command("what is the status of Project A?") is None
+    assert parse_slack_control_command("what activity happened for Priya?") is None
     assert parse_slack_control_command("what data did Priya send?") is None
     assert parse_slack_control_command("please sync Notion now") is None
     query = parse_slack_control_command("memory: what did I decide?")
@@ -428,6 +471,44 @@ async def test_execute_renders_neura_data_map(
     assert "Secrets, prompts, commands, local paths, and provider internals stay hidden." in text
     assert "Hermes" not in text
     assert "Gbrain" not in text
+
+
+async def test_execute_renders_neura_activity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("activity"),
+        {
+            "slack_client": slack_client,
+            "ingest_event_repo": FakeIngestActivityRepo(),
+            "automation_run_repo": FakeAutomationRunActivityRepo(),
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura activity*" in text
+    assert "Notion Daily Digest run: succeeded" in text
+    assert "GitHub Pull Request Review: processed" in text
+    assert "metadata-only" in text
+    assert "Hermes" not in text
+    assert "Gbrain" not in text
+    assert "TOKEN" not in text
+    assert "/home/abhirup" not in text
+    assert "must-not-surface" not in text
 
 
 async def test_execute_memory_query_reports_disabled_when_flag_is_off(
