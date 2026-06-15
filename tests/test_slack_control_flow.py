@@ -90,7 +90,13 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert parse_slack_control_command("<@U999> memory") is not None
     assert parse_slack_control_command("Neura source status") is not None
     assert parse_slack_control_command("/neura automations") is not None
+    data_command = parse_slack_control_command("data")
+    assert data_command is not None
+    assert data_command.intent == "data"
+    assert parse_slack_control_command("data map") is not None
+    assert parse_slack_control_command("/neura data status") is not None
     assert parse_slack_control_command("what is the status of Project A?") is None
+    assert parse_slack_control_command("what data did Priya send?") is None
     assert parse_slack_control_command("please sync Notion now") is None
     query = parse_slack_control_command("memory: what did I decide?")
     assert query is not None
@@ -388,6 +394,38 @@ async def test_execute_renders_source_coverage(
     assert "Notion pages: ingest available, knowledge available" in text
     assert "Linear issues: ingest available, knowledge available" in text
     assert "GitHub pull requests: ingest available, knowledge available" in text
+    assert "Hermes" not in text
+    assert "Gbrain" not in text
+
+
+async def test_execute_renders_neura_data_map(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("data"),
+        {"slack_client": slack_client, "user_repo": FakeUserRepo()},
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura data map*" in text
+    assert "Source events: organization" in text
+    assert "Knowledge entities: organization" in text
+    assert "User memory: user" in text
+    assert "Reasoning context: workspace" in text
+    assert "Secrets, prompts, commands, local paths, and provider internals stay hidden." in text
     assert "Hermes" not in text
     assert "Gbrain" not in text
 

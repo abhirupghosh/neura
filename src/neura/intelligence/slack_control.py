@@ -8,13 +8,14 @@ from typing import Literal
 
 from neura.intelligence.memory_query import MemoryQueryResult
 from neura.intelligence.status import (
+    DataSurface,
     IntelligenceCapability,
     IntelligenceStatus,
     ManagedAutomation,
     SourceCoverage,
 )
 
-ControlCommand = Literal["status", "sources", "memory", "automations", "help"]
+ControlCommand = Literal["status", "sources", "data", "memory", "automations", "help"]
 
 _MENTION_RE = re.compile(r"^<@[A-Z0-9]+>\s*")
 _MEMORY_QUERY_RE = re.compile(r"^(?:ask\s+memory|memory)\s*:\s*(?P<question>.+)$", re.I | re.S)
@@ -30,6 +31,11 @@ _COMMAND_ALIASES: dict[str, ControlCommand] = {
     "source map": "sources",
     "ingestion": "sources",
     "ingestion status": "sources",
+    "data": "data",
+    "data map": "data",
+    "data status": "data",
+    "data inventory": "data",
+    "what data": "data",
     "memory": "memory",
     "memory status": "memory",
     "review queue": "memory",
@@ -81,6 +87,8 @@ def parse_memory_query(text: str) -> ParsedMemoryQuery | None:
 def render_control_response(command: ControlCommand, status: IntelligenceStatus) -> str:
     if command == "sources":
         return _render_sources(status)
+    if command == "data":
+        return _render_data(status)
     if command == "memory":
         return _render_memory(status)
     if command == "automations":
@@ -104,7 +112,7 @@ def _render_status(status: IntelligenceStatus) -> str:
             "*Capabilities*",
             *capability_lines,
             "",
-            "Use `sources`, `memory`, `automations`, or `help` for more detail.",
+            "Use `sources`, `data`, `memory`, `automations`, or `help` for more detail.",
         ]
     )
 
@@ -139,6 +147,28 @@ def _render_memory(status: IntelligenceStatus) -> str:
             "- Slack mentions, DMs, chat turns, and brief actions stay user-scoped.",
         ]
     )
+
+
+def _render_data(status: IntelligenceStatus) -> str:
+    lines = ["*Neura data map*"]
+    for surface in status.data_surfaces:
+        lines.extend(
+            [
+                _format_data_surface(surface),
+                f"  - records: {', '.join(surface.records)}",
+                f"  - receives: {', '.join(surface.receives)}",
+                f"  - controls: {', '.join(surface.controls)}",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            "*Boundaries*",
+            "- Product surfaces show Neura-owned labels and scoped status only.",
+            "- Secrets, prompts, commands, local paths, and provider internals stay hidden.",
+        ]
+    )
+    return "\n".join(lines)
 
 
 def render_memory_query_response(result: MemoryQueryResult) -> str:
@@ -207,6 +237,10 @@ def _format_source_coverage(source: SourceCoverage) -> str:
         f"knowledge {_status_label(source.knowledge_status)} "
         f"({source.scope}; {signals})"
     )
+
+
+def _format_data_surface(surface: DataSurface) -> str:
+    return f"- {surface.label}: {surface.scope} ({surface.detail})"
 
 
 def _status_label(status: str) -> str:

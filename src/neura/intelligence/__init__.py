@@ -18,6 +18,7 @@ from neura.intelligence.memory_query import (
 )
 from neura.intelligence.status import (
     CapabilityStatus,
+    DataSurface,
     IntelligenceCapability,
     IntelligenceCommand,
     IntelligenceStatus,
@@ -29,6 +30,7 @@ from neura.intelligence.status import (
 
 __all__ = [
     "CapabilityStatus",
+    "DataSurface",
     "DisabledMemoryQueryProvider",
     "IntelligenceCapability",
     "IntelligenceCommand",

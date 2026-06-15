@@ -74,6 +74,16 @@ class SourceCoverageResponse(BaseModel):
     detail: str
 
 
+class DataSurfaceResponse(BaseModel):
+    key: str
+    label: str
+    scope: Literal["organization", "user", "workspace"]
+    records: list[str]
+    receives: list[str]
+    controls: list[str]
+    detail: str
+
+
 class KnowledgeStatusResponse(BaseModel):
     enabled: bool
     generated_at: datetime
@@ -84,6 +94,7 @@ class KnowledgeStatusResponse(BaseModel):
     managed_automations: list[ManagedAutomationResponse]
     managed_automations_updated_at: str | None = None
     source_coverage: list[SourceCoverageResponse]
+    data_surfaces: list[DataSurfaceResponse]
 
 
 class MemoryQueryRequestBody(BaseModel):
@@ -172,6 +183,18 @@ async def get_knowledge_status(request: Request) -> KnowledgeStatusResponse:
                 detail=source.detail,
             )
             for source in status.source_coverage
+        ],
+        data_surfaces=[
+            DataSurfaceResponse(
+                key=surface.key,
+                label=surface.label,
+                scope=surface.scope,
+                records=list(surface.records),
+                receives=list(surface.receives),
+                controls=list(surface.controls),
+                detail=surface.detail,
+            )
+            for surface in status.data_surfaces
         ],
     )
 

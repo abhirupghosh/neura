@@ -113,6 +113,12 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Added the automation source-coverage visibility slice. Neura's managed automation inventory now derives provider-neutral categories, source keys, source labels, and last/next timing from the sanitized manifest without reading commands, prompts, env, workdirs, delivery targets, or error payloads. GitNexus impact was LOW for `ManagedAutomation`, `_load_managed_automations`, `ManagedAutomationResponse`, and `_render_automations`. |
 | 2026-06-15 | Subagent James | Complete | Parallel pre-PR review passed with no findings. James verified provider-name/secret/path/URL safety, read-only behavior, additive API compatibility, Slack output safety, deterministic source labels, and focused test coverage. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the automation source-coverage slice passed: focused API/Slack/config suite (`70 passed`), James review suite (`70 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), VM manifest smoke test rendering 10 sanitized schedules without forbidden implementation/secret/URL/local-path terms, and full `tests/` suite (`4410 passed`, `389 skipped`; existing warnings only). |
+| 2026-06-15 | Main orchestrator | Complete | Forced GitNexus background graph rebuild completed for commit `1cc05ca`: `33,855 nodes`, `59,531 edges`, `1,087 clusters`, and `300 flows`. |
+| 2026-06-15 | Main orchestrator | Complete | Added the Neura data-map control surface slice: `/api/knowledge/status` now exposes Neura-owned data surfaces and Slack control supports strict `data` command aliases. GitNexus impact was LOW for `IntelligenceStatus`, `render_control_response`, `_commands`, `KnowledgeStatusResponse`, and `SlackControlIntent`. Focused API/Slack/config tests and targeted Ruff check/format passed. |
+| 2026-06-15 | Subagent Pascal | Complete | Parallel pre-PR review found one P2 issue: the Slack flow-level `SlackControlIntent` type contract omitted `data`, even though runtime command parsing handled it. |
+| 2026-06-15 | Main orchestrator | Complete | Addressed Pascal's finding by adding `data` to `SlackControlIntent` and tightening the parser regression to assert `parse_slack_control_command("data").intent == "data"`. Focused API/Slack/config tests and targeted Ruff check/format passed after the fix. |
+| 2026-06-15 | Subagent Pascal | Complete | Follow-up review passed with no blocking issues. Pascal verified the stale type contract fix, exact-match Slack parsing, product-copy safety, and focused tests. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the data-map control surface slice passed: focused API/Slack/config suite (`71 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), and clean full `tests/` suite (`4411 passed`, `389 skipped`; existing warnings only). |
 
 ## First Vertical Slice Candidate
 
@@ -207,6 +213,14 @@ The first slice should prove the integration shape without duplicating source in
 - Slack `automations` now shows source labels plus last/next run timing for visible schedules, while preserving the existing "no secrets/tokens" product posture.
 - API and Slack regression tests cover provider-term redaction, token suppression, safe source labels, and run timing display.
 
+## Neura Data Map Slice
+
+- Added a Neura-owned data surface inventory to the intelligence status model. It describes source events, knowledge entities, user memory, automation activity, and reasoning context with explicit organization/user/workspace scope labels.
+- Added `data_surfaces` to `GET /api/knowledge/status` as an additive response field behind the existing `NEURA_INTELLIGENCE_ENABLED` gate.
+- Added strict Slack control aliases for `data`, `data map`, `data status`, `data inventory`, and `what data`. Free-form messages such as `what data did Priya send?` still fall through instead of being captured as control commands.
+- Slack `data` output shows only Neura-owned labels, data boundaries, received inputs, and controls. It does not expose implementation-provider names, local paths, prompts, commands, secrets, source contents, or raw records.
+- Focused API and Slack tests cover the exact surface keys/scopes, strict command parsing, and product-copy redaction for implementation-provider names.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -217,7 +231,8 @@ Parallel subagent review is required before PR:
 - Memory-query seam review completed by Erdos; initial findings were addressed and follow-up review passed.
 - MCP memory provider review completed by Gibbs; initial default-off config-safety finding was addressed and follow-up review passed.
 - Automation source-coverage review completed by James with no findings.
-- PR review gate is satisfied for the current automation source-coverage slice.
+- Data-map control surface review completed by Pascal; initial stale type-contract finding was addressed and follow-up review passed.
+- PR review gate is satisfied for the current data-map control surface slice.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

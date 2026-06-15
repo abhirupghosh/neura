@@ -33,6 +33,7 @@ SlackControlIntent = Literal[
     "help",
     "status",
     "sources",
+    "data",
     "memory",
     "automations",
     "memory_query",

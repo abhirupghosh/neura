@@ -147,6 +147,7 @@ def test_knowledge_status_returns_neura_native_inventory(
     assert {command["name"] for command in data["commands"]} >= {
         "status",
         "sources",
+        "data",
         "memory",
         "automations",
     }
@@ -194,6 +195,25 @@ def test_knowledge_status_returns_neura_native_inventory(
     assert source_coverage["notion"]["knowledge_status"] == "ready"
     assert source_coverage["linear"]["label"] == "Linear issues"
     assert source_coverage["github"]["label"] == "GitHub pull requests"
+    data_surfaces = {surface["key"]: surface for surface in data["data_surfaces"]}
+    assert set(data_surfaces) == {
+        "source_events",
+        "knowledge_entities",
+        "user_memory",
+        "automation_activity",
+        "reasoning_context",
+    }
+    assert data_surfaces["source_events"] == {
+        "key": "source_events",
+        "label": "Source events",
+        "scope": "organization",
+        "records": ["webhook deliveries", "polling snapshots", "manual resync requests"],
+        "receives": ["source webhooks", "scheduled source pulls", "operator-triggered refreshes"],
+        "controls": ["deduplication", "processing state", "materialization boundary"],
+        "detail": "Raw source changes enter Neura here before becoming knowledge.",
+    }
+    assert data_surfaces["user_memory"]["scope"] == "user"
+    assert data_surfaces["reasoning_context"]["scope"] == "workspace"
     assert "Hermes" not in response.text
     assert "Gbrain" not in response.text
     assert "hermes" not in response.text

@@ -75,6 +75,19 @@ class SourceCoverage:
 
 
 @dataclass(frozen=True)
+class DataSurface:
+    """One Neura-owned data surface visible through the control plane."""
+
+    key: str
+    label: str
+    scope: CapabilityScope
+    records: tuple[str, ...]
+    receives: tuple[str, ...]
+    controls: tuple[str, ...]
+    detail: str
+
+
+@dataclass(frozen=True)
 class IntelligenceStatus:
     """Snapshot of the unified Neura intelligence layer."""
 
@@ -87,6 +100,7 @@ class IntelligenceStatus:
     managed_automations: tuple[ManagedAutomation, ...]
     managed_automations_updated_at: str | None
     source_coverage: tuple[SourceCoverage, ...]
+    data_surfaces: tuple[DataSurface, ...]
 
 
 def build_intelligence_status(
@@ -199,6 +213,7 @@ def build_intelligence_status(
         managed_automations=managed_automations,
         managed_automations_updated_at=managed_automations_updated_at,
         source_coverage=_source_coverage(settings=settings, context=context),
+        data_surfaces=_data_surfaces(),
     )
 
 
@@ -452,6 +467,62 @@ _SOURCE_COVERAGE_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "detail": "Pull request activity links code review discussions to Neura knowledge.",
     },
 )
+
+
+def _data_surfaces() -> tuple[DataSurface, ...]:
+    return (
+        DataSurface(
+            key="source_events",
+            label="Source events",
+            scope="organization",
+            records=("webhook deliveries", "polling snapshots", "manual resync requests"),
+            receives=("source webhooks", "scheduled source pulls", "operator-triggered refreshes"),
+            controls=("deduplication", "processing state", "materialization boundary"),
+            detail="Raw source changes enter Neura here before becoming knowledge.",
+        ),
+        DataSurface(
+            key="knowledge_entities",
+            label="Knowledge entities",
+            scope="organization",
+            records=("entities", "relationships", "source citations"),
+            receives=("materialized source events", "meeting notes", "review evidence"),
+            controls=("source scope", "compiled-truth refresh", "retrieval grounding"),
+            detail="Shared facts and relationships live here with source-aware visibility.",
+        ),
+        DataSurface(
+            key="user_memory",
+            label="User memory",
+            scope="user",
+            records=("conversation turns", "preferences", "review items"),
+            receives=("chat turns", "Slack DMs", "brief actions"),
+            controls=("owner user", "identity link", "memory answer scope"),
+            detail="Personal context remains keyed to the authenticated Neura user.",
+        ),
+        DataSurface(
+            key="automation_activity",
+            label="Automation activity",
+            scope="organization",
+            records=("managed schedules", "run state", "brief coverage"),
+            receives=("scheduled runs", "source refreshes", "review gates"),
+            controls=(
+                "visible schedule inventory",
+                "last and next run status",
+                "read-only posture",
+            ),
+            detail="Neura shows which scheduled work affects knowledge, sources, and briefs.",
+        ),
+        DataSurface(
+            key="reasoning_context",
+            label="Reasoning context",
+            scope="workspace",
+            records=("tool results", "retrieval context", "citations"),
+            receives=("memory questions", "workspace tool calls", "source evidence"),
+            controls=("tool configuration", "timeout posture", "sanitized answers"),
+            detail="Delegated intelligence is scoped before it can affect Neura responses.",
+        ),
+    )
+
+
 _SOURCE_KEY_LABELS: dict[str, str] = {
     "slack": "Slack",
     "notion": "Notion",
@@ -692,6 +763,7 @@ def _commands() -> tuple[IntelligenceCommand, ...]:
     return (
         IntelligenceCommand(name="status", description="Show Neura capability status."),
         IntelligenceCommand(name="sources", description="Show source-ingestion coverage."),
+        IntelligenceCommand(name="data", description="Show Neura data scope and control map."),
         IntelligenceCommand(name="memory", description="Show memory and review-queue coverage."),
         IntelligenceCommand(name="automations", description="Show automation and brief coverage."),
         IntelligenceCommand(name="help", description="Show available Neura control commands."),
