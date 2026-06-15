@@ -43,6 +43,7 @@ from neura.server.api_github_app import github_app_public_router, github_app_rou
 from neura.server.api_identities import identities_router
 from neura.server.api_linear import linear_router
 from neura.server.api_me import register_api_me
+from neura.server.api_notion import notion_router
 from neura.server.api_projects import project_router
 from neura.server.api_projects_members import project_members_router
 from neura.server.api_repos import repos_router
@@ -146,6 +147,7 @@ def create_app() -> FastAPI:
     application.include_router(github_router)
     application.include_router(repos_router)
     application.include_router(project_router)
+    application.include_router(notion_router)
     application.include_router(project_members_router)
     application.include_router(agent_orchestrator_router)
     application.include_router(design_system_router)

@@ -16,7 +16,7 @@ import re
 import uuid
 from typing import Literal
 
-from neura.documents.render import render_full_page
+from neura.documents.render import render_document, render_full_page
 
 DocType = Literal["markdown", "html"]
 
@@ -71,7 +71,7 @@ def make_storage_key(project_id: str, filename: str) -> str:
 def share_url(row: dict, *, public_docs_base: str, app_base: str) -> str:
     """Build the shareable link for a document row.
 
-    * ``public`` → the origin-isolated share service (``share.abhirupghosh.com``):
+    * ``public`` → the origin-isolated share service (``share.neura.abhirupghosh.com``):
       ``{public_docs_base}/{share_token}``.
     * ``project`` → an auth-gated dashboard viewer on the app origin:
       ``{app_base}/d/{share_token}`` (the viewer calls the membership-checked
@@ -89,15 +89,36 @@ def share_url(row: dict, *, public_docs_base: str, app_base: str) -> str:
 
 
 async def load_and_render(storage: object, row: dict) -> str:
-    """Fetch the raw bytes for a document row and render a full HTML page.
+    """Fetch a document's bytes and render the strict, sanitized full page.
 
-    ``storage`` is an :class:`~neura.storage.s3.S3Storage` (or any object with
-    an async ``download(storage_key) -> bytes``). Used by both the in-app
-    content route and the public share service.
+    Back-compat helper that always applies the strict (public) rendering. New
+    callers should prefer :func:`load_and_render_response`, which returns the
+    response headers and honours the document's visibility.
     """
     raw = await storage.download(row["storage_key"])  # type: ignore[attr-defined]
     return render_full_page(
         title=row.get("name") or "Document",
         doc_type=row["doc_type"],
         raw_bytes=raw,
+    )
+
+
+async def load_and_render_response(
+    storage: object, row: dict, *, frame_ancestors: str = "'self'"
+) -> tuple[str, dict[str, str]]:
+    """Fetch a document's bytes and render ``(html, headers)`` for its visibility.
+
+    ``public`` docs are sanitized + strict-CSP; ``project`` (internal) docs are
+    served rich and isolated via the sandbox CSP. See
+    :func:`neura.documents.render.render_document`. ``frame_ancestors`` is set by
+    the caller: the main app passes ``'self'`` (its viewer frames the doc); the
+    public share service passes ``'none'``.
+    """
+    raw = await storage.download(row["storage_key"])  # type: ignore[attr-defined]
+    return render_document(
+        visibility=row.get("visibility") or "project",
+        doc_type=row["doc_type"],
+        title=row.get("name") or "Document",
+        raw_bytes=raw,
+        frame_ancestors=frame_ancestors,
     )

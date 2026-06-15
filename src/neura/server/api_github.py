@@ -526,32 +526,39 @@ async def trigger_sync(
             raise HTTPException(404, "Project not found")
 
     async def _run() -> None:
+        # Multi-binding (ADR 0026): a project may link N GitHub repos, each
+        # potentially under a different GitHub App installation. Resolve a
+        # fresh client per repo owner and sync that single repo — mirrors the
+        # create-time backfill in api_projects so manual + automatic paths
+        # stay in lockstep. Using one client for every repo would 404/403 on
+        # repos owned by a different installation.
         from neura.github.app_auth import resolve_github_client_for_repo
         from neura.github.sync import GitHubRepoSync
-        from neura.projects.integrations import get_github_integration
+        from neura.projects.integrations import list_github_integrations
 
-        cfg = await get_github_integration(int_repo, project_id)
-        if cfg is None:
+        cfgs = await list_github_integrations(int_repo, project_id)
+        if not cfgs:
             return
-        owner_login = cfg.repo_full_name.split("/", 1)[0]
-        client = await resolve_github_client_for_repo(owner_login)
-        if client is None:
-            logger.warning(
-                "github.sync_manual_no_client",
-                project_id=project_id,
-                owner=owner_login,
+        for cfg in cfgs:
+            owner_login = cfg.repo_full_name.split("/", 1)[0]
+            client = await resolve_github_client_for_repo(owner_login)
+            if client is None:
+                logger.warning(
+                    "github.sync_manual_no_client",
+                    project_id=project_id,
+                    owner=owner_login,
+                )
+                continue
+            sync = GitHubRepoSync(
+                client=client,
+                pr_repo=pr_repo,
+                comment_repo=comment_repo,
+                project_integration_repo=int_repo,
             )
-            return
-        sync = GitHubRepoSync(
-            client=client,
-            pr_repo=pr_repo,
-            comment_repo=comment_repo,
-            project_integration_repo=int_repo,
-        )
-        try:
-            await sync.sync_project(project_id)
-        finally:
-            await client.close()
+            try:
+                await sync.sync_repo(project_id, cfg.repo_full_name)
+            finally:
+                await client.close()
 
     background_tasks.add_task(_run)
     return GitHubSyncResponse(status="queued", project_id=project_id)

@@ -115,6 +115,34 @@ def security_headers(*, frame_ancestors: str = "'none'", index: bool = False) ->
     return headers
 
 
+def sandbox_headers(*, frame_ancestors: str = "'self'") -> dict[str, str]:
+    """Headers for INTERNAL (project, auth-gated) docs served rich-but-isolated.
+
+    Internal documents are authored by — and visible only to — authenticated
+    members of the owning project, so we serve their HTML verbatim (scripts,
+    ``<style>``, charts, external CDN assets) instead of stripping it. Safety
+    comes from the CSP ``sandbox`` directive **without** ``allow-same-origin``:
+    the browser loads the document in a fresh *opaque* origin, so its scripts
+    cannot read the app's cookies, localStorage, or same-origin DOM — and this
+    holds even if the page is opened directly, not just inside an iframe. We
+    deliberately do NOT add a ``default-src`` restriction so styles/scripts/
+    images (inline and remote) all load and the doc renders as authored.
+
+    This is the relaxed counterpart to :func:`security_headers`, which stays in
+    force for ``public`` documents on the anonymous share domain.
+    """
+    csp = (
+        "sandbox allow-scripts allow-popups allow-forms allow-modals allow-downloads; "
+        f"frame-ancestors {frame_ancestors}"
+    )
+    return {
+        "Content-Security-Policy": csp,
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "X-Robots-Tag": "noindex, nofollow",
+    }
+
+
 _PAGE_CSS = """
 :root { color-scheme: light dark; }
 * { box-sizing: border-box; }
@@ -173,3 +201,44 @@ def build_page(*, title: str, body_html: str) -> str:
 def render_full_page(*, title: str, doc_type: DocType, raw_bytes: bytes) -> str:
     """End-to-end: decode → render/sanitize → frame into a full HTML page."""
     return build_page(title=title, body_html=render_body(doc_type, raw_bytes))
+
+
+def render_document(
+    *,
+    visibility: str,
+    doc_type: DocType,
+    title: str,
+    raw_bytes: bytes,
+    frame_ancestors: str = "'self'",
+) -> tuple[str, dict[str, str]]:
+    """Render a document to ``(html, response_headers)`` per its visibility.
+
+    * ``public`` (served anonymously on the share domain) → **strict**: the
+      content is sanitized (:func:`render_body`) and locked behind
+      :func:`security_headers` (``default-src 'none'``, no scripts).
+    * anything else, i.e. ``project`` (auth-gated, internal) → **rich**:
+      markdown is rendered to a framed page; uploaded HTML is served verbatim
+      (full document, scripts + styles intact) behind :func:`sandbox_headers`,
+      which isolates it to an opaque origin so it can render freely without
+      reaching the app's session.
+
+    ``frame_ancestors`` controls who may frame the response and is set by the
+    caller, not the visibility: the main app passes ``'self'`` (its dashboard
+    viewer embeds the doc); the public share service passes ``'none'``.
+    """
+    if visibility == "public":
+        page = build_page(title=title, body_html=render_body(doc_type, raw_bytes))
+        return page, security_headers(frame_ancestors=frame_ancestors)
+
+    # Internal (project): serve rich content, isolated by the sandbox CSP.
+    if doc_type == "markdown":
+        html = build_page(
+            title=title,
+            body_html=render_markdown(raw_bytes.decode("utf-8", errors="replace")),
+        )
+    else:
+        # Uploaded HTML is served verbatim — it is a full, self-contained
+        # document authored by a trusted project member. The sandbox CSP, not
+        # tag-stripping, is what makes this safe.
+        html = raw_bytes.decode("utf-8", errors="replace")
+    return html, sandbox_headers(frame_ancestors=frame_ancestors)

@@ -73,7 +73,13 @@ export default function SharedDocumentPage() {
           <iframe
             src={contentUrl}
             title="Shared document"
-            sandbox=""
+            // Allow internal (project) docs to render scripts/styles/visuals,
+            // but deliberately omit allow-same-origin so the framed document
+            // runs in an opaque origin and cannot reach the app's cookies/DOM.
+            // The server response also carries a CSP `sandbox` directive as a
+            // second, navigation-proof layer. Public docs are sanitized
+            // server-side, so allow-scripts is a no-op for them.
+            sandbox="allow-scripts allow-popups allow-forms allow-modals allow-downloads"
             className="size-full border-0"
           />
         )}

@@ -1,7 +1,7 @@
 # Runbook — `neura-share` public document share service
 
 The origin-isolated service that serves **public** hosted documents at
-`share.abhirupghosh.com`. It is a standalone ASGI app (`neura.share.app:app`) that
+`share.neura.abhirupghosh.com`. It is a standalone ASGI app (`neura.share.app:app`) that
 shares the main Neura DB (read) and S3 bucket but mounts none of the main app's
 routes and requires no auth. See ADR
 [`0025-hosted-documents.md`](../decisions/0025-hosted-documents.md).
@@ -48,32 +48,32 @@ the start command differs.
      — the same bucket the API writes documents to.
    - It does **not** need `PUBLIC_DOCS_BASE_URL` / `APP_PUBLIC_BASE_URL` (it
      computes no share links).
-6. **Networking → Custom Domain**: add `share.abhirupghosh.com` and point the DNS
+6. **Networking → Custom Domain**: add `share.neura.abhirupghosh.com` and point the DNS
    `CNAME` at the Railway target. TLS is provisioned by Railway.
 
 ## Configure the main API service
 
 Set these on `neura-api` so generated share links resolve correctly:
 
-- `PUBLIC_DOCS_BASE_URL=https://share.abhirupghosh.com`
+- `PUBLIC_DOCS_BASE_URL=https://share.neura.abhirupghosh.com`
 - `APP_PUBLIC_BASE_URL=https://<dashboard-origin>` (the frontend origin that
   serves the `/d/{token}` viewer, e.g. `https://neura.abhirupghosh.com`)
 - optionally `DOCUMENTS_MAX_BYTES` (default `5242880` = 5 MB)
 
 With Infisical (single source of truth — set on `prod` only):
 ```bash
-infisical secrets set --env=prod PUBLIC_DOCS_BASE_URL=https://share.abhirupghosh.com
+infisical secrets set --env=prod PUBLIC_DOCS_BASE_URL=https://share.neura.abhirupghosh.com
 infisical secrets set --env=prod APP_PUBLIC_BASE_URL=https://neura.abhirupghosh.com
 ```
 
 ## Smoke test after deploy
 
 ```bash
-curl -fsS https://share.abhirupghosh.com/health            # {"status":"ok"}
-curl -fsS https://share.abhirupghosh.com/                  # landing text, X-Robots-Tag: noindex
-curl -i  https://share.abhirupghosh.com/does-not-exist     # 404 + CSP default-src 'none'
+curl -fsS https://share.neura.abhirupghosh.com/health            # {"status":"ok"}
+curl -fsS https://share.neura.abhirupghosh.com/                  # landing text, X-Robots-Tag: noindex
+curl -i  https://share.neura.abhirupghosh.com/does-not-exist     # 404 + CSP default-src 'none'
 # Upload a public doc via the dashboard or /mcp/docs, then open its share_url:
-curl -i  https://share.abhirupghosh.com/<share_token>      # 200, Content-Security-Policy present
+curl -i  https://share.neura.abhirupghosh.com/<share_token>      # 200, Content-Security-Policy present
 ```
 
 Verify the response carries `Content-Security-Policy: default-src 'none'; …;
@@ -82,5 +82,5 @@ frame-ancestors 'none'` and `X-Content-Type-Options: nosniff`.
 ## Rollback
 
 The share service is read-only and stateless — safe to stop/restart at will.
-Stopping it only takes `share.abhirupghosh.com` offline; the main app, project
+Stopping it only takes `share.neura.abhirupghosh.com` offline; the main app, project
 documents, and uploads are unaffected.

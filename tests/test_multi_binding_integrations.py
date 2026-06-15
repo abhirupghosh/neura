@@ -495,3 +495,84 @@ class TestLinearBoardAggregation:
         # Issues pooled from both linear projects.
         assert [i["id"] for i in columns["s1"]["issues"]] == ["i1"]
         assert [i["id"] for i in columns["s2"]["issues"]] == ["i2"]
+
+    def test_board_dedupes_overlapping_bindings(self, board_client: tuple[TestClient, Any]) -> None:
+        """Regression: overlapping bindings must not double-list an issue.
+
+        A project-scoped binding (lp1/t1) plus a team-scoped-only binding on
+        the SAME team (t1, no project) both surface team t1's issues. Without
+        de-dup the same issue id would appear twice in its column.
+        """
+        client, ctx = board_client
+        ctx.project_repo.get.return_value = {"project_id": "p1"}
+        # Binding 1: project lp1 on team t1. Binding 2: team t1 only.
+        ctx.project_integration_repo.list_by_type.return_value = [
+            _row(
+                "p1",
+                "linear",
+                {"type": "linear", "linear_project_id": "lp1", "linear_team_id": "t1"},
+                "l1",
+            ),
+            _row(
+                "p1",
+                "linear",
+                {"type": "linear", "linear_project_id": "", "linear_team_id": "t1"},
+                "l2",
+            ),
+        ]
+        ctx.linear_workflow_state_repo.list_by_team.return_value = [
+            {"id": "s1", "name": "Todo", "type": "unstarted", "position": 0, "color": ""}
+        ]
+        shared_issue = {
+            "id": "i1",
+            "identifier": "A-1",
+            "title": "one",
+            "state_id": "s1",
+            "priority": 0,
+            "sort_order": 0,
+        }
+        # The project-scoped binding returns i1; the team-scoped binding also
+        # returns i1 (same issue lives in that team).
+        ctx.linear_issue_repo.list_by_project.return_value = [dict(shared_issue)]
+        ctx.linear_issue_repo.list_by_team.return_value = [dict(shared_issue)]
+
+        response = client.get("/api/linear/projects/p1/board")
+        assert response.status_code == 200
+        data = response.json()
+        columns = {c["state"]["id"]: c for c in data["columns"]}
+        # i1 appears exactly once despite being returned by both bindings.
+        assert [i["id"] for i in columns["s1"]["issues"]] == ["i1"]
+
+    def test_board_dedupes_identical_bindings(self, board_client: tuple[TestClient, Any]) -> None:
+        """Two identical Linear bindings (UNIQUE dropped) query once, not twice."""
+        client, ctx = board_client
+        ctx.project_repo.get.return_value = {"project_id": "p1"}
+        same = _row(
+            "p1",
+            "linear",
+            {"type": "linear", "linear_project_id": "lp1", "linear_team_id": "t1"},
+            "l1",
+        )
+        dup = dict(same, id="l2")  # identical config, different row id
+        ctx.project_integration_repo.list_by_type.return_value = [same, dup]
+        ctx.linear_workflow_state_repo.list_by_team.return_value = [
+            {"id": "s1", "name": "Todo", "type": "unstarted", "position": 0, "color": ""}
+        ]
+        ctx.linear_issue_repo.list_by_project.return_value = [
+            {
+                "id": "i1",
+                "identifier": "A-1",
+                "title": "one",
+                "state_id": "s1",
+                "priority": 0,
+                "sort_order": 0,
+            }
+        ]
+
+        response = client.get("/api/linear/projects/p1/board")
+        assert response.status_code == 200
+        # The de-duped scope means list_by_project is called once, not twice.
+        assert ctx.linear_issue_repo.list_by_project.await_count == 1
+        data = response.json()
+        columns = {c["state"]["id"]: c for c in data["columns"]}
+        assert [i["id"] for i in columns["s1"]["issues"]] == ["i1"]
