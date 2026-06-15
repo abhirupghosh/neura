@@ -147,3 +147,33 @@ class TestLoadMCPConfigs:
         configs = load_mcp_configs(tmp_path)
         assert configs[0].name == "first"
         assert configs[1].name == "last"
+
+    def test_committed_neura_memory_template_is_provider_neutral(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The committed memory MCP template is a Neura-named, token-gated read adapter."""
+        monkeypatch.delenv("NEURA_MEMORY_MCP_URL", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_MCP_BEARER_TOKEN", raising=False)
+
+        configs = {config.name: config for config in load_mcp_configs(Path("mcp_servers"))}
+
+        config = configs["neura-memory"]
+        assert config.transport == "http"
+        assert config.resolve_url() == "http://127.0.0.1:8765/mcp"
+        assert config.resolve_headers()["Authorization"] == "Bearer "
+        assert config.categories == ["memory", "knowledge"]
+        assert config.always_loaded_tools == ["query"]
+
+    def test_committed_neura_memory_template_resolves_url_and_token(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("NEURA_MEMORY_MCP_URL", "http://127.0.0.1:9999/mcp")
+        monkeypatch.setenv("NEURA_MEMORY_MCP_BEARER_TOKEN", "memory-token")
+
+        configs = {config.name: config for config in load_mcp_configs(Path("mcp_servers"))}
+
+        config = configs["neura-memory"]
+        assert config.resolve_url() == "http://127.0.0.1:9999/mcp"
+        assert config.resolve_headers()["Authorization"] == "Bearer memory-token"

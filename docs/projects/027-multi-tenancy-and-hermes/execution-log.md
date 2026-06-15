@@ -156,6 +156,8 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Verification for the web Review Queue and Data Map parity slice passed: focused backend suite (`31 passed`), focused frontend client/page tests (`8 passed`), related backend suite (`103 passed`), targeted Ruff check, docs index check, `git diff --check`, frontend lint (`0 errors`, existing warnings only), full frontend tests (`629 passed`; existing noisy `chromatic.example.com` fetch warnings only), frontend production build with `/intelligence` generated, and full backend suite (`4449 passed`, `389 skipped`; existing warnings only). |
 | 2026-06-15 | Main orchestrator | Complete | Added the Slack control product-copy hardening slice: Slack automation run, source refresh, and schedule ownership responses now render Neura-native state without actual automation ids or run ids. GitNexus impact was LOW for `render_automation_action_response`, `render_source_refresh_response`, and `_control_label`. |
 | 2026-06-15 | Subagent Curie | Complete | Follow-up review passed with no findings. Curie verified the implementation-provider wording, created-but-not-queued regression coverage, command compatibility, and Slack output without actual automation or run ids. |
+| 2026-06-15 | Main orchestrator | Complete | Added the local Neura memory MCP template slice: `mcp_servers/neura-memory.yaml` points the existing default-off memory-query seam at an HTTP MCP read adapter named `neura-memory` with tool `query`, gated by `NEURA_MEMORY_QUERY_ENABLED`, explicit server/tool settings, and a bearer token. GitNexus impact was LOW for the extended bootstrap/config test classes; no runtime symbols changed. |
+| 2026-06-15 | Subagent Pauli | Complete | Parallel pre-commit review passed with no findings. Pauli verified default-off gating, token-required loading, product-copy boundaries, config-loader correctness, and test coverage for the local Neura memory MCP template slice. |
 
 ## First Vertical Slice Candidate
 
@@ -242,6 +244,14 @@ The first slice should prove the integration shape without duplicating source in
 - Normalized structured MCP responses, standard MCP text content, plain strings, and citation-like payloads into the existing Neura memory result DTO. MCP `isError` responses and empty answers fail closed through the existing memory-query error path.
 - Added bootstrap tests that a configured memory MCP server can be included without changing the default allowed MCP server list, while the default-off path stays unwired.
 - Added API and provider tests proving scoped user identity reaches the MCP adapter and the route still returns sanitized Neura memory responses.
+
+## Local Neura Memory MCP Template Slice
+
+- Added a committed `neura-memory` MCP server template for the existing memory-query seam. The template is provider-neutral in Neura surfaces and loads the URL/token from environment/Infisical: `NEURA_MEMORY_MCP_URL` and `NEURA_MEMORY_MCP_BEARER_TOKEN`.
+- Verified on this VM that the local memory provider's HTTP server advertises MCP at `http://localhost:<port>/mcp` when started with `gbrain serve --http --port <port>`. The temporary server-generated admin token was not recorded.
+- The template remains inert unless `NEURA_MEMORY_QUERY_ENABLED=true`, `NEURA_MEMORY_MCP_SERVER_NAME=neura-memory`, `NEURA_MEMORY_MCP_TOOL_NAME=query`, and a non-empty bearer token are present.
+- Tests cover the committed template's default URL, bearer-token resolution, bootstrap wiring with token present, and bootstrap skip behavior with the token absent.
+- Verification completed for bootstrap/config/MCP server config (`78 passed`), related memory/API/Slack coverage (`162 passed`), Pauli review suites (`37 passed` and `90 passed`), targeted Ruff, docs index check, whitespace checks, focused secret/provider scan over changed files, and full backend suite (`4468 passed`, `389 skipped`; existing warnings only).
 
 ## Automation Source-Coverage Slice
 
@@ -410,6 +420,7 @@ Parallel subagent review is required before PR:
 - Web Source Refresh Control review completed by Einstein. Initial review passed with no findings; final follow-up after adding the unknown-source regression also passed with no findings.
 - Web Schedule Automation Run Control review completed by Sagan; raw automation-id UI copy and the untested pause/resume web contract were addressed before commit. Dewey follow-up found no code regressions after the adjacent source-refresh run-id UI copy cleanup; the staging gap was addressed before commit.
 - Slack Control Product-Copy Hardening review completed by Curie. Initial wording and queue-failure coverage findings were addressed; follow-up review passed with no findings.
+- Local Neura Memory MCP Template review completed by Pauli with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

@@ -1,0 +1,12 @@
+name: neura-memory
+description: "Neura external memory MCP read tools"
+transport: http
+url: "${NEURA_MEMORY_MCP_URL:-http://127.0.0.1:8765/mcp}"
+headers:
+  Authorization: "Bearer ${NEURA_MEMORY_MCP_BEARER_TOKEN}"
+  Accept: "application/json, text/event-stream"
+categories:
+  - memory
+  - knowledge
+always_loaded_tools:
+  - query
