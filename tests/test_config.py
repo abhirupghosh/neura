@@ -103,8 +103,12 @@ class TestSettings:
         """Memory answers ship dormant until explicitly enabled."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
         monkeypatch.delenv("NEURA_MEMORY_QUERY_ENABLED", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_MCP_SERVER_NAME", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_MCP_TOOL_NAME", raising=False)
         settings = Settings(_env_file=None)
         assert settings.NEURA_MEMORY_QUERY_ENABLED is False
+        assert settings.NEURA_MEMORY_MCP_SERVER_NAME == ""
+        assert settings.NEURA_MEMORY_MCP_TOOL_NAME == ""
 
     def test_notion_token_uses_canonical_env_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Notion uses NOTION_TOKEN as the canonical environment variable."""

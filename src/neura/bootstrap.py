@@ -222,14 +222,20 @@ def create_app_context(settings: Settings) -> AppContext:
         from neura.mcp.client_manager import MCPClientManager
         from neura.mcp.server_config import load_mcp_configs
 
+        allowed_mcp_server_names = _allowed_mcp_server_names(settings)
         mcp_configs = [
             config
             for config in load_mcp_configs(_MCP_SERVERS_DIR)
-            if config.name in _CHAT_MCP_SERVER_NAMES and _mcp_config_has_required_auth(config)
+            if config.name in allowed_mcp_server_names and _mcp_config_has_required_auth(config)
         ]
         if mcp_configs:
             mcp_manager = MCPClientManager()
             logger.info("bootstrap.mcp_configs_loaded", count=len(mcp_configs))
+
+    memory_query_service = _build_memory_query_service(
+        settings=settings,
+        mcp_manager=mcp_manager,
+    )
 
     # 10. Validate browser test encryption key at startup
     if settings.BROWSER_TEST_ENCRYPTION_KEY:
@@ -516,6 +522,7 @@ def create_app_context(settings: Settings) -> AppContext:
         github_client=github_client,
         mcp_manager=mcp_manager,
         mcp_configs=mcp_configs,
+        memory_query_service=memory_query_service,
         queue_manager=queue_manager,
         db_pool=db_pool,
         browser_test_repo=browser_test_repo,
@@ -581,3 +588,35 @@ def _mcp_config_has_required_auth(config: Any) -> bool:
         if stripped in {"", "Bearer"} or stripped.endswith("Bearer"):
             return False
     return True
+
+
+def _allowed_mcp_server_names(settings: Settings) -> set[str]:
+    """Return MCP servers that may be loaded for chat and memory surfaces."""
+
+    allowed = set(_CHAT_MCP_SERVER_NAMES)
+    if settings.NEURA_MEMORY_QUERY_ENABLED and settings.NEURA_MEMORY_MCP_TOOL_NAME.strip():
+        memory_server_name = settings.NEURA_MEMORY_MCP_SERVER_NAME.strip()
+        if memory_server_name:
+            allowed.add(memory_server_name)
+    return allowed
+
+
+def _build_memory_query_service(*, settings: Settings, mcp_manager: Any | None) -> Any | None:
+    """Wire the optional MCP-backed Neura memory provider."""
+
+    if not settings.NEURA_MEMORY_QUERY_ENABLED:
+        return None
+    server_name = settings.NEURA_MEMORY_MCP_SERVER_NAME.strip()
+    tool_name = settings.NEURA_MEMORY_MCP_TOOL_NAME.strip()
+    if not (mcp_manager and server_name and tool_name):
+        return None
+
+    from neura.intelligence.memory_query import MCPMemoryQueryProvider, MemoryQueryService
+
+    return MemoryQueryService(
+        MCPMemoryQueryProvider(
+            mcp_manager=mcp_manager,
+            server_name=server_name,
+            tool_name=tool_name,
+        )
+    )

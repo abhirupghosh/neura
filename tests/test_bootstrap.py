@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import pytest
 
+import neura.bootstrap as bootstrap
 from neura.bootstrap import AppContext, create_app_context
 from neura.brainstorm import DeterministicGraphGroundingService
 from neura.config import Settings
+from neura.intelligence.memory_query import MemoryQueryService
 from neura.meetings import MeetingIntelligenceService, MeetingPreferenceRepository
 from neura.router.registry import FlowRegistry
 from neura.router.router import EventRouter
@@ -117,6 +119,128 @@ class TestCreateAppContext:
         assert ctx.task_repo is None
         assert ctx.repo_config_repo is None
         assert ctx.memory_query_service is None
+
+    def test_memory_query_service_stays_unwired_without_mcp_settings(
+        self,
+        settings: Settings,
+    ) -> None:
+        ctx = create_app_context(
+            Settings(
+                _env_file=None,
+                GITHUB_WEBHOOK_SECRET=settings.GITHUB_WEBHOOK_SECRET,
+                NEURA_MEMORY_QUERY_ENABLED=True,
+            )
+        )
+
+        assert ctx.memory_query_service is None
+
+    def test_memory_mcp_config_is_ignored_when_memory_query_disabled(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path,
+    ) -> None:
+        for env_var in _DB_ENV_VARS:
+            monkeypatch.delenv(env_var, raising=False)
+        mcp_dir = tmp_path / "mcp_servers"
+        mcp_dir.mkdir()
+        (mcp_dir / "memory.yaml").write_text(
+            "\n".join(
+                [
+                    "name: neura-memory",
+                    'description: "Neura memory provider"',
+                    "transport: http",
+                    'url: "http://127.0.0.1:9999/mcp"',
+                ]
+            )
+        )
+        monkeypatch.setattr(bootstrap, "_MCP_SERVERS_DIR", mcp_dir)
+
+        ctx = create_app_context(
+            Settings(
+                _env_file=None,
+                GITHUB_WEBHOOK_SECRET="test-secret",
+                SLACK_BOT_TOKEN="",
+                NEURA_MEMORY_QUERY_ENABLED=False,
+                NEURA_MEMORY_MCP_SERVER_NAME="neura-memory",
+                NEURA_MEMORY_MCP_TOOL_NAME="answer_memory",
+            )
+        )
+
+        assert ctx.memory_query_service is None
+        assert ctx.mcp_manager is None
+        assert ctx.mcp_configs == []
+
+    def test_memory_mcp_config_is_ignored_without_tool_setting(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path,
+    ) -> None:
+        for env_var in _DB_ENV_VARS:
+            monkeypatch.delenv(env_var, raising=False)
+        mcp_dir = tmp_path / "mcp_servers"
+        mcp_dir.mkdir()
+        (mcp_dir / "memory.yaml").write_text(
+            "\n".join(
+                [
+                    "name: neura-memory",
+                    'description: "Neura memory provider"',
+                    "transport: http",
+                    'url: "http://127.0.0.1:9999/mcp"',
+                ]
+            )
+        )
+        monkeypatch.setattr(bootstrap, "_MCP_SERVERS_DIR", mcp_dir)
+
+        ctx = create_app_context(
+            Settings(
+                _env_file=None,
+                GITHUB_WEBHOOK_SECRET="test-secret",
+                SLACK_BOT_TOKEN="",
+                NEURA_MEMORY_QUERY_ENABLED=True,
+                NEURA_MEMORY_MCP_SERVER_NAME="neura-memory",
+                NEURA_MEMORY_MCP_TOOL_NAME="",
+            )
+        )
+
+        assert ctx.memory_query_service is None
+        assert ctx.mcp_manager is None
+        assert ctx.mcp_configs == []
+
+    def test_memory_query_service_wires_configured_mcp_provider(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path,
+    ) -> None:
+        for env_var in _DB_ENV_VARS:
+            monkeypatch.delenv(env_var, raising=False)
+        mcp_dir = tmp_path / "mcp_servers"
+        mcp_dir.mkdir()
+        (mcp_dir / "memory.yaml").write_text(
+            "\n".join(
+                [
+                    "name: neura-memory",
+                    'description: "Neura memory provider"',
+                    "transport: http",
+                    'url: "http://127.0.0.1:9999/mcp"',
+                ]
+            )
+        )
+        monkeypatch.setattr(bootstrap, "_MCP_SERVERS_DIR", mcp_dir)
+
+        ctx = create_app_context(
+            Settings(
+                _env_file=None,
+                GITHUB_WEBHOOK_SECRET="test-secret",
+                SLACK_BOT_TOKEN="",
+                NEURA_MEMORY_QUERY_ENABLED=True,
+                NEURA_MEMORY_MCP_SERVER_NAME="neura-memory",
+                NEURA_MEMORY_MCP_TOOL_NAME="answer_memory",
+            )
+        )
+
+        assert isinstance(ctx.memory_query_service, MemoryQueryService)
+        assert ctx.mcp_manager is not None
+        assert [config.name for config in ctx.mcp_configs or []] == ["neura-memory"]
 
     def test_postgres_context_created_without_password(
         self,

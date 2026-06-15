@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from neura.intelligence.memory_query import (
     DisabledMemoryQueryProvider,
+    MCPMemoryQueryProvider,
     MemoryCitation,
     MemoryQueryError,
     MemoryQueryProvider,
@@ -33,6 +34,7 @@ __all__ = [
     "IntelligenceCommand",
     "IntelligenceStatus",
     "ManagedAutomation",
+    "MCPMemoryQueryProvider",
     "MemoryCitation",
     "MemoryQueryError",
     "MemoryQueryProvider",

@@ -105,6 +105,11 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Addressed Erdos findings: sanitizer now redacts common provider terms, local VM paths, secret assignments, token-shaped values, and unsafe credential/query URLs; both `POST /api/knowledge/memory/query` and Slack memory-query execution wrap arbitrary services in an outer timeout. |
 | 2026-06-15 | Subagent Erdos | Complete | Follow-up review passed with no findings after sanitizer and timeout hardening. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the memory-query seam passed: focused/adjacent suite (`105 passed`), API/Slack/provider suite (`31 passed`), poisoned-env source coverage regression, full `tests/` suite (`4401 passed`, `389 skipped`; existing warnings only), targeted Ruff check/format, docs index check, `git diff --check`, and GitNexus detect-changes. |
+| 2026-06-15 | Main orchestrator | Active | Added the MCP-backed Neura memory provider wiring slice. New runtime behavior remains default-off and requires both `NEURA_MEMORY_QUERY_ENABLED=true` plus explicit memory MCP server/tool settings. GitNexus impact was LOW for `create_app_context`, `AppContext`, `MemoryQueryService`, `MemoryQueryResult`, `_mcp_config_has_required_auth`, and `_CHAT_MCP_SERVER_NAMES`; `Settings` remains CRITICAL due broad import fanout, so settings edits stayed additive/default-off. |
+| 2026-06-15 | Subagent Gibbs | Complete | Parallel pre-PR review found one blocker: a configured memory MCP server could be loaded even when `NEURA_MEMORY_QUERY_ENABLED=false`, violating the default-off requirement. |
+| 2026-06-15 | Main orchestrator | Complete | Addressed Gibbs' default-off finding: memory MCP configs are allowed only when memory query is enabled and both server/tool settings are present; bootstrap regressions cover disabled memory with server/tool configured and enabled memory with a missing tool setting. |
+| 2026-06-15 | Subagent Gibbs | Complete | Follow-up review passed with no findings. Gibbs verified the default-off fix and regression coverage. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the MCP memory provider slice passed: focused API/bootstrap/config/Slack/provider suite (`93 passed`), Gibbs follow-up review suite (`78 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), and full `tests/` suite (`4410 passed`, `389 skipped`; existing warnings only). |
 
 ## First Vertical Slice Candidate
 
@@ -183,6 +188,15 @@ The first slice should prove the integration shape without duplicating source in
 - API and Slack output are sanitized for provider implementation names, obvious secret terms, and local VM paths. Live provider wiring remains intentionally absent until OAuth/client credentials and persistence policy are settled.
 - Current behavior is a contract and test-backed seam, not a live external-memory call. With the flag off it returns disabled; with the flag on and no service it returns not configured; with a service it scopes requests to the authenticated Neura user.
 
+## MCP Memory Provider Slice
+
+- Added provider-neutral MCP wiring for the Neura memory query seam. Neura can now call a configured MCP server/tool through the existing MCP client manager while keeping product-facing API and Slack responses in Neura-native language.
+- Added `NEURA_MEMORY_MCP_SERVER_NAME` and `NEURA_MEMORY_MCP_TOOL_NAME`, both blank by default. The MCP provider is created only when memory query is enabled, the MCP manager is available, and both settings are configured through environment/Infisical.
+- Kept the tool contract provider-neutral: the adapter sends `question`, `query`, `scope`, `limit`, and a scoped `context` with Neura owner/actor user IDs. It does not expose implementation-provider names in API request or response shapes.
+- Normalized structured MCP responses, standard MCP text content, plain strings, and citation-like payloads into the existing Neura memory result DTO. MCP `isError` responses and empty answers fail closed through the existing memory-query error path.
+- Added bootstrap tests that a configured memory MCP server can be included without changing the default allowed MCP server list, while the default-off path stays unwired.
+- Added API and provider tests proving scoped user identity reaches the MCP adapter and the route still returns sanitized Neura memory responses.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -191,7 +205,8 @@ Parallel subagent review is required before PR:
 - Final-diff review completed by Volta; findings were addressed in the implementation.
 - Follow-up final-diff review completed by Ptolemy with no findings.
 - Memory-query seam review completed by Erdos; initial findings were addressed and follow-up review passed.
-- PR review gate is satisfied.
+- MCP memory provider review completed by Gibbs; initial default-off config-safety finding was addressed and follow-up review passed.
+- PR review gate is satisfied for the current MCP memory provider slice.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

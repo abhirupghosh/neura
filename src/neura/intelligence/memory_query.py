@@ -6,7 +6,7 @@ import asyncio
 import re
 import time
 from dataclasses import dataclass, replace
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 from urllib.parse import urlsplit
 
 MemoryQueryScope = Literal["organization", "user", "workspace"]
@@ -123,6 +123,36 @@ class DisabledMemoryQueryProvider:
         )
 
 
+class MCPMemoryQueryProvider:
+    """Memory provider backed by a configured MCP tool.
+
+    The tool contract is intentionally Neura-native and provider-neutral. The
+    configured MCP server receives scoped request metadata and may return either
+    a structured payload with ``answer``/``citations`` fields or standard MCP
+    text content.
+    """
+
+    def __init__(self, *, mcp_manager: Any, server_name: str, tool_name: str) -> None:
+        self._mcp_manager = mcp_manager
+        self._server_name = server_name
+        self._tool_name = tool_name
+
+    async def query(self, request: MemoryQueryRequest) -> MemoryQueryResult:
+        if not self._server_name or not self._tool_name:
+            raise MemoryQueryError("Memory MCP provider is not configured")
+        try:
+            raw = await self._mcp_manager.call_tool(
+                self._server_name,
+                self._tool_name,
+                _mcp_tool_arguments(request),
+            )
+        except MemoryQueryError:
+            raise
+        except Exception as exc:
+            raise MemoryQueryError("Memory MCP provider is unavailable") from exc
+        return _memory_result_from_mcp_response(raw, request=request)
+
+
 def sanitize_memory_query_result(result: MemoryQueryResult) -> MemoryQueryResult:
     """Strip provider implementation names and obvious secret material."""
 
@@ -150,6 +180,154 @@ def unavailable_memory_result(scope: MemoryQueryScope) -> MemoryQueryResult:
         answer="Memory answers are temporarily unavailable.",
         scope=scope,
     )
+
+
+def _mcp_tool_arguments(request: MemoryQueryRequest) -> dict[str, Any]:
+    return {
+        "question": request.question,
+        "query": request.question,
+        "scope": request.scope,
+        "limit": request.limit,
+        "context": {
+            "owner_user_id": request.owner_user_id,
+            "actor_user_id": request.actor_user_id,
+        },
+    }
+
+
+def _memory_result_from_mcp_response(
+    raw: Any,
+    *,
+    request: MemoryQueryRequest,
+) -> MemoryQueryResult:
+    if isinstance(raw, dict) and bool(raw.get("isError")):
+        raise MemoryQueryError("Memory MCP provider returned an error")
+
+    payload = _structured_mcp_payload(raw)
+    if payload is None:
+        text = _text_from_mcp_content(raw)
+        if not text:
+            raise MemoryQueryError("Memory MCP provider returned no answer")
+        return MemoryQueryResult(status="ready", answer=text, scope=request.scope)
+
+    answer = _string_or_none(
+        payload.get("answer")
+        or payload.get("text")
+        or payload.get("summary")
+        or payload.get("result")
+    )
+    if answer is None:
+        answer = _text_from_mcp_content(payload)
+    if not answer:
+        raise MemoryQueryError("Memory MCP provider returned no answer")
+
+    return MemoryQueryResult(
+        status=_safe_status(payload.get("status")),
+        answer=answer,
+        scope=request.scope,
+        citations=_citations_from_payload(payload.get("citations"), fallback_scope=request.scope),
+        confidence=_safe_confidence(payload.get("confidence")),
+        latency_ms=_safe_latency(payload.get("latency_ms")),
+    )
+
+
+def _structured_mcp_payload(raw: Any) -> dict[str, Any] | None:
+    if isinstance(raw, dict):
+        structured = raw.get("structuredContent")
+        if isinstance(structured, dict):
+            return structured
+        if any(key in raw for key in ("answer", "text", "summary", "result", "citations")):
+            return raw
+        if "content" in raw:
+            return None
+    return None
+
+
+def _text_from_mcp_content(raw: Any) -> str:
+    if isinstance(raw, str):
+        return raw.strip()
+    if not isinstance(raw, dict):
+        return ""
+    content = raw.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for item in content:
+        if isinstance(item, str):
+            parts.append(item)
+        elif isinstance(item, dict):
+            text = item.get("text")
+            if isinstance(text, str):
+                parts.append(text)
+    return "\n".join(part.strip() for part in parts if part.strip()).strip()
+
+
+def _citations_from_payload(
+    raw: Any,
+    *,
+    fallback_scope: MemoryQueryScope,
+) -> tuple[MemoryCitation, ...]:
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    citations: list[MemoryCitation] = []
+    for item in raw[:10]:
+        if isinstance(item, str):
+            citations.append(
+                MemoryCitation(
+                    title=item,
+                    source="source",
+                    scope=fallback_scope,
+                )
+            )
+            continue
+        if not isinstance(item, dict):
+            continue
+        title = _string_or_none(item.get("title") or item.get("name")) or "Untitled source"
+        source = _string_or_none(item.get("source") or item.get("type")) or "source"
+        citations.append(
+            MemoryCitation(
+                title=title,
+                source=source,
+                scope=_safe_scope(item.get("scope"), fallback=fallback_scope),
+                url=_string_or_none(item.get("url")),
+            )
+        )
+    return tuple(citations)
+
+
+def _safe_status(value: Any) -> MemoryQueryStatus:
+    return value if value in {"ready", "partial", "unavailable"} else "ready"
+
+
+def _safe_scope(value: Any, *, fallback: MemoryQueryScope) -> MemoryQueryScope:
+    return value if value in {"organization", "user", "workspace"} else fallback
+
+
+def _safe_confidence(value: Any) -> float | None:
+    try:
+        confidence = float(value)
+    except (TypeError, ValueError):
+        return None
+    if confidence < 0 or confidence > 1:
+        return None
+    return confidence
+
+
+def _safe_latency(value: Any) -> int | None:
+    try:
+        latency = int(value)
+    except (TypeError, ValueError):
+        return None
+    return latency if latency >= 0 else None
+
+
+def _string_or_none(value: Any) -> str | None:
+    if value is None:
+        return None
+    rendered = str(value).strip()
+    return rendered or None
 
 
 def _safe_text(value: str) -> str:
@@ -188,6 +366,7 @@ def _safe_url(value: str | None) -> str | None:
 
 __all__ = [
     "DisabledMemoryQueryProvider",
+    "MCPMemoryQueryProvider",
     "MemoryCitation",
     "MemoryQueryError",
     "MemoryQueryProvider",

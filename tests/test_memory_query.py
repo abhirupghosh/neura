@@ -8,12 +8,28 @@ import pytest
 
 from neura.intelligence.memory_query import (
     DisabledMemoryQueryProvider,
+    MCPMemoryQueryProvider,
     MemoryCitation,
     MemoryQueryError,
     MemoryQueryRequest,
     MemoryQueryResult,
     MemoryQueryService,
 )
+
+
+class FakeMCPManager:
+    def __init__(self, result: object) -> None:
+        self.result = result
+        self.calls: list[tuple[str, str, dict[str, object]]] = []
+
+    async def call_tool(
+        self,
+        server_name: str,
+        tool_name: str,
+        arguments: dict[str, object],
+    ) -> object:
+        self.calls.append((server_name, tool_name, arguments))
+        return self.result
 
 
 def _request() -> MemoryQueryRequest:
@@ -100,3 +116,104 @@ async def test_memory_query_service_wraps_timeout() -> None:
 
     with pytest.raises(MemoryQueryError):
         await MemoryQueryService(SlowProvider(), timeout_seconds=0.001).query(_request())
+
+
+async def test_mcp_memory_provider_maps_structured_response() -> None:
+    manager = FakeMCPManager(
+        {
+            "structuredContent": {
+                "status": "partial",
+                "answer": "Use the launch plan.",
+                "confidence": 0.7,
+                "latency_ms": 42,
+                "citations": [
+                    {
+                        "title": "Launch notes",
+                        "source": "notion",
+                        "scope": "organization",
+                        "url": "https://example.com/launch",
+                    }
+                ],
+            }
+        }
+    )
+    provider = MCPMemoryQueryProvider(
+        mcp_manager=manager,
+        server_name="neura-memory",
+        tool_name="answer_memory",
+    )
+
+    result = await provider.query(_request())
+
+    assert result.status == "partial"
+    assert result.answer == "Use the launch plan."
+    assert result.scope == "user"
+    assert result.confidence == 0.7
+    assert result.latency_ms == 42
+    assert result.citations == (
+        MemoryCitation(
+            title="Launch notes",
+            source="notion",
+            scope="organization",
+            url="https://example.com/launch",
+        ),
+    )
+    assert manager.calls == [
+        (
+            "neura-memory",
+            "answer_memory",
+            {
+                "question": "What should I remember?",
+                "query": "What should I remember?",
+                "scope": "user",
+                "limit": 5,
+                "context": {
+                    "owner_user_id": "user-1",
+                    "actor_user_id": "user-1",
+                },
+            },
+        )
+    ]
+
+
+async def test_mcp_memory_provider_maps_standard_text_content() -> None:
+    provider = MCPMemoryQueryProvider(
+        mcp_manager=FakeMCPManager(
+            {"content": [{"type": "text", "text": "Remember the customer quote."}]}
+        ),
+        server_name="neura-memory",
+        tool_name="answer_memory",
+    )
+
+    result = await provider.query(_request())
+
+    assert result.status == "ready"
+    assert result.answer == "Remember the customer quote."
+    assert result.scope == "user"
+
+
+async def test_mcp_memory_provider_errors_on_empty_answer() -> None:
+    provider = MCPMemoryQueryProvider(
+        mcp_manager=FakeMCPManager({"structuredContent": {"answer": ""}}),
+        server_name="neura-memory",
+        tool_name="answer_memory",
+    )
+
+    with pytest.raises(MemoryQueryError):
+        await provider.query(_request())
+
+
+async def test_mcp_memory_provider_errors_on_mcp_error_content() -> None:
+    provider = MCPMemoryQueryProvider(
+        mcp_manager=FakeMCPManager(
+            {
+                "isError": True,
+                "content": [{"type": "text", "text": "provider stack trace TOKEN=abc"}],
+            }
+        ),
+        server_name="neura-memory",
+        tool_name="answer_memory",
+    )
+
+    with pytest.raises(MemoryQueryError):
+        await provider.query(_request())

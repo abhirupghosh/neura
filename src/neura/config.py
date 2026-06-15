@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     NEURA_INTELLIGENCE_ENABLED: bool = False
     NEURA_SLACK_CONTROL_ENABLED: bool = False
     NEURA_MEMORY_QUERY_ENABLED: bool = False
+    NEURA_MEMORY_MCP_SERVER_NAME: str = ""
+    NEURA_MEMORY_MCP_TOOL_NAME: str = ""
     NEURA_SLACK_CONTROL_ALLOWED_EMAIL_DOMAINS: str = "abhirupghosh.com"
     NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH: str = ""
 

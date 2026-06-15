@@ -14,7 +14,13 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from neura.config import get_settings
-from neura.intelligence.memory_query import MemoryCitation, MemoryQueryRequest, MemoryQueryResult
+from neura.intelligence.memory_query import (
+    MCPMemoryQueryProvider,
+    MemoryCitation,
+    MemoryQueryRequest,
+    MemoryQueryResult,
+    MemoryQueryService,
+)
 from neura.server.api_auth import get_rate_limiter
 from neura.server.api_knowledge import knowledge_router
 
@@ -470,6 +476,68 @@ def test_memory_query_returns_sanitized_provider_answer(
     )
     for term in forbidden:
         assert term not in response.text
+
+
+def test_memory_query_can_use_mcp_backed_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeMCPManager:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str, dict[str, object]]] = []
+
+        async def call_tool(
+            self,
+            server_name: str,
+            tool_name: str,
+            arguments: dict[str, object],
+        ) -> dict[str, object]:
+            self.calls.append((server_name, tool_name, arguments))
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Use the customer kickoff decision.",
+                    }
+                ]
+            }
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_QUERY_ENABLED", "true")
+    get_settings.cache_clear()
+    manager = FakeMCPManager()
+    service = MemoryQueryService(
+        MCPMemoryQueryProvider(
+            mcp_manager=manager,
+            server_name="neura-memory",
+            tool_name="answer_memory",
+        )
+    )
+    ctx = SimpleNamespace(memory_query_service=service)
+
+    response = _client(ctx).post(
+        "/api/knowledge/memory/query",
+        headers=_signed_auth_headers("user-9"),
+        json={"question": "What did we decide?", "limit": 2},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "ready"
+    assert data["answer"] == "Use the customer kickoff decision."
+    assert manager.calls == [
+        (
+            "neura-memory",
+            "answer_memory",
+            {
+                "question": "What did we decide?",
+                "query": "What did we decide?",
+                "scope": "user",
+                "limit": 2,
+                "context": {
+                    "owner_user_id": "user-9",
+                    "actor_user_id": "user-9",
+                },
+            },
+        )
+    ]
 
 
 def test_memory_query_times_out_slow_service(
