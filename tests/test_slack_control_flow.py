@@ -234,9 +234,16 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert data_command.intent == "data"
     assert parse_slack_control_command("data map") is not None
     assert parse_slack_control_command("/neura data status") is not None
+    review_command = parse_slack_control_command("review queue")
+    assert review_command is not None
+    assert review_command.intent == "review"
+    slash_review_command = parse_slack_control_command("/neura review status")
+    assert slash_review_command is not None
+    assert slash_review_command.intent == "review"
     assert parse_slack_control_command("what is the status of Project A?") is None
     assert parse_slack_control_command("what activity happened for Priya?") is None
     assert parse_slack_control_command("what data did Priya send?") is None
+    assert parse_slack_control_command("what should I review?") is None
     assert parse_slack_control_command("please run automation:auto-1") is None
     assert parse_slack_control_command("run automation:https://example.com") is None
     assert parse_slack_control_command("please refresh source:github") is None
@@ -602,6 +609,46 @@ async def test_execute_renders_neura_data_map(
     assert "Secrets, prompts, commands, local paths, and provider internals stay hidden." in text
     assert "Hermes" not in text
     assert "Gbrain" not in text
+
+
+async def test_execute_renders_neura_review_queue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("review queue"),
+        {
+            "slack_client": slack_client,
+            "todo_repo": object(),
+            "conversation_repo": object(),
+            "automation_repo": object(),
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura review queue*" in text
+    assert "Review queue: ready" in text
+    assert "Captured commitments, brief actions, and review decisions stay user-scoped." in text
+    assert "*Organization inputs*" in text
+    assert "Automation review gates can add review work" in text
+    assert "metadata-only" in text
+    assert "Hermes" not in text
+    assert "Gbrain" not in text
+    assert "TOKEN" not in text
+    assert "/home/abhirup" not in text
 
 
 async def test_execute_renders_neura_activity(

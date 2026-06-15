@@ -30,6 +30,7 @@ ControlCommand = Literal[
     "activity",
     "data",
     "memory",
+    "review",
     "automations",
     "help",
 ]
@@ -69,8 +70,11 @@ _COMMAND_ALIASES: dict[str, ControlCommand] = {
     "what data": "data",
     "memory": "memory",
     "memory status": "memory",
-    "review queue": "memory",
-    "review queue status": "memory",
+    "review": "review",
+    "reviews": "review",
+    "review status": "review",
+    "review queue": "review",
+    "review queue status": "review",
     "automations": "automations",
     "automation status": "automations",
     "scheduled work": "automations",
@@ -181,6 +185,8 @@ def render_control_response(command: ControlCommand, status: IntelligenceStatus)
         return _render_data(status)
     if command == "memory":
         return _render_memory(status)
+    if command == "review":
+        return _render_review(status)
     if command == "automations":
         return _render_automations(status)
     if command == "help":
@@ -282,8 +288,8 @@ def _render_status(status: IntelligenceStatus) -> str:
             "*Capabilities*",
             *capability_lines,
             "",
-            "Use `sources`, `activity`, `data`, `memory`, `automations`, or `help` "
-            "for more detail.",
+            "Use `sources`, `activity`, `data`, `memory`, `review`, `automations`, "
+            "or `help` for more detail.",
         ]
     )
 
@@ -310,15 +316,33 @@ def _render_sources(status: IntelligenceStatus) -> str:
 
 
 def _render_memory(status: IntelligenceStatus) -> str:
-    keys = {"conversation_memory", "memory_answers", "review_queue", "knowledge_graph"}
+    keys = {"conversation_memory", "memory_answers", "knowledge_graph"}
     return "\n".join(
         [
             "*Neura memory*",
             *_capability_lines(status, keys),
             "",
             "*User scope*",
-            "- Conversation memory, preferences, review items, and identity links.",
-            "- Slack mentions, DMs, chat turns, and brief actions stay user-scoped.",
+            "- Conversation memory, preferences, and identity links.",
+            "- Slack mentions, DMs, and chat turns stay user-scoped.",
+        ]
+    )
+
+
+def _render_review(status: IntelligenceStatus) -> str:
+    keys = {"review_queue", "automations", "conversation_memory"}
+    return "\n".join(
+        [
+            "*Neura review queue*",
+            *_capability_lines(status, keys),
+            "",
+            "*User scope*",
+            "- Captured commitments, brief actions, and review decisions stay user-scoped.",
+            "",
+            "*Organization inputs*",
+            "- Automation review gates can add review work, but they do not change item ownership.",
+            "- Review output is metadata-only; source contents, prompts, commands, "
+            "paths, and secrets stay hidden.",
         ]
     )
 

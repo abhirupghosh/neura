@@ -51,6 +51,7 @@ SlackControlIntent = Literal[
     "activity",
     "data",
     "memory",
+    "review",
     "automations",
     "memory_query",
     "automation_action",

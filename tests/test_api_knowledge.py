@@ -153,6 +153,7 @@ def test_knowledge_status_returns_neura_native_inventory(
         "activity",
         "data",
         "memory",
+        "review",
         "automations",
         "refresh source:<key>",
         "run automation:<id>",
@@ -210,6 +211,7 @@ def test_knowledge_status_returns_neura_native_inventory(
         "source_events",
         "knowledge_entities",
         "user_memory",
+        "review_queue",
         "automation_activity",
         "reasoning_context",
     }
@@ -223,6 +225,15 @@ def test_knowledge_status_returns_neura_native_inventory(
         "detail": "Raw source changes enter Neura here before becoming knowledge.",
     }
     assert data_surfaces["user_memory"]["scope"] == "user"
+    assert data_surfaces["review_queue"] == {
+        "key": "review_queue",
+        "label": "Review queue",
+        "scope": "user",
+        "records": ["captured commitments", "brief actions", "review decisions"],
+        "receives": ["Slack mentions", "brief actions", "automation review gates"],
+        "controls": ["owner user", "item state", "source link"],
+        "detail": "Human-reviewable work stays user-scoped before it affects Neura memory.",
+    }
     assert data_surfaces["reasoning_context"]["scope"] == "workspace"
     assert "Hermes" not in response.text
     assert "Gbrain" not in response.text

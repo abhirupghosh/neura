@@ -133,6 +133,8 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Verification for the managed source schedule-coverage slice passed: focused API/Slack suite (`40 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), Boole review with no findings, and full `tests/` suite (`4426 passed`, `389 skipped`; existing warnings only). |
 | 2026-06-15 | Main orchestrator | Complete | Added the default-off Slack source-refresh control slice: strict `refresh source:<key>` and `sync source:<key>` commands can queue existing Neura source-refresh automations for Slack, Notion, Linear, and GitHub only when `NEURA_SLACK_SOURCE_REFRESH_ENABLED=true`, `AUTOMATIONS_ENABLED=true`, and the Slack actor is an admin. Kepler's parallel review findings were addressed. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the Slack source-refresh control slice passed: focused API/Slack/config suite (`86 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), Kepler final follow-up review with no findings, and full `tests/` suite (`4431 passed`, `389 skipped`; existing warnings only). |
+| 2026-06-15 | Main orchestrator | Complete | Added the first-class Review Queue read surface: Slack control now routes `review`, `reviews`, and `review queue` to a dedicated Neura review panel instead of the generic memory panel, and `/api/knowledge/status` exposes `review_queue` as a user-scoped data surface. GitNexus impact was LOW for the Slack parser/renderer, command inventory, Slack intent type, data surfaces, and status API; Herschel's parallel review finding was addressed. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the Review Queue control surface slice passed: focused API/Slack suite (`46 passed`), targeted Ruff check/format, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), Herschel follow-up review with no findings, and full `tests/` suite (`4432 passed`, `389 skipped`; existing warnings only). |
 
 ## First Vertical Slice Candidate
 
@@ -271,6 +273,17 @@ The first slice should prove the integration shape without duplicating source in
 - Kepler's parallel review found false-positive matcher risks: explicit `inputs.source_key` alone could queue non-refresh jobs, `pull request` names overlapped with a broad `pull` refresh term, and raw substring matching could treat words like `important` as `import`. All were addressed before commit.
 - Focused regressions cover the default-off gate, admin authorization, exact command parsing, conservative matching, non-refresh Notion/GitHub decoys, ambiguous-match failure, queue dispatch, and no prompt/secret/input leakage in Slack output.
 
+## Review Queue Control Surface Slice
+
+- Promoted Review Queue from a memory-panel alias to a first-class read-only control surface.
+- Added strict Slack aliases for `review`, `reviews`, `review status`, `review queue`, and `review queue status`. Free-form questions such as `what should I review?` still fall through to normal Slack chat.
+- Slack `review` output shows Review Queue, automation, and conversation-memory readiness plus the user-scope boundary for captured commitments, brief actions, and review decisions.
+- Slack `review` output separates organization inputs from user-owned review items, so automation review gates are visible without implying organization automations are user-scoped.
+- Added `review_queue` to the Neura data map as a user-scoped data surface. It reports record classes, inbound sources, and controls only; it does not expose source contents, prompts, commands, paths, tokens, or provider internals.
+- This slice is still read-only. It does not list or mutate individual review items; that remains a future control slice once the exact review-item repository contract is selected.
+- Herschel's parallel review found one scope-copy issue where org-scoped automation readiness appeared under only a user-scope heading. The Slack copy now includes an explicit organization-input section and the follow-up review passed with no findings.
+- Focused regressions cover strict parser behavior, dedicated Slack review rendering, API command inventory, API data-surface shape, organization-input copy, and product-copy redaction.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -286,6 +299,7 @@ Parallel subagent review is required before PR:
 - Slack automation-control review completed by Zeno; initial findings on `.env.example` documentation and admin non-owner coverage were addressed, and final follow-up review passed with no findings.
 - Managed source schedule-coverage review completed by Boole with no findings.
 - Slack source-refresh control review completed by Kepler; initial high/medium/low matcher findings were addressed, and the final follow-up review passed with no findings.
+- Review Queue control surface review completed by Herschel; initial scope-copy finding was addressed, and the final follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.
