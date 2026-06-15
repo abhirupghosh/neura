@@ -2725,16 +2725,38 @@ async def test_execute_schedule_action_blocks_unowned_org_schedule_for_non_admin
 
 async def test_execute_renders_neura_activity(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     async def fake_resolve(slack_user_id: str) -> str:
         return "person@abhirupghosh.com"
 
     monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "github-pr-comment-ingest",
+                        "display_name": "GitHub PR comment ingest",
+                        "schedule_display": "every 15m",
+                        "enabled": True,
+                        "state": "scheduled",
+                        "last_status": "ok",
+                        "last_run_at": "2026-06-15T08:45:00Z",
+                        "next_run_at": "2026-06-15T09:00:00Z",
+                        "command": "python ingest.py --token must-not-surface",
+                    }
+                ]
+            }
+        )
+    )
     slack_client = AsyncMock()
     flow = SlackControlFlow(
         settings=_settings(
             NEURA_INTELLIGENCE_ENABLED=True,
             NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH=str(manifest_path),
         )
     )
 
@@ -2751,6 +2773,7 @@ async def test_execute_renders_neura_activity(
     assert result.success is True
     text = slack_client.post_message.await_args.kwargs["text"]
     assert "*Neura activity*" in text
+    assert "GitHub PR comment ingest schedule: ok" in text
     assert "Notion Daily Digest run: succeeded" in text
     assert "GitHub Pull Request Review: processed" in text
     assert "metadata-only" in text
@@ -2759,6 +2782,7 @@ async def test_execute_renders_neura_activity(
     assert "TOKEN" not in text
     assert "/home/abhirup" not in text
     assert "must-not-surface" not in text
+    assert "python ingest.py" not in text
 
 
 async def test_execute_automation_action_reports_disabled_when_flag_is_off(

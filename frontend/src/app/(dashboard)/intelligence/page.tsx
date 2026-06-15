@@ -21,6 +21,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { StatusBadge } from "@/components/ui/status-badge";
+import type { StatusTone } from "@/components/ui/status-tone";
 import {
   Table,
   TableBody,
@@ -837,7 +838,12 @@ function ActivityPanel({
                   {item.detail}
                 </div>
               </div>
-              <StatusBadge status={item.status} dot className="self-start" />
+              <StatusBadge
+                status={item.status}
+                tone={activityStatusTone(item)}
+                dot
+                className="self-start"
+              />
               <div className="text-xs text-muted-foreground md:text-right">
                 {formatDateTime(item.occurred_at)}
               </div>
@@ -856,6 +862,13 @@ function ActivityPanel({
       ) : null}
     </section>
   );
+}
+
+function activityStatusTone(item: ActivityItemResponse): StatusTone | undefined {
+  if (item.kind !== "managed_schedule") return undefined;
+  if (item.status === "ok") return "success";
+  if (item.status === "warning") return "warning";
+  return undefined;
 }
 
 function ConversationActivityPanel({

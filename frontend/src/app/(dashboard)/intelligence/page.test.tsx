@@ -231,6 +231,15 @@ const activityResponse = {
       occurred_at: "2026-06-15T10:50:00Z",
       detail: "Slack control command was responded.",
     },
+    {
+      key: "schedule-1",
+      kind: "managed_schedule",
+      label: "GitHub PR comment ingest schedule",
+      scope: "organization",
+      status: "ok",
+      occurred_at: "2026-06-15T08:45:00Z",
+      detail: "Managed source schedule last reported ok.",
+    },
   ],
 };
 
@@ -427,6 +436,11 @@ describe("IntelligencePage", () => {
       "Unavailable metadata: Automation activity.",
     );
     expect(container.textContent).toContain("Source refresh control");
+    expect(container.textContent).toContain("GitHub PR comment ingest schedule");
+    const scheduleStatusBadge = Array.from(
+      container.querySelectorAll('[data-slot="status-badge"]'),
+    ).find((element) => element.textContent === "Ok");
+    expect(scheduleStatusBadge?.className).toContain("bg-surface-success");
     expect(container.textContent).toContain(
       "Unavailable metadata: Automation registry.",
     );
@@ -963,7 +977,10 @@ describe("IntelligencePage", () => {
     });
 
     expect(container.textContent).toContain("Schedule ownership is currently unavailable.");
-    expect(container.textContent).not.toContain("GitHub PR comment ingest");
+    const schedulePanel = container.querySelector(
+      '[data-testid="schedule-ownership-panel"]',
+    );
+    expect(schedulePanel?.textContent).not.toContain("GitHub PR comment ingest");
     expect(useSWRMock).toHaveBeenCalledWith(null, expect.any(Function));
   });
 

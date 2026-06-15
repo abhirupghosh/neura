@@ -204,6 +204,9 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Active | Addressed Chandrasekhar's RLS finding by routing Slack control event writes and reads through `tenant_scope` inside an asyncpg transaction, plus repository tests that assert the tenant GUC is set before insert/read queries. Focused repository test passed and related backend/frontend verification is rerunning before commit. |
 | 2026-06-15 | Subagent Chandrasekhar | Complete | Follow-up review passed with no blocking findings. Chandrasekhar verified the tenant-scope transaction path, metadata-only read query, hashed target storage, and RLS regression tests. Residual risk is limited to fake-connection coverage rather than a live Postgres RLS smoke on this VM. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the Slack Control Activity Audit slice passed: targeted Ruff check, focused repository test (`3 passed`), related API/Slack/bootstrap backend coverage (`157 passed`), `/intelligence` Vitest file (`17 passed`), targeted frontend lint, docs index check, whitespace check, and Chandrasekhar follow-up review. |
+| 2026-06-15 | Main orchestrator | Active | Added the Managed Schedule Activity slice. `/api/knowledge/activity`, Slack `activity`, and the `/intelligence` Activity panel can now show sanitized managed schedule last-run metadata alongside source, automation, and control activity. GitNexus impact was LOW for activity/API/Slack/type surfaces; shared status-tone edits were avoided after GitNexus reported HIGH/CRITICAL shared badge fanout. |
+| 2026-06-15 | Subagent Turing | Complete | Parallel review found one low UI issue: managed schedule `ok` and `warning` statuses rendered as neutral badges. The fix stayed local to the Activity panel and left shared status badge behavior untouched. Follow-up review passed with no blocking findings. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the Managed Schedule Activity slice passed: focused backend activity/API/Slack tests (`2 passed`), `/intelligence` Vitest file (`17 passed`), targeted frontend lint, frontend production build with `/intelligence` generated, docs index check, whitespace check, and Turing follow-up review. |
 
 ## First Vertical Slice Candidate
 
@@ -607,6 +610,17 @@ The first slice should prove the integration shape without duplicating source in
 - Focused regressions cover repository target hashing, RLS tenant-GUC binding, metadata-only read selection, owner-scoped API activity rendering, safe unavailable-label mapping, and Slack source-refresh/status event recording without raw command or target leakage.
 - Chandrasekhar reviewed the initial diff and found the RLS/GUC bug above. Follow-up review passed with no blocking findings after the tenant-scope fix.
 
+## Managed Schedule Activity Slice
+
+- Activity surfaces now include `managed_schedule` rows from the existing sanitized managed automation inventory when a managed schedule reports `last_run_at`.
+- The rows are metadata-only: safe schedule label, safe category-derived detail, organization scope, whitelisted last-run status, and parse-validated timestamp. They do not render raw manifest commands, prompts, workdirs, local paths, URLs, provider implementation names, source payloads, tokens, credentials, delivery targets, or unsafe schedule keys.
+- This is visibility only. It does not add a scheduler, mutate provider jobs, change schedule ownership, or change source-refresh/automation-control behavior.
+- Default behavior stays unchanged when the caller does not pass settings, when the manifest is absent, or when manifest fields fail the existing managed-automation sanitizers.
+- `/api/knowledge/activity` and Slack `activity` now pass settings into the snapshot builder so API and Slack can show the same managed schedule last-run row. Existing call sites that omit settings continue to return only source, automation-run, and control-event activity.
+- The `/intelligence` Activity panel renders managed schedule rows alongside other activity. A panel-local tone mapping shows managed schedule `ok` as success and `warning` as warning without widening the shared `StatusBadge`/status-tone contract.
+- Focused regressions cover API ordering and metadata-only output, Slack activity rendering without command/secret leakage, dashboard rendering, and managed schedule success badge tone.
+- Turing reviewed the initial diff, flagged the neutral status badge issue, and passed the follow-up review after the Activity-panel-local tone fix.
+
 ## Conversation Activity Metadata Slice
 
 - Added `GET /api/knowledge/conversations`, gated by `NEURA_INTELLIGENCE_ENABLED`, using the signed Neura user id and request user email to build a metadata-only owner-scoped conversation snapshot.
@@ -692,6 +706,7 @@ Parallel subagent review is required before PR:
 - Slack Admin Controls Inventory review completed by Parfit. Initial public-help and slash-grammar findings were addressed, and follow-up review passed with no findings.
 - Slack Review Item Control review completed by Mencius. Initial bare-prefix grammar finding was addressed, and follow-up review passed with no findings.
 - Slack Control Activity Audit review completed by Chandrasekhar. Initial FORCE RLS tenant-GUC finding was addressed, and follow-up review passed with no blocking findings.
+- Managed Schedule Activity review completed by Turing. Initial low UI tone finding was addressed locally in the Activity panel, and follow-up review passed with no blocking findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

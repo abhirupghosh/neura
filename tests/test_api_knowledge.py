@@ -2419,6 +2419,7 @@ def test_knowledge_review_reports_unavailable_store(
 
 def test_knowledge_activity_returns_metadata_only(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     class FakeIngestActivityRepo:
         async def list_recent_activity(self, *, tenant_id: str, limit: int) -> list[dict]:
@@ -2487,6 +2488,33 @@ def test_knowledge_activity_returns_metadata_only(
                 }
             ]
 
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "github-pr-comment-ingest",
+                        "display_name": "GitHub PR comment ingest",
+                        "schedule_display": "every 15m",
+                        "enabled": True,
+                        "state": "scheduled",
+                        "last_status": "ok",
+                        "last_run_at": "2026-06-15T08:45:00Z",
+                        "next_run_at": "2026-06-15T09:00:00Z",
+                        "command": "python ingest.py --token must-not-surface",
+                    },
+                    {
+                        "name": "hermes-hidden-job",
+                        "display_name": "Hermes TOKEN should hide",
+                        "last_status": "failed",
+                        "last_run_at": "TOKEN 2026-06-15T09:45:00Z",
+                    },
+                ]
+            }
+        )
+    )
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
     monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
     get_settings.cache_clear()
     ctx = SimpleNamespace(
@@ -2505,17 +2533,23 @@ def test_knowledge_activity_returns_metadata_only(
     assert data["unavailable"] == []
     assert [item["kind"] for item in data["items"]] == [
         "control_event",
+        "managed_schedule",
         "automation_run",
         "source_event",
     ]
     assert data["items"][0]["label"] == "Source refresh control"
     assert data["items"][0]["scope"] == "user"
     assert data["items"][0]["status"] == "responded"
-    assert data["items"][1]["label"] == "Notion Daily Digest run"
+    assert data["items"][1]["label"] == "GitHub PR comment ingest schedule"
     assert data["items"][1]["scope"] == "organization"
-    assert data["items"][1]["status"] == "succeeded"
-    assert data["items"][2]["label"] == "GitHub Pull Request Review"
-    assert data["items"][2]["status"] == "processed"
+    assert data["items"][1]["status"] == "ok"
+    assert data["items"][1]["occurred_at"] == "2026-06-15T08:45:00Z"
+    assert data["items"][1]["detail"] == "Managed source schedule last reported ok."
+    assert data["items"][2]["label"] == "Notion Daily Digest run"
+    assert data["items"][2]["scope"] == "organization"
+    assert data["items"][2]["status"] == "succeeded"
+    assert data["items"][3]["label"] == "GitHub Pull Request Review"
+    assert data["items"][3]["status"] == "processed"
     forbidden = (
         "Hermes",
         "Gbrain",
@@ -2534,6 +2568,9 @@ def test_knowledge_activity_returns_metadata_only(
         "refresh source:github",
         "CSECRET",
         "1718474400.000000",
+        "python ingest.py",
+        "--token",
+        "hidden-job",
     )
     for term in forbidden:
         assert term not in response.text

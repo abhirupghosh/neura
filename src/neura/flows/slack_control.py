@@ -315,6 +315,7 @@ class SlackControlFlow(FlowDefinition):
         if command.intent == "activity":
             snapshot = await build_activity_snapshot(
                 context=context,
+                settings=settings,
                 owner_user_id=authorized_user.user_id,
             )
             response = render_activity_response(snapshot)

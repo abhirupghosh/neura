@@ -121,7 +121,7 @@ export interface AutomationControlResponse {
 
 export interface ActivityItemResponse {
   key: string;
-  kind: "source_event" | "automation_run" | "control_event";
+  kind: "source_event" | "automation_run" | "control_event" | "managed_schedule";
   label: string;
   scope: CapabilityScope;
   status: string;

@@ -8,9 +8,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from neura.config import Settings
 from neura.db.tenant_context import DEFAULT_TENANT_ID
+from neura.intelligence.status import ManagedAutomation, build_intelligence_status
 
-ActivityKind = Literal["source_event", "automation_run", "control_event"]
+ActivityKind = Literal["source_event", "automation_run", "control_event", "managed_schedule"]
 ActivityScope = Literal["organization", "user", "workspace"]
 
 
@@ -39,6 +41,7 @@ class ActivitySnapshot:
 async def build_activity_snapshot(
     *,
     context: Any | None,
+    settings: Settings | None = None,
     tenant_id: str = DEFAULT_TENANT_ID,
     owner_user_id: str | None = None,
     limit: int = 10,
@@ -75,6 +78,14 @@ async def build_activity_snapshot(
     items.extend(control_items)
     if control_unavailable:
         unavailable.append(control_unavailable)
+
+    items.extend(
+        _managed_schedule_items(
+            settings=settings,
+            context=context,
+            limit=bounded_limit,
+        )
+    )
 
     items.sort(key=_sort_key, reverse=True)
     return ActivitySnapshot(
@@ -135,6 +146,25 @@ async def _control_event_items(
     return [_control_event_item(row) for row in rows[:limit]], None
 
 
+def _managed_schedule_items(
+    *,
+    settings: Settings | None,
+    context: Any | None,
+    limit: int,
+) -> list[ActivityItem]:
+    if settings is None or limit <= 0:
+        return []
+    try:
+        status = build_intelligence_status(settings=settings, context=context)
+    except Exception:
+        return []
+    return [
+        _managed_schedule_item(automation)
+        for automation in status.managed_automations
+        if automation.last_run_at
+    ][:limit]
+
+
 def _source_event_item(row: dict[str, Any]) -> ActivityItem:
     source_label = _source_label(row.get("source"))
     event_label = _event_type_label(row.get("event_type"))
@@ -187,6 +217,20 @@ def _control_event_item(row: dict[str, Any]) -> ActivityItem:
         status=status,
         occurred_at=_first_timestamp(row, "created_at"),
         detail=f"Slack control command was {_status_phrase(status)}.",
+    )
+
+
+def _managed_schedule_item(automation: ManagedAutomation) -> ActivityItem:
+    status = _safe_status(automation.last_status, _MANAGED_SCHEDULE_STATUSES)
+    category_label = _managed_schedule_category_label(automation.category)
+    return ActivityItem(
+        key=_activity_key("schedule", f"{automation.key}:{automation.last_run_at}"),
+        kind="managed_schedule",
+        label=f"{_automation_label(automation.name, automation.category)} schedule",
+        scope="organization",
+        status=status,
+        occurred_at=automation.last_run_at,
+        detail=f"{category_label} last reported {_status_phrase(status)}.",
     )
 
 
@@ -298,6 +342,21 @@ def _control_event_label(intent: Any, *, action: Any, target_kind: Any) -> str:
     return "Slack control command"
 
 
+def _managed_schedule_category_label(category: Any) -> str:
+    token = (_safe_words(category) or "").lower().replace(" ", "_")
+    if token == "source_ingestion":
+        return "Managed source schedule"
+    if token == "knowledge_refresh":
+        return "Managed knowledge refresh"
+    if token == "brief":
+        return "Managed brief schedule"
+    if token == "approval":
+        return "Managed review schedule"
+    if token == "workflow_monitoring":
+        return "Managed operations schedule"
+    return "Managed schedule"
+
+
 def _safe_words(value: Any) -> str | None:
     rendered = _string_or_none(value)
     if rendered is None or _UNSAFE_COPY_RE.search(rendered):
@@ -365,6 +424,7 @@ _AUTOMATION_STATUSES = frozenset(
     }
 )
 _CONTROL_STATUSES = frozenset({"responded", "denied", "failed", "unavailable"})
+_MANAGED_SCHEDULE_STATUSES = frozenset({"ok", "failed", "warning", "skipped", "unknown"})
 _UNSAFE_COPY_RE = re.compile(
     r"(?i)(?:"
     r"\b(?:hermes|gbrain|company[-_ ]brain|token|secret|password|passwd|"

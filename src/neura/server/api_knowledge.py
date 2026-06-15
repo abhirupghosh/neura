@@ -150,7 +150,7 @@ class DataSurfaceResponse(BaseModel):
 
 class ActivityItemResponse(BaseModel):
     key: str
-    kind: Literal["source_event", "automation_run", "control_event"]
+    kind: Literal["source_event", "automation_run", "control_event", "managed_schedule"]
     label: str
     scope: Literal["organization", "user", "workspace"]
     status: str
@@ -646,6 +646,7 @@ async def get_knowledge_activity(
     user_id = get_current_user_id(request)
     snapshot = await build_activity_snapshot(
         context=ctx,
+        settings=settings,
         owner_user_id=user_id,
         limit=bounded_limit,
     )
