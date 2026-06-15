@@ -30,6 +30,7 @@ PHASE_1_MATERIALIZED_SOURCES = frozenset(
         "figma",
         "railway",
         "github",
+        "linear",
         "notion",
         "slack",
     }
@@ -367,6 +368,8 @@ def _materialized_rows(
         return _railway_rows(event, payload)
     if event.source == "github":
         return _github_rows(event, payload)
+    if event.source == "linear":
+        return _linear_rows(event, payload)
     if event.source == "notion":
         return _notion_rows(event, payload)
     if event.source == "slack":
@@ -825,6 +828,240 @@ def _github_rows(
         for decision, decision_ref in zip(decisions, decision_refs, strict=True)
     )
     return (artifact, *decisions), edges
+
+
+def _linear_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    if event.event_type != "issue":
+        return (), ()
+
+    issue_id = str(payload.get("id") or event.provenance.get("data_id") or "").strip()
+    if not issue_id:
+        return (), ()
+
+    raw_event = event.payload.get("raw_event")
+    data = raw_event.get("data") if isinstance(raw_event, dict) else {}
+    raw_issue = data if isinstance(data, dict) else {}
+    identifier = str(raw_issue.get("identifier") or payload.get("identifier") or "").strip()
+    source_key = _linear_issue_source_key(issue_id)
+    visibility_scope = _linear_visibility_scope(event, payload, raw_issue)
+    issue = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "artifact"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=_linear_issue_slug(issue_id),
+        display_name=_linear_issue_display_name(identifier, issue_id),
+        properties=_linear_issue_properties(
+            event=event,
+            payload=payload,
+            raw_issue=raw_issue,
+            issue_id=issue_id,
+            identifier=identifier,
+            source_key=source_key,
+        ),
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+            "phase": "phase_1_source_parity",
+            "provenance": {
+                "adapter": "linear",
+                "event_type": event.event_type,
+                "action": _event_action(event),
+                "source_ref": event.source_ref,
+            },
+        },
+        source=event.source,
+        source_id=source_key,
+        source_ref=str(payload.get("url") or event.source_ref or ""),
+        visibility_scope=visibility_scope,
+    )
+
+    containers = _linear_container_entities(event, payload, raw_issue, visibility_scope)
+    assignee = _linear_assignee_person(event, payload)
+    entities = (issue, *containers, *((assignee,) if assignee is not None else ()))
+    edges = [
+        _edge(
+            event,
+            issue.id,
+            container.id,
+            _linear_container_edge_type(container),
+            {"visibility_scope": visibility_scope},
+        )
+        for container in containers
+    ]
+    if assignee is not None:
+        edges.append(
+            _edge(
+                event,
+                assignee.id,
+                issue.id,
+                "LINEAR_ASSIGNED",
+                {"visibility_scope": visibility_scope},
+            )
+        )
+    return entities, tuple(edges)
+
+
+def _linear_issue_source_key(issue_id: str) -> str:
+    return f"linear-issue:{issue_id}"[:255]
+
+
+def _linear_issue_slug(issue_id: str) -> str:
+    return _slug("linear-issue", issue_id)
+
+
+def _linear_issue_display_name(
+    identifier: str,
+    issue_id: str,
+) -> str:
+    return (identifier or issue_id)[:255]
+
+
+def _linear_issue_properties(
+    *,
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_issue: dict[str, Any],
+    issue_id: str,
+    identifier: str,
+    source_key: str,
+) -> dict[str, Any]:
+    state = payload.get("state")
+    return {
+        "subtype": "linear_issue",
+        "source_system": "linear",
+        "source_event_id": event.source_event_id,
+        "source_key": source_key,
+        "issue": {
+            "id": issue_id,
+            "identifier": identifier or None,
+            "url": payload.get("url") or raw_issue.get("url") or event.source_ref,
+            "priority": payload.get("priority"),
+            "state": _linear_compact_dict(state),
+            "labels": _linear_labels(payload.get("labels")),
+            "team_id": payload.get("team_id") or _nested_string(raw_issue, "team", "id"),
+            "team_key": payload.get("team_key") or _nested_string(raw_issue, "team", "key"),
+            "project_id": _nested_string(raw_issue, "project", "id"),
+            "creator_id": payload.get("creator_id"),
+            "created_at": raw_issue.get("createdAt"),
+            "updated_at": raw_issue.get("updatedAt"),
+            "archived_at": raw_issue.get("archivedAt"),
+        },
+    }
+
+
+def _linear_visibility_scope(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_issue: dict[str, Any],
+) -> dict[str, Any]:
+    existing = _visibility_scope(event, payload)
+    if existing:
+        return existing
+    return {
+        "scope": "workspace",
+        "source": "linear",
+        "organization_id": event.provenance.get("organization_id"),
+        "team_id": payload.get("team_id") or _nested_string(raw_issue, "team", "id"),
+        "project_id": _nested_string(raw_issue, "project", "id"),
+    }
+
+
+def _linear_container_entities(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_issue: dict[str, Any],
+    visibility_scope: dict[str, Any],
+) -> tuple[MaterializedEntity, ...]:
+    entities: list[MaterializedEntity] = []
+    team_id = str(payload.get("team_id") or _nested_string(raw_issue, "team", "id") or "").strip()
+    if team_id:
+        team_key = str(payload.get("team_key") or _nested_string(raw_issue, "team", "key") or "")
+        entities.append(
+            _container_entity(
+                event,
+                slug_prefix="linear-team",
+                source_key=team_id,
+                display_name=f"Linear team {team_key or team_id}",
+                subtype="linear_team",
+                visibility_scope=visibility_scope,
+            )
+        )
+
+    project_id = str(_nested_string(raw_issue, "project", "id") or "").strip()
+    if project_id:
+        project_name = str(_nested_string(raw_issue, "project", "name") or project_id)
+        entities.append(
+            _container_entity(
+                event,
+                slug_prefix="linear-project",
+                source_key=project_id,
+                display_name=f"Linear project {project_name}",
+                subtype="linear_project",
+                visibility_scope=visibility_scope,
+            )
+        )
+    return tuple(entities)
+
+
+def _linear_container_edge_type(container: MaterializedEntity) -> str:
+    subtype = container.properties.get("subtype")
+    if subtype == "linear_project":
+        return "LINEAR_ISSUE_IN_PROJECT"
+    return "LINEAR_ISSUE_IN_TEAM"
+
+
+def _linear_assignee_person(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> MaterializedEntity | None:
+    assignee = payload.get("assignee")
+    if not isinstance(assignee, dict):
+        return None
+    email = _first_email(assignee)
+    if email:
+        return _person_entity(event, email)
+    return None
+
+
+def _linear_labels(value: Any) -> list[dict[str, Any]]:
+    labels = _list_of_dicts(value)
+    return [
+        {key: label.get(key) for key in ("id", "name", "color") if label.get(key) is not None}
+        for label in labels
+    ]
+
+
+def _linear_compact_dict(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    return {
+        key: item
+        for key, item in value.items()
+        if key in {"id", "name", "type", "displayName"} and item is not None
+    }
+
+
+def _nested_string(value: dict[str, Any], *keys: str) -> str | None:
+    item: Any = value
+    for key in keys:
+        if not isinstance(item, dict):
+            return None
+        item = item.get(key)
+    if isinstance(item, str) and item.strip():
+        return item.strip()
+    return None
+
+
+def _event_action(event: IngestEventRecord) -> str | None:
+    normalized = event.payload.get("normalized_event")
+    if not isinstance(normalized, dict):
+        return None
+    action = normalized.get("action")
+    return action if isinstance(action, str) and action else None
 
 
 def _github_pr_number(pull_request: dict[str, Any]) -> int | None:

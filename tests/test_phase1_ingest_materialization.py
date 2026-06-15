@@ -13,6 +13,7 @@ from neura.ingest.materializer import _WINDOWS_TIMEZONE_ALIASES, SourceEventMate
 from neura.ingest.models import IngestEventDraft, IngestEventRecord
 from neura.server.adapters.figma import build_figma_ingest_event
 from neura.server.adapters.github import build_github_ingest_event
+from neura.server.adapters.linear import build_linear_ingest_event
 from neura.server.adapters.notion import build_notion_ingest_event
 from neura.server.adapters.outlook_calendar import build_outlook_calendar_ingest_event
 from neura.server.adapters.outlook_mailbox import build_outlook_mailbox_ingest_event
@@ -683,6 +684,115 @@ async def test_phase_1_materializer_creates_railway_deployment_artifact() -> Non
     assert person_properties["source_mix"] == ["railway"]
     assert person_properties["source_system"] == "railway"
     assert edges[0][4] == "RAILWAY_DEPLOYED"
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_creates_linear_issue_artifact_and_scope_edges() -> None:
+    db = RecordingDb()
+    draft = build_linear_ingest_event(
+        {
+            "type": "Issue",
+            "action": "create",
+            "organizationId": "org-1",
+            "webhookId": "webhook-1",
+            "data": {
+                "id": "issue-1",
+                "identifier": "ENG-42",
+                "title": "Add source parity",
+                "description": "Materialize Linear issue signals into Neura knowledge.",
+                "priority": 2,
+                "state": {"id": "state-1", "name": "Todo", "type": "unstarted"},
+                "team": {"id": "team-1", "key": "ENG"},
+                "project": {"id": "project-1", "name": "Neura"},
+                "assignee": {
+                    "id": "linear-user-1",
+                    "name": "Sapna Gupta",
+                    "email": "sapna@abhirupghosh.com",
+                },
+                "labels": [{"id": "label-1", "name": "Source Ingestion", "color": "#0052cc"}],
+                "url": "https://linear.app/platform/issue/ENG-42/add-source-parity",
+                "createdAt": "2026-06-15T06:00:00Z",
+                "updatedAt": "2026-06-15T06:05:00Z",
+            },
+        },
+        tenant_id="tenant-linear",
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    entities = _entity_args(db)
+    edges = _edge_args(db)
+    artifacts_by_subtype = {
+        json.loads(args[6])["subtype"]: args for args in entities if args[2] == "artifact"
+    }
+    artifact = artifacts_by_subtype["linear_issue"]
+    person = next(args for args in entities if args[2] == "person")
+    properties = json.loads(artifact[6])
+    visibility_scope = json.loads(artifact[11])
+    assert artifact[1] == "tenant-linear"
+    assert artifact[3] == "linear-issue-issue-1"
+    assert artifact[9] == "linear-issue:issue-1"
+    assert artifact[10] == "https://linear.app/platform/issue/ENG-42/add-source-parity"
+    assert properties["subtype"] == "linear_issue"
+    assert properties["issue"]["identifier"] == "ENG-42"
+    assert "title" not in properties["issue"]
+    assert "description" not in properties["issue"]
+    assert "assignee" not in properties["issue"]
+    assert properties["issue"]["state"] == {
+        "id": "state-1",
+        "name": "Todo",
+        "type": "unstarted",
+    }
+    assert properties["issue"]["labels"] == [
+        {"id": "label-1", "name": "Source Ingestion", "color": "#0052cc"}
+    ]
+    assert visibility_scope == {
+        "scope": "workspace",
+        "source": "linear",
+        "organization_id": "org-1",
+        "team_id": "team-1",
+        "project_id": "project-1",
+    }
+    assert person[9] == "sapna@abhirupghosh.com"
+    assert set(artifacts_by_subtype) == {
+        "linear_issue",
+        "linear_project",
+        "linear_team",
+    }
+    edges_by_type = {args[4]: args for args in edges}
+    assert set(edges_by_type) == {
+        "LINEAR_ASSIGNED",
+        "LINEAR_ISSUE_IN_PROJECT",
+        "LINEAR_ISSUE_IN_TEAM",
+    }
+    assert edges_by_type["LINEAR_ASSIGNED"][2:4] == (person[0], artifact[0])
+    assert edges_by_type["LINEAR_ISSUE_IN_PROJECT"][2:4] == (
+        artifact[0],
+        artifacts_by_subtype["linear_project"][0],
+    )
+    assert edges_by_type["LINEAR_ISSUE_IN_TEAM"][2:4] == (
+        artifact[0],
+        artifacts_by_subtype["linear_team"][0],
+    )
+
+
+@pytest.mark.asyncio
+async def test_phase_1_materializer_skips_non_issue_linear_events() -> None:
+    db = RecordingDb()
+    draft = build_linear_ingest_event(
+        {
+            "type": "Comment",
+            "action": "create",
+            "organizationId": "org-1",
+            "webhookId": "comment-webhook-1",
+            "data": {"id": "comment-1", "body": "Looks good"},
+        }
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    assert _entity_args(db) == []
+    assert _edge_args(db) == []
 
 
 @pytest.mark.asyncio

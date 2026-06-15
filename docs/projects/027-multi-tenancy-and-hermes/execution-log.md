@@ -81,6 +81,11 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Final verification after Volta fixes passed: Ruff check/format, focused backend tests, Slack regression tests, docs index check, diff whitespace check, GitNexus detect-changes, local automation-manifest smoke test, and full `tests/` suite (`4371 passed, 389 skipped`). |
 | 2026-06-15 | Subagent Ptolemy | Complete | Follow-up final-diff review found no issues. Ptolemy verified manifest-field sanitization, Neura-native product copy, complete Slack authorization docs, and adversarial test coverage. |
 | 2026-06-15 | Main orchestrator | Blocked | PR publish blocked after local commit: `git push -u origin docs/multi-tenancy-hermes-discovery` returned `403 Write access to repository not granted`; `gh api` writes with the local PAT also returned `Resource not accessible by personal access token`. A harmless GitHub app connector blob probe succeeded, but reconstructing the full reviewed commit through connector blob/tree calls was not used as the PR publish path. |
+| 2026-06-15 | Main orchestrator | Complete | Rebuilt the GitNexus graph after the local implementation commit; `gitnexus@latest analyze` reports `33,545 nodes`, `59,002 edges`, `1,079 clusters`, and `300 flows`. |
+| 2026-06-15 | Main orchestrator | Complete | Added the source-parity follow-up slice for Linear issue webhook materialization into Neura knowledge entities and scope edges. GitNexus impact was LOW for `PHASE_1_MATERIALIZED_SOURCES`, `_materialized_rows`, `SourceEventMaterializer`, and `build_linear_ingest_event`; new helper symbols were not yet indexed and returned UNKNOWN/not found. |
+| 2026-06-15 | Subagent Tesla | Complete | Parallel pre-PR review found three blockers: Linear issue identity used mutable identifiers, Linear issue properties persisted too much plaintext source content for Phase 1, and GitNexus tool names drifted in repo instructions. All were addressed before commit/PR. |
+| 2026-06-15 | Subagent Ampere | Complete | Follow-up review found no blocking issues after the Linear fixes. Residual risk is intentionally limited to minimal org-level Linear metadata until ACL/data-residency work lands. |
+| 2026-06-15 | Main orchestrator | Complete | Verification for the Linear slice passed: focused Ruff checks, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), related Linear/source tests (`126 passed`), and full `tests/` suite (`4373 passed`, `389 skipped`; existing warnings only). |
 
 ## First Vertical Slice Candidate
 
@@ -98,7 +103,17 @@ The first slice should prove the integration shape without duplicating source in
 - Hermes is actively running local cron jobs for company-brain sync, nightly dream cycle, Slack approval polling, Circleback imports, GitHub PR comment ingest, and Notion product-meetings autofill.
 - Duplicate authority exists across GitHub, Linear, Notion, Slack, and cron scheduling. Source systems should remain raw record authority; Neura should own product memory, source health, schedules, approvals, activity, summaries, and review decisions.
 - Do not fork or embed Gbrain yet. Put Gbrain/Hermes behind provider adapters and migrate one job at a time after Neura has a visible control plane.
-- Follow-up gap: Linear events exist, but `src/neura/ingest/materializer.py` does not include `linear` in `PHASE_1_MATERIALIZED_SOURCES`; this should be the first source-parity fix after the read-only control plane.
+- Follow-up gap now addressed for Linear issue events: `src/neura/ingest/materializer.py` includes `linear` in `PHASE_1_MATERIALIZED_SOURCES` and materializes issue artifacts, team/project containers, assignee people, and scoped relationship edges. Linear comments, projects, cycles, and labels remain explicit future modeling work.
+
+## Linear Source-Parity Slice
+
+- Added Linear to Phase 1 source-event materialization.
+- Materialized Linear issue webhooks as `linear_issue` artifacts keyed by immutable `linear-issue:<issue-id>`. Human identifiers remain display/properties only.
+- Added team and project container artifacts plus `LINEAR_ISSUE_IN_TEAM` and `LINEAR_ISSUE_IN_PROJECT` edges.
+- Added assignee person linking through `LINEAR_ASSIGNED` when Linear provides an assignee email.
+- Kept Phase 1 issue artifact properties to minimal metadata. Full issue descriptions, titles, and assignee payloads are left for a later ACL-aware content model.
+- Preserved workspace visibility scope from normalized payload/provenance and falls back to Linear organization/team/project identifiers.
+- Added focused tests for issue materialization and for skipping non-issue Linear events.
 
 ## Hegel Slack-Control Findings
 
