@@ -232,8 +232,9 @@ def _source_refresh_result_evidence_payload(
     *,
     completed: list[str] | None = None,
     failed: list[str] | None = None,
+    meeting_scope: dict[str, object] | None = None,
 ) -> dict[str, object]:
-    return {
+    payload: dict[str, object] = {
         "record": {
             "timestamp_recorded": True,
             "operator_recorded": True,
@@ -255,6 +256,9 @@ def _source_refresh_result_evidence_payload(
             "local_paths_excluded": True,
         },
     }
+    if meeting_scope is not None:
+        payload["meeting_scope"] = meeting_scope
+    return payload
 
 
 def _write_json(path: Path, payload: dict[str, object]) -> Path:
@@ -1466,6 +1470,73 @@ def test_source_refresh_result_requirement_uses_metadata_only_operator_evidence(
     assert "source_refresh_result:linear" in report.required
 
 
+def test_source_refresh_result_requirement_accepts_scoped_meeting_metadata(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "source-refresh-results.json",
+        _source_refresh_result_evidence_payload(
+            completed=["circleback"],
+            meeting_scope={
+                "content_scope": "scoped_meeting_metadata",
+                "meeting_participant_domain_count": 2,
+                "domain_values_excluded": True,
+            },
+        ),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "GET":
+            return httpx.Response(500, json={"detail": "unexpected mutation"})
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh_results={"circleback"},
+            source_refresh_result_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh_results")
+    assert report.ok is True
+    assert result.outcome == "pass"
+    assert result.detail == "source-refresh result evidence is ready"
+    assert "abhirupghosh.com" not in repr(asdict(report))
+    assert "meeting_participant_domains" not in repr(asdict(report))
+
+
+def test_source_refresh_result_requirement_accepts_unscoped_meeting_metadata(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "source-refresh-results.json",
+        _source_refresh_result_evidence_payload(
+            completed=["circleback"],
+            meeting_scope={
+                "content_scope": "meeting_metadata",
+                "meeting_participant_domain_count": 0,
+                "domain_values_excluded": True,
+            },
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh_results={"circleback"},
+            source_refresh_result_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh_results")
+    assert report.ok is True
+    assert result.outcome == "pass"
+
+
 def test_source_refresh_result_requirement_fails_without_evidence_file() -> None:
     def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=_ok_payload())
@@ -1559,6 +1630,76 @@ def test_source_refresh_result_requirement_rejects_unexpected_evidence_fields(
     assert "infisical-secret-name" not in repr(asdict(report))
 
 
+def test_source_refresh_result_requirement_rejects_raw_meeting_domains(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "source-refresh-results.json",
+        _source_refresh_result_evidence_payload(
+            completed=["circleback"],
+            meeting_scope={
+                "content_scope": "scoped_meeting_metadata",
+                "meeting_participant_domain_count": 1,
+                "domain_values_excluded": True,
+                "meeting_participant_domains": ["abhirupghosh.com"],
+            },
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh_results={"circleback"},
+            source_refresh_result_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh_results")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "source-refresh result evidence contains unsupported fields"
+    assert result.findings == []
+    assert "meeting_participant_domains" not in repr(asdict(report))
+    assert "abhirupghosh.com" not in repr(asdict(report))
+
+
+def test_source_refresh_result_requirement_rejects_invalid_meeting_scope_content(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "source-refresh-results.json",
+        _source_refresh_result_evidence_payload(
+            completed=["circleback"],
+            meeting_scope={
+                "content_scope": "meeting_transcripts_abhirupghosh.com",
+                "meeting_participant_domain_count": 1,
+                "domain_values_excluded": True,
+            },
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh_results={"circleback"},
+            source_refresh_result_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh_results")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "source-refresh result evidence is missing meeting_scope.content_scope"
+    assert result.findings == []
+    assert "meeting_transcripts_abhirupghosh.com" not in repr(asdict(report))
+
+
 def test_source_refresh_result_requirement_rejects_unsupported_sources(
     tmp_path: Path,
 ) -> None:
@@ -1586,6 +1727,76 @@ def test_source_refresh_result_requirement_rejects_unsupported_sources(
     assert result.detail == "source-refresh result evidence contains unsupported sources"
     assert result.findings == []
     assert "secret-production-source" not in repr(asdict(report))
+
+
+def test_source_refresh_result_requirement_rejects_invalid_meeting_scope_count(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "source-refresh-results.json",
+        _source_refresh_result_evidence_payload(
+            completed=["circleback"],
+            meeting_scope={
+                "content_scope": "scoped_meeting_metadata",
+                "meeting_participant_domain_count": 11,
+                "domain_values_excluded": True,
+            },
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh_results={"circleback"},
+            source_refresh_result_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh_results")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert (
+        result.detail == "source-refresh result evidence has invalid "
+        "meeting_scope.meeting_participant_domain_count"
+    )
+
+
+def test_source_refresh_result_requirement_requires_meeting_scope_domain_exclusion(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "source-refresh-results.json",
+        _source_refresh_result_evidence_payload(
+            completed=["circleback"],
+            meeting_scope={
+                "content_scope": "scoped_meeting_metadata",
+                "meeting_participant_domain_count": 1,
+                "domain_values_excluded": False,
+            },
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh_results={"circleback"},
+            source_refresh_result_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh_results")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert (
+        result.detail
+        == "source-refresh result evidence is missing meeting_scope.domain_values_excluded"
+    )
 
 
 def test_source_refresh_result_requirement_requires_completed_source(

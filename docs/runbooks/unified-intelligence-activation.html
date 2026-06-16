@@ -285,6 +285,11 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
     "statuses_recorded": true,
     "provenance_recorded": true
   },
+  "meeting_scope": {
+    "content_scope": "scoped_meeting_metadata",
+    "meeting_participant_domain_count": 1,
+    "domain_values_excluded": true
+  },
   "content_boundary": {
     "raw_content_excluded": true,
     "raw_ids_excluded": true,
@@ -293,7 +298,7 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
     "local_paths_excluded": true
   }
 }</code></pre>
-<p>The source-refresh result evidence file must use this exact shape. Completed and failed source keys are limited to worker-backed source-refresh paths: <code>github</code>, <code>linear</code>, <code>notion</code>, <code>slack</code>, <code>calendar</code>, and <code>circleback</code>. The file proves that the rollout packet has count, status, and provenance summaries for each required source without including raw source content, raw ids, secret values, provider payloads, local paths, or deployment URLs. Unsupported fields and unsupported source names are reported as generic schema failures, not echoed into the JSON report.</p>
+<p>The source-refresh result evidence file must use this exact shape, with <code>meeting_scope</code> included only when proving a scoped meeting refresh. Completed and failed source keys are limited to worker-backed source-refresh paths: <code>github</code>, <code>linear</code>, <code>notion</code>, <code>slack</code>, <code>calendar</code>, and <code>circleback</code>. The file proves that the rollout packet has count, status, and provenance summaries for each required source without including raw source content, raw ids, secret values, provider payloads, local paths, deployment URLs, or the configured meeting participant domains. Scoped meeting evidence records only <code>content_scope</code>, <code>meeting_participant_domain_count</code>, and <code>domain_values_excluded</code>; unsupported fields, unsupported source names, and unsupported meeting scope values are reported as generic schema failures, not echoed into the JSON report.</p>
 <pre><code>NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
   uv run python scripts/check-unified-intelligence-readiness.py \
   --json \

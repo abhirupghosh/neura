@@ -113,6 +113,10 @@ _SOURCE_REFRESH_KEYS = frozenset(
 _SOURCE_REFRESH_RESULT_KEYS = frozenset(
     {"calendar", "circleback", "github", "linear", "notion", "slack"}
 )
+_SOURCE_REFRESH_RESULT_MEETING_CONTENT_SCOPES = frozenset(
+    {"meeting_metadata", "scoped_meeting_metadata"}
+)
+_SOURCE_REFRESH_RESULT_MAX_MEETING_DOMAIN_COUNT = 10
 _SOURCE_REFRESH_AVAILABLE_STATUSES = frozenset({"available", "ready"})
 _DATA_RESIDENCY_STORAGE_CLASSES = frozenset(
     {
@@ -150,6 +154,13 @@ _SOURCE_REFRESH_RESULT_EVIDENCE_KEYS = {
             "raw_content_excluded",
             "raw_ids_excluded",
             "secret_values_excluded",
+        }
+    ),
+    "meeting_scope": frozenset(
+        {
+            "content_scope",
+            "domain_values_excluded",
+            "meeting_participant_domain_count",
         }
     ),
     "record": frozenset({"operator_recorded", "timestamp_recorded"}),
@@ -1403,6 +1414,12 @@ def _source_refresh_result_evidence_gap(
         return "source-refresh result evidence has failed required sources"
     if not required_sources.issubset(completed):
         return "source-refresh result evidence is missing required sources"
+    meeting_scope_gap = _source_refresh_result_meeting_scope_gap(
+        evidence.get("meeting_scope"),
+        completed_sources=completed,
+    )
+    if meeting_scope_gap is not None:
+        return meeting_scope_gap
 
     results = evidence.get("results")
     if not isinstance(results, dict):
@@ -1429,6 +1446,42 @@ def _source_refresh_result_evidence_gap(
         )
     if content_boundary.get("local_paths_excluded") is not True:
         return "source-refresh result evidence is missing content_boundary.local_paths_excluded"
+    return None
+
+
+def _source_refresh_result_meeting_scope_gap(
+    meeting_scope: Any,
+    *,
+    completed_sources: set[str],
+) -> str | None:
+    if meeting_scope is None:
+        return None
+    if not isinstance(meeting_scope, dict):
+        return "source-refresh result evidence has invalid meeting scope"
+    if "circleback" not in completed_sources:
+        return "source-refresh result evidence has meeting scope without completed meeting source"
+
+    content_scope = _string_value(meeting_scope.get("content_scope"))
+    if content_scope not in _SOURCE_REFRESH_RESULT_MEETING_CONTENT_SCOPES:
+        return "source-refresh result evidence is missing meeting_scope.content_scope"
+
+    domain_count = meeting_scope.get("meeting_participant_domain_count")
+    if (
+        not isinstance(domain_count, int)
+        or isinstance(domain_count, bool)
+        or domain_count < 0
+        or domain_count > _SOURCE_REFRESH_RESULT_MAX_MEETING_DOMAIN_COUNT
+    ):
+        return (
+            "source-refresh result evidence has invalid "
+            "meeting_scope.meeting_participant_domain_count"
+        )
+    if content_scope == "scoped_meeting_metadata" and domain_count == 0:
+        return "source-refresh result evidence is missing meeting scope participant count"
+    if content_scope == "meeting_metadata" and domain_count != 0:
+        return "source-refresh result evidence has inconsistent meeting scope participant count"
+    if meeting_scope.get("domain_values_excluded") is not True:
+        return "source-refresh result evidence is missing meeting_scope.domain_values_excluded"
     return None
 
 

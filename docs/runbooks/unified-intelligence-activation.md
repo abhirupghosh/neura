@@ -634,6 +634,11 @@ Create `source-refresh-results-evidence.json` in the rollout evidence workspace,
     "statuses_recorded": true,
     "provenance_recorded": true
   },
+  "meeting_scope": {
+    "content_scope": "scoped_meeting_metadata",
+    "meeting_participant_domain_count": 1,
+    "domain_values_excluded": true
+  },
   "content_boundary": {
     "raw_content_excluded": true,
     "raw_ids_excluded": true,
@@ -644,7 +649,7 @@ Create `source-refresh-results-evidence.json` in the rollout evidence workspace,
 }
 ```
 
-The source-refresh result evidence file must use this exact shape. Completed and failed source keys are limited to worker-backed source-refresh paths: `github`, `linear`, `notion`, `slack`, `calendar`, and `circleback`. The file proves that the rollout packet has count, status, and provenance summaries for each required source without including raw source content, raw ids, secret values, provider payloads, local paths, or deployment URLs. Unsupported fields and unsupported source names are reported as generic schema failures, not echoed into the JSON report.
+The source-refresh result evidence file must use this exact shape, with `meeting_scope` included only when proving a scoped meeting refresh. Completed and failed source keys are limited to worker-backed source-refresh paths: `github`, `linear`, `notion`, `slack`, `calendar`, and `circleback`. The file proves that the rollout packet has count, status, and provenance summaries for each required source without including raw source content, raw ids, secret values, provider payloads, local paths, deployment URLs, or the configured meeting participant domains. Scoped meeting evidence records only `content_scope`, `meeting_participant_domain_count`, and `domain_values_excluded`; unsupported fields, unsupported source names, and unsupported meeting scope values are reported as generic schema failures, not echoed into the JSON report.
 
 ```bash
 NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
