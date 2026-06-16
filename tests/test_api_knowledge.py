@@ -1735,12 +1735,20 @@ async def test_source_health_includes_extended_observed_cron_sources() -> None:
                 }
                 for index, source in enumerate(
                     [
+                        "github_pr_comment",
+                        "linear_issue",
+                        "notion_page",
+                        "slack_message",
                         "circleback",
+                        "circleback_meeting",
                         "calendar",
                         "outlook_calendar",
                         "knowledge",
+                        "knowledge_refresh",
                         "briefs",
+                        "daily_digest",
                         "operations",
+                        "ops",
                         "hermes",
                     ]
                 )
@@ -1751,9 +1759,27 @@ async def test_source_health_includes_extended_observed_cron_sources() -> None:
     )
 
     items = {item.key: item for item in snapshot.items}
-    assert set(items) == {"briefs", "calendar", "circleback", "knowledge", "operations"}
+    assert set(items) == {
+        "briefs",
+        "calendar",
+        "circleback",
+        "github",
+        "knowledge",
+        "linear",
+        "notion",
+        "operations",
+        "slack",
+    }
     merged_items = source_health_by_key(snapshot)
-    assert merged_items["calendar"].total_events == 5
+    assert merged_items["calendar"].total_events == 15
+    assert merged_items["briefs"].total_events == 23
+    assert merged_items["circleback"].total_events == 11
+    assert merged_items["github"].total_events == 1
+    assert merged_items["knowledge"].total_events == 19
+    assert merged_items["linear"].total_events == 2
+    assert merged_items["notion"].total_events == 3
+    assert merged_items["operations"].total_events == 27
+    assert merged_items["slack"].total_events == 4
     assert items["calendar"].label == "Calendar events"
     assert items["briefs"].label == "Briefs"
     assert items["operations"].label == "Operations"

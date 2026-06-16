@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from neura.db.tenant_context import DEFAULT_TENANT_ID
+from neura.intelligence.source_aliases import normalize_source_key
 
 SourceFreshnessStatus = Literal["active", "no_activity", "unavailable"]
 SOURCE_ACTIVITY_WINDOW_DAYS = 30
@@ -114,8 +115,7 @@ def _ctx_value(context: Any | None, name: str) -> Any | None:
 
 
 def _visible_source_key(value: Any) -> str | None:
-    rendered = str(value or "").strip().lower()
-    normalized = _SOURCE_ALIASES.get(rendered, rendered)
+    normalized = normalize_source_key(value)
     return normalized if normalized in _SOURCE_LABELS else None
 
 
@@ -188,9 +188,4 @@ _SOURCE_LABELS: dict[str, str] = {
     "outlook_mailbox": "Outlook mailbox",
     "figma": "Figma files",
     "railway": "Railway deployments",
-}
-_SOURCE_ALIASES: dict[str, str] = {
-    "outlook calendar": "calendar",
-    "outlook-calendar": "calendar",
-    "outlook_calendar": "calendar",
 }

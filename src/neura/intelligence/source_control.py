@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from neura.intelligence.source_aliases import normalize_source_key
+
 SourceRefreshKey = Literal[
     "github",
     "linear",
@@ -331,7 +333,7 @@ def _explicit_source_candidates(value: Any) -> set[str] | None:
     return {
         normalized
         for candidate in candidates
-        if candidate is not None and (normalized := str(candidate).strip().lower())
+        if candidate is not None and (normalized := normalize_source_key(candidate))
     }
 
 

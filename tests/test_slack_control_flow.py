@@ -3646,21 +3646,28 @@ async def test_execute_all_source_refresh_respects_explicit_source_metadata(
                 "scope": "org",
                 "kind": "github_pull_request_brief_sync",
                 "name": "GitHub pull request brief sync",
-                "inputs": {"source_key": "github", "source_refresh": True},
+                "inputs": {"source_key": "github_pr_comment", "source_refresh": True},
             },
             {
                 "id": "auto-notion-digest-refresh",
                 "scope": "org",
                 "kind": "notion_daily_digest_refresh",
                 "name": "Notion daily digest refresh",
-                "inputs": {"source_key": "notion", "source_refresh": True},
+                "inputs": {"source_key": "notion_page", "source_refresh": True},
+            },
+            {
+                "id": "auto-linear-comment-refresh",
+                "scope": "org",
+                "kind": "linear_comment_refresh",
+                "name": "Linear comment refresh",
+                "inputs": {"source_key": "linear_issue", "source_refresh": True},
             },
             {
                 "id": "auto-briefs-refresh",
                 "scope": "org",
                 "kind": "briefs_source_sync",
                 "name": "Briefs source sync",
-                "inputs": {"source_key": "briefs", "source_refresh": True},
+                "inputs": {"source_key": "daily_digest", "source_refresh": True},
             },
         ]
     )
@@ -3689,16 +3696,19 @@ async def test_execute_all_source_refresh_respects_explicit_source_metadata(
     assert result.success is True
     assert [call["automation_id"] for call in run_repo.created] == [
         "auto-github-brief-refresh",
+        "auto-linear-comment-refresh",
         "auto-notion-digest-refresh",
         "auto-briefs-refresh",
     ]
-    assert queue_manager.enqueued == ["run-123", "run-123", "run-123"]
+    assert queue_manager.enqueued == ["run-123", "run-123", "run-123", "run-123"]
     text = slack_client.post_message.await_args.kwargs["text"]
     assert "GitHub: refresh queued." in text
+    assert "Linear: refresh queued." in text
     assert "Notion: refresh queued." in text
     assert "Briefs: refresh queued." in text
     assert "More than one Briefs refresh automation matched" not in text
     assert "auto-github-brief-refresh" not in text
+    assert "auto-linear-comment-refresh" not in text
     assert "auto-notion-digest-refresh" not in text
     assert "auto-briefs-refresh" not in text
     assert "Hermes" not in text
