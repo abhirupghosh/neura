@@ -90,6 +90,20 @@ _DEFAULT_REQUIRED_KEYS = frozenset(
         "status",
     }
 )
+_SOURCE_REFRESH_KEYS = frozenset(
+    {
+        "briefs",
+        "calendar",
+        "circleback",
+        "github",
+        "knowledge",
+        "linear",
+        "notion",
+        "operations",
+        "slack",
+    }
+)
+_SOURCE_REFRESH_AVAILABLE_STATUSES = frozenset({"available", "ready"})
 _REQUIRE_ALIASES = {
     "activity": "activity",
     "briefs": "briefs",
@@ -283,11 +297,15 @@ def run_readiness_checks(
     *,
     base_url: str,
     required: set[str] | None = None,
+    required_source_refresh: set[str] | None = None,
     require_all: bool = False,
 ) -> ReadinessReport:
     """Run all read-only activation checks and return a secrets-free report."""
 
     required_keys = _normalize_required(required or set(), require_all=require_all)
+    required_source_refresh_keys = _normalize_source_refresh_sources(
+        required_source_refresh or set()
+    )
     results = [
         _check_endpoint(
             client,
@@ -296,10 +314,15 @@ def run_readiness_checks(
         )
         for endpoint in ENDPOINTS
     ]
+    if required_source_refresh_keys:
+        results.extend(_check_source_refresh_sources(client, required_source_refresh_keys))
+    required_checks = sorted(
+        [*required_keys, *(f"source_refresh:{key}" for key in required_source_refresh_keys)]
+    )
     return ReadinessReport(
         ok=all(result.outcome in {"pass", "disabled"} for result in results),
         base_url=base_url.rstrip("/"),
-        required=sorted(required_keys),
+        required=required_checks,
         results=results,
     )
 
@@ -312,7 +335,7 @@ def render_markdown(report: ReadinessReport) -> str:
         "",
         f"- Status: `{'pass' if report.ok else 'fail'}`",
         f"- Base URL: `{report.base_url}`",
-        f"- Required endpoints: `{', '.join(report.required)}`",
+        f"- Required checks: `{', '.join(report.required)}`",
         "",
         "| Endpoint | HTTP | Outcome | Detail |",
         "|---|---:|---|---|",
@@ -371,6 +394,247 @@ def _check_endpoint(
     )
 
 
+def _check_source_refresh_sources(
+    client: httpx.Client,
+    required_sources: set[str],
+) -> list[EndpointResult]:
+    """Verify required source-refresh sources are ready before mutable activation."""
+
+    status_path = "/api/knowledge/status"
+    try:
+        response = client.get(status_path)
+    except httpx.HTTPError as exc:
+        return [
+            _source_refresh_result(
+                source_key=source_key,
+                status_code=None,
+                outcome="fail",
+                detail=f"request failed: {type(exc).__name__}",
+            )
+            for source_key in sorted(required_sources)
+        ]
+
+    payload = _response_json(response)
+    findings = scan_payload_for_unsafe_metadata(payload)
+    if findings:
+        return [
+            _source_refresh_result(
+                source_key=source_key,
+                status_code=response.status_code,
+                outcome="fail",
+                detail="status payload failed metadata safety scan",
+            )
+            for source_key in sorted(required_sources)
+        ]
+    if response.status_code != 200:
+        detail = _response_detail(payload, "status endpoint is unavailable")
+        return [
+            _source_refresh_result(
+                source_key=source_key,
+                status_code=response.status_code,
+                outcome="fail",
+                detail=detail,
+            )
+            for source_key in sorted(required_sources)
+        ]
+
+    coverage = _source_coverage_by_key(payload)
+    if coverage is None:
+        return [
+            _source_refresh_result(
+                source_key=source_key,
+                status_code=response.status_code,
+                outcome="fail",
+                detail="status payload is missing source coverage",
+            )
+            for source_key in sorted(required_sources)
+        ]
+
+    schedules_path = "/api/knowledge/schedules"
+    try:
+        schedules_response = client.get(schedules_path)
+    except httpx.HTTPError as exc:
+        return [
+            _source_refresh_result(
+                source_key=source_key,
+                status_code=None,
+                outcome="fail",
+                detail=f"schedule request failed: {type(exc).__name__}",
+            )
+            for source_key in sorted(required_sources)
+        ]
+
+    schedules_payload = _response_json(schedules_response)
+    schedule_findings = scan_payload_for_unsafe_metadata(schedules_payload)
+    if schedule_findings:
+        return [
+            _source_refresh_result(
+                source_key=source_key,
+                status_code=schedules_response.status_code,
+                outcome="fail",
+                detail="schedule payload failed metadata safety scan",
+            )
+            for source_key in sorted(required_sources)
+        ]
+    if schedules_response.status_code != 200:
+        detail = _response_detail(schedules_payload, "schedule ownership is unavailable")
+        return [
+            _source_refresh_result(
+                source_key=source_key,
+                status_code=schedules_response.status_code,
+                outcome="fail",
+                detail=detail,
+            )
+            for source_key in sorted(required_sources)
+        ]
+    schedule_items = _schedule_items_by_source(schedules_payload)
+    if schedule_items is None:
+        return [
+            _source_refresh_result(
+                source_key=source_key,
+                status_code=schedules_response.status_code,
+                outcome="fail",
+                detail="schedule payload is missing ownership items",
+            )
+            for source_key in sorted(required_sources)
+        ]
+
+    return [
+        _check_one_source_refresh_source(
+            source_key=source_key,
+            status_code=response.status_code,
+            coverage=coverage.get(source_key),
+            schedule_items=schedule_items.get(source_key, ()),
+        )
+        for source_key in sorted(required_sources)
+    ]
+
+
+def _check_one_source_refresh_source(
+    *,
+    source_key: str,
+    status_code: int,
+    coverage: dict[str, Any] | None,
+    schedule_items: tuple[dict[str, Any], ...],
+) -> EndpointResult:
+    if coverage is None:
+        return _source_refresh_result(
+            source_key=source_key,
+            status_code=status_code,
+            outcome="fail",
+            detail="source coverage row is missing",
+        )
+
+    ingest_status = _string_value(coverage.get("ingest_status"))
+    knowledge_status = _string_value(coverage.get("knowledge_status"))
+    if (
+        ingest_status not in _SOURCE_REFRESH_AVAILABLE_STATUSES
+        or knowledge_status not in _SOURCE_REFRESH_AVAILABLE_STATUSES
+    ):
+        return _source_refresh_result(
+            source_key=source_key,
+            status_code=status_code,
+            outcome="fail",
+            detail=(
+                "source coverage is not available: "
+                f"ingest={ingest_status or 'missing'}, "
+                f"knowledge={knowledge_status or 'missing'}"
+            ),
+        )
+
+    if not any(_schedule_item_is_neura_controlled(item) for item in schedule_items):
+        return _source_refresh_result(
+            source_key=source_key,
+            status_code=status_code,
+            outcome="fail",
+            detail="no Neura-controlled schedule item covers this source",
+        )
+
+    return _source_refresh_result(
+        source_key=source_key,
+        status_code=status_code,
+        outcome="pass",
+        detail="source coverage is available and schedule ownership is ready",
+    )
+
+
+def _source_refresh_result(
+    *,
+    source_key: str,
+    status_code: int | None,
+    outcome: str,
+    detail: str,
+) -> EndpointResult:
+    return EndpointResult(
+        key=f"source_refresh:{source_key}",
+        path=(
+            "/api/knowledge/status#source_coverage"
+            f"[{source_key}],/api/knowledge/schedules#items[{source_key}]"
+        ),
+        status_code=status_code,
+        outcome=outcome,
+        required=True,
+        detail=detail,
+    )
+
+
+def _source_coverage_by_key(payload: Any) -> dict[str, dict[str, Any]] | None:
+    if not isinstance(payload, dict):
+        return None
+    raw_coverage = payload.get("source_coverage")
+    if not isinstance(raw_coverage, list):
+        return None
+    coverage: dict[str, dict[str, Any]] = {}
+    for item in raw_coverage:
+        if not isinstance(item, dict):
+            continue
+        key = _string_value(item.get("key"))
+        if key:
+            coverage[key] = item
+    return coverage
+
+
+def _schedule_items_by_source(payload: Any) -> dict[str, tuple[dict[str, Any], ...]] | None:
+    if not isinstance(payload, dict):
+        return None
+    raw_items = payload.get("items")
+    if not isinstance(raw_items, list):
+        return None
+    items_by_source: dict[str, list[dict[str, Any]]] = {}
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        source_keys = item.get("source_keys")
+        if not isinstance(source_keys, list):
+            continue
+        for source_key in source_keys:
+            key = _string_value(source_key)
+            if key:
+                items_by_source.setdefault(key, []).append(item)
+    return {key: tuple(items) for key, items in items_by_source.items()}
+
+
+def _schedule_item_is_neura_controlled(item: dict[str, Any]) -> bool:
+    if item.get("enabled") is not True:
+        return False
+    if _string_value(item.get("authority_status")) != "neura_controlled":
+        return False
+    if _string_value(item.get("ownership_status")) not in {"matched", "neura_only"}:
+        return False
+    control_status = _string_value(item.get("control_status"))
+    if control_status not in {"controllable", "not_enabled"}:
+        return False
+    if _int_value(item.get("automation_match_count")) < 1:
+        return False
+    if control_status == "controllable":
+        return _string_value(item.get("control_key")) is not None
+    detail = _string_value(item.get("detail"))
+    if detail is None:
+        return False
+    detail = detail.lower()
+    return "controls are currently off" in detail
+
+
 def _is_sensitive_key(key: str) -> bool:
     if key in _SENSITIVE_KEYS:
         return True
@@ -387,6 +651,18 @@ def _normalize_required(required: set[str], *, require_all: bool) -> set[str]:
         if item not in _REQUIRE_ALIASES:
             raise ValueError(f"Unknown endpoint requirement: {item}")
         normalized.add(_REQUIRE_ALIASES[item])
+    return normalized
+
+
+def _normalize_source_refresh_sources(required_sources: set[str]) -> set[str]:
+    normalized: set[str] = set()
+    for item in required_sources:
+        source = item.strip().lower()
+        if source == "all":
+            return set(_SOURCE_REFRESH_KEYS)
+        if source not in _SOURCE_REFRESH_KEYS:
+            raise ValueError(f"Unknown source-refresh requirement: {item}")
+        normalized.add(source)
     return normalized
 
 
@@ -413,6 +689,21 @@ def _looks_disabled(payload: Any) -> bool:
 
 def _markdown_cell(value: str) -> str:
     return value.replace("|", "\\|").replace("\n", " ")[:180]
+
+
+def _string_value(value: Any) -> str | None:
+    if isinstance(value, str):
+        stripped = value.strip()
+        return stripped or None
+    return None
+
+
+def _int_value(value: Any) -> int:
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value
+    return 0
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
@@ -443,6 +734,18 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         "--require-all",
         action="store_true",
         help="Require every checked endpoint to return 200.",
+    )
+    parser.add_argument(
+        "--require-source-refresh",
+        action="append",
+        default=[],
+        choices=sorted([*_SOURCE_REFRESH_KEYS, "all"]),
+        metavar="SOURCE",
+        help=(
+            "Source key that must have ready source coverage and a Neura-controlled "
+            "schedule ownership item before mutable source refresh activation. "
+            "Repeatable; use 'all' for every known source row."
+        ),
     )
     parser.add_argument(
         "--timeout",
@@ -478,6 +781,7 @@ def main(argv: list[str] | None = None) -> int:
                 client,
                 base_url=base_url,
                 required=set(args.require),
+                required_source_refresh=set(args.require_source_refresh),
                 require_all=args.require_all,
             )
     except ValueError as exc:

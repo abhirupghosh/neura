@@ -38,6 +38,67 @@ def _ok_payload() -> dict[str, object]:
     }
 
 
+def _status_payload(
+    *,
+    source_key: str = "github",
+    ingest_status: str = "ready",
+    knowledge_status: str = "ready",
+    managed_automation_count: int = 1,
+) -> dict[str, object]:
+    return {
+        **_ok_payload(),
+        "source_coverage": [
+            {
+                "key": source_key,
+                "label": "GitHub pull requests",
+                "scope": "organization",
+                "ingest_status": ingest_status,
+                "knowledge_status": knowledge_status,
+                "managed_automation_count": managed_automation_count,
+                "managed_automation_names": ["Pull request refresh"],
+                "signals": ["pull requests"],
+                "detail": "Pull request activity links review discussions to Neura knowledge.",
+            }
+        ],
+    }
+
+
+def _schedules_payload(
+    *,
+    source_key: str = "github",
+    authority_status: str = "neura_controlled",
+    ownership_status: str = "matched",
+    control_status: str = "not_enabled",
+    automation_match_count: int = 1,
+    control_key: str | None = None,
+    enabled: bool = True,
+    detail: str = "Matched to one Neura automation; controls are currently off.",
+) -> dict[str, object]:
+    return {
+        "enabled": True,
+        "status": "ready",
+        "summary": {"total": 1},
+        "items": [
+            {
+                "key": "pull-request-refresh",
+                "name": "Pull request refresh",
+                "scope": "organization",
+                "source_keys": [source_key],
+                "source_labels": ["GitHub pull requests"],
+                "schedule": "0 7 * * *",
+                "enabled": enabled,
+                "ownership_status": ownership_status,
+                "authority_status": authority_status,
+                "control_status": control_status,
+                "control_key": control_key,
+                "automation_match_count": automation_match_count,
+                "detail": detail,
+            }
+        ],
+        "unavailable": [],
+    }
+
+
 def test_scan_payload_blocks_raw_ids_and_implementation_terms() -> None:
     findings = checker.scan_payload_for_unsafe_metadata(
         {
@@ -216,3 +277,202 @@ def test_render_markdown_does_not_include_token() -> None:
     markdown = checker.render_markdown(report)
     assert "secret-token" not in markdown
     assert "https://neura.example" in markdown
+
+
+def test_source_refresh_requirement_uses_read_only_status_metadata() -> None:
+    seen_methods: list[str] = []
+    seen_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_methods.append(request.method)
+        seen_paths.append(request.url.path)
+        if request.method != "GET":
+            return httpx.Response(500, json={"detail": "unexpected mutation"})
+        if request.url.path == "/api/knowledge/status":
+            return httpx.Response(200, json=_status_payload())
+        if request.url.path == "/api/knowledge/schedules":
+            return httpx.Response(200, json=_schedules_payload())
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh={"github"},
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh:github")
+    assert report.ok is True
+    assert result.required is True
+    assert result.outcome == "pass"
+    assert result.path == (
+        "/api/knowledge/status#source_coverage[github],/api/knowledge/schedules#items[github]"
+    )
+    assert set(seen_methods) == {"GET"}
+    assert "/api/knowledge/status" in seen_paths
+    assert all("refresh" not in path for path in seen_paths)
+    assert "source_refresh:github" in report.required
+
+
+def test_source_refresh_requirement_fails_without_neura_automation_row() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/status":
+            return httpx.Response(200, json=_status_payload())
+        if request.url.path == "/api/knowledge/schedules":
+            return httpx.Response(200, json={**_schedules_payload(), "items": []})
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh={"github"},
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh:github")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "no Neura-controlled schedule item covers this source"
+
+
+def test_source_refresh_requirement_fails_for_paused_schedule_item() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/status":
+            return httpx.Response(200, json=_status_payload())
+        if request.url.path == "/api/knowledge/schedules":
+            return httpx.Response(200, json=_schedules_payload(enabled=False))
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh={"github"},
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh:github")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "no Neura-controlled schedule item covers this source"
+
+
+def test_source_refresh_requirement_fails_for_pending_schedule_handoff() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/status":
+            return httpx.Response(200, json=_status_payload())
+        if request.url.path == "/api/knowledge/schedules":
+            return httpx.Response(
+                200,
+                json=_schedules_payload(
+                    detail="Adopted into Neura; execution handoff is pending.",
+                ),
+            )
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh={"github"},
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh:github")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "no Neura-controlled schedule item covers this source"
+
+
+def test_source_refresh_requirement_fails_for_unknown_not_enabled_reason() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/status":
+            return httpx.Response(200, json=_status_payload())
+        if request.url.path == "/api/knowledge/schedules":
+            return httpx.Response(
+                200,
+                json=_schedules_payload(
+                    detail="Matched to one Neura automation.",
+                ),
+            )
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh={"github"},
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh:github")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "no Neura-controlled schedule item covers this source"
+
+
+def test_source_refresh_requirement_accepts_controllable_schedule_item() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/status":
+            return httpx.Response(200, json=_status_payload())
+        if request.url.path == "/api/knowledge/schedules":
+            return httpx.Response(
+                200,
+                json=_schedules_payload(
+                    control_status="controllable",
+                    control_key="pull-request-refresh",
+                    detail="Matched to one Neura automation; schedule control can target this row.",
+                ),
+            )
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh={"github"},
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh:github")
+    assert report.ok is True
+    assert result.outcome == "pass"
+
+
+def test_source_refresh_requirement_fails_when_source_coverage_is_disabled() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/status":
+            return httpx.Response(
+                200,
+                json=_status_payload(
+                    ingest_status="disabled",
+                    knowledge_status="disabled",
+                ),
+            )
+        if request.url.path == "/api/knowledge/schedules":
+            return httpx.Response(200, json=_schedules_payload())
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh={"github"},
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh:github")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "source coverage is not available: ingest=disabled, knowledge=disabled"
+
+
+def test_source_refresh_requirement_all_normalizes_known_source_rows() -> None:
+    sources = checker._normalize_source_refresh_sources({"all"})
+
+    assert sources == {
+        "briefs",
+        "calendar",
+        "circleback",
+        "github",
+        "knowledge",
+        "linear",
+        "notion",
+        "operations",
+        "slack",
+    }

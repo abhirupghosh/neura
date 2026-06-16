@@ -177,6 +177,7 @@ Expected observation:
 - `status`, `sources`, `activity`, `review`, `conversations`, `reasoning`, and `briefs` pass after read-only controls are enabled.
 - `schedules` and `memory_credentials` may report disabled until their flags are enabled.
 - The report fails if an endpoint leaks raw automation/run ids, local paths, secrets, backing implementation names, or other blocked metadata.
+- Source-refresh activation checks are opt-in and should be required only after source/schedule visibility and Neura-owned schedule rows are present.
 
 ### 2. Memory Readiness
 
@@ -292,6 +293,25 @@ Create or verify Neura-owned `source_refresh` automation rows:
 - `inputs.project_id`: required for bounded project refresh.
 - `inputs.repo_full_name`, `max_repos`, `max_bindings`, `max_pages`, and `max_conversations`: set to the smallest safe scope.
 
+Before enabling mutable source refresh, require each planned source in the read-only preflight:
+
+```bash
+NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
+  uv run python scripts/check-unified-intelligence-readiness.py \
+  --require schedules \
+  --require-source-refresh github \
+  --require-source-refresh linear \
+  --require-source-refresh notion \
+  --require-source-refresh slack
+```
+
+Expected observation:
+
+- Each `source_refresh:<key>` check passes only when the source has available source coverage and a Neura-controlled schedule ownership item.
+- The preflight uses only read-only status and schedule metadata; it does not enqueue source refreshes.
+- The preflight does not expose or inspect raw automation internals; operators still need to review the `source_refresh` kind, `kind_version`, and bounded inputs before enabling the flag.
+- If a source is still observed-only, adoption-pending, ambiguous, disabled, or missing ownership metadata, keep `NEURA_SLACK_SOURCE_REFRESH_ENABLED=false`.
+
 Expected source-refresh behavior:
 
 - GitHub refresh requires explicit project scope and bounded repo fanout.
@@ -306,6 +326,7 @@ Verify queueing:
 /neura refresh source:github
 /neura refresh source:linear
 /neura refresh source:notion
+/neura refresh source:slack
 ```
 
 Expected observation:
@@ -397,7 +418,11 @@ Run the read-only activation preflight after enabling each rollout phase:
 NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
   uv run python scripts/check-unified-intelligence-readiness.py \
   --require schedules \
-  --require memory-credentials
+  --require memory-credentials \
+  --require-source-refresh github \
+  --require-source-refresh linear \
+  --require-source-refresh notion \
+  --require-source-refresh slack
 ```
 
 Production checks:
