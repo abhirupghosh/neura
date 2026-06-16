@@ -53,6 +53,14 @@ class TestQueryStrings:
         assert "$teamId: ID!" in q
         assert "$projectId: ID!" in q
 
+    def test_build_issues_query_can_omit_description(self) -> None:
+        q = build_issues_query(team_id=True, project_id=True, include_description=False)
+        assert "$teamId: ID!" in q
+        assert "$projectId: ID!" in q
+        assert "description" not in q
+        assert "identifier" in q
+        assert "title" in q
+
     def test_project_detail_query_uses_string_variable(self) -> None:
         assert "$projectId: String!" in PROJECT_DETAIL_QUERY
 

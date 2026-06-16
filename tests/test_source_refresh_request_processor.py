@@ -174,11 +174,13 @@ class _FakeLinearSync:
         project: dict[str, Any],
         client: _FakeLinearClient,
         bindings: list[tuple[str, str]] | None = None,
+        include_issue_descriptions: bool = True,
     ) -> int:
         self.calls.append(
             {
                 "project": project,
                 "bindings": bindings,
+                "include_issue_descriptions": include_issue_descriptions,
                 "client_closed": client.closed,
             }
         )
@@ -322,6 +324,7 @@ async def test_processor_syncs_bounded_linear_project_binding() -> None:
         {
             "project": {"project_id": "project-1"},
             "bindings": [("linear-project-1", "team-1")],
+            "include_issue_descriptions": False,
             "client_closed": False,
         }
     ]
@@ -338,6 +341,7 @@ async def test_processor_syncs_bounded_linear_project_binding() -> None:
         "requested_binding_count": 1,
         "synced_issues": 5,
         "data_classification": "metadata_only",
+        "issue_descriptions_persisted": False,
     }
     assert store.failed == []
 

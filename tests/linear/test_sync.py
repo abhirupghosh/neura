@@ -125,6 +125,94 @@ class TestSyncProject:
         assert "$projectId: ID!" in str(captured["query"])
         assert captured["variables"] == {"first": 50, "teamId": "t1", "projectId": "lp1"}
 
+    async def test_default_sync_persists_issue_description(
+        self,
+        sync_service: LinearSyncService,
+        issue_repo: AsyncMock,
+    ) -> None:
+        client = AsyncMock()
+        client.get_teams.return_value = []
+        client.get_workflow_states.return_value = []
+
+        async def _paginate(*args, **kwargs):
+            yield [
+                {
+                    "id": "i1",
+                    "identifier": "ENG-1",
+                    "title": "Issue 1",
+                    "description": "Raw issue body",
+                    "state": {"id": "s1"},
+                    "assignee": {"id": "u1", "name": "Alice"},
+                    "team": {"id": "t1"},
+                    "project": {"id": "lp1"},
+                    "labels": {"nodes": []},
+                    "url": "https://linear.app/ENG-1",
+                    "sortOrder": 1.0,
+                    "priority": 2,
+                }
+            ]
+
+        client.paginate = _paginate
+
+        count = await sync_service.sync_project(
+            project={
+                "project_id": "p1",
+                "linear_team_id": "t1",
+                "linear_project_id": "lp1",
+            },
+            client=client,
+        )
+
+        assert count == 1
+        assert issue_repo.upsert.await_args.kwargs["description"] == "Raw issue body"
+
+    async def test_metadata_only_sync_omits_issue_description_query_and_upsert(
+        self,
+        sync_service: LinearSyncService,
+        issue_repo: AsyncMock,
+    ) -> None:
+        client = AsyncMock()
+        client.get_teams.return_value = []
+        client.get_workflow_states.return_value = []
+        captured: dict[str, object] = {}
+
+        async def _paginate(query: str, variables: dict[str, object], **kwargs):
+            captured["query"] = query
+            captured["variables"] = variables
+            yield [
+                {
+                    "id": "i1",
+                    "identifier": "ENG-1",
+                    "title": "Issue 1",
+                    "description": "Should not be persisted",
+                    "state": {"id": "s1"},
+                    "assignee": {"id": "u1", "name": "Alice"},
+                    "team": {"id": "t1"},
+                    "project": {"id": "lp1"},
+                    "labels": {"nodes": []},
+                    "url": "https://linear.app/ENG-1",
+                    "sortOrder": 1.0,
+                    "priority": 2,
+                }
+            ]
+
+        client.paginate = _paginate
+
+        count = await sync_service.sync_project(
+            project={
+                "project_id": "p1",
+                "linear_team_id": "t1",
+                "linear_project_id": "lp1",
+            },
+            client=client,
+            include_issue_descriptions=False,
+        )
+
+        assert count == 1
+        assert "description" not in str(captured["query"])
+        assert captured["variables"] == {"first": 50, "teamId": "t1", "projectId": "lp1"}
+        assert "description" not in issue_repo.upsert.await_args.kwargs
+
     async def test_handles_empty_issues(
         self,
         sync_service: LinearSyncService,

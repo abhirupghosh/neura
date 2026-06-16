@@ -279,6 +279,7 @@ class SourceRefreshRequestProcessor:
                 project={"project_id": scope.project_id},
                 client=client,
                 bindings=[(cfg.linear_project_id, cfg.linear_team_id) for cfg in cfgs],
+                include_issue_descriptions=False,
             )
         finally:
             close = getattr(client, "close", None)
@@ -293,6 +294,7 @@ class SourceRefreshRequestProcessor:
             "requested_binding_count": len(cfgs),
             "synced_issues": int(synced_issues or 0),
             "data_classification": "metadata_only",
+            "issue_descriptions_persisted": False,
         }
 
 
