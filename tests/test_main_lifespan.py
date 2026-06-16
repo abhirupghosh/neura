@@ -199,6 +199,92 @@ def test_slack_flow_context_exposes_control_plane_dependencies() -> None:
     )
 
 
+def test_slack_event_router_scopes_control_plane_to_control_flow() -> None:
+    """The live Slack callback gives control deps only to SlackControlFlow."""
+    from neura.events.normalized import NormalizedEvent
+    from neura.flows.base import FlowResult
+    from neura.main import _execute_slack_event
+
+    class RecordingFlow:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.contexts: list[dict[str, object]] = []
+
+        async def execute(
+            self,
+            event: NormalizedEvent,
+            context: dict[str, object],
+        ) -> FlowResult:
+            self.contexts.append(context)
+            return FlowResult(success=True, output="", duration_seconds=0.0)
+
+    event = NormalizedEvent(
+        source="slack",
+        event_type="message",
+        action="message",
+        payload={"text": "status"},
+    )
+    base_attrs = {
+        "slack_client": object(),
+        "conversation_repo": object(),
+        "project_integration_repo": object(),
+        "artifact_repo": object(),
+        "mcp_manager": object(),
+        "llm_usage_repo": object(),
+        "graph_grounding_service": object(),
+        "user_repo": object(),
+        "ingest_event_repo": None,
+        "automation_repo": object(),
+        "automation_run_repo": object(),
+        "queue_manager": object(),
+        "todo_repo": object(),
+        "user_identity_link_repo": object(),
+    }
+    control_attrs = {
+        "mcp_configs": object(),
+        "memory_query_service": object(),
+        "memory_runtime_status": object(),
+        "memory_mcp_credentials_repo": object(),
+        "slack_control_event_repo": object(),
+        "db_pool": None,
+        "meeting_preferences_repo": object(),
+        "github_pr_repo": object(),
+        "github_pr_comment_repo": object(),
+        "linear_issue_repo": object(),
+        "project_repo": object(),
+        "project_member_repo": object(),
+        "database_view_repo": object(),
+    }
+
+    control_flow = RecordingFlow("slack-control")
+    ctx = SimpleNamespace(
+        **base_attrs,
+        **control_attrs,
+        event_router=SimpleNamespace(route=lambda _: control_flow),
+    )
+    asyncio.run(_execute_slack_event(ctx, event))
+
+    assert len(control_flow.contexts) == 1
+    control_context = control_flow.contexts[0]
+    assert control_context["memory_query_service"] is control_attrs["memory_query_service"]
+    assert control_context["slack_control_event_repo"] is control_attrs["slack_control_event_repo"]
+    assert (
+        control_context["meeting_preferences_repository"]
+        is control_attrs["meeting_preferences_repo"]
+    )
+
+    ordinary_flow = RecordingFlow("slack-mention")
+    ctx.event_router = SimpleNamespace(route=lambda _: ordinary_flow)
+    asyncio.run(_execute_slack_event(ctx, event))
+
+    assert len(ordinary_flow.contexts) == 1
+    ordinary_context = ordinary_flow.contexts[0]
+    assert ordinary_context["slack_client"] is base_attrs["slack_client"]
+    assert "memory_query_service" not in ordinary_context
+    assert "slack_control_event_repo" not in ordinary_context
+    assert "meeting_preferences_repository" not in ordinary_context
+
+
 # ---------------------------------------------------------------------------
 # NEURA-562: NEURA_SKIP_DB_LIFESPAN regression coverage
 # ---------------------------------------------------------------------------

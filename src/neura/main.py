@@ -237,6 +237,42 @@ def _slack_flow_context(ctx: Any, *, include_control_plane: bool = False) -> dic
     }
 
 
+async def _execute_slack_event(ctx: Any, event: object) -> None:
+    """Route one normalized Slack event through the live flow system."""
+    from neura.flows.base import NormalizedEvent
+
+    if not isinstance(event, NormalizedEvent):
+        logger.warning("slack.unexpected_event_type", type=type(event).__name__)
+        return
+
+    flow = ctx.event_router.route(event)
+    if flow is None:
+        _schedule_slack_ingest_event(ctx, event)
+        logger.info("slack.no_matching_flow", event_type=event.event_type)
+        return
+
+    if flow.name == "slack-control":
+        flow_context = _slack_flow_context(ctx, include_control_plane=True)
+        result = await flow.execute(event, flow_context)
+        logger.info(
+            "slack.flow_executed",
+            flow=flow.name,
+            success=result.success,
+            duration=result.duration_seconds,
+        )
+        return
+
+    _schedule_slack_ingest_event(ctx, event)
+    flow_context = _slack_flow_context(ctx)
+    result = await flow.execute(event, flow_context)
+    logger.info(
+        "slack.flow_executed",
+        flow=flow.name,
+        success=result.success,
+        duration=result.duration_seconds,
+    )
+
+
 def create_app() -> FastAPI:
     """Build the FastAPI application with security middleware.
 
@@ -438,38 +474,7 @@ def create_app() -> FastAPI:
     # DB pool is connected and workspace tokens have been loaded.
     async def _on_slack_event(event: object, context: dict) -> None:
         """Route Slack events through the flow system."""
-        from neura.flows.base import NormalizedEvent
-
-        if not isinstance(event, NormalizedEvent):
-            logger.warning("slack.unexpected_event_type", type=type(event).__name__)
-            return
-
-        flow = ctx.event_router.route(event)
-        if flow is None:
-            _schedule_slack_ingest_event(ctx, event)
-            logger.info("slack.no_matching_flow", event_type=event.event_type)
-            return
-
-        if flow.name == "slack-control":
-            flow_context = _slack_flow_context(ctx, include_control_plane=True)
-            result = await flow.execute(event, flow_context)
-            logger.info(
-                "slack.flow_executed",
-                flow=flow.name,
-                success=result.success,
-                duration=result.duration_seconds,
-            )
-            return
-
-        _schedule_slack_ingest_event(ctx, event)
-        flow_context = _slack_flow_context(ctx)
-        result = await flow.execute(event, flow_context)
-        logger.info(
-            "slack.flow_executed",
-            flow=flow.name,
-            success=result.success,
-            duration=result.duration_seconds,
-        )
+        await _execute_slack_event(ctx, event)
 
     async def _on_slack_reaction(event: dict, context: dict) -> None:
         """Record Slack thumbs reactions against persisted chat responses."""

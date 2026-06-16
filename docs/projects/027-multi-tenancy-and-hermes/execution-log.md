@@ -824,7 +824,8 @@ The first slice should prove the integration shape without duplicating source in
 - Runtime behavior remains gated by existing Neura intelligence, Slack, source, automation, and memory flags plus strict command parsing; free-form Slack chat fallback is unchanged.
 - The change does not add new commands, execute jobs by default, read source payloads, or surface provider/runtime implementation names.
 - GitNexus impact was LOW for `create_app`, `_on_slack_event`, and `SlackControlFlow`; direct blast radius is limited to the live Slack event routing path.
-- Validation passed before review: targeted Ruff check, main lifespan regression (`13 passed`), Slack control-flow suite (`69 passed`), interface-copy guard (`2 passed`), and whitespace check.
+- Boyle review passed with no findings and noted one residual route-level test gap. The follow-up extraction made the Slack callback delegate to a directly testable `_execute_slack_event` helper and added coverage that `slack-control` receives control-plane dependencies while ordinary Slack flows receive only base context.
+- Validation passed before and after review hardening: targeted Ruff check, main lifespan regression (`14 passed` after hardening), Slack control-flow suite (`69 passed`), interface-copy guard (`2 passed`), docs index check, and whitespace check.
 
 ## Review Gate
 
@@ -884,7 +885,7 @@ Parallel subagent review is required before PR:
 - Source Coverage Parity review completed by Euler and Raman. Euler's findings on Calendar source aliasing, generic meeting schedule overclaiming, and covered-source readiness downgrades were addressed; Raman follow-up and final alias hardening review passed with no findings.
 - Slack Data Control Map review completed by Helmholtz. Initial effective-gate and copy-coverage findings were addressed; final follow-up review passed with no findings.
 - Web Data Control Map review completed by Maxwell. Initial memory-access status and schedule-copy findings were addressed before follow-up review.
-- Slack Live Control Context Bridge review completed by Boyle with no findings. Residual test gap is limited to the nested callback branch not being directly unit-tested; the helper contract and adjacent live-flow suites passed.
+- Slack Live Control Context Bridge review completed by Boyle and Feynman with no findings. Boyle's route-level test-gap note was addressed by extracting the live event body into a directly tested helper before Feynman's final review.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.
