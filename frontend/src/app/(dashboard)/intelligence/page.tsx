@@ -373,6 +373,14 @@ export default function IntelligencePage() {
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(360px,0.75fr)]">
         <DataMapPanel
           surfaces={statusQuery.data?.data_surfaces ?? []}
+          status={statusQuery.data}
+          memoryAccess={
+            memoryCredentialControlState.status === "ready"
+              ? memoryCredentialControlState.result
+              : memoryCredentialsQuery.data
+          }
+          memoryAccessError={memoryCredentialsQuery.error}
+          memoryAccessLoading={memoryCredentialsQuery.isLoading}
           isLoading={statusQuery.isLoading}
           error={statusQuery.error}
         />
@@ -1258,13 +1266,28 @@ function BriefActivityTable({
 
 function DataMapPanel({
   surfaces,
+  status,
+  memoryAccess,
+  memoryAccessError,
+  memoryAccessLoading,
   isLoading,
   error,
 }: {
   surfaces: DataSurfaceResponse[];
+  status?: KnowledgeStatusResponse;
+  memoryAccess?: MemoryCredentialStatusResponse;
+  memoryAccessError: unknown;
+  memoryAccessLoading: boolean;
   isLoading: boolean;
   error: unknown;
 }) {
+  const controlItems = dataControlStatusItems({
+    status,
+    memoryAccess,
+    memoryAccessError,
+    memoryAccessLoading,
+  });
+
   return (
     <section className="rounded-md border bg-card" data-testid="data-map-panel">
       <PanelHeader
@@ -1277,37 +1300,64 @@ function DataMapPanel({
       ) : error ? (
         <PanelError message={errorMessage(error)} />
       ) : surfaces.length ? (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Surface</TableHead>
-              <TableHead>Scope</TableHead>
-              <TableHead>Records</TableHead>
-              <TableHead>Controls</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {surfaces.map((surface) => (
-              <TableRow key={surface.key}>
-                <TableCell className="whitespace-normal">
-                  <div className="font-medium">{surface.label}</div>
-                  <div className="text-xs text-muted-foreground">
-                    {compactList(surface.receives)}
+        <>
+          <div
+            className="border-b px-4 py-3"
+            data-testid="data-control-status-map"
+          >
+            <div className="mb-2 text-xs font-medium text-muted-foreground">
+              Control Status
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {controlItems.map((item) => (
+                <div
+                  key={item.key}
+                  className="flex min-w-0 items-center justify-between gap-3 rounded-md bg-muted/40 px-3 py-2"
+                  data-testid={`data-control-${item.key}`}
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium">{item.label}</div>
+                    <div className="truncate text-xs text-muted-foreground">
+                      {item.detail}
+                    </div>
                   </div>
-                </TableCell>
-                <TableCell>
-                  <StatusBadge status={surface.scope} dot />
-                </TableCell>
-                <TableCell className="whitespace-normal text-sm">
-                  {compactList(surface.records)}
-                </TableCell>
-                <TableCell className="whitespace-normal text-sm">
-                  {compactList(surface.controls)}
-                </TableCell>
+                  <StatusBadge status={item.status} dot />
+                </div>
+              ))}
+            </div>
+          </div>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Surface</TableHead>
+                <TableHead>Scope</TableHead>
+                <TableHead>Records</TableHead>
+                <TableHead>Controls</TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+            </TableHeader>
+            <TableBody>
+              {surfaces.map((surface) => (
+                <TableRow key={surface.key}>
+                  <TableCell className="whitespace-normal">
+                    <div className="font-medium">{surface.label}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {compactList(surface.receives)}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    <StatusBadge status={surface.scope} dot />
+                  </TableCell>
+                  <TableCell className="whitespace-normal text-sm">
+                    {compactList(surface.records)}
+                  </TableCell>
+                  <TableCell className="whitespace-normal text-sm">
+                    {compactList(surface.controls)}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </>
       ) : (
         <div className="p-4 text-sm text-muted-foreground">
           No data-map metadata is visible.
@@ -1610,6 +1660,105 @@ function compactList(items: string[]): string {
   const visible = items.slice(0, 2).join(", ");
   const remaining = items.length - 2;
   return remaining > 0 ? `${visible}, +${remaining}` : visible;
+}
+
+type DataControlStatusItem = {
+  key: string;
+  label: string;
+  status: CapabilityStatus;
+  detail: string;
+};
+
+function dataControlStatusItems({
+  status,
+  memoryAccess,
+  memoryAccessError,
+  memoryAccessLoading,
+}: {
+  status: KnowledgeStatusResponse | undefined;
+  memoryAccess?: MemoryCredentialStatusResponse;
+  memoryAccessError: unknown;
+  memoryAccessLoading: boolean;
+}): DataControlStatusItem[] {
+  const flags = status?.flags ?? {};
+  const automationsEnabled = flags.automations === true;
+  const memoryAnswersEnabled = flags.memory_query === true;
+  const memoryAccessStatus = dataMemoryAccessStatus({
+    enabled: flags.memory_credentials === true,
+    status: memoryAccess,
+    error: memoryAccessError,
+    isLoading: memoryAccessLoading,
+  });
+  return [
+    {
+      key: "source_refresh",
+      label: "Source refresh",
+      status:
+        automationsEnabled && flags.source_refresh === true ? "ready" : "disabled",
+      detail: "Source events",
+    },
+    {
+      key: "memory_answers",
+      label: "Memory answers",
+      status: memoryAnswersEnabled
+        ? (memoryCapabilityStatus(status) ?? "not_configured")
+        : "disabled",
+      detail: "User memory",
+    },
+    {
+      key: "memory_access",
+      label: "Memory access",
+      status: memoryAccessStatus.status,
+      detail: memoryAccessStatus.detail,
+    },
+    {
+      key: "automation_control",
+      label: "Automation control",
+      status:
+        automationsEnabled && flags.automation_control === true
+          ? "ready"
+          : "disabled",
+      detail: "Managed runs",
+    },
+    {
+      key: "schedule_map",
+      label: "Schedule map",
+      status: flags.schedule_reconciliation === true ? "available" : "disabled",
+      detail: "Schedule visibility",
+    },
+  ];
+}
+
+function dataMemoryAccessStatus({
+  enabled,
+  status,
+  error,
+  isLoading,
+}: {
+  enabled: boolean;
+  status?: MemoryCredentialStatusResponse;
+  error: unknown;
+  isLoading: boolean;
+}): Pick<DataControlStatusItem, "status" | "detail"> {
+  if (!enabled) {
+    return { status: "disabled", detail: "Stored access metadata" };
+  }
+  if (error) {
+    return { status: "disabled", detail: "Access status unavailable" };
+  }
+  if (isLoading) {
+    return { status: "available", detail: "Checking access metadata" };
+  }
+  if (!status) {
+    return { status: "not_configured", detail: "No access metadata" };
+  }
+  if (status.configured && !status.revoked) {
+    return { status: "ready", detail: "Stored access configured" };
+  }
+  if (status.revoked) {
+    return { status: "disabled", detail: "Stored access revoked" };
+  }
+  return { status: "not_configured", detail: "Stored access not configured" };
 }
 
 function conversationKindLabel(item: ConversationActivityItemResponse): string {

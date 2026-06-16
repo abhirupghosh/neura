@@ -805,6 +805,17 @@ The first slice should prove the integration shape without duplicating source in
 - Review fixes made source refresh and automation control use the same effective automation-runtime gate as the executable Slack commands, and added regression coverage for admin-template hiding plus the runtime-off case.
 - Validation passed before review and after review fixes: targeted Ruff format/check and focused Slack control plus interface-copy guard tests (`71 passed`).
 
+## Web Data Control Map Slice
+
+- Extended the `/intelligence` Data Map from a storage-boundary table into the same Neura-native control-status map exposed in Slack.
+- The web Data Map now reports source refresh, memory answers, memory access, automation control, and schedule-map readiness from existing Neura status flags and capability metadata.
+- Source refresh and automation control use the effective automation-runtime gate, so they show disabled when the runtime is off even if the narrower control flags are enabled. Memory answers remain user-scoped through the memory capability status.
+- Memory access now derives from the same credential metadata request used by the Memory Access panel, so endpoint failures and admin-denied states do not overclaim available stored access.
+- The output stays metadata-only and does not list raw automation ids, schedule keys, run ids, source identifiers, prompts, local paths, secrets, scheduled-work implementation names, or provider/runtime implementation names.
+- GitNexus impact was LOW for `DataMapPanel` and `IntelligencePage`; `DataMapPanel` only feeds `IntelligencePage`, and `IntelligencePage` has no upstream callers in the graph.
+- Maxwell review found two issues: memory access status was initially flag-only and could contradict credential metadata errors, and the schedule-map detail used implementation-facing cron copy. Both were fixed before commit.
+- Validation passed before review and after review fixes: frontend lint for the touched Intelligence files, focused `/intelligence` Vitest coverage (`23 passed` after fixes), interface-copy guard (`2 passed`), docs index check, and whitespace check.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -862,6 +873,7 @@ Parallel subagent review is required before PR:
 - Interface Copy Guard review completed by Anscombe. Initial whole-file sanitizer allowlist, backend-root coverage, line-number brittleness, and runtime asset-type findings were addressed; final follow-up review passed with no findings.
 - Source Coverage Parity review completed by Euler and Raman. Euler's findings on Calendar source aliasing, generic meeting schedule overclaiming, and covered-source readiness downgrades were addressed; Raman follow-up and final alias hardening review passed with no findings.
 - Slack Data Control Map review completed by Helmholtz. Initial effective-gate and copy-coverage findings were addressed; final follow-up review passed with no findings.
+- Web Data Control Map review completed by Maxwell. Initial memory-access status and schedule-copy findings were addressed before follow-up review.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

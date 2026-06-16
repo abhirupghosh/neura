@@ -561,6 +561,80 @@ describe("IntelligencePage", () => {
     expect(queryKnowledgeMemoryMock).not.toHaveBeenCalled();
   });
 
+  it("renders Neura data-control status in the data map", async () => {
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    const dataMapPanel = container.querySelector('[data-testid="data-map-panel"]');
+    expect(dataMapPanel?.textContent).toContain("Control Status");
+    expect(dataControlText(container, "source_refresh")).toContain("Source refresh");
+    expect(dataControlText(container, "source_refresh")).toContain("Ready");
+    expect(dataControlText(container, "memory_answers")).toContain("Memory answers");
+    expect(dataControlText(container, "memory_answers")).toContain("Disabled");
+    expect(dataControlText(container, "memory_access")).toContain("Memory access");
+    expect(dataControlText(container, "memory_access")).toContain("Disabled");
+    expect(dataControlText(container, "automation_control")).toContain(
+      "Automation control",
+    );
+    expect(dataControlText(container, "automation_control")).toContain("Ready");
+    expect(dataControlText(container, "schedule_map")).toContain("Schedule map");
+    expect(dataControlText(container, "schedule_map")).toContain("Available");
+    expect(dataMapPanel?.textContent).not.toContain("Hermes");
+    expect(dataMapPanel?.textContent).not.toContain("Gbrain");
+  });
+
+  it("gates data-map source and automation controls through the automation runtime", async () => {
+    mockStatusResponse({
+      ...statusResponse,
+      flags: {
+        ...statusResponse.flags,
+        automations: false,
+        automation_control: true,
+        memory_query: true,
+        schedule_reconciliation: false,
+        source_refresh: true,
+      },
+      capabilities: [...statusResponse.capabilities, memoryAnswersCapability],
+    });
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    expect(dataControlText(container, "source_refresh")).toContain("Disabled");
+    expect(dataControlText(container, "automation_control")).toContain("Disabled");
+    expect(dataControlText(container, "memory_answers")).toContain("Ready");
+    expect(dataControlText(container, "schedule_map")).toContain("Disabled");
+    expect(container.textContent).not.toContain("Hermes");
+    expect(container.textContent).not.toContain("Gbrain");
+  });
+
+  it("does not mark memory access available when access metadata fails", async () => {
+    mockStatusResponse(
+      {
+        ...statusResponse,
+        flags: { ...statusResponse.flags, memory_credentials: true },
+      },
+      undefined,
+      new KnowledgeApiError(403, "Hermes TOKEN /home/abhirup/private"),
+    );
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    expect(dataControlText(container, "memory_access")).toContain("Memory access");
+    expect(dataControlText(container, "memory_access")).toContain("Disabled");
+    expect(dataControlText(container, "memory_access")).toContain(
+      "Access status unavailable",
+    );
+    expect(container.textContent).toContain("Admin access required");
+    expect(container.textContent).not.toContain("Hermes");
+    expect(container.textContent).not.toContain("TOKEN");
+    expect(container.textContent).not.toContain("/home/abhirup");
+  });
+
   it("keeps memory ask disabled when the provider is not configured", async () => {
     mockStatusResponse({
       ...statusResponse,
@@ -702,6 +776,10 @@ describe("IntelligencePage", () => {
     expect(container.textContent).not.toContain("memory-client-abcdef");
     expect(container.textContent).not.toContain("secret-value");
     expect(container.textContent).not.toContain("token_url");
+    expect(dataControlText(container, "memory_access")).toContain("Ready");
+    expect(dataControlText(container, "memory_access")).toContain(
+      "Stored access configured",
+    );
 
     const revokeButton = buttonByText(container, "Revoke");
     expect(revokeButton).not.toBeNull();
@@ -1193,6 +1271,12 @@ function buttonByText(container: HTMLElement, label: string): HTMLButtonElement 
   );
 }
 
+function dataControlText(container: HTMLElement, key: string): string {
+  return (
+    container.querySelector(`[data-testid="data-control-${key}"]`)?.textContent ?? ""
+  );
+}
+
 function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(
     HTMLTextAreaElement.prototype,
@@ -1204,7 +1288,9 @@ function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
 
 function mockStatusResponse(
   status: typeof statusResponse,
-  memoryCredentials: typeof memoryCredentialStatusResponse = memoryCredentialStatusResponse,
+  memoryCredentials: typeof memoryCredentialStatusResponse | undefined =
+    memoryCredentialStatusResponse,
+  memoryCredentialsError: unknown = undefined,
 ) {
   useSWRMock.mockImplementation((key: unknown) => {
     if (key === null) {
@@ -1236,7 +1322,8 @@ function mockStatusResponse(
     }
     if (key === "knowledge-memory-credentials") {
       return {
-        data: memoryCredentials,
+        data: memoryCredentialsError ? undefined : memoryCredentials,
+        error: memoryCredentialsError,
         isLoading: false,
       } as ReturnType<typeof useSWR>;
     }
