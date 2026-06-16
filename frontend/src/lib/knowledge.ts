@@ -103,8 +103,6 @@ export interface SourceRefreshResponse {
     | "briefs"
     | "knowledge"
     | "operations";
-  automation_id: string | null;
-  run_id: string | null;
   enqueued: boolean | null;
 }
 
@@ -125,8 +123,7 @@ export type AutomationControlStatus =
 export interface AutomationControlResponse {
   status: AutomationControlStatus;
   action: AutomationControlAction;
-  automation_id: string;
-  run_id: string | null;
+  control_key: string | null;
   enqueued: boolean | null;
 }
 
@@ -254,7 +251,8 @@ export interface ScheduleOwnershipItemResponse {
   ownership_status: ScheduleOwnershipStatus;
   authority_status: ScheduleAuthorityStatus;
   control_status: ScheduleControlStatus;
-  neura_automation_ids: string[];
+  control_key: string | null;
+  automation_match_count: number;
   detail: string;
 }
 
@@ -390,12 +388,12 @@ export function refreshAllKnowledgeSources(): Promise<SourceRefreshAllResponse> 
   });
 }
 
-export function controlKnowledgeAutomation(
-  automationId: string,
+export function controlKnowledgeSchedule(
+  controlKey: string,
   action: AutomationControlAction,
 ): Promise<AutomationControlResponse> {
   return knowledgeFetch<AutomationControlResponse>(
-    `/automations/${encodeURIComponent(automationId)}/control`,
+    `/schedules/${encodeURIComponent(controlKey)}/control`,
     {
       method: "POST",
       body: JSON.stringify({ action }),

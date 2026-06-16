@@ -42,7 +42,10 @@ from neura.intelligence.memory_query import (
 )
 from neura.intelligence.reasoning_activity import build_reasoning_activity_snapshot
 from neura.intelligence.review_queue import build_review_queue_snapshot
-from neura.intelligence.schedule_reconciliation import build_schedule_reconciliation
+from neura.intelligence.schedule_reconciliation import (
+    ScheduleReconciliationSnapshot,
+    build_schedule_reconciliation,
+)
 from neura.intelligence.source_control import (
     SourceRefreshAllRequest,
     SourceRefreshRequest,
@@ -275,8 +278,6 @@ class SourceRefreshResponse(BaseModel):
         "knowledge",
         "operations",
     ]
-    automation_id: str | None = None
-    run_id: str | None = None
     enqueued: bool | None = None
 
 
@@ -298,8 +299,7 @@ class AutomationControlResponse(BaseModel):
         "unavailable",
     ]
     action: Literal["run"]
-    automation_id: str
-    run_id: str | None = None
+    control_key: str | None = None
     enqueued: bool | None = None
 
 
@@ -326,7 +326,8 @@ class ScheduleOwnershipItemResponse(BaseModel):
         "unavailable",
         "ambiguous",
     ]
-    neura_automation_ids: list[str]
+    control_key: str | None = None
+    automation_match_count: int
     detail: str
 
 
@@ -678,6 +679,70 @@ async def control_knowledge_automation(
     return _automation_control_response(result)
 
 
+@knowledge_router.post(
+    "/schedules/{schedule_key}/control",
+    response_model=AutomationControlResponse,
+)
+async def control_knowledge_schedule(
+    schedule_key: str,
+    body: AutomationControlRequestBody,
+    request: Request,
+) -> AutomationControlResponse:
+    """Run a visible Neura schedule through its public schedule key."""
+
+    settings = get_settings()
+    if not settings.NEURA_INTELLIGENCE_ENABLED:
+        raise HTTPException(status_code=503, detail="Schedule control is disabled")
+    if not (
+        settings.AUTOMATIONS_ENABLED
+        and settings.NEURA_SLACK_AUTOMATION_CONTROL_ENABLED
+        and settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED
+    ):
+        raise HTTPException(status_code=503, detail="Schedule controls are disabled")
+
+    user_id = get_current_user_id(request)
+    ctx = getattr(request.app.state, "ctx", None)
+    snapshot = await build_schedule_reconciliation(settings=settings, context=ctx)
+    control_key = _schedule_control_key(schedule_key)
+    automation_id = _automation_id_for_schedule_key(snapshot, schedule_key)
+    if automation_id is None:
+        await _record_web_control_event(
+            request,
+            actor_user_id=user_id,
+            intent="schedule_action",
+            action=body.action,
+            target_kind="schedule",
+            target_ref=control_key,
+            status=_control_event_status("not_found"),
+        )
+        return AutomationControlResponse(
+            status="not_found",
+            action=body.action,
+            control_key=control_key,
+            enqueued=None,
+        )
+
+    result = await execute_automation_control(
+        context=ctx,
+        request=AutomationControlRequest(
+            action=body.action,
+            automation_id=automation_id,
+            actor_user_id=user_id,
+            actor_role=_current_user_role(request),
+        ),
+    )
+    await _record_web_control_event(
+        request,
+        actor_user_id=user_id,
+        intent="schedule_action",
+        action=body.action,
+        target_kind="schedule",
+        target_ref=control_key,
+        status=_control_event_status(result.status),
+    )
+    return _automation_control_response(result, control_key=control_key)
+
+
 @knowledge_router.get("/schedules", response_model=KnowledgeScheduleReconciliationResponse)
 async def get_knowledge_schedules(request: Request) -> KnowledgeScheduleReconciliationResponse:
     """Return read-only schedule ownership reconciliation metadata."""
@@ -704,7 +769,8 @@ async def get_knowledge_schedules(request: Request) -> KnowledgeScheduleReconcil
                 ownership_status=item.ownership_status,
                 authority_status=item.authority_status,
                 control_status=item.control_status,
-                neura_automation_ids=list(item.neura_automation_ids),
+                control_key=_control_key_for_schedule_item(item),
+                automation_match_count=len(item.neura_automation_ids),
                 detail=item.detail,
             )
             for item in snapshot.items
@@ -1254,20 +1320,54 @@ def _source_refresh_response(result: SourceRefreshResult) -> SourceRefreshRespon
     return SourceRefreshResponse(
         status=result.status,
         source_key=result.source_key,
-        automation_id=result.automation_id,
-        run_id=result.run_id,
         enqueued=result.enqueued,
     )
 
 
-def _automation_control_response(result: AutomationControlResult) -> AutomationControlResponse:
+def _automation_control_response(
+    result: AutomationControlResult,
+    *,
+    control_key: str | None = None,
+) -> AutomationControlResponse:
     return AutomationControlResponse(
         status=result.status,
         action=result.action,
-        automation_id=result.automation_id,
-        run_id=result.run_id,
+        control_key=control_key,
         enqueued=result.enqueued,
     )
+
+
+def _control_key_for_schedule_item(item: object) -> str | None:
+    if getattr(item, "control_status", "") != "controllable":
+        return None
+    automation_ids = tuple(getattr(item, "neura_automation_ids", ()) or ())
+    if len(automation_ids) != 1:
+        return None
+    return _schedule_control_key(getattr(item, "key", ""))
+
+
+def _automation_id_for_schedule_key(
+    snapshot: ScheduleReconciliationSnapshot,
+    schedule_key: str,
+) -> str | None:
+    normalized_key = _schedule_control_key(schedule_key)
+    matches = tuple(
+        item for item in snapshot.items if _schedule_control_key(item.key) == normalized_key
+    )
+    if len(matches) != 1:
+        return None
+    item = matches[0]
+    if item.control_status != "controllable":
+        return None
+    automation_ids = tuple(item.neura_automation_ids or ())
+    if len(automation_ids) != 1:
+        return None
+    automation_id = str(automation_ids[0] or "")
+    return automation_id or None
+
+
+def _schedule_control_key(value: object) -> str:
+    return str(value or "").strip().lower()
 
 
 def _memory_query_response(result: MemoryQueryResult) -> MemoryQueryResponse:

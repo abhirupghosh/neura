@@ -7,7 +7,7 @@ import IntelligencePage, { unavailableMetadataMessage } from "./page";
 import {
   KnowledgeApiError,
   type MemoryCredentialStatusResponse,
-  controlKnowledgeAutomation,
+  controlKnowledgeSchedule,
   queryKnowledgeMemory,
   refreshAllKnowledgeSources,
   refreshKnowledgeSource,
@@ -15,7 +15,7 @@ import {
 } from "@/lib/knowledge";
 
 const knowledgeMocks = vi.hoisted(() => ({
-  controlKnowledgeAutomation: vi.fn(),
+  controlKnowledgeSchedule: vi.fn(),
   queryKnowledgeMemory: vi.fn(),
   readKnowledgeActivity: vi.fn(),
   readKnowledgeBriefs: vi.fn(),
@@ -36,7 +36,7 @@ vi.mock("@/lib/knowledge", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/knowledge")>();
   return {
     ...actual,
-    controlKnowledgeAutomation: knowledgeMocks.controlKnowledgeAutomation,
+    controlKnowledgeSchedule: knowledgeMocks.controlKnowledgeSchedule,
     queryKnowledgeMemory: knowledgeMocks.queryKnowledgeMemory,
     readKnowledgeActivity: knowledgeMocks.readKnowledgeActivity,
     readKnowledgeBriefs: knowledgeMocks.readKnowledgeBriefs,
@@ -345,7 +345,8 @@ const schedulesResponse = {
       ownership_status: "matched",
       authority_status: "neura_controlled",
       control_status: "controllable",
-      neura_automation_ids: ["auto-github-source"],
+      control_key: "github-pr-comment-ingest",
+      automation_match_count: 1,
       detail: "Matched to one Neura automation.",
     },
     {
@@ -359,7 +360,8 @@ const schedulesResponse = {
       ownership_status: "visible_only",
       authority_status: "adoption_candidate",
       control_status: "visible_only",
-      neura_automation_ids: [],
+      control_key: null,
+      automation_match_count: 0,
       detail: "Visible only.",
     },
   ],
@@ -430,7 +432,7 @@ const memoryAnswersCapability = {
 };
 
 const useSWRMock = vi.mocked(useSWR);
-const controlKnowledgeAutomationMock = vi.mocked(controlKnowledgeAutomation);
+const controlKnowledgeScheduleMock = vi.mocked(controlKnowledgeSchedule);
 const queryKnowledgeMemoryMock = vi.mocked(queryKnowledgeMemory);
 const refreshAllKnowledgeSourcesMock = vi.mocked(refreshAllKnowledgeSources);
 const refreshKnowledgeSourceMock = vi.mocked(refreshKnowledgeSource);
@@ -895,8 +897,6 @@ describe("IntelligencePage", () => {
     refreshKnowledgeSourceMock.mockResolvedValue({
       status: "queued",
       source_key: "slack",
-      automation_id: "auto-slack-refresh",
-      run_id: "run-slack-refresh",
       enqueued: true,
     });
 
@@ -927,15 +927,11 @@ describe("IntelligencePage", () => {
         {
           status: "queued",
           source_key: "slack",
-          automation_id: "auto-slack-refresh",
-          run_id: "run-slack-refresh",
           enqueued: true,
         },
         {
           status: "not_found",
           source_key: "github",
-          automation_id: null,
-          run_id: null,
           enqueued: null,
         },
       ],
@@ -1060,8 +1056,6 @@ describe("IntelligencePage", () => {
     refreshKnowledgeSourceMock.mockResolvedValue({
       status: "queued",
       source_key: "circleback",
-      automation_id: "auto-circleback",
-      run_id: "run-circleback",
       enqueued: true,
     });
     await act(async () => {
@@ -1094,11 +1088,10 @@ describe("IntelligencePage", () => {
   });
 
   it("queues schedule automation runs through the Neura web control surface", async () => {
-    controlKnowledgeAutomationMock.mockResolvedValue({
+    controlKnowledgeScheduleMock.mockResolvedValue({
       status: "queued",
       action: "run",
-      automation_id: "auto-github-source",
-      run_id: "run-auto-source",
+      control_key: "github-pr-comment-ingest",
       enqueued: true,
     });
 
@@ -1119,11 +1112,12 @@ describe("IntelligencePage", () => {
       await Promise.resolve();
     });
 
-    expect(controlKnowledgeAutomationMock).toHaveBeenCalledWith(
-      "auto-github-source",
+    expect(controlKnowledgeScheduleMock).toHaveBeenCalledWith(
+      "github-pr-comment-ingest",
       "run",
     );
     expect(container.textContent).toContain("Run queued");
+    expect(container.textContent).not.toContain("auto-github-source");
     expect(container.textContent).not.toContain("run-auto-source");
     expect(container.textContent).not.toContain("Hermes");
     expect(container.textContent).not.toContain("Gbrain");
@@ -1178,11 +1172,11 @@ describe("IntelligencePage", () => {
     expect(runButton!.hasAttribute("disabled")).toBe(true);
     expect(container.textContent).toContain("Controls off");
     runButton!.click();
-    expect(controlKnowledgeAutomationMock).not.toHaveBeenCalled();
+    expect(controlKnowledgeScheduleMock).not.toHaveBeenCalled();
   });
 
   it("shows sanitized schedule automation control errors", async () => {
-    controlKnowledgeAutomationMock.mockRejectedValue(
+    controlKnowledgeScheduleMock.mockRejectedValue(
       new KnowledgeApiError(503, "Hermes TOKEN /home/abhirup/private"),
     );
 

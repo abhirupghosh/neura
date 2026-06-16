@@ -16,7 +16,7 @@ const expectedKnowledgeRequests = [
   "GET /memory/credentials",
   "POST /sources/refresh",
   "POST /memory/query",
-  "POST /automations/auto-daily-source-refresh/control",
+  "POST /schedules/daily-source-refresh/control",
   "DELETE /memory/credentials",
 ];
 
@@ -118,8 +118,6 @@ async function mockKnowledgeApi(page: Page) {
           {
             status: "not_found",
             source_key: "github",
-            automation_id: null,
-            run_id: null,
             enqueued: null,
           },
         ],
@@ -157,19 +155,18 @@ async function mockKnowledgeApi(page: Page) {
     }
     if (
       method === "POST" &&
-      path === "/automations/auto-daily-source-refresh/control"
+      path === "/schedules/daily-source-refresh/control"
     ) {
       const body = readJsonBody(request);
       if (!isRecord(body) || body.action !== "run") {
         invalidRequests.push(`${requestKey} ${JSON.stringify(body)}`);
-        await route.fulfill({ status: 400, body: "Invalid automation control body" });
+        await route.fulfill({ status: 400, body: "Invalid schedule control body" });
         return;
       }
       await fulfillJson(route, {
         status: "queued",
         action: "run",
-        automation_id: "auto-daily-source-refresh",
-        run_id: "run-fixture",
+        control_key: "daily-source-refresh",
         enqueued: true,
       });
       return;
@@ -207,8 +204,6 @@ function refreshQueued(sourceKey: string) {
   return {
     status: "queued",
     source_key: sourceKey,
-    automation_id: `auto-${sourceKey}`,
-    run_id: `run-${sourceKey}`,
     enqueued: true,
   };
 }
@@ -555,7 +550,8 @@ const schedulesResponse = {
       ownership_status: "matched",
       authority_status: "neura_controlled",
       control_status: "controllable",
-      neura_automation_ids: ["auto-daily-source-refresh"],
+      control_key: "daily-source-refresh",
+      automation_match_count: 1,
       detail: "Matched to one Neura automation.",
     },
     {
@@ -569,7 +565,8 @@ const schedulesResponse = {
       ownership_status: "visible_only",
       authority_status: "adoption_candidate",
       control_status: "visible_only",
-      neura_automation_ids: [],
+      control_key: null,
+      automation_match_count: 0,
       detail: "Visible only.",
     },
   ],

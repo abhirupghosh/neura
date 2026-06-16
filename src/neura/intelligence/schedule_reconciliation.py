@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -131,7 +132,7 @@ async def build_schedule_reconciliation(
         if row.id not in matched_row_ids and _row_should_surface(row):
             items.append(
                 ScheduleOwnershipItem(
-                    key=f"neura-{row.key}",
+                    key=_public_neura_owned_key(row.id),
                     name=row.name,
                     scope=row.scope,
                     source_keys=row.source_keys,
@@ -257,7 +258,7 @@ def _row_should_surface(row: _AutomationRowInfo) -> bool:
 def _detail(status: ScheduleOwnershipStatus, controls_enabled: bool) -> str:
     if status == "matched":
         if controls_enabled:
-            return "Matched to one Neura automation; automation control can target this id."
+            return "Matched to one Neura automation; schedule control can target this row."
         return "Matched to one Neura automation; controls are currently off."
     if status == "ambiguous":
         return "Multiple Neura automations matched; choose a specific automation before control."
@@ -266,6 +267,11 @@ def _detail(status: ScheduleOwnershipStatus, controls_enabled: bool) -> str:
             return "Neura-owned automation without a visible managed schedule."
         return "Neura-owned automation is visible; controls are currently off."
     return "Visible in schedule inventory; no Neura-owned automation matched."
+
+
+def _public_neura_owned_key(row_id: str) -> str:
+    digest = hashlib.sha256(row_id.encode("utf-8")).hexdigest()[:12]
+    return f"neura-owned-{digest}"
 
 
 def _category(text: str) -> str:

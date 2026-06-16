@@ -32,7 +32,7 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  controlKnowledgeAutomation,
+  controlKnowledgeSchedule,
   isKnowledgeDisabled,
   KnowledgeApiError,
   queryKnowledgeMemory,
@@ -245,23 +245,23 @@ export default function IntelligencePage() {
   }
 
   async function handleAutomationControl(
-    automationId: string,
+    controlKey: string,
     action: AutomationControlAction,
   ) {
     setAutomationControlState((current) => ({
       ...current,
-      [automationId]: { status: "loading", action },
+      [controlKey]: { status: "loading", action },
     }));
     try {
-      const result = await controlKnowledgeAutomation(automationId, action);
+      const result = await controlKnowledgeSchedule(controlKey, action);
       setAutomationControlState((current) => ({
         ...current,
-        [automationId]: { status: "ready", result },
+        [controlKey]: { status: "ready", result },
       }));
     } catch (error) {
       setAutomationControlState((current) => ({
         ...current,
-        [automationId]: {
+        [controlKey]: {
           status: "error",
           message: automationControlErrorMessage(error),
         },
@@ -1484,7 +1484,7 @@ function ScheduleOwnershipPanel({
   error: unknown;
   canControlAutomations: boolean;
   controlState: Record<string, AutomationControlState | undefined>;
-  onControl: (automationId: string, action: AutomationControlAction) => void;
+  onControl: (controlKey: string, action: AutomationControlAction) => void;
 }) {
   return (
     <section className="rounded-md border bg-card" data-testid="schedule-ownership-panel">
@@ -1531,7 +1531,7 @@ function ScheduleOwnershipTable({
   items: ScheduleOwnershipItemResponse[];
   canControlAutomations: boolean;
   controlState: Record<string, AutomationControlState | undefined>;
-  onControl: (automationId: string, action: AutomationControlAction) => void;
+  onControl: (controlKey: string, action: AutomationControlAction) => void;
 }) {
   return (
     <Table>
@@ -1587,11 +1587,11 @@ function ScheduleAutomationControl({
   item: ScheduleOwnershipItemResponse;
   enabled: boolean;
   state?: AutomationControlState;
-  onControl: (automationId: string, action: AutomationControlAction) => void;
+  onControl: (controlKey: string, action: AutomationControlAction) => void;
 }) {
-  const automationId = controllableAutomationId(item);
-  const canRun = Boolean(enabled && automationId);
-  if (!automationId) {
+  const controlKey = scheduleControlKey(item);
+  const canRun = Boolean(enabled && controlKey);
+  if (!controlKey) {
     return <span className="text-muted-foreground">{scheduleControlLabel(item)}</span>;
   }
   return (
@@ -1602,7 +1602,7 @@ function ScheduleAutomationControl({
         size="sm"
         variant="outline"
         disabled={!canRun || state?.status === "loading"}
-        onClick={() => onControl(automationId, "run")}
+        onClick={() => onControl(controlKey, "run")}
       >
         <Play className="mr-2 size-4" />
         Run
@@ -2027,19 +2027,19 @@ function sourceRefreshErrorMessage(error: unknown): string {
   return "Refresh not queued";
 }
 
-function controllableAutomationId(
+function scheduleControlKey(
   item: ScheduleOwnershipItemResponse,
 ): string | undefined {
   if (item.control_status !== "controllable") return undefined;
-  return item.neura_automation_ids[0];
+  return item.control_key ?? undefined;
 }
 
 function automationControlStateForItem(
   item: ScheduleOwnershipItemResponse,
   state: Record<string, AutomationControlState | undefined>,
 ): AutomationControlState | undefined {
-  const automationId = controllableAutomationId(item);
-  return automationId ? state[automationId] : undefined;
+  const controlKey = scheduleControlKey(item);
+  return controlKey ? state[controlKey] : undefined;
 }
 
 function automationControlLabel(
@@ -2088,7 +2088,7 @@ function scheduleControlLabel(item: ScheduleOwnershipItemResponse): string {
     not_enabled: "Controls off",
     not_configured: "Schedule controls not configured",
     unavailable: "Schedule metadata unavailable",
-    ambiguous: `${item.neura_automation_ids.length} automation matches`,
+    ambiguous: `${item.automation_match_count} automation matches`,
   };
   return labels[item.control_status] ?? item.control_status;
 }

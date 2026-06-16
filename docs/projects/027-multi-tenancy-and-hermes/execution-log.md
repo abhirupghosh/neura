@@ -226,6 +226,7 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Hardened the `/intelligence` E2E smoke so it fails on page/console errors, fails closed on unexpected knowledge API requests, asserts the exact expected knowledge/status/activity/control endpoint set is hit, validates memory-query and schedule-run POST bodies, and covers the schedule-run control path. Carson's initial review found broad handler and POST-body validation gaps; both were addressed, and follow-up review passed with no blocking findings. |
 | 2026-06-16 | Main orchestrator | Complete | Added memory credential policy-readiness metadata across API, Slack, and `/intelligence`: credential provisioning, timeout posture, audit trail, and data residency. Linnaeus' review findings were addressed before commit. |
 | 2026-06-16 | Main orchestrator | Active | Opened draft PR `#289` as the integration vehicle. Harvey's pre-PR review found two blockers; the first follow-up removes raw Slack message text and GitHub PR body persistence from materialized source entities. |
+| 2026-06-16 | Main orchestrator | Active | Addressing Harvey's second blocker by removing raw automation/run ids from public intelligence responses and moving `/intelligence` schedule runs to safe schedule control keys. |
 
 ## First Vertical Slice Candidate
 
@@ -524,7 +525,7 @@ The first slice should prove the integration shape without duplicating source in
 - Added strict Slack aliases for `schedules`, `schedule status`, `schedule ownership`, and `managed schedules`. Free-form schedule questions still fall through to normal Slack chat.
 - Added a Schedule Ownership panel to `/intelligence` through the existing knowledge proxy client. The panel is tolerant of the new endpoint being disabled while the rest of the dashboard remains usable.
 - Matching is conservative and exact-only: explicit managed schedule keys win; otherwise only exact sanitized identity-key matches are accepted. Shared source/category labels alone never claim ownership.
-- API, Slack, and dashboard output show sanitized labels, source areas, schedule expressions, safe automation ids, and status labels only. They do not expose source contents, raw inputs, local paths, credentials, provider implementation names, or operational command fields.
+- API, Slack, and dashboard output show sanitized labels, source areas, schedule expressions, opaque schedule control keys where needed, and status labels only. They do not expose source contents, raw inputs, local paths, credentials, provider implementation names, raw automation ids, run ids, or operational command fields.
 - Mill review fixes tightened this slice: `controllable` now requires both automation and Slack automation-control flags, schedule matching is exact managed-key or exact identity only, the dashboard does not call the schedules endpoint unless the status flag is on, disabled UI rendering is quiet, and `mcp` is treated as implementation copy by manifest and row sanitizers.
 
 ## Web Review and Data Map Slice
@@ -543,7 +544,7 @@ The first slice should prove the integration shape without duplicating source in
 - Supported source keys are limited to `github`, `linear`, `notion`, and `slack`; unknown keys fail FastAPI validation before any repository or queue access.
 - Added `refreshKnowledgeSource` to the frontend knowledge client, routed through `/api/proxy/knowledge`, and added a Source Refresh control column to `/intelligence` Source Health.
 - The dashboard enables refresh buttons only when both automations and source-refresh flags are true. Unsupported sources, disabled controls, and loading states are non-mutating and visibly disabled.
-- API responses remain control metadata only: source key, status, automation id, run id, and enqueue state. UI copy reduces this to product state such as "Refresh queued" and does not render automation or run ids. Neither surface exposes source contents, automation prompts, resolved inputs, commands, local paths, tokens, provider internals, or implementation-provider names.
+- API responses remain control metadata only: source key, status, and enqueue state. UI copy reduces this to product state such as "Refresh queued" and does not render automation or run ids. Neither surface exposes source contents, automation prompts, resolved inputs, commands, local paths, tokens, provider internals, or implementation-provider names.
 - Backend regressions cover default-off behavior, controls-off behavior, per-user session requirement, unknown source-key validation, non-admin no-repo-access behavior, admin queue dispatch, and API content-leak boundaries.
 - Frontend regressions cover proxy routing, queue success rendering, disabled control flags, and sanitized error copy that hides backend/provider details.
 - Einstein's parallel review found no findings on the original diff and no findings on the final diff after the unknown-source regression was added.
@@ -552,12 +553,12 @@ The first slice should prove the integration shape without duplicating source in
 
 ## Web Schedule Automation Run Control Slice
 
-- Added `POST /api/knowledge/automations/{automation_id}/control`, gated by `NEURA_INTELLIGENCE_ENABLED`, `AUTOMATIONS_ENABLED`, and `NEURA_SLACK_AUTOMATION_CONTROL_ENABLED`, so the web dashboard can use the same default-off automation-control helper already exposed through Slack.
+- Added schedule run control for the web dashboard, now routed through `POST /api/knowledge/schedules/{schedule_key}/control`, gated by `NEURA_INTELLIGENCE_ENABLED`, `AUTOMATIONS_ENABLED`, `NEURA_SLACK_AUTOMATION_CONTROL_ENABLED`, and schedule reconciliation so the product surface uses schedule keys rather than automation ids.
 - The API requires a signed Neura user identity and delegates authorization, run creation, and queue dispatch to `execute_automation_control`; it does not introduce a new scheduler or direct provider calls.
 - The route is intentionally Run-only. Pause/resume remain limited to the existing Slack automation-control surface until the web schedule model can show the Neura row's actual paused state separately from the visible managed schedule's enabled state.
 - Schedule Run controls are enabled only when both automation flags are on and schedule reconciliation marks the row controllable. Disabled, unsupported, and loading states are non-mutating.
-- The table shows Neura-native state such as "Managed by Neura", "Ready to run", and "Run queued"; internal automation and run ids remain request/response metadata only and are not visible copy.
-- API responses remain control metadata only: action, automation id, run id, status, and enqueue state. UI copy reduces this to product state. Neither surface exposes automation inputs, prompts, commands, local paths, tokens, credentials, source contents, provider internals, or implementation-provider names.
+- The table shows Neura-native state such as "Managed by Neura", "Ready to run", and "Run queued"; internal automation and run ids stay server-side.
+- API responses remain control metadata only: action, schedule control key, status, and enqueue state. UI copy reduces this to product state. Neither surface exposes automation inputs, prompts, commands, local paths, tokens, credentials, source contents, provider internals, or implementation-provider names.
 - Backend regressions cover default-off behavior, controls-off behavior, per-user session requirement, invalid action validation, non-authorized no-run behavior, admin queue dispatch, and API content-leak boundaries.
 - Frontend regressions cover proxy routing, successful Run rendering, disabled automation-control flags, and sanitized error copy that hides backend/provider details.
 - Verification completed for focused backend, related Slack automation/source-control coverage, focused frontend, full frontend, frontend build, frontend lint, Ruff, and whitespace checks. Frontend lint retains existing warnings outside this slice.
@@ -612,7 +613,7 @@ The first slice should prove the integration shape without duplicating source in
 - The dashboard updates per-source refresh state from the aggregate response and renders only Neura-native product state such as queued, needs attention, unavailable, or controls off. It does not render automation ids, run ids, prompts, commands, paths, tokens, source contents, provider internals, or implementation names.
 - Backend regressions cover default-off behavior, controls-off behavior, per-user session requirement, non-admin no-registry-access behavior, admin aggregate queue dispatch, and API content-leak boundaries.
 - Frontend regressions cover proxy routing, disabled bulk controls, aggregate success copy, per-source state update, and sanitized error copy.
-- Review completed by Bernoulli with no findings. Residual risk is limited to no browser/E2E visual pass for `/intelligence` in this slice; API responses continue to include structured automation/run ids matching the existing per-source API contract, while dashboard copy does not render them.
+- Review completed by Bernoulli with no findings. Residual risk was limited to no browser/E2E visual pass for `/intelligence` in that slice. Later identifier-safety work removed structured automation/run ids from the public source-refresh API contract.
 - Verification completed for API/Slack backend coverage (`93 passed`), related backend coverage (`146 passed`), focused frontend client/page tests (`16 passed`), full frontend tests (`637 passed`; existing Chromatic iframe abort noise only), frontend production build with `/intelligence` generated, targeted Ruff, targeted frontend lint, docs index check, whitespace check, and full backend suite (`4484 passed`, `389 skipped`; existing warnings only).
 
 ## Web Memory Readiness Slice
@@ -866,6 +867,16 @@ The first slice should prove the integration shape without duplicating source in
 - Focused regressions assert the raw Slack message text and GitHub PR body text are absent from serialized materialized entities while preserving stable source ids, container edges, and PR decision-reference behavior from non-body metadata.
 - Socrates' follow-up review found no blocking runtime or data-leak issue and confirmed the tightened body-leak regression coverage resolves the prior gap. Residual risk remains that explicit decision metadata still persists `source_text` by design, so upstream producers must not copy raw PR or comment bodies into explicit reference fields.
 - Validation passed: targeted Ruff format check/check, focused materializer suite (`47 passed`), docs index check, and scoped whitespace check.
+
+## Intelligence Control Identifier Safety Follow-Up
+
+- Draft PR review also found that the `/intelligence` product API returned raw automation and run ids through source refresh, automation control, and schedule ownership responses.
+- Public refresh responses now return only status, source key, and enqueue state. They no longer echo automation ids or run ids after queueing.
+- Schedule ownership responses now expose a safe schedule `control_key` and `automation_match_count`; raw `neura_automation_ids` stay internal for server-side and Slack schedule-key resolution. Unmatched Neura-owned rows use deterministic opaque `neura-owned-*` keys rather than deriving public keys from automation names or ids.
+- The web UI now runs schedules through `/api/knowledge/schedules/{schedule_key}/control` using the safe control key instead of calling automation-id routes from the product client.
+- Focused regressions assert that internal repos still receive the required automation/run ids while public responses do not contain those ids or underlying prompt/source metadata.
+- Socrates' follow-up review initially found an unmatched-row public-key leak; the opaque-key fix resolved it, and re-review found no blocking issues. Residual risk is that the opaque key is a deterministic hash prefix, not a secret capability token; route authorization remains server-side.
+- Validation passed: targeted Ruff format/check, focused backend knowledge API suite (`78 passed`), focused frontend knowledge-client plus `/intelligence` Vitest suites (`27 passed`), targeted frontend ESLint including the `/intelligence` E2E fixture, docs index check, and scoped whitespace check.
 
 ## Review Gate
 

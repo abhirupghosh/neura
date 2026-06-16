@@ -616,7 +616,7 @@ def test_knowledge_schedules_reconciles_metadata_without_content_leak(
                     "id": "auto-linear",
                     "scope": "org",
                     "kind": "linear_source_sync",
-                    "name": "Linear source sync",
+                    "name": "auto-linear",
                     "schedule_cron": "0 7 * * *",
                     "paused": False,
                     "inputs": {
@@ -700,27 +700,38 @@ def test_knowledge_schedules_reconciles_metadata_without_content_leak(
     assert items["github-pr-comment-ingest"]["ownership_status"] == "matched"
     assert items["github-pr-comment-ingest"]["authority_status"] == "neura_controlled"
     assert items["github-pr-comment-ingest"]["control_status"] == "controllable"
-    assert items["github-pr-comment-ingest"]["neura_automation_ids"] == ["auto-github-source"]
+    assert items["github-pr-comment-ingest"]["control_key"] == "github-pr-comment-ingest"
+    assert items["github-pr-comment-ingest"]["automation_match_count"] == 1
+    assert "neura_automation_ids" not in items["github-pr-comment-ingest"]
     assert items["circleback-incremental-import"]["ownership_status"] == "ambiguous"
     assert items["circleback-incremental-import"]["authority_status"] == "needs_review"
     assert items["circleback-incremental-import"]["control_status"] == "ambiguous"
-    assert set(items["circleback-incremental-import"]["neura_automation_ids"]) == {
-        "auto-circleback-1",
-        "auto-circleback-2",
-    }
+    assert items["circleback-incremental-import"]["control_key"] is None
+    assert items["circleback-incremental-import"]["automation_match_count"] == 2
+    assert "neura_automation_ids" not in items["circleback-incremental-import"]
     assert items["notion-meeting-autofill"]["ownership_status"] == "visible_only"
     assert items["notion-meeting-autofill"]["authority_status"] == "adoption_candidate"
     assert items["notion-meeting-autofill"]["control_status"] == "visible_only"
     assert items["github-source-refresh"]["ownership_status"] == "visible_only"
     assert items["github-source-refresh"]["authority_status"] == "adoption_candidate"
     assert items["github-source-refresh"]["control_status"] == "visible_only"
-    assert items["neura-github-source-sync"]["ownership_status"] == "neura_only"
-    assert items["neura-github-source-sync"]["authority_status"] == "neura_controlled"
-    assert items["neura-github-source-sync"]["control_status"] == "controllable"
-    assert items["neura-linear-source-sync"]["ownership_status"] == "neura_only"
-    assert items["neura-linear-source-sync"]["authority_status"] == "neura_controlled"
-    assert items["neura-linear-source-sync"]["control_status"] == "controllable"
-    assert "auto-linear" in items["neura-linear-source-sync"]["neura_automation_ids"]
+    neura_owned_items = {
+        item["name"]: item for item in data["items"] if item["ownership_status"] == "neura_only"
+    }
+    github_sync = neura_owned_items["Github Source Sync"]
+    assert github_sync["authority_status"] == "neura_controlled"
+    assert github_sync["control_status"] == "controllable"
+    assert github_sync["key"].startswith("neura-owned-")
+    assert github_sync["control_key"] == github_sync["key"]
+    assert github_sync["automation_match_count"] == 1
+    linear_sync = neura_owned_items["Auto Linear"]
+    assert linear_sync["authority_status"] == "neura_controlled"
+    assert linear_sync["control_status"] == "controllable"
+    assert linear_sync["key"].startswith("neura-owned-")
+    assert "auto-linear" not in linear_sync["key"]
+    assert linear_sync["control_key"] == linear_sync["key"]
+    assert linear_sync["automation_match_count"] == 1
+    assert "auto-linear" not in response.text
     assert any(
         "Notion" in item["name"]
         for item in data["items"]
@@ -883,6 +894,9 @@ def test_knowledge_schedules_requires_control_flag_for_controllable_status(
     item = response.json()["items"][0]
     assert item["ownership_status"] == "matched"
     assert item["control_status"] == "not_enabled"
+    assert item["control_key"] is None
+    assert item["automation_match_count"] == 1
+    assert "auto-github-source" not in response.text
 
 
 def test_knowledge_status_returns_neura_native_inventory(
@@ -1910,6 +1924,10 @@ def test_knowledge_conversations_returns_metadata_only(
         },
     ]
     forbidden = (
+        "auto-github-refresh",
+        "auto-linear-refresh",
+        "run-auto-github-refresh",
+        "run-auto-linear-refresh",
         "Hermes",
         "Gbrain",
         "TOKEN",
@@ -2275,64 +2293,46 @@ def test_knowledge_all_source_refresh_reports_not_authorized_without_repo_calls(
             {
                 "status": "not_authorized",
                 "source_key": "github",
-                "automation_id": None,
-                "run_id": None,
                 "enqueued": None,
             },
             {
                 "status": "not_authorized",
                 "source_key": "linear",
-                "automation_id": None,
-                "run_id": None,
                 "enqueued": None,
             },
             {
                 "status": "not_authorized",
                 "source_key": "notion",
-                "automation_id": None,
-                "run_id": None,
                 "enqueued": None,
             },
             {
                 "status": "not_authorized",
                 "source_key": "slack",
-                "automation_id": None,
-                "run_id": None,
                 "enqueued": None,
             },
             {
                 "status": "not_authorized",
                 "source_key": "calendar",
-                "automation_id": None,
-                "run_id": None,
                 "enqueued": None,
             },
             {
                 "status": "not_authorized",
                 "source_key": "circleback",
-                "automation_id": None,
-                "run_id": None,
                 "enqueued": None,
             },
             {
                 "status": "not_authorized",
                 "source_key": "briefs",
-                "automation_id": None,
-                "run_id": None,
                 "enqueued": None,
             },
             {
                 "status": "not_authorized",
                 "source_key": "knowledge",
-                "automation_id": None,
-                "run_id": None,
                 "enqueued": None,
             },
             {
                 "status": "not_authorized",
                 "source_key": "operations",
-                "automation_id": None,
-                "run_id": None,
                 "enqueued": None,
             },
         ]
@@ -2378,8 +2378,6 @@ def test_knowledge_source_refresh_reports_not_authorized_without_repo_calls(
     assert response.json() == {
         "status": "not_authorized",
         "source_key": "github",
-        "automation_id": None,
-        "run_id": None,
         "enqueued": None,
     }
     assert control_repo.events == [
@@ -2477,10 +2475,10 @@ def test_knowledge_source_refresh_queues_admin_metadata_without_content_leak(
     assert response.json() == {
         "status": "queued",
         "source_key": "github",
-        "automation_id": "auto-github-refresh",
-        "run_id": "run-github-refresh",
         "enqueued": True,
     }
+    assert "auto-github-refresh" not in response.text
+    assert "run-github-refresh" not in response.text
     assert control_repo.events == [
         {
             "actor_user_id": "admin-1",
@@ -2563,10 +2561,10 @@ def test_knowledge_source_refresh_queues_calendar_refresh(
     assert response.json() == {
         "status": "queued",
         "source_key": "calendar",
-        "automation_id": "auto-calendar-refresh",
-        "run_id": "run-calendar-refresh",
         "enqueued": True,
     }
+    assert "auto-calendar-refresh" not in response.text
+    assert "run-calendar-refresh" not in response.text
 
 
 def test_knowledge_all_source_refresh_queues_admin_metadata_without_content_leak(
@@ -2664,64 +2662,46 @@ def test_knowledge_all_source_refresh_queues_admin_metadata_without_content_leak
             {
                 "status": "queued",
                 "source_key": "github",
-                "automation_id": "auto-github-refresh",
-                "run_id": "run-auto-github-refresh",
                 "enqueued": True,
             },
             {
                 "status": "queued",
                 "source_key": "linear",
-                "automation_id": "auto-linear-refresh",
-                "run_id": "run-auto-linear-refresh",
                 "enqueued": True,
             },
             {
                 "status": "not_found",
                 "source_key": "notion",
-                "automation_id": None,
-                "run_id": None,
                 "enqueued": None,
             },
             {
                 "status": "not_found",
                 "source_key": "slack",
-                "automation_id": None,
-                "run_id": None,
                 "enqueued": None,
             },
             {
                 "status": "not_found",
                 "source_key": "calendar",
-                "automation_id": None,
-                "run_id": None,
                 "enqueued": None,
             },
             {
                 "status": "not_found",
                 "source_key": "circleback",
-                "automation_id": None,
-                "run_id": None,
                 "enqueued": None,
             },
             {
                 "status": "not_found",
                 "source_key": "briefs",
-                "automation_id": None,
-                "run_id": None,
                 "enqueued": None,
             },
             {
                 "status": "not_found",
                 "source_key": "knowledge",
-                "automation_id": None,
-                "run_id": None,
                 "enqueued": None,
             },
             {
                 "status": "not_found",
                 "source_key": "operations",
-                "automation_id": None,
-                "run_id": None,
                 "enqueued": None,
             },
         ]
@@ -2797,8 +2777,6 @@ def test_knowledge_all_source_refresh_audits_partial_unavailable(
     assert results[0] == {
         "status": "unavailable",
         "source_key": "github",
-        "automation_id": None,
-        "run_id": None,
         "enqueued": None,
     }
     assert {result["status"] for result in results[1:]} == {"not_found"}
@@ -2927,8 +2905,7 @@ def test_knowledge_automation_control_reports_not_authorized_without_run(
     assert response.json() == {
         "status": "not_authorized",
         "action": "run",
-        "automation_id": "auto-1",
-        "run_id": None,
+        "control_key": None,
         "enqueued": None,
     }
     assert control_repo.events == [
@@ -3022,10 +2999,11 @@ def test_knowledge_automation_control_queues_admin_metadata_without_content_leak
     assert response.json() == {
         "status": "queued",
         "action": "run",
-        "automation_id": "auto-1",
-        "run_id": "run-auto-1",
+        "control_key": None,
         "enqueued": True,
     }
+    assert "auto-1" not in response.text
+    assert "run-auto-1" not in response.text
     assert control_repo.events == [
         {
             "actor_user_id": "admin-1",
@@ -3045,6 +3023,145 @@ def test_knowledge_automation_control_queues_admin_metadata_without_content_leak
         "/home/abhirup",
         "prompt",
         "workdir",
+    )
+    for term in forbidden:
+        assert term not in response.text
+
+
+def test_knowledge_schedule_control_queues_by_public_key_without_internal_id_leak(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    class FakeScheduleControlAutomationRepo:
+        def __init__(self) -> None:
+            self.list_calls: list[dict[str, object]] = []
+            self.get_calls: list[str] = []
+
+        async def list(self, **kwargs: object) -> list[dict[str, object]]:
+            self.list_calls.append(dict(kwargs))
+            return [
+                {
+                    "id": "auto-github-source",
+                    "scope": "org",
+                    "kind": "github_pr_comment_ingest",
+                    "name": "GitHub PR comment ingest",
+                    "schedule_cron": "*/15 * * * *",
+                    "paused": False,
+                    "inputs": {
+                        "managed_schedule_key": "github-pr-comment-ingest",
+                        "prompt": "Hermes Gbrain TOKEN must-not-surface",
+                    },
+                }
+            ]
+
+        async def get(self, automation_id: str) -> dict[str, object]:
+            self.get_calls.append(automation_id)
+            return {
+                "id": automation_id,
+                "scope": "org",
+                "owner_user_id": "owner-1",
+                "inputs": {
+                    "managed_schedule_key": "github-pr-comment-ingest",
+                    "prompt": "Hermes Gbrain TOKEN must-not-surface",
+                },
+            }
+
+    class FakeAutomationRunRepo:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        async def create(
+            self,
+            *,
+            automation_id: str,
+            scheduled_for: datetime,
+            inputs_resolved: dict,
+        ) -> dict[str, str]:
+            self.calls.append(
+                {
+                    "automation_id": automation_id,
+                    "scheduled_for": scheduled_for,
+                    "inputs_resolved": inputs_resolved,
+                }
+            )
+            return {"id": "run-github-source"}
+
+    class FakeQueueManager:
+        def __init__(self) -> None:
+            self.run_ids: list[str] = []
+
+        async def enqueue_automation_run(self, run_id: str) -> None:
+            self.run_ids.append(run_id)
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "updated_at": "2026-06-15T06:02:07Z",
+                "jobs": [
+                    {
+                        "name": "github-pr-comments-ingest",
+                        "schedule_display": "*/15 * * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SCHEDULE_RECONCILIATION_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_AUTOMATION_CONTROL_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    get_settings.cache_clear()
+    automation_repo = FakeScheduleControlAutomationRepo()
+    run_repo = FakeAutomationRunRepo()
+    queue_manager = FakeQueueManager()
+    control_repo = FakeControlEventRepo()
+    ctx = SimpleNamespace(
+        automation_repo=automation_repo,
+        automation_run_repo=run_repo,
+        queue_manager=queue_manager,
+        slack_control_event_repo=control_repo,
+    )
+
+    response = _client(ctx).post(
+        "/api/knowledge/schedules/github-pr-comment-ingest/control",
+        headers=_signed_auth_headers("admin-1", role="admin"),
+        json={"action": "run"},
+    )
+
+    assert response.status_code == 200
+    assert automation_repo.list_calls == [{"scope": "org", "owner_user_id": None, "paused": None}]
+    assert automation_repo.get_calls == ["auto-github-source"]
+    assert run_repo.calls[0]["automation_id"] == "auto-github-source"
+    assert queue_manager.run_ids == ["run-github-source"]
+    assert response.json() == {
+        "status": "queued",
+        "action": "run",
+        "control_key": "github-pr-comment-ingest",
+        "enqueued": True,
+    }
+    assert control_repo.events == [
+        {
+            "actor_user_id": "admin-1",
+            "intent": "schedule_action",
+            "action": "run",
+            "target_kind": "schedule",
+            "target_ref": "github-pr-comment-ingest",
+            "status": "responded",
+            "surface": "web",
+        }
+    ]
+    forbidden = (
+        "auto-github-source",
+        "run-github-source",
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "must-not-surface",
+        "prompt",
     )
     for term in forbidden:
         assert term not in response.text

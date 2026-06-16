@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   KnowledgeApiError,
-  controlKnowledgeAutomation,
+  controlKnowledgeSchedule,
   queryKnowledgeMemory,
   readKnowledgeMemoryCredentials,
   readKnowledgeActivity,
@@ -76,9 +76,9 @@ describe("knowledge API client", () => {
     expect(lastFetchCall().url).toBe("/api/proxy/knowledge/sources/refresh");
     expect(lastFetchCall().init?.method).toBe("POST");
 
-    await controlKnowledgeAutomation("auto:source-1", "run");
+    await controlKnowledgeSchedule("daily-source-refresh", "run");
     expect(lastFetchCall().url).toBe(
-      "/api/proxy/knowledge/automations/auto%3Asource-1/control",
+      "/api/proxy/knowledge/schedules/daily-source-refresh/control",
     );
     expect(lastFetchCall().init?.method).toBe("POST");
     expect(JSON.parse(String(lastFetchCall().init?.body))).toEqual({
