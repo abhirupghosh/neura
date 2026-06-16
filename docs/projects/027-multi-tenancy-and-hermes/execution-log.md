@@ -88,6 +88,7 @@ Goal statement:
 | 2026-06-15 | Subagent Tesla | Complete | Parallel pre-PR review found three blockers: Linear issue identity used mutable identifiers, Linear issue properties persisted too much plaintext source content for Phase 1, and GitNexus tool names drifted in repo instructions. All were addressed before commit/PR. |
 | 2026-06-15 | Subagent Ampere | Complete | Follow-up review found no blocking issues after the Linear fixes. Residual risk is intentionally limited to minimal org-level Linear metadata until ACL/data-residency work lands. |
 | 2026-06-15 | Main orchestrator | Complete | Verification for the Linear slice passed: focused Ruff checks, docs index check, `git diff --check`, GitNexus detect-changes (`low`, 0 affected processes), related Linear/source tests (`126 passed`), and full `tests/` suite (`4373 passed`, `389 skipped`; existing warnings only). |
+| 2026-06-16 | Main orchestrator | Complete | Added the schedule authority boundary slice: schedule ownership metadata now classifies rows as Neura-controlled, observed-only, adoption candidate, or needs-review across API, Slack, and `/intelligence`, without mutating external schedules or exposing automation ids in product copy. |
 | 2026-06-15 | Main orchestrator | Complete | Rebuilt the GitNexus graph in a detached `tmux` background task; `gitnexus@latest analyze --skip-agents-md` exited 0 and reports `33,563 nodes`, `59,066 edges`, `1,078 clusters`, and `300 flows` for commit `2d665f5`. |
 | 2026-06-15 | Main orchestrator | Complete | Added the GitHub source-parity follow-up slice for PR conversation webhook materialization. GitNexus impact was LOW for `_github_rows`, `_materialized_rows`, `SourceEventMaterializer`, and `build_github_ingest_event`; `_edge` was MEDIUM, so the fix kept shared edge behavior untouched and added a GitHub-specific durable edge helper. |
 | 2026-06-15 | Subagent Ohm | Complete | Parallel pre-PR review found two medium issues: GitHub conversation edges used delivery-scoped IDs, and deleted/dismissed conversation events could remain active in materialized memory. Both were addressed before commit/PR. |
@@ -836,6 +837,15 @@ The first slice should prove the integration shape without duplicating source in
 - GitNexus impact was LOW for `_execute_slack_event` and the adjacent Slack routing regression test, with no affected processes.
 - Validation passed before review: targeted Ruff check, main lifespan regression (`15 passed`), Slack control-flow suite (`69 passed`), and whitespace check.
 
+## Schedule Authority Boundary Slice
+
+- Added explicit schedule authority metadata to the read-only schedule ownership map: `neura_controlled`, `observed_only`, `adoption_candidate`, and `needs_review`.
+- `/api/knowledge/schedules` now returns the authority state for each schedule row. Slack `schedules` output and the `/intelligence` Schedule Ownership panel render the same provider-neutral boundary as Neura controlled, observed only, adoption candidate, or needs review.
+- This slice does not mutate external schedulers, create jobs, run jobs by default, expose raw automation ids in Slack or web copy, or surface provider/runtime implementation names. Existing `ownership_status` and `control_status` remain intact for compatibility.
+- GitNexus impact was LOW for `ScheduleOwnershipItem`, `ScheduleOwnershipItemResponse`, `get_knowledge_schedules`, and the frontend schedule components, and MEDIUM for `render_schedule_reconciliation_response` because it feeds the Slack control flow tests. The change is additive metadata and copy only.
+- Noether review found three low issues: internal schedule-registry copy in Slack/web surfaces, stale browser fixture shape, and missing unavailable-branch coverage. All were addressed before commit.
+- Final validation passed after review fixes: targeted Ruff format/check, focused backend API/Slack suite (`145 passed`), focused frontend `/intelligence` and knowledge-client suite (`26 passed`), targeted frontend lint, docs index check, whitespace check, and mocked Playwright `/intelligence` smoke with system Chromium (`1 passed`). An initial Playwright attempt failed because the bundled browser was missing; rerunning with `/usr/bin/chromium-browser` passed.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -897,12 +907,13 @@ Parallel subagent review is required before PR:
 - Slack Live Control Context Bridge review completed by Boyle and Feynman with no findings. Boyle's route-level test-gap note was addressed by extracting the live event body into a directly tested helper before Feynman's final review.
 - Slack Ingest Routing Regression review completed by Mendel with no findings. The follow-up argument-identity assertion closed Mendel's residual test gap before commit.
 - Slack Ingress Contract documentation review completed by McClintock. The initial message-event wording was tightened to match the Slack adapter contract: existing Slack app mention, DM/group-DM, and known-thread reply path; a dedicated slash-command endpoint is explicitly left as a separate product decision.
+- Schedule Authority Boundary review completed by Noether. Initial low findings on internal schedule-registry copy, stale browser fixture shape, and unavailable-branch coverage were addressed before commit.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.
 
 ## Open Items
 
-- Confirm which existing provider schedules are authoritative versus candidates for Neura ownership; Neura now has a read-only ownership map but still does not mutate those schedules.
+- Decide whether to migrate adoption-candidate schedules into Neura-owned automation rows. Neura now marks each schedule row as Neura-controlled, observed-only, adoption candidate, or needs-review, but still does not mutate external schedulers.
 - Confirm durable live memory credentials and policy: encrypted status/store/revoke API, DB-backed runtime injection, and Slack status/revoke controls now exist behind default-off gates, but standing production enablement still requires approved credential provisioning, timeout posture, audit policy, and data-residency boundaries.
 - Decide whether to add a dedicated Slack slash-command endpoint later. The implemented Neura control ingress is the existing Slack app mention, DM/group-DM, and known-thread reply path with strict command parsing.

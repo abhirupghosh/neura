@@ -645,21 +645,27 @@ def test_knowledge_schedules_reconciles_metadata_without_content_leak(
     assert data["unavailable"] == []
     items = {item["key"]: item for item in data["items"]}
     assert items["github-pr-comment-ingest"]["ownership_status"] == "matched"
+    assert items["github-pr-comment-ingest"]["authority_status"] == "neura_controlled"
     assert items["github-pr-comment-ingest"]["control_status"] == "controllable"
     assert items["github-pr-comment-ingest"]["neura_automation_ids"] == ["auto-github-source"]
     assert items["circleback-incremental-import"]["ownership_status"] == "ambiguous"
+    assert items["circleback-incremental-import"]["authority_status"] == "needs_review"
     assert items["circleback-incremental-import"]["control_status"] == "ambiguous"
     assert set(items["circleback-incremental-import"]["neura_automation_ids"]) == {
         "auto-circleback-1",
         "auto-circleback-2",
     }
     assert items["notion-meeting-autofill"]["ownership_status"] == "visible_only"
+    assert items["notion-meeting-autofill"]["authority_status"] == "adoption_candidate"
     assert items["notion-meeting-autofill"]["control_status"] == "visible_only"
     assert items["github-source-refresh"]["ownership_status"] == "visible_only"
+    assert items["github-source-refresh"]["authority_status"] == "adoption_candidate"
     assert items["github-source-refresh"]["control_status"] == "visible_only"
     assert items["neura-github-source-sync"]["ownership_status"] == "neura_only"
+    assert items["neura-github-source-sync"]["authority_status"] == "neura_controlled"
     assert items["neura-github-source-sync"]["control_status"] == "controllable"
     assert items["neura-linear-source-sync"]["ownership_status"] == "neura_only"
+    assert items["neura-linear-source-sync"]["authority_status"] == "neura_controlled"
     assert items["neura-linear-source-sync"]["control_status"] == "controllable"
     assert "auto-linear" in items["neura-linear-source-sync"]["neura_automation_ids"]
     assert any(
@@ -716,7 +722,57 @@ def test_knowledge_schedules_reports_registry_not_configured(
     assert data["status"] == "not_configured"
     assert data["unavailable"] == ["automation_registry"]
     assert data["items"][0]["ownership_status"] == "visible_only"
+    assert data["items"][0]["authority_status"] == "observed_only"
     assert data["items"][0]["control_status"] == "not_configured"
+
+
+def test_knowledge_schedules_reports_unavailable_rows_as_observed_only(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    class FailingScheduleAutomationRepo:
+        async def list(
+            self,
+            *,
+            scope: str | None = None,
+            owner_user_id: str | None = None,
+            paused: bool | None = None,
+        ) -> list[dict]:
+            raise RuntimeError("must-not-surface")
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "github-pr-comments-ingest",
+                        "schedule_display": "*/15 * * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SCHEDULE_RECONCILIATION_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace(automation_repo=FailingScheduleAutomationRepo())).get(
+        "/api/knowledge/schedules",
+        headers=AUTH_HEADER,
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "unavailable"
+    assert data["unavailable"] == ["automation_registry"]
+    assert data["items"][0]["ownership_status"] == "visible_only"
+    assert data["items"][0]["authority_status"] == "observed_only"
+    assert data["items"][0]["control_status"] == "unavailable"
+    assert "must-not-surface" not in response.text
 
 
 def test_knowledge_schedules_requires_control_flag_for_controllable_status(

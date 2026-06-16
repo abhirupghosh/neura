@@ -342,6 +342,7 @@ const schedulesResponse = {
       schedule: "*/15 * * * *",
       enabled: true,
       ownership_status: "matched",
+      authority_status: "neura_controlled",
       control_status: "controllable",
       neura_automation_ids: ["auto-github-source"],
       detail: "Matched to one Neura automation.",
@@ -355,6 +356,7 @@ const schedulesResponse = {
       schedule: "*/30 * * * *",
       enabled: true,
       ownership_status: "visible_only",
+      authority_status: "adoption_candidate",
       control_status: "visible_only",
       neura_automation_ids: [],
       detail: "Visible only.",
@@ -476,7 +478,7 @@ describe("IntelligencePage", () => {
     ).find((element) => element.textContent === "Ok");
     expect(scheduleStatusBadge?.className).toContain("bg-surface-success");
     expect(container.textContent).toContain(
-      "Unavailable metadata: Automation registry.",
+      "Unavailable metadata: Schedule control metadata.",
     );
     expect(container.textContent).toContain(
       "Unavailable metadata: Review items.",
@@ -510,9 +512,11 @@ describe("IntelligencePage", () => {
     expect(container.textContent).toContain("Overdue");
     expect(container.textContent).toContain("Schedule Ownership");
     expect(container.textContent).toContain("GitHub PR comment ingest");
+    expect(container.textContent).toContain("Neura controlled");
     expect(container.textContent).toContain("Managed by Neura");
     expect(container.textContent).not.toContain("automation:auto-github-source");
     expect(container.textContent).toContain("Circleback incremental import");
+    expect(container.textContent).toContain("Adoption candidate");
     expect(container.textContent).toContain("Not controllable yet");
     expect(container.textContent).toContain("Memory answers are currently unavailable.");
     expect(container.textContent).toContain("Ready to queue all refreshable sources");

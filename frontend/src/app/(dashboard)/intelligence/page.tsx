@@ -99,7 +99,7 @@ type MemoryCredentialControlState =
   | { status: "error"; message: string };
 
 const UNAVAILABLE_METADATA_LABELS: Record<string, string> = {
-  automation_registry: "Automation registry",
+  automation_registry: "Schedule control metadata",
   automation_runs: "Automation activity",
   control_events: "Control activity",
   review_items: "Review items",
@@ -1523,6 +1523,9 @@ function ScheduleOwnershipTable({
             </TableCell>
             <TableCell>
               <StatusBadge status={item.ownership_status} dot />
+              <div className="mt-1 text-xs text-muted-foreground">
+                {scheduleAuthorityLabel(item)}
+              </div>
             </TableCell>
             <TableCell className="whitespace-normal text-sm">
               <ScheduleAutomationControl
@@ -2015,11 +2018,21 @@ function scheduleControlLabel(item: ScheduleOwnershipItemResponse): string {
   const labels: Record<string, string> = {
     visible_only: "Not controllable yet",
     not_enabled: "Controls off",
-    not_configured: "Registry not configured",
-    unavailable: "Registry unavailable",
+    not_configured: "Schedule controls not configured",
+    unavailable: "Schedule metadata unavailable",
     ambiguous: `${item.neura_automation_ids.length} automation matches`,
   };
   return labels[item.control_status] ?? item.control_status;
+}
+
+function scheduleAuthorityLabel(item: ScheduleOwnershipItemResponse): string {
+  const labels: Record<string, string> = {
+    neura_controlled: "Neura controlled",
+    observed_only: "Observed only",
+    adoption_candidate: "Adoption candidate",
+    needs_review: "Needs review",
+  };
+  return labels[item.authority_status] ?? item.authority_status;
 }
 
 function reviewErrorMessage(error: unknown): string {

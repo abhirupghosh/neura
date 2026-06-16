@@ -774,7 +774,7 @@ def render_schedule_reconciliation_response(snapshot: ScheduleReconciliationSnap
     elif snapshot.status == "not_configured":
         lines.append(
             "- Schedule ownership can see managed schedules, "
-            "but Neura's registry is not configured."
+            "but schedule controls are not configured."
         )
     elif snapshot.status == "unavailable":
         lines.append("- Schedule ownership metadata is temporarily unavailable.")
@@ -1324,7 +1324,7 @@ def _review_store_label(store: str) -> str:
 
 def _schedule_store_label(store: str) -> str:
     labels = {
-        "automation_registry": "automation registry",
+        "automation_registry": "schedule control metadata",
     }
     return labels.get(store, "schedule metadata")
 
@@ -1334,7 +1334,8 @@ def _format_schedule_ownership_item(item: ScheduleOwnershipItem) -> str:
     schedule = item.schedule or "unscheduled"
     return (
         f"- {item.name}: {_ownership_label(item.ownership_status)}; "
-        f"{_control_label(item)}; {sources}; {schedule}"
+        f"{_authority_label(item.authority_status)}; {_control_label(item)}; "
+        f"{sources}; {schedule}"
     )
 
 
@@ -1348,14 +1349,24 @@ def _ownership_label(status: str) -> str:
     return labels.get(status, status)
 
 
+def _authority_label(status: str) -> str:
+    labels = {
+        "neura_controlled": "Neura controlled",
+        "observed_only": "observed only",
+        "adoption_candidate": "adoption candidate",
+        "needs_review": "needs review",
+    }
+    return labels.get(status, status)
+
+
 def _control_label(item: ScheduleOwnershipItem) -> str:
     if item.control_status == "controllable" and item.neura_automation_ids:
         return "controllable in Neura"
     labels = {
         "visible_only": "not controllable yet",
         "not_enabled": "controls off",
-        "not_configured": "registry not configured",
-        "unavailable": "registry unavailable",
+        "not_configured": "schedule controls not configured",
+        "unavailable": "schedule metadata unavailable",
         "ambiguous": f"{len(item.neura_automation_ids)} automation matches",
     }
     return labels.get(item.control_status, item.control_status)

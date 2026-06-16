@@ -12,6 +12,12 @@ from neura.intelligence.status import ManagedAutomation, build_intelligence_stat
 
 ScheduleReconciliationStatus = Literal["ready", "disabled", "not_configured", "unavailable"]
 ScheduleOwnershipStatus = Literal["matched", "visible_only", "neura_only", "ambiguous"]
+ScheduleAuthorityStatus = Literal[
+    "neura_controlled",
+    "observed_only",
+    "adoption_candidate",
+    "needs_review",
+]
 ScheduleControlStatus = Literal[
     "controllable",
     "visible_only",
@@ -34,6 +40,7 @@ class ScheduleOwnershipItem:
     schedule: str
     enabled: bool
     ownership_status: ScheduleOwnershipStatus
+    authority_status: ScheduleAuthorityStatus
     control_status: ScheduleControlStatus
     neura_automation_ids: tuple[str, ...]
     detail: str
@@ -132,6 +139,7 @@ async def build_schedule_reconciliation(
                     schedule=row.schedule,
                     enabled=row.enabled,
                     ownership_status="neura_only",
+                    authority_status="neura_controlled",
                     control_status="controllable" if controls_enabled else "not_enabled",
                     neura_automation_ids=(row.id,),
                     detail=_detail("neura_only", controls_enabled),
@@ -181,10 +189,24 @@ def _item_for_managed_schedule(
         schedule=automation.schedule,
         enabled=automation.enabled,
         ownership_status=ownership,
+        authority_status=_authority_status(ownership, control),
         control_status=control,
         neura_automation_ids=tuple(row.id for row in matches),
         detail=_detail(ownership, controls_enabled),
     )
+
+
+def _authority_status(
+    ownership: ScheduleOwnershipStatus,
+    control: ScheduleControlStatus,
+) -> ScheduleAuthorityStatus:
+    if ownership in {"matched", "neura_only"}:
+        return "neura_controlled"
+    if ownership == "ambiguous":
+        return "needs_review"
+    if control == "visible_only":
+        return "adoption_candidate"
+    return "observed_only"
 
 
 def _matches_schedule(automation: ManagedAutomation, row: _AutomationRowInfo) -> bool:

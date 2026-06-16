@@ -2256,9 +2256,11 @@ async def test_execute_schedule_ownership_renders_safe_reconciliation(
     text = slack_client.post_message.await_args.kwargs["text"]
     assert "*Neura schedule ownership*" in text
     assert "GitHub PR comment ingest: matched" in text
+    assert "Neura controlled" in text
     assert "controllable in Neura" in text
     assert "auto-github-source" not in text
     assert "Circleback incremental import: visible only" in text
+    assert "adoption candidate" in text
     assert "not controllable yet" in text
     assert "Linear" in text
     forbidden = (
@@ -2272,6 +2274,8 @@ async def test_execute_schedule_ownership_renders_safe_reconciliation(
         "/home/abhirup",
         "prompt",
         "url",
+        "registry",
+        "Registry",
     )
     for term in forbidden:
         assert term not in text

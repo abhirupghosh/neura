@@ -311,6 +311,12 @@ class ScheduleOwnershipItemResponse(BaseModel):
     schedule: str
     enabled: bool
     ownership_status: Literal["matched", "visible_only", "neura_only", "ambiguous"]
+    authority_status: Literal[
+        "neura_controlled",
+        "observed_only",
+        "adoption_candidate",
+        "needs_review",
+    ]
     control_status: Literal[
         "controllable",
         "visible_only",
@@ -680,6 +686,7 @@ async def get_knowledge_schedules(request: Request) -> KnowledgeScheduleReconcil
                 schedule=item.schedule,
                 enabled=item.enabled,
                 ownership_status=item.ownership_status,
+                authority_status=item.authority_status,
                 control_status=item.control_status,
                 neura_automation_ids=list(item.neura_automation_ids),
                 detail=item.detail,

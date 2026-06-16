@@ -229,6 +229,12 @@ export type ScheduleOwnershipStatus =
   | "neura_only"
   | "ambiguous";
 
+export type ScheduleAuthorityStatus =
+  | "neura_controlled"
+  | "observed_only"
+  | "adoption_candidate"
+  | "needs_review";
+
 export type ScheduleControlStatus =
   | "controllable"
   | "visible_only"
@@ -246,6 +252,7 @@ export interface ScheduleOwnershipItemResponse {
   schedule: string;
   enabled: boolean;
   ownership_status: ScheduleOwnershipStatus;
+  authority_status: ScheduleAuthorityStatus;
   control_status: ScheduleControlStatus;
   neura_automation_ids: string[];
   detail: string;

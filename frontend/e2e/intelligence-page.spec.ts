@@ -521,6 +521,7 @@ const schedulesResponse = {
       schedule: "0 14 * * *",
       enabled: true,
       ownership_status: "matched",
+      authority_status: "neura_controlled",
       control_status: "controllable",
       neura_automation_ids: ["auto-daily-source-refresh"],
       detail: "Matched to one Neura automation.",
@@ -534,6 +535,7 @@ const schedulesResponse = {
       schedule: "*/30 * * * *",
       enabled: true,
       ownership_status: "visible_only",
+      authority_status: "adoption_candidate",
       control_status: "visible_only",
       neura_automation_ids: [],
       detail: "Visible only.",
@@ -589,7 +591,13 @@ test("renders unified intelligence and control surfaces without implementation c
     "Daily Source Refresh",
   );
   await expect(page.getByTestId("schedule-ownership-panel")).toContainText(
+    "Neura controlled",
+  );
+  await expect(page.getByTestId("schedule-ownership-panel")).toContainText(
     "Meeting Inference",
+  );
+  await expect(page.getByTestId("schedule-ownership-panel")).toContainText(
+    "Adoption candidate",
   );
   await expect(page.getByTestId("memory-access-panel")).toContainText(
     "Stored access configured",
