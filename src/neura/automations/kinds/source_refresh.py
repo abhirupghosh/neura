@@ -10,6 +10,7 @@ adapter slice.
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 from typing import ClassVar, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -17,6 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from neura.automations.base import AutomationKind, BriefBlock, ModelConfig, ToolGrants
 from neura.automations.registry import register
 from neura.automations.types import Brief, RunContext
+from neura.db.tenant_context import DEFAULT_TENANT_ID
+from neura.ingest.models import IngestEventDraft, stable_event_id
 
 SourceRefreshSourceKey = Literal[
     "github",
@@ -71,6 +74,13 @@ class SourceRefreshInputs(BaseModel):
         default=True,
         description="Source-control matcher hint; keep true for refresh targets.",
     )
+    ingest_mode: Literal["metadata_only", "manual_request"] = Field(
+        default="metadata_only",
+        description=(
+            "Optional ingest bridge mode. metadata_only records the automation run only; "
+            "manual_request enqueues a metadata-only Neura ingest request for supported sources."
+        ),
+    )
 
     @model_validator(mode="after")
     def validate_refresh_contract(self) -> Self:
@@ -93,6 +103,9 @@ class SourceRefreshStatusBlock(BriefBlock):
     managed_schedule_key: str | None = None
     execution_state: Literal["accepted"] = "accepted"
     source_fetch_started: bool = False
+    ingest_request_recorded: bool = False
+    ingest_request_count: int = 0
+    ingest_request_source_keys: list[SourceRefreshSourceKey] = Field(default_factory=list)
     persisted_payload: Literal["metadata_only"] = "metadata_only"
 
 
@@ -121,10 +134,14 @@ class SourceRefresh(AutomationKind):
     async def run(self, ctx: RunContext) -> Brief:
         inputs: SourceRefreshInputs = ctx.inputs  # type: ignore[assignment]
         source_keys = _effective_source_keys(inputs)
+        ingest_request_source_keys = await _record_ingest_requests(ctx, inputs, source_keys)
         block_payload = SourceRefreshStatusBlock(
             source_keys=source_keys,
             source_labels=[_SOURCE_LABELS[key] for key in source_keys],
             managed_schedule_key=inputs.managed_schedule_key,
+            ingest_request_recorded=bool(ingest_request_source_keys),
+            ingest_request_count=len(ingest_request_source_keys),
+            ingest_request_source_keys=ingest_request_source_keys,
         ).model_dump(mode="json")
         block = BriefBlock.model_validate(block_payload)
         await ctx.chat.write_tool_result(
@@ -140,6 +157,112 @@ def _effective_source_keys(inputs: SourceRefreshInputs) -> list[SourceRefreshSou
         keys.append(inputs.source_key)
     keys.extend(inputs.source_keys)
     return list(dict.fromkeys(keys))
+
+
+async def _record_ingest_requests(
+    ctx: RunContext,
+    inputs: SourceRefreshInputs,
+    source_keys: list[SourceRefreshSourceKey],
+) -> list[SourceRefreshSourceKey]:
+    if inputs.ingest_mode != "manual_request":
+        return []
+    repo = _resolve_ingest_repository(ctx)
+    if repo is None:
+        await ctx.chat.write_tool_result(
+            call_id="source_refresh.ingest_request",
+            result={"requested_source_keys": source_keys, "recorded": 0},
+            error={"type": "ingest_repository_missing"},
+        )
+        return []
+
+    recorded: list[SourceRefreshSourceKey] = []
+    for source_key in source_keys:
+        if source_key != "github":
+            continue
+        event = _manual_ingest_request_event(ctx, inputs, source_key)
+        try:
+            await repo.enqueue_event(event)
+        except Exception:  # noqa: BLE001 - ingest queue failure must not fail the automation run
+            await ctx.chat.write_tool_result(
+                call_id=f"source_refresh.{source_key}.ingest_request",
+                result={"source_key": source_key, "event_type": event.event_type},
+                error={"type": "ingest_request_failed"},
+            )
+            continue
+        recorded.append(source_key)
+        await ctx.chat.write_tool_result(
+            call_id=f"source_refresh.{source_key}.ingest_request",
+            result={
+                "source_key": source_key,
+                "event_type": event.event_type,
+                "recorded": True,
+            },
+        )
+    return recorded
+
+
+def _resolve_ingest_repository(ctx: RunContext):
+    db_or_repo = getattr(ctx, "db_pool", None)
+    if db_or_repo is None:
+        return None
+    if hasattr(db_or_repo, "enqueue_event"):
+        return db_or_repo
+    from neura.ingest.repository import IngestEventRepository
+
+    return IngestEventRepository(db_or_repo)
+
+
+def _manual_ingest_request_event(
+    ctx: RunContext,
+    inputs: SourceRefreshInputs,
+    source_key: SourceRefreshSourceKey,
+) -> IngestEventDraft:
+    requested_at = datetime.now(UTC).isoformat()
+    event_type = "manual_refresh_request"
+    source_event_id = stable_event_id(
+        source_key,
+        event_type,
+        ctx.automation_run_id,
+        source_key,
+    )
+    source_ref = stable_event_id("neura", "source_refresh", source_key)
+    payload = {
+        "normalized_event": {
+            "source": source_key,
+            "event_type": event_type,
+            "action": "requested",
+            "payload": {
+                "source_key": source_key,
+                "managed_schedule_key": inputs.managed_schedule_key,
+                "requested_at": requested_at,
+            },
+        },
+        "request": {
+            "source_key": source_key,
+            "managed_schedule_key": inputs.managed_schedule_key,
+            "requested_at": requested_at,
+        },
+    }
+    return IngestEventDraft(
+        tenant_id=DEFAULT_TENANT_ID,
+        source=source_key,
+        source_event_id=source_event_id,
+        source_ref=source_ref,
+        event_type=event_type,
+        status="manual_request",
+        payload=payload,
+        provenance={
+            "adapter": "source_refresh",
+            "source_key": source_key,
+            "source_event_id": source_event_id,
+            "source_ref": source_ref,
+            "automation_kind": SourceRefresh.name,
+            "automation_id": ctx.automation_id,
+            "automation_run_id": ctx.automation_run_id,
+            "managed_schedule_key": inputs.managed_schedule_key,
+            "data_classification": "metadata_only",
+        },
+    )
 
 
 __all__ = [

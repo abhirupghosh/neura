@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -23,6 +24,18 @@ class _RecordingChat:
         error: dict[str, object] | None = None,
     ) -> None:
         self.tool_results.append({"call_id": call_id, "result": result, "error": error})
+
+
+class _FakeIngestRepository:
+    def __init__(self, *, fail: bool = False) -> None:
+        self._fail = fail
+        self.events: list[Any] = []
+
+    async def enqueue_event(self, event: Any) -> object:
+        if self._fail:
+            raise RuntimeError("queue unavailable")
+        self.events.append(event)
+        return SimpleNamespace(id=len(self.events), source_event_id=event.source_event_id)
 
 
 def test_source_refresh_kind_registers_public_contract() -> None:
@@ -75,6 +88,9 @@ async def test_source_refresh_run_returns_metadata_only_brief() -> None:
                 "managed_schedule_key": "notion-meeting-autofill",
                 "execution_state": "accepted",
                 "source_fetch_started": False,
+                "ingest_request_recorded": False,
+                "ingest_request_count": 0,
+                "ingest_request_source_keys": [],
                 "persisted_payload": "metadata_only",
             }
         ]
@@ -86,3 +102,148 @@ async def test_source_refresh_run_returns_metadata_only_brief() -> None:
             "error": None,
         }
     ]
+
+
+async def test_source_refresh_manual_request_enqueues_github_metadata_only_event() -> None:
+    chat = _RecordingChat()
+    repo = _FakeIngestRepository()
+    inputs = SourceRefreshInputs(
+        source_keys=["github", "notion"],
+        managed_schedule_key="github-pr-comment-ingest",
+        ingest_mode="manual_request",
+    )
+    ctx = SimpleNamespace(
+        automation_id="auto-github-refresh",
+        automation_run_id="run-github-refresh",
+        inputs=inputs,
+        chat=chat,
+        db_pool=repo,
+    )
+
+    brief = await SourceRefresh().run(ctx)  # type: ignore[arg-type]
+
+    assert len(repo.events) == 1
+    event = repo.events[0]
+    assert event.source == "github"
+    assert event.event_type == "manual_refresh_request"
+    assert event.status == "manual_request"
+    assert event.source_event_id == "github:manual_refresh_request:run-github-refresh:github"
+    assert event.source_ref == "neura:source_refresh:github"
+    assert event.payload == {
+        "normalized_event": {
+            "source": "github",
+            "event_type": "manual_refresh_request",
+            "action": "requested",
+            "payload": {
+                "source_key": "github",
+                "managed_schedule_key": "github-pr-comment-ingest",
+                "requested_at": event.payload["request"]["requested_at"],
+            },
+        },
+        "request": {
+            "source_key": "github",
+            "managed_schedule_key": "github-pr-comment-ingest",
+            "requested_at": event.payload["request"]["requested_at"],
+        },
+    }
+    assert event.provenance == {
+        "adapter": "source_refresh",
+        "source_key": "github",
+        "source_event_id": "github:manual_refresh_request:run-github-refresh:github",
+        "source_ref": "neura:source_refresh:github",
+        "automation_kind": "source_refresh",
+        "automation_id": "auto-github-refresh",
+        "automation_run_id": "run-github-refresh",
+        "managed_schedule_key": "github-pr-comment-ingest",
+        "data_classification": "metadata_only",
+    }
+    assert brief.model_dump(mode="json") == {
+        "blocks": [
+            {
+                "type": "source_refresh.status",
+                "source_keys": ["github", "notion"],
+                "source_labels": ["GitHub", "Notion"],
+                "managed_schedule_key": "github-pr-comment-ingest",
+                "execution_state": "accepted",
+                "source_fetch_started": False,
+                "ingest_request_recorded": True,
+                "ingest_request_count": 1,
+                "ingest_request_source_keys": ["github"],
+                "persisted_payload": "metadata_only",
+            }
+        ]
+    }
+    assert chat.tool_results[0] == {
+        "call_id": "source_refresh.github.ingest_request",
+        "result": {
+            "source_key": "github",
+            "event_type": "manual_refresh_request",
+            "recorded": True,
+        },
+        "error": None,
+    }
+    assert chat.tool_results[1]["call_id"] == "source_refresh.accepted"
+
+
+async def test_source_refresh_manual_request_degrades_without_ingest_repository() -> None:
+    chat = _RecordingChat()
+    inputs = SourceRefreshInputs(source_key="github", ingest_mode="manual_request")
+    ctx = SimpleNamespace(
+        automation_id="auto-github-refresh",
+        automation_run_id="run-github-refresh",
+        inputs=inputs,
+        chat=chat,
+        db_pool=None,
+    )
+
+    brief = await SourceRefresh().run(ctx)  # type: ignore[arg-type]
+
+    assert brief.model_dump(mode="json")["blocks"][0]["ingest_request_count"] == 0
+    assert chat.tool_results[0] == {
+        "call_id": "source_refresh.ingest_request",
+        "result": {"requested_source_keys": ["github"], "recorded": 0},
+        "error": {"type": "ingest_repository_missing"},
+    }
+
+
+async def test_source_refresh_manual_request_degrades_without_db_pool_attribute() -> None:
+    chat = _RecordingChat()
+    inputs = SourceRefreshInputs(source_key="github", ingest_mode="manual_request")
+    ctx = SimpleNamespace(
+        automation_id="auto-github-refresh",
+        automation_run_id="run-github-refresh",
+        inputs=inputs,
+        chat=chat,
+    )
+
+    brief = await SourceRefresh().run(ctx)  # type: ignore[arg-type]
+
+    assert brief.model_dump(mode="json")["blocks"][0]["ingest_request_count"] == 0
+    assert chat.tool_results[0]["error"] == {"type": "ingest_repository_missing"}
+
+
+async def test_source_refresh_manual_request_repo_failure_does_not_fail_brief() -> None:
+    chat = _RecordingChat()
+    repo = _FakeIngestRepository(fail=True)
+    inputs = SourceRefreshInputs(source_key="github", ingest_mode="manual_request")
+    ctx = SimpleNamespace(
+        automation_id="auto-github-refresh",
+        automation_run_id="run-github-refresh",
+        inputs=inputs,
+        chat=chat,
+        db_pool=repo,
+    )
+
+    brief = await SourceRefresh().run(ctx)  # type: ignore[arg-type]
+
+    assert repo.events == []
+    assert brief.model_dump(mode="json")["blocks"][0]["ingest_request_count"] == 0
+    assert chat.tool_results[0] == {
+        "call_id": "source_refresh.github.ingest_request",
+        "result": {
+            "source_key": "github",
+            "event_type": "manual_refresh_request",
+        },
+        "error": {"type": "ingest_request_failed"},
+    }
+    assert chat.tool_results[1]["call_id"] == "source_refresh.accepted"
