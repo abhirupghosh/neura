@@ -3123,10 +3123,8 @@ def _meeting_note_properties(
         "subtype": subtype,
         "source_system": source_system,
         "source_event_id": event.source_event_id,
-        "minutes": _meeting_minutes(payload),
         "attendees": attendees,
-        "action_items": _list_of_dicts(payload.get("action_items")),
-        "decisions": _list_of_dicts(payload.get("decisions")),
+        "content": _meeting_note_content_metadata(payload),
         "source": {source_field: source_value},
         "source_links": [
             {
@@ -3410,6 +3408,24 @@ def _meeting_minutes(payload: dict[str, Any]) -> str:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return ""
+
+
+def _meeting_note_content_metadata(payload: dict[str, Any]) -> dict[str, Any]:
+    existing = payload.get("content")
+    if isinstance(existing, dict):
+        return {
+            "has_notes": bool(existing.get("has_notes", False)),
+            "notes_length": _non_negative_int(existing.get("notes_length")),
+            "action_item_count": _non_negative_int(existing.get("action_item_count")),
+            "decision_count": _non_negative_int(existing.get("decision_count")),
+        }
+    note_body = _meeting_minutes(payload)
+    return {
+        "has_notes": bool(note_body),
+        "notes_length": len(note_body),
+        "action_item_count": len(_list_of_dicts(payload.get("action_items"))),
+        "decision_count": len(_list_of_dicts(payload.get("decisions"))),
+    }
 
 
 def _meeting_source_ref(event: IngestEventRecord, payload: dict[str, Any]) -> str | None:

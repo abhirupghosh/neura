@@ -576,8 +576,9 @@ async def test_phase_1_materializer_marks_unknown_outlook_timezone_explicitly() 
 
 
 @pytest.mark.asyncio
-async def test_phase_3_materializer_creates_notion_meeting_with_minutes_and_attendees() -> None:
+async def test_phase_3_materializer_creates_notion_meeting_metadata_without_raw_notes() -> None:
     db = RecordingDb()
+    minutes = "Decision: keep write-back gated.\nTODO: Sapna to ship resolver."
     draft = IngestEventDraft(
         source="notion",
         source_event_id="notion-page-1",
@@ -588,7 +589,9 @@ async def test_phase_3_materializer_creates_notion_meeting_with_minutes_and_atte
                 "payload": {
                     "page_id": "notion-page-1",
                     "title": "Identity resolver design review",
-                    "minutes": "Decision: keep write-back gated.\nTODO: Sapna to ship resolver.",
+                    "minutes": minutes,
+                    "action_items": [{"title": "SECRET action should not persist"}],
+                    "decisions": [{"title": "SECRET decision should not persist"}],
                     "attendees": [
                         {"name": "Sapna Gupta", "email": "sapna@abhirupghosh.com"},
                         {"name": "Priya Shah", "email": "priya@acme.example"},
@@ -603,6 +606,7 @@ async def test_phase_3_materializer_creates_notion_meeting_with_minutes_and_atte
 
     entities = _entity_args(db)
     edges = _edge_args(db)
+    serialized_rows = json.dumps({"entities": entities, "edges": edges})
     meeting = next(args for args in entities if args[2] == "meeting")
     properties = json.loads(meeting[6])
     visibility_scope = json.loads(meeting[11])
@@ -610,7 +614,19 @@ async def test_phase_3_materializer_creates_notion_meeting_with_minutes_and_atte
     assert meeting[9] == "notion-page-1"
     assert meeting[10] == "https://notion.so/platform/notion-page-1"
     assert properties["subtype"] == "notion_meeting_notes"
-    assert properties["minutes"].startswith("Decision: keep write-back gated")
+    assert properties["content"] == {
+        "has_notes": True,
+        "notes_length": len(minutes),
+        "action_item_count": 1,
+        "decision_count": 1,
+    }
+    assert "minutes" not in properties
+    assert "action_items" not in properties
+    assert "decisions" not in properties
+    assert "SECRET action should not persist" not in serialized_rows
+    assert "SECRET decision should not persist" not in serialized_rows
+    assert "Decision: keep write-back gated" not in serialized_rows
+    assert "TODO: Sapna to ship resolver." not in serialized_rows
     assert [attendee["email"] for attendee in properties["attendees"]] == [
         "sapna@abhirupghosh.com",
         "priya@acme.example",
@@ -626,6 +642,50 @@ async def test_phase_3_materializer_creates_notion_meeting_with_minutes_and_atte
     }
     assert [args[2] for args in entities].count("person") == 2
     assert {args[4] for args in edges} == {"ATTENDED"}
+
+
+@pytest.mark.asyncio
+async def test_phase_3_materializer_preserves_sanitized_meeting_content_metadata() -> None:
+    db = RecordingDb()
+    draft = IngestEventDraft(
+        source="notion",
+        source_event_id="notion-page-2",
+        source_ref="https://notion.so/platform/notion-page-2",
+        event_type="page_updated",
+        payload={
+            "normalized_event": {
+                "payload": {
+                    "page_id": "notion-page-2",
+                    "title": "Sanitized meeting metadata",
+                    "kind": "meeting_notes",
+                    "content": {
+                        "has_notes": True,
+                        "notes_length": 87.8,
+                        "action_item_count": 2,
+                        "decision_count": 1,
+                        "raw_notes": "SECRET sanitized payload extra should not persist",
+                    },
+                    "url": "https://notion.so/platform/notion-page-2",
+                }
+            }
+        },
+        provenance={"adapter": "notion"},
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    entities = _entity_args(db)
+    serialized_rows = json.dumps({"entities": entities, "edges": _edge_args(db)})
+    meeting = next(args for args in entities if args[2] == "meeting")
+    properties = json.loads(meeting[6])
+    assert properties["content"] == {
+        "has_notes": True,
+        "notes_length": 87,
+        "action_item_count": 2,
+        "decision_count": 1,
+    }
+    assert "raw_notes" not in properties["content"]
+    assert "SECRET sanitized payload extra should not persist" not in serialized_rows
 
 
 @pytest.mark.asyncio
@@ -784,6 +844,7 @@ async def test_phase_1_materializer_marks_trashed_notion_page_inactive_without_b
 @pytest.mark.asyncio
 async def test_phase_3_materializer_creates_slack_canvas_meeting_with_channel_scope() -> None:
     db = RecordingDb()
+    note_text = "TODO: Priya to confirm procurement owner."
     draft = IngestEventDraft(
         source="slack",
         source_event_id="canvas-1",
@@ -794,7 +855,9 @@ async def test_phase_3_materializer_creates_slack_canvas_meeting_with_channel_sc
                 "payload": {
                     "canvas_id": "canvas-1",
                     "title": "Customer kickoff notes",
-                    "text": "TODO: Priya to confirm procurement owner.",
+                    "text": note_text,
+                    "action_items": [{"title": "SECRET Slack action should not persist"}],
+                    "decisions": [{"title": "SECRET Slack decision should not persist"}],
                     "channel": "C123",
                     "attendees": [
                         {"name": "Priya Shah", "slack_user_id": "U123"},
@@ -810,13 +873,25 @@ async def test_phase_3_materializer_creates_slack_canvas_meeting_with_channel_sc
 
     entities = _entity_args(db)
     edges = _edge_args(db)
+    serialized_rows = json.dumps({"entities": entities, "edges": edges})
     meeting = next(args for args in entities if args[2] == "meeting")
     properties = json.loads(meeting[6])
     visibility_scope = json.loads(meeting[11])
     assert meeting[8] == "slack"
     assert meeting[9] == "canvas-1"
     assert properties["subtype"] == "slack_canvas_meeting_notes"
-    assert properties["minutes"] == "TODO: Priya to confirm procurement owner."
+    assert properties["content"] == {
+        "has_notes": True,
+        "notes_length": len(note_text),
+        "action_item_count": 1,
+        "decision_count": 1,
+    }
+    assert "minutes" not in properties
+    assert "action_items" not in properties
+    assert "decisions" not in properties
+    assert "TODO: Priya to confirm procurement owner." not in serialized_rows
+    assert "SECRET Slack action should not persist" not in serialized_rows
+    assert "SECRET Slack decision should not persist" not in serialized_rows
     assert properties["source"] == {"slack_canvas_id": "canvas-1"}
     assert properties["source_links"][0]["label"] == "Slack canvas"
     assert visibility_scope == {"scope": "slack_channel", "channel": "C123"}

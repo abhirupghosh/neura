@@ -230,6 +230,8 @@ Goal statement:
 | 2026-06-16 | Main orchestrator | Complete | Pushed CI lint-format follow-up `a047d599` to PR `#289`: `src/neura/db/migrations/versions/059_memory_mcp_credentials.py`, `src/neura/main.py`, and `tests/test_main_lifespan.py` now satisfy `ruff format --check src tests`; local focused lifespan tests passed (`15 passed`). |
 | 2026-06-16 | Subagent Huygens | Complete | Current PR review found two remaining P1 follow-ups after the public response fixes: raw automation ids still exist in hidden direct automation-control contracts, and meeting-note materialization still stores raw minutes/action-item/decision content unless that is explicitly accepted as a memory exception. |
 | 2026-06-16 | Main orchestrator | Complete | Addressed Huygens' direct automation-id P1 by removing the Slack `run/pause/resume automation:<id>` parser/handler, removing those templates from command inventories and admin help, deleting the `/api/knowledge/automations/{automation_id}/control` route, and keeping schedule/source controls on safe public keys. Focused API/Slack tests passed (`135 passed`). |
+| 2026-06-16 | Main orchestrator | Complete | Addressed Huygens' meeting-note content P1 by changing Notion and Slack canvas meeting-note materialization to store metadata-only content (`has_notes`, note length, action-item count, decision count) instead of raw minutes, action-item titles, or decision titles. Kant's low follow-up was addressed by preserving only whitelisted sanitized content metadata. Focused materializer tests passed (`48 passed`). |
+| 2026-06-16 | Subagent Kant | Complete | Follow-up read-only review of the final meeting-note privacy diff found no blockers. Residual non-blocking gap: sanitized `payload["content"]` passthrough regression is Notion-only even though the helper is shared with Slack canvas meeting notes. |
 
 ## First Vertical Slice Candidate
 
@@ -945,13 +947,12 @@ Parallel subagent review is required before PR:
 - Draft PR `#289` is open on `docs/multi-tenancy-hermes-discovery` against `main`, and local push now works.
 - Source Materialization Content Safety review completed by Harvey and Socrates. Harvey's raw Slack/GitHub content blocker was addressed; Socrates found no follow-up blocker after focused regressions.
 - Intelligence Control Identifier Safety review completed by Harvey and Socrates. Public source-refresh, schedule-ownership, and web schedule-run responses now avoid raw automation/run ids; Socrates' unmatched-row key finding was addressed with opaque Neura-owned keys.
-- Current PR review completed by Huygens. The direct automation-id contract finding was addressed by removing the raw-id Slack/API control surface. Remaining P1: the meeting-note content persistence boundary must either be made metadata-only or documented as an approved memory exception.
+- Current PR review completed by Huygens. Both P1 findings were addressed: direct raw automation-id controls were removed from unified intelligence surfaces, and Notion/Slack meeting-note rows now persist only metadata counts/lengths instead of raw minutes, action-item titles, or decision titles.
 - Reviewer agent must report findings first, with file/line references when applicable.
-- PR readiness is blocked until Huygens' remaining P1 findings are addressed or explicitly accepted.
+- PR readiness now depends on the current CI and review gates rather than Huygens' resolved P1 findings.
 
 ## Open Items
 
 - Decide whether to migrate adoption-candidate schedules into Neura-owned automation rows. Neura now marks each schedule row as Neura-controlled, observed-only, adoption candidate, or needs-review, but still does not mutate external schedulers.
 - Approve the production memory access policy: Neura now surfaces credential provisioning, timeout posture, audit trail, and data-residency readiness metadata, but data residency remains `needs_review` until the allowed persistence boundary is approved.
 - Decide whether to add a dedicated Slack slash-command endpoint later. The implemented Neura control ingress is the existing Slack app mention, DM/group-DM, and known-thread reply path with strict command parsing.
-- Decide whether meeting minutes, action items, and decisions from Notion/Slack meeting notes are approved memory content in Neura. If not, the meeting-note materializer needs the same metadata-only treatment as Slack, GitHub, Linear, Notion, and Circleback source rows.
