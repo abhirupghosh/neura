@@ -831,6 +831,7 @@ The first slice should prove the integration shape without duplicating source in
 
 - Added focused route-level coverage for the live Slack event helper so Slack control commands continue to bypass Slack source-ingestion scheduling, while no-match and ordinary Slack flows still schedule ingestion.
 - The test pins branch order for ordinary Slack flows: ingest scheduling happens before ordinary flow execution. This preserves Slack source visibility without duplicating strict Neura control commands into source-ingestion metadata.
+- Current Slack ingress contract: Neura control uses the existing Slack app mention, DM/group-DM, and known-thread reply path with strict command text. A dedicated Slack slash-command endpoint is not part of this slice and remains an optional product decision, because the live route already exercises the same authenticated Slack app surface as ordinary Neura Slack responses.
 - The slice is test-only and does not change command parsing, runtime behavior, source payload handling, product copy, or provider/runtime naming.
 - GitNexus impact was LOW for `_execute_slack_event` and the adjacent Slack routing regression test, with no affected processes.
 - Validation passed before review: targeted Ruff check, main lifespan regression (`15 passed`), Slack control-flow suite (`69 passed`), and whitespace check.
@@ -895,6 +896,7 @@ Parallel subagent review is required before PR:
 - Web Data Control Map review completed by Maxwell. Initial memory-access status and schedule-copy findings were addressed before follow-up review.
 - Slack Live Control Context Bridge review completed by Boyle and Feynman with no findings. Boyle's route-level test-gap note was addressed by extracting the live event body into a directly tested helper before Feynman's final review.
 - Slack Ingest Routing Regression review completed by Mendel with no findings. The follow-up argument-identity assertion closed Mendel's residual test gap before commit.
+- Slack Ingress Contract documentation review completed by McClintock. The initial message-event wording was tightened to match the Slack adapter contract: existing Slack app mention, DM/group-DM, and known-thread reply path; a dedicated slash-command endpoint is explicitly left as a separate product decision.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.
@@ -903,4 +905,4 @@ Parallel subagent review is required before PR:
 
 - Confirm which existing provider schedules are authoritative versus candidates for Neura ownership; Neura now has a read-only ownership map but still does not mutate those schedules.
 - Confirm durable live memory credentials and policy: encrypted status/store/revoke API, DB-backed runtime injection, and Slack status/revoke controls now exist behind default-off gates, but standing production enablement still requires approved credential provisioning, timeout posture, audit policy, and data-residency boundaries.
-- Confirm whether Slack control begins as slash-command-style text, app mention, or existing Neura Slack message path.
+- Decide whether to add a dedicated Slack slash-command endpoint later. The implemented Neura control ingress is the existing Slack app mention, DM/group-DM, and known-thread reply path with strict command parsing.
