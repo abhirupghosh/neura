@@ -16,6 +16,7 @@ import {
   MessageSquareText,
   Palette,
   Settings,
+  Target,
 } from "lucide-react";
 import { useSession, signOut } from "@/lib/auth/client";
 import { Button } from "@/components/ui/button";
@@ -36,6 +37,7 @@ const GLOBAL_NAV_ITEMS = [
   { href: "/todos", label: "To-dos", icon: ListChecks },
   { href: "/board", label: "Boards", icon: Kanban },
   { href: "/repos", label: "Repositories", icon: FolderGit2 },
+  { href: "/sales", label: "Sales", icon: Target },
   { href: "/meetings/phase3-identity-resolver", label: "Meetings", icon: CalendarDays },
   { href: "/transcripts", label: "Transcripts", icon: MessageSquareText },
   { href: "/automations", label: "Automations", icon: Bot },
