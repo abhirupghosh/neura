@@ -781,6 +781,12 @@ The first slice should prove the integration shape without duplicating source in
 - GitNexus impact was HIGH for `_data_surfaces` because it feeds status API, Slack, and web surfaces, and LOW for `_activity_store_label`; no affected processes were reported.
 - Validation passed before review: targeted Ruff format/check, focused API and Slack control-flow tests (`143 passed`), frontend lint, and `/intelligence` page tests (`20 passed`).
 
+## Interface Copy Guard Slice
+
+- Added a focused source-copy guard that scans frontend runtime files plus all `src/neura` backend runtime source for hidden provider substrate names.
+- The guard permits those names only as an exact path-and-text inventory of current sanitizer regex literals, where they are required to scrub provider-origin metadata before it reaches API, Slack, MCP, or web output. New provider-name literals in those sanitizer modules now fail unless the expected sanitizer inventory is intentionally updated.
+- Runtime behavior is unchanged; this is a regression guard for the product requirement that Neura presents intelligence, knowledge, and memory as unified Neura surfaces rather than naming the backing provider.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -835,6 +841,7 @@ Parallel subagent review is required before PR:
 - Web Intelligence Browser Smoke hardening review completed by Carson. Initial broad-route and POST-body validation findings were addressed, and follow-up review passed with no blocking findings.
 - Web Memory Access Metadata Control review completed by Fermat. Initial default-off UI visibility finding was addressed by hiding the panel entirely unless the credential-control feature flag is enabled; the suffix display was also bounded defensively and covered by an invalid-suffix regression before final follow-up review passed with no findings.
 - Control Activity Product-Copy Parity review completed by Halley. The only finding was unrelated `AGENTS.md`/`CLAUDE.md` worktree dirtiness, which is intentionally excluded from this slice; no findings were reported in the intended product-copy files.
+- Interface Copy Guard review completed by Anscombe. Initial whole-file sanitizer allowlist, backend-root coverage, line-number brittleness, and runtime asset-type findings were addressed; final follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.
