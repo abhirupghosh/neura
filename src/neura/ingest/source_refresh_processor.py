@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import socket
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -10,12 +11,22 @@ from typing import Any, Protocol
 import structlog
 
 from neura.db.tenant_context import DEFAULT_TENANT_ID
+from neura.errors import CredentialDecryptionError
 from neura.ingest.models import IngestEventRecord
-from neura.projects.integrations import list_github_integrations, list_linear_integrations
+from neura.notion.crypto import decrypt_token as decrypt_notion_token
+from neura.notion.ingestion import NotionIngestionRunner, ScopedNotionPageClient
+from neura.projects.integrations import (
+    NotionIntegrationConfig,
+    list_github_integrations,
+    list_linear_integrations,
+    parse_integration_config,
+)
 
 logger = structlog.get_logger(__name__)
 
 _MAX_REPOS_CAP = 10
+_DEFAULT_NOTION_PAGES_LIMIT = 25
+_MAX_NOTION_PAGES_CAP = 100
 
 
 class SourceRefreshRequestStore(Protocol):
@@ -46,6 +57,8 @@ class SourceRefreshRequestStore(Protocol):
         result: dict[str, Any] | None = None,
     ) -> None: ...
 
+    async def enqueue_event(self, event: Any) -> Any: ...
+
 
 @dataclass(frozen=True)
 class SourceRefreshRequestProcessorResult:
@@ -56,6 +69,7 @@ class SourceRefreshRequestProcessorResult:
     synced_prs: int = 0
     synced_comments: int = 0
     synced_issues: int = 0
+    synced_pages: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -70,6 +84,20 @@ class _GitHubManualRefreshScope:
 class _LinearManualRefreshScope:
     project_id: str
     max_bindings: int
+
+
+@dataclass(frozen=True)
+class _NotionManualRefreshScope:
+    project_id: str
+    max_bindings: int
+    max_pages: int
+
+
+@dataclass(frozen=True)
+class _NotionManualRefreshBinding:
+    workspace_id: str
+    page_ids: list[str]
+    notion_token: str
 
 
 class SourceRefreshRequestError(ValueError):
@@ -97,7 +125,9 @@ class SourceRefreshRequestProcessor:
         sync_cls: type[Any] | None = None,
         linear_client_factory: Callable[[], Awaitable[Any]] | None = None,
         linear_sync_cls: type[Any] | None = None,
-        sources: tuple[str, ...] = ("github", "linear"),
+        notion_client_factory: Callable[..., Any] | None = None,
+        notion_runner_cls: type[Any] | None = None,
+        sources: tuple[str, ...] = ("github", "linear", "notion"),
     ) -> None:
         self._store = store
         self._github_pr_repo = github_pr_repo
@@ -114,6 +144,8 @@ class SourceRefreshRequestProcessor:
         self._sync_cls = sync_cls
         self._linear_client_factory = linear_client_factory or _new_linear_client
         self._linear_sync_cls = linear_sync_cls
+        self._notion_client_factory = notion_client_factory or _new_scoped_notion_client
+        self._notion_runner_cls = notion_runner_cls or NotionIngestionRunner
         self._sources = tuple(dict.fromkeys(sources))
 
     async def process_once(self) -> SourceRefreshRequestProcessorResult:
@@ -134,6 +166,7 @@ class SourceRefreshRequestProcessor:
         synced_prs = 0
         synced_comments = 0
         synced_issues = 0
+        synced_pages = 0
         errors: list[str] = []
         for event in events:
             try:
@@ -144,6 +177,7 @@ class SourceRefreshRequestProcessor:
                 synced_prs += int(result.get("synced_prs") or 0)
                 synced_comments += int(result.get("synced_comments") or 0)
                 synced_issues += int(result.get("synced_issues") or 0)
+                synced_pages += int(result.get("synced_pages") or 0)
             except Exception as exc:  # noqa: BLE001 - keep processing other requests
                 failed += 1
                 safe_error = _safe_error(exc)
@@ -175,6 +209,7 @@ class SourceRefreshRequestProcessor:
             synced_prs=synced_prs,
             synced_comments=synced_comments,
             synced_issues=synced_issues,
+            synced_pages=synced_pages,
             errors=errors,
         )
 
@@ -183,6 +218,8 @@ class SourceRefreshRequestProcessor:
             return await self._process_github_request(event)
         if event.source == "linear":
             return await self._process_linear_request(event)
+        if event.source == "notion":
+            return await self._process_notion_request(event)
         raise SourceRefreshRequestError("unsupported manual source-refresh source")
 
     async def _process_github_request(self, event: IngestEventRecord) -> dict[str, Any]:
@@ -297,6 +334,63 @@ class SourceRefreshRequestProcessor:
             "issue_descriptions_persisted": False,
         }
 
+    async def _process_notion_request(self, event: IngestEventRecord) -> dict[str, Any]:
+        scope = _notion_scope_from_event(event)
+        bindings = await _list_notion_manual_refresh_bindings(
+            self._project_integration_repo,
+            scope.project_id,
+            max_bindings=scope.max_bindings,
+            max_pages=scope.max_pages,
+        )
+        if not bindings:
+            raise SourceRefreshRequestError("no matching Notion project integration")
+
+        enqueue_event = getattr(self._store, "enqueue_event", None)
+        if not callable(enqueue_event):
+            raise SourceRefreshRequestError("Notion ingest repository is not configured")
+
+        pages_seen = 0
+        pages_enqueued = 0
+        selected_page_count = 0
+        for binding in bindings:
+            selected_page_count += len(binding.page_ids)
+            client = self._notion_client_factory(
+                notion_token=binding.notion_token,
+                workspace_id=binding.workspace_id,
+                page_ids=list(binding.page_ids),
+            )
+            try:
+                runner = self._notion_runner_cls(client, self._store)
+                summary = await runner.run_once(
+                    tenant_id=event.tenant_id,
+                    provenance_extra=_notion_source_refresh_provenance(event, scope),
+                )
+            finally:
+                aclose = getattr(client, "aclose", None)
+                if callable(aclose):
+                    await aclose()
+            pages_seen += int(getattr(summary, "pages_seen", 0) or 0)
+            pages_enqueued += int(getattr(summary, "pages_enqueued", 0) or 0)
+
+        if pages_seen == 0 or pages_enqueued == 0:
+            raise SourceRefreshRequestError("no Notion pages were refreshed")
+
+        return {
+            "status": "processed",
+            "source": "notion",
+            "event_type": event.event_type,
+            "project_id": scope.project_id,
+            "requested_binding_count": len(bindings),
+            "pages_seen": pages_seen,
+            "pages_enqueued": pages_enqueued,
+            "synced_pages": pages_enqueued,
+            "selected_page_refresh": True,
+            "selected_page_count": selected_page_count,
+            "max_pages": scope.max_pages,
+            "content_scope": "selected_page_ids",
+            "data_classification": "selected_source_content",
+        }
+
 
 async def _resolve_github_client_for_repo(owner_login: str) -> Any | None:
     from neura.github.app_auth import resolve_github_client_for_repo
@@ -312,6 +406,19 @@ async def _new_linear_client() -> Any:
     if not api_key:
         raise SourceRefreshRequestError("Linear access is not configured")
     return LinearGraphQLClient(api_key, authorization_scheme="raw")
+
+
+def _new_scoped_notion_client(
+    *,
+    notion_token: str,
+    workspace_id: str,
+    page_ids: list[str],
+) -> ScopedNotionPageClient:
+    return ScopedNotionPageClient(
+        notion_token=notion_token,
+        workspace_id=workspace_id,
+        page_ids=page_ids,
+    )
 
 
 def _github_scope_from_event(event: IngestEventRecord) -> _GitHubManualRefreshScope:
@@ -368,6 +475,133 @@ def _linear_scope_from_event(event: IngestEventRecord) -> _LinearManualRefreshSc
         raise SourceRefreshRequestError("manual Linear refresh max_bindings is out of range")
 
     return _LinearManualRefreshScope(project_id=project_id, max_bindings=max_bindings)
+
+
+def _notion_scope_from_event(event: IngestEventRecord) -> _NotionManualRefreshScope:
+    if event.source != "notion" or event.event_type != "manual_refresh_request":
+        raise SourceRefreshRequestError("unsupported manual source-refresh event")
+    request = event.payload.get("request")
+    if not isinstance(request, dict):
+        raise SourceRefreshRequestError("manual source-refresh request payload missing")
+    if request.get("source_key") != "notion":
+        raise SourceRefreshRequestError("manual source-refresh source mismatch")
+
+    project_id = str(request.get("project_id") or "").strip()
+    if not project_id:
+        raise SourceRefreshRequestError("manual Notion refresh requires project_id")
+
+    max_bindings_raw = request.get("max_bindings", 1)
+    try:
+        max_bindings = int(max_bindings_raw)
+    except (TypeError, ValueError) as exc:
+        raise SourceRefreshRequestError("manual Notion refresh max_bindings is invalid") from exc
+    if max_bindings < 1 or max_bindings > _MAX_REPOS_CAP:
+        raise SourceRefreshRequestError("manual Notion refresh max_bindings is out of range")
+
+    max_pages_raw = request.get("max_pages", _DEFAULT_NOTION_PAGES_LIMIT)
+    try:
+        max_pages = int(max_pages_raw)
+    except (TypeError, ValueError) as exc:
+        raise SourceRefreshRequestError("manual Notion refresh max_pages is invalid") from exc
+    if max_pages < 1 or max_pages > _MAX_NOTION_PAGES_CAP:
+        raise SourceRefreshRequestError("manual Notion refresh max_pages is out of range")
+
+    return _NotionManualRefreshScope(
+        project_id=project_id,
+        max_bindings=max_bindings,
+        max_pages=max_pages,
+    )
+
+
+async def _list_notion_manual_refresh_bindings(
+    repo: Any,
+    project_id: str,
+    *,
+    max_bindings: int,
+    max_pages: int,
+) -> list[_NotionManualRefreshBinding]:
+    rows = await repo.list_by_type(project_id, "notion")
+    parsed_rows: list[tuple[NotionIntegrationConfig, dict[str, Any]]] = []
+    for row in rows:
+        cfg = _coerce_config_dict(row.get("config"))
+        if cfg is None:
+            continue
+        try:
+            parsed = parse_integration_config(cfg)
+        except Exception:
+            continue
+        if isinstance(parsed, NotionIntegrationConfig):
+            parsed_rows.append((parsed, row))
+    if not parsed_rows:
+        return []
+    if len(parsed_rows) > max_bindings:
+        raise SourceRefreshRequestError("manual Notion refresh scope exceeds max_bindings")
+    if any(not cfg.page_ids for cfg, _row in parsed_rows):
+        raise SourceRefreshRequestError("manual Notion refresh requires selected page_ids")
+    selected_page_count = sum(len(cfg.page_ids) for cfg, _row in parsed_rows)
+    if selected_page_count > max_pages:
+        raise SourceRefreshRequestError("manual Notion refresh scope exceeds max_pages")
+
+    bindings: list[_NotionManualRefreshBinding] = []
+    for cfg, row in parsed_rows:
+        bindings.append(
+            _NotionManualRefreshBinding(
+                workspace_id=cfg.workspace_id,
+                page_ids=list(cfg.page_ids),
+                notion_token=_notion_token_for_row(row, cfg),
+            )
+        )
+    return bindings
+
+
+def _notion_source_refresh_provenance(
+    event: IngestEventRecord,
+    scope: _NotionManualRefreshScope,
+) -> dict[str, Any]:
+    request = event.payload.get("request")
+    if not isinstance(request, dict):
+        request = {}
+    return {
+        "data_classification": "selected_source_content",
+        "content_scope": "selected_page_ids",
+        "source_refresh_request": {
+            "ingest_event_id": event.id,
+            "source_event_id": event.source_event_id,
+            "idempotency_key": event.idempotency_key,
+            "project_id": scope.project_id,
+            "managed_schedule_key": request.get("managed_schedule_key"),
+            "automation_id": event.provenance.get("automation_id"),
+            "automation_run_id": event.provenance.get("automation_run_id"),
+            "max_bindings": scope.max_bindings,
+            "max_pages": scope.max_pages,
+        },
+    }
+
+
+def _notion_token_for_row(
+    row: dict[str, Any],
+    cfg: NotionIntegrationConfig,
+) -> str:
+    encrypted = row.get("notion_token_encrypted")
+    if encrypted:
+        try:
+            token = decrypt_notion_token(str(encrypted))
+        except CredentialDecryptionError as exc:
+            raise SourceRefreshRequestError("Notion integration credential is unavailable") from exc
+    else:
+        token = cfg.notion_token
+    if not token:
+        raise SourceRefreshRequestError("Notion integration credential is unavailable")
+    return token
+
+
+def _coerce_config_dict(raw_config: Any) -> dict[str, Any] | None:
+    if isinstance(raw_config, str):
+        try:
+            raw_config = json.loads(raw_config)
+        except (json.JSONDecodeError, TypeError):
+            return None
+    return raw_config if isinstance(raw_config, dict) else None
 
 
 def _safe_error(exc: Exception) -> str:

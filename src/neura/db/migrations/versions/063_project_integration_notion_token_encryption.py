@@ -1,6 +1,6 @@
 """Store project Notion tokens as ciphertext outside integration config.
 
-Revision ID: 063_project_integration_notion_token_encryption
+Revision ID: 063_notion_token_encryption
 Revises: 062_schedule_adoption_unique_key
 Create Date: 2026-06-16
 
@@ -15,7 +15,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "063_project_integration_notion_token_encryption"
+revision = "063_notion_token_encryption"
 down_revision = "062_schedule_adoption_unique_key"
 branch_labels = None
 depends_on = None

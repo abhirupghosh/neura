@@ -105,6 +105,12 @@ class SourceRefreshInputs(BaseModel):
         ge=1,
         le=10,
     )
+    max_pages: int = Field(
+        default=25,
+        description="Maximum selected Notion pages a manual request may refresh.",
+        ge=1,
+        le=100,
+    )
 
     @model_validator(mode="after")
     def validate_refresh_contract(self) -> Self:
@@ -211,7 +217,7 @@ async def _record_ingest_requests(
 
     recorded: list[SourceRefreshSourceKey] = []
     for source_key in source_keys:
-        if source_key not in {"github", "linear"}:
+        if source_key not in {"github", "linear", "notion"}:
             continue
         event = _manual_ingest_request_event(ctx, inputs, source_key)
         try:
@@ -283,9 +289,12 @@ def _manual_ingest_request_event(
         request_payload["max_repos"] = inputs.max_repos
         provenance["repo_full_name"] = inputs.repo_full_name
         provenance["max_repos"] = inputs.max_repos
-    elif source_key == "linear":
+    elif source_key in {"linear", "notion"}:
         request_payload["max_bindings"] = inputs.max_bindings
         provenance["max_bindings"] = inputs.max_bindings
+        if source_key == "notion":
+            request_payload["max_pages"] = inputs.max_pages
+            provenance["max_pages"] = inputs.max_pages
     payload = {
         "normalized_event": {
             "source": source_key,

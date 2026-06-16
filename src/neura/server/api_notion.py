@@ -28,7 +28,11 @@ from pydantic import BaseModel
 from neura.errors import CredentialDecryptionError
 from neura.notion.client import NotionClient, NotionError
 from neura.notion.crypto import decrypt_token as decrypt_notion_token
-from neura.notion.ingestion import NotionIngestionRunner, NotionRestIngestionClient
+from neura.notion.ingestion import (
+    NotionIngestionRunner,
+    NotionRestIngestionClient,
+    ScopedNotionPageClient,
+)
 from neura.projects.integrations import NotionIntegrationConfig, parse_integration_config
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 from neura.server.dependencies import require_project_role_for_request
@@ -330,7 +334,7 @@ async def _run_resync(
     code path feeds :class:`NotionIngestionRunner`.
     """
     if page_ids:
-        client: Any = _ScopedNotionPageClient(
+        client: Any = ScopedNotionPageClient(
             notion_token=notion_token,
             workspace_id=workspace_id,
             page_ids=page_ids,
@@ -359,49 +363,3 @@ async def _run_resync(
         aclose = getattr(client, "aclose", None)
         if callable(aclose):
             await aclose()
-
-
-class _ScopedNotionPageClient:
-    """A :class:`NotionPageClient` that returns only the selected pages.
-
-    Wraps :class:`NotionRestIngestionClient`'s block reader but replaces
-    page discovery with a direct fetch of each chosen page so ingestion is
-    scoped to the user's picker selection.
-    """
-
-    def __init__(
-        self,
-        *,
-        notion_token: str,
-        workspace_id: str,
-        page_ids: list[str],
-    ) -> None:
-        self._workspace_id = workspace_id
-        self._page_ids = page_ids
-        self._inner = NotionRestIngestionClient(
-            notion_token=notion_token, workspace_id=workspace_id
-        )
-
-    async def aclose(self) -> None:
-        await self._inner.aclose()
-
-    async def iter_accessible_pages(self) -> list[dict[str, Any]]:
-        pages: list[dict[str, Any]] = []
-        for page_id in self._page_ids:
-            try:
-                response = await self._inner._client.get(f"/pages/{page_id}")  # noqa: SLF001
-                response.raise_for_status()
-            except Exception:  # noqa: BLE001 — skip unreadable pages
-                logger.warning(
-                    "notion.scoped_page_fetch_failed",
-                    workspace_id=self._workspace_id,
-                    page_id=page_id,
-                )
-                continue
-            page = response.json()
-            if isinstance(page, dict):
-                pages.append({**page, "workspace_id": self._workspace_id})
-        return pages
-
-    async def list_block_children(self, block_id: str) -> list[dict[str, Any]]:
-        return await self._inner.list_block_children(block_id)

@@ -202,6 +202,7 @@ class FakeSourceRefreshProcessorResult:
     synced_prs = 2
     synced_comments = 3
     synced_issues = 4
+    synced_pages = 5
 
 
 class FakeSourceRefreshProcessor:
@@ -294,6 +295,7 @@ class TestProcessSourceRefreshRequests:
             "synced_prs": 2,
             "synced_comments": 3,
             "synced_issues": 4,
+            "synced_pages": 5,
         }
 
 

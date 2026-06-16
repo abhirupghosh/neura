@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
+from neura.errors import CredentialDecryptionError
 from neura.ingest.models import IngestEventRecord
 from neura.ingest.source_refresh_processor import SourceRefreshRequestProcessor
 
@@ -16,6 +18,7 @@ class _FakeStore:
         self.leases: list[dict[str, Any]] = []
         self.processed: list[dict[str, Any]] = []
         self.failed: list[dict[str, Any]] = []
+        self.enqueued: list[Any] = []
 
     async def lease_manual_refresh_requests(
         self,
@@ -60,17 +63,24 @@ class _FakeStore:
             }
         )
 
+    async def enqueue_event(self, event: Any) -> object:
+        self.enqueued.append(event)
+        return SimpleNamespace(id=len(self.enqueued))
+
 
 class _FakeIntegrationRepo:
     def __init__(
         self,
         repo_full_names: list[str] | None = None,
         linear_bindings: list[tuple[str, str]] | None = None,
+        notion_bindings: list[dict[str, Any]] | None = None,
     ) -> None:
         repo_full_names = repo_full_names or []
         linear_bindings = linear_bindings or []
+        notion_bindings = notion_bindings or []
         self.repo_full_names = repo_full_names
         self.linear_bindings = linear_bindings
+        self.notion_bindings = notion_bindings
         self.calls: list[dict[str, str]] = []
 
     async def list_by_type(self, project_id: str, integration_type: str) -> list[dict[str, Any]]:
@@ -92,6 +102,25 @@ class _FakeIntegrationRepo:
                 for idx, (linear_project_id, linear_team_id) in enumerate(
                     self.linear_bindings, start=1
                 )
+            ]
+        if integration_type == "notion":
+            return [
+                {
+                    "id": f"notion-int-{idx}",
+                    "project_id": project_id,
+                    "integration_type": "notion",
+                    "config": json.dumps(
+                        {
+                            "type": "notion",
+                            "workspace_id": binding.get("workspace_id", f"ws-{idx}"),
+                            "workspace_name": binding.get("workspace_name", ""),
+                            "notion_token": binding.get("notion_token", ""),
+                            "page_ids": binding.get("page_ids", []),
+                        }
+                    ),
+                    "notion_token_encrypted": binding.get("notion_token_encrypted"),
+                }
+                for idx, binding in enumerate(self.notion_bindings, start=1)
             ]
         return [
             {
@@ -187,6 +216,45 @@ class _FakeLinearSync:
         return 5
 
 
+class _FakeNotionClient:
+    def __init__(self, *, notion_token: str, workspace_id: str, page_ids: list[str]) -> None:
+        self.notion_token = notion_token
+        self.workspace_id = workspace_id
+        self.page_ids = page_ids
+        self.closed = False
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class _FakeNotionRunner:
+    calls: list[dict[str, Any]] = []
+
+    def __init__(self, client: _FakeNotionClient, repository: object) -> None:
+        self.client = client
+        self.repository = repository
+
+    async def run_once(
+        self,
+        *,
+        tenant_id: str,
+        provenance_extra: dict[str, Any] | None = None,
+    ) -> SimpleNamespace:
+        self.calls.append(
+            {
+                "tenant_id": tenant_id,
+                "workspace_id": self.client.workspace_id,
+                "page_ids": list(self.client.page_ids),
+                "token": self.client.notion_token,
+                "provenance_extra": provenance_extra,
+            }
+        )
+        return SimpleNamespace(
+            pages_seen=len(self.client.page_ids),
+            pages_enqueued=len(self.client.page_ids),
+        )
+
+
 def _event(
     *,
     project_id: str | None = "project-1",
@@ -241,6 +309,34 @@ def _linear_event(
     )
 
 
+def _notion_event(
+    *,
+    project_id: str | None = "project-1",
+    max_bindings: int = 1,
+    max_pages: int = 25,
+) -> IngestEventRecord:
+    request = {
+        "source_key": "notion",
+        "managed_schedule_key": "notion-refresh",
+        "project_id": project_id,
+        "max_bindings": max_bindings,
+        "max_pages": max_pages,
+        "requested_at": "2026-06-16T10:00:00Z",
+    }
+    return IngestEventRecord(
+        id=9,
+        tenant_id="platform",
+        source="notion",
+        source_event_id="notion:manual_refresh_request:run-1:notion",
+        source_ref="neura:source_refresh:notion",
+        event_type="manual_refresh_request",
+        idempotency_key="notion:manual_refresh_request:run-1:notion",
+        payload={"request": request},
+        provenance={"adapter": "source_refresh", "data_classification": "metadata_only"},
+        status="manual_processing",
+    )
+
+
 async def test_processor_syncs_bounded_github_repo() -> None:
     store = _FakeStore([_event()])
     integration_repo = _FakeIntegrationRepo(["owner-a/repo", "owner-b/other"])
@@ -267,6 +363,7 @@ async def test_processor_syncs_bounded_github_repo() -> None:
     assert store.leases == [
         {"tenant_id": "platform", "worker_id": "worker-1", "source": "github", "limit": 5},
         {"tenant_id": "platform", "worker_id": "worker-1", "source": "linear", "limit": 5},
+        {"tenant_id": "platform", "worker_id": "worker-1", "source": "notion", "limit": 5},
     ]
     assert integration_repo.calls == [{"project_id": "project-1", "integration_type": "github"}]
     assert _FakeSync.calls == [
@@ -280,6 +377,7 @@ async def test_processor_syncs_bounded_github_repo() -> None:
     assert result.synced_prs == 2
     assert result.synced_comments == 3
     assert result.synced_issues == 0
+    assert result.synced_pages == 0
     assert store.processed[0]["result"] == {
         "status": "processed",
         "source": "github",
@@ -344,6 +442,287 @@ async def test_processor_syncs_bounded_linear_project_binding() -> None:
         "issue_descriptions_persisted": False,
     }
     assert store.failed == []
+
+
+async def test_processor_syncs_selected_notion_pages() -> None:
+    store = _FakeStore([_notion_event(max_bindings=1, max_pages=2)])
+    integration_repo = _FakeIntegrationRepo(
+        notion_bindings=[
+            {
+                "workspace_id": "ws-1",
+                "page_ids": ["page-1", "page-2"],
+                "notion_token_encrypted": "ciphertext",
+            }
+        ]
+    )
+    clients: list[_FakeNotionClient] = []
+    _FakeNotionRunner.calls = []
+
+    def new_notion_client(
+        *,
+        notion_token: str,
+        workspace_id: str,
+        page_ids: list[str],
+    ) -> _FakeNotionClient:
+        client = _FakeNotionClient(
+            notion_token=notion_token,
+            workspace_id=workspace_id,
+            page_ids=page_ids,
+        )
+        clients.append(client)
+        return client
+
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=integration_repo,
+        notion_client_factory=new_notion_client,
+        notion_runner_cls=_FakeNotionRunner,
+        sources=("notion",),
+        worker_id="worker-1",
+    )
+
+    with patch(
+        "neura.ingest.source_refresh_processor.decrypt_notion_token",
+        return_value="decrypted-token",
+    ) as decrypt:
+        result = await processor.process_once()
+
+    assert store.leases == [
+        {"tenant_id": "platform", "worker_id": "worker-1", "source": "notion", "limit": 5}
+    ]
+    assert integration_repo.calls == [{"project_id": "project-1", "integration_type": "notion"}]
+    decrypt.assert_called_once_with("ciphertext")
+    assert _FakeNotionRunner.calls == [
+        {
+            "tenant_id": "platform",
+            "workspace_id": "ws-1",
+            "page_ids": ["page-1", "page-2"],
+            "token": "decrypted-token",
+            "provenance_extra": {
+                "data_classification": "selected_source_content",
+                "content_scope": "selected_page_ids",
+                "source_refresh_request": {
+                    "ingest_event_id": 9,
+                    "source_event_id": "notion:manual_refresh_request:run-1:notion",
+                    "idempotency_key": "notion:manual_refresh_request:run-1:notion",
+                    "project_id": "project-1",
+                    "managed_schedule_key": "notion-refresh",
+                    "automation_id": None,
+                    "automation_run_id": None,
+                    "max_bindings": 1,
+                    "max_pages": 2,
+                },
+            },
+        }
+    ]
+    assert [client.closed for client in clients] == [True]
+    assert result.leased == 1
+    assert result.processed == 1
+    assert result.failed == 0
+    assert result.synced_pages == 2
+    assert store.processed[0]["result"] == {
+        "status": "processed",
+        "source": "notion",
+        "event_type": "manual_refresh_request",
+        "project_id": "project-1",
+        "requested_binding_count": 1,
+        "pages_seen": 2,
+        "pages_enqueued": 2,
+        "synced_pages": 2,
+        "selected_page_refresh": True,
+        "selected_page_count": 2,
+        "max_pages": 2,
+        "content_scope": "selected_page_ids",
+        "data_classification": "selected_source_content",
+    }
+    assert store.failed == []
+
+
+async def test_processor_rejects_unselected_notion_binding_before_decrypt() -> None:
+    store = _FakeStore([_notion_event(max_bindings=1)])
+    integration_repo = _FakeIntegrationRepo(
+        notion_bindings=[
+            {
+                "workspace_id": "ws-1",
+                "page_ids": [],
+                "notion_token_encrypted": "ciphertext",
+            }
+        ]
+    )
+    clients_created = 0
+
+    def new_notion_client(**_kwargs: Any) -> _FakeNotionClient:
+        nonlocal clients_created
+        clients_created += 1
+        return _FakeNotionClient(notion_token="x", workspace_id="ws-1", page_ids=[])
+
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=integration_repo,
+        notion_client_factory=new_notion_client,
+        notion_runner_cls=_FakeNotionRunner,
+        sources=("notion",),
+    )
+
+    with patch("neura.ingest.source_refresh_processor.decrypt_notion_token") as decrypt:
+        result = await processor.process_once()
+
+    assert result.failed == 1
+    assert result.processed == 0
+    assert clients_created == 0
+    decrypt.assert_not_called()
+    assert store.processed == []
+    assert "selected page_ids" in store.failed[0]["error_message"]
+
+
+async def test_processor_rejects_notion_page_fanout_before_decrypt() -> None:
+    store = _FakeStore([_notion_event(max_bindings=1, max_pages=1)])
+    integration_repo = _FakeIntegrationRepo(
+        notion_bindings=[
+            {
+                "workspace_id": "ws-1",
+                "page_ids": ["page-1", "page-2"],
+                "notion_token_encrypted": "ciphertext",
+            }
+        ]
+    )
+    clients_created = 0
+
+    def new_notion_client(**_kwargs: Any) -> _FakeNotionClient:
+        nonlocal clients_created
+        clients_created += 1
+        return _FakeNotionClient(notion_token="x", workspace_id="ws-1", page_ids=[])
+
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=integration_repo,
+        notion_client_factory=new_notion_client,
+        notion_runner_cls=_FakeNotionRunner,
+        sources=("notion",),
+    )
+
+    with patch("neura.ingest.source_refresh_processor.decrypt_notion_token") as decrypt:
+        result = await processor.process_once()
+
+    assert result.failed == 1
+    assert result.processed == 0
+    assert clients_created == 0
+    decrypt.assert_not_called()
+    assert store.processed == []
+    assert "max_pages" in store.failed[0]["error_message"]
+
+
+async def test_processor_retries_notion_decrypt_failure_before_client_creation() -> None:
+    store = _FakeStore([_notion_event(max_bindings=1, max_pages=1)])
+    integration_repo = _FakeIntegrationRepo(
+        notion_bindings=[
+            {
+                "workspace_id": "ws-1",
+                "page_ids": ["page-1"],
+                "notion_token_encrypted": "ciphertext",
+            }
+        ]
+    )
+    clients_created = 0
+
+    def new_notion_client(**_kwargs: Any) -> _FakeNotionClient:
+        nonlocal clients_created
+        clients_created += 1
+        return _FakeNotionClient(notion_token="x", workspace_id="ws-1", page_ids=[])
+
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=integration_repo,
+        notion_client_factory=new_notion_client,
+        notion_runner_cls=_FakeNotionRunner,
+        sources=("notion",),
+        max_retries=4,
+    )
+
+    with patch(
+        "neura.ingest.source_refresh_processor.decrypt_notion_token",
+        side_effect=CredentialDecryptionError("private failure"),
+    ) as decrypt:
+        result = await processor.process_once()
+
+    assert result.failed == 1
+    assert result.processed == 0
+    assert clients_created == 0
+    decrypt.assert_called_once_with("ciphertext")
+    assert store.processed == []
+    assert store.failed[0]["max_retries"] == 4
+    assert store.failed[0]["error_message"] == "Notion integration credential is unavailable"
+
+
+async def test_processor_retries_notion_refresh_that_enqueues_zero_pages() -> None:
+    class EmptyNotionRunner:
+        def __init__(self, client: _FakeNotionClient, repository: object) -> None:
+            self.client = client
+            self.repository = repository
+
+        async def run_once(
+            self,
+            *,
+            tenant_id: str,
+            provenance_extra: dict[str, Any] | None = None,
+        ) -> SimpleNamespace:
+            return SimpleNamespace(pages_seen=0, pages_enqueued=0)
+
+    store = _FakeStore([_notion_event(max_bindings=1, max_pages=1)])
+    integration_repo = _FakeIntegrationRepo(
+        notion_bindings=[
+            {
+                "workspace_id": "ws-1",
+                "page_ids": ["page-1"],
+                "notion_token_encrypted": "ciphertext",
+            }
+        ]
+    )
+    clients: list[_FakeNotionClient] = []
+
+    def new_notion_client(
+        *,
+        notion_token: str,
+        workspace_id: str,
+        page_ids: list[str],
+    ) -> _FakeNotionClient:
+        client = _FakeNotionClient(
+            notion_token=notion_token,
+            workspace_id=workspace_id,
+            page_ids=page_ids,
+        )
+        clients.append(client)
+        return client
+
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=integration_repo,
+        notion_client_factory=new_notion_client,
+        notion_runner_cls=EmptyNotionRunner,
+        sources=("notion",),
+    )
+
+    with patch(
+        "neura.ingest.source_refresh_processor.decrypt_notion_token",
+        return_value="decrypted-token",
+    ):
+        result = await processor.process_once()
+
+    assert result.failed == 1
+    assert result.processed == 0
+    assert [client.closed for client in clients] == [True]
+    assert store.processed == []
+    assert "no Notion pages" in store.failed[0]["error_message"]
 
 
 async def test_processor_retries_request_without_project_scope() -> None:
