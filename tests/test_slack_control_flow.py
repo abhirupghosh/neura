@@ -14,8 +14,14 @@ from unittest.mock import AsyncMock
 import pytest
 
 from neura.config import Settings
+from neura.flows import slack_control as slack_control_module
 from neura.flows.base import NormalizedEvent
-from neura.flows.slack_control import SlackControlFlow, parse_slack_control_command
+from neura.flows.slack_control import (
+    AuthorizedSlackUser,
+    SlackControlCommand,
+    SlackControlFlow,
+    parse_slack_control_command,
+)
 from neura.intelligence.memory_query import MemoryCitation, MemoryQueryRequest, MemoryQueryResult
 from neura.intelligence.slack_control import render_memory_credential_response
 from neura.router.registry import FlowRegistry
@@ -46,6 +52,12 @@ class FakeUserRepo:
     async def get_by_email(self, email: str) -> FakeUser | None:
         assert email == "person@abhirupghosh.com"
         return self.user
+
+
+class FailingUserRepo:
+    async def get_by_email(self, email: str) -> FakeUser | None:
+        assert email == "person@abhirupghosh.com"
+        raise RuntimeError("Hermes TOKEN /home/abhirup/private")
 
 
 class FakeMemoryQueryService:
@@ -107,12 +119,47 @@ class FakeMemoryCredentialRepo:
         return dict(self.row)
 
 
+class FailingMemoryCredentialRepo:
+    async def get(self, *, credential_key: str, tenant_id: str) -> dict[str, Any] | None:
+        assert credential_key == "neura-memory"
+        assert tenant_id == "platform"
+        raise RuntimeError("Hermes TOKEN /home/abhirup/private")
+
+    async def revoke(
+        self,
+        *,
+        credential_key: str,
+        tenant_id: str,
+        updated_by_user_id: str,
+    ) -> dict[str, Any]:
+        assert credential_key == "neura-memory"
+        assert tenant_id == "platform"
+        assert updated_by_user_id == "user-1"
+        raise RuntimeError("Hermes TOKEN /home/abhirup/private")
+
+
 class FakeSlackControlEventRepo:
     def __init__(self) -> None:
         self.events: list[dict[str, Any]] = []
 
     async def record_event(self, **kwargs: Any) -> None:
         self.events.append(dict(kwargs))
+
+
+class FailingSlackControlEventRepo:
+    async def record_event(self, **kwargs: Any) -> None:
+        raise RuntimeError("Hermes TOKEN /home/abhirup/private")
+
+
+class RecordingLogger:
+    def __init__(self) -> None:
+        self.warnings: list[tuple[str, dict[str, Any]]] = []
+
+    def warning(self, event: str, **kwargs: Any) -> None:
+        self.warnings.append((event, kwargs))
+
+    def info(self, event: str, **kwargs: Any) -> None:
+        pass
 
 
 class MaliciousMetadataTime:
@@ -556,6 +603,13 @@ def _settings(**overrides: Any) -> Settings:
     )
 
 
+def _assert_sanitized_warning(logger: RecordingLogger, event: str) -> None:
+    assert logger.warnings == [(event, {})]
+    assert "Hermes TOKEN" not in repr(logger.warnings)
+    assert "/home/abhirup/private" not in repr(logger.warnings)
+    assert "exc_info" not in repr(logger.warnings)
+
+
 def _slack_event(text: str = "status", *, user: str = "U123") -> NormalizedEvent:
     return NormalizedEvent(
         source="slack",
@@ -979,6 +1033,120 @@ async def test_execute_slash_command_response_failure_is_audited(
             "status": "failed",
         }
     ]
+
+
+async def test_slack_user_resolution_failure_warning_is_sanitized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        assert slack_user_id == "U123"
+        raise RuntimeError("Hermes TOKEN /home/abhirup/private")
+
+    logger = RecordingLogger()
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    monkeypatch.setattr(slack_control_module, "logger", logger)
+
+    assert await slack_control_module._resolve_slack_user_email("U123") is None
+    _assert_sanitized_warning(logger, "slack_control.user_resolution_failed")
+
+
+async def test_authorized_user_lookup_failure_warning_is_sanitized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        assert slack_user_id == "U123"
+        return "person@abhirupghosh.com"
+
+    logger = RecordingLogger()
+
+    monkeypatch.setattr(slack_control_module, "_resolve_slack_user_email", fake_resolve)
+    monkeypatch.setattr(slack_control_module, "logger", logger)
+
+    result = await slack_control_module._resolve_authorized_user(
+        "U123",
+        context={"user_repo": FailingUserRepo()},
+        settings=_settings(
+            NEURA_SLACK_CONTROL_ALLOWED_EMAIL_DOMAINS="abhirupghosh.com",
+        ),
+    )
+
+    assert result is None
+    _assert_sanitized_warning(logger, "slack_control.neura_user_lookup_failed")
+
+
+async def test_review_action_failure_warning_is_sanitized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logger = RecordingLogger()
+
+    monkeypatch.setattr(slack_control_module, "logger", logger)
+
+    response = await slack_control_module._run_review_action_command(
+        SlackControlCommand(
+            "review_action",
+            "complete review abc",
+            action="complete",
+            review_item_id="abc",
+        ),
+        authorized_user=AuthorizedSlackUser(
+            email="person@abhirupghosh.com",
+            user_id="user-1",
+            role="admin",
+        ),
+        context={"todo_repo": FakeTodoReviewRepo([], fail=True)},
+        settings=_settings(NEURA_SLACK_REVIEW_CONTROL_ENABLED=True),
+    )
+
+    assert "Review item control is temporarily unavailable." in response
+    _assert_sanitized_warning(logger, "slack_control.review_action_failed")
+
+
+async def test_memory_credentials_failure_warning_is_sanitized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logger = RecordingLogger()
+
+    monkeypatch.setattr(slack_control_module, "logger", logger)
+
+    response = await slack_control_module._run_memory_credentials_command(
+        SlackControlCommand(
+            "memory_credentials",
+            "memory credentials status",
+            action="status",
+        ),
+        authorized_user=AuthorizedSlackUser(
+            email="person@abhirupghosh.com",
+            user_id="user-1",
+            role="admin",
+        ),
+        context={"memory_mcp_credentials_repo": FailingMemoryCredentialRepo()},
+        settings=_settings(NEURA_MEMORY_CREDENTIALS_ENABLED=True),
+    )
+
+    assert response == "Memory credential metadata is temporarily unavailable."
+    _assert_sanitized_warning(logger, "slack_control.memory_credentials_failed")
+
+
+async def test_control_event_record_failure_warning_is_sanitized(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logger = RecordingLogger()
+
+    monkeypatch.setattr(slack_control_module, "logger", logger)
+
+    await slack_control_module._record_slack_control_event(
+        context={"slack_control_event_repo": FailingSlackControlEventRepo()},
+        command=SlackControlCommand(
+            "memory_query",
+            "memory ask Hermes TOKEN /home/abhirup/private",
+            question="Hermes TOKEN /home/abhirup/private",
+        ),
+        actor_user_id="user-1",
+        status="responded",
+    )
+
+    _assert_sanitized_warning(logger, "slack_control.event_record_failed")
 
 
 async def test_execute_unknown_slash_command_returns_help_without_ingest_text(

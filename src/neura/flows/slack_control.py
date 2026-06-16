@@ -79,6 +79,12 @@ from neura.intelligence.status import build_intelligence_status
 
 logger = structlog.get_logger(__name__)
 
+
+def _warn_slack_control_failure(event_name: str) -> None:
+    """Emit a fixed Slack-control warning without exception/provider details."""
+    logger.warning(event_name)
+
+
 SlackControlIntent = Literal[
     "help",
     "status",
@@ -509,7 +515,7 @@ async def _resolve_authorized_user(
     try:
         user = await user_repo.get_by_email(email)
     except Exception:
-        logger.warning("slack_control.neura_user_lookup_failed", exc_info=True)
+        _warn_slack_control_failure("slack_control.neura_user_lookup_failed")
         return None
     if user is None or not _user_is_active(user):
         return None
@@ -583,7 +589,7 @@ async def _run_review_action_command(
         else:
             return render_review_action_response(status="unavailable")
     except Exception:
-        logger.warning("slack_control.review_action_failed", exc_info=True)
+        _warn_slack_control_failure("slack_control.review_action_failed")
         return render_review_action_response(status="unavailable")
     if row is None:
         return render_review_action_response(status="not_found")
@@ -637,7 +643,7 @@ async def _run_memory_credentials_command(
         else:
             status = await get_memory_credential_status(repo)
     except Exception:
-        logger.warning("slack_control.memory_credentials_failed", exc_info=True)
+        _warn_slack_control_failure("slack_control.memory_credentials_failed")
         return "Memory credential metadata is temporarily unavailable."
     policy_requirements = memory_credential_policy_requirements(
         status,
@@ -758,7 +764,7 @@ async def _record_slack_control_event(
             status=cast(Literal["responded", "denied", "failed", "unavailable"], status),
         )
     except Exception:
-        logger.warning("slack_control.event_record_failed", exc_info=True)
+        _warn_slack_control_failure("slack_control.event_record_failed")
 
 
 async def _send_slash_command_response(respond: Any, response: str) -> bool:
@@ -796,7 +802,7 @@ async def _resolve_slack_user_email(slack_user_id: str) -> str | None:
 
         return await resolve_slack_user(slack_user_id)
     except Exception:
-        logger.warning("slack_control.user_resolution_failed", exc_info=True)
+        _warn_slack_control_failure("slack_control.user_resolution_failed")
         return None
 
 
