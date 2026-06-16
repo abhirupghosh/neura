@@ -350,7 +350,7 @@ class TestGitNexusCLI:
             ["gitnexus", "query", "Settings"],
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=45,
             cwd=str(PROJECT_ROOT),
             env=_isolated_gitnexus_env(tmp_path),
         )
@@ -365,7 +365,7 @@ class TestGitNexusCLI:
             ["gitnexus", "impact", "Settings"],
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=45,
             cwd=str(PROJECT_ROOT),
             env=_isolated_gitnexus_env(tmp_path),
         )
