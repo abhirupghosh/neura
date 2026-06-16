@@ -43,6 +43,10 @@ dependencies = [
 
 [project.scripts]
 neura = "neura.cli:main"
+# Persistent GTM sales Temporal worker — the process Railway's
+# `neura-sales-worker` service runs. Equivalent to
+# `python -m neura.sales.temporal_worker`. See railway.worker.toml.
+neura-sales-worker = "neura.sales.temporal_worker:main"
 
 [project.optional-dependencies]
 dev = [

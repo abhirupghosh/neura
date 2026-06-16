@@ -1,3 +1,14 @@
+# Shared root config for neura-api and neura-frontend. neura-worker (the arq /
+# Redis coding-harness worker, `python -m neura.queue.run_worker`) also uses
+# this file and serves its own /health endpoint to satisfy the healthcheck
+# below.
+#
+# The GTM sales Temporal worker runs as a SEPARATE service, `neura-sales-worker`,
+# whose config lives in `railway.worker.toml` (no healthcheck; start command
+# runs the Temporal worker instead of Alembic + uvicorn). It is intentionally
+# NOT defined here: Railway has no multi-service block in a single config file —
+# each service points at its own config path.
+
 [build]
 builder = "dockerfile"
 # dockerfilePath intentionally omitted: Railway resolves it via per-service
