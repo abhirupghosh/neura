@@ -62,7 +62,7 @@ Goal statement:
 | Time (UTC) | Actor | Status | Notes |
 |---|---|---|---|
 | 2026-06-15 | Main orchestrator | Complete | Discovery doc created: `docs/projects/027-multi-tenancy-and-hermes/discovery.md`. |
-| 2026-06-16 | Main orchestrator | Complete | Added `docs/projects/027-multi-tenancy-and-hermes/decision-readiness.md` to centralize the two remaining human approvals for schedule adoption and memory data residency. Rawls' initial metadata-only wording finding was fixed, follow-up review passed, docs checks passed, staged GitNexus detect was LOW with 0 affected processes, and PR `#289` GitHub CI is green at `5ac2663b`; Railway share remains pending. |
+| 2026-06-16 | Main orchestrator | Complete | Added `docs/projects/027-multi-tenancy-and-hermes/decision-readiness.md` to centralize the two remaining human approvals for schedule adoption and memory data residency. Rawls' initial metadata-only wording finding was fixed, follow-up review passed, docs checks passed, staged GitNexus detect was LOW with 0 affected processes, and PR `#289` GitHub CI plus Railway checks are green at `e4cddedf`; Docker Build remains skipped by workflow. |
 | 2026-06-15 | Main orchestrator | Complete | Docs index check passed with `/home/abhirup/.hermes/bin/uv run neura docs index check --format json`. |
 | 2026-06-15 | Main orchestrator | Active | Created implementation goal for unified Neura intelligence + Slack control + ingestion parity. |
 | 2026-06-15 | Main orchestrator | Complete | Started GitNexus graph build in background; `gitnexus@latest status` reports the repo indexed and up to date for commit `0f81472`. |
