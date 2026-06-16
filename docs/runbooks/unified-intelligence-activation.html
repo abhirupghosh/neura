@@ -122,7 +122,7 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
 <pre><code>uv run neura docs index check --format json
 git diff --check
 node .gitnexus/run.cjs detect-changes --scope staged</code></pre>
-<p>Production verification includes green Railway services, passing PR checks, working admin Slack commands, non-admin denial, metadata-only activity, and no secrets, local paths, raw ids, or implementation names in product surfaces. Run <code>uv run python scripts/check-unified-intelligence-readiness.py</code> after each rollout phase; by default it checks status, sources, materialized knowledge inventory, activity, review queue, conversations, reasoning, and briefs. Add <code>--require schedules</code>, <code>--require memory-credentials</code>, and planned <code>--require-source-refresh &lt;source&gt;</code> checks once those controls are enabled.</p>
+<p>Production verification includes green Railway services, passing PR checks, working admin Slack commands, non-admin denial, metadata-only activity, no unavailable metadata on required endpoints, and no secrets, local paths, raw ids, or implementation names in product surfaces. Run <code>uv run python scripts/check-unified-intelligence-readiness.py</code> after each rollout phase; by default it checks status, sources, materialized knowledge inventory, activity, review queue, conversations, reasoning, and briefs. Add <code>--require schedules</code>, <code>--require memory-credentials</code>, and planned <code>--require-source-refresh &lt;source&gt;</code> checks once those controls are enabled.</p>
 <h2 id="rollback">Rollback</h2>
 <p>Disable write paths first, then memory runtime behavior, then read-only surfaces only if needed.</p>
 <pre><code>NEURA_SCHEDULE_HANDOFF_ENABLED=false

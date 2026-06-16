@@ -273,23 +273,62 @@ def test_readiness_requires_knowledge_store_by_default() -> None:
     assert store.outcome == "fail"
 
 
-def test_readiness_fails_when_knowledge_store_reports_unavailable_inventory() -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/knowledge/store":
+def test_readiness_fails_when_required_endpoint_reports_unavailable_metadata() -> None:
+    required_endpoints = [
+        endpoint for endpoint in checker.ENDPOINTS if endpoint.key in checker._DEFAULT_REQUIRED_KEYS
+    ]
+
+    for endpoint in required_endpoints:
+        target_path = endpoint.path.split("?", maxsplit=1)[0]
+
+        def handler(
+            request: httpx.Request,
+            *,
+            target_path: str = target_path,
+        ) -> httpx.Response:
+            if request.url.path == target_path:
+                return httpx.Response(
+                    200,
+                    json={**_ok_payload(), "unavailable": ["metadata_store"]},
+                )
             return httpx.Response(
                 200,
-                json={**_ok_payload(), "unavailable": ["knowledge_entities"]},
+                json=_ok_payload(),
+            )
+
+        with _client(handler) as client:
+            report = checker.run_readiness_checks(client, base_url="https://neura.example")
+
+        result = next(result for result in report.results if result.key == endpoint.key)
+        assert report.ok is False
+        assert result.required is True
+        assert result.outcome == "fail"
+        assert result.detail == f"{endpoint.description.rstrip('.')} is unavailable"
+
+
+def test_readiness_fails_when_optional_endpoint_is_required_and_unavailable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path in {
+            "/api/knowledge/schedules",
+            "/api/knowledge/memory/credentials",
+        }:
+            return httpx.Response(
+                200,
+                json={**_ok_payload(), "unavailable": ["metadata_store"]},
             )
         return httpx.Response(200, json=_ok_payload())
 
     with _client(handler) as client:
-        report = checker.run_readiness_checks(client, base_url="https://neura.example")
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required={"schedules", "memory_credentials"},
+        )
 
-    store = next(result for result in report.results if result.key == "store")
+    outcomes = {result.key: result.outcome for result in report.results}
     assert report.ok is False
-    assert store.required is True
-    assert store.outcome == "fail"
-    assert store.detail == "Materialized knowledge inventory metadata is unavailable"
+    assert outcomes["schedules"] == "fail"
+    assert outcomes["memory_credentials"] == "fail"
 
 
 def test_readiness_fails_when_required_endpoint_is_disabled() -> None:
@@ -377,6 +416,53 @@ def test_source_refresh_requirement_uses_read_only_status_metadata() -> None:
     assert "/api/knowledge/sources" in seen_paths
     assert all("refresh" not in path for path in seen_paths)
     assert "source_refresh:github" in report.required
+
+
+def test_source_refresh_requirement_fails_on_intermediate_unavailable_metadata() -> None:
+    cases = {
+        "/api/knowledge/status": (
+            {**_status_payload(), "unavailable": ["source_events"]},
+            "status endpoint reports unavailable metadata",
+        ),
+        "/api/knowledge/sources": (
+            {**_sources_payload(), "unavailable": ["automation_registry"]},
+            "source readiness reports unavailable metadata",
+        ),
+        "/api/knowledge/schedules": (
+            {**_schedules_payload(), "unavailable": ["automation_registry"]},
+            "schedule ownership reports unavailable metadata",
+        ),
+    }
+
+    for path, (payload, expected_detail) in cases.items():
+
+        def handler(
+            request: httpx.Request,
+            *,
+            path: str = path,
+            payload: dict[str, object] = payload,
+        ) -> httpx.Response:
+            if request.url.path == path:
+                return httpx.Response(200, json=payload)
+            if request.url.path == "/api/knowledge/status":
+                return httpx.Response(200, json=_status_payload())
+            if request.url.path == "/api/knowledge/sources":
+                return httpx.Response(200, json=_sources_payload())
+            if request.url.path == "/api/knowledge/schedules":
+                return httpx.Response(200, json=_schedules_payload())
+            return httpx.Response(200, json=_ok_payload())
+
+        with _client(handler) as client:
+            report = checker.run_readiness_checks(
+                client,
+                base_url="https://neura.example",
+                required_source_refresh={"github"},
+            )
+
+        result = next(result for result in report.results if result.key == "source_refresh:github")
+        assert report.ok is False
+        assert result.outcome == "fail"
+        assert result.detail == expected_detail
 
 
 def test_source_refresh_requirement_fails_without_registered_source_refresh_row() -> None:

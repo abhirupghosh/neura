@@ -388,12 +388,7 @@ def _check_endpoint(
     if findings:
         outcome = "fail"
     elif (
-        response.status_code == 200
-        and required
-        and _required_endpoint_is_unavailable(
-            endpoint,
-            payload,
-        )
+        response.status_code == 200 and required and _payload_reports_unavailable_metadata(payload)
     ):
         outcome = "fail"
         detail = f"{endpoint.description.rstrip('.')} is unavailable"
@@ -414,11 +409,9 @@ def _check_endpoint(
     )
 
 
-def _required_endpoint_is_unavailable(endpoint: EndpointSpec, payload: Any) -> bool:
-    """Return whether a required endpoint reported unavailable inventory metadata."""
+def _payload_reports_unavailable_metadata(payload: Any) -> bool:
+    """Return whether an endpoint reported unavailable metadata."""
 
-    if endpoint.key != "store":
-        return False
     if not isinstance(payload, dict):
         return False
     unavailable = payload.get("unavailable")
@@ -465,6 +458,16 @@ def _check_source_refresh_sources(
                 status_code=response.status_code,
                 outcome="fail",
                 detail=detail,
+            )
+            for source_key in sorted(required_sources)
+        ]
+    if _payload_reports_unavailable_metadata(payload):
+        return [
+            _source_refresh_result(
+                source_key=source_key,
+                status_code=response.status_code,
+                outcome="fail",
+                detail="status endpoint reports unavailable metadata",
             )
             for source_key in sorted(required_sources)
         ]
@@ -518,6 +521,16 @@ def _check_source_refresh_sources(
             )
             for source_key in sorted(required_sources)
         ]
+    if _payload_reports_unavailable_metadata(sources_payload):
+        return [
+            _source_refresh_result(
+                source_key=source_key,
+                status_code=sources_response.status_code,
+                outcome="fail",
+                detail="source readiness reports unavailable metadata",
+            )
+            for source_key in sorted(required_sources)
+        ]
     readiness = _source_refresh_readiness_by_key(sources_payload)
     readiness_available = readiness is not None
 
@@ -555,6 +568,16 @@ def _check_source_refresh_sources(
                 status_code=schedules_response.status_code,
                 outcome="fail",
                 detail=detail,
+            )
+            for source_key in sorted(required_sources)
+        ]
+    if _payload_reports_unavailable_metadata(schedules_payload):
+        return [
+            _source_refresh_result(
+                source_key=source_key,
+                status_code=schedules_response.status_code,
+                outcome="fail",
+                detail="schedule ownership reports unavailable metadata",
             )
             for source_key in sorted(required_sources)
         ]

@@ -176,7 +176,7 @@ Expected observation:
 
 - `status`, `sources`, `store`, `activity`, `review`, `conversations`, `reasoning`, and `briefs` pass after read-only controls are enabled.
 - `schedules` and `memory_credentials` may report disabled until their flags are enabled.
-- The report fails if an endpoint leaks raw automation/run ids, local paths, secrets, backing implementation names, or other blocked metadata.
+- The report fails if a required endpoint reports unavailable metadata or leaks raw automation/run ids, local paths, secrets, backing implementation names, or other blocked metadata.
 - Source-refresh activation checks are opt-in and should be required only after source/schedule visibility and Neura-owned schedule rows are present.
 
 ### 2. Memory Readiness
@@ -429,7 +429,7 @@ Production checks:
 
 - `neura-api`, `neura-worker`, and `neura-frontend` Railway deployments are green.
 - GitHub PR checks pass or are understood and documented.
-- `/api/knowledge/status`, `/api/knowledge/sources`, `/api/knowledge/store`, `/api/knowledge/activity`, `/api/knowledge/review`, `/api/knowledge/conversations`, `/api/knowledge/reasoning`, `/api/knowledge/briefs`, `/api/knowledge/schedules`, and `/api/knowledge/memory/credentials` respond for an admin when their flags are enabled.
+- `/api/knowledge/status`, `/api/knowledge/sources`, `/api/knowledge/store`, `/api/knowledge/activity`, `/api/knowledge/review`, `/api/knowledge/conversations`, `/api/knowledge/reasoning`, `/api/knowledge/briefs`, `/api/knowledge/schedules`, and `/api/knowledge/memory/credentials` respond for an admin when their flags are enabled, with no unavailable metadata on required endpoints.
 - `/neura status`, `/neura sources`, `/neura schedules`, `/neura memory`, and `/neura admin controls` work for a mapped admin.
 - Non-admin Slack users are denied mutable controls.
 - Product UI and Slack copy contain no backing implementation names, secrets, local paths, raw automation ids, raw run ids, or unbounded source content.
