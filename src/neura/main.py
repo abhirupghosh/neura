@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
@@ -224,17 +225,32 @@ _SLACK_CONTROL_FLOW_CONTEXT_ATTRS: tuple[tuple[str, str], ...] = (
 )
 
 
-def _slack_flow_context(ctx: Any, *, include_control_plane: bool = False) -> dict[str, Any]:
+def _slack_flow_context(
+    ctx: Any,
+    *,
+    include_control_plane: bool = False,
+    slack_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Return the live app dependencies available to Slack-routed flows."""
 
     attrs = _BASE_SLACK_FLOW_CONTEXT_ATTRS
     if include_control_plane:
         attrs = attrs + _SLACK_CONTROL_FLOW_CONTEXT_ATTRS
 
-    return {key: getattr(ctx, attr, None) for key, attr in attrs}
+    flow_context = {key: getattr(ctx, attr, None) for key, attr in attrs}
+    if include_control_plane and slack_context:
+        respond = slack_context.get("respond")
+        if callable(respond):
+            flow_context["slack_respond"] = respond
+    return flow_context
 
 
-async def _execute_slack_event(ctx: Any, event: object) -> None:
+async def _execute_slack_event(
+    ctx: Any,
+    event: object,
+    *,
+    slack_context: dict[str, Any] | None = None,
+) -> None:
     """Route one normalized Slack event through the live flow system."""
     from neura.flows.base import NormalizedEvent
 
@@ -244,12 +260,23 @@ async def _execute_slack_event(ctx: Any, event: object) -> None:
 
     flow = ctx.event_router.route(event)
     if flow is None:
+        if _is_slack_slash_command_event(event):
+            await _respond_to_slack_command(
+                slack_context,
+                "Neura Slack control is not enabled in this environment.",
+            )
+            logger.info("slack.slash_command_unmatched", event_type=event.event_type)
+            return
         _schedule_slack_ingest_event(ctx, event)
         logger.info("slack.no_matching_flow", event_type=event.event_type)
         return
 
     if flow.name == "slack-control":
-        flow_context = _slack_flow_context(ctx, include_control_plane=True)
+        flow_context = _slack_flow_context(
+            ctx,
+            include_control_plane=True,
+            slack_context=slack_context,
+        )
         result = await flow.execute(event, flow_context)
         logger.info(
             "slack.flow_executed",
@@ -268,6 +295,28 @@ async def _execute_slack_event(ctx: Any, event: object) -> None:
         success=result.success,
         duration=result.duration_seconds,
     )
+
+
+def _is_slack_slash_command_event(event: object) -> bool:
+    from neura.flows.base import NormalizedEvent
+
+    return (
+        isinstance(event, NormalizedEvent)
+        and event.source == "slack"
+        and bool(event.payload.get("is_slash_command"))
+    )
+
+
+async def _respond_to_slack_command(
+    slack_context: dict[str, Any] | None,
+    text: str,
+) -> None:
+    respond = (slack_context or {}).get("respond")
+    if not callable(respond):
+        return
+    result = respond(text=text, response_type="ephemeral")
+    if inspect.isawaitable(result):
+        await result
 
 
 def create_app() -> FastAPI:
@@ -471,7 +520,7 @@ def create_app() -> FastAPI:
     # DB pool is connected and workspace tokens have been loaded.
     async def _on_slack_event(event: object, context: dict) -> None:
         """Route Slack events through the flow system."""
-        await _execute_slack_event(ctx, event)
+        await _execute_slack_event(ctx, event, slack_context=context)
 
     async def _on_slack_reaction(event: dict, context: dict) -> None:
         """Record Slack thumbs reactions against persisted chat responses."""
@@ -575,6 +624,7 @@ def create_app() -> FastAPI:
             signing_secret=signing_secret,
             event_callback=_on_slack_event,
             reaction_callback=_on_slack_reaction,
+            command_callback=_on_slack_event,
         )
 
         mount_slack(application, bolt)

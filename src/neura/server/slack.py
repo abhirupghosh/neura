@@ -21,7 +21,7 @@ from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
 from slack_bolt.async_app import AsyncApp
 
 from neura.flows.base import NormalizedEvent
-from neura.server.adapters.slack import parse_slack_event
+from neura.server.adapters.slack import parse_neura_slash_command, parse_slack_event
 
 logger = structlog.get_logger(__name__)
 
@@ -38,6 +38,7 @@ def create_slack_bolt_app(
     signing_secret: str,
     event_callback: object | None = None,
     reaction_callback: object | None = None,
+    command_callback: object | None = None,
 ) -> AsyncApp:
     """Create and configure a Slack Bolt async app.
 
@@ -47,6 +48,8 @@ def create_slack_bolt_app(
         event_callback: Optional async callable invoked with (NormalizedEvent, dict)
                         for each app_mention event. If None, events are logged only.
         reaction_callback: Optional async callable invoked with raw Slack reaction events.
+        command_callback: Optional async callable invoked with (NormalizedEvent, dict)
+                          for each /neura slash command.
 
     Returns:
         A configured AsyncApp instance.
@@ -145,6 +148,25 @@ def create_slack_bolt_app(
         )
         if reaction_callback is not None:
             await reaction_callback(event, {"action": "reaction_added"})  # type: ignore[misc]
+
+    @bolt.command("/neura")
+    async def handle_neura_slash_command(
+        ack: Any,
+        command: dict[str, Any],
+        respond: Any,
+    ) -> None:
+        """Handle /neura commands through the unified control flow."""
+        await ack()
+        normalized = parse_neura_slash_command(command)
+        logger.info(
+            "slack.neura_slash_command",
+            channel=normalized.payload.get("channel"),
+            user=normalized.payload.get("user"),
+            command=normalized.payload.get("command"),
+        )
+        callback = command_callback or event_callback
+        if callback is not None:
+            await callback(normalized, {"respond": respond})  # type: ignore[misc]
 
     _bolt_app = bolt
     return bolt

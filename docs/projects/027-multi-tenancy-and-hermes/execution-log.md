@@ -863,6 +863,16 @@ The first slice should prove the integration shape without duplicating source in
 - Final validation passed after review fixes: targeted Ruff format/check, focused backend API/Slack suite (`146 passed`), focused frontend `/intelligence` and knowledge-client suite (`27 passed`), interface-copy guard (`2 passed`), targeted frontend lint, docs index check, whitespace check, and mocked Playwright `/intelligence` smoke with system Chromium (`1 passed`).
 - Final staged GitNexus detect reported `critical` because the additive response metadata touches the existing memory credential store/delete API flows and frontend knowledge request flows. The high-risk `credential_status` helper remains unchanged; review and focused regressions cover the touched behavior.
 
+## Slack Slash Command Control Bridge Slice
+
+- Wired Slack `/neura` commands into the same feature-flagged `SlackControlFlow` used by app mentions, DMs, group DMs, and known-thread replies. The command bridge normalizes Slack slash payloads into provider-neutral `slash_command` events and keeps the interface as Neura status, knowledge, memory, source, schedule, activity, review, and data controls.
+- Slash-command responses use Slack's ephemeral response callback when no thread target exists. Existing app-mention/thread control responses still use the bot client thread reply path.
+- Unsupported slash-command text falls back to Neura help instead of entering free-form chat or source ingestion. If the control flow is unavailable, the live router responds with a disabled-control message and does not enqueue the slash payload into source ingestion.
+- The normalized slash payload records only metadata needed for control routing: channel/user/team ids, command name, and command text. It does not retain the Slack response URL, response URL presence, or trigger id.
+- GitNexus impact was LOW for `create_slack_bolt_app`, `_execute_slack_event`, `_slack_flow_context`, `SlackControlFlow.execute`, `parse_slash_command`, and `handle_neura_command`; direct blast radius is limited to Slack command/event routing and the existing control flow.
+- Halley review found one payload-boundary issue: the normalized event initially retained a derived response URL presence bit. That signal was removed along with the trigger id, and follow-up review passed with no blockers.
+- Validation passed after review fixes: targeted Ruff format/check, focused Slack adapter/control/router regressions, the broader Slack control/lifespan/adapter suite (`94 passed`), docs index check, and scoped whitespace check.
+
 ## Source Materialization Content Safety Follow-Up
 
 - Draft PR review found that Slack message materialization still persisted raw message text and that GitHub PR materialization still persisted raw PR bodies.

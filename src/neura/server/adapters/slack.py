@@ -178,6 +178,33 @@ def parse_slash_command(payload: dict[str, Any]) -> tuple[str, list[str]]:
     return command, args
 
 
+def parse_neura_slash_command(payload: dict[str, Any]) -> NormalizedEvent:
+    """Parse a Slack ``/neura`` command into the unified Slack control event."""
+
+    text = str(payload.get("text") or "").strip()
+    channel = str(payload.get("channel_id") or payload.get("channel") or "")
+    user = str(payload.get("user_id") or payload.get("user") or "")
+    team = str(payload.get("team_id") or payload.get("team") or "")
+    command = str(payload.get("command") or "/neura")
+    return NormalizedEvent(
+        source="slack",
+        event_type="slash_command",
+        action="slash_command",
+        payload={
+            "channel": channel,
+            "channel_name": str(payload.get("channel_name") or ""),
+            "user": user,
+            "user_name": str(payload.get("user_name") or ""),
+            "team": team,
+            "team_domain": str(payload.get("team_domain") or ""),
+            "command": command,
+            "text": text,
+            "raw_text": text,
+            "is_slash_command": True,
+        },
+    )
+
+
 async def handle_neura_command(
     payload: dict[str, Any],
     orchestrator: Any,

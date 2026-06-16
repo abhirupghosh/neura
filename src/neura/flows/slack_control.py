@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
 from dataclasses import dataclass
 from typing import Any, Literal, cast
@@ -193,8 +194,10 @@ class SlackControlFlow(FlowDefinition):
             return False
         if event.source != "slack":
             return False
-        if event.event_type not in {"app_mention", "message"}:
+        if event.event_type not in {"app_mention", "message", "slash_command"}:
             return False
+        if event.payload.get("is_slash_command"):
+            return True
         return parse_slack_control_command(str(event.payload.get("text") or "")) is not None
 
     async def execute(self, event: NormalizedEvent, context: dict[str, Any]) -> FlowResult:
@@ -205,13 +208,18 @@ class SlackControlFlow(FlowDefinition):
 
         payload = event.payload
         command = parse_slack_control_command(str(payload.get("text") or ""))
+        if command is None and payload.get("is_slash_command"):
+            command = SlackControlCommand("help", str(payload.get("text") or ""))
         if command is None:
             return FlowResult(False, "", time.monotonic() - start, "No control command")
 
         slack_client = context.get("slack_client")
+        slack_respond = context.get("slack_respond")
         channel = str(payload.get("channel") or "")
         thread_ts = str(payload.get("thread_ts") or payload.get("ts") or "")
-        if not (slack_client and channel and thread_ts):
+        can_post_message = bool(slack_client and channel and thread_ts)
+        can_respond = callable(slack_respond)
+        if not (can_post_message or can_respond):
             return FlowResult(
                 False,
                 "",
@@ -225,7 +233,10 @@ class SlackControlFlow(FlowDefinition):
             actor_user_id: str | None,
             status: str = "responded",
         ) -> None:
-            await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
+            if payload.get("is_slash_command") and can_respond:
+                await _send_slash_command_response(slack_respond, response)
+            else:
+                await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
             await _record_slack_control_event(
                 context=context,
                 command=command,
@@ -747,6 +758,12 @@ async def _record_slack_control_event(
         )
     except Exception:
         logger.warning("slack_control.event_record_failed", exc_info=True)
+
+
+async def _send_slash_command_response(respond: Any, response: str) -> None:
+    result = respond(text=response, response_type="ephemeral")
+    if inspect.isawaitable(result):
+        await result
 
 
 def _control_event_target(command: SlackControlCommand) -> tuple[str | None, str | None]:

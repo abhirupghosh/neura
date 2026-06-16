@@ -571,6 +571,21 @@ def _slack_event(text: str = "status", *, user: str = "U123") -> NormalizedEvent
     )
 
 
+def _slash_event(text: str = "status", *, user: str = "U123") -> NormalizedEvent:
+    return NormalizedEvent(
+        source="slack",
+        event_type="slash_command",
+        action="slash_command",
+        payload={
+            "channel": "C123",
+            "user": user,
+            "text": text,
+            "command": "/neura",
+            "is_slash_command": True,
+        },
+    )
+
+
 def test_parse_slack_control_command_is_strict() -> None:
     assert parse_slack_control_command("status") is not None
     assert parse_slack_control_command("<@U999> memory") is not None
@@ -776,6 +791,8 @@ def test_flow_matches_strict_command_when_enabled() -> None:
     assert flow.matches(_slack_event("memory")) is True
     assert flow.matches(_slack_event("memory: what did I decide?")) is True
     assert flow.matches(_slack_event("what sources can you use for this answer?")) is False
+    assert flow.matches(_slash_event("sources")) is True
+    assert flow.matches(_slash_event("please do something unsupported")) is True
 
 
 def test_router_preserves_chat_fallback_for_non_commands() -> None:
@@ -863,6 +880,83 @@ async def test_execute_posts_status_for_allowed_neura_user(
             "status": "responded",
         }
     ]
+
+
+async def test_execute_slash_command_responds_ephemerally_without_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        assert slack_user_id == "U123"
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    respond = AsyncMock()
+    slack_client = AsyncMock()
+    control_event_repo = FakeSlackControlEventRepo()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slash_event("status"),
+        {
+            "slack_client": slack_client,
+            "slack_respond": respond,
+            "user_repo": FakeUserRepo(),
+            "slack_control_event_repo": control_event_repo,
+        },
+    )
+
+    assert result.success is True
+    respond.assert_awaited_once()
+    assert respond.await_args.kwargs["response_type"] == "ephemeral"
+    assert "*Neura status*" in respond.await_args.kwargs["text"]
+    slack_client.post_message.assert_not_awaited()
+    assert control_event_repo.events == [
+        {
+            "actor_user_id": "user-1",
+            "intent": "status",
+            "action": None,
+            "target_kind": None,
+            "target_ref": None,
+            "status": "responded",
+        }
+    ]
+
+
+async def test_execute_unknown_slash_command_returns_help_without_ingest_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    respond = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slash_event("Hermes TOKEN /home/abhirup/private"),
+        {
+            "slack_respond": respond,
+            "user_repo": FakeUserRepo(),
+        },
+    )
+
+    assert result.success is True
+    text = respond.await_args.kwargs["text"]
+    assert "*Neura commands*" in text
+    assert "Hermes" not in text
+    assert "TOKEN" not in text
+    assert "/home/abhirup" not in text
 
 
 async def test_execute_memory_status_includes_safe_runtime_readiness(
