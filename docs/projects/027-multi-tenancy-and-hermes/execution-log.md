@@ -978,6 +978,7 @@ Parallel subagent review is required before PR:
 - Slack Slash Response Failure Posture review completed by Euler the 2nd. Initial log-safety and missing-log-regression findings were addressed, and follow-up review passed with no findings.
 - Slack observability privacy hardening now logs Slack ingress, mention, thread-reply, and todo-capture content metadata as lengths plus SHA-256 fingerprints instead of raw Slack message text, extracted todo titles, or content-bearing source refs.
 - Slack control failure-log hardening now emits fixed warning event names without exception payloads for user resolution, Neura user lookup, review action, memory credential, and control-event audit failures.
+- Web control audit failure-log hardening now keeps audit failures non-blocking while omitting exception payloads from the shared source-refresh, schedule-control, and memory-credential audit failure warning.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR readiness now depends on the current CI and review gates rather than Huygens' resolved P1 findings.
 

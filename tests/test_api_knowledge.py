@@ -110,7 +110,7 @@ class FakeControlEventRepo:
 class FailingControlEventRepo(FakeControlEventRepo):
     async def record_event(self, **kwargs):
         self.events.append(dict(kwargs))
-        raise RuntimeError("insert failed")
+        raise RuntimeError("insert failed memory-client-abcdef secret-value /home/private")
 
 
 class FakeLogger:
@@ -508,12 +508,13 @@ def test_memory_credentials_audit_failure_is_logged_and_non_blocking(
                 "action": "store",
                 "target_kind": "memory_credentials",
                 "status": "responded",
-                "exc_info": True,
             },
         )
     ]
     assert "memory-client-abcdef" not in json.dumps(logger.warnings)
     assert "secret-value" not in json.dumps(logger.warnings)
+    assert "/home/private" not in json.dumps(logger.warnings)
+    assert "exc_info" not in json.dumps(logger.warnings)
 
 
 def test_memory_credentials_reject_unsafe_token_url_without_reflection(

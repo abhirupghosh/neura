@@ -1176,7 +1176,6 @@ async def _record_web_control_event(
             action=action,
             target_kind=target_kind,
             status=status,
-            exc_info=True,
         )
         return
 
