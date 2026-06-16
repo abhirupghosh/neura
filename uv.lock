@@ -2296,14 +2296,6 @@ wheels = [
 ]
 
 [[package]]
-name = "neura-harness-core"
-version = "0.2.0"
-source = { git = "https://github.com/abhirupghosh/neura-harness.git?subdirectory=packages%2Fcore&tag=v0.5.0#aa8c3d112e5855e918a7d7f9d1cff082a631ad11" }
-dependencies = [
-    { name = "pydantic" },
-]
-
-[[package]]
 name = "neura"
 version = "0.1.0"
 source = { editable = "." }
@@ -2330,7 +2322,6 @@ dependencies = [
     { name = "pyjwt", extra = ["crypto"] },
     { name = "pyyaml" },
     { name = "redis", extra = ["hiredis"] },
-    { name = "neura-harness-core" },
     { name = "slack-bolt" },
     { name = "slack-sdk" },
     { name = "sqlalchemy" },
@@ -2389,7 +2380,6 @@ requires-dist = [
     { name = "redis", extras = ["hiredis"], specifier = ">=5.0.0" },
     { name = "respx", marker = "extra == 'dev'", specifier = ">=0.22.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.9.0" },
-    { name = "neura-harness-core", git = "https://github.com/abhirupghosh/neura-harness.git?subdirectory=packages%2Fcore&tag=v0.5.0" },
     { name = "slack-bolt", specifier = ">=1.20.0" },
     { name = "slack-sdk", specifier = ">=3.33.0" },
     { name = "sqlalchemy", specifier = ">=2.0.0" },

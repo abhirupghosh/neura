@@ -36,9 +36,8 @@ dependencies = [
     "nh3>=0.2.18",
     # GTM sales vertical → neura-harness (axon) execution substrate.
     # Pinned to the cut tag v0.5.0 via [tool.uv.sources] below (D27 axon rename:
-    # import root `axon`, dist `axon-harness`; frozen core `neura-harness-core`).
+    # import root `axon`, dist `axon-harness`).
     "axon-harness",
-    "neura-harness-core",
     "temporalio>=1.7.0",
 ]
 
@@ -63,10 +62,9 @@ sandbox = [
 ]
 
 [tool.uv.sources]
-# GTM sales vertical pins the harness SDK + frozen core to the cut tag v0.5.0.
-# Swap `tag` to bump the harness version in lockstep; `uv lock` repins.
+# GTM sales vertical pins the harness SDK to the cut tag v0.5.0.
+# Swap `tag` to bump the harness version; `uv lock` repins.
 axon-harness = { git = "https://github.com/abhirupghosh/neura-harness.git", tag = "v0.5.0", subdirectory = "packages/sdk" }
-neura-harness-core = { git = "https://github.com/abhirupghosh/neura-harness.git", tag = "v0.5.0", subdirectory = "packages/core" }
 
 [build-system]
 requires = ["hatchling"]
