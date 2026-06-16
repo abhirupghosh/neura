@@ -796,6 +796,15 @@ The first slice should prove the integration shape without duplicating source in
 - Review fixes folded Outlook calendar activity into the canonical Calendar source row, preserved `ready` ingest status when recent source activity proves a covered source is live, and narrowed Calendar schedule matching so generic meeting automations do not overclaim Calendar coverage.
 - Validation passed before and after review fixes: targeted Ruff format/check and focused API, Slack control-flow, and interface-copy guard tests (`145 passed`).
 
+## Slack Data Control Map Slice
+
+- Extended Slack `data` / `data map` output from a storage-boundary map into a Neura-native control map for the same data surfaces.
+- The new section names safe inspection paths (`sources`, `knowledge`, `memory`, `review`, `automations`, `schedules`, `activity`) and reports effective source/automation control status, memory answer readiness, memory credential feature status, and schedule-map status.
+- The output stays metadata-only and does not list raw automation ids, schedule keys, run ids, source identifiers, prompts, local paths, secrets, or provider/runtime implementation names. Admin-only command templates remain hidden from the public help surface.
+- GitNexus impact for `_render_data` was LOW with no affected processes; the change only reaches Slack control response rendering.
+- Review fixes made source refresh and automation control use the same effective automation-runtime gate as the executable Slack commands, and added regression coverage for admin-template hiding plus the runtime-off case.
+- Validation passed before review and after review fixes: targeted Ruff format/check and focused Slack control plus interface-copy guard tests (`71 passed`).
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -852,6 +861,7 @@ Parallel subagent review is required before PR:
 - Control Activity Product-Copy Parity review completed by Halley. The only finding was unrelated `AGENTS.md`/`CLAUDE.md` worktree dirtiness, which is intentionally excluded from this slice; no findings were reported in the intended product-copy files.
 - Interface Copy Guard review completed by Anscombe. Initial whole-file sanitizer allowlist, backend-root coverage, line-number brittleness, and runtime asset-type findings were addressed; final follow-up review passed with no findings.
 - Source Coverage Parity review completed by Euler and Raman. Euler's findings on Calendar source aliasing, generic meeting schedule overclaiming, and covered-source readiness downgrades were addressed; Raman follow-up and final alias hardening review passed with no findings.
+- Slack Data Control Map review completed by Helmholtz. Initial effective-gate and copy-coverage findings were addressed; final follow-up review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

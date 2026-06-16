@@ -1713,12 +1713,22 @@ async def test_execute_renders_neura_data_map(
         settings=_settings(
             NEURA_INTELLIGENCE_ENABLED=True,
             NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SLACK_SOURCE_REFRESH_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=True,
+            NEURA_SCHEDULE_RECONCILIATION_ENABLED=True,
+            NEURA_MEMORY_QUERY_ENABLED=True,
+            NEURA_MEMORY_CREDENTIALS_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
         )
     )
 
     result = await flow.execute(
         _slack_event("data"),
-        {"slack_client": slack_client, "user_repo": FakeUserRepo()},
+        {
+            "slack_client": slack_client,
+            "user_repo": FakeUserRepo(),
+            "memory_query_service": FakeMemoryQueryService(),
+        },
     )
 
     assert result.success is True
@@ -1729,9 +1739,72 @@ async def test_execute_renders_neura_data_map(
     assert "User memory: user" in text
     assert "Brief activity: workspace" in text
     assert "Reasoning context: workspace" in text
+    assert "*Slack control paths*" in text
+    assert "Source events: inspect with `sources`; refresh control on" in text
+    assert "Knowledge entities: inspect with `knowledge`" in text
+    assert "User memory: inspect with `memory`; memory answer readiness ready" in text
+    assert "credential metadata feature on for admins" in text
+    assert "Review queue: inspect with `review`" in text
+    assert "Automation activity: inspect with `automations` and `schedules`" in text
+    assert "automation control on; schedule map on" in text
+    assert "Control activity: inspect with `activity`" in text
     assert "Secrets, prompts, commands, local paths, and provider internals stay hidden." in text
+    hidden_templates = (
+        "refresh source:<key>",
+        "refresh source:github",
+        "refresh sources",
+        "run automation:<id>",
+        "run automation:<automation-id>",
+        "pause automation:<automation-id>",
+        "resume automation:<automation-id>",
+        "run schedule:<key>",
+        "run schedule:<schedule-key>",
+        "pause schedule:<schedule-key>",
+        "resume schedule:<schedule-key>",
+        "memory credentials",
+        "revoke memory credentials",
+    )
+    for template in hidden_templates:
+        assert template not in text
     assert "Hermes" not in text
     assert "Gbrain" not in text
+
+
+async def test_execute_data_map_uses_effective_control_gates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SLACK_SOURCE_REFRESH_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=True,
+            NEURA_SCHEDULE_RECONCILIATION_ENABLED=True,
+            NEURA_MEMORY_QUERY_ENABLED=True,
+            NEURA_MEMORY_CREDENTIALS_ENABLED=True,
+            AUTOMATIONS_ENABLED=False,
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("data map"),
+        {"slack_client": slack_client, "user_repo": FakeUserRepo()},
+    )
+
+    assert result.success is True
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Source events: inspect with `sources`; refresh control off" in text
+    assert "automation control off; schedule map on" in text
+    assert "memory answer readiness not configured" in text
+    assert "credential metadata feature on for admins" in text
+    assert "refresh sources" not in text
+    assert "run automation:<automation-id>" not in text
+    assert "memory credentials" not in text
 
 
 async def test_execute_renders_neura_review_queue(

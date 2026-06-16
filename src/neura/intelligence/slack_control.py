@@ -940,12 +940,45 @@ def _render_data(status: IntelligenceStatus) -> str:
     lines.extend(
         [
             "",
+            "*Slack control paths*",
+            *_data_control_lines(status),
+            "",
             "*Boundaries*",
             "- Product surfaces show Neura-owned labels and scoped status only.",
             "- Secrets, prompts, commands, local paths, and provider internals stay hidden.",
         ]
     )
     return "\n".join(lines)
+
+
+def _data_control_lines(status: IntelligenceStatus) -> list[str]:
+    automations_enabled = bool(status.flags.get("automations"))
+    source_refresh = _flag_label(automations_enabled and bool(status.flags.get("source_refresh")))
+    automation_control = _flag_label(
+        automations_enabled and bool(status.flags.get("automation_control"))
+    )
+    schedule_map = _flag_label(bool(status.flags.get("schedule_reconciliation")))
+    memory_capability = _capability_by_key(status, "memory_answers")
+    memory_answers = (
+        _status_label(memory_capability.status)
+        if memory_capability is not None
+        else _flag_label(bool(status.flags.get("memory_query")))
+    )
+    memory_credentials = _flag_label(bool(status.flags.get("memory_credentials")))
+    return [
+        "- Source events: inspect with `sources`; refresh control "
+        f"{source_refresh} when enabled and authorized.",
+        "- Knowledge entities: inspect with `knowledge`; updates follow source refreshes "
+        "and scheduled materialization.",
+        "- User memory: inspect with `memory`; memory answer readiness "
+        f"{memory_answers}; credential metadata feature {memory_credentials} for admins "
+        "when the store is configured.",
+        "- Review queue: inspect with `review`; item completion and dismissal are "
+        "separately gated owner controls.",
+        "- Automation activity: inspect with `automations` and `schedules`; "
+        f"automation control {automation_control}; schedule map {schedule_map}.",
+        "- Control activity: inspect with `activity`; audit output remains metadata-only.",
+    ]
 
 
 def render_memory_query_response(result: MemoryQueryResult) -> str:
