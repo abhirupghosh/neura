@@ -239,6 +239,7 @@ class EndpointResult:
     outcome: str
     required: bool
     detail: str
+    unavailable_count: int = 0
     findings: list[SafetyFinding] = field(default_factory=list)
 
 
@@ -384,12 +385,12 @@ def _check_endpoint(
 
     payload = _response_json(response)
     findings = scan_payload_for_unsafe_metadata(payload)
+    unavailable_count = _unavailable_metadata_count(payload)
     detail = _response_detail(payload, endpoint.description)
     if findings:
         outcome = "fail"
-    elif (
-        response.status_code == 200 and required and _payload_reports_unavailable_metadata(payload)
-    ):
+        detail = "metadata safety scan failed"
+    elif response.status_code == 200 and required and unavailable_count > 0:
         outcome = "fail"
         detail = f"{endpoint.description.rstrip('.')} is unavailable"
     elif response.status_code == 200:
@@ -405,6 +406,7 @@ def _check_endpoint(
         outcome=outcome,
         required=required,
         detail=detail,
+        unavailable_count=unavailable_count,
         findings=findings,
     )
 
@@ -412,10 +414,16 @@ def _check_endpoint(
 def _payload_reports_unavailable_metadata(payload: Any) -> bool:
     """Return whether an endpoint reported unavailable metadata."""
 
+    return _unavailable_metadata_count(payload) > 0
+
+
+def _unavailable_metadata_count(payload: Any) -> int:
+    """Return the number of unavailable metadata entries reported by an endpoint."""
+
     if not isinstance(payload, dict):
-        return False
+        return 0
     unavailable = payload.get("unavailable")
-    return isinstance(unavailable, list) and len(unavailable) > 0
+    return len(unavailable) if isinstance(unavailable, list) else 0
 
 
 def _check_source_refresh_sources(

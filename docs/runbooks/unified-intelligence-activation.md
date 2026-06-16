@@ -14,7 +14,7 @@ last_reviewed_at: '2026-06-16'
 review_due_at: '2026-07-16'
 review_cadence: 30d
 human_summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
-machine_summary: Activation evidence and procedure for PR 289 unified intelligence rollout covering feature flag order, Infisical and encrypted credential provisioning, source-refresh worker verification, Neura-owned schedule adoption, schedule execution handoff, Slack controls, data-residency boundaries, and rollback.
+machine_summary: JSON activation evidence and procedure for PR 289 unified intelligence rollout covering feature flag order, Infisical and encrypted credential provisioning, source-refresh worker verification, Neura-owned schedule adoption, schedule execution handoff, Slack controls, data-residency boundaries, and rollback.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -61,6 +61,13 @@ changelog:
   author: codex
   change_type: updated
   summary: Added the operator activation evidence packet after human approvals for schedule adoption and data residency were resolved.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
+- date: '2026-06-16'
+  author: codex
+  change_type: updated
+  summary: Documented the JSON activation preflight output as the evidence packet input.
   content_changed: true
   reviewers: []
   related_pr: '289'
@@ -418,7 +425,7 @@ Record:
 - Feature flag state by phase. Record true/false and service scope only; do not record secret values.
 - Infisical/Railway sync evidence: timestamp, operator, target services, and dry-run/apply status. Record secret names only when needed to explain a missing setting.
 - Migration evidence: production Alembic upgrade status and any failed/retried migration identifiers.
-- Read-only preflight output from `scripts/check-unified-intelligence-readiness.py`, redacted to status, endpoint, required/optional state, unavailable counts, and source-refresh readiness details.
+- Read-only preflight JSON output from `scripts/check-unified-intelligence-readiness.py --json`, redacted to status, endpoint, required/optional state, unavailable counts, and source-refresh readiness details. If the safety scan finds blocked metadata in a payload, the report records generic failure detail instead of echoing the endpoint-provided detail.
 - Slack verification: admin command names exercised, non-admin denial result, and timestamp. Do not paste command payloads, response URLs, source content, or user private data.
 - Source-refresh readiness: planned source keys, registered-row readiness, schedule ownership state, bounded fanout limits, and worker result count/status/provenance summaries.
 - Schedule adoption evidence: safe schedule key, prior authority classification, adoption command timestamp, Neura-owned row creation status, paused/non-runnable marker state, and provenance presence.
@@ -433,6 +440,23 @@ The approval baseline for the packet is:
 - Large files and artifacts may reside in Neura-hosted S3.
 - Structured records, metadata, indexes, citations, audit state, and smaller normalized content may reside in Neura databases.
 - Secrets remain encrypted, provenance remains attached, retention policy applies, and product surfaces remain provider-neutral.
+
+Generate the read-only preflight evidence as JSON so reviewers can diff it without copying secrets or source content:
+
+```bash
+NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
+  uv run python scripts/check-unified-intelligence-readiness.py \
+  --json \
+  --require schedules \
+  --require memory-credentials \
+  --require-source-refresh github \
+  --require-source-refresh linear \
+  --require-source-refresh notion \
+  --require-source-refresh slack \
+  > unified-intelligence-readiness.json
+```
+
+Store the JSON artifact in the rollout evidence location. Do not commit production evidence files, and do not paste the bearer token or shell command history into the packet.
 
 ## Verification Checklist
 

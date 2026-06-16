@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 import httpx
@@ -362,7 +363,48 @@ def test_readiness_fails_on_metadata_safety_findings() -> None:
     status = next(result for result in report.results if result.key == "status")
     assert report.ok is False
     assert status.outcome == "fail"
+    assert status.detail == "metadata safety scan failed"
     assert status.findings[0].signal == "run_id"
+
+
+def test_json_report_redacts_detail_when_safety_findings_exist() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/status":
+            return httpx.Response(
+                503,
+                json={"detail": "Bearer should-not-surface TOKEN=/tmp/private"},
+            )
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(client, base_url="https://neura.example")
+
+    status = next(result for result in report.results if result.key == "status")
+    serialized = asdict(report)
+    serialized_text = repr(serialized)
+    assert report.ok is False
+    assert status.outcome == "fail"
+    assert status.detail == "metadata safety scan failed"
+    assert "Bearer should-not-surface TOKEN=/tmp/private" not in serialized_text
+    assert any(finding.reason == "blocked_text" for finding in status.findings)
+
+
+def test_readiness_counts_unavailable_metadata_entries() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/store":
+            return httpx.Response(
+                200,
+                json={**_ok_payload(), "unavailable": ["source_a", "source_b"]},
+            )
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(client, base_url="https://neura.example")
+
+    store = next(result for result in report.results if result.key == "store")
+    assert report.ok is False
+    assert store.outcome == "fail"
+    assert store.unavailable_count == 2
 
 
 def test_render_markdown_does_not_include_token() -> None:
