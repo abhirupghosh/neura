@@ -913,7 +913,7 @@ Parallel subagent review is required before PR:
 - Automation source-coverage review completed by James with no findings.
 - Data-map control surface review completed by Pascal; initial stale type-contract finding was addressed and follow-up review passed.
 - Managed automation output metadata review completed by Nietzsche; initial token-shape leak, request-time scan cap, and symlink/cap coverage findings were addressed, and follow-up review passed with no blocking findings.
-- Draft PR publication is pending a GitHub credential with repository contents write access. The current `gh` personal access token can read/admin-inspect the repository but cannot push, create Git blobs, or fork.
+- Draft PR publication is no longer credential-blocked. Draft PR `#289` is open on `docs/multi-tenancy-hermes-discovery` against `main`, local pushes to the branch now work, and PR readiness is governed by CI plus review gates.
 - Activity control surface review completed by Newton; initial user-scope visibility finding was addressed and follow-up review passed with no findings.
 - Slack automation-control review completed by Zeno; initial findings on `.env.example` documentation and admin non-owner coverage were addressed, and final follow-up review passed with no findings.
 - Managed source schedule-coverage review completed by Boole with no findings.
