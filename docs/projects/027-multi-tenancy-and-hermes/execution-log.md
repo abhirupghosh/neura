@@ -755,6 +755,16 @@ The first slice should prove the integration shape without duplicating source in
 - GitNexus impact was HIGH for `build_intelligence_status` because the status flags feed API, Slack, schedule, and web status surfaces. The edit is additive metadata only and leaves the default `memory_credentials=false`. The frontend page/client/test impacts were LOW; the shared `knowledgeFetch` helper was intentionally left unchanged.
 - Validation passed before review and after review fixes: targeted frontend lint, frontend `/intelligence` and knowledge-client Vitest tests (`23 passed`), focused backend knowledge API tests (`73 passed`), production frontend build, docs index check, whitespace check, and the Playwright intelligence smoke (`1 passed`).
 
+## Web Control Activity Audit Slice
+
+- Extended the existing metadata-only control activity audit so successful web/API memory credential store and revoke actions can appear in the same Neura Activity trail as Slack controls.
+- Added migration `061_web_control_events` to widen the existing `slack_control_events.surface` check constraint from `slack` to `slack`/`web`. The table name is preserved to avoid a table rename churn slice; stored payload remains safe control metadata only. The downgrade temporarily relaxes forced RLS to remove web rows before restoring the previous Slack-only constraint and forced-RLS posture.
+- The repository still defaults to `surface='slack'` for existing Slack callers. Web callers must opt in explicitly, and target references remain SHA-256 hashed when present.
+- `POST /api/knowledge/memory/credentials` and `DELETE /api/knowledge/memory/credentials` now record best-effort web control events after successful admin actions only. Failed validation, missing consent, missing store, encryption failure, and authorization failures do not store request bodies or credential values. Audit write failures log a sanitized warning without blocking the already-completed credential action.
+- `/api/knowledge/activity`, Slack `activity`, and `/intelligence` render web-origin control rows as Web control metadata instead of mislabeling them as Slack commands.
+- GitNexus symbol impact was LOW for `put_memory_credentials`, `delete_memory_credentials`, `SlackControlEventRepository`, and `_control_event_item`. Final staged `detect-changes` reported HIGH risk because the reviewed diff touches the expected memory credential store/revoke execution flows.
+- Validation passed before review and after review fixes: targeted Ruff format/check, focused API and control-event repository tests plus adjacent Slack control flow tests (`146 passed`), docs index check, whitespace check, and py-compile for the touched backend modules/migration.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -778,6 +788,7 @@ Parallel subagent review is required before PR:
 - Schedule ownership reconciliation review completed by Mill; initial findings were addressed, and follow-up review passed with no findings.
 - Web Review and Data Map parity review completed by Cicero, Dirac, and Planck. Initial date-dependent test and Data Map loading/error coverage findings were addressed; final follow-up review passed with no findings.
 - Web Source Refresh Control review completed by Einstein. Initial review passed with no findings; final follow-up after adding the unknown-source regression also passed with no findings.
+- Web Control Activity Audit review completed by Jason. Initial RLS downgrade and silent audit-failure findings were addressed, and follow-up review passed with no findings. Residual risk: migration downgrade was statically reviewed and syntax-checked, but not live-executed against Postgres in this environment.
 - Web Schedule Automation Run Control review completed by Sagan; raw automation-id UI copy and the untested pause/resume web contract were addressed before commit. Dewey follow-up found no code regressions after the adjacent source-refresh run-id UI copy cleanup; the staging gap was addressed before commit.
 - Slack Control Product-Copy Hardening review completed by Curie. Initial wording and queue-failure coverage findings were addressed; follow-up review passed with no findings.
 - Local Neura Memory MCP Template review completed by Pauli with no findings.

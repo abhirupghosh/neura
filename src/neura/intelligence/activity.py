@@ -254,7 +254,10 @@ def _control_event_item(row: dict[str, Any]) -> ActivityItem:
         scope="user",
         status=status,
         occurred_at=_first_timestamp(row, "created_at"),
-        detail=f"Slack control command was {_status_phrase(status)}.",
+        detail=(
+            f"{_control_event_surface_label(row.get('surface'))} control command "
+            f"was {_status_phrase(status)}."
+        ),
     )
 
 
@@ -394,6 +397,11 @@ def _control_event_label(intent: Any, *, action: Any, target_kind: Any) -> str:
     if target_token:
         return f"{_title(target_token.replace('_', ' '))} control"
     return "Slack control command"
+
+
+def _control_event_surface_label(surface: Any) -> str:
+    token = (_safe_words(surface) or "").lower().replace(" ", "_")
+    return "Web" if token == "web" else "Slack"
 
 
 def _managed_schedule_category_label(category: Any) -> str:

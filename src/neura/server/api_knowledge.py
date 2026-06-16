@@ -6,6 +6,7 @@ import asyncio
 from datetime import datetime
 from typing import Literal, TypedDict
 
+import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
@@ -63,6 +64,7 @@ knowledge_router = APIRouter(
     tags=["knowledge"],
     dependencies=[Depends(rate_limit_dependency), Depends(api_auth_dependency)],
 )
+logger = structlog.get_logger(__name__)
 
 
 class _MemoryCredentialUploadPayload(TypedDict):
@@ -917,6 +919,13 @@ async def put_memory_credentials(
         raise HTTPException(400, str(exc)) from exc
     except CredentialDecryptionError as exc:
         raise HTTPException(503, "Memory credential encryption is not configured") from exc
+    await _record_web_control_event(
+        request,
+        actor_user_id=user_id,
+        intent="memory_credentials",
+        action="store",
+        target_kind="memory_credentials",
+    )
     return _memory_credential_response(status)
 
 
@@ -932,6 +941,13 @@ async def delete_memory_credentials(request: Request) -> MemoryCredentialStatusR
     status = await revoke_memory_credential(
         _memory_credential_repo(request),
         updated_by_user_id=user_id,
+    )
+    await _record_web_control_event(
+        request,
+        actor_user_id=user_id,
+        intent="memory_credentials",
+        action="revoke",
+        target_kind="memory_credentials",
     )
     return _memory_credential_response(status)
 
@@ -1006,6 +1022,39 @@ def _memory_credential_repo(request: Request) -> object:
     if repo is None:
         raise HTTPException(503, "Memory credential store unavailable")
     return repo
+
+
+async def _record_web_control_event(
+    request: Request,
+    *,
+    actor_user_id: str,
+    intent: str,
+    action: str,
+    target_kind: str,
+) -> None:
+    ctx = getattr(request.app.state, "ctx", None)
+    repo = getattr(ctx, "slack_control_event_repo", None) if ctx else None
+    record = getattr(repo, "record_event", None)
+    if record is None:
+        return
+    try:
+        await record(
+            actor_user_id=actor_user_id,
+            intent=intent,
+            action=action,
+            target_kind=target_kind,
+            target_ref=None,
+            status="responded",
+            surface="web",
+        )
+    except Exception:
+        logger.warning(
+            "knowledge.memory_credentials_control_event_failed",
+            action=action,
+            target_kind=target_kind,
+            exc_info=True,
+        )
+        return
 
 
 def _memory_credential_response(status: dict[str, object]) -> MemoryCredentialStatusResponse:

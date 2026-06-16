@@ -11,6 +11,7 @@ from neura.db.repositories.base import BaseRepository
 from neura.db.tenant_context import DEFAULT_TENANT_ID, tenant_scope
 
 ControlEventStatus = Literal["responded", "denied", "failed", "unavailable"]
+ControlEventSurface = Literal["slack", "web"]
 
 _SAFE_TOKEN_RE = re.compile(r"^[a-z0-9_:-]{1,80}$")
 _SAFE_TARGET_KIND_RE = re.compile(r"^[a-z0-9_:-]{1,80}$")
@@ -30,6 +31,7 @@ class SlackControlEventRepository(BaseRepository):
         target_kind: str | None = None,
         target_ref: str | None = None,
         status: ControlEventStatus = "responded",
+        surface: ControlEventSurface = "slack",
         tenant_id: str = DEFAULT_TENANT_ID,
     ) -> None:
         """Append one control event without storing raw command text or Slack ids."""
@@ -37,6 +39,7 @@ class SlackControlEventRepository(BaseRepository):
         safe_intent = _safe_token(intent) or "unknown"
         safe_action = _safe_token(action)
         safe_target_kind = _safe_target_kind(target_kind)
+        safe_surface = surface if surface in {"slack", "web"} else "slack"
         target_hash = _target_hash(target_ref) if target_ref else None
         safe_status = (
             status if status in {"responded", "denied", "failed", "unavailable"} else "failed"
@@ -53,11 +56,12 @@ class SlackControlEventRepository(BaseRepository):
                 target_hash,
                 status
             )
-            VALUES (%s, %s, 'slack', %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 tenant_id,
                 actor_user_id,
+                safe_surface,
                 safe_intent,
                 safe_action,
                 safe_target_kind,
@@ -136,5 +140,6 @@ def _target_hash(value: str | None) -> str | None:
 
 __all__ = [
     "ControlEventStatus",
+    "ControlEventSurface",
     "SlackControlEventRepository",
 ]

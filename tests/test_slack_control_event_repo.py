@@ -97,10 +97,40 @@ async def test_record_event_hashes_target_without_storing_raw_command_text() -> 
     assert args == (
         "platform",
         "user-7",
+        "slack",
         "schedule_action",
         "pause",
         "schedule",
         hashlib.sha256(b"secret-schedule-id").hexdigest(),
+        "responded",
+    )
+
+
+@pytest.mark.asyncio
+async def test_record_event_accepts_web_surface_without_target_leak() -> None:
+    db = RecordingDb()
+    repo = SlackControlEventRepository(db)
+
+    await repo.record_event(
+        actor_user_id="user-7",
+        intent="memory_credentials",
+        action="revoke",
+        target_kind="memory_credentials",
+        target_ref="memory-client-abcdef",
+        status="responded",
+        surface="web",
+    )
+
+    _query, args = db.calls[0]
+    assert "memory-client-abcdef" not in args
+    assert args == (
+        "platform",
+        "user-7",
+        "web",
+        "memory_credentials",
+        "revoke",
+        "memory_credentials",
+        hashlib.sha256(b"memory-client-abcdef").hexdigest(),
         "responded",
     )
 

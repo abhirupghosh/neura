@@ -27,6 +27,7 @@ from neura.intelligence.memory_query import (
 )
 from neura.intelligence.memory_runtime import MemoryRuntimeStatus
 from neura.intelligence.source_health import build_source_health_snapshot
+from neura.server import api_knowledge as api_knowledge_module
 from neura.server.api_auth import get_rate_limiter
 from neura.server.api_knowledge import knowledge_router
 
@@ -96,6 +97,28 @@ class FakeMemoryCredentialRepo:
             self.row["revoked_at"] = now
             self.row["updated_at"] = now
         return dict(self.row) if self.row else None
+
+
+class FakeControlEventRepo:
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+
+    async def record_event(self, **kwargs):
+        self.events.append(dict(kwargs))
+
+
+class FailingControlEventRepo(FakeControlEventRepo):
+    async def record_event(self, **kwargs):
+        self.events.append(dict(kwargs))
+        raise RuntimeError("insert failed")
+
+
+class FakeLogger:
+    def __init__(self) -> None:
+        self.warnings: list[tuple[str, dict]] = []
+
+    def warning(self, event: str, **kwargs):
+        self.warnings.append((event, dict(kwargs)))
 
 
 def test_knowledge_status_disabled_by_default() -> None:
@@ -212,7 +235,13 @@ def test_memory_credentials_store_status_and_revoke_without_secrets(
     monkeypatch.setenv("NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY", key)
     get_settings.cache_clear()
     repo = FakeMemoryCredentialRepo()
-    client = _client(SimpleNamespace(memory_mcp_credentials_repo=repo))
+    control_repo = FakeControlEventRepo()
+    client = _client(
+        SimpleNamespace(
+            memory_mcp_credentials_repo=repo,
+            slack_control_event_repo=control_repo,
+        )
+    )
 
     missing_consent = client.post(
         "/api/knowledge/memory/credentials",
@@ -225,6 +254,7 @@ def test_memory_credentials_store_status_and_revoke_without_secrets(
         },
     )
     assert missing_consent.status_code == 400
+    assert control_repo.events == []
 
     stored = client.post(
         "/api/knowledge/memory/credentials",
@@ -252,6 +282,17 @@ def test_memory_credentials_store_status_and_revoke_without_secrets(
     assert "secret-value" not in stored.text
     assert repo.row is not None
     assert repo.row["client_secret_encrypted"] != "secret-value"
+    assert control_repo.events == [
+        {
+            "actor_user_id": "user-1",
+            "intent": "memory_credentials",
+            "action": "store",
+            "target_kind": "memory_credentials",
+            "target_ref": None,
+            "status": "responded",
+            "surface": "web",
+        }
+    ]
 
     status = client.get(
         "/api/knowledge/memory/credentials",
@@ -269,6 +310,17 @@ def test_memory_credentials_store_status_and_revoke_without_secrets(
     assert revoked.json()["configured"] is False
     assert revoked.json()["revoked"] is True
     assert "secret-value" not in revoked.text
+    assert control_repo.events[-1] == {
+        "actor_user_id": "user-1",
+        "intent": "memory_credentials",
+        "action": "revoke",
+        "target_kind": "memory_credentials",
+        "target_ref": None,
+        "status": "responded",
+        "surface": "web",
+    }
+    assert "memory-client-abcdef" not in json.dumps(control_repo.events)
+    assert "secret-value" not in json.dumps(control_repo.events)
 
 
 def test_memory_credentials_validation_does_not_echo_large_secret(
@@ -278,7 +330,13 @@ def test_memory_credentials_validation_does_not_echo_large_secret(
     monkeypatch.setenv("NEURA_MEMORY_CREDENTIALS_ENABLED", "true")
     monkeypatch.setenv("NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY", Fernet.generate_key().decode())
     get_settings.cache_clear()
-    client = _client(SimpleNamespace(memory_mcp_credentials_repo=FakeMemoryCredentialRepo()))
+    control_repo = FakeControlEventRepo()
+    client = _client(
+        SimpleNamespace(
+            memory_mcp_credentials_repo=FakeMemoryCredentialRepo(),
+            slack_control_event_repo=control_repo,
+        )
+    )
     oversized_secret = "secret-value-" * 400
 
     response = client.post(
@@ -296,6 +354,7 @@ def test_memory_credentials_validation_does_not_echo_large_secret(
     assert response.status_code == 400
     assert oversized_secret not in response.text
     assert "secret-value" not in response.text
+    assert control_repo.events == []
 
 
 def test_memory_credentials_require_store_and_encryption_key(
@@ -313,7 +372,13 @@ def test_memory_credentials_require_store_and_encryption_key(
     assert unavailable.status_code == 503
     assert unavailable.json()["detail"] == "Memory credential store unavailable"
 
-    no_key = _client(SimpleNamespace(memory_mcp_credentials_repo=FakeMemoryCredentialRepo())).post(
+    control_repo = FakeControlEventRepo()
+    no_key = _client(
+        SimpleNamespace(
+            memory_mcp_credentials_repo=FakeMemoryCredentialRepo(),
+            slack_control_event_repo=control_repo,
+        )
+    ).post(
         "/api/knowledge/memory/credentials",
         headers=_signed_auth_headers(role="admin"),
         json={
@@ -326,6 +391,49 @@ def test_memory_credentials_require_store_and_encryption_key(
     )
     assert no_key.status_code == 503
     assert no_key.json()["detail"] == "Memory credential encryption is not configured"
+    assert control_repo.events == []
+
+
+def test_memory_credentials_audit_failure_is_logged_and_non_blocking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = Fernet.generate_key().decode()
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_CREDENTIALS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY", key)
+    logger = FakeLogger()
+    monkeypatch.setattr(api_knowledge_module, "logger", logger)
+    get_settings.cache_clear()
+    control_repo = FailingControlEventRepo()
+    client = _client(
+        SimpleNamespace(
+            memory_mcp_credentials_repo=FakeMemoryCredentialRepo(),
+            slack_control_event_repo=control_repo,
+        )
+    )
+
+    response = client.post(
+        "/api/knowledge/memory/credentials",
+        headers=_signed_auth_headers(role="admin"),
+        json={
+            "token_url": "http://127.0.0.1:8765/token",
+            "client_id": "memory-client-abcdef",
+            "client_secret": "secret-value",
+            "scope": "read",
+            "consent": True,
+        },
+    )
+
+    assert response.status_code == 200
+    assert control_repo.events[0]["surface"] == "web"
+    assert logger.warnings == [
+        (
+            "knowledge.memory_credentials_control_event_failed",
+            {"action": "store", "target_kind": "memory_credentials", "exc_info": True},
+        )
+    ]
+    assert "memory-client-abcdef" not in json.dumps(logger.warnings)
+    assert "secret-value" not in json.dumps(logger.warnings)
 
 
 def test_memory_credentials_reject_unsafe_token_url_without_reflection(
@@ -2820,16 +2928,14 @@ def test_knowledge_activity_returns_metadata_only(
             return [
                 {
                     "id": "control-secret",
-                    "surface": "slack",
-                    "intent": "source_refresh",
-                    "action": "refresh",
-                    "target_kind": "source",
+                    "surface": "web",
+                    "intent": "memory_credentials",
+                    "action": "revoke",
+                    "target_kind": "memory_credentials",
                     "target_hash": "must-not-surface",
                     "status": "responded",
                     "created_at": datetime(2026, 6, 15, 9, 0, tzinfo=UTC),
-                    "raw_command": "refresh source:github",
-                    "channel": "CSECRET",
-                    "thread_ts": "1718474400.000000",
+                    "raw_request": "client_secret=must-not-surface",
                 }
             ]
 
@@ -2893,9 +2999,10 @@ def test_knowledge_activity_returns_metadata_only(
         "automation_run",
         "source_event",
     ]
-    assert data["items"][0]["label"] == "Source refresh control"
+    assert data["items"][0]["label"] == "Memory credential control"
     assert data["items"][0]["scope"] == "user"
     assert data["items"][0]["status"] == "responded"
+    assert data["items"][0]["detail"] == "Web control command was responded."
     assert data["items"][1]["label"] == "GitHub PR comment ingest output"
     assert data["items"][1]["scope"] == "organization"
     assert data["items"][1]["status"] == "recorded"
