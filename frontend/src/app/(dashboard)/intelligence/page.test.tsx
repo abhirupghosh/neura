@@ -333,6 +333,16 @@ const schedulesResponse = {
   generated_at: "2026-06-15T11:00:00Z",
   status: "ready",
   unavailable: ["automation_registry"],
+  summary: {
+    total: 2,
+    neura_controlled: 1,
+    adoption_candidates: 1,
+    needs_review: 0,
+    observed_only: 0,
+    controllable: 1,
+    not_controllable: 1,
+    next_review: "adoption_candidates",
+  },
   items: [
     {
       key: "github-pr-comment-ingest",
@@ -1101,6 +1111,8 @@ describe("IntelligencePage", () => {
 
     expect(container.textContent).toContain("Ready to run");
     expect(container.textContent).toContain("Managed by Neura");
+    expect(container.textContent).toContain("Adoption: 1");
+    expect(container.textContent).toContain("Next review: Decide schedule adoption");
     expect(container.textContent).not.toContain("automation:auto-github-source");
     const runButton = Array.from(container.querySelectorAll("button")).find(
       (button) => button.textContent?.includes("Run"),
@@ -1119,6 +1131,59 @@ describe("IntelligencePage", () => {
     expect(container.textContent).toContain("Run queued");
     expect(container.textContent).not.toContain("auto-github-source");
     expect(container.textContent).not.toContain("run-auto-source");
+    expect(container.textContent).not.toContain("Hermes");
+    expect(container.textContent).not.toContain("Gbrain");
+  });
+
+  it("derives schedule review summary for older schedule responses", async () => {
+    const legacySchedulesResponse = {
+      enabled: schedulesResponse.enabled,
+      generated_at: schedulesResponse.generated_at,
+      status: schedulesResponse.status,
+      unavailable: schedulesResponse.unavailable,
+      items: schedulesResponse.items,
+    };
+    useSWRMock.mockImplementation((key: unknown) => {
+      if (key === null) {
+        return { data: undefined, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-status") {
+        return { data: statusResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-sources") {
+        return { data: sourcesResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-store") {
+        return { data: storeResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-schedules") {
+        return {
+          data: legacySchedulesResponse,
+          isLoading: false,
+        } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-conversations") {
+        return { data: conversationsResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-reasoning") {
+        return { data: reasoningResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-briefs") {
+        return { data: briefsResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      if (key === "knowledge-review") {
+        return { data: reviewResponse, isLoading: false } as ReturnType<typeof useSWR>;
+      }
+      return { data: activityResponse, isLoading: false } as ReturnType<typeof useSWR>;
+    });
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    expect(container.textContent).toContain("Controlled: 1");
+    expect(container.textContent).toContain("Adoption: 1");
+    expect(container.textContent).toContain("Next review: Decide schedule adoption");
     expect(container.textContent).not.toContain("Hermes");
     expect(container.textContent).not.toContain("Gbrain");
   });

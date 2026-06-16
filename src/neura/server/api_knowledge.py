@@ -43,6 +43,7 @@ from neura.intelligence.memory_query import (
 from neura.intelligence.reasoning_activity import build_reasoning_activity_snapshot
 from neura.intelligence.review_queue import build_review_queue_snapshot
 from neura.intelligence.schedule_reconciliation import (
+    ScheduleNextReview,
     ScheduleReconciliationSnapshot,
     build_schedule_reconciliation,
 )
@@ -331,10 +332,22 @@ class ScheduleOwnershipItemResponse(BaseModel):
     detail: str
 
 
+class ScheduleReconciliationSummaryResponse(BaseModel):
+    total: int
+    neura_controlled: int
+    adoption_candidates: int
+    needs_review: int
+    observed_only: int
+    controllable: int
+    not_controllable: int
+    next_review: ScheduleNextReview
+
+
 class KnowledgeScheduleReconciliationResponse(BaseModel):
     enabled: bool
     generated_at: datetime
     status: Literal["ready", "disabled", "not_configured", "unavailable"]
+    summary: ScheduleReconciliationSummaryResponse
     items: list[ScheduleOwnershipItemResponse]
     unavailable: list[str]
 
@@ -717,6 +730,16 @@ async def get_knowledge_schedules(request: Request) -> KnowledgeScheduleReconcil
         enabled=snapshot.enabled,
         generated_at=snapshot.generated_at,
         status=snapshot.status,
+        summary=ScheduleReconciliationSummaryResponse(
+            total=snapshot.summary.total,
+            neura_controlled=snapshot.summary.neura_controlled,
+            adoption_candidates=snapshot.summary.adoption_candidates,
+            needs_review=snapshot.summary.needs_review,
+            observed_only=snapshot.summary.observed_only,
+            controllable=snapshot.summary.controllable,
+            not_controllable=snapshot.summary.not_controllable,
+            next_review=snapshot.summary.next_review,
+        ),
         items=[
             ScheduleOwnershipItemResponse(
                 key=item.key,

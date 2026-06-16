@@ -2261,6 +2261,9 @@ async def test_execute_schedule_ownership_renders_safe_reconciliation(
     assert automation_repo.list_calls == [{"scope": "org", "owner_user_id": None, "paused": None}]
     text = slack_client.post_message.await_args.kwargs["text"]
     assert "*Neura schedule ownership*" in text
+    assert "*Decision summary*" in text
+    assert "Controlled: 2; adoption candidates: 1; needs review: 0; observed only: 0" in text
+    assert "Next review: decide schedule adoption" in text
     assert "GitHub PR comment ingest: matched" in text
     assert "Neura controlled" in text
     assert "controllable in Neura" in text

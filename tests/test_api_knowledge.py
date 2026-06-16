@@ -695,6 +695,16 @@ def test_knowledge_schedules_reconciles_metadata_without_content_leak(
     assert data["enabled"] is True
     assert data["status"] == "ready"
     assert data["unavailable"] == []
+    assert data["summary"] == {
+        "total": 8,
+        "neura_controlled": 5,
+        "adoption_candidates": 2,
+        "needs_review": 1,
+        "observed_only": 0,
+        "controllable": 5,
+        "not_controllable": 3,
+        "next_review": "ambiguous_matches",
+    }
     items = {item["key"]: item for item in data["items"]}
     assert items["github-pr-comment-ingest"]["ownership_status"] == "matched"
     assert items["github-pr-comment-ingest"]["authority_status"] == "neura_controlled"
@@ -784,6 +794,16 @@ def test_knowledge_schedules_reports_registry_not_configured(
     data = response.json()
     assert data["status"] == "not_configured"
     assert data["unavailable"] == ["automation_registry"]
+    assert data["summary"] == {
+        "total": 1,
+        "neura_controlled": 0,
+        "adoption_candidates": 0,
+        "needs_review": 0,
+        "observed_only": 1,
+        "controllable": 0,
+        "not_controllable": 1,
+        "next_review": "configure_schedule_controls",
+    }
     assert data["items"][0]["ownership_status"] == "visible_only"
     assert data["items"][0]["authority_status"] == "observed_only"
     assert data["items"][0]["control_status"] == "not_configured"
@@ -832,6 +852,16 @@ def test_knowledge_schedules_reports_unavailable_rows_as_observed_only(
     data = response.json()
     assert data["status"] == "unavailable"
     assert data["unavailable"] == ["automation_registry"]
+    assert data["summary"] == {
+        "total": 1,
+        "neura_controlled": 0,
+        "adoption_candidates": 0,
+        "needs_review": 0,
+        "observed_only": 1,
+        "controllable": 0,
+        "not_controllable": 1,
+        "next_review": "metadata_unavailable",
+    }
     assert data["items"][0]["ownership_status"] == "visible_only"
     assert data["items"][0]["authority_status"] == "observed_only"
     assert data["items"][0]["control_status"] == "unavailable"
@@ -890,7 +920,18 @@ def test_knowledge_schedules_requires_control_flag_for_controllable_status(
     )
 
     assert response.status_code == 200
-    item = response.json()["items"][0]
+    data = response.json()
+    assert data["summary"] == {
+        "total": 1,
+        "neura_controlled": 1,
+        "adoption_candidates": 0,
+        "needs_review": 0,
+        "observed_only": 0,
+        "controllable": 0,
+        "not_controllable": 1,
+        "next_review": "controls_disabled",
+    }
+    item = data["items"][0]
     assert item["ownership_status"] == "matched"
     assert item["control_status"] == "not_enabled"
     assert item["control_key"] is None

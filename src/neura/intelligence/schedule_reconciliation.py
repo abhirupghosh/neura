@@ -19,6 +19,14 @@ ScheduleAuthorityStatus = Literal[
     "adoption_candidate",
     "needs_review",
 ]
+ScheduleNextReview = Literal[
+    "none",
+    "adoption_candidates",
+    "ambiguous_matches",
+    "configure_schedule_controls",
+    "metadata_unavailable",
+    "controls_disabled",
+]
 ScheduleControlStatus = Literal[
     "controllable",
     "visible_only",
@@ -48,12 +56,27 @@ class ScheduleOwnershipItem:
 
 
 @dataclass(frozen=True)
+class ScheduleReconciliationSummary:
+    """Metadata-only rollup for schedule authority review."""
+
+    total: int
+    neura_controlled: int
+    adoption_candidates: int
+    needs_review: int
+    observed_only: int
+    controllable: int
+    not_controllable: int
+    next_review: ScheduleNextReview
+
+
+@dataclass(frozen=True)
 class ScheduleReconciliationSnapshot:
     """Read-only schedule reconciliation snapshot."""
 
     enabled: bool
     generated_at: datetime
     status: ScheduleReconciliationStatus
+    summary: ScheduleReconciliationSummary
     items: tuple[ScheduleOwnershipItem, ...]
     unavailable: tuple[str, ...]
 
@@ -89,6 +112,7 @@ async def build_schedule_reconciliation(
             enabled=False,
             generated_at=datetime.now(UTC),
             status="disabled",
+            summary=_summary_for_items(status="disabled", items=()),
             items=(),
             unavailable=(),
         )
@@ -152,6 +176,7 @@ async def build_schedule_reconciliation(
         enabled=True,
         generated_at=datetime.now(UTC),
         status=reconciliation_status,
+        summary=_summary_for_items(status=reconciliation_status, items=tuple(items)),
         items=tuple(items),
         unavailable=unavailable,
     )
@@ -208,6 +233,41 @@ def _authority_status(
     if control == "visible_only":
         return "adoption_candidate"
     return "observed_only"
+
+
+def _summary_for_items(
+    *,
+    status: ScheduleReconciliationStatus,
+    items: tuple[ScheduleOwnershipItem, ...],
+) -> ScheduleReconciliationSummary:
+    neura_controlled = sum(1 for item in items if item.authority_status == "neura_controlled")
+    adoption_candidates = sum(1 for item in items if item.authority_status == "adoption_candidate")
+    needs_review = sum(1 for item in items if item.authority_status == "needs_review")
+    observed_only = sum(1 for item in items if item.authority_status == "observed_only")
+    controllable = sum(1 for item in items if item.control_status == "controllable")
+    next_review: ScheduleNextReview
+    if status == "not_configured":
+        next_review = "configure_schedule_controls"
+    elif status == "unavailable":
+        next_review = "metadata_unavailable"
+    elif needs_review:
+        next_review = "ambiguous_matches"
+    elif adoption_candidates:
+        next_review = "adoption_candidates"
+    elif any(item.control_status == "not_enabled" for item in items):
+        next_review = "controls_disabled"
+    else:
+        next_review = "none"
+    return ScheduleReconciliationSummary(
+        total=len(items),
+        neura_controlled=neura_controlled,
+        adoption_candidates=adoption_candidates,
+        needs_review=needs_review,
+        observed_only=observed_only,
+        controllable=controllable,
+        not_controllable=len(items) - controllable,
+        next_review=next_review,
+    )
 
 
 def _matches_schedule(automation: ManagedAutomation, row: _AutomationRowInfo) -> bool:

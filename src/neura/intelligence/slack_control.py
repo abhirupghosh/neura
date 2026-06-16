@@ -716,6 +716,7 @@ def render_schedule_reconciliation_response(snapshot: ScheduleReconciliationSnap
         lines.append("- Schedule ownership metadata is temporarily unavailable.")
 
     if snapshot.items:
+        lines.extend(["", "*Decision summary*", _format_schedule_summary(snapshot)])
         lines.extend(["", "*Ownership map*"])
         for item in snapshot.items[:8]:
             lines.append(_format_schedule_ownership_item(item))
@@ -1322,6 +1323,29 @@ def _format_schedule_ownership_item(item: ScheduleOwnershipItem) -> str:
         f"{_authority_label(item.authority_status)}; {_control_label(item)}; "
         f"{sources}; {schedule}"
     )
+
+
+def _format_schedule_summary(snapshot: ScheduleReconciliationSnapshot) -> str:
+    summary = snapshot.summary
+    return (
+        f"- Controlled: {summary.neura_controlled}; "
+        f"adoption candidates: {summary.adoption_candidates}; "
+        f"needs review: {summary.needs_review}; "
+        f"observed only: {summary.observed_only}. "
+        f"Next review: {_schedule_next_review_label(summary.next_review)}."
+    )
+
+
+def _schedule_next_review_label(status: str) -> str:
+    labels = {
+        "none": "none",
+        "adoption_candidates": "decide schedule adoption",
+        "ambiguous_matches": "resolve duplicate matches",
+        "configure_schedule_controls": "configure schedule controls",
+        "metadata_unavailable": "restore schedule metadata",
+        "controls_disabled": "enable controls if run actions are needed",
+    }
+    return labels.get(status, status)
 
 
 def _ownership_label(status: str) -> str:

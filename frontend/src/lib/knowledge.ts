@@ -240,6 +240,14 @@ export type ScheduleControlStatus =
   | "unavailable"
   | "ambiguous";
 
+export type ScheduleNextReview =
+  | "none"
+  | "adoption_candidates"
+  | "ambiguous_matches"
+  | "configure_schedule_controls"
+  | "metadata_unavailable"
+  | "controls_disabled";
+
 export interface ScheduleOwnershipItemResponse {
   key: string;
   name: string;
@@ -256,10 +264,22 @@ export interface ScheduleOwnershipItemResponse {
   detail: string;
 }
 
+export interface ScheduleReconciliationSummaryResponse {
+  total: number;
+  neura_controlled: number;
+  adoption_candidates: number;
+  needs_review: number;
+  observed_only: number;
+  controllable: number;
+  not_controllable: number;
+  next_review: ScheduleNextReview;
+}
+
 export interface KnowledgeScheduleReconciliationResponse {
   enabled: boolean;
   generated_at: string;
   status: "ready" | "disabled" | "not_configured" | "unavailable";
+  summary?: ScheduleReconciliationSummaryResponse;
   items: ScheduleOwnershipItemResponse[];
   unavailable: string[];
 }

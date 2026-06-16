@@ -1486,6 +1486,7 @@ function ScheduleOwnershipPanel({
   controlState: Record<string, AutomationControlState | undefined>;
   onControl: (controlKey: string, action: AutomationControlAction) => void;
 }) {
+  const summary = schedules ? scheduleSummaryForResponse(schedules) : undefined;
   return (
     <section className="rounded-md border bg-card" data-testid="schedule-ownership-panel">
       <PanelHeader
@@ -1501,13 +1502,16 @@ function ScheduleOwnershipPanel({
         <LoadingRows rows={4} />
       ) : error ? (
         <PanelError message={scheduleErrorMessage(error)} />
-      ) : schedules?.items.length ? (
-        <ScheduleOwnershipTable
-          items={schedules.items}
-          canControlAutomations={canControlAutomations}
-          controlState={controlState}
-          onControl={onControl}
-        />
+      ) : schedules?.items.length && summary ? (
+        <>
+          <ScheduleReconciliationSummary summary={summary} />
+          <ScheduleOwnershipTable
+            items={schedules.items}
+            canControlAutomations={canControlAutomations}
+            controlState={controlState}
+            onControl={onControl}
+          />
+        </>
       ) : (
         <div className="p-4 text-sm text-muted-foreground">
           No schedule ownership metadata is visible.
@@ -1520,6 +1524,95 @@ function ScheduleOwnershipPanel({
       ) : null}
     </section>
   );
+}
+
+function ScheduleReconciliationSummary({
+  summary,
+}: {
+  summary: ScheduleSummary;
+}) {
+  return (
+    <div className="border-t px-4 py-3 text-xs text-muted-foreground">
+      <div className="flex flex-wrap gap-x-4 gap-y-1">
+        <span>
+          Controlled:{" "}
+          <span className="font-medium text-foreground">{summary.neura_controlled}</span>{" "}
+        </span>
+        <span>
+          Adoption:{" "}
+          <span className="font-medium text-foreground">
+            {summary.adoption_candidates}
+          </span>{" "}
+        </span>
+        <span>
+          Needs review:{" "}
+          <span className="font-medium text-foreground">{summary.needs_review}</span>{" "}
+        </span>
+        <span>
+          Controllable:{" "}
+          <span className="font-medium text-foreground">{summary.controllable}</span>{" "}
+        </span>
+      </div>
+      <div className="mt-1">Next review: {scheduleNextReviewLabel(summary.next_review)}</div>
+    </div>
+  );
+}
+
+type ScheduleSummary = NonNullable<KnowledgeScheduleReconciliationResponse["summary"]>;
+
+function scheduleSummaryForResponse(
+  schedules: KnowledgeScheduleReconciliationResponse,
+): ScheduleSummary {
+  if (schedules.summary) return schedules.summary;
+  const neuraControlled = schedules.items.filter(
+    (item) => item.authority_status === "neura_controlled",
+  ).length;
+  const adoptionCandidates = schedules.items.filter(
+    (item) => item.authority_status === "adoption_candidate",
+  ).length;
+  const needsReview = schedules.items.filter(
+    (item) => item.authority_status === "needs_review",
+  ).length;
+  const observedOnly = schedules.items.filter(
+    (item) => item.authority_status === "observed_only",
+  ).length;
+  const controllable = schedules.items.filter(
+    (item) => item.control_status === "controllable",
+  ).length;
+  return {
+    total: schedules.items.length,
+    neura_controlled: neuraControlled,
+    adoption_candidates: adoptionCandidates,
+    needs_review: needsReview,
+    observed_only: observedOnly,
+    controllable,
+    not_controllable: schedules.items.length - controllable,
+    next_review: scheduleNextReviewForSummary({
+      status: schedules.status,
+      adoptionCandidates,
+      needsReview,
+      controlsDisabled: schedules.items.some((item) => item.control_status === "not_enabled"),
+    }),
+  };
+}
+
+function scheduleNextReviewForSummary({
+  status,
+  adoptionCandidates,
+  needsReview,
+  controlsDisabled,
+}: {
+  status: KnowledgeScheduleReconciliationResponse["status"];
+  adoptionCandidates: number;
+  needsReview: number;
+  controlsDisabled: boolean;
+}): ScheduleSummary["next_review"] {
+  if (status === "not_configured") return "configure_schedule_controls";
+  if (status === "unavailable") return "metadata_unavailable";
+  if (needsReview > 0) return "ambiguous_matches";
+  if (adoptionCandidates > 0) return "adoption_candidates";
+  if (controlsDisabled) return "controls_disabled";
+  return "none";
 }
 
 function ScheduleOwnershipTable({
@@ -2101,6 +2194,20 @@ function scheduleAuthorityLabel(item: ScheduleOwnershipItemResponse): string {
     needs_review: "Needs review",
   };
   return labels[item.authority_status] ?? item.authority_status;
+}
+
+function scheduleNextReviewLabel(
+  status: ScheduleSummary["next_review"],
+): string {
+  const labels: Record<ScheduleSummary["next_review"], string> = {
+    none: "None",
+    adoption_candidates: "Decide schedule adoption",
+    ambiguous_matches: "Resolve duplicate matches",
+    configure_schedule_controls: "Configure schedule controls",
+    metadata_unavailable: "Restore schedule metadata",
+    controls_disabled: "Enable controls if run actions are needed",
+  };
+  return labels[status];
 }
 
 function reviewErrorMessage(error: unknown): string {
