@@ -725,6 +725,96 @@ async def test_processor_retries_notion_refresh_that_enqueues_zero_pages() -> No
     assert "no Notion pages" in store.failed[0]["error_message"]
 
 
+async def test_processor_retries_notion_refresh_after_partial_enqueue_failure() -> None:
+    class PartialFailStore(_FakeStore):
+        async def enqueue_event(self, event: Any) -> object:
+            if self.enqueued:
+                raise RuntimeError("queue unavailable")
+            return await super().enqueue_event(event)
+
+    class PartialEnqueueNotionRunner:
+        def __init__(self, client: _FakeNotionClient, repository: PartialFailStore) -> None:
+            self.client = client
+            self.repository = repository
+
+        async def run_once(
+            self,
+            *,
+            tenant_id: str,
+            provenance_extra: dict[str, Any] | None = None,
+        ) -> SimpleNamespace:
+            for page_id in self.client.page_ids:
+                await self.repository.enqueue_event(
+                    SimpleNamespace(
+                        tenant_id=tenant_id,
+                        source="notion",
+                        idempotency_key=f"notion:{self.client.workspace_id}:{page_id}",
+                        provenance=provenance_extra,
+                    )
+                )
+            return SimpleNamespace(
+                pages_seen=len(self.client.page_ids),
+                pages_enqueued=len(self.client.page_ids),
+            )
+
+    store = PartialFailStore([_notion_event(max_bindings=1, max_pages=2)])
+    integration_repo = _FakeIntegrationRepo(
+        notion_bindings=[
+            {
+                "workspace_id": "ws-1",
+                "page_ids": ["page-1", "page-2"],
+                "notion_token_encrypted": "ciphertext",
+            }
+        ]
+    )
+    clients: list[_FakeNotionClient] = []
+
+    def new_notion_client(
+        *,
+        notion_token: str,
+        workspace_id: str,
+        page_ids: list[str],
+    ) -> _FakeNotionClient:
+        client = _FakeNotionClient(
+            notion_token=notion_token,
+            workspace_id=workspace_id,
+            page_ids=page_ids,
+        )
+        clients.append(client)
+        return client
+
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=integration_repo,
+        notion_client_factory=new_notion_client,
+        notion_runner_cls=PartialEnqueueNotionRunner,
+        sources=("notion",),
+        max_retries=4,
+    )
+
+    with patch(
+        "neura.ingest.source_refresh_processor.decrypt_notion_token",
+        return_value="decrypted-token",
+    ):
+        result = await processor.process_once()
+
+    assert result.failed == 1
+    assert result.processed == 0
+    assert len(store.enqueued) == 1
+    assert [client.closed for client in clients] == [True]
+    assert store.processed == []
+    assert store.failed[0]["max_retries"] == 4
+    assert store.failed[0]["error_message"] == "RuntimeError"
+    assert store.failed[0]["result"] == {
+        "status": "failed",
+        "source": "notion",
+        "event_type": "manual_refresh_request",
+        "error_type": "RuntimeError",
+    }
+
+
 async def test_processor_retries_request_without_project_scope() -> None:
     store = _FakeStore([_event(project_id=None)])
     processor = SourceRefreshRequestProcessor(
