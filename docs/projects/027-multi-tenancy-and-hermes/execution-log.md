@@ -225,6 +225,7 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Added a browser-level `/intelligence` E2E smoke with mocked Neura knowledge endpoints plus default-preserving Playwright config overrides for system Chromium and video-off runs on this VM. Heisenberg's initial review found an over-narrow provider/secret guard and overstated scope wording; both were addressed, and follow-up review passed with no blocking findings. |
 | 2026-06-15 | Main orchestrator | Complete | Hardened the `/intelligence` E2E smoke so it fails on page/console errors, fails closed on unexpected knowledge API requests, asserts the exact expected knowledge/status/activity/control endpoint set is hit, validates memory-query and schedule-run POST bodies, and covers the schedule-run control path. Carson's initial review found broad handler and POST-body validation gaps; both were addressed, and follow-up review passed with no blocking findings. |
 | 2026-06-16 | Main orchestrator | Complete | Added memory credential policy-readiness metadata across API, Slack, and `/intelligence`: credential provisioning, timeout posture, audit trail, and data residency. Linnaeus' review findings were addressed before commit. |
+| 2026-06-16 | Main orchestrator | Active | Opened draft PR `#289` as the integration vehicle. Harvey's pre-PR review found two blockers; the first follow-up removes raw Slack message text and GitHub PR body persistence from materialized source entities. |
 
 ## First Vertical Slice Candidate
 
@@ -856,6 +857,15 @@ The first slice should prove the integration shape without duplicating source in
 - Linnaeus review found two issues: the web client treated the additive `policy_requirements` field as mandatory, and Slack revoke did not assert the conservative policy-copy branch. Fixes made the field optional/defaulted to `[]`, added a stale-response web regression, and pinned Slack revoke policy copy. Follow-up review passed with no blocking findings.
 - Final validation passed after review fixes: targeted Ruff format/check, focused backend API/Slack suite (`146 passed`), focused frontend `/intelligence` and knowledge-client suite (`27 passed`), interface-copy guard (`2 passed`), targeted frontend lint, docs index check, whitespace check, and mocked Playwright `/intelligence` smoke with system Chromium (`1 passed`).
 - Final staged GitNexus detect reported `critical` because the additive response metadata touches the existing memory credential store/delete API flows and frontend knowledge request flows. The high-risk `credential_status` helper remains unchanged; review and focused regressions cover the touched behavior.
+
+## Source Materialization Content Safety Follow-Up
+
+- Draft PR review found that Slack message materialization still persisted raw message text and that GitHub PR materialization still persisted raw PR bodies.
+- Slack message artifacts now use metadata-only display names and properties: channel metadata, user id, timestamps, action, and content presence/length. They no longer store `text`, `raw_text`, or raw message snippets as the artifact display name.
+- GitHub PR artifacts no longer store PR body text and no longer scan PR body/comment text into materialized decision-reference entities. They keep only description presence/length plus title, label, and explicit metadata references.
+- Focused regressions assert the raw Slack message text and GitHub PR body text are absent from serialized materialized entities while preserving stable source ids, container edges, and PR decision-reference behavior from non-body metadata.
+- Socrates' follow-up review found no blocking runtime or data-leak issue and confirmed the tightened body-leak regression coverage resolves the prior gap. Residual risk remains that explicit decision metadata still persists `source_text` by design, so upstream producers must not copy raw PR or comment bodies into explicit reference fields.
+- Validation passed: targeted Ruff format check/check, focused materializer suite (`47 passed`), docs index check, and scoped whitespace check.
 
 ## Review Gate
 

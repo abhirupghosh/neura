@@ -848,7 +848,14 @@ async def test_phase_1_materializer_creates_slack_message_artifact_and_chat_cont
     message_properties = json.loads(message[6])
     visibility_scope = json.loads(message[11])
     assert subtypes == {"slack_message", "slack_group_chat"}
-    assert message_properties["text"] == "Can Neura remember this?"
+    assert message[4] == "Slack message 1710000000.000001"
+    assert message_properties["content"] == {
+        "has_text": True,
+        "text_length": len("Can Neura remember this?"),
+    }
+    assert "text" not in message_properties
+    assert "raw_text" not in message_properties
+    assert "Can Neura remember this?" not in json.dumps(entities)
     assert message_properties["channel_type"] == "mpim"
     assert visibility_scope["scope"] == "slack_group_chat"
     assert {args[4] for args in edges} == {"SLACK_MESSAGE_IN"}
@@ -1561,9 +1568,32 @@ async def test_phase_2a_materializer_creates_github_pr_artifact_and_decision_edg
     assert artifact[9] == "github-pr:abhirupghosh/neura#42"
     assert properties["subtype"] == "github_pr"
     assert properties["pr"]["number"] == 42
+    assert properties["pr"]["content"] == {
+        "has_description": True,
+        "description_length": len(
+            "Decision: keep PR Companion DB-backed.\nSee decisions/pr-companion-wedge."
+        ),
+    }
+    assert "body" not in properties["pr"]
+    serialized_rows = json.dumps({"entities": entities, "edges": edges})
+    for body_fragment in (
+        "Decision: keep PR Companion DB-backed",
+        "keep PR Companion DB-backed",
+        "decisions/pr-companion-wedge",
+    ):
+        assert body_fragment not in serialized_rows
     assert properties["repository"]["full_name"] == "abhirupghosh/neura"
     assert properties["decision_reference_state"]["status"] == "explicit_refs_found"
-    assert len(decisions) >= 3
+    assert properties["decision_reference_state"]["sources_scanned"] == [
+        "title",
+        "labels",
+        "metadata",
+    ]
+    decision_properties = [json.loads(decision[6]) for decision in decisions]
+    assert {item["reference"] for item in decision_properties} == {"ADR-004", "DEC-120"}
+    assert {item["source_field"] for item in decision_properties} == {"title", "labels"}
+    edge_properties = [json.loads(edge[9]) for edge in edges]
+    assert {item["source_field"] for item in edge_properties} == {"title", "labels"}
     assert {args[4] for args in edges} == {"REFERENCES_DECISION"}
 
 

@@ -618,7 +618,7 @@ def _slack_rows(
         entity_type="artifact",
         slug_prefix="slack-message",
         source_key=message_key,
-        display_name=(text[:80] or f"Slack message {ts}"),
+        display_name=f"Slack message {ts}",
         subtype="slack_message",
         visibility_scope=visibility_scope,
     )
@@ -628,8 +628,10 @@ def _slack_rows(
         "channel": channel,
         "channel_type": payload.get("channel_type") or event.provenance.get("channel_type"),
         "user": payload.get("user"),
-        "text": text,
-        "raw_text": payload.get("raw_text"),
+        "content": {
+            "has_text": bool(text),
+            "text_length": len(text),
+        },
         "ts": ts,
         "thread_ts": payload.get("thread_ts"),
         "action": action,
@@ -2428,7 +2430,6 @@ def _github_pr_properties(
             "node_id": pull_request.get("node_id"),
             "number": pull_request.get("number"),
             "title": pull_request.get("title"),
-            "body": pull_request.get("body"),
             "state": pull_request.get("state"),
             "draft": bool(pull_request.get("draft", False)),
             "merged": bool(pull_request.get("merged", False)),
@@ -2456,6 +2457,10 @@ def _github_pr_properties(
             "additions": pull_request.get("additions"),
             "deletions": pull_request.get("deletions"),
             "changed_files": pull_request.get("changed_files"),
+            "content": {
+                "has_description": bool(str(pull_request.get("body") or "").strip()),
+                "description_length": len(str(pull_request.get("body") or "")),
+            },
         },
         "repository": {
             "id": repository.get("id"),
@@ -2472,7 +2477,7 @@ def _github_pr_properties(
             "status": "explicit_refs_found" if decision_refs else "none",
             "count": len(decision_refs),
             "extraction": "explicit_github_pr_patterns_v1",
-            "sources_scanned": ["title", "body", "labels", "metadata"],
+            "sources_scanned": ["title", "labels", "metadata"],
         },
     }
 
@@ -2523,7 +2528,7 @@ def _extract_decision_references(
     pull_request: dict[str, Any],
 ) -> tuple[dict[str, Any], ...]:
     candidates: list[tuple[str, str]] = []
-    for field_name in ("title", "body"):
+    for field_name in ("title",):
         value = pull_request.get(field_name)
         if isinstance(value, str) and value.strip():
             candidates.append((field_name, value))
@@ -2536,10 +2541,6 @@ def _extract_decision_references(
             name = label.get("name")
             if isinstance(name, str) and re.match(r"(?i)^\s*(decision|adr)\s*[:/-]", name):
                 candidates.append(("labels", name))
-
-    for field_name in ("comments", "review_comments"):
-        candidates.extend(_comment_decision_candidates(field_name, raw_event.get(field_name)))
-        candidates.extend(_comment_decision_candidates(field_name, pull_request.get(field_name)))
 
     for field_name, value in _explicit_decision_metadata(raw_event):
         candidates.append((field_name, value))
