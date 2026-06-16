@@ -34,6 +34,7 @@ from typing import Any
 import structlog
 
 from neura.agents.todo_extraction import ExtractedTodo, extract_todos
+from neura.slack.logging import content_log_fields
 
 logger = structlog.get_logger(__name__)
 
@@ -176,7 +177,10 @@ class TodoCaptureService:
             slack_user_id = _resolve_slack_user_id(item, fallback_slack_user)
             if not slack_user_id:
                 outcome.dropped_unresolved += 1
-                logger.info("todo_capture.dropped_no_owner", title=item.title[:80])
+                logger.info(
+                    "todo_capture.dropped_no_owner",
+                    **content_log_fields(item.title, prefix="title"),
+                )
                 continue
 
             if slack_user_id not in resolved:
@@ -187,7 +191,7 @@ class TodoCaptureService:
                 logger.info(
                     "todo_capture.dropped_unresolved_owner",
                     slack_user_id=slack_user_id,
-                    title=item.title[:80],
+                    **content_log_fields(item.title, prefix="title"),
                 )
                 continue
 
@@ -200,7 +204,7 @@ class TodoCaptureService:
                 logger.info(
                     "todo_capture.skipped_duplicate",
                     owner_user_id=owner_user_id,
-                    source_ref=source_ref,
+                    **content_log_fields(source_ref, prefix="source_ref"),
                 )
                 continue
 

@@ -11,6 +11,14 @@ from neura.flows.base import FlowResult, NormalizedEvent
 from neura.flows.slack_thread_reply import SlackThreadReplyFlow
 
 
+class RecordingLogger:
+    def __init__(self) -> None:
+        self.info_calls: list[tuple[str, dict[str, Any]]] = []
+
+    def info(self, event_name: str, **fields: Any) -> None:
+        self.info_calls.append((event_name, fields))
+
+
 class TestSlackThreadReplyFlowMatches:
     def test_matches_thread_reply(self) -> None:
         flow = SlackThreadReplyFlow()
@@ -112,6 +120,27 @@ class TestSlackThreadReplyFlowExecute:
 
         assert result.success is False
         assert "not available" in (result.error or "")
+
+    async def test_execute_start_log_omits_raw_message_text(
+        self,
+        flow: SlackThreadReplyFlow,
+        thread_reply_event: NormalizedEvent,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        logger = RecordingLogger()
+        monkeypatch.setattr("neura.flows.slack_thread_reply.logger", logger)
+        secret_text = "private customer escalation: pricing exception"
+        thread_reply_event.payload["text"] = secret_text
+
+        await flow.execute(thread_reply_event, {"slack_client": AsyncMock()})
+
+        _, fields = logger.info_calls[0]
+        assert "text" not in fields
+        assert fields["thread_ts"] == "111.222"
+        assert fields["message_length"] == len(secret_text)
+        assert isinstance(fields["message_sha256"], str)
+        assert len(fields["message_sha256"]) == 64
+        assert secret_text not in repr(logger.info_calls)
 
     async def test_flow_properties(self, flow: SlackThreadReplyFlow) -> None:
         assert flow.name == "slack-thread-reply"

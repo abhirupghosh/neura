@@ -22,6 +22,7 @@ from slack_bolt.async_app import AsyncApp
 
 from neura.flows.base import NormalizedEvent
 from neura.server.adapters.slack import parse_neura_slash_command, parse_slack_event
+from neura.slack.logging import content_log_fields
 
 logger = structlog.get_logger(__name__)
 
@@ -31,6 +32,21 @@ _socket_handler: AsyncSocketModeHandler | None = None
 _socket_task: asyncio.Task[None] | None = None
 _socket_watchdog_task: asyncio.Task[None] | None = None
 _SOCKET_MODE_WATCHDOG_INTERVAL_SECONDS = 30.0
+
+
+def _log_slack_message_event(
+    event_name: str,
+    normalized: NormalizedEvent,
+    **extra: object,
+) -> None:
+    """Log Slack ingress metadata without storing message body text."""
+    logger.info(
+        event_name,
+        channel=normalized.payload.get("channel"),
+        user=normalized.payload.get("user"),
+        **content_log_fields(normalized.payload.get("text")),
+        **extra,
+    )
 
 
 def create_slack_bolt_app(
@@ -65,12 +81,7 @@ def create_slack_bolt_app(
     async def handle_app_mention(event: dict, say: object) -> None:
         """Handle @Neura mentions."""
         normalized: NormalizedEvent = parse_slack_event(event)
-        logger.info(
-            "slack.app_mention",
-            channel=normalized.payload.get("channel"),
-            user=normalized.payload.get("user"),
-            text=normalized.payload.get("text", "")[:100],
-        )
+        _log_slack_message_event("slack.app_mention", normalized)
         if event_callback is not None:
             await event_callback(normalized, {"say": say})  # type: ignore[misc]
 
@@ -91,12 +102,7 @@ def create_slack_bolt_app(
         # DMs (im channel) — treat like a mention
         if channel_type == "im":
             normalized = parse_slack_event(event, is_dm=True)
-            logger.info(
-                "slack.direct_message",
-                channel=normalized.payload.get("channel"),
-                user=normalized.payload.get("user"),
-                text=normalized.payload.get("text", "")[:100],
-            )
+            _log_slack_message_event("slack.direct_message", normalized)
             if event_callback is not None:
                 await event_callback(normalized, {"say": say})  # type: ignore[misc]
             return
@@ -105,12 +111,7 @@ def create_slack_bolt_app(
         # Ingest them, but do not force a response unless a flow chooses to match.
         if channel_type == "mpim":
             normalized = parse_slack_event(event, is_group_chat=True)
-            logger.info(
-                "slack.group_message",
-                channel=normalized.payload.get("channel"),
-                user=normalized.payload.get("user"),
-                text=normalized.payload.get("text", "")[:100],
-            )
+            _log_slack_message_event("slack.group_message", normalized)
             if event_callback is not None:
                 await event_callback(normalized, {"say": say})  # type: ignore[misc]
             return

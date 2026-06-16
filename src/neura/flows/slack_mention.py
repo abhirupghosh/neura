@@ -18,6 +18,7 @@ import structlog
 from neura.config import Settings, get_settings
 from neura.events.normalized import NormalizedEvent
 from neura.flows.base import FlowDefinition, FlowResult
+from neura.slack.logging import content_log_fields
 
 logger = structlog.get_logger(__name__)
 
@@ -106,7 +107,11 @@ class SlackMentionFlow(FlowDefinition):
         payload = event.payload
         channel = payload.get("channel", "")
 
-        logger.info("slack_mention.start", channel=channel, text=payload.get("text", "")[:100])
+        logger.info(
+            "slack_mention.start",
+            channel=channel,
+            **content_log_fields(payload.get("text")),
+        )
 
         await self._maybe_capture(event, context, self._resolve_settings())
 

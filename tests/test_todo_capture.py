@@ -74,6 +74,14 @@ class FakeSlackClient:
         return self._messages
 
 
+class RecordingLogger:
+    def __init__(self) -> None:
+        self.info_calls: list[tuple[str, dict[str, Any]]] = []
+
+    def info(self, event_name: str, **fields: Any) -> None:
+        self.info_calls.append((event_name, fields))
+
+
 class FakeIdentityRepo:
     """Stand-in for UserIdentityLinkRepository.lookup_by_external."""
 
@@ -305,6 +313,62 @@ async def test_capture_drops_unresolved_owner() -> None:
     assert todos._by_owner == {}
 
 
+async def test_capture_drop_logs_do_not_include_extracted_title(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logger = RecordingLogger()
+    monkeypatch.setattr("neura.slack.todo_capture.logger", logger)
+    secret_title = "private acquisition plan"
+    slack = FakeSlackClient(THREAD)
+    identity = FakeIdentityRepo({})
+    todos = FakeTodoRepo()
+
+    async def fake_extract(_text: str) -> list[ExtractedTodo]:
+        return [_item("Dana", secret_title)]
+
+    svc = TodoCaptureService(
+        slack_client=slack, todo_repo=todos, identity_repo=identity, extractor=fake_extract
+    )
+    await svc.capture_from_thread(channel="C123", thread_ts="100.1")
+
+    _, fields = next(
+        call for call in logger.info_calls if call[0] == "todo_capture.dropped_no_owner"
+    )
+    assert "title" not in fields
+    assert fields["title_length"] == len(secret_title)
+    assert isinstance(fields["title_sha256"], str)
+    assert len(fields["title_sha256"]) == 64
+    assert secret_title not in repr(logger.info_calls)
+
+
+async def test_capture_unresolved_owner_logs_do_not_include_extracted_title(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logger = RecordingLogger()
+    monkeypatch.setattr("neura.slack.todo_capture.logger", logger)
+    secret_title = "private acquisition plan"
+    slack = FakeSlackClient(THREAD)
+    identity = FakeIdentityRepo({})
+    todos = FakeTodoRepo()
+
+    async def fake_extract(_text: str) -> list[ExtractedTodo]:
+        return [_item("<@UDANA>", secret_title)]
+
+    svc = TodoCaptureService(
+        slack_client=slack, todo_repo=todos, identity_repo=identity, extractor=fake_extract
+    )
+    await svc.capture_from_thread(channel="C123", thread_ts="100.1")
+
+    _, fields = next(
+        call for call in logger.info_calls if call[0] == "todo_capture.dropped_unresolved_owner"
+    )
+    assert "title" not in fields
+    assert fields["title_length"] == len(secret_title)
+    assert isinstance(fields["title_sha256"], str)
+    assert len(fields["title_sha256"]) == 64
+    assert secret_title not in repr(logger.info_calls)
+
+
 async def test_capture_drops_unverified_link() -> None:
     slack = FakeSlackClient(THREAD)
     identity = FakeIdentityRepo({"UDANA": {"user_id": "neura-dana", "verified_at": None}})
@@ -342,6 +406,37 @@ async def test_capture_is_idempotent_on_rerun() -> None:
     assert second.skipped_existing == 1
     # Only one row total — the re-run was a no-op for the captured item.
     assert len(todos._by_owner["neura-dana"]) == 1
+
+
+async def test_capture_duplicate_logs_do_not_include_source_ref_slug(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logger = RecordingLogger()
+    monkeypatch.setattr("neura.slack.todo_capture.logger", logger)
+    secret_title = "private acquisition plan"
+    slack = FakeSlackClient(THREAD)
+    identity = FakeIdentityRepo(
+        {"UDANA": {"user_id": "neura-dana", "verified_at": "2026-05-01T00:00:00Z"}}
+    )
+    todos = FakeTodoRepo()
+
+    async def fake_extract(_text: str) -> list[ExtractedTodo]:
+        return [_item("<@UDANA>", secret_title)]
+
+    svc = TodoCaptureService(
+        slack_client=slack, todo_repo=todos, identity_repo=identity, extractor=fake_extract
+    )
+    await svc.capture_from_thread(channel="C123", thread_ts="100.1")
+    await svc.capture_from_thread(channel="C123", thread_ts="100.1")
+
+    _, fields = next(
+        call for call in logger.info_calls if call[0] == "todo_capture.skipped_duplicate"
+    )
+    assert "source_ref" not in fields
+    assert isinstance(fields["source_ref_sha256"], str)
+    assert len(fields["source_ref_sha256"]) == 64
+    assert fields["source_ref_length"] > len(secret_title)
+    assert secret_title not in repr(logger.info_calls)
 
 
 async def test_capture_distinct_items_are_separate_rows() -> None:
