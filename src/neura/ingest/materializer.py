@@ -2606,8 +2606,8 @@ def _string_values(value: Any) -> list[str]:
 def _decision_refs_from_text(source_field: str, text: str) -> list[dict[str, Any]]:
     refs: list[dict[str, Any]] = []
     for match in _DECISION_URL_RE.finditer(text):
-        url = match.group("url").rstrip(".,;")
-        slug = _slug("decision", match.group("slug"))
+        url = _decision_reference_value(match.group("url"))
+        slug = _slug("decision", _decision_reference_value(match.group("slug")))
         refs.append(
             _decision_ref(
                 reference_type="url",
@@ -2620,8 +2620,8 @@ def _decision_refs_from_text(source_field: str, text: str) -> list[dict[str, Any
             )
         )
     for match in _DECISION_PATH_RE.finditer(text):
-        path = match.group("path")
-        slug = _slug("decision", match.group("slug"))
+        path = _decision_reference_value(match.group("path"))
+        slug = _slug("decision", _decision_reference_value(match.group("slug")))
         refs.append(
             _decision_ref(
                 reference_type="path",
@@ -2646,18 +2646,33 @@ def _decision_refs_from_text(source_field: str, text: str) -> list[dict[str, Any
         )
     for match in _DECISION_LINE_RE.finditer(text):
         decision_text = match.group("text").strip()
+        if _is_structured_decision_reference(decision_text):
+            continue
         digest = hashlib.sha256(decision_text.lower().encode("utf-8")).hexdigest()[:12]
         refs.append(
             _decision_ref(
                 reference_type="explicit_statement",
-                reference=decision_text,
-                slug=_slug("decision", f"{decision_text}-{digest}"),
-                display_name=decision_text,
+                reference=f"statement:{digest}",
+                slug=_slug("decision", f"statement-{digest}"),
+                display_name=f"Decision statement {digest}",
                 source_field=source_field,
                 source_text=decision_text,
             )
         )
     return refs
+
+
+def _is_structured_decision_reference(value: str) -> bool:
+    candidate = _decision_reference_value(value)
+    return (
+        _DECISION_TOKEN_RE.fullmatch(candidate) is not None
+        or _DECISION_PATH_RE.fullmatch(candidate) is not None
+        or _DECISION_URL_RE.fullmatch(candidate) is not None
+    )
+
+
+def _decision_reference_value(value: str) -> str:
+    return value.strip().rstrip(".,;")
 
 
 def _decision_ref(
@@ -2678,7 +2693,8 @@ def _decision_ref(
         "slug": slug,
         "display_name": display_name[:255],
         "source_field": source_field,
-        "source_text": source_text[:500],
+        "source_text_sha256": hashlib.sha256(source_text.encode("utf-8")).hexdigest(),
+        "source_text_length": len(source_text),
         "url": url,
         "stable_key": stable_key,
     }
@@ -2709,8 +2725,9 @@ def _github_decision_entity(
             "source_system": "github",
             "reference_type": decision_ref["reference_type"],
             "reference": decision_ref["reference"],
-            "source_text": decision_ref["source_text"],
             "source_field": decision_ref["source_field"],
+            "source_text_sha256": decision_ref["source_text_sha256"],
+            "source_text_length": decision_ref["source_text_length"],
         },
         metadata={
             "materialized_from": "ingest_event",
@@ -2746,7 +2763,8 @@ def _github_decision_edge(
             "reference": decision_ref["reference"],
             "reference_type": decision_ref["reference_type"],
             "source_field": decision_ref["source_field"],
-            "source_text": decision_ref["source_text"],
+            "source_text_sha256": decision_ref["source_text_sha256"],
+            "source_text_length": decision_ref["source_text_length"],
         },
         metadata={
             "materialized_from": "ingest_event",

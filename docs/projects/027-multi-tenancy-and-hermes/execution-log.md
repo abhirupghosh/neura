@@ -869,7 +869,7 @@ The first slice should prove the integration shape without duplicating source in
 - Slack message artifacts now use metadata-only display names and properties: channel metadata, user id, timestamps, action, and content presence/length. They no longer store `text`, `raw_text`, or raw message snippets as the artifact display name.
 - GitHub PR artifacts no longer store PR body text and no longer scan PR body/comment text into materialized decision-reference entities. They keep only description presence/length plus title, label, and explicit metadata references.
 - Focused regressions assert the raw Slack message text and GitHub PR body text are absent from serialized materialized entities while preserving stable source ids, container edges, and PR decision-reference behavior from non-body metadata.
-- Socrates' follow-up review found no blocking runtime or data-leak issue and confirmed the tightened body-leak regression coverage resolves the prior gap. Residual risk remains that explicit decision metadata still persists `source_text` by design, so upstream producers must not copy raw PR or comment bodies into explicit reference fields.
+- Socrates' follow-up review found no blocking runtime or data-leak issue and confirmed the tightened body-leak regression coverage resolved the prior body-leak gap. At that point, explicit decision metadata still persisted `source_text` by design; the later GitHub decision source-text fingerprint follow-up closes that remaining persistence boundary.
 - Validation passed: targeted Ruff format check/check, focused materializer suite (`47 passed`), docs index check, and scoped whitespace check.
 
 ## Intelligence Control Identifier Safety Follow-Up
@@ -952,6 +952,7 @@ Parallel subagent review is required before PR:
 - Schedule adoption decision summary is now metadata-only in the API, Slack schedule ownership response, and web Schedule Ownership panel. It reports counts by authority/control state and a next-review cue without creating, mutating, or exposing Neura automation identifiers.
 - Memory access policy summary is now metadata-only in the API, Slack memory credential response, and web Memory Access panel. It reports readiness counts and a next-review cue; data residency remains a human approval boundary and is not marked ready.
 - Source parity normalization now uses shared Neura source aliases for observed source health and explicit source-refresh metadata, so provider-specific event names such as GitHub PR comments, Linear issues, Notion pages, Slack messages, Circleback meetings, daily digests, and operations monitors roll up under the same Neura source rows and controls without exposing implementation provider names.
+- GitHub decision materialization now persists source-text fingerprints and lengths instead of raw `source_text` on decision entities/edges; explicit decision statements become digest-backed decision references so raw statement bodies do not surface through entity properties.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR readiness now depends on the current CI and review gates rather than Huygens' resolved P1 findings.
 

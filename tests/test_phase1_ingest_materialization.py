@@ -1653,6 +1653,14 @@ async def test_phase_2a_materializer_creates_github_pr_artifact_and_decision_edg
                 "owner": {"login": "abhirupghosh"},
             },
             "sender": {"login": "codex"},
+            "metadata": {
+                "decision": "Decision: SECRET customer launch plan should not persist",
+                "decision_refs": [
+                    "Decision: DEC-121.",
+                    "Decision: decisions/source-boundary.",
+                    "Decision: https://docs.example.com/decisions/source-boundary.",
+                ],
+            },
             "pull_request": {
                 "id": 1001,
                 "number": 42,
@@ -1703,6 +1711,7 @@ async def test_phase_2a_materializer_creates_github_pr_artifact_and_decision_edg
         "Decision: keep PR Companion DB-backed",
         "keep PR Companion DB-backed",
         "decisions/pr-companion-wedge",
+        "SECRET customer launch plan should not persist",
     ):
         assert body_fragment not in serialized_rows
     assert properties["repository"]["full_name"] == "abhirupghosh/neura"
@@ -1713,10 +1722,38 @@ async def test_phase_2a_materializer_creates_github_pr_artifact_and_decision_edg
         "metadata",
     ]
     decision_properties = [json.loads(decision[6]) for decision in decisions]
-    assert {item["reference"] for item in decision_properties} == {"ADR-004", "DEC-120"}
-    assert {item["source_field"] for item in decision_properties} == {"title", "labels"}
+    assert len(decision_properties) == 6
+    references = {item["reference"] for item in decision_properties}
+    statement_references = {
+        reference for reference in references if reference.startswith("statement:")
+    }
+    assert references - statement_references == {
+        "ADR-004",
+        "DEC-120",
+        "DEC-121",
+        "decisions/source-boundary",
+        "https://docs.example.com/decisions/source-boundary",
+    }
+    assert len(statement_references) == 1
+    assert {item["source_field"] for item in decision_properties} == {
+        "title",
+        "labels",
+        "metadata.metadata.decision",
+        "metadata.metadata.decision_refs",
+    }
+    assert all("source_text" not in item for item in decision_properties)
+    assert all("source_text_sha256" in item for item in decision_properties)
+    assert all("source_text_length" in item for item in decision_properties)
     edge_properties = [json.loads(edge[9]) for edge in edges]
-    assert {item["source_field"] for item in edge_properties} == {"title", "labels"}
+    assert {item["source_field"] for item in edge_properties} == {
+        "title",
+        "labels",
+        "metadata.metadata.decision",
+        "metadata.metadata.decision_refs",
+    }
+    assert all("source_text" not in item for item in edge_properties)
+    assert all("source_text_sha256" in item for item in edge_properties)
+    assert all("source_text_length" in item for item in edge_properties)
     assert {args[4] for args in edges} == {"REFERENCES_DECISION"}
 
 
