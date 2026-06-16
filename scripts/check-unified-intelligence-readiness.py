@@ -129,6 +129,16 @@ _DATA_RESIDENCY_EVIDENCE_KEYS = {
     "provenance": frozenset({"status"}),
     "retention_policy": frozenset({"status"}),
 }
+_CREDENTIAL_SYNC_ALLOWED_SERVICES = frozenset(
+    {"neura-api", "neura-frontend", "neura-share", "neura-worker"}
+)
+_CREDENTIAL_SYNC_REQUIRED_SERVICES = frozenset({"neura-api", "neura-worker"})
+_CREDENTIAL_SYNC_EVIDENCE_KEYS = {
+    "record": frozenset({"operator_recorded", "timestamp_recorded"}),
+    "secret_material": frozenset({"values_excluded"}),
+    "sync": frozenset({"apply", "dry_run"}),
+    "targets": frozenset({"services"}),
+}
 _REQUIRE_ALIASES = {
     "activity": "activity",
     "briefs": "briefs",
@@ -347,6 +357,8 @@ def run_readiness_checks(
     require_schedule_adoption_complete: bool = False,
     require_data_residency: bool = False,
     data_residency_evidence_path: str | None = None,
+    require_credential_sync: bool = False,
+    credential_sync_evidence_path: str | None = None,
 ) -> ReadinessReport:
     """Run all read-only activation checks and return a secrets-free report."""
 
@@ -376,6 +388,9 @@ def run_readiness_checks(
                 evidence_path=data_residency_evidence_path,
             )
         )
+    if require_credential_sync:
+        activation_requirements.add("credential_sync")
+        results.append(_check_credential_sync_ready(credential_sync_evidence_path))
     required_checks = sorted(
         [
             *required_keys,
@@ -1003,6 +1018,40 @@ def _check_data_residency_ready(
     )
 
 
+def _check_credential_sync_ready(evidence_path: str | None) -> EndpointResult:
+    """Verify operator evidence that rollout credentials were synced without values."""
+
+    evidence = _load_credential_sync_evidence(evidence_path)
+    if isinstance(evidence, EndpointResult):
+        return evidence
+    evidence_gap = _credential_sync_evidence_gap(evidence)
+    if evidence_gap is not None:
+        return _activation_result(
+            key="credential_sync",
+            path="operator_evidence#credential_sync",
+            status_code=None,
+            outcome="fail",
+            detail=evidence_gap,
+        )
+    findings = scan_payload_for_unsafe_metadata(evidence)
+    if findings:
+        return _activation_result(
+            key="credential_sync",
+            path="operator_evidence#credential_sync",
+            status_code=None,
+            outcome="fail",
+            detail="credential sync evidence failed metadata safety scan",
+            findings=findings,
+        )
+    return _activation_result(
+        key="credential_sync",
+        path="operator_evidence#credential_sync",
+        status_code=None,
+        outcome="pass",
+        detail="credential sync evidence is ready",
+    )
+
+
 def _activation_result(
     *,
     key: str,
@@ -1090,6 +1139,36 @@ def _load_data_residency_evidence(evidence_path: str | None) -> Any | EndpointRe
         )
 
 
+def _load_credential_sync_evidence(evidence_path: str | None) -> Any | EndpointResult:
+    if evidence_path is None:
+        return _activation_result(
+            key="credential_sync",
+            path="operator_evidence#credential_sync",
+            status_code=None,
+            outcome="fail",
+            detail="credential sync evidence file is required",
+        )
+    try:
+        with Path(evidence_path).open(encoding="utf-8") as handle:
+            return json.load(handle)
+    except OSError:
+        return _activation_result(
+            key="credential_sync",
+            path="operator_evidence#credential_sync",
+            status_code=None,
+            outcome="fail",
+            detail="credential sync evidence file is unavailable",
+        )
+    except ValueError:
+        return _activation_result(
+            key="credential_sync",
+            path="operator_evidence#credential_sync",
+            status_code=None,
+            outcome="fail",
+            detail="credential sync evidence JSON is invalid",
+        )
+
+
 def _data_residency_evidence_gap(evidence: Any) -> str | None:
     if not isinstance(evidence, dict):
         return "data residency evidence must be a JSON object"
@@ -1142,10 +1221,65 @@ def _data_residency_evidence_gap(evidence: Any) -> str | None:
     return None
 
 
+def _credential_sync_evidence_gap(evidence: Any) -> str | None:
+    if not isinstance(evidence, dict):
+        return "credential sync evidence must be a JSON object"
+    unexpected_key = _unexpected_evidence_key(evidence, _CREDENTIAL_SYNC_EVIDENCE_KEYS)
+    if unexpected_key is not None:
+        return "credential sync evidence contains unsupported fields"
+
+    sync = evidence.get("sync")
+    if not isinstance(sync, dict):
+        return "credential sync evidence is missing sync"
+    if _string_value(sync.get("dry_run")) != "passed":
+        return "credential sync evidence is missing sync.dry_run"
+    if _string_value(sync.get("apply")) != "applied":
+        return "credential sync evidence is missing sync.apply"
+
+    record = evidence.get("record")
+    if not isinstance(record, dict):
+        return "credential sync evidence is missing record"
+    if record.get("timestamp_recorded") is not True:
+        return "credential sync evidence is missing record.timestamp_recorded"
+    if record.get("operator_recorded") is not True:
+        return "credential sync evidence is missing record.operator_recorded"
+
+    targets = evidence.get("targets")
+    if not isinstance(targets, dict):
+        return "credential sync evidence is missing targets"
+    raw_services = targets.get("services")
+    if not isinstance(raw_services, list):
+        return "credential sync evidence is missing targets.services"
+    services: set[str] = set()
+    for item in raw_services:
+        normalized = _string_value(item)
+        if normalized is None:
+            return "credential sync evidence contains invalid services"
+        services.add(normalized)
+    if services - _CREDENTIAL_SYNC_ALLOWED_SERVICES:
+        return "credential sync evidence contains unsupported services"
+    if not _CREDENTIAL_SYNC_REQUIRED_SERVICES.issubset(services):
+        return "credential sync evidence is missing required services"
+
+    secret_material = evidence.get("secret_material")
+    if not isinstance(secret_material, dict):
+        return "credential sync evidence is missing secret_material"
+    if secret_material.get("values_excluded") is not True:
+        return "credential sync evidence is missing secret_material.values_excluded"
+    return None
+
+
 def _unexpected_data_residency_evidence_key(evidence: dict[str, Any]) -> str | None:
+    return _unexpected_evidence_key(evidence, _DATA_RESIDENCY_EVIDENCE_KEYS)
+
+
+def _unexpected_evidence_key(
+    evidence: dict[str, Any],
+    allowed_keys: dict[str, frozenset[str]],
+) -> str | None:
     for key, value in evidence.items():
         normalized_key = str(key)
-        allowed_nested = _DATA_RESIDENCY_EVIDENCE_KEYS.get(normalized_key)
+        allowed_nested = allowed_keys.get(normalized_key)
         if allowed_nested is None:
             return normalized_key
         if isinstance(value, dict):
@@ -1379,12 +1513,29 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--require-credential-sync",
+        action="store_true",
+        help=(
+            "Require metadata-only operator evidence that rollout credential/flag "
+            "sync was recorded for required Railway services."
+        ),
+    )
+    parser.add_argument(
         "--data-residency-evidence",
         default=os.getenv("NEURA_DATA_RESIDENCY_EVIDENCE"),
         help=(
             "Path to metadata-only JSON evidence for the approved storage boundary. "
             "Required with --require-data-residency; defaults to "
             "NEURA_DATA_RESIDENCY_EVIDENCE."
+        ),
+    )
+    parser.add_argument(
+        "--credential-sync-evidence",
+        default=os.getenv("NEURA_CREDENTIAL_SYNC_EVIDENCE"),
+        help=(
+            "Path to metadata-only JSON evidence for Infisical/Railway credential sync. "
+            "Required with --require-credential-sync; defaults to "
+            "NEURA_CREDENTIAL_SYNC_EVIDENCE."
         ),
     )
     parser.add_argument(
@@ -1445,6 +1596,8 @@ def main(argv: list[str] | None = None) -> int:
                 require_schedule_adoption_complete=args.require_schedule_adoption_complete,
                 require_data_residency=args.require_data_residency,
                 data_residency_evidence_path=args.data_residency_evidence,
+                require_credential_sync=args.require_credential_sync,
+                credential_sync_evidence_path=args.credential_sync_evidence,
             )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)

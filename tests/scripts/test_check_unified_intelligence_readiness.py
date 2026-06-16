@@ -206,6 +206,28 @@ def _data_residency_evidence_payload(
     }
 
 
+def _credential_sync_evidence_payload(
+    *,
+    services: list[str] | None = None,
+) -> dict[str, object]:
+    return {
+        "sync": {
+            "dry_run": "passed",
+            "apply": "applied",
+        },
+        "record": {
+            "timestamp_recorded": True,
+            "operator_recorded": True,
+        },
+        "targets": {
+            "services": services or ["neura-api", "neura-worker"],
+        },
+        "secret_material": {
+            "values_excluded": True,
+        },
+    }
+
+
 def _write_json(path: Path, payload: dict[str, object]) -> Path:
     path.write_text(json.dumps(payload), encoding="utf-8")
     return path
@@ -1203,6 +1225,184 @@ def test_data_residency_requirement_fails_when_policy_is_missing() -> None:
     assert report.ok is False
     assert result.outcome == "fail"
     assert result.detail == "data residency policy requirement is missing"
+
+
+def test_credential_sync_requirement_uses_metadata_only_operator_evidence(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "credential-sync.json",
+        _credential_sync_evidence_payload(),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "GET":
+            return httpx.Response(500, json={"detail": "unexpected mutation"})
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_credential_sync=True,
+            credential_sync_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "credential_sync")
+    assert report.ok is True
+    assert result.required is True
+    assert result.status_code is None
+    assert result.outcome == "pass"
+    assert result.path == "operator_evidence#credential_sync"
+    assert result.detail == "credential sync evidence is ready"
+    assert "credential_sync" in report.required
+
+
+def test_credential_sync_requirement_fails_without_evidence_file() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_credential_sync=True,
+        )
+
+    result = next(result for result in report.results if result.key == "credential_sync")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.path == "operator_evidence#credential_sync"
+    assert result.detail == "credential sync evidence file is required"
+
+
+def test_credential_sync_requirement_is_default_off(tmp_path: Path) -> None:
+    evidence_path = tmp_path / "credential-sync.json"
+    evidence_path.write_text('{"client_secret":"should-not-surface"}', encoding="utf-8")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            credential_sync_evidence_path=str(evidence_path),
+        )
+
+    assert report.ok is True
+    assert "credential_sync" not in report.required
+    assert all(result.key != "credential_sync" for result in report.results)
+    assert "should-not-surface" not in repr(asdict(report))
+
+
+def test_credential_sync_requirement_rejects_invalid_json_without_echoing_contents(
+    tmp_path: Path,
+) -> None:
+    evidence_path = tmp_path / "credential-sync.json"
+    evidence_path.write_text('{"client_secret":"should-not-surface"', encoding="utf-8")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_credential_sync=True,
+            credential_sync_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "credential_sync")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "credential sync evidence JSON is invalid"
+    assert result.findings == []
+    assert "client_secret" not in repr(asdict(report))
+    assert "should-not-surface" not in repr(asdict(report))
+
+
+def test_credential_sync_requirement_rejects_unexpected_evidence_fields(
+    tmp_path: Path,
+) -> None:
+    evidence = _credential_sync_evidence_payload()
+    sync = evidence["sync"]
+    assert isinstance(sync, dict)
+    sync["client_secret"] = "infisical-secret-name"
+    evidence_path = _write_json(tmp_path / "credential-sync.json", evidence)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_credential_sync=True,
+            credential_sync_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "credential_sync")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "credential sync evidence contains unsupported fields"
+    assert result.findings == []
+    assert "client_secret" not in repr(asdict(report))
+    assert "infisical-secret-name" not in repr(asdict(report))
+
+
+def test_credential_sync_requirement_rejects_unsupported_services(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "credential-sync.json",
+        _credential_sync_evidence_payload(
+            services=["neura-api", "neura-worker", "secret-production-service"],
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_credential_sync=True,
+            credential_sync_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "credential_sync")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "credential sync evidence contains unsupported services"
+    assert result.findings == []
+    assert "secret-production-service" not in repr(asdict(report))
+
+
+def test_credential_sync_requirement_requires_api_and_worker_services(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "credential-sync.json",
+        _credential_sync_evidence_payload(services=["neura-api"]),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_credential_sync=True,
+            credential_sync_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "credential_sync")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "credential sync evidence is missing required services"
 
 
 def test_source_refresh_requirement_fails_when_source_coverage_is_disabled() -> None:
