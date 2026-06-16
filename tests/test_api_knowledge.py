@@ -242,12 +242,12 @@ def test_memory_credentials_policy_marks_missing_audit_store_for_review(
     assert requirements["credential_provisioning"]["status"] == "needs_setup"
     assert requirements["timeout_posture"]["status"] == "ready"
     assert requirements["audit_trail"]["status"] == "needs_review"
-    assert requirements["data_residency"]["status"] == "needs_review"
+    assert requirements["data_residency"]["status"] == "ready"
     assert response.json()["policy_summary"] == {
         "total": 4,
-        "ready": 1,
+        "ready": 2,
         "needs_setup": 1,
-        "needs_review": 2,
+        "needs_review": 1,
         "next_review": "credential_setup",
     }
     assert "secret" not in response.text.lower()
@@ -326,19 +326,19 @@ def test_memory_credentials_store_status_and_revoke_without_secrets(
             {
                 "key": "data_residency",
                 "label": "Data residency",
-                "status": "needs_review",
+                "status": "ready",
                 "detail": (
-                    "Memory answers are not stored by this credential status path; "
-                    "allowed persistence still needs approval."
+                    "Approved Neura residency boundary covers hosted files, "
+                    "structured records, metadata, indexes, citations, and audit state."
                 ),
             },
         ],
         "policy_summary": {
             "total": 4,
-            "ready": 3,
+            "ready": 4,
             "needs_setup": 0,
-            "needs_review": 1,
-            "next_review": "data_residency_review",
+            "needs_review": 0,
+            "next_review": "none",
         },
     }
     assert "memory-client-abcdef" not in stored.text
@@ -364,7 +364,7 @@ def test_memory_credentials_store_status_and_revoke_without_secrets(
     assert status.status_code == 200
     assert status.json()["client_id_suffix"] == "cdef"
     assert status.json()["policy_requirements"][2]["status"] == "ready"
-    assert status.json()["policy_summary"]["next_review"] == "data_residency_review"
+    assert status.json()["policy_summary"]["next_review"] == "none"
     assert "secret-value" not in status.text
 
     revoked = client.delete(
@@ -378,9 +378,9 @@ def test_memory_credentials_store_status_and_revoke_without_secrets(
     assert revoked.json()["policy_requirements"][2]["status"] == "ready"
     assert revoked.json()["policy_summary"] == {
         "total": 4,
-        "ready": 2,
+        "ready": 3,
         "needs_setup": 1,
-        "needs_review": 1,
+        "needs_review": 0,
         "next_review": "credential_setup",
     }
     assert "secret-value" not in revoked.text

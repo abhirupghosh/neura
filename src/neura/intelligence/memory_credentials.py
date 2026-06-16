@@ -197,10 +197,10 @@ def memory_credential_policy_requirements(
         _policy_requirement(
             key="data_residency",
             label="Data residency",
-            status="needs_review",
+            status="ready",
             detail=(
-                "Memory answers are not stored by this credential status path; "
-                "allowed persistence still needs approval."
+                "Approved Neura residency boundary covers hosted files, "
+                "structured records, metadata, indexes, citations, and audit state."
             ),
         ),
     )

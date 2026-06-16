@@ -1428,13 +1428,13 @@ async def test_execute_memory_credential_status_is_admin_metadata_only(
     assert "Stored memory credentials are configured." in text
     assert "Client identifier suffix: ...cdef." in text
     assert "*Policy summary*" in text
-    assert "Ready: 3; needs setup: 0; needs review: 1" in text
-    assert "Next review: approve memory persistence boundary" in text
+    assert "Ready: 4; needs setup: 0; needs review: 0" in text
+    assert "Next review: none" in text
     assert "*Policy readiness*" in text
     assert "Credential provisioning: ready" in text
     assert "Timeout posture: ready" in text
     assert "Audit trail: ready" in text
-    assert "Data residency: needs review" in text
+    assert "Data residency: ready" in text
     forbidden = (
         "https://secret.example",
         "memory-client-abcdef",
@@ -1512,13 +1512,13 @@ async def test_execute_memory_credential_revoke_is_metadata_only(
     text = slack_client.post_message.await_args.kwargs["text"]
     assert "Stored memory credentials were revoked." in text
     assert "*Policy summary*" in text
-    assert "Ready: 1; needs setup: 1; needs review: 2" in text
+    assert "Ready: 2; needs setup: 1; needs review: 1" in text
     assert "Next review: store approved access" in text
     assert "*Policy readiness*" in text
     assert "Credential provisioning: needs setup" in text
     assert "Timeout posture: ready" in text
     assert "Audit trail: needs review" in text
-    assert "Data residency: needs review" in text
+    assert "Data residency: ready" in text
     forbidden = (
         "https://secret.example",
         "memory-client-abcdef",

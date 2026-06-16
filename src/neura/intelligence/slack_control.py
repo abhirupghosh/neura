@@ -1118,6 +1118,11 @@ def _memory_policy_copy(key: str, status: str) -> tuple[str, str, str] | None:
             "needs review",
             "allowed memory persistence still needs approval",
         ),
+        ("data_residency", "ready"): (
+            "Data residency",
+            "ready",
+            "approved Neura residency boundary is in effect",
+        ),
     }
     return copies.get((key, status))
 

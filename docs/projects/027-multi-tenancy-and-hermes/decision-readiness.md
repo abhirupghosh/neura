@@ -13,8 +13,8 @@ last_updated: '2026-06-16'
 last_reviewed_at: null
 review_due_at: '2026-06-22'
 review_cadence: 7d
-human_summary: Decision packet for the remaining human approvals in the unified Neura intelligence PR.
-machine_summary: Summarizes the current Neura-native Slack, web, and API evidence for schedule adoption and memory data-residency approvals, without exposing backing provider names in product surfaces.
+human_summary: Decision packet recording resolved human approvals in the unified Neura intelligence PR.
+machine_summary: Summarizes the Neura-native Slack, web, and API evidence for approved schedule adoption and memory data residency, without exposing backing provider names in product surfaces.
 source_of_truth: markdown_frontmatter
 audiences:
 - engineer
@@ -43,14 +43,14 @@ disclosure_group: project
 
 # 027. Unified Neura Intelligence Decision Readiness
 
-This packet centralizes the remaining human decisions for PR #289. The implemented product surface stays Neura-native: Slack, web, and API labels say Knowledge, Memory, Activity, Briefs, Automations, Review Queue, Data Map, Schedule Ownership, and Memory Access. Backing implementation names remain out of product copy.
+This packet records the human decisions for PR #289. The implemented product surface stays Neura-native: Slack, web, and API labels say Knowledge, Memory, Activity, Briefs, Automations, Review Queue, Data Map, Schedule Ownership, and Memory Access. Backing implementation names remain out of product copy.
 
 ## Current Readiness
 
 | Decision | Current product state | Default posture in PR #289 | Approval needed |
 |---|---|---|---|
-| Schedule adoption | Neura can classify visible schedules as Neura controlled, observed only, adoption candidate, or needs review. | Read-only observation. Do not migrate or create Neura-owned automation rows automatically. | Decide which adoption-candidate schedules, if any, should become Neura-owned automation rows. |
-| Memory data residency | Neura can report credential provisioning, timeout posture, audit trail wiring, and data-residency readiness. | Credential and policy status paths remain default-off and metadata-only; memory answers remain default-off and sanitized/provider-neutral, but can return answer text and citations when enabled. Data residency remains `needs_review`. | Approve what memory answer/context data may persist in Neura versus stay remote. |
+| Schedule adoption | Neura can classify visible schedules as Neura controlled, observed only, adoption candidate, or needs review. | Approved to migrate adoption-candidate schedules into Neura-owned automation rows. | Implement the flagged migration path and keep audit/provenance metadata. |
+| Memory data residency | Neura can report credential provisioning, timeout posture, audit trail wiring, and data-residency readiness. | Approved Neura residency boundary: large files/artifacts may reside in Neura-hosted S3; structured records, metadata, indexes, citations, audit state, and smaller normalized content may reside in Neura DBs. | Keep secrets encrypted, preserve provenance, apply retention policy, and keep product surfaces provider-neutral. |
 
 ## Evidence Map
 
@@ -63,47 +63,47 @@ This packet centralizes the remaining human decisions for PR #289. The implement
 
 ## Decision 1: Schedule Adoption
 
-Recommended default for this PR: keep adoption read-only. Do not migrate external schedules into Neura-owned automation rows automatically.
+Decision: adoption-candidate schedules should migrate into Neura-owned automation rows.
 
 Rationale:
 
 - Current schedule reconciliation is strong enough to identify adoption candidates, duplicate matches, and needs-review rows.
-- Automatic adoption would change the source of authority for scheduled work and could duplicate jobs that are already running elsewhere.
-- The current control plane can still show schedule coverage, run safe controllable Neura schedules, and block ambiguous rows without owning every observed schedule.
+- Migration should make Neura the owner for approved adoption candidates while keeping observed-only and needs-review rows non-mutating.
+- The migration path must preserve provenance and audit evidence so duplicate or external schedules can be retired deliberately.
 
-Approve adoption only when these are explicitly decided:
+Implementation requirements:
 
-- Which visible schedules become Neura-owned automation rows.
-- Whether Neura should pause or retire the old schedule after adoption.
-- Whether adoption should be a one-time migration, an admin action in `/intelligence`, or a Slack admin command.
-- Which audit event should prove the adoption happened.
+- Create Neura-owned automation rows for adoption candidates behind a feature flag or explicit admin control.
+- Preserve source schedule provenance and do not expose raw automation identifiers in product copy.
+- Keep observed-only and needs-review rows non-mutating.
+- Record a metadata-only audit event proving adoption.
 
-Implementation posture until approval:
+Implementation posture:
 
-- Keep `adoption_candidate` as review metadata.
+- Keep `adoption_candidate` as migration metadata until the row is adopted.
 - Keep run/pause/resume restricted to safe schedule keys that resolve to unambiguous Neura-controlled rows.
 - Keep observed-only and needs-review rows non-mutating.
 
 ## Decision 2: Memory Data Residency
 
-Recommended default for this PR: keep memory access metadata-only and mark data residency as `needs_review` until the persistence boundary is approved.
+Decision: Neura data residency is approved for the unified intelligence layer.
 
 Rationale:
 
-- Credential storage is encrypted and metadata-only status is available, but answer/context persistence is a separate privacy boundary.
-- The memory answer path has explicit timeout posture and provider-neutral response shaping, but raw external context should not be assumed safe to store.
-- Slack and web already expose enough readiness information for an admin to see that credential provisioning and audit wiring are separate from data residency approval.
+- Large files and artifacts may reside in Neura-hosted S3.
+- Structured records, metadata, indexes, citations, audit state, and smaller normalized content may reside in Neura DBs.
+- Secrets stay encrypted, provenance stays attached, retention policy applies, and product surfaces stay provider-neutral.
 
-Approve production memory persistence only when these are explicitly decided:
+Implementation requirements:
 
-- Whether Neura may persist memory answers, citations, retrieved context snippets, or only metadata.
-- Whether stored memory-derived data is user-scoped, organization-scoped, or both.
-- Retention period and deletion behavior for persisted memory-derived records.
-- Whether audit logs may include memory query intent metadata.
+- Mark data residency readiness as `ready` in the metadata-only policy checklist.
+- Keep credential controls admin-only and default-off.
+- Keep secrets, token URLs, client secrets, scopes, prompts, local paths, raw provider payloads, and implementation names out of product responses.
+- Preserve provenance on persisted memory-derived records and apply the platform retention policy.
 
-Implementation posture until approval:
+Implementation posture:
 
-- Keep `data_residency` as `needs_review`.
+- Keep `data_residency` as `ready`.
 - Keep memory credential controls admin-only and default-off.
 - Keep credential and policy outputs metadata-only and provider-neutral.
 - Treat enabled memory answers as user-visible content, not metadata-only status.
@@ -111,7 +111,7 @@ Implementation posture until approval:
 
 ## Review Checklist
 
-- Confirm the Schedule Ownership panel and Slack `schedules` output are sufficient for deciding adoption candidates.
-- Confirm the Memory Access panel and Slack `memory credentials` output are sufficient for approving or rejecting memory persistence.
-- If either decision needs product UI beyond metadata summaries, add it as a separate flagged slice after PR #289 review.
-- Do not mark the unified intelligence goal complete until both decisions are either approved or explicitly deferred with owner/date.
+- Confirm the schedule adoption migration path creates only Neura-owned rows for adoption candidates and records provenance.
+- Confirm the Memory Access panel and Slack `memory credentials` output show data residency as ready once credential controls are enabled.
+- Keep any additional adoption UI behind feature flags.
+- Do not mark the unified intelligence goal complete until the schedule adoption migration path is implemented and verified.

@@ -2092,6 +2092,11 @@ function memoryAccessPolicyCopy(
       status: "needs_review",
       detail: "Allowed memory persistence still needs approval.",
     },
+    "data_residency:ready": {
+      label: "Data residency",
+      status: "ready",
+      detail: "Approved Neura residency boundary is in effect.",
+    },
   };
   return copies[`${item.key}:${item.status}`] ?? null;
 }
