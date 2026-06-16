@@ -86,6 +86,7 @@ source_paths:
   <h3>Contents</h3>
   <ul>
     <li><a href="#order">Activation Order</a></li>
+    <li><a href="#residency">Data Residency</a></li>
     <li><a href="#source-refresh">Source Refresh</a></li>
     <li><a href="#schedules">Schedules</a></li>
     <li><a href="#verify">Verification</a></li>
@@ -99,6 +100,8 @@ source_paths:
 NEURA_SLACK_CONTROL_ENABLED=true
 NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
 <p>Mutable controls remain off until an admin has verified status, source, schedule, memory, and activity surfaces.</p>
+<h2 id="residency">Data Residency</h2>
+<p>Approved adoption candidates migrate into Neura-owned automation rows. Large files and artifacts may live in Neura-hosted S3; structured records, metadata, indexes, citations, audit state, and smaller normalized content may live in Neura databases. Secrets stay encrypted, provenance and retention policy apply, and product surfaces remain provider-neutral.</p>
 <h2 id="source-refresh">Source Refresh</h2>
 <p>Enable <code>AUTOMATIONS_ENABLED</code> and <code>NEURA_SLACK_SOURCE_REFRESH_ENABLED</code> only after explicit <code>source_refresh</code> automation rows exist. GitHub, Linear, and selected-page Notion can enqueue bounded manual requests through the worker. Other source areas need explicit execution support before they should be run through this path.</p>
 <h2 id="schedules">Schedules</h2>
@@ -107,7 +110,7 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
 <pre><code>uv run neura docs index check --format json
 git diff --check
 node .gitnexus/run.cjs detect-changes --scope staged</code></pre>
-<p>Production verification includes green Railway services, passing PR checks, working admin Slack commands, non-admin denial, metadata-only activity, and no secrets, local paths, raw ids, or implementation names in product surfaces.</p>
+<p>Production verification includes green Railway services, passing PR checks, working admin Slack commands, non-admin denial, metadata-only activity, and no secrets, local paths, raw ids, or implementation names in product surfaces. Run <code>uv run python scripts/check-unified-intelligence-readiness.py</code> after each rollout phase; add <code>--require schedules</code> and <code>--require memory-credentials</code> once those controls are enabled.</p>
 <h2 id="rollback">Rollback</h2>
 <p>Disable write paths first, then memory runtime behavior, then read-only surfaces only if needed.</p>
 <pre><code>NEURA_SCHEDULE_HANDOFF_ENABLED=false

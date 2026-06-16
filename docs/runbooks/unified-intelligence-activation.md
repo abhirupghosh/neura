@@ -165,6 +165,19 @@ Expected observation:
 - Non-admin users cannot see hidden admin controls.
 - Unknown commands return help instead of entering source ingestion.
 
+For a repeatable read-only API preflight, run:
+
+```bash
+NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
+  uv run python scripts/check-unified-intelligence-readiness.py
+```
+
+Expected observation:
+
+- `status`, `sources`, and `activity` pass after read-only controls are enabled.
+- `schedules` and `memory_credentials` may report disabled until their flags are enabled.
+- The report fails if an endpoint leaks raw automation/run ids, local paths, secrets, backing implementation names, or other blocked metadata.
+
 ### 2. Memory Readiness
 
 If using environment-backed runtime credentials, set the MCP server/tool names plus OAuth values through Infisical:
@@ -207,6 +220,14 @@ Verify:
 
 If memory queries time out or return unavailable, keep source refresh and schedule handoff disabled. Readiness failures should not block read-only status rollout.
 
+To require memory credential readiness in the API preflight:
+
+```bash
+NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
+  uv run python scripts/check-unified-intelligence-readiness.py \
+  --require memory-credentials
+```
+
 ### 3. Source And Schedule Controls
 
 Enable source/schedule visibility before mutable controls:
@@ -241,6 +262,14 @@ In Slack:
 ```text
 /neura schedules
 /neura sources
+```
+
+To require schedule readiness in the API preflight:
+
+```bash
+NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
+  uv run python scripts/check-unified-intelligence-readiness.py \
+  --require schedules
 ```
 
 ### 4. Source Refresh Queue
@@ -360,6 +389,15 @@ node .gitnexus/run.cjs detect-changes --scope staged
 ```
 
 Use focused test suites for any changed runtime slice. For a docs-only activation update, docs index check and whitespace check are sufficient locally, but CI remains the source of truth after push.
+
+Run the read-only activation preflight after enabling each rollout phase:
+
+```bash
+NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
+  uv run python scripts/check-unified-intelligence-readiness.py \
+  --require schedules \
+  --require memory-credentials
+```
 
 Production checks:
 
