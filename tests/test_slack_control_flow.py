@@ -3843,12 +3843,24 @@ async def test_execute_source_refresh_queues_matching_refresh_without_leaking_in
                 "id": "auto-source-1",
                 "scope": "org",
                 "kind": "notion_source_sync",
-                "name": "Notion source sync",
+                "name": "Legacy Notion source sync",
                 "description": "Refresh Notion pages",
                 "inputs": {
                     "source_key": "notion",
                     "prompt": "must-not-surface",
                     "TOKEN": "raw-secret-value",
+                },
+            },
+            {
+                "id": "auto-source-2",
+                "scope": "org",
+                "kind": "source_refresh",
+                "kind_version": 1,
+                "name": "Notion source refresh",
+                "description": "must-not-surface",
+                "inputs": {
+                    "source_key": "notion",
+                    "refresh_source": True,
                 },
             },
         ]
@@ -3879,11 +3891,10 @@ async def test_execute_source_refresh_queues_matching_refresh_without_leaking_in
 
     assert result.success is True
     assert automation_repo.list_calls == [{"scope": "org", "owner_user_id": None, "paused": False}]
-    assert run_repo.created[0]["automation_id"] == "auto-source-1"
+    assert run_repo.created[0]["automation_id"] == "auto-source-2"
     assert run_repo.created[0]["inputs_resolved"] == {
         "source_key": "notion",
-        "prompt": "must-not-surface",
-        "TOKEN": "raw-secret-value",
+        "refresh_source": True,
     }
     assert queue_manager.enqueued == ["run-123"]
     text = slack_client.post_message.await_args.kwargs["text"]
@@ -3919,12 +3930,12 @@ async def test_execute_source_refresh_queues_calendar_refresh(
             {
                 "id": "auto-calendar-refresh",
                 "scope": "org",
-                "kind": "calendar_refresh",
+                "kind": "source_refresh",
+                "kind_version": 1,
                 "name": "Calendar refresh",
                 "inputs": {
                     "source_key": "calendar",
-                    "source_refresh": True,
-                    "prompt": "must-not-surface",
+                    "refresh_source": True,
                 },
             }
         ]
@@ -3963,7 +3974,7 @@ async def test_execute_source_refresh_queues_calendar_refresh(
     assert "Gbrain" not in text
 
 
-async def test_execute_source_refresh_ignores_broad_operations_jobs(
+async def test_execute_source_refresh_requires_source_refresh_kind_for_operations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def fake_resolve(slack_user_id: str) -> str:
@@ -4026,10 +4037,10 @@ async def test_execute_source_refresh_ignores_broad_operations_jobs(
     )
 
     assert result.success is True
-    assert [call["automation_id"] for call in run_repo.created] == ["auto-operations-refresh"]
-    assert queue_manager.enqueued == ["run-123"]
+    assert run_repo.created == []
+    assert queue_manager.enqueued == []
     text = slack_client.post_message.await_args.kwargs["text"]
-    assert "Operations refresh queued." in text
+    assert "No configured Operations refresh automation was found." in text
     assert "auto-order-sync" not in text
     assert "auto-alert-backfill" not in text
     assert "auto-monitor-import" not in text
@@ -4037,7 +4048,7 @@ async def test_execute_source_refresh_ignores_broad_operations_jobs(
     assert "Gbrain" not in text
 
 
-async def test_execute_source_refresh_ignores_generic_knowledge_sync_jobs(
+async def test_execute_source_refresh_requires_source_refresh_kind_for_knowledge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def fake_resolve(slack_user_id: str) -> str:
@@ -4093,10 +4104,10 @@ async def test_execute_source_refresh_ignores_generic_knowledge_sync_jobs(
     )
 
     assert result.success is True
-    assert [call["automation_id"] for call in run_repo.created] == ["auto-knowledge-refresh"]
-    assert queue_manager.enqueued == ["run-123"]
+    assert run_repo.created == []
+    assert queue_manager.enqueued == []
     text = slack_client.post_message.await_args.kwargs["text"]
-    assert "Knowledge refresh queued." in text
+    assert "No configured Knowledge refresh automation was found." in text
     assert "auto-company-brain-sync" not in text
     assert "auto-nightly-dream" not in text
     assert "Hermes" not in text
@@ -4116,14 +4127,13 @@ async def test_execute_source_refresh_created_but_not_queued_stays_sanitized(
             {
                 "id": "auto-source-queue-fails",
                 "scope": "org",
-                "kind": "notion_source_sync",
-                "name": "Notion source sync",
-                "description": "Refresh Notion pages",
+                "kind": "source_refresh",
+                "kind_version": 1,
+                "name": "Notion source refresh",
+                "description": "must-not-surface",
                 "inputs": {
                     "source_key": "notion",
-                    "prompt": "must-not-surface",
-                    "TOKEN": "raw-secret-value",
-                    "workdir": "/home/abhirup/private",
+                    "refresh_source": True,
                 },
             },
         ]
@@ -4194,9 +4204,10 @@ async def test_execute_source_refresh_ignores_pull_request_brief(
             {
                 "id": "auto-source-1",
                 "scope": "org",
-                "kind": "github_source_sync",
-                "name": "GitHub source sync",
-                "inputs": {"source_key": "github"},
+                "kind": "source_refresh",
+                "kind_version": 1,
+                "name": "GitHub source refresh",
+                "inputs": {"source_key": "github", "refresh_source": True},
             },
         ]
     )
@@ -4241,8 +4252,20 @@ async def test_execute_source_refresh_fails_closed_for_ambiguous_matches(
     slack_client = AsyncMock()
     automation_repo = FakeSourceRefreshAutomationRepo(
         [
-            {"id": "auto-source-1", "kind": "github_source_sync", "name": "GitHub source sync"},
-            {"id": "auto-source-2", "kind": "github_pr_ingest", "name": "GitHub PR ingest"},
+            {
+                "id": "auto-source-1",
+                "kind": "source_refresh",
+                "kind_version": 1,
+                "name": "GitHub source sync",
+                "inputs": {"source_key": "github", "refresh_source": True},
+            },
+            {
+                "id": "auto-source-2",
+                "kind": "source_refresh",
+                "kind_version": 1,
+                "name": "GitHub PR ingest",
+                "inputs": {"source_key": "github", "refresh_source": True},
+            },
         ]
     )
     run_repo = FakeAutomationControlRunRepo()
@@ -4368,27 +4391,29 @@ async def test_execute_all_source_refresh_queues_each_configured_source_without_
             {
                 "id": "auto-github-refresh",
                 "scope": "org",
-                "kind": "github_source_sync",
-                "name": "GitHub source sync",
+                "kind": "source_refresh",
+                "kind_version": 1,
+                "name": "GitHub source refresh",
                 "inputs": {
                     "source_key": "github",
-                    "source_refresh": True,
-                    "TOKEN": "raw-secret-value",
+                    "refresh_source": True,
                 },
             },
             {
                 "id": "auto-linear-refresh",
                 "scope": "org",
-                "kind": "linear_source_import",
-                "name": "Linear source import",
-                "inputs": {"source_key": "linear", "prompt": "must-not-surface"},
+                "kind": "source_refresh",
+                "kind_version": 1,
+                "name": "Linear source refresh",
+                "inputs": {"source_key": "linear", "refresh_source": True},
             },
             {
                 "id": "auto-notion-refresh",
                 "scope": "org",
-                "kind": "notion_source_sync",
-                "name": "Notion source sync",
-                "inputs": {"source_key": "notion", "workdir": "/home/abhirup/private"},
+                "kind": "source_refresh",
+                "kind_version": 1,
+                "name": "Notion source refresh",
+                "inputs": {"source_key": "notion", "refresh_source": True},
             },
             {
                 "id": "auto-notion-brief",
@@ -4396,6 +4421,24 @@ async def test_execute_all_source_refresh_queues_each_configured_source_without_
                 "kind": "notion_daily_digest",
                 "name": "Notion daily digest",
                 "inputs": {"source_key": "notion", "prompt": "must-not-run"},
+            },
+            {
+                "id": "auto-legacy-github-refresh",
+                "scope": "org",
+                "kind": "github_source_sync",
+                "name": "Legacy GitHub source sync",
+                "inputs": {
+                    "source_key": "github",
+                    "source_refresh": True,
+                    "TOKEN": "raw-secret-value",
+                },
+            },
+            {
+                "id": "auto-legacy-notion-refresh",
+                "scope": "org",
+                "kind": "notion_source_sync",
+                "name": "Legacy Notion source sync",
+                "inputs": {"source_key": "notion", "workdir": "/home/abhirup/private"},
             },
         ]
     )
@@ -4440,6 +4483,8 @@ async def test_execute_all_source_refresh_queues_each_configured_source_without_
         "auto-linear-refresh",
         "auto-notion-refresh",
         "auto-notion-brief",
+        "auto-legacy-github-refresh",
+        "auto-legacy-notion-refresh",
         "raw-secret-value",
         "must-not-surface",
         "must-not-run",
@@ -4464,30 +4509,34 @@ async def test_execute_all_source_refresh_respects_explicit_source_metadata(
             {
                 "id": "auto-github-brief-refresh",
                 "scope": "org",
-                "kind": "github_pull_request_brief_sync",
+                "kind": "source_refresh",
+                "kind_version": 1,
                 "name": "GitHub pull request brief sync",
-                "inputs": {"source_key": "github_pr_comment", "source_refresh": True},
+                "inputs": {"source_key": "github", "refresh_source": True},
             },
             {
                 "id": "auto-notion-digest-refresh",
                 "scope": "org",
-                "kind": "notion_daily_digest_refresh",
+                "kind": "source_refresh",
+                "kind_version": 1,
                 "name": "Notion daily digest refresh",
-                "inputs": {"source_key": "notion_page", "source_refresh": True},
+                "inputs": {"source_key": "notion", "refresh_source": True},
             },
             {
                 "id": "auto-linear-comment-refresh",
                 "scope": "org",
-                "kind": "linear_comment_refresh",
+                "kind": "source_refresh",
+                "kind_version": 1,
                 "name": "Linear comment refresh",
-                "inputs": {"source_key": "linear_issue", "source_refresh": True},
+                "inputs": {"source_key": "linear", "refresh_source": True},
             },
             {
                 "id": "auto-briefs-refresh",
                 "scope": "org",
-                "kind": "briefs_source_sync",
+                "kind": "source_refresh",
+                "kind_version": 1,
                 "name": "Briefs source sync",
-                "inputs": {"source_key": "daily_digest", "source_refresh": True},
+                "inputs": {"source_key": "briefs", "refresh_source": True},
             },
         ]
     )
@@ -4549,6 +4598,7 @@ async def test_execute_all_source_refresh_deduplicates_shared_source_automation(
                 "id": "auto-all-sources",
                 "scope": "org",
                 "kind": "source_refresh",
+                "kind_version": 1,
                 "name": "Daily source refresh",
                 "description": "must-not-surface",
                 "inputs": {
@@ -4607,6 +4657,7 @@ async def test_execute_all_source_refresh_blocks_shared_job_when_any_source_is_a
                 "id": "auto-all-sources",
                 "scope": "org",
                 "kind": "source_refresh",
+                "kind_version": 1,
                 "name": "Daily source refresh",
                 "description": "must-not-surface",
                 "inputs": {
@@ -4617,9 +4668,10 @@ async def test_execute_all_source_refresh_blocks_shared_job_when_any_source_is_a
             {
                 "id": "auto-github-refresh",
                 "scope": "org",
-                "kind": "github_source_sync",
+                "kind": "source_refresh",
+                "kind_version": 1,
                 "name": "GitHub source sync",
-                "inputs": {"source_key": "github", "source_refresh": True},
+                "inputs": {"source_key": "github", "refresh_source": True},
             },
         ]
     )

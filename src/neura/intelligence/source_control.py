@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
-from neura.automations.kinds.source_refresh import SourceRefreshInputs
+from neura.automations.kinds.source_refresh import SourceRefresh, SourceRefreshInputs
 from neura.intelligence.source_aliases import normalize_source_key
 
 SourceRefreshKey = Literal[
@@ -317,7 +317,14 @@ def _matches_source_refresh(row: dict[str, Any], source_key: SourceRefreshKey) -
 
 def _valid_source_refresh_row(row: dict[str, Any]) -> bool:
     if str(row.get("kind") or "") != "source_refresh":
-        return True
+        return False
+    kind_version = row.get("kind_version")
+    if (
+        isinstance(kind_version, bool)
+        or not isinstance(kind_version, int)
+        or kind_version != SourceRefresh.version
+    ):
+        return False
     inputs = row.get("inputs")
     if not isinstance(inputs, dict):
         return False

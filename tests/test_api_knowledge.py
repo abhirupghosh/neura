@@ -3830,6 +3830,84 @@ def test_knowledge_source_refresh_rejects_invalid_source_refresh_target_without_
         assert term not in response.text
 
 
+def test_knowledge_source_refresh_rejects_bad_source_refresh_version_without_persisting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeAutomationRepo:
+        async def list(self, *, scope: str, paused: bool) -> list[dict]:
+            assert {"scope": scope, "paused": paused} == {"scope": "org", "paused": False}
+            return [
+                {
+                    "id": "auto-github-refresh",
+                    "scope": "org",
+                    "kind": "source_refresh",
+                    "kind_version": 2,
+                    "name": "GitHub source refresh",
+                    "paused": False,
+                    "inputs": {
+                        "source_key": "github",
+                        "refresh_source": True,
+                    },
+                }
+            ]
+
+    class FakeAutomationRunRepo:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        async def create(
+            self,
+            *,
+            automation_id: str,
+            scheduled_for: datetime,
+            inputs_resolved: dict,
+        ) -> dict[str, str]:
+            self.calls.append(
+                {
+                    "automation_id": automation_id,
+                    "scheduled_for": scheduled_for,
+                    "inputs_resolved": inputs_resolved,
+                }
+            )
+            return {"id": "unexpected-run"}
+
+    class FakeQueueManager:
+        def __init__(self) -> None:
+            self.run_ids: list[str] = []
+
+        async def enqueue_automation_run(self, run_id: str) -> None:
+            self.run_ids.append(run_id)
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", "true")
+    get_settings.cache_clear()
+    run_repo = FakeAutomationRunRepo()
+    queue_manager = FakeQueueManager()
+
+    response = _client(
+        SimpleNamespace(
+            automation_repo=FakeAutomationRepo(),
+            automation_run_repo=run_repo,
+            queue_manager=queue_manager,
+        )
+    ).post(
+        "/api/knowledge/sources/github/refresh",
+        headers=_signed_auth_headers("admin-1", role="admin"),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "not_found",
+        "source_key": "github",
+        "enqueued": None,
+    }
+    assert run_repo.calls == []
+    assert queue_manager.run_ids == []
+    assert "auto-github-refresh" not in response.text
+    assert "unexpected-run" not in response.text
+
+
 def test_knowledge_source_refresh_queues_calendar_refresh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3840,7 +3918,8 @@ def test_knowledge_source_refresh_queues_calendar_refresh(
                 {
                     "id": "auto-calendar-refresh",
                     "scope": "org",
-                    "kind": "calendar_refresh",
+                    "kind": "source_refresh",
+                    "kind_version": 1,
                     "name": "Calendar refresh",
                     "paused": False,
                     "inputs": {"source_key": "calendar", "refresh_source": True},
@@ -3907,8 +3986,29 @@ def test_knowledge_all_source_refresh_queues_admin_metadata_without_content_leak
                 {
                     "id": "auto-github-refresh",
                     "scope": "org",
-                    "kind": "github_source_refresh",
+                    "kind": "source_refresh",
+                    "kind_version": 1,
                     "name": "GitHub source refresh",
+                    "paused": False,
+                    "inputs": {
+                        "source_key": "github",
+                        "refresh_source": True,
+                    },
+                },
+                {
+                    "id": "auto-linear-refresh",
+                    "scope": "org",
+                    "kind": "source_refresh",
+                    "kind_version": 1,
+                    "name": "Linear source refresh",
+                    "paused": False,
+                    "inputs": {"source_key": "linear", "refresh_source": True},
+                },
+                {
+                    "id": "auto-legacy-github-refresh",
+                    "scope": "org",
+                    "kind": "github_source_refresh",
+                    "name": "Legacy GitHub source refresh",
                     "paused": False,
                     "inputs": {
                         "source_key": "github",
@@ -3916,14 +4016,6 @@ def test_knowledge_all_source_refresh_queues_admin_metadata_without_content_leak
                         "prompt": "Hermes Gbrain TOKEN must-not-surface",
                         "workdir": "/home/abhirup/private",
                     },
-                },
-                {
-                    "id": "auto-linear-refresh",
-                    "scope": "org",
-                    "kind": "linear_source_refresh",
-                    "name": "Linear source refresh",
-                    "paused": False,
-                    "inputs": {"source_key": "linear", "refresh_source": True},
                 },
             ]
 
@@ -4067,7 +4159,8 @@ def test_knowledge_all_source_refresh_audits_partial_unavailable(
                 {
                     "id": "auto-github-refresh",
                     "scope": "org",
-                    "kind": "github_source_refresh",
+                    "kind": "source_refresh",
+                    "kind_version": 1,
                     "name": "GitHub source refresh",
                     "paused": False,
                     "inputs": {"source_key": "github", "refresh_source": True},
