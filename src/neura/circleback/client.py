@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
@@ -10,10 +11,18 @@ from typing import Any, Protocol
 import httpx
 
 from neura.db.tenant_context import DEFAULT_TENANT_ID
-from neura.server.adapters.circleback import build_circleback_ingest_event
+from neura.server.adapters.circleback import build_circleback_ingest_event, parse_circleback_meeting
 
 _CIRCLEBACK_MCP_URL = "https://circleback.ai/api/mcp"
 _MCP_PROTOCOL_VERSION = "2024-11-05"
+_EMAIL_DOMAIN_RE = re.compile(r"@(?P<domain>[A-Za-z0-9.-]+\.[A-Za-z]{2,})")
+_MAX_MEETING_PARTICIPANT_DOMAINS = 10
+_MAX_SCOPED_MEETING_SCAN_LIMIT = 100
+_SCOPED_MEETING_SCAN_MULTIPLIER = 5
+_SAFE_MEETING_PARTICIPANT_DOMAIN_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
 
 
 class CirclebackRefreshError(RuntimeError):
@@ -186,18 +195,31 @@ class CirclebackRefreshRunner:
         *,
         dry_run: bool = True,
         limit: int = 25,
+        meeting_participant_domains: tuple[str, ...] | list[str] = (),
     ) -> CirclebackRefreshSummary:
         if not dry_run and self._repository is None:
             raise ValueError("repository is required when dry_run is false")
 
         window.validate()
-        meetings = await self._client.fetch_recent_meetings(window, limit=limit)
+        enqueue_limit = max(limit, 0)
+        allowed_domains = _normalized_allowed_domains(meeting_participant_domains)
+        fetch_limit = _meeting_fetch_limit(enqueue_limit, scoped=bool(allowed_domains))
+        meetings = await self._client.fetch_recent_meetings(window, limit=fetch_limit)
+        normalized_meetings = [(meeting, parse_circleback_meeting(meeting)) for meeting in meetings]
+        if allowed_domains:
+            normalized_meetings = [
+                (meeting, normalized)
+                for meeting, normalized in normalized_meetings
+                if _normalized_meeting_matches_domains(normalized.payload, allowed_domains)
+            ]
+        normalized_meetings = normalized_meetings[:enqueue_limit]
         drafts = [
             build_circleback_ingest_event(
                 meeting,
+                normalized=normalized,
                 tenant_id=self._tenant_id,
             )
-            for meeting in meetings
+            for meeting, normalized in normalized_meetings
         ]
 
         enqueued = 0
@@ -273,3 +295,75 @@ def _meeting_identity(item: dict[str, Any]) -> str:
         if value not in ("", None):
             return str(value)
     return json.dumps(item, sort_keys=True, default=str)
+
+
+def _normalized_allowed_domains(
+    meeting_participant_domains: tuple[str, ...] | list[str],
+) -> tuple[str, ...]:
+    if len(meeting_participant_domains) > _MAX_MEETING_PARTICIPANT_DOMAINS:
+        raise ValueError("meeting_participant_domains must contain at most 10 domains")
+    domains: list[str] = []
+    for raw_domain in meeting_participant_domains:
+        if not isinstance(raw_domain, str):
+            raise ValueError("meeting_participant_domains must contain safe domains")
+        domain = raw_domain.strip().lower()
+        if (
+            not domain
+            or len(domain) > 253
+            or not _SAFE_MEETING_PARTICIPANT_DOMAIN_RE.fullmatch(domain)
+        ):
+            raise ValueError("meeting_participant_domains must contain safe domains")
+        domains.append(domain)
+    return tuple(dict.fromkeys(domains))
+
+
+def _meeting_fetch_limit(enqueue_limit: int, *, scoped: bool) -> int:
+    if enqueue_limit <= 0:
+        return 0
+    if not scoped:
+        return enqueue_limit
+    return min(
+        enqueue_limit * _SCOPED_MEETING_SCAN_MULTIPLIER,
+        _MAX_SCOPED_MEETING_SCAN_LIMIT,
+    )
+
+
+def _normalized_meeting_matches_domains(
+    payload: dict[str, Any],
+    allowed_domains: tuple[str, ...],
+) -> bool:
+    for domain in _normalized_meeting_participant_domains(payload):
+        if any(domain == allowed or domain.endswith(f".{allowed}") for allowed in allowed_domains):
+            return True
+    return False
+
+
+def _normalized_meeting_participant_domains(payload: dict[str, Any]) -> set[str]:
+    domains: set[str] = set()
+    participants = payload.get("participants")
+    if isinstance(participants, list):
+        for participant in participants:
+            if isinstance(participant, dict):
+                domains.update(_participant_domains(participant))
+    organizer = payload.get("organizer")
+    if isinstance(organizer, dict):
+        domains.update(_participant_domains(organizer))
+    return domains
+
+
+def _participant_domains(participant: dict[str, Any]) -> set[str]:
+    domains: set[str] = set()
+    for key in ("email", "email_address", "address"):
+        value = participant.get(key)
+        if isinstance(value, str):
+            domain = _domain_from_emailish(value)
+            if domain:
+                domains.add(domain)
+    return domains
+
+
+def _domain_from_emailish(value: str) -> str | None:
+    match = _EMAIL_DOMAIN_RE.search(value.strip())
+    if match is None:
+        return None
+    return match.group("domain").lower().rstrip(".")

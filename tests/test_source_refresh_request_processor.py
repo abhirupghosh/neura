@@ -321,13 +321,21 @@ class _FakeCirclebackRunner:
         self.repository = repository
         self.tenant_id = tenant_id
 
-    async def run(self, window: object, *, dry_run: bool, limit: int) -> SimpleNamespace:
+    async def run(
+        self,
+        window: object,
+        *,
+        dry_run: bool,
+        limit: int,
+        meeting_participant_domains: tuple[str, ...] = (),
+    ) -> SimpleNamespace:
         self.calls.append(
             {
                 "tenant_id": self.tenant_id,
                 "window_days": window.window_days,
                 "dry_run": dry_run,
                 "limit": limit,
+                "meeting_participant_domains": meeting_participant_domains,
             }
         )
         return SimpleNamespace(fetched_meetings=2, enqueued_meetings=2)
@@ -468,6 +476,7 @@ def _circleback_event(
     *,
     circleback_window_days: int = 7,
     max_meetings: int = 10,
+    meeting_participant_domains: list[str] | None = None,
 ) -> IngestEventRecord:
     request = {
         "source_key": "circleback",
@@ -476,6 +485,8 @@ def _circleback_event(
         "max_meetings": max_meetings,
         "requested_at": "2026-06-16T10:00:00Z",
     }
+    if meeting_participant_domains is not None:
+        request["meeting_participant_domains"] = meeting_participant_domains
     return IngestEventRecord(
         id=12,
         tenant_id="platform",
@@ -748,6 +759,7 @@ async def test_processor_syncs_bounded_circleback_meetings() -> None:
             "window_days": 5,
             "dry_run": False,
             "limit": 3,
+            "meeting_participant_domains": (),
         }
     ]
     assert circleback_client.closed is True
@@ -764,6 +776,7 @@ async def test_processor_syncs_bounded_circleback_meetings() -> None:
         "fetched_meetings": 2,
         "enqueued_meetings": 2,
         "synced_meetings": 2,
+        "meeting_participant_domain_count": 0,
         "content_scope": "meeting_metadata",
         "data_classification": "metadata_only",
     }
@@ -797,6 +810,81 @@ async def test_processor_rejects_unbounded_circleback_refresh_before_api_call() 
     assert circleback_clients_created == 0
     assert store.processed == []
     assert "max_meetings" in store.failed[0]["error_message"]
+
+
+async def test_processor_scopes_circleback_meetings_by_participant_domain() -> None:
+    store = _FakeStore(
+        [
+            _circleback_event(
+                circleback_window_days=5,
+                max_meetings=3,
+                meeting_participant_domains=["Neura.AI", "abhirupghosh.com"],
+            )
+        ]
+    )
+    circleback_client = _FakeCirclebackClient()
+    _FakeCirclebackRunner.calls = []
+
+    async def new_circleback_client() -> _FakeCirclebackClient:
+        return circleback_client
+
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=_FakeIntegrationRepo(),
+        circleback_client_factory=new_circleback_client,
+        circleback_runner_cls=_FakeCirclebackRunner,
+        sources=("circleback",),
+    )
+
+    result = await processor.process_once()
+
+    assert _FakeCirclebackRunner.calls == [
+        {
+            "tenant_id": "platform",
+            "window_days": 5,
+            "dry_run": False,
+            "limit": 3,
+            "meeting_participant_domains": ("abhirupghosh.com",),
+        }
+    ]
+    assert circleback_client.closed is True
+    assert result.processed == 1
+    assert result.failed == 0
+    processed_result = store.processed[0]["result"]
+    assert processed_result["meeting_participant_domain_count"] == 1
+    assert processed_result["content_scope"] == "scoped_meeting_metadata"
+    assert "abhirupghosh.com" not in json.dumps(processed_result)
+
+
+async def test_processor_rejects_invalid_circleback_participant_domain_before_api_call() -> None:
+    store = _FakeStore([_circleback_event(meeting_participant_domains=["/home/abhirup/private"])])
+    circleback_clients_created = 0
+
+    async def new_circleback_client() -> _FakeCirclebackClient:
+        nonlocal circleback_clients_created
+        circleback_clients_created += 1
+        return _FakeCirclebackClient()
+
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=_FakeIntegrationRepo(),
+        circleback_client_factory=new_circleback_client,
+        circleback_runner_cls=_FakeCirclebackRunner,
+        sources=("circleback",),
+    )
+
+    result = await processor.process_once()
+
+    assert result.failed == 1
+    assert result.processed == 0
+    assert circleback_clients_created == 0
+    assert store.processed == []
+    assert "participant domain scope" in store.failed[0]["error_message"]
+    assert "/home/abhirup/private" not in store.failed[0]["error_message"]
 
 
 async def test_processor_discovers_bounded_slack_conversation_access() -> None:

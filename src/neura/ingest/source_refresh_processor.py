@@ -41,7 +41,12 @@ _DEFAULT_CIRCLEBACK_WINDOW_DAYS = 7
 _MAX_CIRCLEBACK_WINDOW_DAYS = 30
 _DEFAULT_CIRCLEBACK_MEETINGS_LIMIT = 25
 _MAX_CIRCLEBACK_MEETINGS_CAP = 100
+_MAX_MEETING_PARTICIPANT_DOMAINS = 10
 _SAFE_CALENDAR_USER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:+-]{0,199}$")
+_SAFE_MEETING_PARTICIPANT_DOMAIN_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
 
 
 class SourceRefreshRequestStore(Protocol):
@@ -127,6 +132,7 @@ class _CalendarManualRefreshScope:
 class _CirclebackManualRefreshScope:
     circleback_window_days: int
     max_meetings: int
+    meeting_participant_domains: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -544,6 +550,7 @@ class SourceRefreshRequestProcessor:
                 CirclebackRefreshWindow(window_days=scope.circleback_window_days),
                 dry_run=False,
                 limit=scope.max_meetings,
+                meeting_participant_domains=scope.meeting_participant_domains,
             )
         finally:
             aclose = getattr(client, "aclose", None)
@@ -561,7 +568,12 @@ class SourceRefreshRequestProcessor:
             "fetched_meetings": fetched_meetings,
             "enqueued_meetings": enqueued_meetings,
             "synced_meetings": enqueued_meetings,
-            "content_scope": "meeting_metadata",
+            "meeting_participant_domain_count": len(scope.meeting_participant_domains),
+            "content_scope": (
+                "scoped_meeting_metadata"
+                if scope.meeting_participant_domains
+                else "meeting_metadata"
+            ),
             "data_classification": "metadata_only",
         }
 
@@ -810,10 +822,46 @@ def _circleback_scope_from_event(event: IngestEventRecord) -> _CirclebackManualR
     if max_meetings < 1 or max_meetings > _MAX_CIRCLEBACK_MEETINGS_CAP:
         raise SourceRefreshRequestError("manual meeting refresh max_meetings is out of range")
 
+    meeting_participant_domains = _meeting_participant_domains_from_request(
+        request.get("meeting_participant_domains", [])
+    )
+
     return _CirclebackManualRefreshScope(
         circleback_window_days=circleback_window_days,
         max_meetings=max_meetings,
+        meeting_participant_domains=meeting_participant_domains,
     )
+
+
+def _meeting_participant_domains_from_request(raw_value: object) -> tuple[str, ...]:
+    if raw_value in (None, ""):
+        return ()
+    if not isinstance(raw_value, list):
+        raise SourceRefreshRequestError(
+            "manual meeting refresh participant domain scope is invalid"
+        )
+    if len(raw_value) > _MAX_MEETING_PARTICIPANT_DOMAINS:
+        raise SourceRefreshRequestError(
+            "manual meeting refresh participant domain scope is too broad"
+        )
+
+    domains: list[str] = []
+    for item in raw_value:
+        if not isinstance(item, str):
+            raise SourceRefreshRequestError(
+                "manual meeting refresh participant domain scope is invalid"
+            )
+        domain = item.strip().lower()
+        if (
+            not domain
+            or len(domain) > 253
+            or not _SAFE_MEETING_PARTICIPANT_DOMAIN_RE.fullmatch(domain)
+        ):
+            raise SourceRefreshRequestError(
+                "manual meeting refresh participant domain scope is invalid"
+            )
+        domains.append(domain)
+    return tuple(dict.fromkeys(domains))
 
 
 async def _list_notion_manual_refresh_bindings(

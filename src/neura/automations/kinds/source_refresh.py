@@ -37,6 +37,10 @@ _SAFE_MANAGED_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,119}$")
 _SAFE_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$")
 _SAFE_REPO_FULL_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SAFE_CALENDAR_USER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:+-]{0,199}$")
+_SAFE_MEETING_PARTICIPANT_DOMAIN_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
+)
 _SOURCE_LABELS: dict[str, str] = {
     "github": "GitHub",
     "linear": "Linear",
@@ -155,6 +159,11 @@ class SourceRefreshInputs(BaseModel):
         ge=1,
         le=100,
     )
+    meeting_participant_domains: list[str] = Field(
+        default_factory=list,
+        description="Optional allowed participant email domains for bounded meeting refresh.",
+        max_length=10,
+    )
 
     @model_validator(mode="after")
     def validate_refresh_contract(self) -> Self:
@@ -190,7 +199,12 @@ class SourceRefreshInputs(BaseModel):
             if not _SAFE_CALENDAR_USER_ID_RE.fullmatch(calendar_user_id):
                 raise ValueError("calendar_user_id must be a safe Microsoft Graph user id")
             self.calendar_user_id = calendar_user_id
-        if "calendar" in _effective_source_keys(self):
+        self.meeting_participant_domains = _normalize_meeting_participant_domains(
+            self.meeting_participant_domains
+        )
+        if self.meeting_participant_domains and "circleback" not in source_keys:
+            raise ValueError("meeting_participant_domains is only supported for meeting refresh")
+        if "calendar" in source_keys:
             if not self.calendar_user_id:
                 raise ValueError("calendar refresh requires calendar_user_id")
             if self.calendar_user_id.lower() == "me":
@@ -374,6 +388,11 @@ def _manual_ingest_request_event(
         request_payload["max_meetings"] = inputs.max_meetings
         provenance["circleback_window_days"] = inputs.circleback_window_days
         provenance["max_meetings"] = inputs.max_meetings
+        if inputs.meeting_participant_domains:
+            request_payload["meeting_participant_domains"] = list(
+                inputs.meeting_participant_domains
+            )
+            provenance["meeting_participant_domain_count"] = len(inputs.meeting_participant_domains)
     payload = {
         "normalized_event": {
             "source": source_key,
@@ -393,6 +412,20 @@ def _manual_ingest_request_event(
         payload=payload,
         provenance=provenance,
     )
+
+
+def _normalize_meeting_participant_domains(values: list[str]) -> list[str]:
+    domains: list[str] = []
+    for raw_value in values:
+        value = raw_value.strip().lower()
+        if (
+            not value
+            or len(value) > 253
+            or not _SAFE_MEETING_PARTICIPANT_DOMAIN_RE.fullmatch(value)
+        ):
+            raise ValueError("meeting_participant_domains must contain safe domains")
+        domains.append(value)
+    return list(dict.fromkeys(domains))
 
 
 __all__ = [

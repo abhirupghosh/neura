@@ -76,6 +76,21 @@ def test_source_refresh_inputs_require_safe_explicit_sources() -> None:
     assert inputs.max_events == 80
     assert inputs.circleback_window_days == 6
     assert inputs.max_meetings == 12
+    assert inputs.meeting_participant_domains == []
+
+    meeting_inputs = SourceRefreshInputs(
+        source_key="circleback",
+        meeting_participant_domains=[
+            "Neura.AI",
+            "team.abhirupghosh.com",
+            "abhirupghosh.com",
+        ],
+    )
+
+    assert meeting_inputs.meeting_participant_domains == [
+        "abhirupghosh.com",
+        "team.abhirupghosh.com",
+    ]
 
     with pytest.raises(ValidationError, match="at least one source key is required"):
         SourceRefreshInputs()
@@ -127,6 +142,18 @@ def test_source_refresh_inputs_require_safe_explicit_sources() -> None:
 
     with pytest.raises(ValidationError):
         SourceRefreshInputs(source_key="circleback", max_meetings=101)
+
+    with pytest.raises(ValidationError, match="safe domains"):
+        SourceRefreshInputs(
+            source_key="circleback",
+            meeting_participant_domains=["/home/abhirup/private"],
+        )
+
+    with pytest.raises(ValidationError, match="meeting refresh"):
+        SourceRefreshInputs(
+            source_key="github",
+            meeting_participant_domains=["abhirupghosh.com"],
+        )
 
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         SourceRefreshInputs(
@@ -465,6 +492,7 @@ async def test_source_refresh_manual_request_enqueues_circleback_meeting_scope()
         ingest_mode="manual_request",
         circleback_window_days=5,
         max_meetings=10,
+        meeting_participant_domains=["Neura.AI", "team.abhirupghosh.com"],
     )
     ctx = SimpleNamespace(
         automation_id="auto-circleback-refresh",
@@ -491,6 +519,7 @@ async def test_source_refresh_manual_request_enqueues_circleback_meeting_scope()
         "project_id": None,
         "circleback_window_days": 5,
         "max_meetings": 10,
+        "meeting_participant_domains": ["abhirupghosh.com", "team.abhirupghosh.com"],
         "requested_at": event.payload["request"]["requested_at"],
     }
     assert event.provenance == {
@@ -505,8 +534,10 @@ async def test_source_refresh_manual_request_enqueues_circleback_meeting_scope()
         "project_id": None,
         "circleback_window_days": 5,
         "max_meetings": 10,
+        "meeting_participant_domain_count": 2,
         "data_classification": "metadata_only",
     }
+    assert "meeting_participant_domains" not in event.provenance
     assert brief.model_dump(mode="json")["blocks"][0]["ingest_request_source_keys"] == [
         "circleback"
     ]

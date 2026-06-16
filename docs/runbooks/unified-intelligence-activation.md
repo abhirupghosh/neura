@@ -127,6 +127,13 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: '289'
+- date: '2026-06-16'
+  author: codex
+  change_type: updated
+  summary: Documented optional meeting participant-domain scoping for bounded meeting source refresh.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 order: 108
 summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
 source_paths:
@@ -378,10 +385,10 @@ Create or verify Neura-owned `source_refresh` automation rows:
 - `inputs.ingest_mode`: `manual_request` only for GitHub, Linear, selected-page Notion, Slack access-metadata, Calendar, or meeting-metadata execution.
 - The `source_refresh` schema rejects `manual_request` for Briefs, Knowledge, and Operations until a matching worker-backed execution adapter exists; keep those rows `metadata_only`.
 - `inputs.project_id`: required for bounded project refresh.
-- `inputs.repo_full_name`, `max_repos`, `max_bindings`, `max_pages`, `max_conversations`, `calendar_user_id`, `calendar_window_days`, `max_events`, `circleback_window_days`, and `max_meetings`: set to the smallest safe scope.
+- `inputs.repo_full_name`, `max_repos`, `max_bindings`, `max_pages`, `max_conversations`, `calendar_user_id`, `calendar_window_days`, `max_events`, `circleback_window_days`, `max_meetings`, and optional `meeting_participant_domains`: set to the smallest safe scope.
 - Calendar source refresh requires an explicit `calendar_user_id`, uses a recent bounded window only, and does not expose a full-history switch through Slack or web controls. `calendar_user_id="me"` is intentionally rejected for Neura-owned scheduled rows because the worker uses a process-scoped Graph credential.
 - The Calendar source-refresh preflight verifies row and schedule readiness. It does not prove the worker credential; record separate Infisical/Railway evidence that `OUTLOOK_GRAPH_ACCESS_TOKEN` is synced to `neura-worker` before enabling Calendar execution.
-- Meeting source refresh uses a recent bounded meeting window only and enqueues sanitized meeting metadata through Neura's existing meeting materializer. The process-scoped meeting MCP token defines the upstream org-wide access boundary for this slice; add a profile/domain filter before enabling narrower user/team-scoped meeting imports. It does not persist raw meeting notes, full transcripts, or action-item bodies in this slice. Record separate Infisical/Railway evidence that the meeting MCP token is synced to `neura-worker` before enabling meeting execution.
+- Meeting source refresh uses a recent bounded meeting window only and enqueues sanitized meeting metadata through Neura's existing meeting materializer. The process-scoped meeting MCP token defines the upstream org-wide access boundary, so set `meeting_participant_domains` to the approved company or team email domains before enabling narrower user/team-scoped meeting imports. The worker validates the domain allowlist before creating the meeting client, filters by attendee/organizer domain before enqueueing ingest events, and records only `meeting_participant_domain_count` plus scoped content metadata in processed results. It does not persist raw meeting notes, full transcripts, action-item bodies, or the configured domain values in result evidence. Record separate Infisical/Railway evidence that the meeting MCP token is synced to `neura-worker` before enabling meeting execution.
 
 Before enabling mutable source refresh, require each planned source in the read-only preflight:
 
@@ -411,7 +418,7 @@ Expected source-refresh behavior:
 - Notion refresh requires selected page ids and encrypted project token resolution.
 - Slack refresh discovers bounded conversation access metadata only. It does not request message history, transcripts, or thread data, and it does not persist or surface channel ids, channel names, or message text.
 - Calendar refresh requires explicit Microsoft Graph user scope, a bounded recent window, and a bounded maximum event count.
-- Meeting refresh requires a bounded recent window and maximum meeting count, then persists only sanitized org-token-scoped meeting metadata: title, timing, attendees, lifecycle, source link, and content-presence/count metadata.
+- Meeting refresh requires a bounded recent window and maximum meeting count, can be narrowed by `meeting_participant_domains`, then persists only sanitized scoped meeting metadata: title, timing, attendees, lifecycle, source link, and content-presence/count metadata.
 - Briefs, knowledge, and operations can be represented in source coverage and schedule ownership, but their `source_refresh` rows must stay `metadata_only` until a matching worker-backed execution adapter supports that source.
 
 Verify queueing:
@@ -482,7 +489,7 @@ Before handoff, create exactly one explicit Neura execution automation row for t
 - Valid bounded source-refresh inputs.
 - `ingest_mode="manual_request"` only when the worker should perform a bounded refresh.
 - For Calendar targets, include explicit `calendar_user_id`, `calendar_window_days`, and `max_events`; use the smallest recent window that proves the schedule, and verify `OUTLOOK_GRAPH_ACCESS_TOKEN` is synced to `neura-worker` before handoff.
-- For meeting targets, include `circleback_window_days` and `max_meetings`; use the smallest recent window that proves the schedule, and verify the meeting MCP token is synced to `neura-worker` before handoff.
+- For meeting targets, include `circleback_window_days`, `max_meetings`, and `meeting_participant_domains` when the import should be company/team-scoped; use the smallest recent window that proves the schedule, and verify the meeting MCP token is synced to `neura-worker` before handoff.
 
 Enable handoff:
 
