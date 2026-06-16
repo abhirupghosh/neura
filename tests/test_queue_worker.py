@@ -203,9 +203,12 @@ class FakeSourceRefreshProcessorResult:
     synced_comments = 3
     synced_issues = 4
     synced_pages = 5
+    synced_conversations = 6
 
 
 class FakeSourceRefreshProcessor:
+    instances: list[FakeSourceRefreshProcessor] = []
+
     def __init__(
         self,
         repo: object,
@@ -219,6 +222,7 @@ class FakeSourceRefreshProcessor:
         linear_issue_repo: object | None = None,
         linear_state_repo: object | None = None,
         linear_team_repo: object | None = None,
+        slack_client: object | None = None,
     ) -> None:
         self.repo = repo
         self.tenant_id = tenant_id
@@ -230,6 +234,8 @@ class FakeSourceRefreshProcessor:
         self.linear_issue_repo = linear_issue_repo
         self.linear_state_repo = linear_state_repo
         self.linear_team_repo = linear_team_repo
+        self.slack_client = slack_client
+        self.instances.append(self)
 
     async def process_once(self) -> FakeSourceRefreshProcessorResult:
         return FakeSourceRefreshProcessorResult()
@@ -271,7 +277,9 @@ class TestProcessSourceRefreshRequests:
             "github_pr_repo": object(),
             "github_pr_comment_repo": object(),
             "project_integration_repo": object(),
+            "slack_client": object(),
         }
+        FakeSourceRefreshProcessor.instances = []
         with (
             patch("neura.queue.worker.get_settings", return_value=settings),
             patch(
@@ -286,6 +294,7 @@ class TestProcessSourceRefreshRequests:
                 max_retries=4,
             )
 
+        assert FakeSourceRefreshProcessor.instances[0].slack_client is ctx["slack_client"]
         assert result == {
             "status": "processed",
             "leased": 1,
@@ -296,7 +305,40 @@ class TestProcessSourceRefreshRequests:
             "synced_comments": 3,
             "synced_issues": 4,
             "synced_pages": 5,
+            "synced_conversations": 6,
         }
+
+    async def test_processes_with_slack_bot_token_client(self) -> None:
+        settings = Settings(
+            _env_file=None,
+            GITHUB_WEBHOOK_SECRET="test-secret",
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_SOURCE_REFRESH_ENABLED=True,
+            SLACK_BOT_TOKEN="xoxb-test-token",
+        )
+        repo = object()
+        ctx = {
+            "ingest_event_repo": repo,
+            "github_pr_repo": object(),
+            "github_pr_comment_repo": object(),
+            "project_integration_repo": object(),
+        }
+        slack_client = object()
+        FakeSourceRefreshProcessor.instances = []
+        with (
+            patch("neura.queue.worker.get_settings", return_value=settings),
+            patch("neura.slack.client.SlackClient", return_value=slack_client) as slack_cls,
+            patch(
+                "neura.queue.worker.SourceRefreshRequestProcessor",
+                FakeSourceRefreshProcessor,
+            ),
+        ):
+            result = await process_source_refresh_requests(ctx)
+
+        slack_cls.assert_called_once_with(token="xoxb-test-token")
+        assert ctx["slack_client"] is slack_client
+        assert FakeSourceRefreshProcessor.instances[0].slack_client is slack_client
+        assert result["synced_conversations"] == 6
 
 
 # ------------------------------------------------------------------

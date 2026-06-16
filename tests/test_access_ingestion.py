@@ -140,6 +140,24 @@ async def test_slack_access_discovery_reports_dm_group_and_joined_channels() -> 
     summary = await SlackAccessDiscoveryRunner(FakeSlackClient()).run_once()
 
     assert summary.conversations_seen == 4
-    assert [item["id"] for item in summary.ingestible_conversations] == ["C1", "D1", "G1"]
-    assert summary.ingestible_conversations[1]["is_im"] is True
-    assert summary.ingestible_conversations[2]["is_mpim"] is True
+    assert summary.ingestible_conversations == 3
+    assert summary.ingestible_conversation_types == {
+        "direct": 1,
+        "multi_party": 1,
+        "public_channel": 1,
+    }
+    assert summary.truncated is False
+    assert "C1" not in str(summary.to_dict())
+    assert "joined" not in str(summary.to_dict())
+
+
+@pytest.mark.asyncio
+async def test_slack_access_discovery_honors_conversation_cap() -> None:
+    client = FakeSlackClient()
+    summary = await SlackAccessDiscoveryRunner(client).run_once(max_conversations=1)
+
+    assert summary.conversations_seen == 1
+    assert summary.ingestible_conversations == 1
+    assert summary.ingestible_conversation_types == {"public_channel": 1}
+    assert summary.truncated is True
+    assert client.calls == 1

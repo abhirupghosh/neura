@@ -255,6 +255,21 @@ class _FakeNotionRunner:
         )
 
 
+class _FakeSlackClient:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def conversations_list(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(dict(kwargs))
+        return {
+            "channels": [
+                {"id": "C1", "name": "general", "is_member": True},
+                {"id": "C2", "name": "secret-channel", "is_member": False},
+            ],
+            "response_metadata": {"next_cursor": "next"},
+        }
+
+
 def _event(
     *,
     project_id: str | None = "project-1",
@@ -337,6 +352,27 @@ def _notion_event(
     )
 
 
+def _slack_event(*, max_conversations: int = 100) -> IngestEventRecord:
+    request = {
+        "source_key": "slack",
+        "managed_schedule_key": "slack-refresh",
+        "max_conversations": max_conversations,
+        "requested_at": "2026-06-16T10:00:00Z",
+    }
+    return IngestEventRecord(
+        id=10,
+        tenant_id="platform",
+        source="slack",
+        source_event_id="slack:manual_refresh_request:run-1:slack",
+        source_ref="neura:source_refresh:slack",
+        event_type="manual_refresh_request",
+        idempotency_key="slack:manual_refresh_request:run-1:slack",
+        payload={"request": request},
+        provenance={"adapter": "source_refresh", "data_classification": "metadata_only"},
+        status="manual_processing",
+    )
+
+
 async def test_processor_syncs_bounded_github_repo() -> None:
     store = _FakeStore([_event()])
     integration_repo = _FakeIntegrationRepo(["owner-a/repo", "owner-b/other"])
@@ -364,6 +400,7 @@ async def test_processor_syncs_bounded_github_repo() -> None:
         {"tenant_id": "platform", "worker_id": "worker-1", "source": "github", "limit": 5},
         {"tenant_id": "platform", "worker_id": "worker-1", "source": "linear", "limit": 5},
         {"tenant_id": "platform", "worker_id": "worker-1", "source": "notion", "limit": 5},
+        {"tenant_id": "platform", "worker_id": "worker-1", "source": "slack", "limit": 5},
     ]
     assert integration_repo.calls == [{"project_id": "project-1", "integration_type": "github"}]
     assert _FakeSync.calls == [
@@ -391,6 +428,100 @@ async def test_processor_syncs_bounded_github_repo() -> None:
         "data_classification": "metadata_only",
     }
     assert store.failed == []
+
+
+async def test_processor_discovers_bounded_slack_conversation_access() -> None:
+    store = _FakeStore([_slack_event(max_conversations=2)])
+    slack_client = _FakeSlackClient()
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=_FakeIntegrationRepo(),
+        slack_client=slack_client,
+        sources=("slack",),
+        worker_id="worker-1",
+    )
+
+    result = await processor.process_once()
+
+    assert store.leases == [
+        {"tenant_id": "platform", "worker_id": "worker-1", "source": "slack", "limit": 5}
+    ]
+    assert slack_client.calls == [
+        {
+            "types": "public_channel,private_channel,im,mpim",
+            "exclude_archived": True,
+            "limit": 2,
+        }
+    ]
+    assert result.leased == 1
+    assert result.processed == 1
+    assert result.failed == 0
+    assert result.synced_conversations == 1
+    assert store.processed[0]["result"] == {
+        "status": "processed",
+        "source": "slack",
+        "event_type": "manual_refresh_request",
+        "conversations_seen": 2,
+        "ingestible_conversations": 1,
+        "synced_conversations": 1,
+        "max_conversations": 2,
+        "truncated": True,
+        "content_scope": "conversation_access_metadata",
+        "data_classification": "metadata_only",
+    }
+    assert "C1" not in str(store.processed[0]["result"])
+    assert "secret-channel" not in str(store.processed[0]["result"])
+    assert store.failed == []
+
+
+async def test_processor_retries_slack_refresh_when_client_is_missing() -> None:
+    store = _FakeStore([_slack_event()])
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=_FakeIntegrationRepo(),
+        slack_client=None,
+        sources=("slack",),
+        max_retries=4,
+    )
+
+    result = await processor.process_once()
+
+    assert result.failed == 1
+    assert result.processed == 0
+    assert store.processed == []
+    assert store.failed[0]["max_retries"] == 4
+    assert store.failed[0]["error_message"] == "Slack access is not configured"
+    assert store.failed[0]["result"] == {
+        "status": "failed",
+        "source": "slack",
+        "event_type": "manual_refresh_request",
+        "error_type": "SourceRefreshRequestError",
+    }
+
+
+async def test_processor_rejects_unbounded_slack_refresh_before_api_call() -> None:
+    store = _FakeStore([_slack_event(max_conversations=1001)])
+    slack_client = _FakeSlackClient()
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=_FakeIntegrationRepo(),
+        slack_client=slack_client,
+        sources=("slack",),
+    )
+
+    result = await processor.process_once()
+
+    assert result.failed == 1
+    assert result.processed == 0
+    assert slack_client.calls == []
+    assert store.processed == []
+    assert "max_conversations" in store.failed[0]["error_message"]
 
 
 async def test_processor_retries_github_repo_level_sync_abort() -> None:

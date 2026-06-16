@@ -79,7 +79,7 @@ It includes:
 - Neura-native Slack control for status, sources, memory readiness, activity, review queue, schedules, and source refresh.
 - Memory query readiness through Neura's existing MCP client seam and encrypted credential store.
 - Source-refresh controls for Neura-owned automation rows.
-- Bounded manual source refresh for GitHub, Linear, and selected-page Notion through the source-refresh worker.
+- Bounded manual source refresh for GitHub, Linear, selected-page Notion, and Slack access metadata through the source-refresh worker.
 - Adoption-candidate schedules migrating into Neura-owned automation rows.
 - Schedule execution handoff from hidden adoption markers to explicit runnable Neura execution rows.
 - Data-residency boundaries for files, structured records, indexes, citations, audit state, and provider-neutral product surfaces.
@@ -288,16 +288,17 @@ Create or verify Neura-owned `source_refresh` automation rows:
 - `kind`: `source_refresh`
 - `kind_version`: `1`
 - `inputs.source_key` or `inputs.source_keys`: explicit Neura source key.
-- `inputs.ingest_mode`: `manual_request` only for GitHub, Linear, or selected-page Notion execution.
+- `inputs.ingest_mode`: `manual_request` only for GitHub, Linear, selected-page Notion, or Slack access-metadata execution.
 - `inputs.project_id`: required for bounded project refresh.
-- `inputs.repo_full_name`, `max_repos`, `max_bindings`, and `max_pages`: set to the smallest safe scope.
+- `inputs.repo_full_name`, `max_repos`, `max_bindings`, `max_pages`, and `max_conversations`: set to the smallest safe scope.
 
 Expected source-refresh behavior:
 
 - GitHub refresh requires explicit project scope and bounded repo fanout.
 - Linear refresh requires explicit project scope and rejects team-only bindings.
 - Notion refresh requires selected page ids and encrypted project token resolution.
-- Slack, calendar, meetings, briefs, knowledge, and operations can be represented in source coverage and schedule ownership, but do not use the current manual source-refresh worker unless a matching Neura execution row explicitly supports that source.
+- Slack refresh discovers bounded conversation access metadata only. It does not request message history, transcripts, or thread data, and it does not persist or surface channel ids, channel names, or message text.
+- Calendar, meetings, briefs, knowledge, and operations can be represented in source coverage and schedule ownership, but do not use the current manual source-refresh worker unless a matching Neura execution row explicitly supports that source.
 
 Verify queueing:
 

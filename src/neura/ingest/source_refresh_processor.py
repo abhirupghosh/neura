@@ -21,12 +21,15 @@ from neura.projects.integrations import (
     list_linear_integrations,
     parse_integration_config,
 )
+from neura.slack.ingestion import SlackAccessDiscoveryRunner
 
 logger = structlog.get_logger(__name__)
 
 _MAX_REPOS_CAP = 10
 _DEFAULT_NOTION_PAGES_LIMIT = 25
 _MAX_NOTION_PAGES_CAP = 100
+_DEFAULT_SLACK_CONVERSATIONS_LIMIT = 100
+_MAX_SLACK_CONVERSATIONS_CAP = 1000
 
 
 class SourceRefreshRequestStore(Protocol):
@@ -70,6 +73,7 @@ class SourceRefreshRequestProcessorResult:
     synced_comments: int = 0
     synced_issues: int = 0
     synced_pages: int = 0
+    synced_conversations: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -91,6 +95,11 @@ class _NotionManualRefreshScope:
     project_id: str
     max_bindings: int
     max_pages: int
+
+
+@dataclass(frozen=True)
+class _SlackManualRefreshScope:
+    max_conversations: int
 
 
 @dataclass(frozen=True)
@@ -127,7 +136,9 @@ class SourceRefreshRequestProcessor:
         linear_sync_cls: type[Any] | None = None,
         notion_client_factory: Callable[..., Any] | None = None,
         notion_runner_cls: type[Any] | None = None,
-        sources: tuple[str, ...] = ("github", "linear", "notion"),
+        slack_client: Any | None = None,
+        slack_runner_cls: type[Any] | None = None,
+        sources: tuple[str, ...] = ("github", "linear", "notion", "slack"),
     ) -> None:
         self._store = store
         self._github_pr_repo = github_pr_repo
@@ -146,6 +157,8 @@ class SourceRefreshRequestProcessor:
         self._linear_sync_cls = linear_sync_cls
         self._notion_client_factory = notion_client_factory or _new_scoped_notion_client
         self._notion_runner_cls = notion_runner_cls or NotionIngestionRunner
+        self._slack_client = slack_client
+        self._slack_runner_cls = slack_runner_cls or SlackAccessDiscoveryRunner
         self._sources = tuple(dict.fromkeys(sources))
 
     async def process_once(self) -> SourceRefreshRequestProcessorResult:
@@ -167,6 +180,7 @@ class SourceRefreshRequestProcessor:
         synced_comments = 0
         synced_issues = 0
         synced_pages = 0
+        synced_conversations = 0
         errors: list[str] = []
         for event in events:
             try:
@@ -178,6 +192,7 @@ class SourceRefreshRequestProcessor:
                 synced_comments += int(result.get("synced_comments") or 0)
                 synced_issues += int(result.get("synced_issues") or 0)
                 synced_pages += int(result.get("synced_pages") or 0)
+                synced_conversations += int(result.get("synced_conversations") or 0)
             except Exception as exc:  # noqa: BLE001 - keep processing other requests
                 failed += 1
                 safe_error = _safe_error(exc)
@@ -210,6 +225,7 @@ class SourceRefreshRequestProcessor:
             synced_comments=synced_comments,
             synced_issues=synced_issues,
             synced_pages=synced_pages,
+            synced_conversations=synced_conversations,
             errors=errors,
         )
 
@@ -220,6 +236,8 @@ class SourceRefreshRequestProcessor:
             return await self._process_linear_request(event)
         if event.source == "notion":
             return await self._process_notion_request(event)
+        if event.source == "slack":
+            return await self._process_slack_request(event)
         raise SourceRefreshRequestError("unsupported manual source-refresh source")
 
     async def _process_github_request(self, event: IngestEventRecord) -> dict[str, Any]:
@@ -398,6 +416,27 @@ class SourceRefreshRequestProcessor:
             "data_classification": "selected_source_content",
         }
 
+    async def _process_slack_request(self, event: IngestEventRecord) -> dict[str, Any]:
+        scope = _slack_scope_from_event(event)
+        if self._slack_client is None:
+            raise SourceRefreshRequestError("Slack access is not configured")
+
+        runner = self._slack_runner_cls(self._slack_client)
+        summary = await runner.run_once(max_conversations=scope.max_conversations)
+        ingestible_count = int(getattr(summary, "ingestible_conversations", 0) or 0)
+        return {
+            "status": "processed",
+            "source": "slack",
+            "event_type": event.event_type,
+            "conversations_seen": int(getattr(summary, "conversations_seen", 0) or 0),
+            "ingestible_conversations": ingestible_count,
+            "synced_conversations": ingestible_count,
+            "max_conversations": scope.max_conversations,
+            "truncated": bool(getattr(summary, "truncated", False)),
+            "content_scope": "conversation_access_metadata",
+            "data_classification": "metadata_only",
+        }
+
 
 async def _resolve_github_client_for_repo(owner_login: str) -> Any | None:
     from neura.github.app_auth import resolve_github_client_for_repo
@@ -518,6 +557,31 @@ def _notion_scope_from_event(event: IngestEventRecord) -> _NotionManualRefreshSc
         max_bindings=max_bindings,
         max_pages=max_pages,
     )
+
+
+def _slack_scope_from_event(event: IngestEventRecord) -> _SlackManualRefreshScope:
+    if event.source != "slack" or event.event_type != "manual_refresh_request":
+        raise SourceRefreshRequestError("unsupported manual source-refresh event")
+    request = event.payload.get("request")
+    if not isinstance(request, dict):
+        raise SourceRefreshRequestError("manual source-refresh request payload missing")
+    if request.get("source_key") != "slack":
+        raise SourceRefreshRequestError("manual source-refresh source mismatch")
+
+    max_conversations_raw = request.get(
+        "max_conversations",
+        _DEFAULT_SLACK_CONVERSATIONS_LIMIT,
+    )
+    try:
+        max_conversations = int(max_conversations_raw)
+    except (TypeError, ValueError) as exc:
+        raise SourceRefreshRequestError(
+            "manual Slack refresh max_conversations is invalid"
+        ) from exc
+    if max_conversations < 1 or max_conversations > _MAX_SLACK_CONVERSATIONS_CAP:
+        raise SourceRefreshRequestError("manual Slack refresh max_conversations is out of range")
+
+    return _SlackManualRefreshScope(max_conversations=max_conversations)
 
 
 async def _list_notion_manual_refresh_bindings(

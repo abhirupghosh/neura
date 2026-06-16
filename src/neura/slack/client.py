@@ -123,6 +123,11 @@ class SlackClient:
         channel_id = channel.get("id")
         return str(channel_id) if channel_id else None
 
+    async def conversations_list(self, **kwargs: Any) -> dict[str, Any]:
+        """List Slack conversations visible to the bot token."""
+        response = await self._client.conversations_list(**kwargs)
+        return response.data  # type: ignore[return-value]
+
     async def add_reaction(
         self,
         channel: str,

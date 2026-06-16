@@ -54,6 +54,7 @@ def test_source_refresh_inputs_require_safe_explicit_sources() -> None:
         max_repos=2,
         max_bindings=3,
         max_pages=40,
+        max_conversations=50,
     )
 
     assert inputs.source_key == "notion"
@@ -64,6 +65,7 @@ def test_source_refresh_inputs_require_safe_explicit_sources() -> None:
     assert inputs.max_repos == 2
     assert inputs.max_bindings == 3
     assert inputs.max_pages == 40
+    assert inputs.max_conversations == 50
 
     with pytest.raises(ValidationError, match="at least one source key is required"):
         SourceRefreshInputs()
@@ -79,6 +81,9 @@ def test_source_refresh_inputs_require_safe_explicit_sources() -> None:
 
     with pytest.raises(ValidationError):
         SourceRefreshInputs(source_key="notion", max_pages=101)
+
+    with pytest.raises(ValidationError):
+        SourceRefreshInputs(source_key="slack", max_conversations=1001)
 
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         SourceRefreshInputs(
@@ -127,12 +132,13 @@ async def test_source_refresh_manual_request_enqueues_supported_metadata_only_ev
     chat = _RecordingChat()
     repo = _FakeIngestRepository()
     inputs = SourceRefreshInputs(
-        source_keys=["github", "linear", "notion"],
+        source_keys=["github", "linear", "notion", "slack"],
         managed_schedule_key="github-pr-comment-ingest",
         ingest_mode="manual_request",
         project_id="project-1",
         repo_full_name="abhirupghosh/neura",
         max_bindings=2,
+        max_conversations=25,
     )
     ctx = SimpleNamespace(
         automation_id="auto-github-refresh",
@@ -144,25 +150,31 @@ async def test_source_refresh_manual_request_enqueues_supported_metadata_only_ev
 
     brief = await SourceRefresh().run(ctx)  # type: ignore[arg-type]
 
-    assert len(repo.events) == 3
+    assert len(repo.events) == 4
     github_event = repo.events[0]
     linear_event = repo.events[1]
     notion_event = repo.events[2]
+    slack_event = repo.events[3]
     assert github_event.source == "github"
     assert linear_event.source == "linear"
     assert notion_event.source == "notion"
+    assert slack_event.source == "slack"
     assert github_event.event_type == "manual_refresh_request"
     assert linear_event.event_type == "manual_refresh_request"
     assert notion_event.event_type == "manual_refresh_request"
+    assert slack_event.event_type == "manual_refresh_request"
     assert github_event.status == "manual_request"
     assert linear_event.status == "manual_request"
     assert notion_event.status == "manual_request"
+    assert slack_event.status == "manual_request"
     assert github_event.source_event_id == "github:manual_refresh_request:run-github-refresh:github"
     assert linear_event.source_event_id == "linear:manual_refresh_request:run-github-refresh:linear"
     assert notion_event.source_event_id == "notion:manual_refresh_request:run-github-refresh:notion"
+    assert slack_event.source_event_id == "slack:manual_refresh_request:run-github-refresh:slack"
     assert github_event.source_ref == "neura:source_refresh:github"
     assert linear_event.source_ref == "neura:source_refresh:linear"
     assert notion_event.source_ref == "neura:source_refresh:notion"
+    assert slack_event.source_ref == "neura:source_refresh:slack"
     assert github_event.payload == {
         "normalized_event": {
             "source": "github",
@@ -201,6 +213,13 @@ async def test_source_refresh_manual_request_enqueues_supported_metadata_only_ev
         "max_pages": 25,
         "requested_at": notion_event.payload["request"]["requested_at"],
     }
+    assert slack_event.payload["request"] == {
+        "source_key": "slack",
+        "managed_schedule_key": "github-pr-comment-ingest",
+        "project_id": "project-1",
+        "max_conversations": 25,
+        "requested_at": slack_event.payload["request"]["requested_at"],
+    }
     assert github_event.provenance == {
         "adapter": "source_refresh",
         "source_key": "github",
@@ -226,18 +245,25 @@ async def test_source_refresh_manual_request_enqueues_supported_metadata_only_ev
     assert notion_event.provenance["max_pages"] == 25
     assert "repo_full_name" not in notion_event.provenance
     assert "max_repos" not in notion_event.provenance
+    assert slack_event.provenance["source_key"] == "slack"
+    assert slack_event.provenance["source_ref"] == "neura:source_refresh:slack"
+    assert slack_event.provenance["max_conversations"] == 25
+    assert "repo_full_name" not in slack_event.provenance
+    assert "max_repos" not in slack_event.provenance
+    assert "max_bindings" not in slack_event.provenance
+    assert "max_pages" not in slack_event.provenance
     assert brief.model_dump(mode="json") == {
         "blocks": [
             {
                 "type": "source_refresh.status",
-                "source_keys": ["github", "linear", "notion"],
-                "source_labels": ["GitHub", "Linear", "Notion"],
+                "source_keys": ["github", "linear", "notion", "slack"],
+                "source_labels": ["GitHub", "Linear", "Notion", "Slack"],
                 "managed_schedule_key": "github-pr-comment-ingest",
                 "execution_state": "accepted",
                 "source_fetch_started": False,
                 "ingest_request_recorded": True,
-                "ingest_request_count": 3,
-                "ingest_request_source_keys": ["github", "linear", "notion"],
+                "ingest_request_count": 4,
+                "ingest_request_source_keys": ["github", "linear", "notion", "slack"],
                 "persisted_payload": "metadata_only",
             }
         ]
@@ -269,7 +295,16 @@ async def test_source_refresh_manual_request_enqueues_supported_metadata_only_ev
         },
         "error": None,
     }
-    assert chat.tool_results[3]["call_id"] == "source_refresh.accepted"
+    assert chat.tool_results[3] == {
+        "call_id": "source_refresh.slack.ingest_request",
+        "result": {
+            "source_key": "slack",
+            "event_type": "manual_refresh_request",
+            "recorded": True,
+        },
+        "error": None,
+    }
+    assert chat.tool_results[4]["call_id"] == "source_refresh.accepted"
 
 
 async def test_source_refresh_manual_request_degrades_without_ingest_repository() -> None:

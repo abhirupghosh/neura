@@ -111,6 +111,12 @@ class SourceRefreshInputs(BaseModel):
         ge=1,
         le=100,
     )
+    max_conversations: int = Field(
+        default=100,
+        description="Maximum Slack conversations a manual access refresh may inspect.",
+        ge=1,
+        le=1000,
+    )
 
     @model_validator(mode="after")
     def validate_refresh_contract(self) -> Self:
@@ -217,7 +223,7 @@ async def _record_ingest_requests(
 
     recorded: list[SourceRefreshSourceKey] = []
     for source_key in source_keys:
-        if source_key not in {"github", "linear", "notion"}:
+        if source_key not in {"github", "linear", "notion", "slack"}:
             continue
         event = _manual_ingest_request_event(ctx, inputs, source_key)
         try:
@@ -295,6 +301,9 @@ def _manual_ingest_request_event(
         if source_key == "notion":
             request_payload["max_pages"] = inputs.max_pages
             provenance["max_pages"] = inputs.max_pages
+    elif source_key == "slack":
+        request_payload["max_conversations"] = inputs.max_conversations
+        provenance["max_conversations"] = inputs.max_conversations
     payload = {
         "normalized_event": {
             "source": source_key,

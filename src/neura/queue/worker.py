@@ -223,6 +223,7 @@ async def process_source_refresh_requests(
         linear_issue_repo=source_refresh_repos.get("linear_issue_repo"),
         linear_state_repo=source_refresh_repos.get("linear_workflow_state_repo"),
         linear_team_repo=source_refresh_repos.get("linear_team_repo"),
+        slack_client=_get_source_refresh_slack_client(ctx, settings),
     )
     result = await processor.process_once()
     return {
@@ -235,7 +236,23 @@ async def process_source_refresh_requests(
         "synced_comments": result.synced_comments,
         "synced_issues": result.synced_issues,
         "synced_pages": result.synced_pages,
+        "synced_conversations": result.synced_conversations,
     }
+
+
+def _get_source_refresh_slack_client(ctx: dict[str, Any], settings: Any) -> Any | None:
+    slack_client = ctx.get("slack_client")
+    if slack_client is not None:
+        return slack_client
+    bot_token = str(getattr(settings, "SLACK_BOT_TOKEN", "") or "").strip()
+    if not bot_token:
+        return None
+
+    from neura.slack.client import SlackClient
+
+    slack_client = SlackClient(token=bot_token)
+    ctx["slack_client"] = slack_client
+    return slack_client
 
 
 def _get_source_refresh_repos(ctx: dict[str, Any]) -> dict[str, Any] | None:
