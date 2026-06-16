@@ -36,6 +36,7 @@ SourceRefreshSourceKey = Literal[
 _SAFE_MANAGED_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,119}$")
 _SAFE_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$")
 _SAFE_REPO_FULL_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_SAFE_CALENDAR_USER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:+-]{0,199}$")
 _SOURCE_LABELS: dict[str, str] = {
     "github": "GitHub",
     "linear": "Linear",
@@ -117,6 +118,23 @@ class SourceRefreshInputs(BaseModel):
         ge=1,
         le=1000,
     )
+    calendar_user_id: str | None = Field(
+        default=None,
+        description="Microsoft Graph user id for bounded calendar refresh.",
+        max_length=200,
+    )
+    calendar_window_days: int = Field(
+        default=90,
+        description="Maximum recent calendar window for refresh requests.",
+        ge=1,
+        le=365,
+    )
+    max_events: int = Field(
+        default=100,
+        description="Maximum calendar events a refresh request may enqueue.",
+        ge=1,
+        le=1000,
+    )
 
     @model_validator(mode="after")
     def validate_refresh_contract(self) -> Self:
@@ -137,6 +155,16 @@ class SourceRefreshInputs(BaseModel):
             if not _SAFE_REPO_FULL_NAME_RE.fullmatch(repo_full_name):
                 raise ValueError("repo_full_name must be in owner/repo form")
             self.repo_full_name = repo_full_name
+        if self.calendar_user_id is not None:
+            calendar_user_id = self.calendar_user_id.strip()
+            if not _SAFE_CALENDAR_USER_ID_RE.fullmatch(calendar_user_id):
+                raise ValueError("calendar_user_id must be a safe Microsoft Graph user id")
+            self.calendar_user_id = calendar_user_id
+        if "calendar" in _effective_source_keys(self):
+            if not self.calendar_user_id:
+                raise ValueError("calendar refresh requires calendar_user_id")
+            if self.calendar_user_id.lower() == "me":
+                raise ValueError("calendar_user_id must be an explicit Microsoft Graph user id")
         return self
 
 
@@ -223,7 +251,7 @@ async def _record_ingest_requests(
 
     recorded: list[SourceRefreshSourceKey] = []
     for source_key in source_keys:
-        if source_key not in {"github", "linear", "notion", "slack"}:
+        if source_key not in {"github", "linear", "notion", "slack", "calendar"}:
             continue
         event = _manual_ingest_request_event(ctx, inputs, source_key)
         try:
@@ -304,6 +332,13 @@ def _manual_ingest_request_event(
     elif source_key == "slack":
         request_payload["max_conversations"] = inputs.max_conversations
         provenance["max_conversations"] = inputs.max_conversations
+    elif source_key == "calendar":
+        request_payload["calendar_user_id"] = inputs.calendar_user_id
+        request_payload["calendar_window_days"] = inputs.calendar_window_days
+        request_payload["max_events"] = inputs.max_events
+        provenance["calendar_user_id"] = inputs.calendar_user_id
+        provenance["calendar_window_days"] = inputs.calendar_window_days
+        provenance["max_events"] = inputs.max_events
     payload = {
         "normalized_event": {
             "source": source_key,

@@ -55,6 +55,9 @@ def test_source_refresh_inputs_require_safe_explicit_sources() -> None:
         max_bindings=3,
         max_pages=40,
         max_conversations=50,
+        calendar_user_id="calendar-user@abhirupghosh.com",
+        calendar_window_days=30,
+        max_events=80,
     )
 
     assert inputs.source_key == "notion"
@@ -66,6 +69,9 @@ def test_source_refresh_inputs_require_safe_explicit_sources() -> None:
     assert inputs.max_bindings == 3
     assert inputs.max_pages == 40
     assert inputs.max_conversations == 50
+    assert inputs.calendar_user_id == "calendar-user@abhirupghosh.com"
+    assert inputs.calendar_window_days == 30
+    assert inputs.max_events == 80
 
     with pytest.raises(ValidationError, match="at least one source key is required"):
         SourceRefreshInputs()
@@ -84,6 +90,24 @@ def test_source_refresh_inputs_require_safe_explicit_sources() -> None:
 
     with pytest.raises(ValidationError):
         SourceRefreshInputs(source_key="slack", max_conversations=1001)
+
+    with pytest.raises(ValidationError, match="safe Microsoft Graph user id"):
+        SourceRefreshInputs(source_key="calendar", calendar_user_id="users/private")
+
+    with pytest.raises(ValidationError, match="requires calendar_user_id"):
+        SourceRefreshInputs(source_key="calendar")
+
+    with pytest.raises(ValidationError, match="explicit Microsoft Graph user id"):
+        SourceRefreshInputs(
+            source_key="calendar",
+            calendar_user_id="me",
+        )
+
+    with pytest.raises(ValidationError):
+        SourceRefreshInputs(source_key="calendar", calendar_window_days=366)
+
+    with pytest.raises(ValidationError):
+        SourceRefreshInputs(source_key="calendar", max_events=1001)
 
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         SourceRefreshInputs(
@@ -305,6 +329,69 @@ async def test_source_refresh_manual_request_enqueues_supported_metadata_only_ev
         "error": None,
     }
     assert chat.tool_results[4]["call_id"] == "source_refresh.accepted"
+
+
+async def test_source_refresh_manual_request_enqueues_calendar_event_scope() -> None:
+    chat = _RecordingChat()
+    repo = _FakeIngestRepository()
+    inputs = SourceRefreshInputs(
+        source_key="calendar",
+        managed_schedule_key="calendar-refresh",
+        ingest_mode="manual_request",
+        calendar_user_id="calendar-user@abhirupghosh.com",
+        calendar_window_days=14,
+        max_events=20,
+    )
+    ctx = SimpleNamespace(
+        automation_id="auto-calendar-refresh",
+        automation_run_id="run-calendar-refresh",
+        inputs=inputs,
+        chat=chat,
+        db_pool=repo,
+    )
+
+    brief = await SourceRefresh().run(ctx)  # type: ignore[arg-type]
+
+    assert len(repo.events) == 1
+    event = repo.events[0]
+    assert event.source == "calendar"
+    assert event.event_type == "manual_refresh_request"
+    assert event.source_event_id == "calendar:manual_refresh_request:run-calendar-refresh:calendar"
+    assert event.source_ref == "neura:source_refresh:calendar"
+    assert event.payload["request"] == {
+        "source_key": "calendar",
+        "managed_schedule_key": "calendar-refresh",
+        "project_id": None,
+        "calendar_user_id": "calendar-user@abhirupghosh.com",
+        "calendar_window_days": 14,
+        "max_events": 20,
+        "requested_at": event.payload["request"]["requested_at"],
+    }
+    assert event.provenance == {
+        "adapter": "source_refresh",
+        "source_key": "calendar",
+        "source_event_id": "calendar:manual_refresh_request:run-calendar-refresh:calendar",
+        "source_ref": "neura:source_refresh:calendar",
+        "automation_kind": "source_refresh",
+        "automation_id": "auto-calendar-refresh",
+        "automation_run_id": "run-calendar-refresh",
+        "managed_schedule_key": "calendar-refresh",
+        "project_id": None,
+        "calendar_user_id": "calendar-user@abhirupghosh.com",
+        "calendar_window_days": 14,
+        "max_events": 20,
+        "data_classification": "metadata_only",
+    }
+    assert brief.model_dump(mode="json")["blocks"][0]["ingest_request_source_keys"] == ["calendar"]
+    assert chat.tool_results[0] == {
+        "call_id": "source_refresh.calendar.ingest_request",
+        "result": {
+            "source_key": "calendar",
+            "event_type": "manual_refresh_request",
+            "recorded": True,
+        },
+        "error": None,
+    }
 
 
 async def test_source_refresh_manual_request_degrades_without_ingest_repository() -> None:

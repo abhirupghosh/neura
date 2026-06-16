@@ -3936,6 +3936,10 @@ async def test_execute_source_refresh_queues_calendar_refresh(
                 "inputs": {
                     "source_key": "calendar",
                     "refresh_source": True,
+                    "ingest_mode": "manual_request",
+                    "calendar_user_id": "calendar-user@abhirupghosh.com",
+                    "calendar_window_days": 14,
+                    "max_events": 100,
                 },
             }
         ]
@@ -3964,6 +3968,7 @@ async def test_execute_source_refresh_queues_calendar_refresh(
 
     assert result.success is True
     assert run_repo.created[0]["automation_id"] == "auto-calendar-refresh"
+    assert run_repo.created[0]["inputs_resolved"]["calendar_user_id"] == "calendar-user@abhirupghosh.com"
     assert queue_manager.enqueued == ["run-123"]
     text = slack_client.post_message.await_args.kwargs["text"]
     assert "Calendar refresh queued." in text

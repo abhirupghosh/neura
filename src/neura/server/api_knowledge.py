@@ -308,6 +308,7 @@ class SourceRefreshResponse(BaseModel):
         "not_found",
         "not_authorized",
         "ambiguous",
+        "needs_review",
         "unavailable",
     ]
     source_key: Literal[

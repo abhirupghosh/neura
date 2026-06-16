@@ -237,6 +237,7 @@ async def process_source_refresh_requests(
         "synced_issues": result.synced_issues,
         "synced_pages": result.synced_pages,
         "synced_conversations": result.synced_conversations,
+        "synced_calendar_events": result.synced_calendar_events,
     }
 
 

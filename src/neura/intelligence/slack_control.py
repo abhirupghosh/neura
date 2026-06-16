@@ -740,6 +740,10 @@ def render_source_refresh_response(result: SourceRefreshResult) -> str:
             f"- More than one {source_label} refresh automation matched; "
             "tighten the Neura schedule/source mapping before retrying."
         )
+    elif result.status == "needs_review":
+        lines.append(
+            f"- {source_label} refresh needs bounded configuration review before it can run."
+        )
     else:
         lines.append("- Source refresh is temporarily unavailable.")
     lines.extend(
@@ -1623,6 +1627,7 @@ def _source_refresh_result_summary(result: SourceRefreshResult) -> str:
         "not_found": "no configured refresh automation found",
         "not_authorized": "not authorized",
         "ambiguous": "multiple refresh automations matched",
+        "needs_review": "bounded configuration review required",
         "unavailable": "temporarily unavailable",
     }
     return labels.get(result.status, "temporarily unavailable")

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import socket
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -15,6 +17,10 @@ from neura.errors import CredentialDecryptionError
 from neura.ingest.models import IngestEventRecord
 from neura.notion.crypto import decrypt_token as decrypt_notion_token
 from neura.notion.ingestion import NotionIngestionRunner, ScopedNotionPageClient
+from neura.outlook.calendar_backfill import (
+    OutlookCalendarBackfillRunner,
+    OutlookCalendarBackfillWindow,
+)
 from neura.projects.integrations import (
     NotionIntegrationConfig,
     list_github_integrations,
@@ -30,6 +36,7 @@ _DEFAULT_NOTION_PAGES_LIMIT = 25
 _MAX_NOTION_PAGES_CAP = 100
 _DEFAULT_SLACK_CONVERSATIONS_LIMIT = 100
 _MAX_SLACK_CONVERSATIONS_CAP = 1000
+_SAFE_CALENDAR_USER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:+-]{0,199}$")
 
 
 class SourceRefreshRequestStore(Protocol):
@@ -74,6 +81,7 @@ class SourceRefreshRequestProcessorResult:
     synced_issues: int = 0
     synced_pages: int = 0
     synced_conversations: int = 0
+    synced_calendar_events: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -100,6 +108,13 @@ class _NotionManualRefreshScope:
 @dataclass(frozen=True)
 class _SlackManualRefreshScope:
     max_conversations: int
+
+
+@dataclass(frozen=True)
+class _CalendarManualRefreshScope:
+    calendar_user_id: str
+    calendar_window_days: int
+    max_events: int
 
 
 @dataclass(frozen=True)
@@ -138,7 +153,9 @@ class SourceRefreshRequestProcessor:
         notion_runner_cls: type[Any] | None = None,
         slack_client: Any | None = None,
         slack_runner_cls: type[Any] | None = None,
-        sources: tuple[str, ...] = ("github", "linear", "notion", "slack"),
+        outlook_calendar_client_factory: Callable[[], Awaitable[Any]] | None = None,
+        outlook_calendar_runner_cls: type[Any] | None = None,
+        sources: tuple[str, ...] = ("github", "linear", "notion", "slack", "calendar"),
     ) -> None:
         self._store = store
         self._github_pr_repo = github_pr_repo
@@ -159,6 +176,12 @@ class SourceRefreshRequestProcessor:
         self._notion_runner_cls = notion_runner_cls or NotionIngestionRunner
         self._slack_client = slack_client
         self._slack_runner_cls = slack_runner_cls or SlackAccessDiscoveryRunner
+        self._outlook_calendar_client_factory = (
+            outlook_calendar_client_factory or _new_outlook_calendar_client
+        )
+        self._outlook_calendar_runner_cls = (
+            outlook_calendar_runner_cls or OutlookCalendarBackfillRunner
+        )
         self._sources = tuple(dict.fromkeys(sources))
 
     async def process_once(self) -> SourceRefreshRequestProcessorResult:
@@ -181,6 +204,7 @@ class SourceRefreshRequestProcessor:
         synced_issues = 0
         synced_pages = 0
         synced_conversations = 0
+        synced_calendar_events = 0
         errors: list[str] = []
         for event in events:
             try:
@@ -193,6 +217,7 @@ class SourceRefreshRequestProcessor:
                 synced_issues += int(result.get("synced_issues") or 0)
                 synced_pages += int(result.get("synced_pages") or 0)
                 synced_conversations += int(result.get("synced_conversations") or 0)
+                synced_calendar_events += int(result.get("synced_calendar_events") or 0)
             except Exception as exc:  # noqa: BLE001 - keep processing other requests
                 failed += 1
                 safe_error = _safe_error(exc)
@@ -226,6 +251,7 @@ class SourceRefreshRequestProcessor:
             synced_issues=synced_issues,
             synced_pages=synced_pages,
             synced_conversations=synced_conversations,
+            synced_calendar_events=synced_calendar_events,
             errors=errors,
         )
 
@@ -238,6 +264,8 @@ class SourceRefreshRequestProcessor:
             return await self._process_notion_request(event)
         if event.source == "slack":
             return await self._process_slack_request(event)
+        if event.source == "calendar":
+            return await self._process_calendar_request(event)
         raise SourceRefreshRequestError("unsupported manual source-refresh source")
 
     async def _process_github_request(self, event: IngestEventRecord) -> dict[str, Any]:
@@ -437,6 +465,44 @@ class SourceRefreshRequestProcessor:
             "data_classification": "metadata_only",
         }
 
+    async def _process_calendar_request(self, event: IngestEventRecord) -> dict[str, Any]:
+        scope = _calendar_scope_from_event(event)
+        client = await self._outlook_calendar_client_factory()
+        try:
+            runner = self._outlook_calendar_runner_cls(
+                client,
+                self._store,
+                tenant_id=event.tenant_id,
+            )
+            summary = await runner.run(
+                OutlookCalendarBackfillWindow(
+                    user_id=scope.calendar_user_id,
+                    window_days=scope.calendar_window_days,
+                ),
+                dry_run=False,
+                limit=scope.max_events,
+            )
+        finally:
+            aclose = getattr(client, "aclose", None)
+            if callable(aclose):
+                await aclose()
+
+        fetched_events = int(getattr(summary, "fetched_events", 0) or 0)
+        enqueued_events = int(getattr(summary, "enqueued_events", 0) or 0)
+        return {
+            "status": "processed",
+            "source": "calendar",
+            "event_type": event.event_type,
+            "calendar_user_id": scope.calendar_user_id,
+            "calendar_window_days": scope.calendar_window_days,
+            "max_events": scope.max_events,
+            "fetched_events": fetched_events,
+            "enqueued_events": enqueued_events,
+            "synced_calendar_events": enqueued_events,
+            "content_scope": "calendar_participants",
+            "data_classification": "selected_source_content",
+        }
+
 
 async def _resolve_github_client_for_repo(owner_login: str) -> Any | None:
     from neura.github.app_auth import resolve_github_client_for_repo
@@ -452,6 +518,15 @@ async def _new_linear_client() -> Any:
     if not api_key:
         raise SourceRefreshRequestError("Linear access is not configured")
     return LinearGraphQLClient(api_key, authorization_scheme="raw")
+
+
+async def _new_outlook_calendar_client() -> Any:
+    from neura.outlook.calendar_backfill import OutlookCalendarGraphBackfillClient
+
+    access_token = os.environ.get("OUTLOOK_GRAPH_ACCESS_TOKEN", "").strip()
+    if not access_token:
+        raise SourceRefreshRequestError("Calendar access is not configured")
+    return OutlookCalendarGraphBackfillClient(access_token=access_token)
 
 
 def _new_scoped_notion_client(
@@ -582,6 +657,50 @@ def _slack_scope_from_event(event: IngestEventRecord) -> _SlackManualRefreshScop
         raise SourceRefreshRequestError("manual Slack refresh max_conversations is out of range")
 
     return _SlackManualRefreshScope(max_conversations=max_conversations)
+
+
+def _calendar_scope_from_event(event: IngestEventRecord) -> _CalendarManualRefreshScope:
+    if event.source != "calendar" or event.event_type != "manual_refresh_request":
+        raise SourceRefreshRequestError("unsupported manual source-refresh event")
+    request = event.payload.get("request")
+    if not isinstance(request, dict):
+        raise SourceRefreshRequestError("manual source-refresh request payload missing")
+    if request.get("source_key") != "calendar":
+        raise SourceRefreshRequestError("manual source-refresh source mismatch")
+
+    calendar_user_id = str(request.get("calendar_user_id") or "").strip()
+    if not calendar_user_id:
+        raise SourceRefreshRequestError("manual Calendar refresh requires calendar_user_id")
+    if not _SAFE_CALENDAR_USER_ID_RE.fullmatch(calendar_user_id):
+        raise SourceRefreshRequestError("manual Calendar refresh user scope is invalid")
+    if calendar_user_id.lower() == "me":
+        raise SourceRefreshRequestError("manual Calendar refresh requires explicit user scope")
+
+    calendar_window_days_raw = request.get("calendar_window_days", 90)
+    try:
+        calendar_window_days = int(calendar_window_days_raw)
+    except (TypeError, ValueError) as exc:
+        raise SourceRefreshRequestError(
+            "manual Calendar refresh calendar_window_days is invalid"
+        ) from exc
+    if calendar_window_days < 1 or calendar_window_days > 365:
+        raise SourceRefreshRequestError(
+            "manual Calendar refresh calendar_window_days is out of range"
+        )
+
+    max_events_raw = request.get("max_events", 100)
+    try:
+        max_events = int(max_events_raw)
+    except (TypeError, ValueError) as exc:
+        raise SourceRefreshRequestError("manual Calendar refresh max_events is invalid") from exc
+    if max_events < 1 or max_events > 1000:
+        raise SourceRefreshRequestError("manual Calendar refresh max_events is out of range")
+
+    return _CalendarManualRefreshScope(
+        calendar_user_id=calendar_user_id,
+        calendar_window_days=calendar_window_days,
+        max_events=max_events,
+    )
 
 
 async def _list_notion_manual_refresh_bindings(

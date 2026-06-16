@@ -2836,7 +2836,14 @@ def test_knowledge_sources_reports_source_refresh_readiness_without_internal_lea
                     "kind_version": 1,
                     "name": "Calendar source refresh",
                     "paused": False,
-                    "inputs": {"source_key": "calendar", "refresh_source": True},
+                    "inputs": {
+                        "source_key": "calendar",
+                        "refresh_source": True,
+                        "ingest_mode": "manual_request",
+                        "calendar_user_id": "calendar-user@abhirupghosh.com",
+                        "calendar_window_days": 14,
+                        "max_events": 100,
+                    },
                 },
                 {
                     "id": "auto-linear-refresh-1",
@@ -2919,10 +2926,10 @@ def test_knowledge_sources_reports_source_refresh_readiness_without_internal_lea
         "key": "calendar",
         "status": "configured",
         "configured_count": 1,
-        "metadata_only_count": 1,
-        "manual_request_count": 0,
+        "metadata_only_count": 0,
+        "manual_request_count": 1,
         "needs_review_count": 0,
-        "detail": "One registered metadata-only source refresh row is ready.",
+        "detail": "One registered manual source refresh row is ready.",
     }
     assert readiness["linear"]["status"] == "ambiguous"
     assert readiness["linear"]["configured_count"] == 2
@@ -2946,6 +2953,51 @@ def test_knowledge_sources_reports_source_refresh_readiness_without_internal_lea
     )
     for term in forbidden:
         assert term not in response.text
+
+
+def test_knowledge_sources_calendar_manual_refresh_requires_user_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeAutomationRepo:
+        async def list(self, *, scope: str, paused: bool) -> list[dict]:
+            assert {"scope": scope, "paused": paused} == {"scope": "org", "paused": False}
+            return [
+                {
+                    "id": "auto-calendar-refresh",
+                    "scope": "org",
+                    "kind": "source_refresh",
+                    "kind_version": 1,
+                    "name": "Calendar source refresh",
+                    "paused": False,
+                    "inputs": {
+                        "source_key": "calendar",
+                        "refresh_source": True,
+                        "ingest_mode": "manual_request",
+                    },
+                }
+            ]
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace(automation_repo=FakeAutomationRepo())).get(
+        "/api/knowledge/sources",
+        headers=AUTH_HEADER,
+    )
+
+    assert response.status_code == 200
+    readiness = {item["key"]: item for item in response.json()["source_refresh"]}
+    assert readiness["calendar"] == {
+        "key": "calendar",
+        "status": "needs_review",
+        "configured_count": 0,
+        "metadata_only_count": 0,
+        "manual_request_count": 0,
+        "needs_review_count": 1,
+        "detail": "One or more source refresh rows need bounded configuration review.",
+    }
+    assert "auto-calendar-refresh" not in response.text
+    assert "calendar_user_id" not in response.text
 
 
 def test_knowledge_sources_excludes_activity_outside_recent_window(
@@ -3952,7 +4004,7 @@ def test_knowledge_source_refresh_rejects_invalid_source_refresh_target_without_
 
     assert response.status_code == 200
     assert response.json() == {
-        "status": "not_found",
+        "status": "needs_review",
         "source_key": "github",
         "enqueued": None,
     }
@@ -4040,7 +4092,7 @@ def test_knowledge_source_refresh_rejects_bad_source_refresh_version_without_per
 
     assert response.status_code == 200
     assert response.json() == {
-        "status": "not_found",
+        "status": "needs_review",
         "source_key": "github",
         "enqueued": None,
     }
@@ -4064,7 +4116,14 @@ def test_knowledge_source_refresh_queues_calendar_refresh(
                     "kind_version": 1,
                     "name": "Calendar refresh",
                     "paused": False,
-                    "inputs": {"source_key": "calendar", "refresh_source": True},
+                    "inputs": {
+                        "source_key": "calendar",
+                        "refresh_source": True,
+                        "ingest_mode": "manual_request",
+                        "calendar_user_id": "calendar-user@abhirupghosh.com",
+                        "calendar_window_days": 14,
+                        "max_events": 100,
+                    },
                 }
             ]
 
@@ -4079,6 +4138,8 @@ def test_knowledge_source_refresh_queues_calendar_refresh(
             assert automation_id == "auto-calendar-refresh"
             assert isinstance(scheduled_for, datetime)
             assert inputs_resolved["source_key"] == "calendar"
+            assert inputs_resolved["ingest_mode"] == "manual_request"
+            assert inputs_resolved["calendar_user_id"] == "calendar-user@abhirupghosh.com"
             return {"id": "run-calendar-refresh"}
 
     class FakeQueueManager:
@@ -4113,6 +4174,80 @@ def test_knowledge_source_refresh_queues_calendar_refresh(
     }
     assert "auto-calendar-refresh" not in response.text
     assert "run-calendar-refresh" not in response.text
+
+
+def test_knowledge_source_refresh_rejects_calendar_without_user_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeAutomationRepo:
+        async def list(self, *, scope: str, paused: bool) -> list[dict]:
+            assert {"scope": scope, "paused": paused} == {"scope": "org", "paused": False}
+            return [
+                {
+                    "id": "auto-calendar-refresh",
+                    "scope": "org",
+                    "kind": "source_refresh",
+                    "kind_version": 1,
+                    "name": "Calendar refresh",
+                    "paused": False,
+                    "inputs": {"source_key": "calendar", "refresh_source": True},
+                }
+            ]
+
+    class FakeAutomationRunRepo:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        async def create(
+            self,
+            *,
+            automation_id: str,
+            scheduled_for: datetime,
+            inputs_resolved: dict,
+        ) -> dict[str, str]:
+            self.calls.append(
+                {
+                    "automation_id": automation_id,
+                    "scheduled_for": scheduled_for,
+                    "inputs_resolved": inputs_resolved,
+                }
+            )
+            return {"id": "unexpected-run"}
+
+    class FakeQueueManager:
+        def __init__(self) -> None:
+            self.run_ids: list[str] = []
+
+        async def enqueue_automation_run(self, run_id: str) -> None:
+            self.run_ids.append(run_id)
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", "true")
+    get_settings.cache_clear()
+    run_repo = FakeAutomationRunRepo()
+    queue_manager = FakeQueueManager()
+    ctx = SimpleNamespace(
+        automation_repo=FakeAutomationRepo(),
+        automation_run_repo=run_repo,
+        queue_manager=queue_manager,
+    )
+
+    response = _client(ctx).post(
+        "/api/knowledge/sources/calendar/refresh",
+        headers=_signed_auth_headers("admin-1", role="admin"),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "needs_review",
+        "source_key": "calendar",
+        "enqueued": None,
+    }
+    assert run_repo.calls == []
+    assert queue_manager.run_ids == []
+    assert "auto-calendar-refresh" not in response.text
+    assert "calendar_user_id" not in response.text
 
 
 def test_knowledge_all_source_refresh_queues_admin_metadata_without_content_leak(

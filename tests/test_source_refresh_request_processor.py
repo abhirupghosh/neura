@@ -270,6 +270,35 @@ class _FakeSlackClient:
         }
 
 
+class _FakeCalendarClient:
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class _FakeCalendarRunner:
+    calls: list[dict[str, Any]] = []
+
+    def __init__(self, client: _FakeCalendarClient, repository: object, *, tenant_id: str) -> None:
+        self.client = client
+        self.repository = repository
+        self.tenant_id = tenant_id
+
+    async def run(self, window: object, *, dry_run: bool, limit: int) -> SimpleNamespace:
+        self.calls.append(
+            {
+                "tenant_id": self.tenant_id,
+                "user_id": window.user_id,
+                "window_days": window.window_days,
+                "dry_run": dry_run,
+                "limit": limit,
+            }
+        )
+        return SimpleNamespace(fetched_events=2, enqueued_events=2)
+
+
 def _event(
     *,
     project_id: str | None = "project-1",
@@ -373,6 +402,34 @@ def _slack_event(*, max_conversations: int = 100) -> IngestEventRecord:
     )
 
 
+def _calendar_event(
+    *,
+    calendar_user_id: str | None = "calendar-user@abhirupghosh.com",
+    calendar_window_days: int = 14,
+    max_events: int = 20,
+) -> IngestEventRecord:
+    request = {
+        "source_key": "calendar",
+        "managed_schedule_key": "calendar-refresh",
+        "calendar_user_id": calendar_user_id,
+        "calendar_window_days": calendar_window_days,
+        "max_events": max_events,
+        "requested_at": "2026-06-16T10:00:00Z",
+    }
+    return IngestEventRecord(
+        id=11,
+        tenant_id="platform",
+        source="calendar",
+        source_event_id="calendar:manual_refresh_request:run-1:calendar",
+        source_ref="neura:source_refresh:calendar",
+        event_type="manual_refresh_request",
+        idempotency_key="calendar:manual_refresh_request:run-1:calendar",
+        payload={"request": request},
+        provenance={"adapter": "source_refresh", "data_classification": "metadata_only"},
+        status="manual_processing",
+    )
+
+
 async def test_processor_syncs_bounded_github_repo() -> None:
     store = _FakeStore([_event()])
     integration_repo = _FakeIntegrationRepo(["owner-a/repo", "owner-b/other"])
@@ -401,6 +458,7 @@ async def test_processor_syncs_bounded_github_repo() -> None:
         {"tenant_id": "platform", "worker_id": "worker-1", "source": "linear", "limit": 5},
         {"tenant_id": "platform", "worker_id": "worker-1", "source": "notion", "limit": 5},
         {"tenant_id": "platform", "worker_id": "worker-1", "source": "slack", "limit": 5},
+        {"tenant_id": "platform", "worker_id": "worker-1", "source": "calendar", "limit": 5},
     ]
     assert integration_repo.calls == [{"project_id": "project-1", "integration_type": "github"}]
     assert _FakeSync.calls == [
@@ -415,6 +473,7 @@ async def test_processor_syncs_bounded_github_repo() -> None:
     assert result.synced_comments == 3
     assert result.synced_issues == 0
     assert result.synced_pages == 0
+    assert result.synced_calendar_events == 0
     assert store.processed[0]["result"] == {
         "status": "processed",
         "source": "github",
@@ -428,6 +487,173 @@ async def test_processor_syncs_bounded_github_repo() -> None:
         "data_classification": "metadata_only",
     }
     assert store.failed == []
+
+
+async def test_processor_syncs_bounded_calendar_events() -> None:
+    store = _FakeStore([_calendar_event()])
+    calendar_client = _FakeCalendarClient()
+    _FakeCalendarRunner.calls = []
+
+    async def new_calendar_client() -> _FakeCalendarClient:
+        return calendar_client
+
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=_FakeIntegrationRepo(),
+        outlook_calendar_client_factory=new_calendar_client,
+        outlook_calendar_runner_cls=_FakeCalendarRunner,
+        sources=("calendar",),
+        worker_id="worker-1",
+    )
+
+    result = await processor.process_once()
+
+    assert store.leases == [
+        {"tenant_id": "platform", "worker_id": "worker-1", "source": "calendar", "limit": 5}
+    ]
+    assert _FakeCalendarRunner.calls == [
+        {
+            "tenant_id": "platform",
+            "user_id": "calendar-user@abhirupghosh.com",
+            "window_days": 14,
+            "dry_run": False,
+            "limit": 20,
+        }
+    ]
+    assert calendar_client.closed is True
+    assert result.leased == 1
+    assert result.processed == 1
+    assert result.failed == 0
+    assert result.synced_calendar_events == 2
+    assert store.processed[0]["result"] == {
+        "status": "processed",
+        "source": "calendar",
+        "event_type": "manual_refresh_request",
+        "calendar_user_id": "calendar-user@abhirupghosh.com",
+        "calendar_window_days": 14,
+        "max_events": 20,
+        "fetched_events": 2,
+        "enqueued_events": 2,
+        "synced_calendar_events": 2,
+        "content_scope": "calendar_participants",
+        "data_classification": "selected_source_content",
+    }
+    assert "event_ids" not in store.processed[0]["result"]
+    assert store.failed == []
+
+
+async def test_processor_rejects_calendar_refresh_without_user_scope() -> None:
+    store = _FakeStore([_calendar_event(calendar_user_id=None)])
+    calendar_clients_created = 0
+
+    async def new_calendar_client() -> _FakeCalendarClient:
+        nonlocal calendar_clients_created
+        calendar_clients_created += 1
+        return _FakeCalendarClient()
+
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=_FakeIntegrationRepo(),
+        outlook_calendar_client_factory=new_calendar_client,
+        outlook_calendar_runner_cls=_FakeCalendarRunner,
+        sources=("calendar",),
+    )
+
+    result = await processor.process_once()
+
+    assert result.failed == 1
+    assert result.processed == 0
+    assert calendar_clients_created == 0
+    assert store.processed == []
+    assert "calendar_user_id" in store.failed[0]["error_message"]
+
+
+async def test_processor_rejects_invalid_calendar_user_scope_before_graph_call() -> None:
+    store = _FakeStore([_calendar_event(calendar_user_id="users/private")])
+    calendar_clients_created = 0
+
+    async def new_calendar_client() -> _FakeCalendarClient:
+        nonlocal calendar_clients_created
+        calendar_clients_created += 1
+        return _FakeCalendarClient()
+
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=_FakeIntegrationRepo(),
+        outlook_calendar_client_factory=new_calendar_client,
+        outlook_calendar_runner_cls=_FakeCalendarRunner,
+        sources=("calendar",),
+    )
+
+    result = await processor.process_once()
+
+    assert result.failed == 1
+    assert result.processed == 0
+    assert calendar_clients_created == 0
+    assert store.processed == []
+    assert "user scope" in store.failed[0]["error_message"]
+
+
+async def test_processor_rejects_calendar_me_scope_before_graph_call() -> None:
+    store = _FakeStore([_calendar_event(calendar_user_id="me")])
+    calendar_clients_created = 0
+
+    async def new_calendar_client() -> _FakeCalendarClient:
+        nonlocal calendar_clients_created
+        calendar_clients_created += 1
+        return _FakeCalendarClient()
+
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=_FakeIntegrationRepo(),
+        outlook_calendar_client_factory=new_calendar_client,
+        outlook_calendar_runner_cls=_FakeCalendarRunner,
+        sources=("calendar",),
+    )
+
+    result = await processor.process_once()
+
+    assert result.failed == 1
+    assert result.processed == 0
+    assert calendar_clients_created == 0
+    assert store.processed == []
+    assert "explicit user scope" in store.failed[0]["error_message"]
+
+
+async def test_processor_rejects_unbounded_calendar_refresh_before_graph_call() -> None:
+    store = _FakeStore([_calendar_event(max_events=1001)])
+    calendar_clients_created = 0
+
+    async def new_calendar_client() -> _FakeCalendarClient:
+        nonlocal calendar_clients_created
+        calendar_clients_created += 1
+        return _FakeCalendarClient()
+
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=_FakeIntegrationRepo(),
+        outlook_calendar_client_factory=new_calendar_client,
+        outlook_calendar_runner_cls=_FakeCalendarRunner,
+        sources=("calendar",),
+    )
+
+    result = await processor.process_once()
+
+    assert result.failed == 1
+    assert result.processed == 0
+    assert calendar_clients_created == 0
+    assert store.processed == []
+    assert "max_events" in store.failed[0]["error_message"]
 
 
 async def test_processor_discovers_bounded_slack_conversation_access() -> None:

@@ -29,6 +29,7 @@ SourceRefreshStatus = Literal[
     "not_found",
     "not_authorized",
     "ambiguous",
+    "needs_review",
     "unavailable",
 ]
 SourceRefreshReadinessStatus = Literal[
@@ -190,11 +191,15 @@ async def execute_source_refresh(
         if isinstance(row, dict) and _matches_source_refresh(row, request.source_key)
     ]
     if not matches:
+        if _source_refresh_rows_need_review(rows, request.source_key):
+            return _result("needs_review", request)
         return _result("not_found", request)
     if len(matches) > 1:
         return _result("ambiguous", request)
 
     automation = matches[0]
+    if not _source_refresh_row_is_runnable(automation, request.source_key):
+        return _result("needs_review", request)
     return await _queue_source_refresh_run(context=context, request=request, automation=automation)
 
 
@@ -273,9 +278,14 @@ async def execute_all_source_refreshes(
         )
         matches = matches_by_source[source_key]
         if not matches:
-            results[source_key] = _result("not_found", source_request)
+            if _source_refresh_rows_need_review(rows, source_key):
+                results[source_key] = _result("needs_review", source_request)
+            else:
+                results[source_key] = _result("not_found", source_request)
         elif len(matches) > 1 or str(matches[0].get("id") or "") in blocked_automation_ids:
             results[source_key] = _result("ambiguous", source_request)
+        elif not _source_refresh_row_is_runnable(matches[0], source_key):
+            results[source_key] = _result("needs_review", source_request)
         else:
             selected[source_key] = matches[0]
 
@@ -492,11 +502,36 @@ def _manual_request_scope_is_supported(
     inputs: SourceRefreshInputs,
     source_key: SourceRefreshKey,
 ) -> bool:
+    if source_key == "calendar":
+        return bool(inputs.calendar_user_id) and inputs.calendar_user_id.lower() != "me"
     if inputs.ingest_mode != "manual_request":
         return True
     if source_key in {"github", "linear", "notion"}:
         return bool(inputs.project_id)
     return source_key == "slack"
+
+
+def _source_refresh_row_is_runnable(
+    row: dict[str, Any],
+    source_key: SourceRefreshKey,
+) -> bool:
+    try:
+        inputs = SourceRefreshInputs.model_validate(row.get("inputs"))
+    except ValidationError:
+        return False
+    return _manual_request_scope_is_supported(inputs, source_key)
+
+
+def _source_refresh_rows_need_review(
+    rows: list[Any],
+    source_key: SourceRefreshKey,
+) -> bool:
+    return any(
+        isinstance(row, dict)
+        and str(row.get("kind") or "") == "source_refresh"
+        and _invalid_source_refresh_row_mentions(row, source_key)
+        for row in rows
+    )
 
 
 def _explicit_source_candidates(value: Any) -> set[str] | None:

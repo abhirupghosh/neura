@@ -78,6 +78,13 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: '289'
+- date: '2026-06-16'
+  author: codex
+  change_type: updated
+  summary: Added bounded Calendar source-refresh activation guidance through the worker-backed manual request path.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 order: 108
 summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
 source_paths:
@@ -125,19 +132,21 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
 <h2 id="residency">Data Residency</h2>
 <p>Approved adoption candidates migrate into Neura-owned automation rows. Large files and artifacts may live in Neura-hosted S3; structured records, metadata, indexes, citations, audit state, and smaller normalized content may live in Neura databases. Secrets stay encrypted, provenance and retention policy apply, and product surfaces remain provider-neutral.</p>
 <h2 id="source-refresh">Source Refresh</h2>
-<p>Enable <code>AUTOMATIONS_ENABLED</code> and <code>NEURA_SLACK_SOURCE_REFRESH_ENABLED</code> only after explicit <code>source_refresh</code> automation rows exist. GitHub, Linear, selected-page Notion, and Slack access metadata can enqueue bounded manual requests through the worker. Slack refresh does not request message history, transcripts, or thread data, and it does not persist or surface channel ids, channel names, or message text. Other source areas need explicit execution support before they should be run through this path.</p>
+<p>Enable <code>AUTOMATIONS_ENABLED</code> and <code>NEURA_SLACK_SOURCE_REFRESH_ENABLED</code> only after explicit <code>source_refresh</code> automation rows exist. GitHub, Linear, selected-page Notion, Slack access metadata, and Calendar events can enqueue bounded manual requests through the worker. Calendar refresh uses an explicit Microsoft Graph user scope, recent bounded window, and maximum event count; it rejects <code>me</code> for scheduled worker-backed rows and does not expose a full-history switch through Slack or web controls. Before enabling Calendar execution, record separate Infisical/Railway evidence that <code>OUTLOOK_GRAPH_ACCESS_TOKEN</code> is synced to <code>neura-worker</code>. Slack refresh does not request message history, transcripts, or thread data, and it does not persist or surface channel ids, channel names, or message text. Other source areas need explicit execution support before they should be run through this path.</p>
 <pre><code>NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
   uv run python scripts/check-unified-intelligence-readiness.py \
   --require schedules \
   --require-source-refresh github \
   --require-source-refresh linear \
   --require-source-refresh notion \
-  --require-source-refresh slack</code></pre>
+  --require-source-refresh slack \
+  --require-source-refresh calendar</code></pre>
 <p>The source-refresh preflight uses only read-only status, source, and schedule metadata. It does not enqueue refreshes. The <code>/api/knowledge/sources#source_refresh</code> readiness block verifies registered <code>source_refresh</code> kind/version rows and bounded manual-request posture without exposing raw automation ids, run ids, inputs, credentials, paths, or source contents. Keep source refresh disabled if a source is observed-only, adoption-pending, ambiguous, disabled, paused, missing ownership metadata, missing a registered source-refresh row, or marked needs-review.</p>
 <pre><code>/neura refresh source:github
 /neura refresh source:linear
 /neura refresh source:notion
-/neura refresh source:slack</code></pre>
+/neura refresh source:slack
+/neura refresh source:calendar</code></pre>
 <h2 id="schedules">Schedules</h2>
 <p>Approved adoption candidates migrate into Neura-owned automation rows. Adopted rows stay hidden, paused, and non-runnable until handoff validates exactly one execution target with matching schedule key, cron, and source coverage. Operators must check timezone against the approved source schedule before handoff.</p>
 <pre><code>NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
@@ -190,6 +199,7 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
   --require-source-refresh linear \
   --require-source-refresh notion \
   --require-source-refresh slack \
+  --require-source-refresh calendar \
   &gt; unified-intelligence-readiness.json</code></pre>
 <p>Store the JSON artifact in the rollout evidence location. Do not commit production evidence files, and do not paste the bearer token or shell command history into the packet.</p>
 <h2 id="verify">Verification</h2>

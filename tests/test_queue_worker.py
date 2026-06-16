@@ -204,6 +204,7 @@ class FakeSourceRefreshProcessorResult:
     synced_issues = 4
     synced_pages = 5
     synced_conversations = 6
+    synced_calendar_events = 7
 
 
 class FakeSourceRefreshProcessor:
@@ -306,6 +307,7 @@ class TestProcessSourceRefreshRequests:
             "synced_issues": 4,
             "synced_pages": 5,
             "synced_conversations": 6,
+            "synced_calendar_events": 7,
         }
 
     async def test_processes_with_slack_bot_token_client(self) -> None:
