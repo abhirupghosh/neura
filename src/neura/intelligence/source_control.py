@@ -7,6 +7,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from pydantic import ValidationError
+
+from neura.automations.kinds.source_refresh import SourceRefreshInputs
 from neura.intelligence.source_aliases import normalize_source_key
 
 SourceRefreshKey = Literal[
@@ -299,6 +302,8 @@ async def _queue_source_refresh_run(
 
 
 def _matches_source_refresh(row: dict[str, Any], source_key: SourceRefreshKey) -> bool:
+    if not _valid_source_refresh_row(row):
+        return False
     inputs = row.get("inputs")
     haystack = _row_haystack(row)
     explicit_sources = _explicit_source_candidates(inputs)
@@ -308,6 +313,19 @@ def _matches_source_refresh(row: dict[str, Any], source_key: SourceRefreshKey) -
         source_matches = source_key in explicit_sources
     refresh_matches = _explicit_refresh_match(inputs) or _contains_refresh_term(haystack)
     return source_matches and refresh_matches
+
+
+def _valid_source_refresh_row(row: dict[str, Any]) -> bool:
+    if str(row.get("kind") or "") != "source_refresh":
+        return True
+    inputs = row.get("inputs")
+    if not isinstance(inputs, dict):
+        return False
+    try:
+        SourceRefreshInputs.model_validate(inputs)
+    except ValidationError:
+        return False
+    return True
 
 
 def _explicit_source_candidates(value: Any) -> set[str] | None:

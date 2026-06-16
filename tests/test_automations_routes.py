@@ -14,6 +14,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from neura.automations import KIND_REGISTRY
 from neura.automations.kinds.github_ship_brief import GitHubShipBrief
+from neura.automations.kinds.source_refresh import SourceRefresh
 from neura.config import get_settings
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 from neura.server.api_automations import automations_router
@@ -113,6 +114,8 @@ def _ensure_canary_registered():
     """
     if ("github_ship_brief", 1) not in KIND_REGISTRY:
         KIND_REGISTRY[("github_ship_brief", 1)] = GitHubShipBrief
+    if ("source_refresh", 1) not in KIND_REGISTRY:
+        KIND_REGISTRY[("source_refresh", 1)] = SourceRefresh
     yield
 
 
@@ -733,6 +736,27 @@ class TestKindIntrospection:
             },
         )
         assert create.status_code == 400
+
+    def test_source_refresh_kind_is_public_execution_target(self) -> None:
+        client = _client(
+            automation_repo=AsyncMock(),
+            run_repo=AsyncMock(),
+            queue_manager=AsyncMock(),
+            user=_U(role="admin"),
+        )
+
+        kinds = client.get("/api/automations/_kinds")
+        assert kinds.status_code == 200
+        assert {"name": "source_refresh", "version": 1} in kinds.json()["kinds"]
+
+        defaults = client.get("/api/automations/_defaults/source_refresh/1")
+        assert defaults.status_code == 200
+        body = defaults.json()
+        assert body["kind"] == "source_refresh"
+        assert body["default_tool_grants"]["mcp_servers"] == []
+        assert body["default_tool_grants"]["dollar_cap"] == 0.0
+        managed_key_schema = body["inputs_schema"]["properties"]["managed_schedule_key"]
+        assert {"maxLength": 120, "type": "string"} in managed_key_schema["anyOf"]
 
     def test_list_kinds_not_shadowed_by_dynamic_route(self) -> None:
         """``/_kinds`` must reach the introspection endpoint, not the

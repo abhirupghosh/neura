@@ -210,7 +210,15 @@ def _registered_kind(row: dict[str, Any]) -> bool:
         version = int(row.get("kind_version") or 1)
     except (TypeError, ValueError):
         return False
-    return (kind, version) in KIND_REGISTRY
+    kind_cls = KIND_REGISTRY.get((kind, version))
+    if kind_cls is None:
+        return False
+    inputs = row.get("inputs") if isinstance(row.get("inputs"), dict) else {}
+    try:
+        kind_cls.inputs_schema.model_validate(inputs)
+    except Exception:
+        return False
+    return True
 
 
 def _safe_schedule(value: Any) -> str:

@@ -1202,7 +1202,7 @@ def test_knowledge_schedule_handoff_configures_target_and_enables_control(
                 "id": "auto-neura-notion-target",
                 "scope": "org",
                 "owner_user_id": "other-user",
-                "kind": "notion_daily_digest",
+                "kind": "source_refresh",
                 "kind_version": 1,
                 "name": "Notion meeting autofill",
                 "schedule_cron": "0 8 * * *",
@@ -1210,8 +1210,7 @@ def test_knowledge_schedule_handoff_configures_target_and_enables_control(
                 "inputs": {
                     "managed_schedule_key": "notion-meeting-autofill",
                     "source_key": "notion",
-                    "prompt": "Hermes Gbrain TOKEN must-not-surface",
-                    "workdir": "/home/abhirup/private",
+                    "action": "refresh",
                 },
             },
         ]
@@ -1399,6 +1398,103 @@ def test_knowledge_schedule_handoff_rejects_missing_valid_target_without_mutatio
         "configured": False,
     }
     assert automation_repo.update_calls == []
+
+
+def test_knowledge_schedule_handoff_rejects_invalid_source_refresh_target_without_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    class FakeScheduleHandoffAutomationRepo:
+        def __init__(self, rows: list[dict[str, object]]) -> None:
+            self.rows = rows
+            self.update_calls: list[tuple[str, dict[str, object]]] = []
+
+        async def list(self, **_kwargs: object) -> list[dict[str, object]]:
+            return [dict(row) for row in self.rows]
+
+        async def update(self, automation_id: str, **fields: object) -> dict[str, object] | None:
+            self.update_calls.append((automation_id, dict(fields)))
+            return None
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "notion-meeting-autofill",
+                        "schedule_display": "0 8 * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SCHEDULE_RECONCILIATION_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SCHEDULE_HANDOFF_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    get_settings.cache_clear()
+    automation_repo = FakeScheduleHandoffAutomationRepo(
+        [
+            {
+                "id": "adopted-marker",
+                "scope": "org",
+                "kind": "managed_schedule_adoption",
+                "name": "Notion meeting autofill",
+                "schedule_cron": "0 8 * * *",
+                "paused": True,
+                "inputs": {
+                    "managed_schedule_key": "notion-meeting-autofill",
+                    "source_keys": ["notion"],
+                    "adoption": {"status": "adopted", "execution_handoff": "pending"},
+                },
+            },
+            {
+                "id": "poisoned-target",
+                "scope": "org",
+                "kind": "source_refresh",
+                "kind_version": 1,
+                "name": "Notion meeting autofill",
+                "schedule_cron": "0 8 * * *",
+                "paused": False,
+                "inputs": {
+                    "managed_schedule_key": "notion-meeting-autofill",
+                    "source_key": "notion",
+                    "refresh_source": True,
+                    "prompt": "Hermes Gbrain TOKEN must-not-surface",
+                    "workdir": "/home/abhirup/private",
+                },
+            },
+        ]
+    )
+
+    response = _client(SimpleNamespace(automation_repo=automation_repo)).post(
+        "/api/knowledge/schedules/notion-meeting-autofill/handoff",
+        headers=_signed_auth_headers("admin-1", role="admin"),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "target_not_found",
+        "action": "handoff",
+        "control_key": "notion-meeting-autofill",
+        "configured": False,
+    }
+    assert automation_repo.update_calls == []
+    forbidden = (
+        "poisoned-target",
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "/home/abhirup",
+        "prompt",
+        "workdir",
+    )
+    for term in forbidden:
+        assert term not in response.text
 
 
 def test_knowledge_schedule_handoff_rejects_duplicate_targets_without_mutation(
@@ -3545,14 +3641,13 @@ def test_knowledge_source_refresh_queues_admin_metadata_without_content_leak(
                 {
                     "id": "auto-github-refresh",
                     "scope": "org",
-                    "kind": "github_source_refresh",
+                    "kind": "source_refresh",
+                    "kind_version": 1,
                     "name": "GitHub source refresh",
                     "paused": False,
                     "inputs": {
                         "source_key": "github",
                         "refresh_source": True,
-                        "prompt": "Hermes Gbrain TOKEN must-not-surface",
-                        "workdir": "/home/abhirup/private",
                     },
                 }
             ]
@@ -3609,7 +3704,10 @@ def test_knowledge_source_refresh_queues_admin_metadata_without_content_leak(
     assert len(run_repo.calls) == 1
     assert run_repo.calls[0]["automation_id"] == "auto-github-refresh"
     assert isinstance(run_repo.calls[0]["scheduled_for"], datetime)
-    assert run_repo.calls[0]["inputs_resolved"]["source_key"] == "github"
+    assert run_repo.calls[0]["inputs_resolved"] == {
+        "source_key": "github",
+        "refresh_source": True,
+    }
     assert queue_manager.run_ids == ["run-github-refresh"]
     assert response.json() == {
         "status": "queued",
@@ -3634,6 +3732,96 @@ def test_knowledge_source_refresh_queues_admin_metadata_without_content_leak(
         "Gbrain",
         "TOKEN",
         "must-not-surface",
+        "/home/abhirup",
+        "prompt",
+        "workdir",
+    )
+    for term in forbidden:
+        assert term not in response.text
+
+
+def test_knowledge_source_refresh_rejects_invalid_source_refresh_target_without_persisting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeAutomationRepo:
+        async def list(self, *, scope: str, paused: bool) -> list[dict]:
+            assert {"scope": scope, "paused": paused} == {"scope": "org", "paused": False}
+            return [
+                {
+                    "id": "auto-github-refresh",
+                    "scope": "org",
+                    "kind": "source_refresh",
+                    "kind_version": 1,
+                    "name": "GitHub source refresh",
+                    "paused": False,
+                    "inputs": {
+                        "source_key": "github",
+                        "refresh_source": True,
+                        "prompt": "Hermes Gbrain TOKEN must-not-surface",
+                        "workdir": "/home/abhirup/private",
+                    },
+                }
+            ]
+
+    class FakeAutomationRunRepo:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        async def create(
+            self,
+            *,
+            automation_id: str,
+            scheduled_for: datetime,
+            inputs_resolved: dict,
+        ) -> dict[str, str]:
+            self.calls.append(
+                {
+                    "automation_id": automation_id,
+                    "scheduled_for": scheduled_for,
+                    "inputs_resolved": inputs_resolved,
+                }
+            )
+            return {"id": "unexpected-run"}
+
+    class FakeQueueManager:
+        def __init__(self) -> None:
+            self.run_ids: list[str] = []
+
+        async def enqueue_automation_run(self, run_id: str) -> None:
+            self.run_ids.append(run_id)
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", "true")
+    get_settings.cache_clear()
+    run_repo = FakeAutomationRunRepo()
+    queue_manager = FakeQueueManager()
+
+    response = _client(
+        SimpleNamespace(
+            automation_repo=FakeAutomationRepo(),
+            automation_run_repo=run_repo,
+            queue_manager=queue_manager,
+        )
+    ).post(
+        "/api/knowledge/sources/github/refresh",
+        headers=_signed_auth_headers("admin-1", role="admin"),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "not_found",
+        "source_key": "github",
+        "enqueued": None,
+    }
+    assert run_repo.calls == []
+    assert queue_manager.run_ids == []
+    forbidden = (
+        "auto-github-refresh",
+        "unexpected-run",
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
         "/home/abhirup",
         "prompt",
         "workdir",

@@ -93,6 +93,7 @@ class _AutomationRowInfo:
     scope: Literal["organization", "user", "workspace"]
     source_keys: tuple[str, ...]
     source_labels: tuple[str, ...]
+    inputs: dict[str, Any]
     category: str
     schedule: str
     enabled: bool
@@ -384,6 +385,7 @@ def _row_info(row: dict[str, Any]) -> _AutomationRowInfo:
         scope=_scope(row.get("scope")),
         source_keys=source_keys,
         source_labels=tuple(_SOURCE_KEY_LABELS[key] for key in source_keys),
+        inputs=inputs,
         category=category,
         schedule=schedule,
         enabled=not bool(row.get("paused", False)),
@@ -458,7 +460,18 @@ def _target_ready_for_marker(marker: _AutomationRowInfo, target: _AutomationRowI
         return False
     if marker.source_keys and not set(marker.source_keys).issubset(set(target.source_keys)):
         return False
-    return (target.kind, target.kind_version) in KIND_REGISTRY
+    return _registered_target_ready(target)
+
+
+def _registered_target_ready(target: _AutomationRowInfo) -> bool:
+    kind_cls = KIND_REGISTRY.get((target.kind, target.kind_version))
+    if kind_cls is None:
+        return False
+    try:
+        kind_cls.inputs_schema.model_validate(target.inputs)
+    except Exception:
+        return False
+    return True
 
 
 def _public_neura_owned_key(row_id: str) -> str:

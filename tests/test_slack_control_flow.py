@@ -4550,10 +4550,10 @@ async def test_execute_all_source_refresh_deduplicates_shared_source_automation(
                 "scope": "org",
                 "kind": "source_refresh",
                 "name": "Daily source refresh",
+                "description": "must-not-surface",
                 "inputs": {
                     "source_keys": ["github", "linear", "notion", "slack"],
-                    "source_refresh": True,
-                    "prompt": "must-not-surface",
+                    "refresh_source": True,
                 },
             }
         ]
@@ -4608,10 +4608,10 @@ async def test_execute_all_source_refresh_blocks_shared_job_when_any_source_is_a
                 "scope": "org",
                 "kind": "source_refresh",
                 "name": "Daily source refresh",
+                "description": "must-not-surface",
                 "inputs": {
                     "source_keys": ["github", "linear", "notion", "slack"],
-                    "source_refresh": True,
-                    "prompt": "must-not-surface",
+                    "refresh_source": True,
                 },
             },
             {
