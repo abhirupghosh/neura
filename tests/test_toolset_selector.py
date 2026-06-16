@@ -10,6 +10,7 @@ import pytest
 import respx
 
 from neura.config import Settings, get_settings
+from neura.errors import CredentialDecryptionError
 from neura.mcp.toolset_selector import MCPToolsetSelector
 
 
@@ -132,15 +133,20 @@ async def test_project_notion_integration_uses_native_tools_and_project_token(
                 {
                     "project_id": "p1",
                     "integration_type": "notion",
+                    "notion_token_encrypted": "ciphertext",
                     "config": {
                         "workspace_id": "ws-123",
                         "workspace_name": "Neura",
-                        "notion_token": "project-secret",
                     },
                 }
             ]
         ),
         mcp_manager=FakeMCPManager(),
+    )
+
+    monkeypatch.setattr(
+        "neura.mcp.toolset_selector.decrypt_notion_token",
+        lambda ciphertext: "project-secret",
     )
 
     tools = await selector.select_for_project("p1", "u1")
@@ -223,6 +229,95 @@ async def test_notion_tools_require_token(monkeypatch: pytest.MonkeyPatch) -> No
     )
 
     assert await selector.select_for_project("p1", "u1") == []
+
+
+@pytest.mark.asyncio
+async def test_project_notion_decrypt_failure_does_not_use_org_wide_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "neura.mcp.toolset_selector.get_settings",
+        lambda: Settings(_env_file=None, NOTION_TOKEN="org-wide-token"),
+    )
+
+    def _raise_decrypt_failure(ciphertext: str) -> str:
+        raise CredentialDecryptionError("failed")
+
+    monkeypatch.setattr(
+        "neura.mcp.toolset_selector.decrypt_notion_token",
+        _raise_decrypt_failure,
+    )
+    selector = MCPToolsetSelector(
+        project_integration_repo=FakeIntegrationRepo(
+            [
+                {
+                    "project_id": "p1",
+                    "integration_type": "notion",
+                    "notion_token_encrypted": "bad-ciphertext",
+                    "config": {"workspace_id": "ws-123", "workspace_name": "Neura"},
+                }
+            ]
+        ),
+        mcp_manager=FakeMCPManager(),
+    )
+
+    tools = await selector.select_for_project("p1", "u1")
+
+    assert [tool.name for tool in tools] == []
+
+
+@pytest.mark.asyncio
+async def test_project_notion_binding_without_token_does_not_use_org_wide_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "neura.mcp.toolset_selector.get_settings",
+        lambda: Settings(_env_file=None, NOTION_TOKEN="org-wide-token"),
+    )
+    selector = MCPToolsetSelector(
+        project_integration_repo=FakeIntegrationRepo(
+            [
+                {
+                    "project_id": "p1",
+                    "integration_type": "notion",
+                    "config": {"workspace_id": "ws-123", "workspace_name": "Neura"},
+                }
+            ]
+        ),
+        mcp_manager=FakeMCPManager(),
+    )
+
+    tools = await selector.select_for_project("p1", "u1")
+
+    assert [tool.name for tool in tools] == []
+
+
+@pytest.mark.asyncio
+async def test_project_without_notion_binding_gets_org_wide_notion_tools(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "neura.mcp.toolset_selector.get_settings",
+        lambda: Settings(_env_file=None, NOTION_TOKEN="org-wide-token"),
+    )
+    selector = MCPToolsetSelector(
+        project_integration_repo=FakeIntegrationRepo(
+            [
+                {
+                    "project_id": "p1",
+                    "integration_type": "github",
+                    "config": {"repo_full_name": "owner/repo", "repo_id": 42},
+                }
+            ]
+        ),
+        mcp_manager=FakeMCPManager(),
+    )
+
+    tools = await selector.select_for_project("p1", "u1")
+    names = [tool.name for tool in tools]
+
+    assert "notion_query" in names
+    assert "notion_get_page" in names
 
 
 @pytest.mark.asyncio

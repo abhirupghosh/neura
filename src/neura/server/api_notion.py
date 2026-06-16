@@ -25,7 +25,9 @@ import structlog
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
+from neura.errors import CredentialDecryptionError
 from neura.notion.client import NotionClient, NotionError
+from neura.notion.crypto import decrypt_token as decrypt_notion_token
 from neura.notion.ingestion import NotionIngestionRunner, NotionRestIngestionClient
 from neura.projects.integrations import NotionIntegrationConfig, parse_integration_config
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
@@ -141,7 +143,17 @@ async def _load_notion_config(
         raise HTTPException(500, f"Notion integration config is invalid: {exc}") from exc
     if not isinstance(parsed, NotionIntegrationConfig):
         raise HTTPException(404, "Integration is not a Notion workspace")
-    return parsed
+    token_encrypted = row.get("notion_token_encrypted")
+    if token_encrypted:
+        try:
+            notion_token = decrypt_notion_token(str(token_encrypted))
+        except CredentialDecryptionError as exc:
+            raise HTTPException(503, "Notion integration credential is unavailable") from exc
+    else:
+        notion_token = parsed.notion_token
+    if not notion_token:
+        raise HTTPException(503, "Notion integration credential is unavailable")
+    return parsed.model_copy(update={"notion_token": notion_token})
 
 
 def _iso(value: Any) -> str | None:

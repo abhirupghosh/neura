@@ -15,12 +15,14 @@ class FakeDatabasePool:
         self.last_query: str = ""
         self.last_args: tuple = ()
         self.queries: list[str] = []
+        self.query_args: list[tuple] = []
         self.pool = None
 
     async def execute(self, query: str, args: tuple = ()) -> list[dict]:
         self.last_query = query
         self.last_args = args
         self.queries.append(query)
+        self.query_args.append(args)
         return list(self._rows)
 
     def set_rows(self, rows: list[dict]) -> None:
@@ -179,6 +181,32 @@ class TestLabel:
         assert result["label"] == "Frontend repo"
 
     @pytest.mark.asyncio
+    async def test_create_persists_notion_token_ciphertext_when_passed(
+        self, repo: ProjectIntegrationRepository, db: FakeDatabasePool
+    ) -> None:
+        db.set_rows(
+            [
+                _sample_integration_row(
+                    integration_type="notion",
+                    label="Workspace",
+                    notion_token_encrypted="cipher",
+                )
+            ]
+        )
+        result = await repo.create(
+            project_id="proj-1",
+            integration_type="notion",
+            config='{"type":"notion","workspace_id":"ws"}',
+            label="Workspace",
+            notion_token_encrypted="cipher",
+        )
+
+        insert_sql = db.queries[0]
+        assert "notion_token_encrypted" in insert_sql
+        assert db.query_args[0][-1] == "cipher"
+        assert result["notion_token_encrypted"] == "cipher"
+
+    @pytest.mark.asyncio
     async def test_update_label_only_when_passed(
         self, repo: ProjectIntegrationRepository, db: FakeDatabasePool
     ) -> None:
@@ -193,6 +221,11 @@ class TestLabel:
         await repo.update("int-1", config="{}", label="Renamed")
         update_sql = next(q for q in db.queries if q.strip().startswith("UPDATE"))
         assert "SET config = %s, label = %s WHERE id = %s" in update_sql
+
+        db.queries.clear()
+        await repo.update("int-1", config="{}", notion_token_encrypted="cipher")
+        update_sql = next(q for q in db.queries if q.strip().startswith("UPDATE"))
+        assert "SET config = %s, notion_token_encrypted = %s WHERE id = %s" in update_sql
 
 
 class TestGetByProjectIds:

@@ -315,6 +315,53 @@ class TestCreateProject:
         )
         assert response.status_code == 409
 
+    def test_notion_workspace_encrypts_token_and_scrubs_config(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        """Notion project creation stores ciphertext outside config JSON."""
+        mock_ctx.project_repo.get.return_value = _project_row(project_id="p-new")
+        mock_ctx.project_integration_repo.get_by_project.return_value = [
+            _notion_integration_row(
+                project_id="p-new",
+                config=json.dumps(
+                    {
+                        "type": "notion",
+                        "workspace_id": "ws-123",
+                        "workspace_name": "Neura",
+                    }
+                ),
+                notion_token_encrypted="cipher",
+            )
+        ]
+
+        with patch("neura.server.api_projects.encrypt_notion_token", return_value="cipher"):
+            response = client.post(
+                "/api/projects/",
+                json={
+                    "project_slug": "proj",
+                    "notion_workspaces": [
+                        {
+                            "workspace_id": "ws-123",
+                            "workspace_name": "Neura",
+                            "notion_token": "secret",
+                        }
+                    ],
+                },
+            )
+
+        assert response.status_code == 201
+        _args, kwargs = mock_ctx.project_repo.create_with_integrations.call_args
+        [notion] = [entry for entry in kwargs["integrations"] if entry[0] == "notion"]
+        stored_config = json.loads(notion[1])
+        assert stored_config == {
+            "type": "notion",
+            "workspace_id": "ws-123",
+            "workspace_name": "Neura",
+            "page_ids": [],
+        }
+        assert notion[3] == "cipher"
+        assert "secret" not in response.text
+
 
 # ---------------------------------------------------------------------------
 # GET /api/projects/ (list)
@@ -487,6 +534,40 @@ class TestAddIntegration:
         assert response.status_code == 201
         assert response.json()["integration_type"] == "slack"
 
+    def test_notion_binding_encrypts_token_and_scrubs_config(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        mock_ctx.project_repo.get.return_value = _project_row()
+        mock_ctx.project_integration_repo.create.return_value = _notion_integration_row(
+            config=json.dumps(
+                {
+                    "type": "notion",
+                    "workspace_id": "ws-123",
+                    "workspace_name": "Neura",
+                    "page_ids": [],
+                }
+            ),
+            notion_token_encrypted="cipher",
+        )
+
+        with patch("neura.server.api_projects.encrypt_notion_token", return_value="cipher"):
+            response = client.post(
+                "/api/projects/p-1/integrations",
+                json={
+                    "type": "notion",
+                    "workspace_id": "ws-123",
+                    "workspace_name": "Neura",
+                    "notion_token": "secret",
+                },
+            )
+
+        assert response.status_code == 201
+        _args, kwargs = mock_ctx.project_integration_repo.create.call_args
+        stored_config = json.loads(kwargs["config"])
+        assert "notion_token" not in stored_config
+        assert kwargs["notion_token_encrypted"] == "cipher"
+        assert "secret" not in response.text
+
     def test_project_not_found_returns_404(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Adding integration to nonexistent project returns 404."""
         mock_ctx.project_repo.get.return_value = None
@@ -566,6 +647,75 @@ class TestUpdateIntegration:
             json={"default_branch": "develop"},
         )
         assert response.status_code == 404
+
+    def test_notion_page_update_migrates_legacy_plaintext_token(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        mock_ctx.project_repo.get.return_value = _project_row()
+        mock_ctx.project_integration_repo.get_by_id.return_value = _notion_integration_row()
+        mock_ctx.project_integration_repo.update.return_value = _notion_integration_row(
+            config=json.dumps(
+                {
+                    "type": "notion",
+                    "workspace_id": "ws-123",
+                    "workspace_name": "Neura",
+                    "page_ids": ["page-1"],
+                }
+            ),
+            notion_token_encrypted="cipher",
+        )
+
+        with patch("neura.server.api_projects.encrypt_notion_token", return_value="cipher"):
+            response = client.patch(
+                "/api/projects/p-1/integrations/int-3",
+                json={"page_ids": ["page-1"]},
+            )
+
+        assert response.status_code == 200
+        _args, kwargs = mock_ctx.project_integration_repo.update.call_args
+        stored_config = json.loads(kwargs["config"])
+        assert stored_config["page_ids"] == ["page-1"]
+        assert "notion_token" not in stored_config
+        assert kwargs["notion_token_encrypted"] == "cipher"
+
+    def test_notion_token_rotation_overwrites_ciphertext(
+        self, client: TestClient, mock_ctx: MockContext
+    ) -> None:
+        mock_ctx.project_repo.get.return_value = _project_row()
+        mock_ctx.project_integration_repo.get_by_id.return_value = _notion_integration_row(
+            config=json.dumps(
+                {
+                    "type": "notion",
+                    "workspace_id": "ws-123",
+                    "workspace_name": "Neura",
+                    "page_ids": [],
+                }
+            ),
+            notion_token_encrypted="old-cipher",
+        )
+        mock_ctx.project_integration_repo.update.return_value = _notion_integration_row(
+            config=json.dumps(
+                {
+                    "type": "notion",
+                    "workspace_id": "ws-123",
+                    "workspace_name": "Neura",
+                    "page_ids": [],
+                }
+            ),
+            notion_token_encrypted="new-cipher",
+        )
+
+        with patch("neura.server.api_projects.encrypt_notion_token", return_value="new-cipher"):
+            response = client.patch(
+                "/api/projects/p-1/integrations/int-3",
+                json={"notion_token": "new-secret"},
+            )
+
+        assert response.status_code == 200
+        _args, kwargs = mock_ctx.project_integration_repo.update.call_args
+        stored_config = json.loads(kwargs["config"])
+        assert "notion_token" not in stored_config
+        assert kwargs["notion_token_encrypted"] == "new-cipher"
 
 
 # ---------------------------------------------------------------------------

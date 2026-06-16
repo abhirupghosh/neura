@@ -206,6 +206,7 @@ Set on `prod` only — `dev` and `staging` import from `prod`.
 | Setting | Default | Purpose |
 |---|---|---|
 | `NOTION_TOKEN` | `""` | Notion internal connection token. |
+| `NOTION_TOKEN_ENCRYPTION_KEY` | `""` | Fernet key for encrypting project-scoped Notion tokens. |
 | `FIGMA_ACCESS_TOKEN` / `TEAM_ID` / `PROJECT_IDS` / `FILE_KEYS` | `""` | Figma reads. |
 | `MICROSOFT_GRAPH_WEBHOOK_CLIENT_STATE` | `""` | Validates Graph webhooks. |
 | `RAILWAY_API_TOKEN` / `PROJECT_ID` / `ENVIRONMENT_ID` / `SERVICE_IDS` | `""` | Railway ops. |

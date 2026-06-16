@@ -10,7 +10,9 @@ from typing import Any
 import structlog
 
 from neura.config import get_settings
+from neura.errors import CredentialDecryptionError
 from neura.notion import NotionClient, build_notion_tools
+from neura.notion.crypto import decrypt_token as decrypt_notion_token
 from neura.parallel import ParallelClient, build_parallel_tools
 
 log = structlog.get_logger(__name__)
@@ -145,32 +147,54 @@ class MCPToolsetSelector:
             return []
 
         selected: list[ToolDescriptor] = []
+        suppress_global_notion = False
         if project_id is not None:
-            selected.extend(await self._select_project_integrations(project_id))
-        selected.extend(await self._select_connected_source_tools())
+            project_tools, integration_types = await self._select_project_integrations(project_id)
+            selected.extend(project_tools)
+            suppress_global_notion = "notion" in integration_types
+        selected.extend(
+            await self._select_connected_source_tools(
+                include_global_notion=not suppress_global_notion
+            )
+        )
         return _dedupe_tools(selected)
 
-    async def _select_project_integrations(self, project_id: str) -> list[ToolDescriptor]:
+    async def _select_project_integrations(
+        self, project_id: str
+    ) -> tuple[list[ToolDescriptor], set[str]]:
         rows = await self._integration_repo.get_by_project(project_id)
         selected: list[ToolDescriptor] = []
+        integration_types: set[str] = set()
         for row in rows:
             integration_type = row.get("integration_type", "")
+            if integration_type:
+                integration_types.add(str(integration_type))
             config = _config_dict(row.get("config"))
             if integration_type == "linear":
                 selected.extend(await self._select_linear_tools(config))
             elif integration_type == "github":
                 selected.extend(await self._select_github_tools(config))
             elif integration_type == "notion":
-                selected.extend(await self._select_notion_tools(config))
+                selected.extend(
+                    await self._select_notion_tools(
+                        config,
+                        encrypted_token=row.get("notion_token_encrypted"),
+                    )
+                )
             else:
                 log.warning("chat.toolset_unknown_integration", integration_type=integration_type)
-        return selected
+        return selected, integration_types
 
-    async def _select_connected_source_tools(self) -> list[ToolDescriptor]:
+    async def _select_connected_source_tools(
+        self,
+        *,
+        include_global_notion: bool = True,
+    ) -> list[ToolDescriptor]:
         selected: list[ToolDescriptor] = []
         # Notion is served natively (no MCP subprocess) — surfaced whenever the
         # org-wide NOTION_TOKEN is configured, independent of MCP state.
-        selected.extend(await self._select_global_notion_tools())
+        if include_global_notion:
+            selected.extend(await self._select_global_notion_tools())
         # Parallel web search is likewise native and org-wide — surfaced
         # whenever PARALLEL_API_KEY is configured.
         selected.extend(self._select_global_parallel_tools())
@@ -250,13 +274,24 @@ class MCPToolsetSelector:
             for tool in tools
         ]
 
-    def _resolve_notion_token(self, config: dict[str, Any] | None = None) -> str:
+    def _resolve_notion_token(
+        self,
+        config: dict[str, Any] | None = None,
+        encrypted_token: str | None = None,
+    ) -> str:
         # Per-project Notion tokens win over the org-wide NOTION_TOKEN env so
         # workspace-scoped integrations stay isolated.
-        if config:
+        if encrypted_token:
+            try:
+                return decrypt_notion_token(encrypted_token)
+            except CredentialDecryptionError:
+                log.warning("chat.notion_token_decrypt_failed", exc_info=True)
+                return ""
+        if config is not None:
             project_token = config.get("notion_token")
             if isinstance(project_token, str) and project_token:
                 return project_token
+            return ""
         return get_settings().NOTION_TOKEN or ""
 
     def _build_notion_tool_descriptors(self, token: str) -> list[ToolDescriptor]:
@@ -277,8 +312,12 @@ class MCPToolsetSelector:
             for tool in build_notion_tools(client)
         ]
 
-    async def _select_notion_tools(self, config: dict[str, Any]) -> list[ToolDescriptor]:
-        token = self._resolve_notion_token(config)
+    async def _select_notion_tools(
+        self,
+        config: dict[str, Any],
+        encrypted_token: str | None = None,
+    ) -> list[ToolDescriptor]:
+        token = self._resolve_notion_token(config, encrypted_token=encrypted_token)
         return self._build_notion_tool_descriptors(token)
 
     async def _select_global_notion_tools(self) -> list[ToolDescriptor]:

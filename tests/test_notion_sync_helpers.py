@@ -41,6 +41,13 @@ def test_page_ids_default_empty() -> None:
     assert cfg.page_ids == []
 
 
+def test_token_free_stored_config_parses() -> None:
+    cfg = parse_integration_config({"type": "notion", "workspace_id": "ws-1"})
+    assert isinstance(cfg, NotionIntegrationConfig)
+    assert cfg.notion_token == ""
+    assert cfg.page_ids == []
+
+
 def test_merge_replaces_page_ids() -> None:
     existing = {
         "type": "notion",

@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
     NOTION_TOKEN: str = ""
+    NOTION_TOKEN_ENCRYPTION_KEY: str = ""
     PARALLEL_API_KEY: str = ""  # Parallel.ai web search (real-time internet search tool)
 
     # Database URL (composite — alternative to individual POSTGRES_* fields).

@@ -130,10 +130,12 @@ class TestSettings:
         """Notion uses NOTION_TOKEN as the canonical environment variable."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
         monkeypatch.setenv("NOTION_TOKEN", "ntn_test")
+        monkeypatch.delenv("NOTION_TOKEN_ENCRYPTION_KEY", raising=False)
         monkeypatch.setenv("NOTION_API_KEY", "legacy")
         monkeypatch.delenv("LINEAR_WEBHOOK_SECRET", raising=False)
         settings = Settings(_env_file=None)
         assert settings.NOTION_TOKEN == "ntn_test"
+        assert settings.NOTION_TOKEN_ENCRYPTION_KEY == ""
         assert "NOTION_API_KEY" not in Settings.model_fields
         assert settings.LINEAR_WEBHOOK_SECRET == ""
 

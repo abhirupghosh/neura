@@ -41,7 +41,7 @@ def test_notion_variant_roundtrip() -> None:
         merge_integration_config(merged, {"workspace_id": "ws-other"})
 
 
-def test_notion_token_cannot_be_blank() -> None:
+def test_notion_token_can_be_absent_for_stored_config() -> None:
     existing = {
         "type": "notion",
         "workspace_id": "ws-123",
@@ -49,11 +49,13 @@ def test_notion_token_cannot_be_blank() -> None:
         "notion_token": "secret",
     }
 
-    with pytest.raises(ValueError, match="notion_token"):
-        parse_integration_config({**existing, "notion_token": ""})
+    blank = parse_integration_config({**existing, "notion_token": ""})
+    assert isinstance(blank, NotionIntegrationConfig)
+    assert blank.notion_token == ""
 
-    with pytest.raises(ValueError, match="notion_token"):
-        parse_integration_config({k: v for k, v in existing.items() if k != "notion_token"})
+    absent = parse_integration_config({k: v for k, v in existing.items() if k != "notion_token"})
+    assert isinstance(absent, NotionIntegrationConfig)
+    assert absent.notion_token == ""
 
     with pytest.raises(ValueError, match="notion_token cannot be empty"):
         merge_integration_config(existing, {"notion_token": "   "})

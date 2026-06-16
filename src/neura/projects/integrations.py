@@ -78,7 +78,7 @@ class NotionIntegrationConfig(BaseModel):
     type: Literal["notion"] = "notion"
     workspace_id: str
     workspace_name: str = ""
-    notion_token: str
+    notion_token: str = ""
     page_ids: list[str] = Field(default_factory=list)
 
     @field_validator("workspace_id")
@@ -91,10 +91,7 @@ class NotionIntegrationConfig(BaseModel):
     @field_validator("notion_token")
     @classmethod
     def validate_notion_token(cls, v: str) -> str:
-        stripped = v.strip()
-        if not stripped:
-            raise ValueError("notion_token is required")
-        return stripped
+        return v.strip()
 
     @field_validator("page_ids")
     @classmethod

@@ -111,6 +111,7 @@ class ProjectIntegrationRepository(BaseRepository):
         integration_type: str,
         config: str,
         label: str | None = None,
+        notion_token_encrypted: str | None = None,
     ) -> dict:
         """Create a new integration. ``config`` is a JSON string.
 
@@ -119,12 +120,27 @@ class ProjectIntegrationRepository(BaseRepository):
         project are permitted (multi-binding, ADR 0026).
         """
         integration_id = str(uuid.uuid4())
-        await self._execute(
-            f"INSERT INTO {self.TABLE} "
-            "(id, project_id, integration_type, config, label) "
-            "VALUES (%s, %s, %s, %s, %s)",
-            (integration_id, project_id, integration_type, config, label),
-        )
+        if notion_token_encrypted is None:
+            await self._execute(
+                f"INSERT INTO {self.TABLE} "
+                "(id, project_id, integration_type, config, label) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                (integration_id, project_id, integration_type, config, label),
+            )
+        else:
+            await self._execute(
+                f"INSERT INTO {self.TABLE} "
+                "(id, project_id, integration_type, config, label, notion_token_encrypted) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                (
+                    integration_id,
+                    project_id,
+                    integration_type,
+                    config,
+                    label,
+                    notion_token_encrypted,
+                ),
+            )
         created = await self.get_by_id(integration_id)
         return created or {
             "id": integration_id,
@@ -132,6 +148,7 @@ class ProjectIntegrationRepository(BaseRepository):
             "integration_type": integration_type,
             "config": config,
             "label": label,
+            "notion_token_encrypted": notion_token_encrypted,
         }
 
     async def update(
@@ -139,26 +156,32 @@ class ProjectIntegrationRepository(BaseRepository):
         integration_id: str,
         config: str,
         label: str | None = None,
+        notion_token_encrypted: str | None = None,
     ) -> dict | None:
         """Update an integration's config (and optionally its label).
 
         ``label`` is only written when an explicit value is passed; ``None``
         leaves the existing label untouched (pass an empty string to clear).
+        ``notion_token_encrypted`` is written only when passed; ``None``
+        preserves any existing encrypted credential.
         Returns the updated row or ``None`` when the id does not exist.
         """
         existing = await self.get_by_id(integration_id)
         if not existing:
             return None
-        if label is None:
-            await self._execute(
-                f"UPDATE {self.TABLE} SET config = %s WHERE id = %s",
-                (config, integration_id),
-            )
-        else:
-            await self._execute(
-                f"UPDATE {self.TABLE} SET config = %s, label = %s WHERE id = %s",
-                (config, label, integration_id),
-            )
+        assignments = ["config = %s"]
+        values: list[object] = [config]
+        if label is not None:
+            assignments.append("label = %s")
+            values.append(label)
+        if notion_token_encrypted is not None:
+            assignments.append("notion_token_encrypted = %s")
+            values.append(notion_token_encrypted)
+        values.append(integration_id)
+        await self._execute(
+            f"UPDATE {self.TABLE} SET {', '.join(assignments)} WHERE id = %s",
+            tuple(values),
+        )
         return await self.get_by_id(integration_id)
 
     async def delete(self, integration_id: str) -> None:
