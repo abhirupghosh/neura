@@ -52,6 +52,7 @@ def test_source_refresh_inputs_require_safe_explicit_sources() -> None:
         project_id="project-1",
         repo_full_name="abhirupghosh/neura",
         max_repos=2,
+        max_bindings=3,
     )
 
     assert inputs.source_key == "notion"
@@ -60,6 +61,7 @@ def test_source_refresh_inputs_require_safe_explicit_sources() -> None:
     assert inputs.project_id == "project-1"
     assert inputs.repo_full_name == "abhirupghosh/neura"
     assert inputs.max_repos == 2
+    assert inputs.max_bindings == 3
 
     with pytest.raises(ValidationError, match="at least one source key is required"):
         SourceRefreshInputs()
@@ -116,15 +118,16 @@ async def test_source_refresh_run_returns_metadata_only_brief() -> None:
     ]
 
 
-async def test_source_refresh_manual_request_enqueues_github_metadata_only_event() -> None:
+async def test_source_refresh_manual_request_enqueues_supported_metadata_only_events() -> None:
     chat = _RecordingChat()
     repo = _FakeIngestRepository()
     inputs = SourceRefreshInputs(
-        source_keys=["github", "notion"],
+        source_keys=["github", "linear", "notion"],
         managed_schedule_key="github-pr-comment-ingest",
         ingest_mode="manual_request",
         project_id="project-1",
         repo_full_name="abhirupghosh/neura",
+        max_bindings=2,
     )
     ctx = SimpleNamespace(
         automation_id="auto-github-refresh",
@@ -136,14 +139,20 @@ async def test_source_refresh_manual_request_enqueues_github_metadata_only_event
 
     brief = await SourceRefresh().run(ctx)  # type: ignore[arg-type]
 
-    assert len(repo.events) == 1
-    event = repo.events[0]
-    assert event.source == "github"
-    assert event.event_type == "manual_refresh_request"
-    assert event.status == "manual_request"
-    assert event.source_event_id == "github:manual_refresh_request:run-github-refresh:github"
-    assert event.source_ref == "neura:source_refresh:github"
-    assert event.payload == {
+    assert len(repo.events) == 2
+    github_event = repo.events[0]
+    linear_event = repo.events[1]
+    assert github_event.source == "github"
+    assert linear_event.source == "linear"
+    assert github_event.event_type == "manual_refresh_request"
+    assert linear_event.event_type == "manual_refresh_request"
+    assert github_event.status == "manual_request"
+    assert linear_event.status == "manual_request"
+    assert github_event.source_event_id == "github:manual_refresh_request:run-github-refresh:github"
+    assert linear_event.source_event_id == "linear:manual_refresh_request:run-github-refresh:linear"
+    assert github_event.source_ref == "neura:source_refresh:github"
+    assert linear_event.source_ref == "neura:source_refresh:linear"
+    assert github_event.payload == {
         "normalized_event": {
             "source": "github",
             "event_type": "manual_refresh_request",
@@ -154,7 +163,7 @@ async def test_source_refresh_manual_request_enqueues_github_metadata_only_event
                 "project_id": "project-1",
                 "repo_full_name": "abhirupghosh/neura",
                 "max_repos": 1,
-                "requested_at": event.payload["request"]["requested_at"],
+                "requested_at": github_event.payload["request"]["requested_at"],
             },
         },
         "request": {
@@ -163,10 +172,17 @@ async def test_source_refresh_manual_request_enqueues_github_metadata_only_event
             "project_id": "project-1",
             "repo_full_name": "abhirupghosh/neura",
             "max_repos": 1,
-            "requested_at": event.payload["request"]["requested_at"],
+            "requested_at": github_event.payload["request"]["requested_at"],
         },
     }
-    assert event.provenance == {
+    assert linear_event.payload["request"] == {
+        "source_key": "linear",
+        "managed_schedule_key": "github-pr-comment-ingest",
+        "project_id": "project-1",
+        "max_bindings": 2,
+        "requested_at": linear_event.payload["request"]["requested_at"],
+    }
+    assert github_event.provenance == {
         "adapter": "source_refresh",
         "source_key": "github",
         "source_event_id": "github:manual_refresh_request:run-github-refresh:github",
@@ -180,18 +196,23 @@ async def test_source_refresh_manual_request_enqueues_github_metadata_only_event
         "max_repos": 1,
         "data_classification": "metadata_only",
     }
+    assert linear_event.provenance["source_key"] == "linear"
+    assert linear_event.provenance["source_ref"] == "neura:source_refresh:linear"
+    assert linear_event.provenance["max_bindings"] == 2
+    assert "repo_full_name" not in linear_event.provenance
+    assert "max_repos" not in linear_event.provenance
     assert brief.model_dump(mode="json") == {
         "blocks": [
             {
                 "type": "source_refresh.status",
-                "source_keys": ["github", "notion"],
-                "source_labels": ["GitHub", "Notion"],
+                "source_keys": ["github", "linear", "notion"],
+                "source_labels": ["GitHub", "Linear", "Notion"],
                 "managed_schedule_key": "github-pr-comment-ingest",
                 "execution_state": "accepted",
                 "source_fetch_started": False,
                 "ingest_request_recorded": True,
-                "ingest_request_count": 1,
-                "ingest_request_source_keys": ["github"],
+                "ingest_request_count": 2,
+                "ingest_request_source_keys": ["github", "linear"],
                 "persisted_payload": "metadata_only",
             }
         ]
@@ -205,7 +226,16 @@ async def test_source_refresh_manual_request_enqueues_github_metadata_only_event
         },
         "error": None,
     }
-    assert chat.tool_results[1]["call_id"] == "source_refresh.accepted"
+    assert chat.tool_results[1] == {
+        "call_id": "source_refresh.linear.ingest_request",
+        "result": {
+            "source_key": "linear",
+            "event_type": "manual_refresh_request",
+            "recorded": True,
+        },
+        "error": None,
+    }
+    assert chat.tool_results[2]["call_id"] == "source_refresh.accepted"
 
 
 async def test_source_refresh_manual_request_degrades_without_ingest_repository() -> None:

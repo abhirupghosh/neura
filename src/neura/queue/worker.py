@@ -208,18 +208,21 @@ async def process_source_refresh_requests(
     if repo is None:
         return {"status": "unavailable", "reason": "ingest_event_repo_missing"}
 
-    github_repos = _get_github_refresh_repos(ctx)
-    if github_repos is None:
-        return {"status": "unavailable", "reason": "github_refresh_repos_missing"}
+    source_refresh_repos = _get_source_refresh_repos(ctx)
+    if source_refresh_repos is None:
+        return {"status": "unavailable", "reason": "source_refresh_repos_missing"}
 
     processor = SourceRefreshRequestProcessor(
         repo,
         tenant_id=tenant_id,
         batch_size=batch_size,
         max_retries=max_retries,
-        github_pr_repo=github_repos["github_pr_repo"],
-        github_comment_repo=github_repos["github_pr_comment_repo"],
-        project_integration_repo=github_repos["project_integration_repo"],
+        github_pr_repo=source_refresh_repos["github_pr_repo"],
+        github_comment_repo=source_refresh_repos["github_pr_comment_repo"],
+        project_integration_repo=source_refresh_repos["project_integration_repo"],
+        linear_issue_repo=source_refresh_repos.get("linear_issue_repo"),
+        linear_state_repo=source_refresh_repos.get("linear_workflow_state_repo"),
+        linear_team_repo=source_refresh_repos.get("linear_team_repo"),
     )
     result = await processor.process_once()
     return {
@@ -230,15 +233,25 @@ async def process_source_refresh_requests(
         "synced_repos": result.synced_repos,
         "synced_prs": result.synced_prs,
         "synced_comments": result.synced_comments,
+        "synced_issues": result.synced_issues,
     }
 
 
-def _get_github_refresh_repos(ctx: dict[str, Any]) -> dict[str, Any] | None:
+def _get_source_refresh_repos(ctx: dict[str, Any]) -> dict[str, Any] | None:
     repos = {
         "github_pr_repo": ctx.get("github_pr_repo"),
         "github_pr_comment_repo": ctx.get("github_pr_comment_repo"),
         "project_integration_repo": ctx.get("project_integration_repo"),
+        "linear_issue_repo": ctx.get("linear_issue_repo"),
+        "linear_workflow_state_repo": ctx.get("linear_workflow_state_repo"),
+        "linear_team_repo": ctx.get("linear_team_repo"),
     }
+    required = ("github_pr_repo", "github_pr_comment_repo", "project_integration_repo")
+    if all(repos[key] for key in required):
+        if all(repos[key] for key in ("linear_issue_repo", "linear_workflow_state_repo")):
+            return repos
+        if ctx.get("db_pool") is None:
+            return repos
     if all(repos.values()):
         return repos
     db_pool = ctx.get("db_pool")
@@ -247,6 +260,9 @@ def _get_github_refresh_repos(ctx: dict[str, Any]) -> dict[str, Any] | None:
 
     from neura.db.repositories.github_pr_comment_repo import GitHubPRCommentRepository
     from neura.db.repositories.github_pr_repo import GitHubPRRepository
+    from neura.db.repositories.linear_issue_repo import LinearIssueRepository
+    from neura.db.repositories.linear_team_repo import LinearTeamRepository
+    from neura.db.repositories.linear_workflow_state_repo import LinearWorkflowStateRepository
     from neura.db.repositories.project_integration_repo import ProjectIntegrationRepository
 
     if repos["github_pr_repo"] is None:
@@ -258,6 +274,15 @@ def _get_github_refresh_repos(ctx: dict[str, Any]) -> dict[str, Any] | None:
     if repos["project_integration_repo"] is None:
         repos["project_integration_repo"] = ProjectIntegrationRepository(db_pool)
         ctx["project_integration_repo"] = repos["project_integration_repo"]
+    if repos["linear_issue_repo"] is None:
+        repos["linear_issue_repo"] = LinearIssueRepository(db_pool)
+        ctx["linear_issue_repo"] = repos["linear_issue_repo"]
+    if repos["linear_workflow_state_repo"] is None:
+        repos["linear_workflow_state_repo"] = LinearWorkflowStateRepository(db_pool)
+        ctx["linear_workflow_state_repo"] = repos["linear_workflow_state_repo"]
+    if repos["linear_team_repo"] is None:
+        repos["linear_team_repo"] = LinearTeamRepository(db_pool)
+        ctx["linear_team_repo"] = repos["linear_team_repo"]
     return repos
 
 

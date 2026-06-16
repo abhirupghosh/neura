@@ -201,6 +201,7 @@ class FakeSourceRefreshProcessorResult:
     synced_repos = 1
     synced_prs = 2
     synced_comments = 3
+    synced_issues = 4
 
 
 class FakeSourceRefreshProcessor:
@@ -214,6 +215,9 @@ class FakeSourceRefreshProcessor:
         github_pr_repo: object,
         github_comment_repo: object,
         project_integration_repo: object,
+        linear_issue_repo: object | None = None,
+        linear_state_repo: object | None = None,
+        linear_team_repo: object | None = None,
     ) -> None:
         self.repo = repo
         self.tenant_id = tenant_id
@@ -222,6 +226,9 @@ class FakeSourceRefreshProcessor:
         self.github_pr_repo = github_pr_repo
         self.github_comment_repo = github_comment_repo
         self.project_integration_repo = project_integration_repo
+        self.linear_issue_repo = linear_issue_repo
+        self.linear_state_repo = linear_state_repo
+        self.linear_team_repo = linear_team_repo
 
     async def process_once(self) -> FakeSourceRefreshProcessorResult:
         return FakeSourceRefreshProcessorResult()
@@ -286,6 +293,7 @@ class TestProcessSourceRefreshRequests:
             "synced_repos": 1,
             "synced_prs": 2,
             "synced_comments": 3,
+            "synced_issues": 4,
         }
 
 

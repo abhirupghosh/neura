@@ -99,6 +99,12 @@ class SourceRefreshInputs(BaseModel):
         ge=1,
         le=10,
     )
+    max_bindings: int = Field(
+        default=1,
+        description="Maximum linked non-GitHub source bindings a manual request may refresh.",
+        ge=1,
+        le=10,
+    )
 
     @model_validator(mode="after")
     def validate_refresh_contract(self) -> Self:
@@ -205,7 +211,7 @@ async def _record_ingest_requests(
 
     recorded: list[SourceRefreshSourceKey] = []
     for source_key in source_keys:
-        if source_key != "github":
+        if source_key not in {"github", "linear"}:
             continue
         event = _manual_ingest_request_event(ctx, inputs, source_key)
         try:
@@ -254,28 +260,40 @@ def _manual_ingest_request_event(
         source_key,
     )
     source_ref = stable_event_id("neura", "source_refresh", source_key)
+    request_payload: dict[str, object] = {
+        "source_key": source_key,
+        "managed_schedule_key": inputs.managed_schedule_key,
+        "project_id": inputs.project_id,
+        "requested_at": requested_at,
+    }
+    provenance: dict[str, object] = {
+        "adapter": "source_refresh",
+        "source_key": source_key,
+        "source_event_id": source_event_id,
+        "source_ref": source_ref,
+        "automation_kind": SourceRefresh.name,
+        "automation_id": ctx.automation_id,
+        "automation_run_id": ctx.automation_run_id,
+        "managed_schedule_key": inputs.managed_schedule_key,
+        "project_id": inputs.project_id,
+        "data_classification": "metadata_only",
+    }
+    if source_key == "github":
+        request_payload["repo_full_name"] = inputs.repo_full_name
+        request_payload["max_repos"] = inputs.max_repos
+        provenance["repo_full_name"] = inputs.repo_full_name
+        provenance["max_repos"] = inputs.max_repos
+    elif source_key == "linear":
+        request_payload["max_bindings"] = inputs.max_bindings
+        provenance["max_bindings"] = inputs.max_bindings
     payload = {
         "normalized_event": {
             "source": source_key,
             "event_type": event_type,
             "action": "requested",
-            "payload": {
-                "source_key": source_key,
-                "managed_schedule_key": inputs.managed_schedule_key,
-                "project_id": inputs.project_id,
-                "repo_full_name": inputs.repo_full_name,
-                "max_repos": inputs.max_repos,
-                "requested_at": requested_at,
-            },
+            "payload": request_payload,
         },
-        "request": {
-            "source_key": source_key,
-            "managed_schedule_key": inputs.managed_schedule_key,
-            "project_id": inputs.project_id,
-            "repo_full_name": inputs.repo_full_name,
-            "max_repos": inputs.max_repos,
-            "requested_at": requested_at,
-        },
+        "request": request_payload,
     }
     return IngestEventDraft(
         tenant_id=DEFAULT_TENANT_ID,
@@ -285,20 +303,7 @@ def _manual_ingest_request_event(
         event_type=event_type,
         status="manual_request",
         payload=payload,
-        provenance={
-            "adapter": "source_refresh",
-            "source_key": source_key,
-            "source_event_id": source_event_id,
-            "source_ref": source_ref,
-            "automation_kind": SourceRefresh.name,
-            "automation_id": ctx.automation_id,
-            "automation_run_id": ctx.automation_run_id,
-            "managed_schedule_key": inputs.managed_schedule_key,
-            "project_id": inputs.project_id,
-            "repo_full_name": inputs.repo_full_name,
-            "max_repos": inputs.max_repos,
-            "data_classification": "metadata_only",
-        },
+        provenance=provenance,
     )
 
 

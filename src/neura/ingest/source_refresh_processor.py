@@ -11,7 +11,7 @@ import structlog
 
 from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.ingest.models import IngestEventRecord
-from neura.projects.integrations import list_github_integrations
+from neura.projects.integrations import list_github_integrations, list_linear_integrations
 
 logger = structlog.get_logger(__name__)
 
@@ -55,6 +55,7 @@ class SourceRefreshRequestProcessorResult:
     synced_repos: int = 0
     synced_prs: int = 0
     synced_comments: int = 0
+    synced_issues: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -63,6 +64,12 @@ class _GitHubManualRefreshScope:
     project_id: str
     repo_full_name: str | None
     max_repos: int
+
+
+@dataclass(frozen=True)
+class _LinearManualRefreshScope:
+    project_id: str
+    max_bindings: int
 
 
 class SourceRefreshRequestError(ValueError):
@@ -79,46 +86,64 @@ class SourceRefreshRequestProcessor:
         github_pr_repo: Any,
         github_comment_repo: Any,
         project_integration_repo: Any,
+        linear_issue_repo: Any | None = None,
+        linear_state_repo: Any | None = None,
+        linear_team_repo: Any | None = None,
         tenant_id: str = DEFAULT_TENANT_ID,
         worker_id: str | None = None,
         batch_size: int = 5,
         max_retries: int = 3,
         client_resolver: Callable[[str], Awaitable[Any | None]] | None = None,
         sync_cls: type[Any] | None = None,
+        linear_client_factory: Callable[[], Awaitable[Any]] | None = None,
+        linear_sync_cls: type[Any] | None = None,
+        sources: tuple[str, ...] = ("github", "linear"),
     ) -> None:
         self._store = store
         self._github_pr_repo = github_pr_repo
         self._github_comment_repo = github_comment_repo
         self._project_integration_repo = project_integration_repo
+        self._linear_issue_repo = linear_issue_repo
+        self._linear_state_repo = linear_state_repo
+        self._linear_team_repo = linear_team_repo
         self._tenant_id = tenant_id
         self._worker_id = worker_id or f"source-refresh-{socket.gethostname()}"
         self._batch_size = batch_size
         self._max_retries = max_retries
         self._client_resolver = client_resolver or _resolve_github_client_for_repo
         self._sync_cls = sync_cls
+        self._linear_client_factory = linear_client_factory or _new_linear_client
+        self._linear_sync_cls = linear_sync_cls
+        self._sources = tuple(dict.fromkeys(sources))
 
     async def process_once(self) -> SourceRefreshRequestProcessorResult:
-        """Process one batch of manual GitHub source-refresh requests."""
-        events = await self._store.lease_manual_refresh_requests(
-            tenant_id=self._tenant_id,
-            worker_id=self._worker_id,
-            source="github",
-            limit=self._batch_size,
-        )
+        """Process one batch of bounded manual source-refresh requests."""
+        events: list[IngestEventRecord] = []
+        for source in self._sources:
+            events.extend(
+                await self._store.lease_manual_refresh_requests(
+                    tenant_id=self._tenant_id,
+                    worker_id=self._worker_id,
+                    source=source,
+                    limit=self._batch_size,
+                )
+            )
         processed = 0
         failed = 0
         synced_repos = 0
         synced_prs = 0
         synced_comments = 0
+        synced_issues = 0
         errors: list[str] = []
         for event in events:
             try:
-                result = await self._process_github_request(event)
+                result = await self._process_request(event)
                 await self._store.mark_manual_refresh_processed(event, result=result)
                 processed += 1
                 synced_repos += int(result.get("synced_repos") or 0)
                 synced_prs += int(result.get("synced_prs") or 0)
                 synced_comments += int(result.get("synced_comments") or 0)
+                synced_issues += int(result.get("synced_issues") or 0)
             except Exception as exc:  # noqa: BLE001 - keep processing other requests
                 failed += 1
                 safe_error = _safe_error(exc)
@@ -149,8 +174,16 @@ class SourceRefreshRequestProcessor:
             synced_repos=synced_repos,
             synced_prs=synced_prs,
             synced_comments=synced_comments,
+            synced_issues=synced_issues,
             errors=errors,
         )
+
+    async def _process_request(self, event: IngestEventRecord) -> dict[str, Any]:
+        if event.source == "github":
+            return await self._process_github_request(event)
+        if event.source == "linear":
+            return await self._process_linear_request(event)
+        raise SourceRefreshRequestError("unsupported manual source-refresh source")
 
     async def _process_github_request(self, event: IngestEventRecord) -> dict[str, Any]:
         scope = _github_scope_from_event(event)
@@ -216,11 +249,67 @@ class SourceRefreshRequestProcessor:
             "data_classification": "metadata_only",
         }
 
+    async def _process_linear_request(self, event: IngestEventRecord) -> dict[str, Any]:
+        scope = _linear_scope_from_event(event)
+        if self._linear_issue_repo is None or self._linear_state_repo is None:
+            raise SourceRefreshRequestError("Linear refresh repositories are not configured")
+
+        cfgs = await list_linear_integrations(self._project_integration_repo, scope.project_id)
+        if not cfgs:
+            raise SourceRefreshRequestError("no matching Linear project integration")
+        if len(cfgs) > scope.max_bindings:
+            raise SourceRefreshRequestError("manual Linear refresh scope exceeds max_bindings")
+        if any(not cfg.linear_project_id.strip() for cfg in cfgs):
+            raise SourceRefreshRequestError("manual Linear refresh requires linear_project_id")
+
+        sync_cls = self._linear_sync_cls
+        if sync_cls is None:
+            from neura.linear.sync import LinearSyncService
+
+            sync_cls = LinearSyncService
+
+        client = await self._linear_client_factory()
+        try:
+            sync = sync_cls(
+                issue_repo=self._linear_issue_repo,
+                state_repo=self._linear_state_repo,
+                team_repo=self._linear_team_repo,
+            )
+            synced_issues = await sync.sync_project(
+                project={"project_id": scope.project_id},
+                client=client,
+                bindings=[(cfg.linear_project_id, cfg.linear_team_id) for cfg in cfgs],
+            )
+        finally:
+            close = getattr(client, "close", None)
+            if close is not None:
+                await close()
+
+        return {
+            "status": "processed",
+            "source": "linear",
+            "event_type": event.event_type,
+            "project_id": scope.project_id,
+            "requested_binding_count": len(cfgs),
+            "synced_issues": int(synced_issues or 0),
+            "data_classification": "metadata_only",
+        }
+
 
 async def _resolve_github_client_for_repo(owner_login: str) -> Any | None:
     from neura.github.app_auth import resolve_github_client_for_repo
 
     return await resolve_github_client_for_repo(owner_login)
+
+
+async def _new_linear_client() -> Any:
+    from neura.config import get_settings
+    from neura.linear.client import LinearGraphQLClient
+
+    api_key = (get_settings().LINEAR_API_KEY or "").strip()
+    if not api_key:
+        raise SourceRefreshRequestError("Linear access is not configured")
+    return LinearGraphQLClient(api_key, authorization_scheme="raw")
 
 
 def _github_scope_from_event(event: IngestEventRecord) -> _GitHubManualRefreshScope:
@@ -255,9 +344,35 @@ def _github_scope_from_event(event: IngestEventRecord) -> _GitHubManualRefreshSc
     )
 
 
+def _linear_scope_from_event(event: IngestEventRecord) -> _LinearManualRefreshScope:
+    if event.source != "linear" or event.event_type != "manual_refresh_request":
+        raise SourceRefreshRequestError("unsupported manual source-refresh event")
+    request = event.payload.get("request")
+    if not isinstance(request, dict):
+        raise SourceRefreshRequestError("manual source-refresh request payload missing")
+    if request.get("source_key") != "linear":
+        raise SourceRefreshRequestError("manual source-refresh source mismatch")
+
+    project_id = str(request.get("project_id") or "").strip()
+    if not project_id:
+        raise SourceRefreshRequestError("manual Linear refresh requires project_id")
+
+    max_bindings_raw = request.get("max_bindings", 1)
+    try:
+        max_bindings = int(max_bindings_raw)
+    except (TypeError, ValueError) as exc:
+        raise SourceRefreshRequestError("manual Linear refresh max_bindings is invalid") from exc
+    if max_bindings < 1 or max_bindings > _MAX_REPOS_CAP:
+        raise SourceRefreshRequestError("manual Linear refresh max_bindings is out of range")
+
+    return _LinearManualRefreshScope(project_id=project_id, max_bindings=max_bindings)
+
+
 def _safe_error(exc: Exception) -> str:
-    text = str(exc).strip() or type(exc).__name__
-    return text[:240]
+    if isinstance(exc, SourceRefreshRequestError):
+        text = str(exc).strip() or type(exc).__name__
+        return text[:240]
+    return type(exc).__name__
 
 
 __all__ = [
