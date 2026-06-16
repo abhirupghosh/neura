@@ -63,6 +63,7 @@ Goal statement:
 |---|---|---|---|
 | 2026-06-15 | Main orchestrator | Complete | Discovery doc created: `docs/projects/027-multi-tenancy-and-hermes/discovery.md`. |
 | 2026-06-16 | Main orchestrator | Complete | Added `docs/projects/027-multi-tenancy-and-hermes/decision-readiness.md` to centralize the two remaining human approvals for schedule adoption and memory data residency. Rawls' initial metadata-only wording finding was fixed, follow-up review passed, docs checks passed, staged GitNexus detect was LOW with 0 affected processes, and PR `#289` GitHub CI plus Railway checks are green at `e4cddedf`; Docker Build remains skipped by workflow. |
+| 2026-06-16 | Main orchestrator | Complete | PR `#289` is now ready for human review at `4218e9c3`: it is non-draft, merge-clean, branch-synced, and GitHub/Railway checks are green with Docker Build skipped by workflow. Final readiness review by Mendel the 2nd found no blocking issues; the broader rollout remains gated on production feature flags, Infisical/Railway credential sync, operator preflight evidence, schedule adoption/handoff action, and the explicit transcript/action-item data-model decision. |
 | 2026-06-15 | Main orchestrator | Complete | Docs index check passed with `/home/abhirup/.hermes/bin/uv run neura docs index check --format json`. |
 | 2026-06-15 | Main orchestrator | Active | Created implementation goal for unified Neura intelligence + Slack control + ingestion parity. |
 | 2026-06-15 | Main orchestrator | Complete | Started GitNexus graph build in background; `gitnexus@latest status` reports the repo indexed and up to date for commit `0f81472`. |
@@ -958,7 +959,7 @@ Parallel subagent review is required before PR:
 - Automation source-coverage review completed by James with no findings.
 - Data-map control surface review completed by Pascal; initial stale type-contract finding was addressed and follow-up review passed.
 - Managed automation output metadata review completed by Nietzsche; initial token-shape leak, request-time scan cap, and symlink/cap coverage findings were addressed, and follow-up review passed with no blocking findings.
-- Draft PR publication is no longer credential-blocked. Draft PR `#289` is open on `docs/multi-tenancy-hermes-discovery` against `main`, local pushes to the branch now work, and PR readiness is governed by CI plus review gates.
+- PR publication is no longer credential-blocked. PR `#289` is open on `docs/multi-tenancy-hermes-discovery` against `main`, local pushes to the branch now work, and review readiness is governed by CI plus review gates.
 - Activity control surface review completed by Newton; initial user-scope visibility finding was addressed and follow-up review passed with no findings.
 - Slack automation-control review completed by Zeno; initial findings on `.env.example` documentation and admin non-owner coverage were addressed, and final follow-up review passed with no findings.
 - Managed source schedule-coverage review completed by Boole with no findings.
@@ -1010,7 +1011,7 @@ Parallel subagent review is required before PR:
 - Slack Ingress Contract documentation review completed by McClintock. The initial message-event wording was tightened to match the Slack adapter contract: existing Slack app mention, DM/group-DM, and known-thread reply path; a dedicated slash-command endpoint is explicitly left as a separate product decision.
 - Schedule Authority Boundary review completed by Noether. Initial low findings on internal schedule-registry copy, stale browser fixture shape, and unavailable-branch coverage were addressed before commit.
 - Memory Credential Policy Readiness review completed by Linnaeus. Initial additive API compatibility and Slack revoke coverage findings were addressed, and follow-up review passed with no blocking findings. Residual risk: audit readiness is a repository-wiring check rather than a live write-health probe.
-- Draft PR `#289` is open on `docs/multi-tenancy-hermes-discovery` against `main`, and local push now works.
+- PR `#289` is open on `docs/multi-tenancy-hermes-discovery` against `main`, and local push now works.
 - Source Materialization Content Safety review completed by Harvey and Socrates. Harvey's raw Slack/GitHub content blocker was addressed; Socrates found no follow-up blocker after focused regressions.
 - Intelligence Control Identifier Safety review completed by Harvey and Socrates. Public source-refresh, schedule-ownership, and web schedule-run responses now avoid raw automation/run ids; Socrates' unmatched-row key finding was addressed with opaque Neura-owned keys.
 - Current PR review completed by Huygens. Both P1 findings were addressed: direct raw automation-id controls were removed from unified intelligence surfaces, and Notion/Slack meeting-note rows now persist only metadata counts/lengths instead of raw minutes, action-item titles, or decision titles. Kant's remaining sanitized-content regression gap was closed for both Notion and Slack canvas meeting-note paths.
@@ -1029,7 +1030,7 @@ Parallel subagent review is required before PR:
 - Neura-owned source-refresh execution targets are now represented by the registered `source_refresh` automation kind. The default kind remains metadata-only; an explicit `manual_request` ingest mode can now enqueue bounded worker-backed refresh requests for GitHub, Linear, selected-page Notion, Slack access metadata, Calendar events, and meeting metadata, so migration can establish Neura schedule/control authority without silently duplicating external polling.
 - Activation evidence now has two explicit read-only gates for the resolved human decisions: `schedule_adoption_complete` fails while adoption-candidate schedule metadata remains or summary counts are missing, and `data_residency` fails unless the approved Neura storage boundary is reported ready by both the policy endpoint and a metadata-only evidence file.
 - Reviewer agent must report findings first, with file/line references when applicable.
-- PR readiness now depends on the current CI and review gates rather than Huygens' resolved P1 findings.
+- PR `#289` is non-draft and ready for human review at `4218e9c3`; further readiness depends on current CI and review gates rather than Huygens' resolved P1 findings.
 
 ## Open Items
 
