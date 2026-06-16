@@ -63,7 +63,7 @@ Goal statement:
 |---|---|---|---|
 | 2026-06-15 | Main orchestrator | Complete | Discovery doc created: `docs/projects/027-multi-tenancy-and-hermes/discovery.md`. |
 | 2026-06-16 | Main orchestrator | Complete | Added `docs/projects/027-multi-tenancy-and-hermes/decision-readiness.md` to centralize the two remaining human approvals for schedule adoption and memory data residency. Rawls' initial metadata-only wording finding was fixed, follow-up review passed, docs checks passed, staged GitNexus detect was LOW with 0 affected processes, and PR `#289` GitHub CI plus Railway checks are green at `e4cddedf`; Docker Build remains skipped by workflow. |
-| 2026-06-16 | Main orchestrator | Complete | PR `#289` is now ready for human review at `4218e9c3`: it is non-draft, merge-clean, branch-synced, and GitHub/Railway checks are green with Docker Build skipped by workflow. Final readiness review by Mendel the 2nd found no blocking issues; the broader rollout remains gated on production feature flags, Infisical/Railway credential sync, operator preflight evidence, schedule adoption/handoff action, and the explicit transcript/action-item data-model decision. |
+| 2026-06-16 | Main orchestrator | Complete | PR `#289` is now ready for human review: it is non-draft, merge-clean, branch-synced, and GitHub/Railway checks are green with Docker Build skipped by workflow. Final readiness review by Mendel the 2nd found no blocking issues; the broader rollout remains gated on production feature flags, Infisical/Railway credential sync, operator preflight evidence, schedule adoption/handoff action, and the explicit transcript/action-item data-model decision. |
 | 2026-06-15 | Main orchestrator | Complete | Docs index check passed with `/home/abhirup/.hermes/bin/uv run neura docs index check --format json`. |
 | 2026-06-15 | Main orchestrator | Active | Created implementation goal for unified Neura intelligence + Slack control + ingestion parity. |
 | 2026-06-15 | Main orchestrator | Complete | Started GitNexus graph build in background; `gitnexus@latest status` reports the repo indexed and up to date for commit `0f81472`. |
@@ -1030,7 +1030,7 @@ Parallel subagent review is required before PR:
 - Neura-owned source-refresh execution targets are now represented by the registered `source_refresh` automation kind. The default kind remains metadata-only; an explicit `manual_request` ingest mode can now enqueue bounded worker-backed refresh requests for GitHub, Linear, selected-page Notion, Slack access metadata, Calendar events, and meeting metadata, so migration can establish Neura schedule/control authority without silently duplicating external polling.
 - Activation evidence now has two explicit read-only gates for the resolved human decisions: `schedule_adoption_complete` fails while adoption-candidate schedule metadata remains or summary counts are missing, and `data_residency` fails unless the approved Neura storage boundary is reported ready by both the policy endpoint and a metadata-only evidence file.
 - Reviewer agent must report findings first, with file/line references when applicable.
-- PR `#289` is non-draft and ready for human review at `4218e9c3`; further readiness depends on current CI and review gates rather than Huygens' resolved P1 findings.
+- PR `#289` is non-draft and ready for human review; further readiness depends on current CI and review gates rather than Huygens' resolved P1 findings.
 
 ## Open Items
 
