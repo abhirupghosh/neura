@@ -42,6 +42,11 @@ ENDPOINTS: tuple[EndpointSpec, ...] = (
         description="Source wiring and recent source-health metadata.",
     ),
     EndpointSpec(
+        key="store",
+        path="/api/knowledge/store",
+        description="Materialized knowledge inventory metadata.",
+    ),
+    EndpointSpec(
         key="activity",
         path="/api/knowledge/activity?limit=5",
         description="Recent metadata-only source, automation, and control activity.",
@@ -88,6 +93,7 @@ _DEFAULT_REQUIRED_KEYS = frozenset(
         "review",
         "sources",
         "status",
+        "store",
     }
 )
 _SOURCE_REFRESH_KEYS = frozenset(
@@ -111,11 +117,15 @@ _REQUIRE_ALIASES = {
     "memory": "memory_credentials",
     "memory-credentials": "memory_credentials",
     "memory_credentials": "memory_credentials",
+    "knowledge": "store",
+    "knowledge-store": "store",
+    "materialized-knowledge": "store",
     "reasoning": "reasoning",
     "review": "review",
     "schedules": "schedules",
     "sources": "sources",
     "status": "status",
+    "store": "store",
 }
 _DISABLED_TEXT = ("disabled", "not enabled")
 _SENSITIVE_KEYS = frozenset(
@@ -377,6 +387,16 @@ def _check_endpoint(
     detail = _response_detail(payload, endpoint.description)
     if findings:
         outcome = "fail"
+    elif (
+        response.status_code == 200
+        and required
+        and _required_endpoint_is_unavailable(
+            endpoint,
+            payload,
+        )
+    ):
+        outcome = "fail"
+        detail = f"{endpoint.description.rstrip('.')} is unavailable"
     elif response.status_code == 200:
         outcome = "pass"
     elif response.status_code == 503 and not required and _looks_disabled(payload):
@@ -392,6 +412,17 @@ def _check_endpoint(
         detail=detail,
         findings=findings,
     )
+
+
+def _required_endpoint_is_unavailable(endpoint: EndpointSpec, payload: Any) -> bool:
+    """Return whether a required endpoint reported unavailable inventory metadata."""
+
+    if endpoint.key != "store":
+        return False
+    if not isinstance(payload, dict):
+        return False
+    unavailable = payload.get("unavailable")
+    return isinstance(unavailable, list) and len(unavailable) > 0
 
 
 def _check_source_refresh_sources(

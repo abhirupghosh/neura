@@ -217,6 +217,7 @@ def test_readiness_accepts_disabled_optional_endpoint() -> None:
     outcomes = {result.key: result.outcome for result in report.results}
     assert outcomes["status"] == "pass"
     assert outcomes["sources"] == "pass"
+    assert outcomes["store"] == "pass"
     assert outcomes["activity"] == "pass"
     assert outcomes["review"] == "pass"
     assert outcomes["conversations"] == "pass"
@@ -232,6 +233,7 @@ def test_readiness_accepts_disabled_optional_endpoint() -> None:
         "/api/knowledge/review",
         "/api/knowledge/sources",
         "/api/knowledge/status",
+        "/api/knowledge/store",
     }
     assert set(seen_targets) >= {
         "/api/knowledge/activity?limit=5",
@@ -254,6 +256,40 @@ def test_readiness_requires_read_only_endpoints_by_default() -> None:
     assert report.ok is False
     assert status.required is True
     assert status.outcome == "fail"
+
+
+def test_readiness_requires_knowledge_store_by_default() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/store":
+            return httpx.Response(503, json={"detail": "Knowledge store is disabled"})
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(client, base_url="https://neura.example")
+
+    store = next(result for result in report.results if result.key == "store")
+    assert report.ok is False
+    assert store.required is True
+    assert store.outcome == "fail"
+
+
+def test_readiness_fails_when_knowledge_store_reports_unavailable_inventory() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/store":
+            return httpx.Response(
+                200,
+                json={**_ok_payload(), "unavailable": ["knowledge_entities"]},
+            )
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(client, base_url="https://neura.example")
+
+    store = next(result for result in report.results if result.key == "store")
+    assert report.ok is False
+    assert store.required is True
+    assert store.outcome == "fail"
+    assert store.detail == "Materialized knowledge inventory metadata is unavailable"
 
 
 def test_readiness_fails_when_required_endpoint_is_disabled() -> None:
@@ -557,3 +593,12 @@ def test_source_refresh_requirement_all_normalizes_known_source_rows() -> None:
         "operations",
         "slack",
     }
+
+
+def test_readiness_accepts_knowledge_store_requirement_aliases() -> None:
+    required = checker._normalize_required(
+        {"knowledge", "knowledge-store", "materialized-knowledge"},
+        require_all=False,
+    )
+
+    assert "store" in required
