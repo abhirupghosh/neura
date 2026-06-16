@@ -827,6 +827,14 @@ The first slice should prove the integration shape without duplicating source in
 - Boyle review passed with no findings and noted one residual route-level test gap. The follow-up extraction made the Slack callback delegate to a directly testable `_execute_slack_event` helper and added coverage that `slack-control` receives control-plane dependencies while ordinary Slack flows receive only base context.
 - Validation passed before and after review hardening: targeted Ruff check, main lifespan regression (`14 passed` after hardening), Slack control-flow suite (`69 passed`), interface-copy guard (`2 passed`), docs index check, and whitespace check.
 
+## Slack Ingest Routing Regression Slice
+
+- Added focused route-level coverage for the live Slack event helper so Slack control commands continue to bypass Slack source-ingestion scheduling, while no-match and ordinary Slack flows still schedule ingestion.
+- The test pins branch order for ordinary Slack flows: ingest scheduling happens before ordinary flow execution. This preserves Slack source visibility without duplicating strict Neura control commands into source-ingestion metadata.
+- The slice is test-only and does not change command parsing, runtime behavior, source payload handling, product copy, or provider/runtime naming.
+- GitNexus impact was LOW for `_execute_slack_event` and the adjacent Slack routing regression test, with no affected processes.
+- Validation passed before review: targeted Ruff check, main lifespan regression (`15 passed`), Slack control-flow suite (`69 passed`), and whitespace check.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -886,6 +894,7 @@ Parallel subagent review is required before PR:
 - Slack Data Control Map review completed by Helmholtz. Initial effective-gate and copy-coverage findings were addressed; final follow-up review passed with no findings.
 - Web Data Control Map review completed by Maxwell. Initial memory-access status and schedule-copy findings were addressed before follow-up review.
 - Slack Live Control Context Bridge review completed by Boyle and Feynman with no findings. Boyle's route-level test-gap note was addressed by extracting the live event body into a directly tested helper before Feynman's final review.
+- Slack Ingest Routing Regression review completed by Mendel with no findings. The follow-up argument-identity assertion closed Mendel's residual test gap before commit.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

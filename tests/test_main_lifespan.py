@@ -285,6 +285,72 @@ def test_slack_event_router_scopes_control_plane_to_control_flow() -> None:
     assert "meeting_preferences_repository" not in ordinary_context
 
 
+def test_slack_event_router_preserves_ingest_scheduling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Slack control bypasses ingest; no-match and ordinary flows still ingest."""
+    from neura.events.normalized import NormalizedEvent
+    from neura.flows.base import FlowResult
+    from neura.main import _execute_slack_event
+
+    actions: list[str] = []
+    ingest_calls: list[tuple[object, object]] = []
+
+    def record_ingest(ctx: object, event: object) -> None:
+        actions.append("ingest")
+        ingest_calls.append((ctx, event))
+
+    class RecordingFlow:
+        name = "slack-mention"
+
+        async def execute(
+            self,
+            event: NormalizedEvent,
+            context: dict[str, object],
+        ) -> FlowResult:
+            actions.append("ordinary-flow")
+            return FlowResult(success=True, output="", duration_seconds=0.0)
+
+    class RecordingControlFlow:
+        name = "slack-control"
+
+        async def execute(
+            self,
+            event: NormalizedEvent,
+            context: dict[str, object],
+        ) -> FlowResult:
+            actions.append("control-flow")
+            return FlowResult(success=True, output="", duration_seconds=0.0)
+
+    event = NormalizedEvent(
+        source="slack",
+        event_type="message",
+        action="message",
+        payload={"text": "status"},
+    )
+    monkeypatch.setattr("neura.main._schedule_slack_ingest_event", record_ingest)
+
+    no_match_ctx = SimpleNamespace(event_router=SimpleNamespace(route=lambda _: None))
+    asyncio.run(_execute_slack_event(no_match_ctx, event))
+
+    ordinary_ctx = SimpleNamespace(event_router=SimpleNamespace(route=lambda _: RecordingFlow()))
+    asyncio.run(_execute_slack_event(ordinary_ctx, event))
+
+    control_ctx = SimpleNamespace(
+        event_router=SimpleNamespace(route=lambda _: RecordingControlFlow())
+    )
+    asyncio.run(_execute_slack_event(control_ctx, event))
+
+    assert actions == [
+        "ingest",
+        "ingest",
+        "ordinary-flow",
+        "control-flow",
+    ]
+    assert ingest_calls == [
+        (no_match_ctx, event),
+        (ordinary_ctx, event),
+    ]
+
+
 # ---------------------------------------------------------------------------
 # NEURA-562: NEURA_SKIP_DB_LIFESPAN regression coverage
 # ---------------------------------------------------------------------------
