@@ -900,6 +900,54 @@ async def test_phase_3_materializer_creates_slack_canvas_meeting_with_channel_sc
 
 
 @pytest.mark.asyncio
+async def test_phase_3_materializer_preserves_sanitized_slack_meeting_content_metadata() -> None:
+    db = RecordingDb()
+    draft = IngestEventDraft(
+        source="slack",
+        source_event_id="canvas-2",
+        source_ref="https://neuraworkspace.slack.com/docs/T0/F0/canvas-2",
+        event_type="canvas_updated",
+        payload={
+            "normalized_event": {
+                "payload": {
+                    "canvas_id": "canvas-2",
+                    "title": "Sanitized Slack meeting metadata",
+                    "kind": "meeting_notes",
+                    "content": {
+                        "has_notes": True,
+                        "notes_length": 52,
+                        "action_item_count": 1.9,
+                        "decision_count": 0,
+                        "raw_notes": "SECRET Slack sanitized payload extra should not persist",
+                    },
+                    "channel": "C123",
+                }
+            }
+        },
+        provenance={"adapter": "slack", "channel": "C123"},
+    )
+
+    await SourceEventMaterializer(db).materialize(_record(draft))
+
+    entities = _entity_args(db)
+    serialized_rows = json.dumps({"entities": entities, "edges": _edge_args(db)})
+    meeting = next(args for args in entities if args[2] == "meeting")
+    properties = json.loads(meeting[6])
+    visibility_scope = json.loads(meeting[11])
+    assert meeting[8] == "slack"
+    assert meeting[9] == "canvas-2"
+    assert properties["content"] == {
+        "has_notes": True,
+        "notes_length": 52,
+        "action_item_count": 1,
+        "decision_count": 0,
+    }
+    assert "raw_notes" not in properties["content"]
+    assert "SECRET Slack sanitized payload extra should not persist" not in serialized_rows
+    assert visibility_scope == {"scope": "slack_channel", "channel": "C123"}
+
+
+@pytest.mark.asyncio
 async def test_phase_1_materializer_creates_slack_message_artifact_and_chat_container() -> None:
     db = RecordingDb()
     draft = build_slack_ingest_event(

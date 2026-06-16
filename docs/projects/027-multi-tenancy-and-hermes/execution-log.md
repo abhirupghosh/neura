@@ -232,6 +232,7 @@ Goal statement:
 | 2026-06-16 | Main orchestrator | Complete | Addressed Huygens' direct automation-id P1 by removing the Slack `run/pause/resume automation:<id>` parser/handler, removing those templates from command inventories and admin help, deleting the `/api/knowledge/automations/{automation_id}/control` route, and keeping schedule/source controls on safe public keys. Focused API/Slack tests passed (`135 passed`). |
 | 2026-06-16 | Main orchestrator | Complete | Addressed Huygens' meeting-note content P1 by changing Notion and Slack canvas meeting-note materialization to store metadata-only content (`has_notes`, note length, action-item count, decision count) instead of raw minutes, action-item titles, or decision titles. Kant's low follow-up was addressed by preserving only whitelisted sanitized content metadata. Focused materializer tests passed (`48 passed`). |
 | 2026-06-16 | Subagent Kant | Complete | Follow-up read-only review of the final meeting-note privacy diff found no blockers. Residual non-blocking gap: sanitized `payload["content"]` passthrough regression is Notion-only even though the helper is shared with Slack canvas meeting notes. |
+| 2026-06-16 | Main orchestrator | Complete | Closed Kant's residual test gap by adding Slack canvas meeting-note coverage for the shared sanitized `payload["content"]` passthrough path, including raw extra-key redaction and channel-scoped visibility. |
 
 ## First Vertical Slice Candidate
 
@@ -947,7 +948,7 @@ Parallel subagent review is required before PR:
 - Draft PR `#289` is open on `docs/multi-tenancy-hermes-discovery` against `main`, and local push now works.
 - Source Materialization Content Safety review completed by Harvey and Socrates. Harvey's raw Slack/GitHub content blocker was addressed; Socrates found no follow-up blocker after focused regressions.
 - Intelligence Control Identifier Safety review completed by Harvey and Socrates. Public source-refresh, schedule-ownership, and web schedule-run responses now avoid raw automation/run ids; Socrates' unmatched-row key finding was addressed with opaque Neura-owned keys.
-- Current PR review completed by Huygens. Both P1 findings were addressed: direct raw automation-id controls were removed from unified intelligence surfaces, and Notion/Slack meeting-note rows now persist only metadata counts/lengths instead of raw minutes, action-item titles, or decision titles.
+- Current PR review completed by Huygens. Both P1 findings were addressed: direct raw automation-id controls were removed from unified intelligence surfaces, and Notion/Slack meeting-note rows now persist only metadata counts/lengths instead of raw minutes, action-item titles, or decision titles. Kant's remaining sanitized-content regression gap was closed for both Notion and Slack canvas meeting-note paths.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR readiness now depends on the current CI and review gates rather than Huygens' resolved P1 findings.
 
