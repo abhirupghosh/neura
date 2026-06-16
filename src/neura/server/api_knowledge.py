@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Literal, TypedDict
 
@@ -570,6 +571,15 @@ async def refresh_knowledge_source(
             actor_role=_current_user_role(request),
         ),
     )
+    await _record_web_control_event(
+        request,
+        actor_user_id=user_id,
+        intent="source_refresh",
+        action="refresh",
+        target_kind="source",
+        target_ref=source_key,
+        status=_control_event_status(result.status),
+    )
     return _source_refresh_response(result)
 
 
@@ -591,6 +601,15 @@ async def refresh_all_knowledge_sources(request: Request) -> SourceRefreshAllRes
             actor_user_id=user_id,
             actor_role=_current_user_role(request),
         ),
+    )
+    await _record_web_control_event(
+        request,
+        actor_user_id=user_id,
+        intent="source_refresh_all",
+        action="refresh",
+        target_kind="source_set",
+        target_ref="all",
+        status=_aggregate_control_event_status(result.status for result in results),
     )
     return SourceRefreshAllResponse(
         results=[_source_refresh_response(result) for result in results]
@@ -624,6 +643,15 @@ async def control_knowledge_automation(
             actor_user_id=user_id,
             actor_role=_current_user_role(request),
         ),
+    )
+    await _record_web_control_event(
+        request,
+        actor_user_id=user_id,
+        intent="automation_action",
+        action=body.action,
+        target_kind="automation",
+        target_ref=automation_id,
+        status=_control_event_status(result.status),
     )
     return _automation_control_response(result)
 
@@ -1031,6 +1059,8 @@ async def _record_web_control_event(
     intent: str,
     action: str,
     target_kind: str,
+    target_ref: str | None = None,
+    status: Literal["responded", "denied", "failed", "unavailable"] = "responded",
 ) -> None:
     ctx = getattr(request.app.state, "ctx", None)
     repo = getattr(ctx, "slack_control_event_repo", None) if ctx else None
@@ -1043,18 +1073,46 @@ async def _record_web_control_event(
             intent=intent,
             action=action,
             target_kind=target_kind,
-            target_ref=None,
-            status="responded",
+            target_ref=target_ref,
+            status=status,
             surface="web",
         )
     except Exception:
         logger.warning(
-            "knowledge.memory_credentials_control_event_failed",
+            "knowledge.web_control_event_failed",
+            intent=intent,
             action=action,
             target_kind=target_kind,
+            status=status,
             exc_info=True,
         )
         return
+
+
+def _control_event_status(
+    result_status: str,
+) -> Literal["responded", "denied", "failed", "unavailable"]:
+    if result_status == "not_authorized":
+        return "denied"
+    if result_status in {"not_configured", "unavailable"}:
+        return "unavailable"
+    return "responded"
+
+
+def _aggregate_control_event_status(
+    result_statuses: Iterable[object],
+) -> Literal["responded", "denied", "failed", "unavailable"]:
+    statuses = tuple(str(status or "") for status in result_statuses)
+    if not statuses:
+        return "unavailable"
+    if any(status in {"not_configured", "unavailable"} for status in statuses):
+        return "unavailable"
+    if any(status == "not_authorized" for status in statuses):
+        return "denied"
+    actionable = {"queued", "updated", "not_found", "ambiguous"}
+    if any(status in actionable for status in statuses):
+        return "responded"
+    return "responded"
 
 
 def _memory_credential_response(status: dict[str, object]) -> MemoryCredentialStatusResponse:

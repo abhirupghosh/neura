@@ -765,6 +765,15 @@ The first slice should prove the integration shape without duplicating source in
 - GitNexus symbol impact was LOW for `put_memory_credentials`, `delete_memory_credentials`, `SlackControlEventRepository`, and `_control_event_item`. Final staged `detect-changes` reported HIGH risk because the reviewed diff touches the expected memory credential store/revoke execution flows.
 - Validation passed before review and after review fixes: targeted Ruff format/check, focused API and control-event repository tests plus adjacent Slack control flow tests (`146 passed`), docs index check, whitespace check, and py-compile for the touched backend modules/migration.
 
+## Web Control Activity Parity Slice
+
+- Extended the same metadata-only web audit path to source refresh, all-source refresh, and automation run controls from `/api/knowledge`.
+- The API records fixed Neura control metadata only: actor user id, intent/action, target kind, hashed target reference via the existing repository boundary, mapped status, and `surface='web'`. It does not store source contents, prompts, commands, inputs, paths, run ids, automation payloads, credential values, or provider internals.
+- Control-result statuses now map into the existing audit vocabulary: unauthorized control results are `denied`, unavailable or not-configured results are `unavailable`, and ordinary handled outcomes are `responded`.
+- Existing memory credential web audit now uses the generic sanitized warning path shared by the other web controls. Audit write failures remain non-blocking and do not log credential identifiers or secrets.
+- GitNexus impact was LOW for `refresh_knowledge_source`, `refresh_all_knowledge_sources`, `control_knowledge_automation`, and `_record_web_control_event`. The helper has direct callers in memory credential store/revoke flows, so focused tests include those paths.
+- Validation passed before review and after review fixes: targeted Ruff check, focused API tests (`75 passed`), adjacent API/Slack/control-event tests (`147 passed`), docs index check, and whitespace checks.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -789,6 +798,7 @@ Parallel subagent review is required before PR:
 - Web Review and Data Map parity review completed by Cicero, Dirac, and Planck. Initial date-dependent test and Data Map loading/error coverage findings were addressed; final follow-up review passed with no findings.
 - Web Source Refresh Control review completed by Einstein. Initial review passed with no findings; final follow-up after adding the unknown-source regression also passed with no findings.
 - Web Control Activity Audit review completed by Jason. Initial RLS downgrade and silent audit-failure findings were addressed, and follow-up review passed with no findings. Residual risk: migration downgrade was statically reviewed and syntax-checked, but not live-executed against Postgres in this environment.
+- Web Control Activity Parity review completed by Peirce. Initial aggregate status-precedence finding was addressed with a mixed unavailable/not-found all-source refresh regression, and follow-up review passed with no findings.
 - Web Schedule Automation Run Control review completed by Sagan; raw automation-id UI copy and the untested pause/resume web contract were addressed before commit. Dewey follow-up found no code regressions after the adjacent source-refresh run-id UI copy cleanup; the staging gap was addressed before commit.
 - Slack Control Product-Copy Hardening review completed by Curie. Initial wording and queue-failure coverage findings were addressed; follow-up review passed with no findings.
 - Local Neura Memory MCP Template review completed by Pauli with no findings.

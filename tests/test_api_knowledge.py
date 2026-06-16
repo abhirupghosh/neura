@@ -428,8 +428,14 @@ def test_memory_credentials_audit_failure_is_logged_and_non_blocking(
     assert control_repo.events[0]["surface"] == "web"
     assert logger.warnings == [
         (
-            "knowledge.memory_credentials_control_event_failed",
-            {"action": "store", "target_kind": "memory_credentials", "exc_info": True},
+            "knowledge.web_control_event_failed",
+            {
+                "intent": "memory_credentials",
+                "action": "store",
+                "target_kind": "memory_credentials",
+                "status": "responded",
+                "exc_info": True,
+            },
         )
     ]
     assert "memory-client-abcdef" not in json.dumps(logger.warnings)
@@ -2080,10 +2086,12 @@ def test_knowledge_all_source_refresh_reports_not_authorized_without_repo_calls(
     monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
     monkeypatch.setenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", "true")
     get_settings.cache_clear()
+    control_repo = FakeControlEventRepo()
     ctx = SimpleNamespace(
         automation_repo=FailingAutomationRepo(),
         automation_run_repo=object(),
         queue_manager=object(),
+        slack_control_event_repo=control_repo,
     )
 
     response = _client(ctx).post(
@@ -2159,6 +2167,17 @@ def test_knowledge_all_source_refresh_reports_not_authorized_without_repo_calls(
             },
         ]
     }
+    assert control_repo.events == [
+        {
+            "actor_user_id": "user-7",
+            "intent": "source_refresh_all",
+            "action": "refresh",
+            "target_kind": "source_set",
+            "target_ref": "all",
+            "status": "denied",
+            "surface": "web",
+        }
+    ]
 
 
 def test_knowledge_source_refresh_reports_not_authorized_without_repo_calls(
@@ -2172,10 +2191,12 @@ def test_knowledge_source_refresh_reports_not_authorized_without_repo_calls(
     monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
     monkeypatch.setenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", "true")
     get_settings.cache_clear()
+    control_repo = FakeControlEventRepo()
     ctx = SimpleNamespace(
         automation_repo=FailingAutomationRepo(),
         automation_run_repo=object(),
         queue_manager=object(),
+        slack_control_event_repo=control_repo,
     )
 
     response = _client(ctx).post(
@@ -2191,6 +2212,17 @@ def test_knowledge_source_refresh_reports_not_authorized_without_repo_calls(
         "run_id": None,
         "enqueued": None,
     }
+    assert control_repo.events == [
+        {
+            "actor_user_id": "user-7",
+            "intent": "source_refresh",
+            "action": "refresh",
+            "target_kind": "source",
+            "target_ref": "github",
+            "status": "denied",
+            "surface": "web",
+        }
+    ]
 
 
 def test_knowledge_source_refresh_queues_admin_metadata_without_content_leak(
@@ -2252,10 +2284,12 @@ def test_knowledge_source_refresh_queues_admin_metadata_without_content_leak(
     automation_repo = FakeAutomationRepo()
     run_repo = FakeAutomationRunRepo()
     queue_manager = FakeQueueManager()
+    control_repo = FakeControlEventRepo()
     ctx = SimpleNamespace(
         automation_repo=automation_repo,
         automation_run_repo=run_repo,
         queue_manager=queue_manager,
+        slack_control_event_repo=control_repo,
     )
 
     response = _client(ctx).post(
@@ -2277,6 +2311,17 @@ def test_knowledge_source_refresh_queues_admin_metadata_without_content_leak(
         "run_id": "run-github-refresh",
         "enqueued": True,
     }
+    assert control_repo.events == [
+        {
+            "actor_user_id": "admin-1",
+            "intent": "source_refresh",
+            "action": "refresh",
+            "target_kind": "source",
+            "target_ref": "github",
+            "status": "responded",
+            "surface": "web",
+        }
+    ]
     forbidden = (
         "Hermes",
         "Gbrain",
@@ -2421,10 +2466,12 @@ def test_knowledge_all_source_refresh_queues_admin_metadata_without_content_leak
     automation_repo = FakeAutomationRepo()
     run_repo = FakeAutomationRunRepo()
     queue_manager = FakeQueueManager()
+    control_repo = FakeControlEventRepo()
     ctx = SimpleNamespace(
         automation_repo=automation_repo,
         automation_run_repo=run_repo,
         queue_manager=queue_manager,
+        slack_control_event_repo=control_repo,
     )
 
     response = _client(ctx).post(
@@ -2509,6 +2556,17 @@ def test_knowledge_all_source_refresh_queues_admin_metadata_without_content_leak
             },
         ]
     }
+    assert control_repo.events == [
+        {
+            "actor_user_id": "admin-1",
+            "intent": "source_refresh_all",
+            "action": "refresh",
+            "target_kind": "source_set",
+            "target_ref": "all",
+            "status": "responded",
+            "surface": "web",
+        }
+    ]
     forbidden = (
         "Hermes",
         "Gbrain",
@@ -2520,6 +2578,71 @@ def test_knowledge_all_source_refresh_queues_admin_metadata_without_content_leak
     )
     for term in forbidden:
         assert term not in response.text
+
+
+def test_knowledge_all_source_refresh_audits_partial_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeAutomationRepo:
+        async def list(self, *, scope: str, paused: bool) -> list[dict]:
+            assert {"scope": scope, "paused": paused} == {"scope": "org", "paused": False}
+            return [
+                {
+                    "id": "auto-github-refresh",
+                    "scope": "org",
+                    "kind": "github_source_refresh",
+                    "name": "GitHub source refresh",
+                    "paused": False,
+                    "inputs": {"source_key": "github", "refresh_source": True},
+                }
+            ]
+
+    class FailingAutomationRunRepo:
+        async def create(self, **_: object) -> dict[str, str]:
+            raise RuntimeError("temporary run store failure")
+
+    class FailingQueueManager:
+        async def enqueue_automation_run(self, run_id: str) -> None:
+            raise AssertionError(f"no run should be enqueued: {run_id}")
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", "true")
+    get_settings.cache_clear()
+    control_repo = FakeControlEventRepo()
+    ctx = SimpleNamespace(
+        automation_repo=FakeAutomationRepo(),
+        automation_run_repo=FailingAutomationRunRepo(),
+        queue_manager=FailingQueueManager(),
+        slack_control_event_repo=control_repo,
+    )
+
+    response = _client(ctx).post(
+        "/api/knowledge/sources/refresh",
+        headers=_signed_auth_headers("admin-1", role="admin"),
+    )
+
+    assert response.status_code == 200
+    results = response.json()["results"]
+    assert results[0] == {
+        "status": "unavailable",
+        "source_key": "github",
+        "automation_id": None,
+        "run_id": None,
+        "enqueued": None,
+    }
+    assert {result["status"] for result in results[1:]} == {"not_found"}
+    assert control_repo.events == [
+        {
+            "actor_user_id": "admin-1",
+            "intent": "source_refresh_all",
+            "action": "refresh",
+            "target_kind": "source_set",
+            "target_ref": "all",
+            "status": "unavailable",
+            "surface": "web",
+        }
+    ]
 
 
 def test_knowledge_automation_control_controls_disabled(
@@ -2615,10 +2738,12 @@ def test_knowledge_automation_control_reports_not_authorized_without_run(
     monkeypatch.setenv("NEURA_SLACK_AUTOMATION_CONTROL_ENABLED", "true")
     get_settings.cache_clear()
     repo = FakeAutomationRepo()
+    control_repo = FakeControlEventRepo()
     ctx = SimpleNamespace(
         automation_repo=repo,
         automation_run_repo=FailingRunRepo(),
         queue_manager=object(),
+        slack_control_event_repo=control_repo,
     )
 
     response = _client(ctx).post(
@@ -2636,6 +2761,17 @@ def test_knowledge_automation_control_reports_not_authorized_without_run(
         "run_id": None,
         "enqueued": None,
     }
+    assert control_repo.events == [
+        {
+            "actor_user_id": "viewer-1",
+            "intent": "automation_action",
+            "action": "run",
+            "target_kind": "automation",
+            "target_ref": "auto-1",
+            "status": "denied",
+            "surface": "web",
+        }
+    ]
     assert "must-not-surface" not in response.text
 
 
@@ -2692,10 +2828,12 @@ def test_knowledge_automation_control_queues_admin_metadata_without_content_leak
     repo = FakeAutomationRepo()
     run_repo = FakeAutomationRunRepo()
     queue_manager = FakeQueueManager()
+    control_repo = FakeControlEventRepo()
     ctx = SimpleNamespace(
         automation_repo=repo,
         automation_run_repo=run_repo,
         queue_manager=queue_manager,
+        slack_control_event_repo=control_repo,
     )
 
     response = _client(ctx).post(
@@ -2718,6 +2856,17 @@ def test_knowledge_automation_control_queues_admin_metadata_without_content_leak
         "run_id": "run-auto-1",
         "enqueued": True,
     }
+    assert control_repo.events == [
+        {
+            "actor_user_id": "admin-1",
+            "intent": "automation_action",
+            "action": "run",
+            "target_kind": "automation",
+            "target_ref": "auto-1",
+            "status": "responded",
+            "surface": "web",
+        }
+    ]
     forbidden = (
         "Hermes",
         "Gbrain",
