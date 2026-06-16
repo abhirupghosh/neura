@@ -243,6 +243,13 @@ def test_memory_credentials_policy_marks_missing_audit_store_for_review(
     assert requirements["timeout_posture"]["status"] == "ready"
     assert requirements["audit_trail"]["status"] == "needs_review"
     assert requirements["data_residency"]["status"] == "needs_review"
+    assert response.json()["policy_summary"] == {
+        "total": 4,
+        "ready": 1,
+        "needs_setup": 1,
+        "needs_review": 2,
+        "next_review": "credential_setup",
+    }
     assert "secret" not in response.text.lower()
 
 
@@ -326,6 +333,13 @@ def test_memory_credentials_store_status_and_revoke_without_secrets(
                 ),
             },
         ],
+        "policy_summary": {
+            "total": 4,
+            "ready": 3,
+            "needs_setup": 0,
+            "needs_review": 1,
+            "next_review": "data_residency_review",
+        },
     }
     assert "memory-client-abcdef" not in stored.text
     assert "secret-value" not in stored.text
@@ -350,6 +364,7 @@ def test_memory_credentials_store_status_and_revoke_without_secrets(
     assert status.status_code == 200
     assert status.json()["client_id_suffix"] == "cdef"
     assert status.json()["policy_requirements"][2]["status"] == "ready"
+    assert status.json()["policy_summary"]["next_review"] == "data_residency_review"
     assert "secret-value" not in status.text
 
     revoked = client.delete(
@@ -361,6 +376,13 @@ def test_memory_credentials_store_status_and_revoke_without_secrets(
     assert revoked.json()["revoked"] is True
     assert revoked.json()["policy_requirements"][0]["status"] == "needs_setup"
     assert revoked.json()["policy_requirements"][2]["status"] == "ready"
+    assert revoked.json()["policy_summary"] == {
+        "total": 4,
+        "ready": 2,
+        "needs_setup": 1,
+        "needs_review": 1,
+        "next_review": "credential_setup",
+    }
     assert "secret-value" not in revoked.text
     assert control_repo.events[-1] == {
         "actor_user_id": "user-1",

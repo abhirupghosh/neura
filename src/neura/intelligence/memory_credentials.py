@@ -22,6 +22,13 @@ MemoryCredentialPolicyKey = Literal[
     "data_residency",
 ]
 MemoryCredentialPolicyStatus = Literal["ready", "needs_setup", "needs_review"]
+MemoryCredentialPolicyNextReview = Literal[
+    "none",
+    "credential_setup",
+    "audit_review",
+    "data_residency_review",
+    "policy_review",
+]
 
 
 class MemoryCredentialError(NeuraError):
@@ -197,6 +204,39 @@ def memory_credential_policy_requirements(
             ),
         ),
     )
+
+
+def memory_credential_policy_summary(
+    requirements: tuple[dict[str, str], ...] | list[dict[str, str]],
+) -> dict[str, int | MemoryCredentialPolicyNextReview]:
+    """Return a metadata-only production-readiness rollup for memory access."""
+
+    items = tuple(item for item in requirements if isinstance(item, dict))
+    ready = sum(1 for item in items if item.get("status") == "ready")
+    needs_setup = sum(1 for item in items if item.get("status") == "needs_setup")
+    needs_review = sum(1 for item in items if item.get("status") == "needs_review")
+    return {
+        "total": len(items),
+        "ready": ready,
+        "needs_setup": needs_setup,
+        "needs_review": needs_review,
+        "next_review": _memory_policy_next_review(items),
+    }
+
+
+def _memory_policy_next_review(
+    requirements: tuple[dict[str, str], ...],
+) -> MemoryCredentialPolicyNextReview:
+    statuses = {str(item.get("key") or ""): str(item.get("status") or "") for item in requirements}
+    if statuses.get("credential_provisioning") == "needs_setup":
+        return "credential_setup"
+    if statuses.get("audit_trail") == "needs_review":
+        return "audit_review"
+    if statuses.get("data_residency") == "needs_review":
+        return "data_residency_review"
+    if any(status == "needs_review" for status in statuses.values()):
+        return "policy_review"
+    return "none"
 
 
 def _get_fernet() -> Fernet:

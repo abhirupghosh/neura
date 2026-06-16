@@ -933,6 +933,10 @@ function MemoryAccessPanel({
               value={memoryCredentialIdentifierLabel(currentStatus.client_id_suffix)}
             />
           </div>
+          {(() => {
+            const policySummary = memoryPolicySummaryForStatus(currentStatus);
+            return policySummary ? <MemoryAccessPolicySummary summary={policySummary} /> : null;
+          })()}
           <MemoryAccessPolicyList items={currentStatus.policy_requirements ?? []} />
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs text-muted-foreground">
@@ -959,6 +963,68 @@ function MemoryAccessPanel({
       )}
     </section>
   );
+}
+
+type MemoryPolicySummary = NonNullable<MemoryCredentialStatusResponse["policy_summary"]>;
+
+function MemoryAccessPolicySummary({ summary }: { summary: MemoryPolicySummary }) {
+  return (
+    <div className="rounded-md border p-3 text-xs text-muted-foreground">
+      <div className="flex flex-wrap gap-x-4 gap-y-1">
+        <span>
+          Ready: <span className="font-medium text-foreground">{summary.ready}</span>
+        </span>
+        <span>
+          Needs setup:{" "}
+          <span className="font-medium text-foreground">{summary.needs_setup}</span>
+        </span>
+        <span>
+          Needs review:{" "}
+          <span className="font-medium text-foreground">{summary.needs_review}</span>
+        </span>
+      </div>
+      <div className="mt-1">
+        Next review: {memoryPolicyNextReviewLabel(summary.next_review)}
+      </div>
+    </div>
+  );
+}
+
+function memoryPolicySummaryForStatus(
+  status: MemoryCredentialStatusResponse,
+): MemoryPolicySummary | null {
+  if (status.policy_summary) return status.policy_summary;
+  const requirements = status.policy_requirements ?? [];
+  if (!requirements.length) return null;
+  const ready = requirements.filter((item) => item.status === "ready").length;
+  const needsSetup = requirements.filter((item) => item.status === "needs_setup").length;
+  const needsReview = requirements.filter((item) => item.status === "needs_review").length;
+  return {
+    total: requirements.length,
+    ready,
+    needs_setup: needsSetup,
+    needs_review: needsReview,
+    next_review: memoryPolicyNextReviewForRequirements(requirements),
+  };
+}
+
+function memoryPolicyNextReviewForRequirements(
+  requirements: NonNullable<MemoryCredentialStatusResponse["policy_requirements"]>,
+): MemoryPolicySummary["next_review"] {
+  const statusByKey = new Map(requirements.map((item) => [item.key, item.status]));
+  if (statusByKey.get("credential_provisioning") === "needs_setup") {
+    return "credential_setup";
+  }
+  if (statusByKey.get("audit_trail") === "needs_review") {
+    return "audit_review";
+  }
+  if (statusByKey.get("data_residency") === "needs_review") {
+    return "data_residency_review";
+  }
+  if (requirements.some((item) => item.status === "needs_review")) {
+    return "policy_review";
+  }
+  return "none";
 }
 
 function MemoryAccessPolicyList({
@@ -2028,6 +2094,17 @@ function memoryAccessPolicyCopy(
     },
   };
   return copies[`${item.key}:${item.status}`] ?? null;
+}
+
+function memoryPolicyNextReviewLabel(status: MemoryPolicySummary["next_review"]): string {
+  const labels: Record<MemoryPolicySummary["next_review"], string> = {
+    none: "None",
+    credential_setup: "Store approved access",
+    audit_review: "Confirm audit metadata",
+    data_residency_review: "Approve memory persistence boundary",
+    policy_review: "Review policy readiness",
+  };
+  return labels[status];
 }
 
 function memoryCredentialControlLabel(

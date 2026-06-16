@@ -26,8 +26,10 @@ from neura.intelligence.conversation_activity import (
 from neura.intelligence.knowledge_store import build_knowledge_store_snapshot
 from neura.intelligence.memory_credentials import (
     MemoryCredentialError,
+    MemoryCredentialPolicyNextReview,
     get_memory_credential_status,
     memory_credential_policy_requirements,
+    memory_credential_policy_summary,
     revoke_memory_credential,
     store_memory_credential,
 )
@@ -413,6 +415,14 @@ class MemoryCredentialPolicyRequirementResponse(BaseModel):
     detail: str
 
 
+class MemoryCredentialPolicySummaryResponse(BaseModel):
+    total: int
+    ready: int
+    needs_setup: int
+    needs_review: int
+    next_review: MemoryCredentialPolicyNextReview
+
+
 class MemoryCredentialStatusResponse(BaseModel):
     configured: bool
     revoked: bool = False
@@ -424,6 +434,7 @@ class MemoryCredentialStatusResponse(BaseModel):
     policy_requirements: list[MemoryCredentialPolicyRequirementResponse] = Field(
         default_factory=list
     )
+    policy_summary: MemoryCredentialPolicySummaryResponse | None = None
 
 
 @knowledge_router.get("/status", response_model=KnowledgeStatusResponse)
@@ -1201,6 +1212,11 @@ def _memory_credential_response(
     *,
     audit_metadata_available: bool,
 ) -> MemoryCredentialStatusResponse:
+    requirements = memory_credential_policy_requirements(
+        status,
+        audit_metadata_available=audit_metadata_available,
+    )
+    summary = memory_credential_policy_summary(requirements)
     return MemoryCredentialStatusResponse(
         configured=bool(status.get("configured")),
         revoked=bool(status.get("revoked")),
@@ -1214,12 +1230,9 @@ def _memory_credential_response(
         updated_at=_iso(status.get("updated_at")),
         revoked_at=_iso(status.get("revoked_at")),
         policy_requirements=[
-            MemoryCredentialPolicyRequirementResponse(**requirement)
-            for requirement in memory_credential_policy_requirements(
-                status,
-                audit_metadata_available=audit_metadata_available,
-            )
+            MemoryCredentialPolicyRequirementResponse(**requirement) for requirement in requirements
         ],
+        policy_summary=MemoryCredentialPolicySummaryResponse(**summary),
     )
 
 

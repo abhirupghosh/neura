@@ -950,11 +950,12 @@ Parallel subagent review is required before PR:
 - Intelligence Control Identifier Safety review completed by Harvey and Socrates. Public source-refresh, schedule-ownership, and web schedule-run responses now avoid raw automation/run ids; Socrates' unmatched-row key finding was addressed with opaque Neura-owned keys.
 - Current PR review completed by Huygens. Both P1 findings were addressed: direct raw automation-id controls were removed from unified intelligence surfaces, and Notion/Slack meeting-note rows now persist only metadata counts/lengths instead of raw minutes, action-item titles, or decision titles. Kant's remaining sanitized-content regression gap was closed for both Notion and Slack canvas meeting-note paths.
 - Schedule adoption decision summary is now metadata-only in the API, Slack schedule ownership response, and web Schedule Ownership panel. It reports counts by authority/control state and a next-review cue without creating, mutating, or exposing Neura automation identifiers.
+- Memory access policy summary is now metadata-only in the API, Slack memory credential response, and web Memory Access panel. It reports readiness counts and a next-review cue; data residency remains a human approval boundary and is not marked ready.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR readiness now depends on the current CI and review gates rather than Huygens' resolved P1 findings.
 
 ## Open Items
 
 - Decide whether to migrate adoption-candidate schedules into Neura-owned automation rows. Neura now marks each schedule row as Neura-controlled, observed-only, adoption candidate, or needs-review, summarizes the adoption decision state, but still does not mutate external schedulers.
-- Approve the production memory access policy: Neura now surfaces credential provisioning, timeout posture, audit trail, and data-residency readiness metadata, but data residency remains `needs_review` until the allowed persistence boundary is approved.
+- Approve the production memory access policy: Neura now surfaces credential provisioning, timeout posture, audit trail, data-residency readiness metadata, and a policy next-review cue, but data residency remains `needs_review` until the allowed persistence boundary is approved.
 - Decide whether to add a dedicated Slack slash-command endpoint later. The implemented Neura control ingress is the existing Slack app mention, DM/group-DM, and known-thread reply path with strict command parsing.

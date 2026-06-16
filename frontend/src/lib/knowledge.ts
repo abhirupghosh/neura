@@ -315,6 +315,12 @@ export interface MemoryQueryResponse {
 }
 
 export type MemoryCredentialPolicyStatus = "ready" | "needs_setup" | "needs_review";
+export type MemoryCredentialPolicyNextReview =
+  | "none"
+  | "credential_setup"
+  | "audit_review"
+  | "data_residency_review"
+  | "policy_review";
 
 export interface MemoryCredentialPolicyRequirementResponse {
   key:
@@ -327,6 +333,14 @@ export interface MemoryCredentialPolicyRequirementResponse {
   detail: string;
 }
 
+export interface MemoryCredentialPolicySummaryResponse {
+  total: number;
+  ready: number;
+  needs_setup: number;
+  needs_review: number;
+  next_review: MemoryCredentialPolicyNextReview;
+}
+
 export interface MemoryCredentialStatusResponse {
   configured: boolean;
   revoked: boolean;
@@ -336,6 +350,7 @@ export interface MemoryCredentialStatusResponse {
   updated_at: string | null;
   revoked_at: string | null;
   policy_requirements?: MemoryCredentialPolicyRequirementResponse[];
+  policy_summary?: MemoryCredentialPolicySummaryResponse | null;
 }
 
 export class KnowledgeApiError extends Error {

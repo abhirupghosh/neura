@@ -26,6 +26,7 @@ from neura.intelligence.knowledge_store import build_knowledge_store_snapshot
 from neura.intelligence.memory_credentials import (
     get_memory_credential_status,
     memory_credential_policy_requirements,
+    memory_credential_policy_summary,
     revoke_memory_credential,
 )
 from neura.intelligence.memory_query import (
@@ -626,16 +627,16 @@ async def _run_memory_credentials_command(
     except Exception:
         logger.warning("slack_control.memory_credentials_failed", exc_info=True)
         return "Memory credential metadata is temporarily unavailable."
+    policy_requirements = memory_credential_policy_requirements(
+        status,
+        audit_metadata_available=callable(
+            getattr(context.get("slack_control_event_repo"), "record_event", None)
+        ),
+    )
     status = {
         **status,
-        "policy_requirements": list(
-            memory_credential_policy_requirements(
-                status,
-                audit_metadata_available=callable(
-                    getattr(context.get("slack_control_event_repo"), "record_event", None)
-                ),
-            ),
-        ),
+        "policy_requirements": list(policy_requirements),
+        "policy_summary": memory_credential_policy_summary(policy_requirements),
     }
     return render_memory_credential_response(
         action=cast(Literal["status", "revoke"], command.action),

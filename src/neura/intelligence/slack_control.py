@@ -972,6 +972,7 @@ def render_memory_credential_response(
         lines.append(f"- Revoked metadata update: {_safe_metadata_time(revoked_at)}.")
     policy_lines = _memory_policy_lines(status)
     if policy_lines:
+        lines.extend(["", "*Policy summary*", _memory_policy_summary_line(status)])
         lines.extend(["", "*Policy readiness*", *policy_lines])
     lines.extend(
         [
@@ -999,6 +1000,90 @@ def _memory_policy_lines(status: dict[str, object]) -> list[str]:
         label, status_label, detail = policy
         lines.append(f"- {label}: {status_label}; {detail}")
     return lines
+
+
+def _memory_policy_summary_line(status: dict[str, object]) -> str:
+    summary = _memory_policy_summary(status)
+    return (
+        f"- Ready: {summary['ready']}; needs setup: {summary['needs_setup']}; "
+        f"needs review: {summary['needs_review']}. "
+        f"Next review: {_memory_policy_next_review_label(summary['next_review'])}."
+    )
+
+
+def _memory_policy_summary(status: dict[str, object]) -> dict[str, int | str]:
+    raw_summary = status.get("policy_summary")
+    if isinstance(raw_summary, dict):
+        return {
+            "ready": _safe_count(raw_summary.get("ready")),
+            "needs_setup": _safe_count(raw_summary.get("needs_setup")),
+            "needs_review": _safe_count(raw_summary.get("needs_review")),
+            "next_review": _safe_next_review(raw_summary.get("next_review")),
+        }
+    requirements = status.get("policy_requirements")
+    if not isinstance(requirements, list):
+        return {"ready": 0, "needs_setup": 0, "needs_review": 0, "next_review": "none"}
+    ready = 0
+    needs_setup = 0
+    needs_review = 0
+    statuses: dict[str, str] = {}
+    for item in requirements:
+        if not isinstance(item, dict):
+            continue
+        key = str(item.get("key") or "")
+        item_status = str(item.get("status") or "")
+        statuses[key] = item_status
+        if item_status == "ready":
+            ready += 1
+        elif item_status == "needs_setup":
+            needs_setup += 1
+        elif item_status == "needs_review":
+            needs_review += 1
+    return {
+        "ready": ready,
+        "needs_setup": needs_setup,
+        "needs_review": needs_review,
+        "next_review": _memory_policy_next_review(statuses),
+    }
+
+
+def _memory_policy_next_review(statuses: dict[str, str]) -> str:
+    if statuses.get("credential_provisioning") == "needs_setup":
+        return "credential_setup"
+    if statuses.get("audit_trail") == "needs_review":
+        return "audit_review"
+    if statuses.get("data_residency") == "needs_review":
+        return "data_residency_review"
+    if any(status == "needs_review" for status in statuses.values()):
+        return "policy_review"
+    return "none"
+
+
+def _memory_policy_next_review_label(status: int | str) -> str:
+    labels = {
+        "none": "none",
+        "credential_setup": "store approved access",
+        "audit_review": "confirm audit metadata",
+        "data_residency_review": "approve memory persistence boundary",
+        "policy_review": "review policy readiness",
+    }
+    return labels.get(str(status), "review policy readiness")
+
+
+def _safe_count(value: object) -> int:
+    return value if isinstance(value, int) and value >= 0 else 0
+
+
+def _safe_next_review(value: object) -> str:
+    rendered = str(value or "")
+    allowed = {
+        "none",
+        "credential_setup",
+        "audit_review",
+        "data_residency_review",
+        "policy_review",
+    }
+    return rendered if rendered in allowed else "policy_review"
 
 
 def _memory_policy_copy(key: str, status: str) -> tuple[str, str, str] | None:
