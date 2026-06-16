@@ -3,8 +3,8 @@
 This kind gives adopted managed schedules a real Neura-owned execution
 row without binding the automation framework directly to any one source
 provider. It records explicit source metadata, returns a structured
-metadata-only brief, and leaves provider-specific fetching to a later
-adapter slice.
+metadata-only brief, and can hand an explicitly scoped manual request to a
+separate bounded source-refresh worker.
 """
 
 from __future__ import annotations
@@ -34,6 +34,8 @@ SourceRefreshSourceKey = Literal[
 ]
 
 _SAFE_MANAGED_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,119}$")
+_SAFE_PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$")
+_SAFE_REPO_FULL_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _SOURCE_LABELS: dict[str, str] = {
     "github": "GitHub",
     "linear": "Linear",
@@ -81,6 +83,22 @@ class SourceRefreshInputs(BaseModel):
             "manual_request enqueues a metadata-only Neura ingest request for supported sources."
         ),
     )
+    project_id: str | None = Field(
+        default=None,
+        description="Optional Neura project scope for bounded source refresh workers.",
+        max_length=120,
+    )
+    repo_full_name: str | None = Field(
+        default=None,
+        description="Optional GitHub repo scope, in owner/repo form, for bounded refresh workers.",
+        max_length=200,
+    )
+    max_repos: int = Field(
+        default=1,
+        description="Maximum linked GitHub repos a manual request may refresh.",
+        ge=1,
+        le=10,
+    )
 
     @model_validator(mode="after")
     def validate_refresh_contract(self) -> Self:
@@ -91,6 +109,16 @@ class SourceRefreshInputs(BaseModel):
             if not _SAFE_MANAGED_KEY_RE.fullmatch(key):
                 raise ValueError("managed_schedule_key must be a safe Neura schedule key")
             self.managed_schedule_key = key
+        if self.project_id is not None:
+            project_id = self.project_id.strip()
+            if not _SAFE_PROJECT_ID_RE.fullmatch(project_id):
+                raise ValueError("project_id must be a safe Neura project id")
+            self.project_id = project_id
+        if self.repo_full_name is not None:
+            repo_full_name = self.repo_full_name.strip()
+            if not _SAFE_REPO_FULL_NAME_RE.fullmatch(repo_full_name):
+                raise ValueError("repo_full_name must be in owner/repo form")
+            self.repo_full_name = repo_full_name
         return self
 
 
@@ -234,12 +262,18 @@ def _manual_ingest_request_event(
             "payload": {
                 "source_key": source_key,
                 "managed_schedule_key": inputs.managed_schedule_key,
+                "project_id": inputs.project_id,
+                "repo_full_name": inputs.repo_full_name,
+                "max_repos": inputs.max_repos,
                 "requested_at": requested_at,
             },
         },
         "request": {
             "source_key": source_key,
             "managed_schedule_key": inputs.managed_schedule_key,
+            "project_id": inputs.project_id,
+            "repo_full_name": inputs.repo_full_name,
+            "max_repos": inputs.max_repos,
             "requested_at": requested_at,
         },
     }
@@ -260,6 +294,9 @@ def _manual_ingest_request_event(
             "automation_id": ctx.automation_id,
             "automation_run_id": ctx.automation_run_id,
             "managed_schedule_key": inputs.managed_schedule_key,
+            "project_id": inputs.project_id,
+            "repo_full_name": inputs.repo_full_name,
+            "max_repos": inputs.max_repos,
             "data_classification": "metadata_only",
         },
     )

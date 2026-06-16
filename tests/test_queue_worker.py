@@ -11,6 +11,7 @@ from neura.queue.worker import (
     WorkerSettings,
     _on_startup,
     process_ingest_events,
+    process_source_refresh_requests,
     process_webhook_event,
 )
 
@@ -39,6 +40,7 @@ class TestWorkerSettings:
     def test_functions_registered(self) -> None:
         assert process_webhook_event in WorkerSettings.functions
         assert process_ingest_events in WorkerSettings.functions
+        assert process_source_refresh_requests in WorkerSettings.functions
 
     def test_max_tries(self) -> None:
         assert WorkerSettings.max_tries == MAX_RETRIES
@@ -83,6 +85,10 @@ class TestWorkerStartup:
         with (
             patch("neura.queue.worker.get_settings", return_value=settings),
             patch("neura.db.connection.DatabasePool", return_value=pool) as database_pool,
+            patch("neura.github.app_auth.set_config_repo_getter") as set_config_repo_getter,
+            patch(
+                "neura.github.app_auth.set_installations_repo_getter"
+            ) as set_installations_repo_getter,
         ):
             ctx: dict[str, object] = {}
             await _on_startup(ctx)
@@ -99,6 +105,15 @@ class TestWorkerStartup:
         pool.connect.assert_awaited_once()
         assert ctx["db_pool"] is pool
         assert "ingest_event_repo" in ctx
+        assert "github_app_config_repo" in ctx
+        assert "github_app_installations_repo" in ctx
+        set_config_repo_getter.assert_called_once()
+        set_installations_repo_getter.assert_called_once()
+        assert set_config_repo_getter.call_args.args[0]() is ctx["github_app_config_repo"]
+        assert (
+            set_installations_repo_getter.call_args.args[0]()
+            is ctx["github_app_installations_repo"]
+        )
 
     async def test_initialises_passwordless_postgres_pool(self) -> None:
         with patch.dict("os.environ", {"GITHUB_WEBHOOK_SECRET": "test-secret"}, clear=True):
@@ -116,6 +131,8 @@ class TestWorkerStartup:
         with (
             patch("neura.queue.worker.get_settings", return_value=settings),
             patch("neura.db.connection.DatabasePool", return_value=pool) as database_pool,
+            patch("neura.github.app_auth.set_config_repo_getter"),
+            patch("neura.github.app_auth.set_installations_repo_getter"),
         ):
             ctx: dict[str, object] = {}
             await _on_startup(ctx)
@@ -170,6 +187,106 @@ class TestProcessIngestEvents:
             )
 
         assert result == {"status": "processed", "leased": 2, "processed": 1, "failed": 1}
+
+
+# ------------------------------------------------------------------
+# process_source_refresh_requests
+# ------------------------------------------------------------------
+
+
+class FakeSourceRefreshProcessorResult:
+    leased = 1
+    processed = 1
+    failed = 0
+    synced_repos = 1
+    synced_prs = 2
+    synced_comments = 3
+
+
+class FakeSourceRefreshProcessor:
+    def __init__(
+        self,
+        repo: object,
+        *,
+        tenant_id: str,
+        batch_size: int,
+        max_retries: int,
+        github_pr_repo: object,
+        github_comment_repo: object,
+        project_integration_repo: object,
+    ) -> None:
+        self.repo = repo
+        self.tenant_id = tenant_id
+        self.batch_size = batch_size
+        self.max_retries = max_retries
+        self.github_pr_repo = github_pr_repo
+        self.github_comment_repo = github_comment_repo
+        self.project_integration_repo = project_integration_repo
+
+    async def process_once(self) -> FakeSourceRefreshProcessorResult:
+        return FakeSourceRefreshProcessorResult()
+
+
+class TestProcessSourceRefreshRequests:
+    async def test_returns_disabled_when_feature_flags_are_off(self) -> None:
+        with patch.dict("os.environ", {"GITHUB_WEBHOOK_SECRET": "test-secret"}, clear=True):
+            settings = Settings(_env_file=None)
+
+        with patch("neura.queue.worker.get_settings", return_value=settings):
+            result = await process_source_refresh_requests({"ingest_event_repo": object()})
+
+        assert result == {"status": "disabled", "reason": "source_refresh_disabled"}
+
+    async def test_returns_unavailable_without_ingest_repo_or_pool(self) -> None:
+        settings = Settings(
+            _env_file=None,
+            GITHUB_WEBHOOK_SECRET="test-secret",
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_SOURCE_REFRESH_ENABLED=True,
+        )
+
+        with patch("neura.queue.worker.get_settings", return_value=settings):
+            result = await process_source_refresh_requests({})
+
+        assert result == {"status": "unavailable", "reason": "ingest_event_repo_missing"}
+
+    async def test_processes_with_context_repos(self) -> None:
+        settings = Settings(
+            _env_file=None,
+            GITHUB_WEBHOOK_SECRET="test-secret",
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_SOURCE_REFRESH_ENABLED=True,
+        )
+        repo = object()
+        ctx = {
+            "ingest_event_repo": repo,
+            "github_pr_repo": object(),
+            "github_pr_comment_repo": object(),
+            "project_integration_repo": object(),
+        }
+        with (
+            patch("neura.queue.worker.get_settings", return_value=settings),
+            patch(
+                "neura.queue.worker.SourceRefreshRequestProcessor",
+                FakeSourceRefreshProcessor,
+            ),
+        ):
+            result = await process_source_refresh_requests(
+                ctx,
+                tenant_id="tenant-1",
+                batch_size=2,
+                max_retries=4,
+            )
+
+        assert result == {
+            "status": "processed",
+            "leased": 1,
+            "processed": 1,
+            "failed": 0,
+            "synced_repos": 1,
+            "synced_prs": 2,
+            "synced_comments": 3,
+        }
 
 
 # ------------------------------------------------------------------

@@ -49,17 +49,29 @@ def test_source_refresh_inputs_require_safe_explicit_sources() -> None:
         source_key="notion",
         source_keys=["github", "notion"],
         managed_schedule_key="Notion-Meeting-Autofill",
+        project_id="project-1",
+        repo_full_name="abhirupghosh/neura",
+        max_repos=2,
     )
 
     assert inputs.source_key == "notion"
     assert inputs.source_keys == ["github", "notion"]
     assert inputs.managed_schedule_key == "notion-meeting-autofill"
+    assert inputs.project_id == "project-1"
+    assert inputs.repo_full_name == "abhirupghosh/neura"
+    assert inputs.max_repos == 2
 
     with pytest.raises(ValidationError, match="at least one source key is required"):
         SourceRefreshInputs()
 
     with pytest.raises(ValidationError, match="safe Neura schedule key"):
         SourceRefreshInputs(source_key="notion", managed_schedule_key="/home/abhirup/private")
+
+    with pytest.raises(ValidationError, match="safe Neura project id"):
+        SourceRefreshInputs(source_key="github", project_id="/home/abhirup/private")
+
+    with pytest.raises(ValidationError, match="owner/repo"):
+        SourceRefreshInputs(source_key="github", repo_full_name="not-a-repo")
 
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         SourceRefreshInputs(
@@ -111,6 +123,8 @@ async def test_source_refresh_manual_request_enqueues_github_metadata_only_event
         source_keys=["github", "notion"],
         managed_schedule_key="github-pr-comment-ingest",
         ingest_mode="manual_request",
+        project_id="project-1",
+        repo_full_name="abhirupghosh/neura",
     )
     ctx = SimpleNamespace(
         automation_id="auto-github-refresh",
@@ -137,12 +151,18 @@ async def test_source_refresh_manual_request_enqueues_github_metadata_only_event
             "payload": {
                 "source_key": "github",
                 "managed_schedule_key": "github-pr-comment-ingest",
+                "project_id": "project-1",
+                "repo_full_name": "abhirupghosh/neura",
+                "max_repos": 1,
                 "requested_at": event.payload["request"]["requested_at"],
             },
         },
         "request": {
             "source_key": "github",
             "managed_schedule_key": "github-pr-comment-ingest",
+            "project_id": "project-1",
+            "repo_full_name": "abhirupghosh/neura",
+            "max_repos": 1,
             "requested_at": event.payload["request"]["requested_at"],
         },
     }
@@ -155,6 +175,9 @@ async def test_source_refresh_manual_request_enqueues_github_metadata_only_event
         "automation_id": "auto-github-refresh",
         "automation_run_id": "run-github-refresh",
         "managed_schedule_key": "github-pr-comment-ingest",
+        "project_id": "project-1",
+        "repo_full_name": "abhirupghosh/neura",
+        "max_repos": 1,
         "data_classification": "metadata_only",
     }
     assert brief.model_dump(mode="json") == {

@@ -17,6 +17,7 @@ from neura.config import get_settings
 from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.events.normalized import NormalizedEvent
 from neura.ingest.event_processor import EventProcessor
+from neura.ingest.source_refresh_processor import SourceRefreshRequestProcessor
 from neura.queue.jobs.coding_session import process_coding_session
 from neura.queue.jobs.telemetry_rollups import (
     process_parallelism_rollup,
@@ -179,6 +180,87 @@ async def process_ingest_events(
     }
 
 
+async def process_source_refresh_requests(
+    ctx: dict[str, Any],
+    *,
+    tenant_id: str = DEFAULT_TENANT_ID,
+    batch_size: int = 5,
+    max_retries: int = 3,
+) -> dict[str, Any]:
+    """Process bounded manual source-refresh requests.
+
+    This is intentionally separate from :func:`process_ingest_events` because
+    manual refresh requests are control-plane envelopes, not source events ready
+    for enrichment.
+    """
+    settings = get_settings()
+    if not (settings.AUTOMATIONS_ENABLED and settings.NEURA_SLACK_SOURCE_REFRESH_ENABLED):
+        return {"status": "disabled", "reason": "source_refresh_disabled"}
+
+    repo = ctx.get("ingest_event_repo")
+    if repo is None:
+        db_pool = ctx.get("db_pool")
+        if db_pool is not None:
+            from neura.ingest.repository import IngestEventRepository
+
+            repo = IngestEventRepository(db_pool)
+            ctx["ingest_event_repo"] = repo
+    if repo is None:
+        return {"status": "unavailable", "reason": "ingest_event_repo_missing"}
+
+    github_repos = _get_github_refresh_repos(ctx)
+    if github_repos is None:
+        return {"status": "unavailable", "reason": "github_refresh_repos_missing"}
+
+    processor = SourceRefreshRequestProcessor(
+        repo,
+        tenant_id=tenant_id,
+        batch_size=batch_size,
+        max_retries=max_retries,
+        github_pr_repo=github_repos["github_pr_repo"],
+        github_comment_repo=github_repos["github_pr_comment_repo"],
+        project_integration_repo=github_repos["project_integration_repo"],
+    )
+    result = await processor.process_once()
+    return {
+        "status": "processed",
+        "leased": result.leased,
+        "processed": result.processed,
+        "failed": result.failed,
+        "synced_repos": result.synced_repos,
+        "synced_prs": result.synced_prs,
+        "synced_comments": result.synced_comments,
+    }
+
+
+def _get_github_refresh_repos(ctx: dict[str, Any]) -> dict[str, Any] | None:
+    repos = {
+        "github_pr_repo": ctx.get("github_pr_repo"),
+        "github_pr_comment_repo": ctx.get("github_pr_comment_repo"),
+        "project_integration_repo": ctx.get("project_integration_repo"),
+    }
+    if all(repos.values()):
+        return repos
+    db_pool = ctx.get("db_pool")
+    if db_pool is None:
+        return None
+
+    from neura.db.repositories.github_pr_comment_repo import GitHubPRCommentRepository
+    from neura.db.repositories.github_pr_repo import GitHubPRRepository
+    from neura.db.repositories.project_integration_repo import ProjectIntegrationRepository
+
+    if repos["github_pr_repo"] is None:
+        repos["github_pr_repo"] = GitHubPRRepository(db_pool)
+        ctx["github_pr_repo"] = repos["github_pr_repo"]
+    if repos["github_pr_comment_repo"] is None:
+        repos["github_pr_comment_repo"] = GitHubPRCommentRepository(db_pool)
+        ctx["github_pr_comment_repo"] = repos["github_pr_comment_repo"]
+    if repos["project_integration_repo"] is None:
+        repos["project_integration_repo"] = ProjectIntegrationRepository(db_pool)
+        ctx["project_integration_repo"] = repos["project_integration_repo"]
+    return repos
+
+
 class _LazyRedisSettings:
     """Descriptor that defers Redis settings resolution until first access."""
 
@@ -197,6 +279,10 @@ async def _on_startup(ctx: dict[str, Any]) -> None:
                 BrowserTestCredentialRepository,
             )
             from neura.db.repositories.browser_test_runs import BrowserTestRunRepository
+            from neura.db.repositories.github_app_config_repo import GitHubAppConfigRepo
+            from neura.db.repositories.github_app_installations_repo import (
+                GitHubAppInstallationsRepo,
+            )
             from neura.ingest.repository import IngestEventRepository
 
             db_pool = DatabasePool(
@@ -213,6 +299,18 @@ async def _on_startup(ctx: dict[str, Any]) -> None:
             ctx["browser_test_run_repo"] = BrowserTestRunRepository(db_pool)
             ctx["browser_test_credential_repo"] = BrowserTestCredentialRepository(db_pool)
             ctx["ingest_event_repo"] = IngestEventRepository(db_pool)
+            github_app_config_repo = GitHubAppConfigRepo(db_pool)
+            github_app_installations_repo = GitHubAppInstallationsRepo(db_pool)
+            ctx["github_app_config_repo"] = github_app_config_repo
+            ctx["github_app_installations_repo"] = github_app_installations_repo
+
+            from neura.github.app_auth import (
+                set_config_repo_getter,
+                set_installations_repo_getter,
+            )
+
+            set_config_repo_getter(lambda: github_app_config_repo)
+            set_installations_repo_getter(lambda: github_app_installations_repo)
             logger.info("Worker DB repos initialised")
         except Exception:
             logger.warning("Worker DB repos unavailable", exc_info=True)
@@ -250,6 +348,7 @@ class WorkerSettings:
     functions = [
         process_webhook_event,
         process_ingest_events,
+        process_source_refresh_requests,
         execute_browser_test,
         process_automation_run,
         process_coding_session,
@@ -274,6 +373,12 @@ class WorkerSettings:
             process_transitions_rollup,
             hour={4},
             minute={30},
+            run_at_startup=False,
+            keep_result=300,
+        ),
+        cron(
+            process_source_refresh_requests,
+            minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55},
             run_at_startup=False,
             keep_result=300,
         ),

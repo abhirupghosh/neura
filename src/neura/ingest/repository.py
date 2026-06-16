@@ -15,6 +15,8 @@ from neura.ingest.models import IngestEventDraft, IngestEventRecord
 
 PENDING_STATUSES: tuple[str, str] = ("pending", "retry")
 PROCESSING_STATUS = "processing"
+MANUAL_REFRESH_PENDING_STATUSES: tuple[str, str] = ("manual_request", "manual_retry")
+MANUAL_REFRESH_PROCESSING_STATUS = "manual_processing"
 PROCESSING_LEASE_TIMEOUT_SECONDS = 15 * 60
 RETRY_BACKOFF_BASE_SECONDS = 5 * 60
 RETRY_BACKOFF_MAX_SECONDS = 2 * 60 * 60
@@ -154,6 +156,81 @@ class IngestEventRepository(BaseRepository):
             )
             return [_row_to_ingest_event({**row, "status": PROCESSING_STATUS}) for row in rows]
 
+    async def lease_manual_refresh_requests(
+        self,
+        *,
+        tenant_id: str,
+        worker_id: str,
+        source: str = "github",
+        limit: int = 5,
+    ) -> list[IngestEventRecord]:
+        """Lease manual source-refresh requests without exposing them to enrichment workers."""
+        if limit <= 0:
+            return []
+        limit = min(limit, 25)
+        stale_locked_before = datetime.now(UTC).replace(tzinfo=None) - timedelta(
+            seconds=PROCESSING_LEASE_TIMEOUT_SECONDS
+        )
+        async with self._transaction() as (conn, cur):
+            if self._dialect == "postgres":
+                await set_tenant_context(conn, tenant_id)
+            await cur.execute(
+                f"""
+                SELECT *
+                FROM ingest_events
+                WHERE tenant_id = %s
+                  AND source = %s
+                  AND event_type = 'manual_refresh_request'
+                  AND (
+                    (
+                      status IN (%s, %s)
+                      AND (next_attempt_at IS NULL OR next_attempt_at <= CURRENT_TIMESTAMP)
+                    )
+                    OR (
+                      status = %s
+                      AND locked_at IS NOT NULL
+                      AND locked_at <= %s
+                    )
+                  )
+                ORDER BY
+                  CASE
+                    WHEN status = %s THEN locked_at
+                    ELSE COALESCE(next_attempt_at, created_at)
+                  END,
+                  id
+                LIMIT {limit}
+                FOR UPDATE SKIP LOCKED
+                """,
+                (
+                    tenant_id,
+                    source,
+                    *MANUAL_REFRESH_PENDING_STATUSES,
+                    MANUAL_REFRESH_PROCESSING_STATUS,
+                    stale_locked_before,
+                    MANUAL_REFRESH_PROCESSING_STATUS,
+                ),
+            )
+            rows = await cur.fetchall()
+            if not rows:
+                return []
+
+            ids = [int(row["id"]) for row in rows]
+            id_placeholders = ", ".join(["%s"] * len(ids))
+            await cur.execute(
+                f"""
+                UPDATE ingest_events
+                SET status = %s,
+                    locked_at = CURRENT_TIMESTAMP,
+                    locked_by = %s
+                WHERE tenant_id = %s AND id IN ({id_placeholders})
+                """,
+                (MANUAL_REFRESH_PROCESSING_STATUS, worker_id, tenant_id, *ids),
+            )
+            return [
+                _row_to_ingest_event({**row, "status": MANUAL_REFRESH_PROCESSING_STATUS})
+                for row in rows
+            ]
+
     async def enqueue_enrichment(self, event: IngestEventRecord) -> int:
         """Create an ``enrich_queue`` job for a processed ingest event."""
         query = """
@@ -225,6 +302,31 @@ class IngestEventRepository(BaseRepository):
             tenant_id=event.tenant_id,
         )
 
+    async def mark_manual_refresh_processed(
+        self,
+        event: IngestEventRecord,
+        *,
+        result: dict[str, Any],
+    ) -> None:
+        metadata = {
+            "provenance": event.provenance,
+            "manual_refresh_result": result,
+        }
+        await self._execute_scoped(
+            """
+            UPDATE ingest_events
+            SET status = %s,
+                processed_at = CURRENT_TIMESTAMP,
+                locked_at = NULL,
+                locked_by = NULL,
+                error_message = NULL,
+                metadata = %s
+            WHERE tenant_id = %s AND id = %s
+            """,
+            ("processed", _json_dumps(metadata), event.tenant_id, event.id),
+            tenant_id=event.tenant_id,
+        )
+
     async def mark_failed_or_retry(
         self,
         event: IngestEventRecord,
@@ -254,6 +356,48 @@ class IngestEventRepository(BaseRepository):
                 attempts,
                 next_attempt_at,
                 error_message[:4000],
+                event.tenant_id,
+                event.id,
+            ),
+            tenant_id=event.tenant_id,
+        )
+
+    async def mark_manual_refresh_failed_or_retry(
+        self,
+        event: IngestEventRecord,
+        *,
+        error_message: str,
+        max_retries: int,
+        result: dict[str, Any] | None = None,
+    ) -> None:
+        attempts = event.attempts + 1
+        terminal = attempts >= max_retries
+        status = "failed" if terminal else "manual_retry"
+        processed_expr = "CURRENT_TIMESTAMP" if terminal else "NULL"
+        next_attempt_at = None if terminal else _next_retry_at(attempts)
+        metadata = {
+            "provenance": event.provenance,
+            "manual_refresh_result": result or {"status": status},
+        }
+        await self._execute_scoped(
+            f"""
+            UPDATE ingest_events
+            SET status = %s,
+                attempts = %s,
+                next_attempt_at = %s,
+                locked_at = NULL,
+                locked_by = NULL,
+                processed_at = {processed_expr},
+                error_message = %s,
+                metadata = %s
+            WHERE tenant_id = %s AND id = %s
+            """,
+            (
+                status,
+                attempts,
+                next_attempt_at,
+                error_message[:4000],
+                _json_dumps(metadata),
                 event.tenant_id,
                 event.id,
             ),
@@ -386,6 +530,11 @@ class IngestEventRepository(BaseRepository):
                 SUM(
                     CASE
                         WHEN status IN ('pending', 'retry', 'processing') THEN 1
+                        WHEN status IN (
+                            'manual_request',
+                            'manual_retry',
+                            'manual_processing'
+                        ) THEN 1
                         ELSE 0
                     END
                 ) AS open_events,
