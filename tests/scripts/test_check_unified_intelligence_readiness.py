@@ -228,6 +228,35 @@ def _credential_sync_evidence_payload(
     }
 
 
+def _source_refresh_result_evidence_payload(
+    *,
+    completed: list[str] | None = None,
+    failed: list[str] | None = None,
+) -> dict[str, object]:
+    return {
+        "record": {
+            "timestamp_recorded": True,
+            "operator_recorded": True,
+        },
+        "sources": {
+            "completed": completed or ["github", "linear", "notion"],
+            "failed": failed or [],
+        },
+        "results": {
+            "counts_recorded": True,
+            "statuses_recorded": True,
+            "provenance_recorded": True,
+        },
+        "content_boundary": {
+            "raw_content_excluded": True,
+            "raw_ids_excluded": True,
+            "secret_values_excluded": True,
+            "provider_payloads_excluded": True,
+            "local_paths_excluded": True,
+        },
+    }
+
+
 def _write_json(path: Path, payload: dict[str, object]) -> Path:
     path.write_text(json.dumps(payload), encoding="utf-8")
     return path
@@ -1403,6 +1432,213 @@ def test_credential_sync_requirement_requires_api_and_worker_services(
     assert report.ok is False
     assert result.outcome == "fail"
     assert result.detail == "credential sync evidence is missing required services"
+
+
+def test_source_refresh_result_requirement_uses_metadata_only_operator_evidence(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "source-refresh-results.json",
+        _source_refresh_result_evidence_payload(completed=["github", "linear"]),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "GET":
+            return httpx.Response(500, json={"detail": "unexpected mutation"})
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh_results={"github", "linear"},
+            source_refresh_result_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh_results")
+    assert report.ok is True
+    assert result.required is True
+    assert result.status_code is None
+    assert result.outcome == "pass"
+    assert result.path == "operator_evidence#source_refresh_results"
+    assert result.detail == "source-refresh result evidence is ready"
+    assert "source_refresh_result:github" in report.required
+    assert "source_refresh_result:linear" in report.required
+
+
+def test_source_refresh_result_requirement_fails_without_evidence_file() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh_results={"github"},
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh_results")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.path == "operator_evidence#source_refresh_results"
+    assert result.detail == "source-refresh result evidence file is required"
+
+
+def test_source_refresh_result_requirement_is_default_off(tmp_path: Path) -> None:
+    evidence_path = tmp_path / "source-refresh-results.json"
+    evidence_path.write_text('{"client_secret":"should-not-surface"}', encoding="utf-8")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            source_refresh_result_evidence_path=str(evidence_path),
+        )
+
+    assert report.ok is True
+    assert not any(item.startswith("source_refresh_result:") for item in report.required)
+    assert all(result.key != "source_refresh_results" for result in report.results)
+    assert "should-not-surface" not in repr(asdict(report))
+
+
+def test_source_refresh_result_requirement_rejects_invalid_json_without_echoing_contents(
+    tmp_path: Path,
+) -> None:
+    evidence_path = tmp_path / "source-refresh-results.json"
+    evidence_path.write_text('{"client_secret":"should-not-surface"', encoding="utf-8")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh_results={"github"},
+            source_refresh_result_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh_results")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "source-refresh result evidence JSON is invalid"
+    assert result.findings == []
+    assert "client_secret" not in repr(asdict(report))
+    assert "should-not-surface" not in repr(asdict(report))
+
+
+def test_source_refresh_result_requirement_rejects_unexpected_evidence_fields(
+    tmp_path: Path,
+) -> None:
+    evidence = _source_refresh_result_evidence_payload()
+    results = evidence["results"]
+    assert isinstance(results, dict)
+    results["client_secret"] = "infisical-secret-name"
+    evidence_path = _write_json(tmp_path / "source-refresh-results.json", evidence)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh_results={"github"},
+            source_refresh_result_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh_results")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "source-refresh result evidence contains unsupported fields"
+    assert result.findings == []
+    assert "client_secret" not in repr(asdict(report))
+    assert "infisical-secret-name" not in repr(asdict(report))
+
+
+def test_source_refresh_result_requirement_rejects_unsupported_sources(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "source-refresh-results.json",
+        _source_refresh_result_evidence_payload(
+            completed=["github", "secret-production-source"],
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh_results={"github"},
+            source_refresh_result_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh_results")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "source-refresh result evidence contains unsupported sources"
+    assert result.findings == []
+    assert "secret-production-source" not in repr(asdict(report))
+
+
+def test_source_refresh_result_requirement_requires_completed_source(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "source-refresh-results.json",
+        _source_refresh_result_evidence_payload(completed=["github"]),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh_results={"github", "linear"},
+            source_refresh_result_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh_results")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "source-refresh result evidence is missing required sources"
+
+
+def test_source_refresh_result_requirement_rejects_failed_required_source(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "source-refresh-results.json",
+        _source_refresh_result_evidence_payload(
+            completed=["github"],
+            failed=["linear"],
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh_results={"linear"},
+            source_refresh_result_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh_results")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "source-refresh result evidence has failed required sources"
 
 
 def test_source_refresh_requirement_fails_when_source_coverage_is_disabled() -> None:

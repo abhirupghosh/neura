@@ -3391,7 +3391,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "6fa0d4e7ec8e225d2bbb7d8daff76afa49c88adf07e46e82175a0061d2d4f37b",
+      "content_hash": "54f29a701a3261bd95e910f72c19f8cf9665492947f9e628f38073657efd915e",
       "doc_id": "runbooks.unified-intelligence-activation",
       "embedding_coverage": {
         "expected_chunks": 1,

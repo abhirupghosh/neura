@@ -120,6 +120,13 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: '289'
+- date: '2026-06-16'
+  author: codex
+  change_type: updated
+  summary: Added a machine-checkable source-refresh result evidence gate for worker-backed parity runs.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 order: 108
 summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
 source_paths:
@@ -517,7 +524,7 @@ Record:
 - Feature flag state by phase. Record true/false and service scope only; do not record secret values.
 - Infisical/Railway sync evidence: timestamp, operator, target services, and dry-run/apply status. The preflight credential-sync evidence file records only that those items were captured and that secret values were excluded; keep actual evidence in the rollout packet. Record secret names only when needed to explain a missing setting.
 - Migration evidence: production Alembic upgrade status and any failed/retried migration identifiers.
-- Read-only preflight JSON output from `scripts/check-unified-intelligence-readiness.py --json`, redacted to status, endpoint, required/optional state, unavailable counts, source-refresh readiness details, `schedule_adoption_complete`, `credential_sync`, and `data_residency`. The `credential_sync` and `data_residency` checks require metadata-only local JSON evidence files. If the safety scan finds blocked metadata in a payload, the report records generic failure detail instead of echoing the endpoint-provided detail.
+- Read-only preflight JSON output from `scripts/check-unified-intelligence-readiness.py --json`, redacted to status, endpoint, required/optional state, unavailable counts, source-refresh readiness details, source-refresh result proof, `schedule_adoption_complete`, `credential_sync`, and `data_residency`. The `credential_sync`, `source_refresh_results`, and `data_residency` checks require metadata-only local JSON evidence files. If the safety scan finds blocked metadata in a payload, the report records generic failure detail instead of echoing the endpoint-provided detail.
 - Slack verification: admin command names exercised, non-admin denial result, and timestamp. Do not paste command payloads, response URLs, source content, or user private data.
 - Source-refresh readiness: planned source keys, registered-row readiness, schedule ownership state, bounded fanout limits, Calendar worker credential sync evidence when Calendar is enabled, meeting MCP credential sync evidence when meeting refresh is enabled, and worker result count/status/provenance summaries.
 - Schedule adoption evidence: safe schedule key, prior authority classification, adoption command timestamp, Neura-owned row creation status, paused/non-runnable marker state, and provenance presence.
@@ -596,6 +603,42 @@ Create `credential-sync-evidence.json` in the rollout evidence workspace, not in
 
 The credential-sync evidence file must use this exact shape. Target services must include `neura-api` and `neura-worker`; `neura-frontend` and `neura-share` are also accepted when they are part of the rollout. The file must not include secret names, secret values, local paths, provider payloads, or deployment URLs. Unsupported fields and unsupported service names are reported as generic schema failures, not echoed into the JSON report.
 
+Create `source-refresh-results-evidence.json` in the rollout evidence workspace, not in the repository:
+
+```json
+{
+  "record": {
+    "timestamp_recorded": true,
+    "operator_recorded": true
+  },
+  "sources": {
+    "completed": [
+      "github",
+      "linear",
+      "notion",
+      "slack",
+      "calendar",
+      "circleback"
+    ],
+    "failed": []
+  },
+  "results": {
+    "counts_recorded": true,
+    "statuses_recorded": true,
+    "provenance_recorded": true
+  },
+  "content_boundary": {
+    "raw_content_excluded": true,
+    "raw_ids_excluded": true,
+    "secret_values_excluded": true,
+    "provider_payloads_excluded": true,
+    "local_paths_excluded": true
+  }
+}
+```
+
+The source-refresh result evidence file must use this exact shape. Completed and failed source keys are limited to worker-backed source-refresh paths: `github`, `linear`, `notion`, `slack`, `calendar`, and `circleback`. The file proves that the rollout packet has count, status, and provenance summaries for each required source without including raw source content, raw ids, secret values, provider payloads, local paths, or deployment URLs. Unsupported fields and unsupported source names are reported as generic schema failures, not echoed into the JSON report.
+
 ```bash
 NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
   uv run python scripts/check-unified-intelligence-readiness.py \
@@ -612,6 +655,14 @@ NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
   --require-source-refresh notion \
   --require-source-refresh slack \
   --require-source-refresh calendar \
+  --require-source-refresh circleback \
+  --require-source-refresh-result github \
+  --require-source-refresh-result linear \
+  --require-source-refresh-result notion \
+  --require-source-refresh-result slack \
+  --require-source-refresh-result calendar \
+  --require-source-refresh-result circleback \
+  --source-refresh-result-evidence source-refresh-results-evidence.json \
   > unified-intelligence-readiness.json
 ```
 
@@ -645,7 +696,15 @@ NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
   --require-source-refresh linear \
   --require-source-refresh notion \
   --require-source-refresh slack \
-  --require-source-refresh calendar
+  --require-source-refresh calendar \
+  --require-source-refresh circleback \
+  --require-source-refresh-result github \
+  --require-source-refresh-result linear \
+  --require-source-refresh-result notion \
+  --require-source-refresh-result slack \
+  --require-source-refresh-result calendar \
+  --require-source-refresh-result circleback \
+  --source-refresh-result-evidence source-refresh-results-evidence.json
 ```
 
 Production checks:
@@ -653,7 +712,7 @@ Production checks:
 - `neura-api`, `neura-worker`, and `neura-frontend` Railway deployments are green.
 - GitHub PR checks pass or are understood and documented.
 - `/api/knowledge/status`, `/api/knowledge/sources`, `/api/knowledge/store`, `/api/knowledge/activity`, `/api/knowledge/review`, `/api/knowledge/conversations`, `/api/knowledge/reasoning`, `/api/knowledge/briefs`, `/api/knowledge/schedules`, and `/api/knowledge/memory/credentials` respond for an admin when their flags are enabled, with no unavailable metadata on required endpoints.
-- `schedule_adoption_complete` passes after the reviewed adoption batch, `credential_sync` passes only when metadata-only evidence confirms dry-run/apply sync proof was recorded for required services without secret values, and `data_residency` passes only when both the policy endpoint and metadata-only evidence file are ready before persisting approved memory artifacts, structured records, metadata, indexes, citations, audit state, or smaller normalized content in Neura stores.
+- `schedule_adoption_complete` passes after the reviewed adoption batch, `credential_sync` passes only when metadata-only evidence confirms dry-run/apply sync proof was recorded for required services without secret values, `source_refresh_results` passes only when required worker-backed parity runs have count/status/provenance summaries without source content or raw ids, and `data_residency` passes only when both the policy endpoint and metadata-only evidence file are ready before persisting approved memory artifacts, structured records, metadata, indexes, citations, audit state, or smaller normalized content in Neura stores.
 - `/neura status`, `/neura sources`, `/neura schedules`, `/neura memory`, and `/neura admin controls` work for a mapped admin.
 - Non-admin Slack users are denied mutable controls.
 - Product UI and Slack copy contain no backing implementation names, secrets, local paths, raw automation ids, raw run ids, or unbounded source content.

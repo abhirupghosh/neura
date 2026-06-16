@@ -110,6 +110,9 @@ _SOURCE_REFRESH_KEYS = frozenset(
         "slack",
     }
 )
+_SOURCE_REFRESH_RESULT_KEYS = frozenset(
+    {"calendar", "circleback", "github", "linear", "notion", "slack"}
+)
 _SOURCE_REFRESH_AVAILABLE_STATUSES = frozenset({"available", "ready"})
 _DATA_RESIDENCY_STORAGE_CLASSES = frozenset(
     {
@@ -138,6 +141,20 @@ _CREDENTIAL_SYNC_EVIDENCE_KEYS = {
     "secret_material": frozenset({"values_excluded"}),
     "sync": frozenset({"apply", "dry_run"}),
     "targets": frozenset({"services"}),
+}
+_SOURCE_REFRESH_RESULT_EVIDENCE_KEYS = {
+    "content_boundary": frozenset(
+        {
+            "local_paths_excluded",
+            "provider_payloads_excluded",
+            "raw_content_excluded",
+            "raw_ids_excluded",
+            "secret_values_excluded",
+        }
+    ),
+    "record": frozenset({"operator_recorded", "timestamp_recorded"}),
+    "results": frozenset({"counts_recorded", "provenance_recorded", "statuses_recorded"}),
+    "sources": frozenset({"completed", "failed"}),
 }
 _REQUIRE_ALIASES = {
     "activity": "activity",
@@ -353,6 +370,8 @@ def run_readiness_checks(
     base_url: str,
     required: set[str] | None = None,
     required_source_refresh: set[str] | None = None,
+    required_source_refresh_results: set[str] | None = None,
+    source_refresh_result_evidence_path: str | None = None,
     require_all: bool = False,
     require_schedule_adoption_complete: bool = False,
     require_data_residency: bool = False,
@@ -366,6 +385,9 @@ def run_readiness_checks(
     required_source_refresh_keys = _normalize_source_refresh_sources(
         required_source_refresh or set()
     )
+    required_source_refresh_result_keys = _normalize_source_refresh_result_sources(
+        required_source_refresh_results or set()
+    )
     activation_requirements: set[str] = set()
     results = [
         _check_endpoint(
@@ -377,6 +399,13 @@ def run_readiness_checks(
     ]
     if required_source_refresh_keys:
         results.extend(_check_source_refresh_sources(client, required_source_refresh_keys))
+    if required_source_refresh_result_keys:
+        results.append(
+            _check_source_refresh_results_ready(
+                source_refresh_result_evidence_path,
+                required_sources=required_source_refresh_result_keys,
+            )
+        )
     if require_schedule_adoption_complete:
         activation_requirements.add("schedule_adoption_complete")
         results.append(_check_schedule_adoption_complete(client))
@@ -395,6 +424,7 @@ def run_readiness_checks(
         [
             *required_keys,
             *(f"source_refresh:{key}" for key in required_source_refresh_keys),
+            *(f"source_refresh_result:{key}" for key in required_source_refresh_result_keys),
             *activation_requirements,
         ]
     )
@@ -1052,6 +1082,44 @@ def _check_credential_sync_ready(evidence_path: str | None) -> EndpointResult:
     )
 
 
+def _check_source_refresh_results_ready(
+    evidence_path: str | None,
+    *,
+    required_sources: set[str],
+) -> EndpointResult:
+    """Verify operator evidence for completed source-refresh parity runs."""
+
+    evidence = _load_source_refresh_result_evidence(evidence_path)
+    if isinstance(evidence, EndpointResult):
+        return evidence
+    evidence_gap = _source_refresh_result_evidence_gap(evidence, required_sources)
+    if evidence_gap is not None:
+        return _activation_result(
+            key="source_refresh_results",
+            path="operator_evidence#source_refresh_results",
+            status_code=None,
+            outcome="fail",
+            detail=evidence_gap,
+        )
+    findings = scan_payload_for_unsafe_metadata(evidence)
+    if findings:
+        return _activation_result(
+            key="source_refresh_results",
+            path="operator_evidence#source_refresh_results",
+            status_code=None,
+            outcome="fail",
+            detail="source-refresh result evidence failed metadata safety scan",
+            findings=findings,
+        )
+    return _activation_result(
+        key="source_refresh_results",
+        path="operator_evidence#source_refresh_results",
+        status_code=None,
+        outcome="pass",
+        detail="source-refresh result evidence is ready",
+    )
+
+
 def _activation_result(
     *,
     key: str,
@@ -1169,6 +1237,36 @@ def _load_credential_sync_evidence(evidence_path: str | None) -> Any | EndpointR
         )
 
 
+def _load_source_refresh_result_evidence(evidence_path: str | None) -> Any | EndpointResult:
+    if evidence_path is None:
+        return _activation_result(
+            key="source_refresh_results",
+            path="operator_evidence#source_refresh_results",
+            status_code=None,
+            outcome="fail",
+            detail="source-refresh result evidence file is required",
+        )
+    try:
+        with Path(evidence_path).open(encoding="utf-8") as handle:
+            return json.load(handle)
+    except OSError:
+        return _activation_result(
+            key="source_refresh_results",
+            path="operator_evidence#source_refresh_results",
+            status_code=None,
+            outcome="fail",
+            detail="source-refresh result evidence file is unavailable",
+        )
+    except ValueError:
+        return _activation_result(
+            key="source_refresh_results",
+            path="operator_evidence#source_refresh_results",
+            status_code=None,
+            outcome="fail",
+            detail="source-refresh result evidence JSON is invalid",
+        )
+
+
 def _data_residency_evidence_gap(evidence: Any) -> str | None:
     if not isinstance(evidence, dict):
         return "data residency evidence must be a JSON object"
@@ -1267,6 +1365,85 @@ def _credential_sync_evidence_gap(evidence: Any) -> str | None:
     if secret_material.get("values_excluded") is not True:
         return "credential sync evidence is missing secret_material.values_excluded"
     return None
+
+
+def _source_refresh_result_evidence_gap(
+    evidence: Any,
+    required_sources: set[str],
+) -> str | None:
+    if not isinstance(evidence, dict):
+        return "source-refresh result evidence must be a JSON object"
+    unexpected_key = _unexpected_evidence_key(
+        evidence,
+        _SOURCE_REFRESH_RESULT_EVIDENCE_KEYS,
+    )
+    if unexpected_key is not None:
+        return "source-refresh result evidence contains unsupported fields"
+
+    record = evidence.get("record")
+    if not isinstance(record, dict):
+        return "source-refresh result evidence is missing record"
+    if record.get("timestamp_recorded") is not True:
+        return "source-refresh result evidence is missing record.timestamp_recorded"
+    if record.get("operator_recorded") is not True:
+        return "source-refresh result evidence is missing record.operator_recorded"
+
+    sources = evidence.get("sources")
+    if not isinstance(sources, dict):
+        return "source-refresh result evidence is missing sources"
+    completed = _source_refresh_result_source_set(sources.get("completed"))
+    if isinstance(completed, str):
+        return completed
+    failed = _source_refresh_result_source_set(sources.get("failed"))
+    if isinstance(failed, str):
+        return failed
+    if completed & failed:
+        return "source-refresh result evidence has conflicting source statuses"
+    if failed & required_sources:
+        return "source-refresh result evidence has failed required sources"
+    if not required_sources.issubset(completed):
+        return "source-refresh result evidence is missing required sources"
+
+    results = evidence.get("results")
+    if not isinstance(results, dict):
+        return "source-refresh result evidence is missing results"
+    if results.get("counts_recorded") is not True:
+        return "source-refresh result evidence is missing results.counts_recorded"
+    if results.get("statuses_recorded") is not True:
+        return "source-refresh result evidence is missing results.statuses_recorded"
+    if results.get("provenance_recorded") is not True:
+        return "source-refresh result evidence is missing results.provenance_recorded"
+
+    content_boundary = evidence.get("content_boundary")
+    if not isinstance(content_boundary, dict):
+        return "source-refresh result evidence is missing content_boundary"
+    if content_boundary.get("raw_content_excluded") is not True:
+        return "source-refresh result evidence is missing content_boundary.raw_content_excluded"
+    if content_boundary.get("raw_ids_excluded") is not True:
+        return "source-refresh result evidence is missing content_boundary.raw_ids_excluded"
+    if content_boundary.get("secret_values_excluded") is not True:
+        return "source-refresh result evidence is missing content_boundary.secret_values_excluded"
+    if content_boundary.get("provider_payloads_excluded") is not True:
+        return (
+            "source-refresh result evidence is missing content_boundary.provider_payloads_excluded"
+        )
+    if content_boundary.get("local_paths_excluded") is not True:
+        return "source-refresh result evidence is missing content_boundary.local_paths_excluded"
+    return None
+
+
+def _source_refresh_result_source_set(value: Any) -> set[str] | str:
+    if not isinstance(value, list):
+        return "source-refresh result evidence is missing sources"
+    sources: set[str] = set()
+    for item in value:
+        normalized = _string_value(item)
+        if normalized is None:
+            return "source-refresh result evidence contains invalid sources"
+        sources.add(normalized)
+    if sources - _SOURCE_REFRESH_RESULT_KEYS:
+        return "source-refresh result evidence contains unsupported sources"
+    return sources
 
 
 def _unexpected_data_residency_evidence_key(evidence: dict[str, Any]) -> str | None:
@@ -1399,6 +1576,18 @@ def _normalize_source_refresh_sources(required_sources: set[str]) -> set[str]:
     return normalized
 
 
+def _normalize_source_refresh_result_sources(required_sources: set[str]) -> set[str]:
+    normalized: set[str] = set()
+    for item in required_sources:
+        source = item.strip().lower()
+        if source == "all":
+            return set(_SOURCE_REFRESH_RESULT_KEYS)
+        if source not in _SOURCE_REFRESH_RESULT_KEYS:
+            raise ValueError(f"Unknown source-refresh result requirement: {item}")
+        normalized.add(source)
+    return normalized
+
+
 def _response_json(response: httpx.Response) -> Any:
     try:
         return response.json()
@@ -1498,6 +1687,18 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--require-source-refresh-result",
+        action="append",
+        default=[],
+        choices=sorted([*_SOURCE_REFRESH_RESULT_KEYS, "all"]),
+        metavar="SOURCE",
+        help=(
+            "Worker-backed source key whose latest source-refresh result must be "
+            "present in metadata-only operator evidence. Repeatable; use 'all' "
+            "for every worker-backed source-refresh path."
+        ),
+    )
+    parser.add_argument(
         "--require-schedule-adoption-complete",
         action="store_true",
         help=(
@@ -1536,6 +1737,16 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
             "Path to metadata-only JSON evidence for Infisical/Railway credential sync. "
             "Required with --require-credential-sync; defaults to "
             "NEURA_CREDENTIAL_SYNC_EVIDENCE."
+        ),
+    )
+    parser.add_argument(
+        "--source-refresh-result-evidence",
+        default=os.getenv("NEURA_SOURCE_REFRESH_RESULT_EVIDENCE"),
+        help=(
+            "Path to metadata-only JSON evidence for source-refresh result counts, "
+            "statuses, and provenance. Required with "
+            "--require-source-refresh-result; defaults to "
+            "NEURA_SOURCE_REFRESH_RESULT_EVIDENCE."
         ),
     )
     parser.add_argument(
@@ -1592,6 +1803,8 @@ def main(argv: list[str] | None = None) -> int:
                 base_url=base_url,
                 required=set(args.require),
                 required_source_refresh=set(args.require_source_refresh),
+                required_source_refresh_results=set(args.require_source_refresh_result),
+                source_refresh_result_evidence_path=args.source_refresh_result_evidence,
                 require_all=args.require_all,
                 require_schedule_adoption_complete=args.require_schedule_adoption_complete,
                 require_data_residency=args.require_data_residency,
