@@ -193,10 +193,7 @@ def test_slack_flow_context_exposes_control_plane_dependencies() -> None:
 
     for key, value in attrs.items():
         assert control_context[key] is value
-    assert (
-        control_context["meeting_preferences_repository"]
-        is attrs["meeting_preferences_repo"]
-    )
+    assert control_context["meeting_preferences_repository"] is attrs["meeting_preferences_repo"]
 
 
 def test_slack_event_router_scopes_control_plane_to_control_flow() -> None:

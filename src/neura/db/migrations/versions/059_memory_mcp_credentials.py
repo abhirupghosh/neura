@@ -86,8 +86,7 @@ def upgrade() -> None:
     op.execute(f"ALTER TABLE {TABLE_NAME} FORCE ROW LEVEL SECURITY")
     clause = f"tenant_id = current_setting('{TENANT_SETTING}', true)"
     op.execute(
-        f"CREATE POLICY {POLICY_NAME} ON {TABLE_NAME} "
-        f"USING ({clause}) WITH CHECK ({clause})"
+        f"CREATE POLICY {POLICY_NAME} ON {TABLE_NAME} USING ({clause}) WITH CHECK ({clause})"
     )
 
 

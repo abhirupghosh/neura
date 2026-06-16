@@ -231,10 +231,7 @@ def _slack_flow_context(ctx: Any, *, include_control_plane: bool = False) -> dic
     if include_control_plane:
         attrs = attrs + _SLACK_CONTROL_FLOW_CONTEXT_ATTRS
 
-    return {
-        key: getattr(ctx, attr, None)
-        for key, attr in attrs
-    }
+    return {key: getattr(ctx, attr, None) for key, attr in attrs}
 
 
 async def _execute_slack_event(ctx: Any, event: object) -> None:
