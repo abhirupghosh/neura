@@ -111,7 +111,7 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
   --require-source-refresh linear \
   --require-source-refresh notion \
   --require-source-refresh slack</code></pre>
-<p>The source-refresh preflight uses only read-only status and schedule metadata. It does not enqueue refreshes, and it does not expose raw automation internals. Operators still need to review the <code>source_refresh</code> kind, <code>kind_version</code>, and bounded inputs before enabling mutable refresh controls. Keep source refresh disabled if a source is observed-only, adoption-pending, ambiguous, disabled, paused, or missing ownership metadata.</p>
+<p>The source-refresh preflight uses only read-only status, source, and schedule metadata. It does not enqueue refreshes. The <code>/api/knowledge/sources#source_refresh</code> readiness block verifies registered <code>source_refresh</code> kind/version rows and bounded manual-request posture without exposing raw automation ids, run ids, inputs, credentials, paths, or source contents. Keep source refresh disabled if a source is observed-only, adoption-pending, ambiguous, disabled, paused, missing ownership metadata, missing a registered source-refresh row, or marked needs-review.</p>
 <pre><code>/neura refresh source:github
 /neura refresh source:linear
 /neura refresh source:notion

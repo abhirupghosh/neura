@@ -2796,11 +2796,153 @@ def test_knowledge_sources_returns_metadata_only(
         "ghp_123456789abcdefghi",
         "https://secret.example",
         "event_payload",
-        "source_ref",
+        '"source_ref"',
         "error_message",
         "must-not-surface",
         "transcript",
         "private",
+    )
+    for term in forbidden:
+        assert term not in response.text
+
+
+def test_knowledge_sources_reports_source_refresh_readiness_without_internal_leaks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeAutomationRepo:
+        async def list(self, *, scope: str, paused: bool) -> list[dict]:
+            assert {"scope": scope, "paused": paused} == {"scope": "org", "paused": False}
+            return [
+                {
+                    "id": "auto-github-refresh",
+                    "scope": "org",
+                    "kind": "source_refresh",
+                    "kind_version": 1,
+                    "name": "GitHub source refresh",
+                    "paused": False,
+                    "inputs": {
+                        "source_key": "github",
+                        "refresh_source": True,
+                        "ingest_mode": "manual_request",
+                        "project_id": "project-1",
+                        "repo_full_name": "abhirupghosh/neura",
+                        "max_repos": 1,
+                    },
+                },
+                {
+                    "id": "auto-calendar-refresh",
+                    "scope": "org",
+                    "kind": "source_refresh",
+                    "kind_version": 1,
+                    "name": "Calendar source refresh",
+                    "paused": False,
+                    "inputs": {"source_key": "calendar", "refresh_source": True},
+                },
+                {
+                    "id": "auto-linear-refresh-1",
+                    "scope": "org",
+                    "kind": "source_refresh",
+                    "kind_version": 1,
+                    "name": "Linear source refresh",
+                    "paused": False,
+                    "inputs": {
+                        "source_key": "linear",
+                        "refresh_source": True,
+                        "ingest_mode": "manual_request",
+                        "project_id": "project-1",
+                    },
+                },
+                {
+                    "id": "auto-linear-refresh-2",
+                    "scope": "org",
+                    "kind": "source_refresh",
+                    "kind_version": 1,
+                    "name": "Linear backup source refresh",
+                    "paused": False,
+                    "inputs": {
+                        "source_key": "linear",
+                        "refresh_source": True,
+                        "ingest_mode": "manual_request",
+                        "project_id": "project-1",
+                    },
+                },
+                {
+                    "id": "auto-notion-refresh",
+                    "scope": "org",
+                    "kind": "source_refresh",
+                    "kind_version": 2,
+                    "name": "Notion source refresh",
+                    "paused": False,
+                    "inputs": {
+                        "source_key": "notion",
+                        "refresh_source": True,
+                        "prompt": "Hermes Gbrain TOKEN must-not-surface",
+                        "workdir": "/home/abhirup/private",
+                    },
+                },
+                {
+                    "id": "auto-legacy-github-refresh",
+                    "scope": "org",
+                    "kind": "github_source_refresh",
+                    "name": "Legacy GitHub source refresh",
+                    "paused": False,
+                    "inputs": {
+                        "source_key": "github",
+                        "prompt": "legacy TOKEN must-not-surface",
+                    },
+                },
+            ]
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("GITHUB_APP_ID", "123")
+    monkeypatch.setenv("GITHUB_APP_PRIVATE_KEY", "test-private-key")
+    monkeypatch.setenv("NOTION_TOKEN", "notion-token")
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace(automation_repo=FakeAutomationRepo())).get(
+        "/api/knowledge/sources",
+        headers=AUTH_HEADER,
+    )
+
+    assert response.status_code == 200
+    readiness = {item["key"]: item for item in response.json()["source_refresh"]}
+    assert readiness["github"] == {
+        "key": "github",
+        "status": "configured",
+        "configured_count": 1,
+        "metadata_only_count": 0,
+        "manual_request_count": 1,
+        "needs_review_count": 0,
+        "detail": "One registered manual source refresh row is ready.",
+    }
+    assert readiness["calendar"] == {
+        "key": "calendar",
+        "status": "configured",
+        "configured_count": 1,
+        "metadata_only_count": 1,
+        "manual_request_count": 0,
+        "needs_review_count": 0,
+        "detail": "One registered metadata-only source refresh row is ready.",
+    }
+    assert readiness["linear"]["status"] == "ambiguous"
+    assert readiness["linear"]["configured_count"] == 2
+    assert readiness["notion"]["status"] == "needs_review"
+    assert readiness["notion"]["needs_review_count"] == 1
+    assert readiness["slack"]["status"] == "missing"
+    forbidden = (
+        "auto-github-refresh",
+        "auto-calendar-refresh",
+        "auto-linear-refresh",
+        "auto-notion-refresh",
+        "auto-legacy-github-refresh",
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "/home/abhirup",
+        "prompt",
+        "workdir",
+        "repo_full_name",
+        "abhirupghosh/neura",
     )
     for term in forbidden:
         assert term not in response.text

@@ -450,6 +450,46 @@ def _check_source_refresh_sources(
             for source_key in sorted(required_sources)
         ]
 
+    sources_path = "/api/knowledge/sources"
+    try:
+        sources_response = client.get(sources_path)
+    except httpx.HTTPError as exc:
+        return [
+            _source_refresh_result(
+                source_key=source_key,
+                status_code=None,
+                outcome="fail",
+                detail=f"source readiness request failed: {type(exc).__name__}",
+            )
+            for source_key in sorted(required_sources)
+        ]
+
+    sources_payload = _response_json(sources_response)
+    source_findings = scan_payload_for_unsafe_metadata(sources_payload)
+    if source_findings:
+        return [
+            _source_refresh_result(
+                source_key=source_key,
+                status_code=sources_response.status_code,
+                outcome="fail",
+                detail="source readiness payload failed metadata safety scan",
+            )
+            for source_key in sorted(required_sources)
+        ]
+    if sources_response.status_code != 200:
+        detail = _response_detail(sources_payload, "source readiness is unavailable")
+        return [
+            _source_refresh_result(
+                source_key=source_key,
+                status_code=sources_response.status_code,
+                outcome="fail",
+                detail=detail,
+            )
+            for source_key in sorted(required_sources)
+        ]
+    readiness = _source_refresh_readiness_by_key(sources_payload)
+    readiness_available = readiness is not None
+
     schedules_path = "/api/knowledge/schedules"
     try:
         schedules_response = client.get(schedules_path)
@@ -504,6 +544,8 @@ def _check_source_refresh_sources(
             source_key=source_key,
             status_code=response.status_code,
             coverage=coverage.get(source_key),
+            readiness_available=readiness_available,
+            readiness=None if readiness is None else readiness.get(source_key),
             schedule_items=schedule_items.get(source_key, ()),
         )
         for source_key in sorted(required_sources)
@@ -515,6 +557,8 @@ def _check_one_source_refresh_source(
     source_key: str,
     status_code: int,
     coverage: dict[str, Any] | None,
+    readiness_available: bool,
+    readiness: dict[str, Any] | None,
     schedule_items: tuple[dict[str, Any], ...],
 ) -> EndpointResult:
     if coverage is None:
@@ -550,11 +594,30 @@ def _check_one_source_refresh_source(
             detail="no Neura-controlled schedule item covers this source",
         )
 
+    if readiness_available and readiness is None:
+        return _source_refresh_result(
+            source_key=source_key,
+            status_code=status_code,
+            outcome="fail",
+            detail="source refresh readiness is missing",
+        )
+
+    if readiness is not None:
+        readiness_status = _string_value(readiness.get("status"))
+        if readiness_status != "configured":
+            detail = _string_value(readiness.get("detail"))
+            return _source_refresh_result(
+                source_key=source_key,
+                status_code=status_code,
+                outcome="fail",
+                detail=detail or f"source refresh readiness is {readiness_status or 'missing'}",
+            )
+
     return _source_refresh_result(
         source_key=source_key,
         status_code=status_code,
         outcome="pass",
-        detail="source coverage is available and schedule ownership is ready",
+        detail="source coverage, schedule ownership, and registered refresh row are ready",
     )
 
 
@@ -569,6 +632,7 @@ def _source_refresh_result(
         key=f"source_refresh:{source_key}",
         path=(
             "/api/knowledge/status#source_coverage"
+            f"[{source_key}],/api/knowledge/sources#source_refresh"
             f"[{source_key}],/api/knowledge/schedules#items[{source_key}]"
         ),
         status_code=status_code,
@@ -592,6 +656,22 @@ def _source_coverage_by_key(payload: Any) -> dict[str, dict[str, Any]] | None:
         if key:
             coverage[key] = item
     return coverage
+
+
+def _source_refresh_readiness_by_key(payload: Any) -> dict[str, dict[str, Any]] | None:
+    if not isinstance(payload, dict):
+        return None
+    raw_readiness = payload.get("source_refresh")
+    if not isinstance(raw_readiness, list):
+        return None
+    readiness: dict[str, dict[str, Any]] = {}
+    for item in raw_readiness:
+        if not isinstance(item, dict):
+            continue
+        key = _string_value(item.get("key"))
+        if key:
+            readiness[key] = item
+    return readiness
 
 
 def _schedule_items_by_source(payload: Any) -> dict[str, tuple[dict[str, Any], ...]] | None:

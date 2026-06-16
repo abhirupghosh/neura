@@ -63,6 +63,30 @@ def _status_payload(
     }
 
 
+def _sources_payload(
+    *,
+    source_key: str = "github",
+    status: str = "configured",
+    detail: str = "One registered manual source refresh row is ready.",
+) -> dict[str, object]:
+    return {
+        **_ok_payload(),
+        "sources": [],
+        "source_refresh": [
+            {
+                "key": source_key,
+                "status": status,
+                "configured_count": 1 if status == "configured" else 0,
+                "metadata_only_count": 0,
+                "manual_request_count": 1 if status == "configured" else 0,
+                "needs_review_count": 0 if status == "configured" else 1,
+                "detail": detail,
+            }
+        ],
+        "unavailable": [],
+    }
+
+
 def _schedules_payload(
     *,
     source_key: str = "github",
@@ -290,6 +314,8 @@ def test_source_refresh_requirement_uses_read_only_status_metadata() -> None:
             return httpx.Response(500, json={"detail": "unexpected mutation"})
         if request.url.path == "/api/knowledge/status":
             return httpx.Response(200, json=_status_payload())
+        if request.url.path == "/api/knowledge/sources":
+            return httpx.Response(200, json=_sources_payload())
         if request.url.path == "/api/knowledge/schedules":
             return httpx.Response(200, json=_schedules_payload())
         return httpx.Response(200, json=_ok_payload())
@@ -306,12 +332,67 @@ def test_source_refresh_requirement_uses_read_only_status_metadata() -> None:
     assert result.required is True
     assert result.outcome == "pass"
     assert result.path == (
-        "/api/knowledge/status#source_coverage[github],/api/knowledge/schedules#items[github]"
+        "/api/knowledge/status#source_coverage[github],"
+        "/api/knowledge/sources#source_refresh[github],"
+        "/api/knowledge/schedules#items[github]"
     )
     assert set(seen_methods) == {"GET"}
     assert "/api/knowledge/status" in seen_paths
+    assert "/api/knowledge/sources" in seen_paths
     assert all("refresh" not in path for path in seen_paths)
     assert "source_refresh:github" in report.required
+
+
+def test_source_refresh_requirement_fails_without_registered_source_refresh_row() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/status":
+            return httpx.Response(200, json=_status_payload())
+        if request.url.path == "/api/knowledge/sources":
+            return httpx.Response(
+                200,
+                json=_sources_payload(
+                    status="missing",
+                    detail="No registered source refresh row is ready for this source.",
+                ),
+            )
+        if request.url.path == "/api/knowledge/schedules":
+            return httpx.Response(200, json=_schedules_payload())
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh={"github"},
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh:github")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "No registered source refresh row is ready for this source."
+
+
+def test_source_refresh_requirement_fails_when_readiness_key_is_missing() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/status":
+            return httpx.Response(200, json=_status_payload())
+        if request.url.path == "/api/knowledge/sources":
+            return httpx.Response(200, json=_sources_payload(source_key="linear"))
+        if request.url.path == "/api/knowledge/schedules":
+            return httpx.Response(200, json=_schedules_payload())
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            required_source_refresh={"github"},
+        )
+
+    result = next(result for result in report.results if result.key == "source_refresh:github")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "source refresh readiness is missing"
 
 
 def test_source_refresh_requirement_fails_without_neura_automation_row() -> None:

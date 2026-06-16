@@ -61,8 +61,10 @@ from neura.intelligence.schedule_reconciliation import (
 )
 from neura.intelligence.source_control import (
     SourceRefreshAllRequest,
+    SourceRefreshReadiness,
     SourceRefreshRequest,
     SourceRefreshResult,
+    build_source_refresh_readiness,
     execute_all_source_refreshes,
     execute_source_refresh,
 )
@@ -157,6 +159,33 @@ class SourceHealthResponse(BaseModel):
     managed_automation_count: int
     managed_automation_names: list[str]
     signals: list[str]
+    detail: str
+
+
+class SourceRefreshReadinessResponse(BaseModel):
+    key: Literal[
+        "github",
+        "linear",
+        "notion",
+        "slack",
+        "calendar",
+        "circleback",
+        "briefs",
+        "knowledge",
+        "operations",
+    ]
+    status: Literal[
+        "configured",
+        "missing",
+        "ambiguous",
+        "needs_review",
+        "not_configured",
+        "unavailable",
+    ]
+    configured_count: int
+    metadata_only_count: int
+    manual_request_count: int
+    needs_review_count: int
     detail: str
 
 
@@ -268,6 +297,7 @@ class KnowledgeSourcesResponse(BaseModel):
     generated_at: datetime
     activity_window_days: int
     sources: list[SourceHealthResponse]
+    source_refresh: list[SourceRefreshReadinessResponse]
     unavailable: list[str]
 
 
@@ -577,10 +607,12 @@ async def get_knowledge_sources(request: Request) -> KnowledgeSourcesResponse:
     ctx = getattr(request.app.state, "ctx", None)
     status = build_intelligence_status(settings=settings, context=ctx)
     snapshot = await build_source_health_snapshot(context=ctx)
+    source_refresh = await build_source_refresh_readiness(ctx)
     return KnowledgeSourcesResponse(
         generated_at=snapshot.generated_at,
         activity_window_days=snapshot.activity_window_days,
         sources=_source_health_responses(status.source_coverage, snapshot),
+        source_refresh=_source_refresh_readiness_responses(source_refresh),
         unavailable=list(snapshot.unavailable),
     )
 
@@ -1442,6 +1474,23 @@ def _observed_source_health_response(item: SourceHealthItem) -> SourceHealthResp
         signals=["observed activity", "source metadata", "recent events"],
         detail="Recent source activity is visible in Neura.",
     )
+
+
+def _source_refresh_readiness_responses(
+    readiness: tuple[SourceRefreshReadiness, ...],
+) -> list[SourceRefreshReadinessResponse]:
+    return [
+        SourceRefreshReadinessResponse(
+            key=item.source_key,
+            status=item.status,
+            configured_count=item.configured_count,
+            metadata_only_count=item.metadata_only_count,
+            manual_request_count=item.manual_request_count,
+            needs_review_count=item.needs_review_count,
+            detail=item.detail,
+        )
+        for item in readiness
+    ]
 
 
 def _source_refresh_response(result: SourceRefreshResult) -> SourceRefreshResponse:

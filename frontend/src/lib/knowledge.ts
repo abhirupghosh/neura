@@ -76,10 +76,38 @@ export interface SourceHealthResponse extends SourceCoverageResponse {
   last_processed_at: string | null;
 }
 
+export type SourceRefreshReadinessStatus =
+  | "configured"
+  | "missing"
+  | "ambiguous"
+  | "needs_review"
+  | "not_configured"
+  | "unavailable";
+
+export interface SourceRefreshReadinessResponse {
+  key:
+    | "github"
+    | "linear"
+    | "notion"
+    | "slack"
+    | "calendar"
+    | "circleback"
+    | "briefs"
+    | "knowledge"
+    | "operations";
+  status: SourceRefreshReadinessStatus;
+  configured_count: number;
+  metadata_only_count: number;
+  manual_request_count: number;
+  needs_review_count: number;
+  detail: string;
+}
+
 export interface KnowledgeSourcesResponse {
   generated_at: string;
   activity_window_days: number;
   sources: SourceHealthResponse[];
+  source_refresh: SourceRefreshReadinessResponse[];
   unavailable: string[];
 }
 

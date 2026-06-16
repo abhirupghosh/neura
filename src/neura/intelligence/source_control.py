@@ -31,6 +31,14 @@ SourceRefreshStatus = Literal[
     "ambiguous",
     "unavailable",
 ]
+SourceRefreshReadinessStatus = Literal[
+    "configured",
+    "missing",
+    "ambiguous",
+    "needs_review",
+    "not_configured",
+    "unavailable",
+]
 
 SOURCE_REFRESH_KEYS: tuple[SourceRefreshKey, ...] = (
     "github",
@@ -107,6 +115,52 @@ class SourceRefreshResult:
     automation_id: str | None = None
     run_id: str | None = None
     enqueued: bool | None = None
+
+
+@dataclass(frozen=True)
+class SourceRefreshReadiness:
+    """Read-only activation metadata for one source-refresh control row set."""
+
+    source_key: SourceRefreshKey
+    status: SourceRefreshReadinessStatus
+    configured_count: int
+    metadata_only_count: int
+    manual_request_count: int
+    needs_review_count: int
+    detail: str
+
+
+async def build_source_refresh_readiness(context: Any) -> tuple[SourceRefreshReadiness, ...]:
+    """Return sanitized source-refresh readiness metadata without exposing row ids."""
+
+    automation_repo = _ctx_value(context, "automation_repo")
+    if automation_repo is None:
+        return tuple(
+            _source_refresh_readiness_unavailable(
+                source_key,
+                status="not_configured",
+                detail="Automation registry is not configured.",
+            )
+            for source_key in SOURCE_REFRESH_KEYS
+        )
+
+    try:
+        rows = await automation_repo.list(scope="org", paused=False)
+    except Exception:
+        return tuple(
+            _source_refresh_readiness_unavailable(
+                source_key,
+                status="unavailable",
+                detail="Automation registry is temporarily unavailable.",
+            )
+            for source_key in SOURCE_REFRESH_KEYS
+        )
+
+    active_rows = tuple(row for row in rows if isinstance(row, dict))
+    return tuple(
+        _source_refresh_readiness_for_source(source_key, active_rows)
+        for source_key in SOURCE_REFRESH_KEYS
+    )
 
 
 async def execute_source_refresh(
@@ -335,6 +389,116 @@ def _valid_source_refresh_row(row: dict[str, Any]) -> bool:
     return True
 
 
+def _source_refresh_readiness_for_source(
+    source_key: SourceRefreshKey,
+    rows: tuple[dict[str, Any], ...],
+) -> SourceRefreshReadiness:
+    valid_matches: list[SourceRefreshInputs] = []
+    needs_review = 0
+    for row in rows:
+        if str(row.get("kind") or "") != "source_refresh":
+            continue
+        if not _valid_source_refresh_row(row):
+            if _invalid_source_refresh_row_mentions(row, source_key):
+                needs_review += 1
+            continue
+        if not _matches_source_refresh(row, source_key):
+            continue
+        inputs = SourceRefreshInputs.model_validate(row["inputs"])
+        if not _manual_request_scope_is_supported(inputs, source_key):
+            needs_review += 1
+            continue
+        valid_matches.append(inputs)
+
+    metadata_only_count = sum(
+        1 for inputs in valid_matches if inputs.ingest_mode == "metadata_only"
+    )
+    manual_request_count = sum(
+        1 for inputs in valid_matches if inputs.ingest_mode == "manual_request"
+    )
+    if needs_review:
+        return SourceRefreshReadiness(
+            source_key=source_key,
+            status="needs_review",
+            configured_count=len(valid_matches),
+            metadata_only_count=metadata_only_count,
+            manual_request_count=manual_request_count,
+            needs_review_count=needs_review,
+            detail="One or more source refresh rows need bounded configuration review.",
+        )
+    if not valid_matches:
+        return SourceRefreshReadiness(
+            source_key=source_key,
+            status="missing",
+            configured_count=0,
+            metadata_only_count=0,
+            manual_request_count=0,
+            needs_review_count=0,
+            detail="No registered source refresh row is ready for this source.",
+        )
+    if len(valid_matches) > 1:
+        return SourceRefreshReadiness(
+            source_key=source_key,
+            status="ambiguous",
+            configured_count=len(valid_matches),
+            metadata_only_count=metadata_only_count,
+            manual_request_count=manual_request_count,
+            needs_review_count=0,
+            detail="More than one registered source refresh row matches this source.",
+        )
+    detail = (
+        "One registered manual source refresh row is ready."
+        if manual_request_count
+        else "One registered metadata-only source refresh row is ready."
+    )
+    return SourceRefreshReadiness(
+        source_key=source_key,
+        status="configured",
+        configured_count=1,
+        metadata_only_count=metadata_only_count,
+        manual_request_count=manual_request_count,
+        needs_review_count=0,
+        detail=detail,
+    )
+
+
+def _source_refresh_readiness_unavailable(
+    source_key: SourceRefreshKey,
+    *,
+    status: Literal["not_configured", "unavailable"],
+    detail: str,
+) -> SourceRefreshReadiness:
+    return SourceRefreshReadiness(
+        source_key=source_key,
+        status=status,
+        configured_count=0,
+        metadata_only_count=0,
+        manual_request_count=0,
+        needs_review_count=0,
+        detail=detail,
+    )
+
+
+def _invalid_source_refresh_row_mentions(row: dict[str, Any], source_key: SourceRefreshKey) -> bool:
+    inputs = row.get("inputs")
+    explicit_sources = _explicit_source_candidates(inputs)
+    if explicit_sources is not None:
+        return source_key in explicit_sources
+    haystack = _row_haystack(row)
+    return any(term in haystack for term in _SOURCE_TERMS[source_key])
+
+
+def _manual_request_scope_is_supported(
+    inputs: SourceRefreshInputs,
+    source_key: SourceRefreshKey,
+) -> bool:
+    if inputs.ingest_mode != "manual_request":
+        return True
+    if source_key in {"github", "linear", "notion"}:
+        return bool(inputs.project_id)
+    return source_key == "slack"
+
+
 def _explicit_source_candidates(value: Any) -> set[str] | None:
     if not isinstance(value, dict):
         return None
@@ -413,11 +577,14 @@ def _result(
 
 __all__ = [
     "SOURCE_REFRESH_KEYS",
+    "SourceRefreshReadiness",
+    "SourceRefreshReadinessStatus",
     "SourceRefreshAllRequest",
     "SourceRefreshKey",
     "SourceRefreshRequest",
     "SourceRefreshResult",
     "SourceRefreshStatus",
+    "build_source_refresh_readiness",
     "execute_all_source_refreshes",
     "execute_source_refresh",
 ]

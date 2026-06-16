@@ -307,10 +307,10 @@ NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
 
 Expected observation:
 
-- Each `source_refresh:<key>` check passes only when the source has available source coverage and a Neura-controlled schedule ownership item.
-- The preflight uses only read-only status and schedule metadata; it does not enqueue source refreshes.
-- The preflight does not expose or inspect raw automation internals; operators still need to review the `source_refresh` kind, `kind_version`, and bounded inputs before enabling the flag.
-- If a source is still observed-only, adoption-pending, ambiguous, disabled, paused, or missing ownership metadata, keep `NEURA_SLACK_SOURCE_REFRESH_ENABLED=false`.
+- Each `source_refresh:<key>` check passes only when the source has available source coverage, a Neura-controlled schedule ownership item, and exactly one registered ready source-refresh row.
+- The preflight uses only read-only status, source, and schedule metadata; it does not enqueue source refreshes.
+- The `/api/knowledge/sources#source_refresh` readiness block verifies registered `source_refresh` kind/version rows and bounded manual-request posture without exposing raw automation ids, run ids, inputs, credentials, paths, or source contents.
+- If a source is still observed-only, adoption-pending, ambiguous, disabled, paused, missing ownership metadata, missing a registered source-refresh row, or marked needs-review, keep `NEURA_SLACK_SOURCE_REFRESH_ENABLED=false`.
 
 Expected source-refresh behavior:
 
