@@ -58,6 +58,8 @@ def test_source_refresh_inputs_require_safe_explicit_sources() -> None:
         calendar_user_id="calendar-user@abhirupghosh.com",
         calendar_window_days=30,
         max_events=80,
+        circleback_window_days=6,
+        max_meetings=12,
     )
 
     assert inputs.source_key == "notion"
@@ -72,6 +74,8 @@ def test_source_refresh_inputs_require_safe_explicit_sources() -> None:
     assert inputs.calendar_user_id == "calendar-user@abhirupghosh.com"
     assert inputs.calendar_window_days == 30
     assert inputs.max_events == 80
+    assert inputs.circleback_window_days == 6
+    assert inputs.max_meetings == 12
 
     with pytest.raises(ValidationError, match="at least one source key is required"):
         SourceRefreshInputs()
@@ -108,6 +112,12 @@ def test_source_refresh_inputs_require_safe_explicit_sources() -> None:
 
     with pytest.raises(ValidationError):
         SourceRefreshInputs(source_key="calendar", max_events=1001)
+
+    with pytest.raises(ValidationError):
+        SourceRefreshInputs(source_key="circleback", circleback_window_days=31)
+
+    with pytest.raises(ValidationError):
+        SourceRefreshInputs(source_key="circleback", max_meetings=101)
 
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         SourceRefreshInputs(
@@ -387,6 +397,71 @@ async def test_source_refresh_manual_request_enqueues_calendar_event_scope() -> 
         "call_id": "source_refresh.calendar.ingest_request",
         "result": {
             "source_key": "calendar",
+            "event_type": "manual_refresh_request",
+            "recorded": True,
+        },
+        "error": None,
+    }
+
+
+async def test_source_refresh_manual_request_enqueues_circleback_meeting_scope() -> None:
+    chat = _RecordingChat()
+    repo = _FakeIngestRepository()
+    inputs = SourceRefreshInputs(
+        source_key="circleback",
+        managed_schedule_key="circleback-incremental-import",
+        ingest_mode="manual_request",
+        circleback_window_days=5,
+        max_meetings=10,
+    )
+    ctx = SimpleNamespace(
+        automation_id="auto-circleback-refresh",
+        automation_run_id="run-circleback-refresh",
+        inputs=inputs,
+        chat=chat,
+        db_pool=repo,
+    )
+
+    brief = await SourceRefresh().run(ctx)  # type: ignore[arg-type]
+
+    assert len(repo.events) == 1
+    event = repo.events[0]
+    assert event.source == "circleback"
+    assert event.event_type == "manual_refresh_request"
+    assert (
+        event.source_event_id
+        == "circleback:manual_refresh_request:run-circleback-refresh:circleback"
+    )
+    assert event.source_ref == "neura:source_refresh:circleback"
+    assert event.payload["request"] == {
+        "source_key": "circleback",
+        "managed_schedule_key": "circleback-incremental-import",
+        "project_id": None,
+        "circleback_window_days": 5,
+        "max_meetings": 10,
+        "requested_at": event.payload["request"]["requested_at"],
+    }
+    assert event.provenance == {
+        "adapter": "source_refresh",
+        "source_key": "circleback",
+        "source_event_id": "circleback:manual_refresh_request:run-circleback-refresh:circleback",
+        "source_ref": "neura:source_refresh:circleback",
+        "automation_kind": "source_refresh",
+        "automation_id": "auto-circleback-refresh",
+        "automation_run_id": "run-circleback-refresh",
+        "managed_schedule_key": "circleback-incremental-import",
+        "project_id": None,
+        "circleback_window_days": 5,
+        "max_meetings": 10,
+        "data_classification": "metadata_only",
+    }
+    assert brief.model_dump(mode="json")["blocks"][0]["ingest_request_source_keys"] == [
+        "circleback"
+    ]
+    assert chat.tool_results[0] == {
+        "call_id": "source_refresh.circleback.ingest_request",
+        "result": {
+            "source_key": "circleback",
             "event_type": "manual_refresh_request",
             "recorded": True,
         },

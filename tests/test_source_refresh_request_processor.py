@@ -299,6 +299,40 @@ class _FakeCalendarRunner:
         return SimpleNamespace(fetched_events=2, enqueued_events=2)
 
 
+class _FakeCirclebackClient:
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class _FakeCirclebackRunner:
+    calls: list[dict[str, Any]] = []
+
+    def __init__(
+        self,
+        client: _FakeCirclebackClient,
+        repository: object,
+        *,
+        tenant_id: str,
+    ) -> None:
+        self.client = client
+        self.repository = repository
+        self.tenant_id = tenant_id
+
+    async def run(self, window: object, *, dry_run: bool, limit: int) -> SimpleNamespace:
+        self.calls.append(
+            {
+                "tenant_id": self.tenant_id,
+                "window_days": window.window_days,
+                "dry_run": dry_run,
+                "limit": limit,
+            }
+        )
+        return SimpleNamespace(fetched_meetings=2, enqueued_meetings=2)
+
+
 def _event(
     *,
     project_id: str | None = "project-1",
@@ -430,6 +464,32 @@ def _calendar_event(
     )
 
 
+def _circleback_event(
+    *,
+    circleback_window_days: int = 7,
+    max_meetings: int = 10,
+) -> IngestEventRecord:
+    request = {
+        "source_key": "circleback",
+        "managed_schedule_key": "circleback-incremental-import",
+        "circleback_window_days": circleback_window_days,
+        "max_meetings": max_meetings,
+        "requested_at": "2026-06-16T10:00:00Z",
+    }
+    return IngestEventRecord(
+        id=12,
+        tenant_id="platform",
+        source="circleback",
+        source_event_id="circleback:manual_refresh_request:run-1:circleback",
+        source_ref="neura:source_refresh:circleback",
+        event_type="manual_refresh_request",
+        idempotency_key="circleback:manual_refresh_request:run-1:circleback",
+        payload={"request": request},
+        provenance={"adapter": "source_refresh", "data_classification": "metadata_only"},
+        status="manual_processing",
+    )
+
+
 async def test_processor_syncs_bounded_github_repo() -> None:
     store = _FakeStore([_event()])
     integration_repo = _FakeIntegrationRepo(["owner-a/repo", "owner-b/other"])
@@ -459,6 +519,7 @@ async def test_processor_syncs_bounded_github_repo() -> None:
         {"tenant_id": "platform", "worker_id": "worker-1", "source": "notion", "limit": 5},
         {"tenant_id": "platform", "worker_id": "worker-1", "source": "slack", "limit": 5},
         {"tenant_id": "platform", "worker_id": "worker-1", "source": "calendar", "limit": 5},
+        {"tenant_id": "platform", "worker_id": "worker-1", "source": "circleback", "limit": 5},
     ]
     assert integration_repo.calls == [{"project_id": "project-1", "integration_type": "github"}]
     assert _FakeSync.calls == [
@@ -474,6 +535,7 @@ async def test_processor_syncs_bounded_github_repo() -> None:
     assert result.synced_issues == 0
     assert result.synced_pages == 0
     assert result.synced_calendar_events == 0
+    assert result.synced_meetings == 0
     assert store.processed[0]["result"] == {
         "status": "processed",
         "source": "github",
@@ -654,6 +716,87 @@ async def test_processor_rejects_unbounded_calendar_refresh_before_graph_call() 
     assert calendar_clients_created == 0
     assert store.processed == []
     assert "max_events" in store.failed[0]["error_message"]
+
+
+async def test_processor_syncs_bounded_circleback_meetings() -> None:
+    store = _FakeStore([_circleback_event(circleback_window_days=5, max_meetings=3)])
+    circleback_client = _FakeCirclebackClient()
+    _FakeCirclebackRunner.calls = []
+
+    async def new_circleback_client() -> _FakeCirclebackClient:
+        return circleback_client
+
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=_FakeIntegrationRepo(),
+        circleback_client_factory=new_circleback_client,
+        circleback_runner_cls=_FakeCirclebackRunner,
+        sources=("circleback",),
+        worker_id="worker-1",
+    )
+
+    result = await processor.process_once()
+
+    assert store.leases == [
+        {"tenant_id": "platform", "worker_id": "worker-1", "source": "circleback", "limit": 5}
+    ]
+    assert _FakeCirclebackRunner.calls == [
+        {
+            "tenant_id": "platform",
+            "window_days": 5,
+            "dry_run": False,
+            "limit": 3,
+        }
+    ]
+    assert circleback_client.closed is True
+    assert result.leased == 1
+    assert result.processed == 1
+    assert result.failed == 0
+    assert result.synced_meetings == 2
+    assert store.processed[0]["result"] == {
+        "status": "processed",
+        "source": "circleback",
+        "event_type": "manual_refresh_request",
+        "circleback_window_days": 5,
+        "max_meetings": 3,
+        "fetched_meetings": 2,
+        "enqueued_meetings": 2,
+        "synced_meetings": 2,
+        "content_scope": "meeting_metadata",
+        "data_classification": "metadata_only",
+    }
+    assert "meeting_ids" not in store.processed[0]["result"]
+    assert store.failed == []
+
+
+async def test_processor_rejects_unbounded_circleback_refresh_before_api_call() -> None:
+    store = _FakeStore([_circleback_event(max_meetings=101)])
+    circleback_clients_created = 0
+
+    async def new_circleback_client() -> _FakeCirclebackClient:
+        nonlocal circleback_clients_created
+        circleback_clients_created += 1
+        return _FakeCirclebackClient()
+
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=_FakeIntegrationRepo(),
+        circleback_client_factory=new_circleback_client,
+        circleback_runner_cls=_FakeCirclebackRunner,
+        sources=("circleback",),
+    )
+
+    result = await processor.process_once()
+
+    assert result.failed == 1
+    assert result.processed == 0
+    assert circleback_clients_created == 0
+    assert store.processed == []
+    assert "max_meetings" in store.failed[0]["error_message"]
 
 
 async def test_processor_discovers_bounded_slack_conversation_access() -> None:

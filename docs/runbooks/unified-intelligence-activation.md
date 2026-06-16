@@ -85,6 +85,13 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: '289'
+- date: '2026-06-16'
+  author: codex
+  change_type: updated
+  summary: Added bounded meeting source-refresh activation guidance through the worker-backed manual request path.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 order: 108
 summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
 source_paths:
@@ -107,7 +114,7 @@ It includes:
 - Neura-native Slack control for status, sources, memory readiness, activity, review queue, schedules, and source refresh.
 - Memory query readiness through Neura's existing MCP client seam and encrypted credential store.
 - Source-refresh controls for Neura-owned automation rows.
-- Bounded manual source refresh for GitHub, Linear, selected-page Notion, Slack access metadata, and Calendar events through the source-refresh worker.
+- Bounded manual source refresh for GitHub, Linear, selected-page Notion, Slack access metadata, Calendar events, and meeting metadata through the source-refresh worker.
 - Adoption-candidate schedules migrating into Neura-owned automation rows.
 - Schedule execution handoff from hidden adoption markers to explicit runnable Neura execution rows.
 - Data-residency boundaries for files, structured records, indexes, citations, audit state, and provider-neutral product surfaces.
@@ -132,6 +139,7 @@ It does not cover multi-tenant product rollout. The current activation assumptio
   - Linear project bindings; team-only refresh is intentionally rejected.
   - Notion project bindings with selected page ids and encrypted project token storage.
 - Calendar source refresh uses `OUTLOOK_GRAPH_ACCESS_TOKEN` from Infisical on `neura-worker` and an explicit Microsoft Graph user id in `calendar_user_id` on the Neura-owned `source_refresh` row. Do not use `me` for scheduled worker-backed rows.
+- Meeting source refresh uses `CIRCLEBACK_MCP_ACCESS_TOKEN` or `CIRCLEBACK_ACCESS_TOKEN` from Infisical on `neura-worker`, optionally with `CIRCLEBACK_MCP_URL` when the provider endpoint changes. Do not mount or read Hermes local token files from Neura.
 - Memory service credentials are available through Infisical or will be stored through Neura's encrypted credential API.
 - Adoption candidates have been reviewed in the Schedule Ownership panel or `GET /api/knowledge/schedules`.
 - Any approved source schedule to be adopted has exactly one planned Neura execution target before handoff.
@@ -318,11 +326,12 @@ Create or verify Neura-owned `source_refresh` automation rows:
 - `kind`: `source_refresh`
 - `kind_version`: `1`
 - `inputs.source_key` or `inputs.source_keys`: explicit Neura source key.
-- `inputs.ingest_mode`: `manual_request` only for GitHub, Linear, selected-page Notion, Slack access-metadata, or Calendar execution.
+- `inputs.ingest_mode`: `manual_request` only for GitHub, Linear, selected-page Notion, Slack access-metadata, Calendar, or meeting-metadata execution.
 - `inputs.project_id`: required for bounded project refresh.
-- `inputs.repo_full_name`, `max_repos`, `max_bindings`, `max_pages`, `max_conversations`, `calendar_user_id`, `calendar_window_days`, and `max_events`: set to the smallest safe scope.
+- `inputs.repo_full_name`, `max_repos`, `max_bindings`, `max_pages`, `max_conversations`, `calendar_user_id`, `calendar_window_days`, `max_events`, `circleback_window_days`, and `max_meetings`: set to the smallest safe scope.
 - Calendar source refresh requires an explicit `calendar_user_id`, uses a recent bounded window only, and does not expose a full-history switch through Slack or web controls. `calendar_user_id="me"` is intentionally rejected for Neura-owned scheduled rows because the worker uses a process-scoped Graph credential.
 - The Calendar source-refresh preflight verifies row and schedule readiness. It does not prove the worker credential; record separate Infisical/Railway evidence that `OUTLOOK_GRAPH_ACCESS_TOKEN` is synced to `neura-worker` before enabling Calendar execution.
+- Meeting source refresh uses a recent bounded meeting window only and enqueues sanitized meeting metadata through Neura's existing meeting materializer. The process-scoped meeting MCP token defines the upstream org-wide access boundary for this slice; add a profile/domain filter before enabling narrower user/team-scoped meeting imports. It does not persist raw meeting notes, full transcripts, or action-item bodies in this slice. Record separate Infisical/Railway evidence that the meeting MCP token is synced to `neura-worker` before enabling meeting execution.
 
 Before enabling mutable source refresh, require each planned source in the read-only preflight:
 
@@ -334,7 +343,8 @@ NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
   --require-source-refresh linear \
   --require-source-refresh notion \
   --require-source-refresh slack \
-  --require-source-refresh calendar
+  --require-source-refresh calendar \
+  --require-source-refresh circleback
 ```
 
 Expected observation:
@@ -351,7 +361,8 @@ Expected source-refresh behavior:
 - Notion refresh requires selected page ids and encrypted project token resolution.
 - Slack refresh discovers bounded conversation access metadata only. It does not request message history, transcripts, or thread data, and it does not persist or surface channel ids, channel names, or message text.
 - Calendar refresh requires explicit Microsoft Graph user scope, a bounded recent window, and a bounded maximum event count.
-- Meetings, briefs, knowledge, and operations can be represented in source coverage and schedule ownership, but do not use the current manual source-refresh worker unless a matching Neura execution row explicitly supports that source.
+- Meeting refresh requires a bounded recent window and maximum meeting count, then persists only sanitized org-token-scoped meeting metadata: title, timing, attendees, lifecycle, source link, and content-presence/count metadata.
+- Briefs, knowledge, and operations can be represented in source coverage and schedule ownership, but do not use the current manual source-refresh worker unless a matching Neura execution row explicitly supports that source.
 
 Verify queueing:
 
@@ -360,6 +371,8 @@ Verify queueing:
 /neura refresh source:linear
 /neura refresh source:notion
 /neura refresh source:slack
+/neura refresh source:calendar
+/neura refresh source:circleback
 ```
 
 Expected observation:
@@ -419,6 +432,7 @@ Before handoff, create exactly one explicit Neura execution automation row for t
 - Valid bounded source-refresh inputs.
 - `ingest_mode="manual_request"` only when the worker should perform a bounded refresh.
 - For Calendar targets, include explicit `calendar_user_id`, `calendar_window_days`, and `max_events`; use the smallest recent window that proves the schedule, and verify `OUTLOOK_GRAPH_ACCESS_TOKEN` is synced to `neura-worker` before handoff.
+- For meeting targets, include `circleback_window_days` and `max_meetings`; use the smallest recent window that proves the schedule, and verify the meeting MCP token is synced to `neura-worker` before handoff.
 
 Enable handoff:
 
@@ -462,7 +476,7 @@ Record:
 - Migration evidence: production Alembic upgrade status and any failed/retried migration identifiers.
 - Read-only preflight JSON output from `scripts/check-unified-intelligence-readiness.py --json`, redacted to status, endpoint, required/optional state, unavailable counts, source-refresh readiness details, `schedule_adoption_complete`, and `data_residency`. The `data_residency` check requires a metadata-only local JSON evidence file in addition to the secrets-free policy endpoint. If the safety scan finds blocked metadata in a payload, the report records generic failure detail instead of echoing the endpoint-provided detail.
 - Slack verification: admin command names exercised, non-admin denial result, and timestamp. Do not paste command payloads, response URLs, source content, or user private data.
-- Source-refresh readiness: planned source keys, registered-row readiness, schedule ownership state, bounded fanout limits, Calendar worker credential sync evidence when Calendar is enabled, and worker result count/status/provenance summaries.
+- Source-refresh readiness: planned source keys, registered-row readiness, schedule ownership state, bounded fanout limits, Calendar worker credential sync evidence when Calendar is enabled, meeting MCP credential sync evidence when meeting refresh is enabled, and worker result count/status/provenance summaries.
 - Schedule adoption evidence: safe schedule key, prior authority classification, adoption command timestamp, Neura-owned row creation status, paused/non-runnable marker state, and provenance presence.
 - Schedule handoff evidence: safe schedule key, validated execution target presence, matching cron result, timezone operator check, source-key coverage, and confirmation that no job ran during handoff.
 - Data-residency evidence: Neura-hosted S3 bucket/lifecycle policy reference for large files/artifacts, DB storage classes used for structured records/metadata/indexes/citations/audit state/smaller normalized content, retention policy reference, and provenance field coverage.

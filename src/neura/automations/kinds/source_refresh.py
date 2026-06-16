@@ -135,6 +135,18 @@ class SourceRefreshInputs(BaseModel):
         ge=1,
         le=1000,
     )
+    circleback_window_days: int = Field(
+        default=7,
+        description="Maximum recent meeting window for meeting refresh requests.",
+        ge=1,
+        le=30,
+    )
+    max_meetings: int = Field(
+        default=25,
+        description="Maximum recent meetings a refresh request may enqueue.",
+        ge=1,
+        le=100,
+    )
 
     @model_validator(mode="after")
     def validate_refresh_contract(self) -> Self:
@@ -251,7 +263,7 @@ async def _record_ingest_requests(
 
     recorded: list[SourceRefreshSourceKey] = []
     for source_key in source_keys:
-        if source_key not in {"github", "linear", "notion", "slack", "calendar"}:
+        if source_key not in {"github", "linear", "notion", "slack", "calendar", "circleback"}:
             continue
         event = _manual_ingest_request_event(ctx, inputs, source_key)
         try:
@@ -339,6 +351,11 @@ def _manual_ingest_request_event(
         provenance["calendar_user_id"] = inputs.calendar_user_id
         provenance["calendar_window_days"] = inputs.calendar_window_days
         provenance["max_events"] = inputs.max_events
+    elif source_key == "circleback":
+        request_payload["circleback_window_days"] = inputs.circleback_window_days
+        request_payload["max_meetings"] = inputs.max_meetings
+        provenance["circleback_window_days"] = inputs.circleback_window_days
+        provenance["max_meetings"] = inputs.max_meetings
     payload = {
         "normalized_event": {
             "source": source_key,

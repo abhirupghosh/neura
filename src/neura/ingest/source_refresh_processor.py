@@ -12,6 +12,7 @@ from typing import Any, Protocol
 
 import structlog
 
+from neura.circleback.client import CirclebackRefreshRunner, CirclebackRefreshWindow
 from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.errors import CredentialDecryptionError
 from neura.ingest.models import IngestEventRecord
@@ -36,6 +37,10 @@ _DEFAULT_NOTION_PAGES_LIMIT = 25
 _MAX_NOTION_PAGES_CAP = 100
 _DEFAULT_SLACK_CONVERSATIONS_LIMIT = 100
 _MAX_SLACK_CONVERSATIONS_CAP = 1000
+_DEFAULT_CIRCLEBACK_WINDOW_DAYS = 7
+_MAX_CIRCLEBACK_WINDOW_DAYS = 30
+_DEFAULT_CIRCLEBACK_MEETINGS_LIMIT = 25
+_MAX_CIRCLEBACK_MEETINGS_CAP = 100
 _SAFE_CALENDAR_USER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@:+-]{0,199}$")
 
 
@@ -82,6 +87,7 @@ class SourceRefreshRequestProcessorResult:
     synced_pages: int = 0
     synced_conversations: int = 0
     synced_calendar_events: int = 0
+    synced_meetings: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -115,6 +121,12 @@ class _CalendarManualRefreshScope:
     calendar_user_id: str
     calendar_window_days: int
     max_events: int
+
+
+@dataclass(frozen=True)
+class _CirclebackManualRefreshScope:
+    circleback_window_days: int
+    max_meetings: int
 
 
 @dataclass(frozen=True)
@@ -155,7 +167,16 @@ class SourceRefreshRequestProcessor:
         slack_runner_cls: type[Any] | None = None,
         outlook_calendar_client_factory: Callable[[], Awaitable[Any]] | None = None,
         outlook_calendar_runner_cls: type[Any] | None = None,
-        sources: tuple[str, ...] = ("github", "linear", "notion", "slack", "calendar"),
+        circleback_client_factory: Callable[[], Awaitable[Any]] | None = None,
+        circleback_runner_cls: type[Any] | None = None,
+        sources: tuple[str, ...] = (
+            "github",
+            "linear",
+            "notion",
+            "slack",
+            "calendar",
+            "circleback",
+        ),
     ) -> None:
         self._store = store
         self._github_pr_repo = github_pr_repo
@@ -182,6 +203,8 @@ class SourceRefreshRequestProcessor:
         self._outlook_calendar_runner_cls = (
             outlook_calendar_runner_cls or OutlookCalendarBackfillRunner
         )
+        self._circleback_client_factory = circleback_client_factory or _new_circleback_client
+        self._circleback_runner_cls = circleback_runner_cls or CirclebackRefreshRunner
         self._sources = tuple(dict.fromkeys(sources))
 
     async def process_once(self) -> SourceRefreshRequestProcessorResult:
@@ -205,6 +228,7 @@ class SourceRefreshRequestProcessor:
         synced_pages = 0
         synced_conversations = 0
         synced_calendar_events = 0
+        synced_meetings = 0
         errors: list[str] = []
         for event in events:
             try:
@@ -218,6 +242,7 @@ class SourceRefreshRequestProcessor:
                 synced_pages += int(result.get("synced_pages") or 0)
                 synced_conversations += int(result.get("synced_conversations") or 0)
                 synced_calendar_events += int(result.get("synced_calendar_events") or 0)
+                synced_meetings += int(result.get("synced_meetings") or 0)
             except Exception as exc:  # noqa: BLE001 - keep processing other requests
                 failed += 1
                 safe_error = _safe_error(exc)
@@ -252,6 +277,7 @@ class SourceRefreshRequestProcessor:
             synced_pages=synced_pages,
             synced_conversations=synced_conversations,
             synced_calendar_events=synced_calendar_events,
+            synced_meetings=synced_meetings,
             errors=errors,
         )
 
@@ -266,6 +292,8 @@ class SourceRefreshRequestProcessor:
             return await self._process_slack_request(event)
         if event.source == "calendar":
             return await self._process_calendar_request(event)
+        if event.source == "circleback":
+            return await self._process_circleback_request(event)
         raise SourceRefreshRequestError("unsupported manual source-refresh source")
 
     async def _process_github_request(self, event: IngestEventRecord) -> dict[str, Any]:
@@ -503,6 +531,40 @@ class SourceRefreshRequestProcessor:
             "data_classification": "selected_source_content",
         }
 
+    async def _process_circleback_request(self, event: IngestEventRecord) -> dict[str, Any]:
+        scope = _circleback_scope_from_event(event)
+        client = await self._circleback_client_factory()
+        try:
+            runner = self._circleback_runner_cls(
+                client,
+                self._store,
+                tenant_id=event.tenant_id,
+            )
+            summary = await runner.run(
+                CirclebackRefreshWindow(window_days=scope.circleback_window_days),
+                dry_run=False,
+                limit=scope.max_meetings,
+            )
+        finally:
+            aclose = getattr(client, "aclose", None)
+            if callable(aclose):
+                await aclose()
+
+        fetched_meetings = int(getattr(summary, "fetched_meetings", 0) or 0)
+        enqueued_meetings = int(getattr(summary, "enqueued_meetings", 0) or 0)
+        return {
+            "status": "processed",
+            "source": "circleback",
+            "event_type": event.event_type,
+            "circleback_window_days": scope.circleback_window_days,
+            "max_meetings": scope.max_meetings,
+            "fetched_meetings": fetched_meetings,
+            "enqueued_meetings": enqueued_meetings,
+            "synced_meetings": enqueued_meetings,
+            "content_scope": "meeting_metadata",
+            "data_classification": "metadata_only",
+        }
+
 
 async def _resolve_github_client_for_repo(owner_login: str) -> Any | None:
     from neura.github.app_auth import resolve_github_client_for_repo
@@ -527,6 +589,19 @@ async def _new_outlook_calendar_client() -> Any:
     if not access_token:
         raise SourceRefreshRequestError("Calendar access is not configured")
     return OutlookCalendarGraphBackfillClient(access_token=access_token)
+
+
+async def _new_circleback_client() -> Any:
+    from neura.circleback.client import CirclebackMCPClient
+
+    access_token = (
+        os.environ.get("CIRCLEBACK_MCP_ACCESS_TOKEN", "").strip()
+        or os.environ.get("CIRCLEBACK_ACCESS_TOKEN", "").strip()
+    )
+    if not access_token:
+        raise SourceRefreshRequestError("Circleback access is not configured")
+    base_url = os.environ.get("CIRCLEBACK_MCP_URL", "").strip() or "https://circleback.ai/api/mcp"
+    return CirclebackMCPClient(access_token=access_token, base_url=base_url)
 
 
 def _new_scoped_notion_client(
@@ -700,6 +775,44 @@ def _calendar_scope_from_event(event: IngestEventRecord) -> _CalendarManualRefre
         calendar_user_id=calendar_user_id,
         calendar_window_days=calendar_window_days,
         max_events=max_events,
+    )
+
+
+def _circleback_scope_from_event(event: IngestEventRecord) -> _CirclebackManualRefreshScope:
+    if event.source != "circleback" or event.event_type != "manual_refresh_request":
+        raise SourceRefreshRequestError("unsupported manual source-refresh event")
+    request = event.payload.get("request")
+    if not isinstance(request, dict):
+        raise SourceRefreshRequestError("manual source-refresh request payload missing")
+    if request.get("source_key") != "circleback":
+        raise SourceRefreshRequestError("manual source-refresh source mismatch")
+
+    circleback_window_days_raw = request.get(
+        "circleback_window_days",
+        _DEFAULT_CIRCLEBACK_WINDOW_DAYS,
+    )
+    try:
+        circleback_window_days = int(circleback_window_days_raw)
+    except (TypeError, ValueError) as exc:
+        raise SourceRefreshRequestError(
+            "manual meeting refresh circleback_window_days is invalid"
+        ) from exc
+    if circleback_window_days < 1 or circleback_window_days > _MAX_CIRCLEBACK_WINDOW_DAYS:
+        raise SourceRefreshRequestError(
+            "manual meeting refresh circleback_window_days is out of range"
+        )
+
+    max_meetings_raw = request.get("max_meetings", _DEFAULT_CIRCLEBACK_MEETINGS_LIMIT)
+    try:
+        max_meetings = int(max_meetings_raw)
+    except (TypeError, ValueError) as exc:
+        raise SourceRefreshRequestError("manual meeting refresh max_meetings is invalid") from exc
+    if max_meetings < 1 or max_meetings > _MAX_CIRCLEBACK_MEETINGS_CAP:
+        raise SourceRefreshRequestError("manual meeting refresh max_meetings is out of range")
+
+    return _CirclebackManualRefreshScope(
+        circleback_window_days=circleback_window_days,
+        max_meetings=max_meetings,
     )
 
 

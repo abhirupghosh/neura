@@ -508,7 +508,7 @@ def _manual_request_scope_is_supported(
         return True
     if source_key in {"github", "linear", "notion"}:
         return bool(inputs.project_id)
-    return source_key == "slack"
+    return source_key in {"slack", "circleback"}
 
 
 def _source_refresh_row_is_runnable(
