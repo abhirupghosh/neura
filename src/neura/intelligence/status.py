@@ -1075,5 +1075,9 @@ def _commands() -> tuple[IntelligenceCommand, ...]:
             name="resume schedule:<key>",
             description="Resume a controllable Neura schedule by its safe schedule key.",
         ),
+        IntelligenceCommand(
+            name="adopt schedule:<key>",
+            description="Adopt a visible schedule into a paused Neura-owned row.",
+        ),
         IntelligenceCommand(name="help", description="Show available Neura control commands."),
     )

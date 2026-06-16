@@ -44,6 +44,11 @@ from neura.intelligence.memory_query import (
 )
 from neura.intelligence.reasoning_activity import build_reasoning_activity_snapshot
 from neura.intelligence.review_queue import build_review_queue_snapshot
+from neura.intelligence.schedule_adoption import (
+    ScheduleAdoptionRequest,
+    ScheduleAdoptionResult,
+    execute_schedule_adoption,
+)
 from neura.intelligence.schedule_reconciliation import (
     ScheduleNextReview,
     ScheduleReconciliationSnapshot,
@@ -304,6 +309,24 @@ class AutomationControlResponse(BaseModel):
     action: Literal["run"]
     control_key: str | None = None
     enqueued: bool | None = None
+
+
+class ScheduleAdoptionResponse(BaseModel):
+    status: Literal[
+        "adopted",
+        "already_adopted",
+        "not_enabled",
+        "not_configured",
+        "not_found",
+        "not_authorized",
+        "not_adoption_candidate",
+        "ambiguous",
+        "unsupported_schedule",
+        "unavailable",
+    ]
+    action: Literal["adopt"] = "adopt"
+    control_key: str | None = None
+    adopted: bool
 
 
 class ScheduleOwnershipItemResponse(BaseModel):
@@ -661,6 +684,50 @@ async def refresh_all_knowledge_sources(request: Request) -> SourceRefreshAllRes
     return SourceRefreshAllResponse(
         results=[_source_refresh_response(result) for result in results]
     )
+
+
+@knowledge_router.post(
+    "/schedules/{schedule_key}/adopt",
+    response_model=ScheduleAdoptionResponse,
+)
+async def adopt_knowledge_schedule(
+    schedule_key: str,
+    request: Request,
+) -> ScheduleAdoptionResponse:
+    """Adopt one visible schedule into a paused Neura automation row."""
+
+    settings = get_settings()
+    if not settings.NEURA_INTELLIGENCE_ENABLED:
+        raise HTTPException(status_code=503, detail="Schedule adoption is disabled")
+    if not (
+        settings.AUTOMATIONS_ENABLED
+        and settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED
+        and settings.NEURA_SCHEDULE_ADOPTION_ENABLED
+    ):
+        raise HTTPException(status_code=503, detail="Schedule adoption controls are disabled")
+
+    user_id = get_current_user_id(request)
+    control_key = _schedule_control_key(schedule_key)
+    ctx = getattr(request.app.state, "ctx", None)
+    result = await execute_schedule_adoption(
+        settings=settings,
+        context=ctx,
+        request=ScheduleAdoptionRequest(
+            schedule_key=schedule_key,
+            actor_user_id=user_id,
+            actor_role=_current_user_role(request),
+        ),
+    )
+    await _record_web_control_event(
+        request,
+        actor_user_id=user_id,
+        intent="schedule_adoption",
+        action="adopt",
+        target_kind="schedule",
+        target_ref=control_key,
+        status=_control_event_status(result.status),
+    )
+    return _schedule_adoption_response(result, control_key=control_key)
 
 
 @knowledge_router.post(
@@ -1329,6 +1396,18 @@ def _automation_control_response(
         action=result.action,
         control_key=control_key,
         enqueued=result.enqueued,
+    )
+
+
+def _schedule_adoption_response(
+    result: ScheduleAdoptionResult,
+    *,
+    control_key: str | None = None,
+) -> ScheduleAdoptionResponse:
+    return ScheduleAdoptionResponse(
+        status=result.status,
+        control_key=control_key or result.control_key,
+        adopted=result.adopted,
     )
 
 

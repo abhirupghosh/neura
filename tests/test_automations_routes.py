@@ -80,6 +80,21 @@ def _automation_row(**overrides) -> dict:
     return row
 
 
+def _schedule_adoption_row(**overrides) -> dict:
+    inputs = overrides.pop(
+        "inputs",
+        {
+            "managed_schedule_key": "notion-meeting-autofill",
+            "adoption": {"status": "adopted", "execution_handoff": "pending"},
+        },
+    )
+    return _automation_row(
+        kind="managed_schedule_adoption",
+        inputs=inputs,
+        **overrides,
+    )
+
+
 @pytest.fixture(autouse=True)
 def _enable(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
@@ -252,6 +267,25 @@ class TestList:
         ids = {r["id"] for r in resp.json()}
         assert ids == {"a", "b"}
 
+    def test_internal_schedule_adoption_rows_are_filtered(self) -> None:
+        auto_repo = AsyncMock()
+        rows = [
+            _automation_row(id="public", scope="org", owner_user_id="someone-else"),
+            _schedule_adoption_row(id="internal", scope="org", owner_user_id="admin-1"),
+        ]
+        auto_repo.list = AsyncMock(return_value=rows)
+        client = _client(
+            automation_repo=auto_repo,
+            run_repo=AsyncMock(),
+            queue_manager=AsyncMock(),
+            user=_U(role="admin"),
+        )
+        resp = client.get("/api/automations")
+        assert resp.status_code == 200
+        assert [r["id"] for r in resp.json()] == ["public"]
+        assert "managed_schedule_adoption" not in resp.text
+        assert "notion-meeting-autofill" not in resp.text
+
     def test_non_admin_filtered_to_org_or_own(self) -> None:
         auto_repo = AsyncMock()
         rows = [
@@ -273,7 +307,40 @@ class TestList:
         assert ids == {"a", "b"}
 
 
+class TestGet:
+    def test_internal_schedule_adoption_row_returns_404(self) -> None:
+        auto_repo = AsyncMock()
+        auto_repo.get = AsyncMock(return_value=_schedule_adoption_row())
+        client = _client(
+            automation_repo=auto_repo,
+            run_repo=AsyncMock(),
+            queue_manager=AsyncMock(),
+            user=_U(role="admin"),
+        )
+        resp = client.get("/api/automations/auto-1")
+        assert resp.status_code == 404
+        assert "managed_schedule_adoption" not in resp.text
+        assert "notion-meeting-autofill" not in resp.text
+
+
 class TestPatch:
+    def test_pending_schedule_adoption_row_cannot_be_patched(self) -> None:
+        auto_repo = AsyncMock()
+        auto_repo.get = AsyncMock(return_value=_schedule_adoption_row())
+        auto_repo.update = AsyncMock()
+        client = _client(
+            automation_repo=auto_repo,
+            run_repo=AsyncMock(),
+            queue_manager=AsyncMock(),
+            user=_U(role="admin"),
+        )
+        resp = client.patch("/api/automations/auto-1", json={"paused": False})
+        assert resp.status_code == 403
+        assert resp.json()["detail"] == (
+            "Adopted schedule rows are managed by schedule adoption controls"
+        )
+        auto_repo.update.assert_not_called()
+
     def test_non_admin_non_owner_blocked(self) -> None:
         auto_repo = AsyncMock()
         auto_repo.get = AsyncMock(return_value=_automation_row(owner_user_id="someone-else"))
@@ -304,6 +371,37 @@ class TestPatch:
 
 
 class TestRunNow:
+    @pytest.mark.parametrize("execution_handoff", ["pending", "ready"])
+    def test_schedule_adoption_row_cannot_be_run_through_generic_api(
+        self, execution_handoff: str
+    ) -> None:
+        auto_repo = AsyncMock()
+        auto_repo.get = AsyncMock(
+            return_value=_schedule_adoption_row(
+                inputs={
+                    "managed_schedule_key": "notion-meeting-autofill",
+                    "adoption": {"status": "adopted", "execution_handoff": execution_handoff},
+                },
+            )
+        )
+        run_repo = AsyncMock()
+        run_repo.create = AsyncMock()
+        queue = AsyncMock()
+        queue.enqueue_automation_run = AsyncMock()
+        client = _client(
+            automation_repo=auto_repo,
+            run_repo=run_repo,
+            queue_manager=queue,
+            user=_U(role="admin"),
+        )
+        resp = client.post("/api/automations/auto-1/run")
+        assert resp.status_code == 403
+        assert resp.json()["detail"] == (
+            "Adopted schedule rows are not runnable through the generic automation API"
+        )
+        run_repo.create.assert_not_called()
+        queue.enqueue_automation_run.assert_not_called()
+
     def test_creates_run_and_enqueues(self) -> None:
         auto_repo = AsyncMock()
         auto_repo.get = AsyncMock(return_value=_automation_row(owner_user_id="user-1"))
@@ -377,6 +475,33 @@ class TestGetRun:
         )
         resp = client.get("/api/automations/runs/missing")
         assert resp.status_code == 404
+
+    def test_internal_schedule_adoption_run_returns_404(self) -> None:
+        auto_repo = AsyncMock()
+        auto_repo.get = AsyncMock(return_value=_schedule_adoption_row())
+        run_repo = AsyncMock()
+        run_repo.get = AsyncMock(
+            return_value={
+                "id": "run-internal",
+                "automation_id": "auto-1",
+                "scheduled_for": datetime(2026, 5, 27, 9, 0, tzinfo=UTC).isoformat(),
+                "status": "succeeded",
+                "chat_id": 123,
+                "cost_usd": 0,
+                "tokens_in": 0,
+                "tokens_out": 0,
+            }
+        )
+        client = _client(
+            automation_repo=auto_repo,
+            run_repo=run_repo,
+            queue_manager=AsyncMock(),
+            user=_U(role="admin"),
+        )
+        resp = client.get("/api/automations/runs/run-internal")
+        assert resp.status_code == 404
+        assert "managed_schedule_adoption" not in resp.text
+        assert "notion-meeting-autofill" not in resp.text
 
     def test_response_includes_model_from_run_config(self) -> None:
         """When the run row carries its own ``model_config``, that wins.
@@ -506,6 +631,53 @@ class TestListRuns:
         assert resp.status_code == 200
         assert len(resp.json()) == 1
 
+    def test_internal_schedule_adoption_run_history_returns_404(self) -> None:
+        auto_repo = AsyncMock()
+        auto_repo.get = AsyncMock(return_value=_schedule_adoption_row())
+        run_repo = AsyncMock()
+        run_repo.list_for_automation = AsyncMock(return_value=[])
+        client = _client(
+            automation_repo=auto_repo,
+            run_repo=run_repo,
+            queue_manager=AsyncMock(),
+            user=_U(role="admin"),
+        )
+        resp = client.get("/api/automations/auto-1/runs")
+        assert resp.status_code == 404
+        run_repo.list_for_automation.assert_not_called()
+        assert "managed_schedule_adoption" not in resp.text
+        assert "notion-meeting-autofill" not in resp.text
+
+
+class TestListRunSiblings:
+    def test_internal_schedule_adoption_siblings_return_404(self) -> None:
+        auto_repo = AsyncMock()
+        auto_repo.get = AsyncMock(return_value=_schedule_adoption_row())
+        run_repo = AsyncMock()
+        run_repo.get = AsyncMock(
+            return_value={
+                "id": "run-internal",
+                "automation_id": "auto-1",
+                "scheduled_for": datetime(2026, 5, 27, 9, 0, tzinfo=UTC).isoformat(),
+                "status": "succeeded",
+                "cost_usd": 0,
+                "tokens_in": 0,
+                "tokens_out": 0,
+            }
+        )
+        run_repo.list_siblings = AsyncMock(return_value=[])
+        client = _client(
+            automation_repo=auto_repo,
+            run_repo=run_repo,
+            queue_manager=AsyncMock(),
+            user=_U(role="admin"),
+        )
+        resp = client.get("/api/automations/runs/run-internal/siblings")
+        assert resp.status_code == 404
+        run_repo.list_siblings.assert_not_called()
+        assert "managed_schedule_adoption" not in resp.text
+        assert "notion-meeting-autofill" not in resp.text
+
 
 class TestKindIntrospection:
     """The ``/_kinds`` and ``/_defaults`` routes are SHADOWED by
@@ -531,6 +703,36 @@ class TestKindIntrospection:
         assert body["kind"] == "github_ship_brief"
         assert "inputs_schema" in body
         assert "properties" in body["inputs_schema"]
+
+    def test_pending_schedule_adoption_kind_is_not_public(self) -> None:
+        client = _client(
+            automation_repo=AsyncMock(),
+            run_repo=AsyncMock(),
+            queue_manager=AsyncMock(),
+            user=_U(role="admin"),
+        )
+
+        kinds = client.get("/api/automations/_kinds")
+        assert kinds.status_code == 200
+        assert all(k["name"] != "managed_schedule_adoption" for k in kinds.json()["kinds"])
+
+        defaults = client.get("/api/automations/_defaults/managed_schedule_adoption/1")
+        assert defaults.status_code == 404
+
+        create = client.post(
+            "/api/automations",
+            json={
+                "kind": "managed_schedule_adoption",
+                "kind_version": 1,
+                "scope": "org",
+                "name": "Adopted schedule",
+                "inputs": {
+                    "managed_schedule_key": "notion-meeting-autofill",
+                    "adoption": {"status": "adopted", "execution_handoff": "pending"},
+                },
+            },
+        )
+        assert create.status_code == 400
 
     def test_list_kinds_not_shadowed_by_dynamic_route(self) -> None:
         """``/_kinds`` must reach the introspection endpoint, not the

@@ -92,6 +92,7 @@ class _AutomationRowInfo:
     category: str
     schedule: str
     enabled: bool
+    control_ready: bool
     managed_keys: tuple[str, ...]
     identity_keys: tuple[str, ...]
 
@@ -165,9 +166,11 @@ async def build_schedule_reconciliation(
                     enabled=row.enabled,
                     ownership_status="neura_only",
                     authority_status="neura_controlled",
-                    control_status="controllable" if controls_enabled else "not_enabled",
+                    control_status=(
+                        "controllable" if controls_enabled and row.control_ready else "not_enabled"
+                    ),
                     neura_automation_ids=(row.id,),
-                    detail=_detail("neura_only", controls_enabled),
+                    detail=_detail("neura_only", controls_enabled, control_ready=row.control_ready),
                 )
             )
 
@@ -193,7 +196,7 @@ def _item_for_managed_schedule(
     control: ScheduleControlStatus
     if len(matches) == 1:
         ownership = "matched"
-        control = "controllable" if controls_enabled else "not_enabled"
+        control = "controllable" if controls_enabled and matches[0].control_ready else "not_enabled"
     elif len(matches) > 1:
         ownership = "ambiguous"
         control = "ambiguous"
@@ -218,7 +221,11 @@ def _item_for_managed_schedule(
         authority_status=_authority_status(ownership, control),
         control_status=control,
         neura_automation_ids=tuple(row.id for row in matches),
-        detail=_detail(ownership, controls_enabled),
+        detail=_detail(
+            ownership,
+            controls_enabled,
+            control_ready=matches[0].control_ready if len(matches) == 1 else True,
+        ),
     )
 
 
@@ -306,6 +313,7 @@ def _row_info(row: dict[str, Any]) -> _AutomationRowInfo:
         category=category,
         schedule=schedule,
         enabled=not bool(row.get("paused", False)),
+        control_ready=not _is_pending_adoption(inputs),
         managed_keys=_managed_keys(inputs),
         identity_keys=_identity_keys(kind, raw_name, description, name),
     )
@@ -315,18 +323,37 @@ def _row_should_surface(row: _AutomationRowInfo) -> bool:
     return bool(row.source_keys or row.category != "automation")
 
 
-def _detail(status: ScheduleOwnershipStatus, controls_enabled: bool) -> str:
+def _detail(
+    status: ScheduleOwnershipStatus,
+    controls_enabled: bool,
+    *,
+    control_ready: bool = True,
+) -> str:
     if status == "matched":
+        if not control_ready:
+            return "Adopted into Neura; execution handoff is pending."
         if controls_enabled:
             return "Matched to one Neura automation; schedule control can target this row."
         return "Matched to one Neura automation; controls are currently off."
     if status == "ambiguous":
         return "Multiple Neura automations matched; choose a specific automation before control."
     if status == "neura_only":
+        if not control_ready:
+            return "Neura-owned schedule record is adopted; execution handoff is pending."
         if controls_enabled:
             return "Neura-owned automation without a visible managed schedule."
         return "Neura-owned automation is visible; controls are currently off."
     return "Visible in schedule inventory; no Neura-owned automation matched."
+
+
+def _is_pending_adoption(inputs: dict[str, Any]) -> bool:
+    adoption = inputs.get("adoption")
+    if not isinstance(adoption, dict):
+        return False
+    return (
+        str(adoption.get("status") or "").lower() == "adopted"
+        and str(adoption.get("execution_handoff") or "").lower() == "pending"
+    )
 
 
 def _public_neura_owned_key(row_id: str) -> str:

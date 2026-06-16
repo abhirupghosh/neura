@@ -39,6 +39,11 @@ from neura.intelligence.memory_query import (
 )
 from neura.intelligence.reasoning_activity import build_reasoning_activity_snapshot
 from neura.intelligence.review_queue import build_review_queue_snapshot
+from neura.intelligence.schedule_adoption import (
+    ScheduleAdoptionRequest,
+    ScheduleAdoptionResult,
+    execute_schedule_adoption,
+)
 from neura.intelligence.schedule_reconciliation import build_schedule_reconciliation
 from neura.intelligence.slack_control import (
     parse_admin_controls,
@@ -61,6 +66,7 @@ from neura.intelligence.slack_control import (
     render_review_action_response,
     render_review_queue_response,
     render_schedule_action_response,
+    render_schedule_adoption_response,
     render_schedule_reconciliation_response,
     render_source_refresh_all_response,
     render_source_refresh_response,
@@ -102,6 +108,7 @@ SlackControlIntent = Literal[
     "review_action",
     "automations",
     "schedules",
+    "schedule_adoption",
     "memory_query",
     "schedule_action",
     "source_refresh",
@@ -134,6 +141,13 @@ def parse_slack_control_command(text: str) -> SlackControlCommand | None:
         return SlackControlCommand("memory_query", raw_text, memory_query.question)
     schedule_action = parse_schedule_action(raw_text)
     if schedule_action is not None:
+        if schedule_action.action == "adopt":
+            return SlackControlCommand(
+                "schedule_adoption",
+                raw_text,
+                action=schedule_action.action,
+                schedule_key=schedule_action.schedule_key,
+            )
         return SlackControlCommand(
             "schedule_action",
             raw_text,
@@ -450,6 +464,21 @@ class SlackControlFlow(FlowDefinition):
             )
             return FlowResult(True, response, time.monotonic() - start)
 
+        if command.intent == "schedule_adoption":
+            response = await _run_schedule_adoption_command(
+                command,
+                authorized_user=authorized_user,
+                context=context,
+                settings=settings,
+            )
+            await post_control_response(response, actor_user_id=authorized_user.user_id)
+            logger.info(
+                "slack_control.schedule_adoption_executed",
+                channel=channel,
+                slack_user=payload.get("user"),
+            )
+            return FlowResult(True, response, time.monotonic() - start)
+
         if command.intent == "source_refresh":
             response = await _run_source_refresh_command(
                 command,
@@ -614,6 +643,11 @@ def _run_admin_controls_command(
         schedule_control_enabled=(
             automation_control_enabled and settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED
         ),
+        schedule_adoption_enabled=(
+            settings.AUTOMATIONS_ENABLED
+            and settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED
+            and settings.NEURA_SCHEDULE_ADOPTION_ENABLED
+        ),
         memory_credentials_enabled=settings.NEURA_MEMORY_CREDENTIALS_ENABLED,
     )
 
@@ -699,6 +733,38 @@ async def _run_schedule_action_command(
     return render_schedule_action_response(result)
 
 
+async def _run_schedule_adoption_command(
+    command: SlackControlCommand,
+    *,
+    authorized_user: AuthorizedSlackUser,
+    context: dict[str, Any],
+    settings: Settings,
+) -> str:
+    if not (
+        settings.AUTOMATIONS_ENABLED
+        and settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED
+        and settings.NEURA_SCHEDULE_ADOPTION_ENABLED
+    ):
+        return render_schedule_adoption_response(
+            ScheduleAdoptionResult(
+                status="not_enabled",
+                control_key=str(command.schedule_key or ""),
+            )
+        )
+    if command.action != "adopt" or not command.schedule_key:
+        return "Schedule adoption command was not recognized."
+    result = await execute_schedule_adoption(
+        settings=settings,
+        context=context,
+        request=ScheduleAdoptionRequest(
+            schedule_key=command.schedule_key,
+            actor_user_id=authorized_user.user_id,
+            actor_role=authorized_user.role,
+        ),
+    )
+    return render_schedule_adoption_response(result)
+
+
 async def _run_source_refresh_command(
     command: SlackControlCommand,
     *,
@@ -779,7 +845,7 @@ async def _send_slash_command_response(respond: Any, response: str) -> bool:
 
 
 def _control_event_target(command: SlackControlCommand) -> tuple[str | None, str | None]:
-    if command.intent == "schedule_action":
+    if command.intent in {"schedule_action", "schedule_adoption"}:
         return "schedule", command.schedule_key
     if command.intent == "source_refresh":
         return "source", command.source_key

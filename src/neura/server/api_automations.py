@@ -63,6 +63,7 @@ automations_router = APIRouter(
     tags=["automations"],
     dependencies=[Depends(rate_limit_dependency), Depends(api_auth_dependency)],
 )
+_INTERNAL_PENDING_ADOPTION_KIND = "managed_schedule_adoption"
 
 
 # ---------------------------------------------------------------------------
@@ -691,6 +692,7 @@ async def list_automations(
         owner_user_id=(None if _is_admin(user) else user_id) if scope == "user" else None,
         paused=paused,
     )
+    rows = [r for r in rows if not _is_internal_schedule_adoption(r)]
     if not _is_admin(user):
         rows = [r for r in rows if r["scope"] == "org" or str(r["owner_user_id"]) == user_id]
     return [_row_to_response(r) for r in rows]
@@ -769,6 +771,8 @@ async def get_automation(request: Request, automation_id: str) -> AutomationResp
     row = await repo.get(automation_id)
     if not row:
         raise HTTPException(404, "Not found")
+    if _is_internal_schedule_adoption(row):
+        raise HTTPException(404, "Not found")
     _require_visibility(user, row)
     return _row_to_response(row)
 
@@ -786,6 +790,8 @@ async def patch_automation(
     if not row:
         raise HTTPException(404, "Not found")
     _require_edit(user, row)
+    if _is_internal_schedule_adoption(row):
+        raise HTTPException(403, "Adopted schedule rows are managed by schedule adoption controls")
 
     updates: dict[str, Any] = {}
     if body.name is not None:
@@ -844,6 +850,11 @@ async def run_now(request: Request, automation_id: str) -> RunNowResponse:
     if not row:
         raise HTTPException(404, "Not found")
     _require_edit(user, row)
+    if _is_internal_schedule_adoption(row):
+        raise HTTPException(
+            403,
+            "Adopted schedule rows are not runnable through the generic automation API",
+        )
 
     now = datetime.now(UTC)
     run_row = await run_repo.create(
@@ -869,6 +880,10 @@ async def run_now(request: Request, automation_id: str) -> RunNowResponse:
     return RunNowResponse(run_id=run_id, enqueued=enqueued)
 
 
+def _is_internal_schedule_adoption(row: dict[str, Any]) -> bool:
+    return str(row.get("kind") or "") == _INTERNAL_PENDING_ADOPTION_KIND
+
+
 @automations_router.get(
     "/{automation_id}/runs",
     response_model=list[AutomationRunResponse],
@@ -885,6 +900,8 @@ async def list_runs(
 
     automation = await repo.get(automation_id)
     if not automation:
+        raise HTTPException(404, "Not found")
+    if _is_internal_schedule_adoption(automation):
         raise HTTPException(404, "Not found")
     _require_visibility(user, automation)
     rows = await run_repo.list_for_automation(automation_id, limit=limit)
@@ -925,6 +942,8 @@ async def list_run_siblings(
         raise HTTPException(404, "Not found")
     automation = await repo.get(str(run["automation_id"]))
     if automation is not None:
+        if _is_internal_schedule_adoption(automation):
+            raise HTTPException(404, "Not found")
         _require_visibility(user, automation)
 
     rows = await run_repo.list_siblings(run_id)
@@ -958,6 +977,8 @@ async def get_run(request: Request, run_id: str) -> AutomationRunResponse:
         raise HTTPException(404, "Not found")
     automation = await repo.get(str(run["automation_id"]))
     if automation is not None:
+        if _is_internal_schedule_adoption(automation):
+            raise HTTPException(404, "Not found")
         _require_visibility(user, automation)
     return _run_to_response(run, automation)
 
