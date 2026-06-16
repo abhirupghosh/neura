@@ -37,7 +37,8 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - projects.027-multi-tenancy-and-hermes.decision-readiness
 disclosure_group: project
 ---
 
@@ -61,6 +62,7 @@ Goal statement:
 | Time (UTC) | Actor | Status | Notes |
 |---|---|---|---|
 | 2026-06-15 | Main orchestrator | Complete | Discovery doc created: `docs/projects/027-multi-tenancy-and-hermes/discovery.md`. |
+| 2026-06-16 | Main orchestrator | Active | Added `docs/projects/027-multi-tenancy-and-hermes/decision-readiness.md` to centralize the two remaining human approvals for schedule adoption and memory data residency. |
 | 2026-06-15 | Main orchestrator | Complete | Docs index check passed with `/home/abhirup/.hermes/bin/uv run neura docs index check --format json`. |
 | 2026-06-15 | Main orchestrator | Active | Created implementation goal for unified Neura intelligence + Slack control + ingestion parity. |
 | 2026-06-15 | Main orchestrator | Complete | Started GitNexus graph build in background; `gitnexus@latest status` reports the repo indexed and up to date for commit `0f81472`. |
