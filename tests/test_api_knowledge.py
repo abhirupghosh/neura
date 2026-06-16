@@ -1019,10 +1019,10 @@ def test_knowledge_status_returns_neura_native_inventory(
         "key": "control_activity",
         "label": "Control activity",
         "scope": "user",
-        "records": ["Slack command class", "control status", "safe target fingerprint"],
-        "receives": ["explicit Slack controls", "memory questions", "source refresh requests"],
-        "controls": ["owner user", "metadata-only output", "raw command hidden"],
-        "detail": "Slack control activity is visible without command text or target ids.",
+        "records": ["control class", "control status", "safe target fingerprint"],
+        "receives": ["explicit control actions", "memory questions", "source refresh requests"],
+        "controls": ["owner user", "metadata-only output", "raw command/request hidden"],
+        "detail": "Neura control activity is visible without command text or target ids.",
     }
     assert data_surfaces["reasoning_context"]["scope"] == "workspace"
     assert "Hermes" not in response.text

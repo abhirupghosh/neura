@@ -1250,7 +1250,7 @@ describe("unavailableMetadataMessage", () => {
       "Unavailable metadata: Source activity, 1 additional metadata area.",
     );
     expect(unavailableMetadataMessage(["control_events"])).toBe(
-      "Unavailable metadata: Slack control activity.",
+      "Unavailable metadata: Control activity.",
     );
   });
 });

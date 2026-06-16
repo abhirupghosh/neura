@@ -774,6 +774,13 @@ The first slice should prove the integration shape without duplicating source in
 - GitNexus impact was LOW for `refresh_knowledge_source`, `refresh_all_knowledge_sources`, `control_knowledge_automation`, and `_record_web_control_event`. The helper has direct callers in memory credential store/revoke flows, so focused tests include those paths.
 - Validation passed before review and after review fixes: targeted Ruff check, focused API tests (`75 passed`), adjacent API/Slack/control-event tests (`147 passed`), docs index check, and whitespace checks.
 
+## Control Activity Product-Copy Parity Slice
+
+- Neutralized the remaining Slack-only control-activity product copy now that the shared control event store includes web/API and Slack surfaces.
+- Updated the status data map, Slack unavailable-store label, and `/intelligence` unavailable metadata label to use Neura control activity terminology without changing payload shape, route contracts, or persistence behavior.
+- GitNexus impact was HIGH for `_data_surfaces` because it feeds status API, Slack, and web surfaces, and LOW for `_activity_store_label`; no affected processes were reported.
+- Validation passed before review: targeted Ruff format/check, focused API and Slack control-flow tests (`143 passed`), frontend lint, and `/intelligence` page tests (`20 passed`).
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -827,6 +834,7 @@ Parallel subagent review is required before PR:
 - Web Intelligence Browser Smoke review completed by Heisenberg. Initial provider/secret guard and execution-log wording findings were addressed, and follow-up review passed with no blocking findings.
 - Web Intelligence Browser Smoke hardening review completed by Carson. Initial broad-route and POST-body validation findings were addressed, and follow-up review passed with no blocking findings.
 - Web Memory Access Metadata Control review completed by Fermat. Initial default-off UI visibility finding was addressed by hiding the panel entirely unless the credential-control feature flag is enabled; the suffix display was also bounded defensively and covered by an invalid-suffix regression before final follow-up review passed with no findings.
+- Control Activity Product-Copy Parity review completed by Halley. The only finding was unrelated `AGENTS.md`/`CLAUDE.md` worktree dirtiness, which is intentionally excluded from this slice; no findings were reported in the intended product-copy files.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

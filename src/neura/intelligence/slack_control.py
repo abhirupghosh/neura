@@ -1248,7 +1248,7 @@ def _activity_store_label(store: str) -> str:
     labels = {
         "source_events": "source events",
         "automation_runs": "automation runs",
-        "control_events": "Slack control activity",
+        "control_events": "control activity",
     }
     return labels.get(store, "activity store")
 
