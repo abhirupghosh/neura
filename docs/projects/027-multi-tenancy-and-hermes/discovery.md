@@ -9,12 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-06-15'
-last_updated: '2026-06-15'
+last_updated: '2026-06-16'
 last_reviewed_at: null
 review_due_at: '2026-06-22'
 review_cadence: 7d
 human_summary: Discovery for making Neura multi-tenant and bridging Neura to the Hermes/Gbrain personalization system on this VM.
-machine_summary: Maps Neura's existing tenant/RLS scaffold, personalization primitives, MCP seams, project integration fan-out, encrypted credential pattern, and verified Hermes/Gbrain local interfaces. Records risks and human decisions needed before ADRs or implementation.
+machine_summary: Maps Neura's existing tenant/RLS scaffold, personalization primitives, MCP seams, project integration fan-out, encrypted credential pattern, verified Hermes/Gbrain local interfaces, and later human-approved schedule-adoption plus data-residency decisions.
 source_of_truth: markdown_frontmatter
 audiences:
 - engineer
@@ -269,7 +269,12 @@ Best seam for outsourcing intelligence:
 
 - Use Gbrain `query`, `think`, `find_experts`, `recall`, and potentially `submit_agent` through MCP.
 - Do not let Gbrain directly mutate Neura.
-- Persist only the response envelope, citations/provenance, latency/status, and allowed cache fields unless the human approves fuller replication.
+- Persist only data allowed by the approved Neura residency boundary: large files/artifacts in Neura-hosted S3; structured records, metadata, indexes, citations, audit state, and smaller normalized content in Neura DBs; secrets encrypted; provenance and retention policy applied.
+
+## Resolved Human Decisions
+
+- Adoption-candidate schedules should migrate into Neura-owned automation rows. The migration path must preserve provenance, keep observed-only and needs-review schedules non-mutating, and keep adopted rows non-runnable until an explicit Neura execution handoff validates exactly one execution target.
+- Neura data residency is approved for the unified intelligence layer. Large files/artifacts may reside in Neura-hosted S3; structured records, metadata, indexes, citations, audit state, and smaller normalized content may reside in Neura DBs. Secrets remain encrypted, provenance remains attached, retention policy applies, and product surfaces stay provider-neutral.
 
 ## Risks
 
@@ -283,8 +288,12 @@ Best seam for outsourcing intelligence:
 - Gbrain has no active OAuth clients/logs yet. Production use requires client registration and secret handling before any Neura runtime dependency.
 - Gbrain has no Postgres RLS. Its source scoping is application/OAuth-layer only.
 - Latency budget is unknown. Local CLI reads are about one second; HTTP MCP plus LLM-bearing `think`/`submit_agent` will be slower.
-- Data residency/privacy is unresolved. Gbrain contains personal/company brain content; Neura needs an explicit persist-vs-remote policy before ingestion.
-- Failure posture is undefined. Neura needs timeouts, circuit breakers, stale cache behavior, and "Hermes unavailable" UX before synchronous use.
+- Data residency/privacy policy is approved, but each ingestion path still needs concrete provenance, retention, redaction, and storage-class enforcement before persisting memory-derived content.
+- Failure posture is undefined. Neura needs timeouts, circuit breakers, stale cache behavior, and provider-neutral unavailable UX before synchronous use.
+
+## Resolved Review Questions
+
+- Data residency for internal Neura scope is approved: large files/artifacts may reside in Neura-hosted S3; structured records, metadata, indexes, citations, audit state, and smaller normalized content may reside in Neura DBs, with encrypted secrets, provenance, retention, and provider-neutral product surfaces.
 
 ## Questions for Human Review
 
@@ -293,10 +302,9 @@ Best seam for outsourcing intelligence:
 3. Is the design-system DB global across tenants, tenant-partitioned, or forked per tenant only for white-label customers?
 4. Should telemetry be tenant-scoped at ingest, or remain user/repo-scoped with tenant derived in read models?
 5. Which Hermes/Gbrain operations may run synchronously inside a user request, and what is the latency budget?
-6. What Gbrain data may persist in Neura: page metadata only, excerpts, facts, embeddings, full compiled truth, or nothing beyond citations/cache?
-7. Should Neura call Hermes the agent, Gbrain the memory server, or both? If both, what is delegated to each?
-8. Should Hermes/Gbrain credentials be tenant-level service credentials, per-user credentials, or both?
-9. What is the first second tenant to onboard end-to-end, and what data sources must be included for that tenant?
+6. Should Neura call Hermes the agent, Gbrain the memory server, or both? If both, what is delegated to each?
+7. Should Hermes/Gbrain credentials be tenant-level service credentials, per-user credentials, or both?
+8. What is the first second tenant to onboard end-to-end, and what data sources must be included for that tenant?
 
 ## Recommended Next Artifacts
 

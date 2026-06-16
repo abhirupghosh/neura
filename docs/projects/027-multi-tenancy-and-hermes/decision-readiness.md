@@ -47,7 +47,7 @@ This packet records the human decisions for PR #289. The implemented product sur
 
 ## Current Readiness
 
-| Decision | Current product state | Default posture in PR #289 | Approval needed |
+| Decision | Current product state | Default posture in PR #289 | Approved follow-up posture |
 |---|---|---|---|
 | Schedule adoption | Neura can classify visible schedules as Neura controlled, observed only, adoption candidate, or needs review. | Approved to migrate adoption-candidate schedules into Neura-owned automation rows. | Flagged adoption and handoff paths are implemented; adopted rows become runnable only after handoff validates exactly one Neura execution row. |
 | Memory data residency | Neura can report credential provisioning, timeout posture, audit trail wiring, and data-residency readiness. | Approved Neura residency boundary: large files/artifacts may reside in Neura-hosted S3; structured records, metadata, indexes, citations, audit state, and smaller normalized content may reside in Neura DBs. | Keep secrets encrypted, preserve provenance, apply retention policy, and keep product surfaces provider-neutral. |
