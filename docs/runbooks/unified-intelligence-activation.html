@@ -14,7 +14,7 @@ last_reviewed_at: '2026-06-16'
 review_due_at: '2026-07-16'
 review_cadence: 30d
 human_summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
-machine_summary: Activation procedure for PR 289 unified intelligence rollout covering feature flag order, Infisical and encrypted credential provisioning, source-refresh worker verification, Neura-owned schedule adoption, schedule execution handoff, Slack controls, data-residency boundaries, and rollback.
+machine_summary: Activation evidence and procedure for PR 289 unified intelligence rollout covering feature flag order, Infisical and encrypted credential provisioning, source-refresh worker verification, Neura-owned schedule adoption, schedule execution handoff, Slack controls, data-residency boundaries, and rollback.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -57,6 +57,13 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: '289'
+- date: '2026-06-16'
+  author: codex
+  change_type: updated
+  summary: Added the operator activation evidence packet after human approvals for schedule adoption and data residency were resolved.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 order: 108
 summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
 source_paths:
@@ -89,6 +96,7 @@ source_paths:
     <li><a href="#residency">Data Residency</a></li>
     <li><a href="#source-refresh">Source Refresh</a></li>
     <li><a href="#schedules">Schedules</a></li>
+    <li><a href="#evidence">Evidence</a></li>
     <li><a href="#verify">Verification</a></li>
     <li><a href="#rollback">Rollback</a></li>
   </ul>
@@ -118,6 +126,10 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
 /neura refresh source:slack</code></pre>
 <h2 id="schedules">Schedules</h2>
 <p>Approved adoption candidates migrate into Neura-owned automation rows. Adopted rows stay hidden, paused, and non-runnable until handoff validates exactly one execution target with matching schedule key, cron, and source coverage. Operators must check timezone against the approved source schedule before handoff.</p>
+<h2 id="evidence">Activation Evidence</h2>
+<p>Create one activation evidence packet per production rollout window. Store safe rollout metadata in the project tracker or deployment record, not in Slack. Do not copy secrets, provider payloads, local paths, raw source content, raw automation ids, raw run ids, or credentials.</p>
+<p>Record the PR and deployment commit, Railway service deployment ids, CI state, feature flag states, Infisical/Railway sync timestamp, production migration status, read-only preflight output, admin Slack verification, non-admin denial, source-refresh readiness, schedule adoption evidence, handoff evidence, data-residency evidence, and rollback evidence when applicable.</p>
+<p>The approved baseline is: adoption candidates migrate into Neura-owned automation rows only after explicit admin action; adopted schedule rows remain paused and non-runnable until handoff validates exactly one target; large files and artifacts may reside in Neura-hosted S3; structured records, metadata, indexes, citations, audit state, and smaller normalized content may reside in Neura databases; secrets remain encrypted, provenance remains attached, retention policy applies, and product surfaces remain provider-neutral.</p>
 <h2 id="verify">Verification</h2>
 <pre><code>uv run neura docs index check --format json
 git diff --check

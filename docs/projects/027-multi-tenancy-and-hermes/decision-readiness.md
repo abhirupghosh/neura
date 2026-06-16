@@ -116,5 +116,6 @@ Implementation posture:
 - Confirm the schedule adoption migration path creates only Neura-owned rows for adoption candidates and records provenance.
 - Confirm the schedule handoff path keeps marker rows hidden and resolves controls only to the validated execution row.
 - Confirm the Memory Access panel and Slack `memory credentials` output show data residency as ready once credential controls are enabled.
+- Confirm the operator activation evidence packet in `docs/runbooks/unified-intelligence-activation.md` is completed for the rollout window before enabling mutable production controls.
 - Keep any additional adoption UI behind feature flags.
 - Keep adopted-row execution disabled unless `NEURA_SCHEDULE_HANDOFF_ENABLED` and schedule controls are explicitly enabled.

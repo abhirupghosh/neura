@@ -14,7 +14,7 @@ last_reviewed_at: '2026-06-16'
 review_due_at: '2026-07-16'
 review_cadence: 30d
 human_summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
-machine_summary: Activation procedure for PR 289 unified intelligence rollout covering feature flag order, Infisical and encrypted credential provisioning, source-refresh worker verification, Neura-owned schedule adoption, schedule execution handoff, Slack controls, data-residency boundaries, and rollback.
+machine_summary: Activation evidence and procedure for PR 289 unified intelligence rollout covering feature flag order, Infisical and encrypted credential provisioning, source-refresh worker verification, Neura-owned schedule adoption, schedule execution handoff, Slack controls, data-residency boundaries, and rollback.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -54,6 +54,13 @@ changelog:
   author: codex
   change_type: created
   summary: Added the activation procedure for the feature-flagged unified intelligence rollout after schedule-adoption and data-residency approvals.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
+- date: '2026-06-16'
+  author: codex
+  change_type: updated
+  summary: Added the operator activation evidence packet after human approvals for schedule adoption and data residency were resolved.
   content_changed: true
   reviewers: []
   related_pr: '289'
@@ -399,6 +406,33 @@ After handoff, verify safe schedule controls:
 ```
 
 Use one low-risk schedule first. Keep the external/original schedule active until a human explicitly retires it; this runbook migrates Neura ownership and handoff state but does not decommission external schedulers.
+
+## Activation Evidence Packet
+
+Create one activation evidence packet per production rollout window. Store it in the project tracker or incident-free deployment record, not in Slack. The packet should prove that the approved posture was followed without copying secrets, provider payloads, local paths, raw source content, raw automation ids, raw run ids, or credentials.
+
+Record:
+
+- PR number, PR head commit, merge or deployment commit, UTC rollout window, operator, reviewer, and Railway service deployment ids.
+- CI state for Docs, Lint, Test, GitNexus Impact Analysis, Frontend Accessibility, Mobile E2E, and Railway service checks. Note skipped checks explicitly.
+- Feature flag state by phase. Record true/false and service scope only; do not record secret values.
+- Infisical/Railway sync evidence: timestamp, operator, target services, and dry-run/apply status. Record secret names only when needed to explain a missing setting.
+- Migration evidence: production Alembic upgrade status and any failed/retried migration identifiers.
+- Read-only preflight output from `scripts/check-unified-intelligence-readiness.py`, redacted to status, endpoint, required/optional state, unavailable counts, and source-refresh readiness details.
+- Slack verification: admin command names exercised, non-admin denial result, and timestamp. Do not paste command payloads, response URLs, source content, or user private data.
+- Source-refresh readiness: planned source keys, registered-row readiness, schedule ownership state, bounded fanout limits, and worker result count/status/provenance summaries.
+- Schedule adoption evidence: safe schedule key, prior authority classification, adoption command timestamp, Neura-owned row creation status, paused/non-runnable marker state, and provenance presence.
+- Schedule handoff evidence: safe schedule key, validated execution target presence, matching cron result, timezone operator check, source-key coverage, and confirmation that no job ran during handoff.
+- Data-residency evidence: Neura-hosted S3 bucket/lifecycle policy reference for large files/artifacts, DB storage classes used for structured records/metadata/indexes/citations/audit state/smaller normalized content, retention policy reference, and provenance field coverage.
+- Rollback evidence: mutable flags disabled first during any rollback, credential revocation/rotation status if relevant, and external scheduler retirement/restoration decisions made by a human.
+
+The approval baseline for the packet is:
+
+- Adoption-candidate schedules migrate into Neura-owned automation rows only after explicit admin action.
+- Adopted schedule rows remain paused and non-runnable until deliberate handoff validates exactly one execution target.
+- Large files and artifacts may reside in Neura-hosted S3.
+- Structured records, metadata, indexes, citations, audit state, and smaller normalized content may reside in Neura databases.
+- Secrets remain encrypted, provenance remains attached, retention policy applies, and product surfaces remain provider-neutral.
 
 ## Verification Checklist
 

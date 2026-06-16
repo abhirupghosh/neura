@@ -12946,9 +12946,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/runbooks.unified-intelligence-activation.jsonl",
       "chunk_hashes": [
-        "52c9d6c361c19141d07d5bbab0a4303fba1f9f4602518d724af0f70adeb0ef37"
+        "25320f04fbe51f101616f32fa23b21e3e15b53e0469e0beca779be93d8e22b2e"
       ],
-      "content_hash": "e8fead670597d5030b5bdddac08dc0d4d653666f98b42eddf515c42723174bdb",
+      "content_hash": "902fd6017d4837aae5b34215de46e34df98588789243cc1fba2300208d8c2ab9",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.unified-intelligence-activation",
       "doc_kind": "runbook",
@@ -12959,7 +12959,7 @@
       "excerpt": "Unified Intelligence Activation Read when: you are enabling or rolling back Neura's unified intelligence, memory, source refresh, Slack control, or schedule adoption surfaces in production. Companion HTML: Scope This runbook covers the feature flagged activation path for the internal Neura rollout of Neura's unified intelligence control plane. It includes: Neura native Slack control for status, sources, memory rea",
       "last_reviewed_at": "2026-06-16",
       "last_updated": "2026-06-16",
-      "machine_summary": "Activation procedure for PR 289 unified intelligence rollout covering feature flag order, Infisical and encrypted credential provisioning, source-refresh worker verification, Neura-owned schedule adoption, schedule execution handoff, Slack controls, data-residency boundaries, and rollback.",
+      "machine_summary": "Activation evidence and procedure for PR 289 unified intelligence rollout covering feature flag order, Infisical and encrypted credential provisioning, source-refresh worker verification, Neura-owned schedule adoption, schedule execution handoff, Slack controls, data-residency boundaries, and rollback.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
