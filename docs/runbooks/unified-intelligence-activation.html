@@ -104,13 +104,25 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
 <p>Approved adoption candidates migrate into Neura-owned automation rows. Large files and artifacts may live in Neura-hosted S3; structured records, metadata, indexes, citations, audit state, and smaller normalized content may live in Neura databases. Secrets stay encrypted, provenance and retention policy apply, and product surfaces remain provider-neutral.</p>
 <h2 id="source-refresh">Source Refresh</h2>
 <p>Enable <code>AUTOMATIONS_ENABLED</code> and <code>NEURA_SLACK_SOURCE_REFRESH_ENABLED</code> only after explicit <code>source_refresh</code> automation rows exist. GitHub, Linear, selected-page Notion, and Slack access metadata can enqueue bounded manual requests through the worker. Slack refresh does not request message history, transcripts, or thread data, and it does not persist or surface channel ids, channel names, or message text. Other source areas need explicit execution support before they should be run through this path.</p>
+<pre><code>NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
+  uv run python scripts/check-unified-intelligence-readiness.py \
+  --require schedules \
+  --require-source-refresh github \
+  --require-source-refresh linear \
+  --require-source-refresh notion \
+  --require-source-refresh slack</code></pre>
+<p>The source-refresh preflight uses only read-only status and schedule metadata. It does not enqueue refreshes, and it does not expose raw automation internals. Operators still need to review the <code>source_refresh</code> kind, <code>kind_version</code>, and bounded inputs before enabling mutable refresh controls. Keep source refresh disabled if a source is observed-only, adoption-pending, ambiguous, disabled, paused, or missing ownership metadata.</p>
+<pre><code>/neura refresh source:github
+/neura refresh source:linear
+/neura refresh source:notion
+/neura refresh source:slack</code></pre>
 <h2 id="schedules">Schedules</h2>
 <p>Approved adoption candidates migrate into Neura-owned automation rows. Adopted rows stay hidden, paused, and non-runnable until handoff validates exactly one execution target with matching schedule key, cron, and source coverage. Operators must check timezone against the approved source schedule before handoff.</p>
 <h2 id="verify">Verification</h2>
 <pre><code>uv run neura docs index check --format json
 git diff --check
 node .gitnexus/run.cjs detect-changes --scope staged</code></pre>
-<p>Production verification includes green Railway services, passing PR checks, working admin Slack commands, non-admin denial, metadata-only activity, and no secrets, local paths, raw ids, or implementation names in product surfaces. Run <code>uv run python scripts/check-unified-intelligence-readiness.py</code> after each rollout phase; by default it checks status, sources, activity, review queue, conversations, reasoning, and briefs. Add <code>--require schedules</code> and <code>--require memory-credentials</code> once those controls are enabled.</p>
+<p>Production verification includes green Railway services, passing PR checks, working admin Slack commands, non-admin denial, metadata-only activity, and no secrets, local paths, raw ids, or implementation names in product surfaces. Run <code>uv run python scripts/check-unified-intelligence-readiness.py</code> after each rollout phase; by default it checks status, sources, activity, review queue, conversations, reasoning, and briefs. Add <code>--require schedules</code>, <code>--require memory-credentials</code>, and planned <code>--require-source-refresh &lt;source&gt;</code> checks once those controls are enabled.</p>
 <h2 id="rollback">Rollback</h2>
 <p>Disable write paths first, then memory runtime behavior, then read-only surfaces only if needed.</p>
 <pre><code>NEURA_SCHEDULE_HANDOFF_ENABLED=false
