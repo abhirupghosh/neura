@@ -174,7 +174,7 @@ NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
 
 Expected observation:
 
-- `status`, `sources`, and `activity` pass after read-only controls are enabled.
+- `status`, `sources`, `activity`, `review`, `conversations`, `reasoning`, and `briefs` pass after read-only controls are enabled.
 - `schedules` and `memory_credentials` may report disabled until their flags are enabled.
 - The report fails if an endpoint leaks raw automation/run ids, local paths, secrets, backing implementation names, or other blocked metadata.
 
@@ -403,7 +403,7 @@ Production checks:
 
 - `neura-api`, `neura-worker`, and `neura-frontend` Railway deployments are green.
 - GitHub PR checks pass or are understood and documented.
-- `/api/knowledge/status`, `/api/knowledge/activity`, `/api/knowledge/schedules`, and `/api/knowledge/memory/credentials` respond for an admin when their flags are enabled.
+- `/api/knowledge/status`, `/api/knowledge/sources`, `/api/knowledge/activity`, `/api/knowledge/review`, `/api/knowledge/conversations`, `/api/knowledge/reasoning`, `/api/knowledge/briefs`, `/api/knowledge/schedules`, and `/api/knowledge/memory/credentials` respond for an admin when their flags are enabled.
 - `/neura status`, `/neura sources`, `/neura schedules`, `/neura memory`, and `/neura admin controls` work for a mapped admin.
 - Non-admin Slack users are denied mutable controls.
 - Product UI and Slack copy contain no backing implementation names, secrets, local paths, raw automation ids, raw run ids, or unbounded source content.

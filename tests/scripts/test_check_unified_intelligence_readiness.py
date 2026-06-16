@@ -110,7 +110,15 @@ def test_scan_payload_allows_memory_policy_metadata() -> None:
 
 
 def test_readiness_accepts_disabled_optional_endpoint() -> None:
+    seen_paths: list[str] = []
+    seen_targets: list[str] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        target = request.url.path
+        if request.url.query:
+            target = f"{target}?{request.url.query.decode()}"
+        seen_targets.append(target)
         if request.url.path == "/api/knowledge/schedules":
             return httpx.Response(503, json={"detail": "Schedule ownership is disabled"})
         if request.url.path == "/api/knowledge/memory/credentials":
@@ -125,20 +133,39 @@ def test_readiness_accepts_disabled_optional_endpoint() -> None:
     assert outcomes["status"] == "pass"
     assert outcomes["sources"] == "pass"
     assert outcomes["activity"] == "pass"
+    assert outcomes["review"] == "pass"
+    assert outcomes["conversations"] == "pass"
+    assert outcomes["reasoning"] == "pass"
+    assert outcomes["briefs"] == "pass"
     assert outcomes["schedules"] == "disabled"
     assert outcomes["memory_credentials"] == "disabled"
+    assert set(seen_paths) >= {
+        "/api/knowledge/activity",
+        "/api/knowledge/briefs",
+        "/api/knowledge/conversations",
+        "/api/knowledge/reasoning",
+        "/api/knowledge/review",
+        "/api/knowledge/sources",
+        "/api/knowledge/status",
+    }
+    assert set(seen_targets) >= {
+        "/api/knowledge/activity?limit=5",
+        "/api/knowledge/briefs?limit=5",
+        "/api/knowledge/conversations?limit=5",
+        "/api/knowledge/reasoning?limit=5",
+    }
 
 
 def test_readiness_requires_read_only_endpoints_by_default() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/knowledge/status":
-            return httpx.Response(503, json={"detail": "Knowledge status is disabled"})
+        if request.url.path == "/api/knowledge/review":
+            return httpx.Response(503, json={"detail": "Review queue is disabled"})
         return httpx.Response(200, json=_ok_payload())
 
     with _client(handler) as client:
         report = checker.run_readiness_checks(client, base_url="https://neura.example")
 
-    status = next(result for result in report.results if result.key == "status")
+    status = next(result for result in report.results if result.key == "review")
     assert report.ok is False
     assert status.required is True
     assert status.outcome == "fail"

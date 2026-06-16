@@ -47,6 +47,26 @@ ENDPOINTS: tuple[EndpointSpec, ...] = (
         description="Recent metadata-only source, automation, and control activity.",
     ),
     EndpointSpec(
+        key="review",
+        path="/api/knowledge/review",
+        description="Owner-scoped review queue counts and due-date metadata.",
+    ),
+    EndpointSpec(
+        key="conversations",
+        path="/api/knowledge/conversations?limit=5",
+        description="Owner-scoped conversation and Slack thread metadata.",
+    ),
+    EndpointSpec(
+        key="reasoning",
+        path="/api/knowledge/reasoning?limit=5",
+        description="Owner-scoped reasoning usage metadata without prompts.",
+    ),
+    EndpointSpec(
+        key="briefs",
+        path="/api/knowledge/briefs?limit=5",
+        description="Owner-visible brief delivery and run metadata.",
+    ),
+    EndpointSpec(
         key="schedules",
         path="/api/knowledge/schedules",
         description="Schedule ownership and adoption/handoff readiness metadata.",
@@ -59,12 +79,26 @@ ENDPOINTS: tuple[EndpointSpec, ...] = (
 )
 
 _ENDPOINT_KEYS = frozenset(endpoint.key for endpoint in ENDPOINTS)
-_DEFAULT_REQUIRED_KEYS = frozenset({"activity", "sources", "status"})
+_DEFAULT_REQUIRED_KEYS = frozenset(
+    {
+        "activity",
+        "briefs",
+        "conversations",
+        "reasoning",
+        "review",
+        "sources",
+        "status",
+    }
+)
 _REQUIRE_ALIASES = {
     "activity": "activity",
+    "briefs": "briefs",
+    "conversations": "conversations",
     "memory": "memory_credentials",
     "memory-credentials": "memory_credentials",
     "memory_credentials": "memory_credentials",
+    "reasoning": "reasoning",
+    "review": "review",
     "schedules": "schedules",
     "sources": "sources",
     "status": "status",
