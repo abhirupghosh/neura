@@ -242,6 +242,7 @@ class SourceRefreshRequestProcessor:
         synced_prs = 0
         synced_comments = 0
         sync_errors = 0
+        fatal_sync_errors = 0
         for cfg in cfgs:
             owner_login = cfg.repo_full_name.split("/", 1)[0]
             client = await self._client_resolver(owner_login)
@@ -268,10 +269,16 @@ class SourceRefreshRequestProcessor:
             synced_repos += 1
             synced_prs += int(getattr(stats, "prs", 0) or 0)
             synced_comments += int(getattr(stats, "comments", 0) or 0)
-            sync_errors += len(getattr(stats, "errors", []) or [])
+            repo_errors = list(getattr(stats, "errors", []) or [])
+            sync_errors += len(repo_errors)
+            fatal_sync_errors += sum(
+                1 for error in repo_errors if _github_sync_error_requires_retry(error)
+            )
 
         if synced_repos == 0:
             raise SourceRefreshRequestError("no GitHub repositories were refreshed")
+        if fatal_sync_errors:
+            raise SourceRefreshRequestError("GitHub refresh aborted")
 
         return {
             "status": "processed",
@@ -609,6 +616,11 @@ def _safe_error(exc: Exception) -> str:
         text = str(exc).strip() or type(exc).__name__
         return text[:240]
     return type(exc).__name__
+
+
+def _github_sync_error_requires_retry(error: object) -> bool:
+    text = str(error or "").strip().lower()
+    return text.startswith("sync aborted:")
 
 
 __all__ = [

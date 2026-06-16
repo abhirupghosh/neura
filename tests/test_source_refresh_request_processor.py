@@ -393,6 +393,118 @@ async def test_processor_syncs_bounded_github_repo() -> None:
     assert store.failed == []
 
 
+async def test_processor_retries_github_repo_level_sync_abort() -> None:
+    class AbortSync(_FakeSync):
+        calls: list[dict[str, Any]] = []
+
+        async def sync_repo(self, project_id: str, repo_full_name: str) -> SimpleNamespace:
+            self.calls.append(
+                {
+                    "project_id": project_id,
+                    "repo_full_name": repo_full_name,
+                    "owner": self.client.owner,
+                }
+            )
+            return SimpleNamespace(
+                prs=0,
+                comments=0,
+                errors=["sync aborted: GitHubAPIError: private provider detail"],
+            )
+
+    store = _FakeStore([_event()])
+    integration_repo = _FakeIntegrationRepo(["owner-a/repo"])
+    resolved_clients: list[_FakeClient] = []
+
+    async def resolve(owner: str) -> _FakeClient:
+        client = _FakeClient(owner)
+        resolved_clients.append(client)
+        return client
+
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=integration_repo,
+        client_resolver=resolve,
+        sync_cls=AbortSync,
+        sources=("github",),
+        max_retries=4,
+    )
+
+    result = await processor.process_once()
+
+    assert result.failed == 1
+    assert result.processed == 0
+    assert result.errors == ["GitHub refresh aborted"]
+    assert [client.closed for client in resolved_clients] == [True]
+    assert store.processed == []
+    assert store.failed[0]["max_retries"] == 4
+    assert store.failed[0]["error_message"] == "GitHub refresh aborted"
+    assert store.failed[0]["result"] == {
+        "status": "failed",
+        "source": "github",
+        "event_type": "manual_refresh_request",
+        "error_type": "SourceRefreshRequestError",
+    }
+
+
+async def test_processor_completes_github_refresh_with_per_pr_errors() -> None:
+    class PerPrErrorSync(_FakeSync):
+        calls: list[dict[str, Any]] = []
+
+        async def sync_repo(self, project_id: str, repo_full_name: str) -> SimpleNamespace:
+            self.calls.append(
+                {
+                    "project_id": project_id,
+                    "repo_full_name": repo_full_name,
+                    "owner": self.client.owner,
+                }
+            )
+            return SimpleNamespace(
+                prs=2,
+                comments=3,
+                errors=["PR #4: RuntimeError: deleted review"],
+            )
+
+    store = _FakeStore([_event()])
+    integration_repo = _FakeIntegrationRepo(["owner-a/repo"])
+    resolved_clients: list[_FakeClient] = []
+
+    async def resolve(owner: str) -> _FakeClient:
+        client = _FakeClient(owner)
+        resolved_clients.append(client)
+        return client
+
+    processor = SourceRefreshRequestProcessor(
+        store,
+        github_pr_repo=object(),
+        github_comment_repo=object(),
+        project_integration_repo=integration_repo,
+        client_resolver=resolve,
+        sync_cls=PerPrErrorSync,
+        sources=("github",),
+    )
+
+    result = await processor.process_once()
+
+    assert result.failed == 0
+    assert result.processed == 1
+    assert [client.closed for client in resolved_clients] == [True]
+    assert store.failed == []
+    assert store.processed[0]["result"] == {
+        "status": "processed",
+        "source": "github",
+        "event_type": "manual_refresh_request",
+        "project_id": "project-1",
+        "requested_repo_count": 1,
+        "synced_repos": 1,
+        "synced_prs": 2,
+        "synced_comments": 3,
+        "sync_errors": 1,
+        "data_classification": "metadata_only",
+    }
+
+
 async def test_processor_syncs_bounded_linear_project_binding() -> None:
     store = _FakeStore([_linear_event(max_bindings=1)])
     integration_repo = _FakeIntegrationRepo(linear_bindings=[("linear-project-1", "team-1")])
