@@ -74,7 +74,11 @@ async def build_source_health_snapshot(
 def source_health_by_key(snapshot: SourceHealthSnapshot) -> dict[str, SourceHealthItem]:
     """Return source-health items keyed by source key."""
 
-    return {item.key: item for item in snapshot.items}
+    by_key: dict[str, SourceHealthItem] = {}
+    for item in snapshot.items:
+        existing = by_key.get(item.key)
+        by_key[item.key] = item if existing is None else _merge_items(existing, item)
+    return by_key
 
 
 def source_freshness_status(
@@ -111,7 +115,36 @@ def _ctx_value(context: Any | None, name: str) -> Any | None:
 
 def _visible_source_key(value: Any) -> str | None:
     rendered = str(value or "").strip().lower()
-    return rendered if rendered in _SOURCE_LABELS else None
+    normalized = _SOURCE_ALIASES.get(rendered, rendered)
+    return normalized if normalized in _SOURCE_LABELS else None
+
+
+def _merge_items(left: SourceHealthItem, right: SourceHealthItem) -> SourceHealthItem:
+    return SourceHealthItem(
+        key=left.key,
+        label=left.label,
+        total_events=left.total_events + right.total_events,
+        processed_events=left.processed_events + right.processed_events,
+        open_events=left.open_events + right.open_events,
+        failed_events=left.failed_events + right.failed_events,
+        last_event_at=_latest_timestamp(left.last_event_at, right.last_event_at),
+        last_processed_at=_latest_timestamp(left.last_processed_at, right.last_processed_at),
+    )
+
+
+def _latest_timestamp(left: str | None, right: str | None) -> str | None:
+    if left is None:
+        return right
+    if right is None:
+        return left
+    left_dt = _comparable_timestamp(left)
+    right_dt = _comparable_timestamp(right)
+    return right if right_dt > left_dt else left
+
+
+def _comparable_timestamp(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
 def _safe_int(value: Any) -> int:
@@ -155,4 +188,9 @@ _SOURCE_LABELS: dict[str, str] = {
     "outlook_mailbox": "Outlook mailbox",
     "figma": "Figma files",
     "railway": "Railway deployments",
+}
+_SOURCE_ALIASES: dict[str, str] = {
+    "outlook calendar": "calendar",
+    "outlook-calendar": "calendar",
+    "outlook_calendar": "calendar",
 }

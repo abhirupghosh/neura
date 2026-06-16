@@ -196,6 +196,24 @@ class FakeSourceHealthRepo:
                 "last_processed_at": "2026-06-15T04:01:00Z",
                 "error_message": "Gbrain /home/abhirup/private should not surface",
             },
+            {
+                "source": "calendar",
+                "total_events": 2,
+                "processed_events": 1,
+                "open_events": 1,
+                "failed_events": 0,
+                "last_activity_at": "2026-06-15T03:30:00Z",
+                "last_processed_at": "2026-06-15T03:29:00Z",
+            },
+            {
+                "source": "outlook-calendar",
+                "total_events": 4,
+                "processed_events": 4,
+                "open_events": 0,
+                "failed_events": 0,
+                "last_activity_at": "2026-06-15T05:45:00Z",
+                "last_processed_at": "2026-06-15T05:40:00Z",
+            },
         ]
 
 
@@ -1435,6 +1453,11 @@ async def test_execute_renders_source_coverage(
     assert "Notion pages: ingest available, knowledge available" in text
     assert "Linear issues: ingest available, knowledge available" in text
     assert "GitHub pull requests: ingest available, knowledge available" in text
+    assert "Circleback: ingest available, knowledge available" in text
+    assert "Calendar events: ingest available, knowledge available" in text
+    assert "Knowledge refreshes: ingest available, knowledge available" in text
+    assert "Briefs: ingest available, knowledge available" in text
+    assert "Operations: ingest available, knowledge available" in text
     assert "*Recent source activity (last 30 days)*" in text
     assert (
         "GitHub pull requests: 4 events; 3 processed; 1 open; 0 failed; "
@@ -1444,12 +1467,16 @@ async def test_execute_renders_source_coverage(
     assert "Notion pages: 2 events; 1 processed; 0 open; 1 failed" in text
     assert "Railway deployments: 1 events; 1 processed; 0 open; 0 failed" in text
     assert "Circleback: 5 events; 5 processed; 0 open; 0 failed" in text
+    assert "Calendar events: 6 events; 5 processed; 1 open; 0 failed" in text
     assert "Knowledge refreshes: 1 events; 1 processed; 0 open; 0 failed" in text
     assert "Slack conversations: no source activity visible in the last 30 days." in text
     assert "*Managed schedule coverage*" in text
     assert "GitHub pull requests: GitHub PR comment ingest" in text
     assert "Notion pages: Notion meeting autofill" in text
-    assert "No managed schedule visible for: Slack conversations, Linear issues." in text
+    assert (
+        "No managed schedule visible for: Slack conversations, Linear issues, Circleback, "
+        "Calendar events, Knowledge refreshes, Briefs, Operations."
+    ) in text
     assert "Hermes" not in text
     assert "Gbrain" not in text
     assert "TOKEN" not in text

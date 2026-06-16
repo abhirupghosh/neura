@@ -1153,7 +1153,11 @@ def _source_health_responses(
                 key=source.key,
                 label=source.label,
                 scope=source.scope,
-                ingest_status=source.ingest_status,
+                ingest_status=(
+                    "ready"
+                    if item is not None and source.ingest_status != "disabled"
+                    else source.ingest_status
+                ),
                 knowledge_status=source.knowledge_status,
                 freshness_status=source_freshness_status(snapshot=snapshot, item=item),
                 total_events=item.total_events if item else 0,

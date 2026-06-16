@@ -26,7 +26,7 @@ from neura.intelligence.memory_query import (
     MemoryQueryService,
 )
 from neura.intelligence.memory_runtime import MemoryRuntimeStatus
-from neura.intelligence.source_health import build_source_health_snapshot
+from neura.intelligence.source_health import build_source_health_snapshot, source_health_by_key
 from neura.server import api_knowledge as api_knowledge_module
 from neura.server.api_auth import get_rate_limiter
 from neura.server.api_knowledge import knowledge_router
@@ -924,7 +924,17 @@ def test_knowledge_status_returns_neura_native_inventory(
         },
     ]
     source_coverage = {source["key"]: source for source in data["source_coverage"]}
-    assert set(source_coverage) == {"github", "linear", "notion", "slack"}
+    assert set(source_coverage) == {
+        "briefs",
+        "calendar",
+        "circleback",
+        "github",
+        "knowledge",
+        "linear",
+        "notion",
+        "operations",
+        "slack",
+    }
     assert source_coverage["slack"] == {
         "key": "slack",
         "label": "Slack conversations",
@@ -940,6 +950,14 @@ def test_knowledge_status_returns_neura_native_inventory(
     assert source_coverage["notion"]["knowledge_status"] == "ready"
     assert source_coverage["linear"]["label"] == "Linear issues"
     assert source_coverage["github"]["label"] == "GitHub pull requests"
+    assert source_coverage["knowledge"]["label"] == "Knowledge refreshes"
+    assert source_coverage["knowledge"]["managed_automation_count"] == 2
+    assert source_coverage["knowledge"]["managed_automation_names"] == [
+        "Daily Source Refresh",
+        "Nightly knowledge refresh",
+    ]
+    assert source_coverage["briefs"]["scope"] == "workspace"
+    assert source_coverage["operations"]["signals"] == ["monitors", "alerts", "reports"]
     data_surfaces = {surface["key"]: surface for surface in data["data_surfaces"]}
     assert set(data_surfaces) == {
         "source_events",
@@ -1303,6 +1321,24 @@ def test_knowledge_sources_returns_metadata_only(
                     "error_message": "Gbrain /home/abhirup/private should not surface",
                 },
                 {
+                    "source": "calendar",
+                    "total_events": 2,
+                    "processed_events": 1,
+                    "open_events": 1,
+                    "failed_events": 0,
+                    "last_activity_at": "2026-06-15T03:30:00Z",
+                    "last_processed_at": "2026-06-15T03:29:00Z",
+                },
+                {
+                    "source": "outlook_calendar",
+                    "total_events": 4,
+                    "processed_events": 4,
+                    "open_events": 0,
+                    "failed_events": 0,
+                    "last_activity_at": "2026-06-15T05:45:00Z",
+                    "last_processed_at": "2026-06-15T05:40:00Z",
+                },
+                {
                     "source": "hermes",
                     "total_events": 99,
                     "processed_events": 99,
@@ -1324,14 +1360,18 @@ def test_knowledge_sources_returns_metadata_only(
     assert data["activity_window_days"] == 30
     sources = {source["key"]: source for source in data["sources"]}
     assert set(sources) == {
+        "briefs",
+        "calendar",
         "circleback",
         "figma",
         "github",
         "knowledge",
         "linear",
         "notion",
+        "operations",
         "slack",
     }
+    assert "outlook_calendar" not in sources
     assert sources["github"]["freshness_status"] == "active"
     assert sources["github"]["total_events"] == 4
     assert sources["github"]["processed_events"] == 3
@@ -1374,8 +1414,8 @@ def test_knowledge_sources_returns_metadata_only(
         "last_processed_at": "2026-06-15T05:29:00Z",
         "managed_automation_count": 0,
         "managed_automation_names": [],
-        "signals": ["observed activity", "source metadata", "recent events"],
-        "detail": "Recent source activity is visible in Neura.",
+        "signals": ["meeting imports", "participants", "source links"],
+        "detail": "Meeting records can enter Neura as scoped source metadata.",
     }
     assert sources["knowledge"] == {
         "key": "knowledge",
@@ -1392,11 +1432,29 @@ def test_knowledge_sources_returns_metadata_only(
         "last_processed_at": "2026-06-15T04:01:00Z",
         "managed_automation_count": 0,
         "managed_automation_names": [],
-        "signals": ["observed activity", "source metadata", "recent events"],
-        "detail": "Recent source activity is visible in Neura.",
+        "signals": ["daily sync", "reasoning cycle", "materialization"],
+        "detail": "Scheduled knowledge refreshes keep Neura's shared memory current.",
     }
     assert sources["linear"]["freshness_status"] == "no_activity"
     assert sources["slack"]["freshness_status"] == "no_activity"
+    assert sources["calendar"] == {
+        "key": "calendar",
+        "label": "Calendar events",
+        "scope": "organization",
+        "ingest_status": "ready",
+        "knowledge_status": "available",
+        "freshness_status": "active",
+        "total_events": 6,
+        "processed_events": 5,
+        "open_events": 1,
+        "failed_events": 0,
+        "last_event_at": "2026-06-15T05:45:00Z",
+        "last_processed_at": "2026-06-15T05:40:00Z",
+        "managed_automation_count": 0,
+        "managed_automation_names": [],
+        "signals": ["events", "attendees", "meeting context"],
+        "detail": "Calendar context can seed meeting and briefing workflows.",
+    }
     forbidden = (
         "Hermes",
         "Gbrain",
@@ -1497,6 +1555,7 @@ async def test_source_health_includes_extended_observed_cron_sources() -> None:
                     [
                         "circleback",
                         "calendar",
+                        "outlook_calendar",
                         "knowledge",
                         "briefs",
                         "operations",
@@ -1511,6 +1570,8 @@ async def test_source_health_includes_extended_observed_cron_sources() -> None:
 
     items = {item.key: item for item in snapshot.items}
     assert set(items) == {"briefs", "calendar", "circleback", "knowledge", "operations"}
+    merged_items = source_health_by_key(snapshot)
+    assert merged_items["calendar"].total_events == 5
     assert items["calendar"].label == "Calendar events"
     assert items["briefs"].label == "Briefs"
     assert items["operations"].label == "Operations"
@@ -3368,7 +3429,17 @@ def test_knowledge_status_reports_source_coverage_disabled_without_queue_or_poll
     assert response.status_code == 200
     data = response.json()
     source_coverage = {source["key"]: source for source in data["source_coverage"]}
-    assert set(source_coverage) == {"github", "linear", "notion", "slack"}
+    assert set(source_coverage) == {
+        "briefs",
+        "calendar",
+        "circleback",
+        "github",
+        "knowledge",
+        "linear",
+        "notion",
+        "operations",
+        "slack",
+    }
     assert {source["ingest_status"] for source in source_coverage.values()} == {"disabled"}
     assert {source["knowledge_status"] for source in source_coverage.values()} == {"disabled"}
 

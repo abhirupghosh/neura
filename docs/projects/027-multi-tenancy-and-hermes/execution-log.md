@@ -787,6 +787,15 @@ The first slice should prove the integration shape without duplicating source in
 - The guard permits those names only as an exact path-and-text inventory of current sanitizer regex literals, where they are required to scrub provider-origin metadata before it reaches API, Slack, MCP, or web output. New provider-name literals in those sanitizer modules now fail unless the expected sanitizer inventory is intentionally updated.
 - Runtime behavior is unchanged; this is a regression guard for the product requirement that Neura presents intelligence, knowledge, and memory as unified Neura surfaces rather than naming the backing provider.
 
+## Source Coverage Parity Slice
+
+- Expanded the Neura source coverage inventory from the original four integration sources to the same nine source areas supported by source refresh controls: GitHub, Linear, Notion, Slack, Calendar, Circleback, Knowledge refreshes, Briefs, and Operations.
+- This makes `/api/knowledge/status`, `/api/knowledge/sources`, the web intelligence dashboard, and Slack `sources` output show cron-backed source areas even when no recent source events exist.
+- The change is metadata-only. It does not execute provider jobs, read provider payloads, expose command strings, or claim Neura owns external schedules that remain read-only observed automation.
+- GitNexus impact for `_source_coverage` was HIGH because it feeds the status API, sources API, Slack control output, activity metadata, and schedule views; the analysis reported no affected processes. The expanded definitions preserve default-off disabled status when queue and polling support are unavailable.
+- Review fixes folded Outlook calendar activity into the canonical Calendar source row, preserved `ready` ingest status when recent source activity proves a covered source is live, and narrowed Calendar schedule matching so generic meeting automations do not overclaim Calendar coverage.
+- Validation passed before and after review fixes: targeted Ruff format/check and focused API, Slack control-flow, and interface-copy guard tests (`145 passed`).
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -842,6 +851,7 @@ Parallel subagent review is required before PR:
 - Web Memory Access Metadata Control review completed by Fermat. Initial default-off UI visibility finding was addressed by hiding the panel entirely unless the credential-control feature flag is enabled; the suffix display was also bounded defensively and covered by an invalid-suffix regression before final follow-up review passed with no findings.
 - Control Activity Product-Copy Parity review completed by Halley. The only finding was unrelated `AGENTS.md`/`CLAUDE.md` worktree dirtiness, which is intentionally excluded from this slice; no findings were reported in the intended product-copy files.
 - Interface Copy Guard review completed by Anscombe. Initial whole-file sanitizer allowlist, backend-root coverage, line-number brittleness, and runtime asset-type findings were addressed; final follow-up review passed with no findings.
+- Source Coverage Parity review completed by Euler and Raman. Euler's findings on Calendar source aliasing, generic meeting schedule overclaiming, and covered-source readiness downgrades were addressed; Raman follow-up and final alias hardening review passed with no findings.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

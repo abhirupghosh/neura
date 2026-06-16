@@ -645,6 +645,41 @@ _SOURCE_COVERAGE_DEFINITIONS: tuple[dict[str, Any], ...] = (
         "signals": ("pull requests", "reviews", "comments", "decision references"),
         "detail": "Pull request activity links code review discussions to Neura knowledge.",
     },
+    {
+        "key": "circleback",
+        "label": "Circleback",
+        "scope": "organization",
+        "signals": ("meeting imports", "participants", "source links"),
+        "detail": "Meeting records can enter Neura as scoped source metadata.",
+    },
+    {
+        "key": "calendar",
+        "label": "Calendar events",
+        "scope": "organization",
+        "signals": ("events", "attendees", "meeting context"),
+        "detail": "Calendar context can seed meeting and briefing workflows.",
+    },
+    {
+        "key": "knowledge",
+        "label": "Knowledge refreshes",
+        "scope": "organization",
+        "signals": ("daily sync", "reasoning cycle", "materialization"),
+        "detail": "Scheduled knowledge refreshes keep Neura's shared memory current.",
+    },
+    {
+        "key": "briefs",
+        "label": "Briefs",
+        "scope": "workspace",
+        "signals": ("digests", "reports", "brief generation"),
+        "detail": "Scheduled briefs and digests surface as metadata before content is shown.",
+    },
+    {
+        "key": "operations",
+        "label": "Operations",
+        "scope": "organization",
+        "signals": ("monitors", "alerts", "reports"),
+        "detail": "Operational monitors can feed Neura activity and review workflows.",
+    },
 )
 
 
@@ -771,7 +806,7 @@ _SOURCE_KEY_TERMS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("linear", ("linear",)),
     ("github", ("github", "pr comment", "pull request")),
     ("circleback", ("circleback",)),
-    ("calendar", ("calendar", "meeting")),
+    ("calendar", ("calendar", "outlook calendar")),
     ("briefs", ("brief", "digest", "report", "what-did-we-get-done", "progress")),
     ("operations", ("order", "alert", "monitor")),
     ("knowledge", ("knowledge", "brain", "dream", "daily sync", "source refresh")),

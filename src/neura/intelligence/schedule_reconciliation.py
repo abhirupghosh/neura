@@ -408,7 +408,7 @@ _SOURCE_KEY_TERMS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("linear", ("linear",)),
     ("github", ("github", "pr comment", "pull request")),
     ("circleback", ("circleback",)),
-    ("calendar", ("calendar", "meeting")),
+    ("calendar", ("calendar", "outlook calendar")),
     ("briefs", ("brief", "digest", "report", "progress")),
     ("operations", ("order", "alert", "monitor")),
     ("knowledge", ("knowledge", "brain", "dream", "daily sync", "source refresh")),
