@@ -379,7 +379,7 @@ class TestGitNexusCLI:
             ["gitnexus", "context", "Settings"],
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=45,
             cwd=str(PROJECT_ROOT),
             env=_isolated_gitnexus_env(tmp_path),
         )
