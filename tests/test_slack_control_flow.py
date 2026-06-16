@@ -677,6 +677,14 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert schedule_adopt.action == "adopt"
     assert schedule_adopt.schedule_key == "notion-meeting-autofill"
     assert parse_slack_control_command("/neura adopt schedule:notion-meeting-autofill") is not None
+    schedule_handoff = parse_slack_control_command("handoff schedule:notion-meeting-autofill")
+    assert schedule_handoff is not None
+    assert schedule_handoff.intent == "schedule_handoff"
+    assert schedule_handoff.action == "handoff"
+    assert schedule_handoff.schedule_key == "notion-meeting-autofill"
+    assert (
+        parse_slack_control_command("/neura handoff schedule:notion-meeting-autofill") is not None
+    )
     assert parse_slack_control_command("/neura pause automation:auto_2") is None
     source_refresh = parse_slack_control_command("refresh source:github")
     assert source_refresh is not None
@@ -787,13 +795,16 @@ def test_parse_slack_control_command_is_strict() -> None:
     assert parse_slack_control_command("please run schedule:github-pr-comment-ingest") is None
     assert parse_slack_control_command("please pause schedule:github-pr-comment-ingest") is None
     assert parse_slack_control_command("please adopt schedule:github-pr-comment-ingest") is None
+    assert parse_slack_control_command("please handoff schedule:github-pr-comment-ingest") is None
     assert parse_slack_control_command("/run schedule:github-pr-comment-ingest") is None
     assert parse_slack_control_command("/pause schedule:github-pr-comment-ingest") is None
     assert parse_slack_control_command("/adopt schedule:github-pr-comment-ingest") is None
+    assert parse_slack_control_command("/handoff schedule:github-pr-comment-ingest") is None
     assert parse_slack_control_command("/resume schedule:github-pr-comment-ingest") is None
     assert parse_slack_control_command("neura run schedule:github-pr-comment-ingest") is None
     assert parse_slack_control_command("neura pause schedule:github-pr-comment-ingest") is None
     assert parse_slack_control_command("neura adopt schedule:github-pr-comment-ingest") is None
+    assert parse_slack_control_command("neura handoff schedule:github-pr-comment-ingest") is None
     assert parse_slack_control_command("neura resume schedule:github-pr-comment-ingest") is None
     assert parse_slack_control_command("resume schedule:https://example.com") is None
     assert parse_slack_control_command("run schedule:https://example.com") is None
@@ -1251,6 +1262,7 @@ async def test_execute_help_omits_hidden_admin_control_templates(
             NEURA_SLACK_SOURCE_REFRESH_ENABLED=True,
             NEURA_SCHEDULE_RECONCILIATION_ENABLED=True,
             NEURA_SCHEDULE_ADOPTION_ENABLED=True,
+            NEURA_SCHEDULE_HANDOFF_ENABLED=True,
             NEURA_MEMORY_CREDENTIALS_ENABLED=True,
         )
     )
@@ -1281,6 +1293,7 @@ async def test_execute_help_omits_hidden_admin_control_templates(
     assert "pause schedule:<key>" not in text
     assert "resume schedule:<key>" not in text
     assert "adopt schedule:<key>" not in text
+    assert "handoff schedule:<key>" not in text
     assert "complete review:<item-id>" not in text
     assert "dismiss review:<item-id>" not in text
 
@@ -1302,6 +1315,7 @@ async def test_execute_admin_controls_lists_enabled_admin_commands(
             NEURA_SLACK_SOURCE_REFRESH_ENABLED=True,
             NEURA_SCHEDULE_RECONCILIATION_ENABLED=True,
             NEURA_SCHEDULE_ADOPTION_ENABLED=True,
+            NEURA_SCHEDULE_HANDOFF_ENABLED=True,
             NEURA_MEMORY_CREDENTIALS_ENABLED=True,
         )
     )
@@ -1320,6 +1334,7 @@ async def test_execute_admin_controls_lists_enabled_admin_commands(
     assert "Source refresh: on" in text
     assert "Schedule control: on" in text
     assert "Schedule adoption: on" in text
+    assert "Schedule handoff: on" in text
     assert "Memory credential control: on" in text
     assert "`refresh source:github`" in text
     assert "`refresh sources`" in text
@@ -1328,6 +1343,7 @@ async def test_execute_admin_controls_lists_enabled_admin_commands(
     assert "`pause schedule:<schedule-key>`" in text
     assert "`resume schedule:<schedule-key>`" in text
     assert "`adopt schedule:<schedule-key>`" in text
+    assert "`handoff schedule:<schedule-key>`" in text
     assert "`memory credentials`" in text
     assert "`revoke memory credentials`" in text
     forbidden = (
@@ -2835,6 +2851,268 @@ async def test_execute_schedule_adoption_blocks_non_admin_without_mutation(
             "target_ref": "notion-meeting-autofill",
             "status": "responded",
         }
+    ]
+
+
+async def test_execute_schedule_handoff_disabled_without_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "notion-meeting-autofill",
+                        "schedule_display": "0 8 * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeScheduleAutomationRepo([])
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SCHEDULE_RECONCILIATION_ENABLED=True,
+            NEURA_SCHEDULE_HANDOFF_ENABLED=False,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH=str(manifest_path),
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("handoff schedule:notion-meeting-autofill"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "user_repo": FakeUserRepo(FakeUser(user_id="admin-user", role="admin")),
+        },
+    )
+
+    assert result.success is True
+    assert automation_repo.list_calls == []
+    assert automation_repo.updates == []
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "Schedule handoff controls are not enabled" in text
+    assert "adopted-1" not in text
+    assert "managed_schedule_adoption" not in text
+
+
+async def test_execute_schedule_handoff_blocks_non_admin_with_denied_audit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "notion-meeting-autofill",
+                        "schedule_display": "0 8 * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeScheduleAutomationRepo([])
+    control_event_repo = FakeSlackControlEventRepo()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SCHEDULE_RECONCILIATION_ENABLED=True,
+            NEURA_SCHEDULE_HANDOFF_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH=str(manifest_path),
+        )
+    )
+
+    result = await flow.execute(
+        _slack_event("handoff schedule:notion-meeting-autofill"),
+        {
+            "slack_client": slack_client,
+            "automation_repo": automation_repo,
+            "user_repo": FakeUserRepo(FakeUser(user_id="member-user", role="member")),
+            "slack_control_event_repo": control_event_repo,
+        },
+    )
+
+    assert result.success is True
+    assert automation_repo.list_calls == []
+    assert automation_repo.updates == []
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "You are not authorized to configure schedule handoff." in text
+    assert control_event_repo.events == [
+        {
+            "actor_user_id": "member-user",
+            "intent": "schedule_handoff",
+            "action": "handoff",
+            "target_kind": "schedule",
+            "target_ref": "notion-meeting-autofill",
+            "status": "denied",
+        }
+    ]
+
+
+async def test_execute_schedule_handoff_configures_target_then_runs_schedule(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        return "person@abhirupghosh.com"
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "notion-meeting-autofill",
+                        "schedule_display": "0 8 * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ]
+            }
+        )
+    )
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    slack_client = AsyncMock()
+    automation_repo = FakeScheduleAutomationRepo(
+        [
+            {
+                "id": "adopted-marker",
+                "scope": "org",
+                "owner_user_id": "admin-user",
+                "kind": "managed_schedule_adoption",
+                "name": "Notion meeting autofill",
+                "schedule_cron": "0 8 * * *",
+                "paused": True,
+                "inputs": {
+                    "managed_schedule_key": "notion-meeting-autofill",
+                    "source_keys": ["notion"],
+                    "adoption": {"status": "adopted", "execution_handoff": "pending"},
+                },
+            },
+            {
+                "id": "auto-neura-notion-target",
+                "scope": "org",
+                "owner_user_id": "other-user",
+                "kind": "notion_daily_digest",
+                "kind_version": 1,
+                "name": "Notion meeting autofill",
+                "schedule_cron": "0 8 * * *",
+                "paused": False,
+                "inputs": {
+                    "managed_schedule_key": "notion-meeting-autofill",
+                    "source_key": "notion",
+                    "prompt": "Hermes Gbrain TOKEN must-not-surface",
+                    "workdir": "/home/abhirup/private",
+                },
+            },
+        ]
+    )
+    run_repo = FakeAutomationControlRunRepo()
+    queue_manager = FakeQueueManager()
+    control_event_repo = FakeSlackControlEventRepo()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            NEURA_SCHEDULE_RECONCILIATION_ENABLED=True,
+            NEURA_SCHEDULE_HANDOFF_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+            NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=True,
+            NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH=str(manifest_path),
+        )
+    )
+    context = {
+        "slack_client": slack_client,
+        "automation_repo": automation_repo,
+        "automation_run_repo": run_repo,
+        "queue_manager": queue_manager,
+        "user_repo": FakeUserRepo(FakeUser(user_id="admin-user", role="admin")),
+        "slack_control_event_repo": control_event_repo,
+    }
+
+    result = await flow.execute(
+        _slack_event("handoff schedule:notion-meeting-autofill"),
+        context,
+    )
+
+    assert result.success is True
+    assert automation_repo.list_calls == [{"scope": "org", "owner_user_id": None, "paused": None}]
+    assert len(automation_repo.updates) == 1
+    updated_id, updated_fields = automation_repo.updates[0]
+    assert updated_id == "adopted-marker"
+    adoption = updated_fields["inputs"]["adoption"]
+    assert adoption["status"] == "adopted"
+    assert adoption["execution_handoff"] == "ready"
+    assert adoption["handoff_target_automation_id"] == "auto-neura-notion-target"
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura schedule handoff*" in text
+    assert "Schedule handoff is configured in Neura." in text
+    forbidden = (
+        "auto-neura-notion-target",
+        "adopted-marker",
+        "managed_schedule_adoption",
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "/home/abhirup",
+    )
+    for term in forbidden:
+        assert term not in text
+
+    result = await flow.execute(
+        _slack_event("run schedule:notion-meeting-autofill"),
+        context,
+    )
+
+    assert result.success is True
+    assert automation_repo.get_calls == ["auto-neura-notion-target"]
+    assert run_repo.created[0]["automation_id"] == "auto-neura-notion-target"
+    assert queue_manager.enqueued == ["run-123"]
+    text = slack_client.post_message.await_args.kwargs["text"]
+    assert "*Neura schedule control*" in text
+    assert "Schedule run queued." in text
+    for term in forbidden:
+        assert term not in text
+    assert control_event_repo.events == [
+        {
+            "actor_user_id": "admin-user",
+            "intent": "schedule_handoff",
+            "action": "handoff",
+            "target_kind": "schedule",
+            "target_ref": "notion-meeting-autofill",
+            "status": "responded",
+        },
+        {
+            "actor_user_id": "admin-user",
+            "intent": "schedule_action",
+            "action": "run",
+            "target_kind": "schedule",
+            "target_ref": "notion-meeting-autofill",
+            "status": "responded",
+        },
     ]
 
 

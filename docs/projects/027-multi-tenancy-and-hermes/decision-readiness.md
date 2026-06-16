@@ -49,7 +49,7 @@ This packet records the human decisions for PR #289. The implemented product sur
 
 | Decision | Current product state | Default posture in PR #289 | Approval needed |
 |---|---|---|---|
-| Schedule adoption | Neura can classify visible schedules as Neura controlled, observed only, adoption candidate, or needs review. | Approved to migrate adoption-candidate schedules into Neura-owned automation rows. | Flagged migration path is implemented; execution handoff remains a follow-up before adopted rows become runnable. |
+| Schedule adoption | Neura can classify visible schedules as Neura controlled, observed only, adoption candidate, or needs review. | Approved to migrate adoption-candidate schedules into Neura-owned automation rows. | Flagged adoption and handoff paths are implemented; adopted rows become runnable only after handoff validates exactly one Neura execution row. |
 | Memory data residency | Neura can report credential provisioning, timeout posture, audit trail wiring, and data-residency readiness. | Approved Neura residency boundary: large files/artifacts may reside in Neura-hosted S3; structured records, metadata, indexes, citations, audit state, and smaller normalized content may reside in Neura DBs. | Keep secrets encrypted, preserve provenance, apply retention policy, and keep product surfaces provider-neutral. |
 
 ## Evidence Map
@@ -81,7 +81,8 @@ Implementation requirements:
 Implementation posture:
 
 - Keep `adoption_candidate` as migration metadata until the row is adopted through `NEURA_SCHEDULE_ADOPTION_ENABLED`.
-- Keep adopted rows paused and marked execution-handoff pending until the runtime owner is configured.
+- Keep adopted rows paused and marked execution-handoff pending until the runtime owner is configured through `NEURA_SCHEDULE_HANDOFF_ENABLED`.
+- Resolve run/pause/resume to the validated execution row, never to the hidden adoption marker.
 - Keep run/pause/resume restricted to safe schedule keys that resolve to unambiguous runnable Neura-controlled rows.
 - Keep observed-only and needs-review rows non-mutating.
 
@@ -113,6 +114,7 @@ Implementation posture:
 ## Review Checklist
 
 - Confirm the schedule adoption migration path creates only Neura-owned rows for adoption candidates and records provenance.
+- Confirm the schedule handoff path keeps marker rows hidden and resolves controls only to the validated execution row.
 - Confirm the Memory Access panel and Slack `memory credentials` output show data residency as ready once credential controls are enabled.
 - Keep any additional adoption UI behind feature flags.
-- Do not enable adopted-row execution until the handoff path is implemented and verified.
+- Keep adopted-row execution disabled unless `NEURA_SCHEDULE_HANDOFF_ENABLED` and schedule controls are explicitly enabled.

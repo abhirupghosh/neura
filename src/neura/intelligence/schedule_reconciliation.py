@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from neura.automations import KIND_REGISTRY
 from neura.config import Settings
 from neura.intelligence.status import ManagedAutomation, build_intelligence_status
 
@@ -35,6 +36,7 @@ ScheduleControlStatus = Literal[
     "unavailable",
     "ambiguous",
 ]
+ScheduleHandoffState = Literal["none", "pending", "ready", "invalid"]
 
 
 @dataclass(frozen=True)
@@ -84,6 +86,8 @@ class ScheduleReconciliationSnapshot:
 @dataclass(frozen=True)
 class _AutomationRowInfo:
     id: str
+    kind: str
+    kind_version: int
     key: str
     name: str
     scope: Literal["organization", "user", "workspace"]
@@ -93,8 +97,19 @@ class _AutomationRowInfo:
     schedule: str
     enabled: bool
     control_ready: bool
+    is_adoption_marker: bool
+    handoff_state: ScheduleHandoffState
+    handoff_target_id: str | None
+    explicit_managed_key: str | None
     managed_keys: tuple[str, ...]
     identity_keys: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class _ScheduleMatchResolution:
+    matches: tuple[_AutomationRowInfo, ...]
+    matched_row_ids: tuple[str, ...]
+    handoff_state: ScheduleHandoffState
 
 
 async def build_schedule_reconciliation(
@@ -141,13 +156,15 @@ async def build_schedule_reconciliation(
     matched_row_ids: set[str] = set()
     items: list[ScheduleOwnershipItem] = []
     for automation in status.managed_automations:
-        matches = tuple(row for row in rows if _matches_schedule(automation, row))
-        for row in matches:
-            matched_row_ids.add(row.id)
+        raw_matches = tuple(row for row in rows if _matches_schedule(automation, row))
+        resolved = _resolve_matches(raw_matches)
+        for row_id in resolved.matched_row_ids:
+            matched_row_ids.add(row_id)
         items.append(
             _item_for_managed_schedule(
                 automation,
-                matches=matches,
+                matches=resolved.matches,
+                handoff_state=resolved.handoff_state,
                 reconciliation_status=reconciliation_status,
                 controls_enabled=controls_enabled,
             )
@@ -189,6 +206,7 @@ def _item_for_managed_schedule(
     automation: ManagedAutomation,
     *,
     matches: tuple[_AutomationRowInfo, ...],
+    handoff_state: ScheduleHandoffState = "none",
     reconciliation_status: ScheduleReconciliationStatus,
     controls_enabled: bool,
 ) -> ScheduleOwnershipItem:
@@ -225,6 +243,7 @@ def _item_for_managed_schedule(
             ownership,
             controls_enabled,
             control_ready=matches[0].control_ready if len(matches) == 1 else True,
+            handoff_state=handoff_state,
         ),
     )
 
@@ -283,12 +302,65 @@ def _matches_schedule(automation: ManagedAutomation, row: _AutomationRowInfo) ->
     return bool(automation.key and automation.key in row.identity_keys)
 
 
+def _resolve_matches(matches: tuple[_AutomationRowInfo, ...]) -> _ScheduleMatchResolution:
+    markers = tuple(row for row in matches if row.is_adoption_marker)
+    targets = tuple(row for row in matches if not row.is_adoption_marker)
+    matched_ids = tuple(row.id for row in matches)
+    if len(markers) > 1:
+        return _ScheduleMatchResolution(
+            matches=matches,
+            matched_row_ids=matched_ids,
+            handoff_state="invalid",
+        )
+    if len(markers) == 1:
+        marker = markers[0]
+        if marker.handoff_state == "ready" and marker.handoff_target_id:
+            target = tuple(row for row in targets if row.id == marker.handoff_target_id)
+            if (
+                len(targets) == 1
+                and len(target) == 1
+                and _target_ready_for_marker(
+                    marker,
+                    target[0],
+                )
+            ):
+                return _ScheduleMatchResolution(
+                    matches=target,
+                    matched_row_ids=matched_ids,
+                    handoff_state="ready",
+                )
+            if targets:
+                return _ScheduleMatchResolution(
+                    matches=(marker, *targets),
+                    matched_row_ids=matched_ids,
+                    handoff_state="invalid",
+                )
+            return _ScheduleMatchResolution(
+                matches=(marker,),
+                matched_row_ids=matched_ids,
+                handoff_state="invalid",
+            )
+        return _ScheduleMatchResolution(
+            matches=(marker,),
+            matched_row_ids=matched_ids,
+            handoff_state="pending",
+        )
+    return _ScheduleMatchResolution(
+        matches=targets,
+        matched_row_ids=matched_ids,
+        handoff_state="none",
+    )
+
+
 def _row_info(row: dict[str, Any]) -> _AutomationRowInfo:
     kind = _string_or_none(row.get("kind")) or ""
     raw_name = _string_or_none(row.get("name")) or ""
     name = _safe_name(raw_name, fallback_kind=kind)
     description = _string_or_none(row.get("description")) or ""
     inputs = row.get("inputs") if isinstance(row.get("inputs"), dict) else {}
+    adoption = inputs.get("adoption") if isinstance(inputs.get("adoption"), dict) else {}
+    is_adoption_marker = kind == "managed_schedule_adoption"
+    handoff_state = _handoff_state(adoption) if is_adoption_marker else "none"
     searchable_text = " ".join(
         part
         for part in (
@@ -305,6 +377,8 @@ def _row_info(row: dict[str, Any]) -> _AutomationRowInfo:
     category = _category(searchable_text)
     return _AutomationRowInfo(
         id=row_id,
+        kind=kind,
+        kind_version=_kind_version(row.get("kind_version")),
         key=_slug(name) or row_id,
         name=name,
         scope=_scope(row.get("scope")),
@@ -313,13 +387,19 @@ def _row_info(row: dict[str, Any]) -> _AutomationRowInfo:
         category=category,
         schedule=schedule,
         enabled=not bool(row.get("paused", False)),
-        control_ready=not _is_pending_adoption(inputs),
+        control_ready=not is_adoption_marker,
+        is_adoption_marker=is_adoption_marker,
+        handoff_state=handoff_state,
+        handoff_target_id=_safe_identifier(adoption.get("handoff_target_automation_id")),
+        explicit_managed_key=_explicit_managed_key(inputs),
         managed_keys=_managed_keys(inputs),
         identity_keys=_identity_keys(kind, raw_name, description, name),
     )
 
 
 def _row_should_surface(row: _AutomationRowInfo) -> bool:
+    if row.is_adoption_marker:
+        return False
     return bool(row.source_keys or row.category != "automation")
 
 
@@ -328,8 +408,15 @@ def _detail(
     controls_enabled: bool,
     *,
     control_ready: bool = True,
+    handoff_state: ScheduleHandoffState = "none",
 ) -> str:
     if status == "matched":
+        if handoff_state == "ready":
+            if controls_enabled:
+                return "Adopted into Neura; schedule control can target the execution row."
+            return "Adopted into Neura; execution handoff is configured and controls are off."
+        if handoff_state == "invalid":
+            return "Adopted into Neura; execution handoff target needs review."
         if not control_ready:
             return "Adopted into Neura; execution handoff is pending."
         if controls_enabled:
@@ -338,6 +425,8 @@ def _detail(
     if status == "ambiguous":
         return "Multiple Neura automations matched; choose a specific automation before control."
     if status == "neura_only":
+        if handoff_state == "invalid":
+            return "Neura-owned schedule handoff target needs review."
         if not control_ready:
             return "Neura-owned schedule record is adopted; execution handoff is pending."
         if controls_enabled:
@@ -346,14 +435,30 @@ def _detail(
     return "Visible in schedule inventory; no Neura-owned automation matched."
 
 
-def _is_pending_adoption(inputs: dict[str, Any]) -> bool:
-    adoption = inputs.get("adoption")
-    if not isinstance(adoption, dict):
+def _handoff_state(adoption: dict[str, Any]) -> ScheduleHandoffState:
+    if str(adoption.get("status") or "").lower() != "adopted":
+        return "invalid"
+    state = str(adoption.get("execution_handoff") or "").lower()
+    if state == "ready":
+        return "ready"
+    if state == "pending":
+        return "pending"
+    return "invalid"
+
+
+def _target_ready_for_marker(marker: _AutomationRowInfo, target: _AutomationRowInfo) -> bool:
+    if target.is_adoption_marker:
         return False
-    return (
-        str(adoption.get("status") or "").lower() == "adopted"
-        and str(adoption.get("execution_handoff") or "").lower() == "pending"
-    )
+    if (
+        not marker.explicit_managed_key
+        or target.explicit_managed_key != marker.explicit_managed_key
+    ):
+        return False
+    if not target.schedule or target.schedule != marker.schedule:
+        return False
+    if marker.source_keys and not set(marker.source_keys).issubset(set(target.source_keys)):
+        return False
+    return (target.kind, target.kind_version) in KIND_REGISTRY
 
 
 def _public_neura_owned_key(row_id: str) -> str:
@@ -418,6 +523,11 @@ def _managed_keys(inputs: dict[str, Any]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(keys))
 
 
+def _explicit_managed_key(inputs: dict[str, Any]) -> str | None:
+    key = _slug(_string_or_none(inputs.get("managed_schedule_key")) or "")
+    return key or None
+
+
 def _identity_keys(*values: str) -> tuple[str, ...]:
     keys = [_slug(value) for value in values if value]
     return tuple(key for key in dict.fromkeys(keys) if key)
@@ -475,6 +585,14 @@ def _safe_identifier(value: Any) -> str | None:
     if rendered is None or not _SAFE_ID_RE.fullmatch(rendered):
         return None
     return rendered
+
+
+def _kind_version(value: Any) -> int:
+    try:
+        version = int(value or 1)
+    except (TypeError, ValueError):
+        return -1
+    return version
 
 
 def _scope(value: Any) -> Literal["organization", "user", "workspace"]:

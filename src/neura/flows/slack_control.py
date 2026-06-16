@@ -44,6 +44,11 @@ from neura.intelligence.schedule_adoption import (
     ScheduleAdoptionResult,
     execute_schedule_adoption,
 )
+from neura.intelligence.schedule_handoff import (
+    ScheduleHandoffRequest,
+    ScheduleHandoffResult,
+    execute_schedule_handoff,
+)
 from neura.intelligence.schedule_reconciliation import build_schedule_reconciliation
 from neura.intelligence.slack_control import (
     parse_admin_controls,
@@ -67,6 +72,7 @@ from neura.intelligence.slack_control import (
     render_review_queue_response,
     render_schedule_action_response,
     render_schedule_adoption_response,
+    render_schedule_handoff_response,
     render_schedule_reconciliation_response,
     render_source_refresh_all_response,
     render_source_refresh_response,
@@ -109,6 +115,7 @@ SlackControlIntent = Literal[
     "automations",
     "schedules",
     "schedule_adoption",
+    "schedule_handoff",
     "memory_query",
     "schedule_action",
     "source_refresh",
@@ -144,6 +151,13 @@ def parse_slack_control_command(text: str) -> SlackControlCommand | None:
         if schedule_action.action == "adopt":
             return SlackControlCommand(
                 "schedule_adoption",
+                raw_text,
+                action=schedule_action.action,
+                schedule_key=schedule_action.schedule_key,
+            )
+        if schedule_action.action == "handoff":
+            return SlackControlCommand(
+                "schedule_handoff",
                 raw_text,
                 action=schedule_action.action,
                 schedule_key=schedule_action.schedule_key,
@@ -479,6 +493,25 @@ class SlackControlFlow(FlowDefinition):
             )
             return FlowResult(True, response, time.monotonic() - start)
 
+        if command.intent == "schedule_handoff":
+            response, event_status = await _run_schedule_handoff_command(
+                command,
+                authorized_user=authorized_user,
+                context=context,
+                settings=settings,
+            )
+            await post_control_response(
+                response,
+                actor_user_id=authorized_user.user_id,
+                status=event_status,
+            )
+            logger.info(
+                "slack_control.schedule_handoff_executed",
+                channel=channel,
+                slack_user=payload.get("user"),
+            )
+            return FlowResult(True, response, time.monotonic() - start)
+
         if command.intent == "source_refresh":
             response = await _run_source_refresh_command(
                 command,
@@ -648,6 +681,11 @@ def _run_admin_controls_command(
             and settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED
             and settings.NEURA_SCHEDULE_ADOPTION_ENABLED
         ),
+        schedule_handoff_enabled=(
+            settings.AUTOMATIONS_ENABLED
+            and settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED
+            and settings.NEURA_SCHEDULE_HANDOFF_ENABLED
+        ),
         memory_credentials_enabled=settings.NEURA_MEMORY_CREDENTIALS_ENABLED,
     )
 
@@ -765,6 +803,41 @@ async def _run_schedule_adoption_command(
     return render_schedule_adoption_response(result)
 
 
+async def _run_schedule_handoff_command(
+    command: SlackControlCommand,
+    *,
+    authorized_user: AuthorizedSlackUser,
+    context: dict[str, Any],
+    settings: Settings,
+) -> tuple[str, Literal["responded", "denied", "failed", "unavailable"]]:
+    if not (
+        settings.AUTOMATIONS_ENABLED
+        and settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED
+        and settings.NEURA_SCHEDULE_HANDOFF_ENABLED
+    ):
+        result = ScheduleHandoffResult(
+            status="not_enabled",
+            control_key=str(command.schedule_key or ""),
+        )
+        return render_schedule_handoff_response(result), _control_event_status_for_result(
+            result.status,
+        )
+    if command.action != "handoff" or not command.schedule_key:
+        return "Schedule handoff command was not recognized.", "failed"
+    result = await execute_schedule_handoff(
+        settings=settings,
+        context=context,
+        request=ScheduleHandoffRequest(
+            schedule_key=command.schedule_key,
+            actor_user_id=authorized_user.user_id,
+            actor_role=authorized_user.role,
+        ),
+    )
+    return render_schedule_handoff_response(result), _control_event_status_for_result(
+        result.status,
+    )
+
+
 async def _run_source_refresh_command(
     command: SlackControlCommand,
     *,
@@ -845,7 +918,7 @@ async def _send_slash_command_response(respond: Any, response: str) -> bool:
 
 
 def _control_event_target(command: SlackControlCommand) -> tuple[str | None, str | None]:
-    if command.intent in {"schedule_action", "schedule_adoption"}:
+    if command.intent in {"schedule_action", "schedule_adoption", "schedule_handoff"}:
         return "schedule", command.schedule_key
     if command.intent == "source_refresh":
         return "source", command.source_key
@@ -858,6 +931,16 @@ def _control_event_target(command: SlackControlCommand) -> tuple[str | None, str
     if command.intent == "memory_query":
         return "memory_answer", None
     return None, None
+
+
+def _control_event_status_for_result(
+    result_status: str,
+) -> Literal["responded", "denied", "failed", "unavailable"]:
+    if result_status == "not_authorized":
+        return "denied"
+    if result_status in {"not_configured", "unavailable"}:
+        return "unavailable"
+    return "responded"
 
 
 async def _resolve_slack_user_email(slack_user_id: str) -> str | None:

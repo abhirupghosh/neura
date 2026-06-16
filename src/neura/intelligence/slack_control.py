@@ -15,6 +15,7 @@ from neura.intelligence.memory_query import MemoryQueryResult
 from neura.intelligence.reasoning_activity import ReasoningActivitySnapshot
 from neura.intelligence.review_queue import ReviewQueueSnapshot
 from neura.intelligence.schedule_adoption import ScheduleAdoptionResult
+from neura.intelligence.schedule_handoff import ScheduleHandoffResult
 from neura.intelligence.schedule_reconciliation import (
     ScheduleOwnershipItem,
     ScheduleReconciliationSnapshot,
@@ -37,7 +38,7 @@ from neura.intelligence.status import (
     SourceCoverage,
 )
 
-ScheduleActionCommand = Literal["run", "pause", "resume", "adopt"]
+ScheduleActionCommand = Literal["run", "pause", "resume", "adopt", "handoff"]
 SourceRefreshActionCommand = Literal["refresh", "sync"]
 MemoryCredentialActionCommand = Literal["status", "revoke"]
 ReviewActionCommand = Literal["complete", "dismiss"]
@@ -60,7 +61,7 @@ ControlCommand = Literal[
 _MENTION_RE = re.compile(r"^<@[A-Z0-9]+>\s*")
 _MEMORY_QUERY_RE = re.compile(r"^(?:ask\s+memory|memory)\s*:\s*(?P<question>.+)$", re.I | re.S)
 _SCHEDULE_ACTION_RE = re.compile(
-    r"^(?P<action>run|pause|resume|adopt)\s+schedule\s*:\s*"
+    r"^(?P<action>run|pause|resume|adopt|handoff)\s+schedule\s*:\s*"
     r"(?P<schedule_key>[A-Za-z0-9][A-Za-z0-9_-]{0,127})$",
     re.I,
 )
@@ -98,6 +99,7 @@ _PUBLIC_HELP_HIDDEN_COMMANDS = frozenset(
         "pause schedule:<key>",
         "resume schedule:<key>",
         "adopt schedule:<key>",
+        "handoff schedule:<key>",
         "complete review:<item-id>",
         "dismiss review:<item-id>",
     }
@@ -254,7 +256,7 @@ def parse_schedule_action(text: str) -> ParsedScheduleAction | None:
     if not match:
         return None
     action = match.group("action").lower()
-    if action not in {"run", "pause", "resume", "adopt"}:
+    if action not in {"run", "pause", "resume", "adopt", "handoff"}:
         return None
     return ParsedScheduleAction(
         action=cast(ScheduleActionCommand, action),
@@ -678,6 +680,39 @@ def render_schedule_adoption_response(result: ScheduleAdoptionResult) -> str:
         lines.append("- Schedule timing is not yet supported for Neura adoption.")
     else:
         lines.append("- Schedule adoption is temporarily unavailable.")
+    lines.extend(
+        [
+            "",
+            "- Output is control metadata only; schedule internals, inputs, prompts, "
+            "commands, paths, automation ids, and secrets stay hidden.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def render_schedule_handoff_response(result: ScheduleHandoffResult) -> str:
+    lines = ["*Neura schedule handoff*"]
+    if result.status == "configured":
+        lines.append("- Schedule handoff is configured in Neura.")
+        lines.append("- Schedule control will target the validated execution row.")
+    elif result.status == "already_configured":
+        lines.append("- Schedule handoff is already configured in Neura.")
+    elif result.status == "not_enabled":
+        lines.append("- Schedule handoff controls are not enabled in this environment.")
+    elif result.status == "not_configured":
+        lines.append("- Schedule handoff controls are not configured in this environment.")
+    elif result.status == "not_found":
+        lines.append("- Adopted schedule record was not found.")
+    elif result.status == "not_authorized":
+        lines.append("- You are not authorized to configure schedule handoff.")
+    elif result.status == "target_not_found":
+        lines.append("- Matching Neura execution row was not found.")
+    elif result.status == "ambiguous":
+        lines.append(
+            "- Schedule key matched multiple rows; review schedule ownership before retrying."
+        )
+    else:
+        lines.append("- Schedule handoff is temporarily unavailable.")
     lines.extend(
         [
             "",
@@ -1168,6 +1203,7 @@ def render_admin_controls_response(
     automation_control_enabled: bool,
     schedule_control_enabled: bool,
     schedule_adoption_enabled: bool,
+    schedule_handoff_enabled: bool,
     memory_credentials_enabled: bool,
 ) -> str:
     """Render the admin-only Slack command inventory without runtime details."""
@@ -1177,6 +1213,7 @@ def render_admin_controls_response(
         f"- Source refresh: {_flag_label(source_refresh_enabled)}",
         f"- Schedule control: {_flag_label(schedule_control_enabled)}",
         f"- Schedule adoption: {_flag_label(schedule_adoption_enabled)}",
+        f"- Schedule handoff: {_flag_label(schedule_handoff_enabled)}",
         f"- Memory credential control: {_flag_label(memory_credentials_enabled)}",
         "",
         "*Commands*",
@@ -1202,9 +1239,11 @@ def render_admin_controls_response(
         )
     if schedule_adoption_enabled:
         lines.append("- `adopt schedule:<schedule-key>`")
+    if schedule_handoff_enabled:
+        lines.append("- `handoff schedule:<schedule-key>`")
     if memory_credentials_enabled:
         lines.extend(["- `memory credentials`", "- `revoke memory credentials`"])
-    if len(lines) == 7:
+    if len(lines) == 8:
         lines.append("- No admin control commands are enabled in this environment.")
     lines.extend(
         [

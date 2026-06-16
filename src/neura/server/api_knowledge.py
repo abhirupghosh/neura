@@ -49,6 +49,11 @@ from neura.intelligence.schedule_adoption import (
     ScheduleAdoptionResult,
     execute_schedule_adoption,
 )
+from neura.intelligence.schedule_handoff import (
+    ScheduleHandoffRequest,
+    ScheduleHandoffResult,
+    execute_schedule_handoff,
+)
 from neura.intelligence.schedule_reconciliation import (
     ScheduleNextReview,
     ScheduleReconciliationSnapshot,
@@ -327,6 +332,23 @@ class ScheduleAdoptionResponse(BaseModel):
     action: Literal["adopt"] = "adopt"
     control_key: str | None = None
     adopted: bool
+
+
+class ScheduleHandoffResponse(BaseModel):
+    status: Literal[
+        "configured",
+        "already_configured",
+        "not_enabled",
+        "not_configured",
+        "not_found",
+        "not_authorized",
+        "target_not_found",
+        "ambiguous",
+        "unavailable",
+    ]
+    action: Literal["handoff"] = "handoff"
+    control_key: str | None = None
+    configured: bool
 
 
 class ScheduleOwnershipItemResponse(BaseModel):
@@ -728,6 +750,50 @@ async def adopt_knowledge_schedule(
         status=_control_event_status(result.status),
     )
     return _schedule_adoption_response(result, control_key=control_key)
+
+
+@knowledge_router.post(
+    "/schedules/{schedule_key}/handoff",
+    response_model=ScheduleHandoffResponse,
+)
+async def handoff_knowledge_schedule(
+    schedule_key: str,
+    request: Request,
+) -> ScheduleHandoffResponse:
+    """Mark an adopted schedule ready for its real Neura execution row."""
+
+    settings = get_settings()
+    if not settings.NEURA_INTELLIGENCE_ENABLED:
+        raise HTTPException(status_code=503, detail="Schedule handoff is disabled")
+    if not (
+        settings.AUTOMATIONS_ENABLED
+        and settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED
+        and settings.NEURA_SCHEDULE_HANDOFF_ENABLED
+    ):
+        raise HTTPException(status_code=503, detail="Schedule handoff controls are disabled")
+
+    user_id = get_current_user_id(request)
+    control_key = _schedule_control_key(schedule_key)
+    ctx = getattr(request.app.state, "ctx", None)
+    result = await execute_schedule_handoff(
+        settings=settings,
+        context=ctx,
+        request=ScheduleHandoffRequest(
+            schedule_key=schedule_key,
+            actor_user_id=user_id,
+            actor_role=_current_user_role(request),
+        ),
+    )
+    await _record_web_control_event(
+        request,
+        actor_user_id=user_id,
+        intent="schedule_handoff",
+        action="handoff",
+        target_kind="schedule",
+        target_ref=control_key,
+        status=_control_event_status(result.status),
+    )
+    return _schedule_handoff_response(result, control_key=control_key)
 
 
 @knowledge_router.post(
@@ -1408,6 +1474,18 @@ def _schedule_adoption_response(
         status=result.status,
         control_key=control_key or result.control_key,
         adopted=result.adopted,
+    )
+
+
+def _schedule_handoff_response(
+    result: ScheduleHandoffResult,
+    *,
+    control_key: str | None = None,
+) -> ScheduleHandoffResponse:
+    return ScheduleHandoffResponse(
+        status=result.status,
+        control_key=control_key or result.control_key,
+        configured=result.configured,
     )
 
 

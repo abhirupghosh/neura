@@ -985,6 +985,609 @@ def test_knowledge_schedule_adoption_creates_paused_row_with_provenance(
         assert term not in direct_control.text
 
 
+def test_knowledge_schedule_handoff_default_off_without_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    class FakeScheduleHandoffAutomationRepo:
+        def __init__(self) -> None:
+            self.list_calls: list[dict[str, object]] = []
+
+        async def list(self, **kwargs: object) -> list[dict[str, object]]:
+            self.list_calls.append(dict(kwargs))
+            return []
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "notion-meeting-autofill",
+                        "schedule_display": "0 8 * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SCHEDULE_RECONCILIATION_ENABLED", "true")
+    monkeypatch.delenv("NEURA_SCHEDULE_HANDOFF_ENABLED", raising=False)
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    get_settings.cache_clear()
+    automation_repo = FakeScheduleHandoffAutomationRepo()
+
+    response = _client(SimpleNamespace(automation_repo=automation_repo)).post(
+        "/api/knowledge/schedules/notion-meeting-autofill/handoff",
+        headers=_signed_auth_headers("admin-1", role="admin"),
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Schedule handoff controls are disabled"}
+    assert automation_repo.list_calls == []
+
+
+def test_knowledge_schedule_handoff_requires_admin_without_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    class FakeScheduleHandoffAutomationRepo:
+        def __init__(self) -> None:
+            self.list_calls: list[dict[str, object]] = []
+            self.update_calls: list[tuple[str, dict[str, object]]] = []
+
+        async def list(self, **kwargs: object) -> list[dict[str, object]]:
+            self.list_calls.append(dict(kwargs))
+            return []
+
+        async def update(self, automation_id: str, **fields: object) -> dict[str, object] | None:
+            self.update_calls.append((automation_id, dict(fields)))
+            return None
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "notion-meeting-autofill",
+                        "schedule_display": "0 8 * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SCHEDULE_RECONCILIATION_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SCHEDULE_HANDOFF_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    get_settings.cache_clear()
+    automation_repo = FakeScheduleHandoffAutomationRepo()
+    control_repo = FakeControlEventRepo()
+
+    response = _client(
+        SimpleNamespace(
+            automation_repo=automation_repo,
+            slack_control_event_repo=control_repo,
+        )
+    ).post(
+        "/api/knowledge/schedules/notion-meeting-autofill/handoff",
+        headers=_signed_auth_headers("member-1", role="member"),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "not_authorized",
+        "action": "handoff",
+        "control_key": "notion-meeting-autofill",
+        "configured": False,
+    }
+    assert automation_repo.list_calls == []
+    assert automation_repo.update_calls == []
+    assert control_repo.events == [
+        {
+            "actor_user_id": "member-1",
+            "intent": "schedule_handoff",
+            "action": "handoff",
+            "target_kind": "schedule",
+            "target_ref": "notion-meeting-autofill",
+            "status": "denied",
+            "surface": "web",
+        }
+    ]
+
+
+def test_knowledge_schedule_handoff_configures_target_and_enables_control(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    class FakeScheduleHandoffAutomationRepo:
+        def __init__(self, rows: list[dict[str, object]]) -> None:
+            self.rows = rows
+            self.list_calls: list[dict[str, object]] = []
+            self.get_calls: list[str] = []
+            self.update_calls: list[tuple[str, dict[str, object]]] = []
+
+        async def list(self, **kwargs: object) -> list[dict[str, object]]:
+            self.list_calls.append(dict(kwargs))
+            return [dict(row) for row in self.rows]
+
+        async def get(self, automation_id: str) -> dict[str, object] | None:
+            self.get_calls.append(automation_id)
+            for row in self.rows:
+                if row.get("id") == automation_id:
+                    return dict(row)
+            return None
+
+        async def update(self, automation_id: str, **fields: object) -> dict[str, object] | None:
+            self.update_calls.append((automation_id, dict(fields)))
+            for index, row in enumerate(self.rows):
+                if row.get("id") == automation_id:
+                    self.rows[index] = {**row, **fields}
+                    return dict(self.rows[index])
+            return None
+
+    class FakeAutomationRunRepo:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        async def create(
+            self,
+            *,
+            automation_id: str,
+            scheduled_for: datetime,
+            inputs_resolved: dict,
+        ) -> dict[str, str]:
+            self.calls.append(
+                {
+                    "automation_id": automation_id,
+                    "scheduled_for": scheduled_for,
+                    "inputs_resolved": inputs_resolved,
+                }
+            )
+            return {"id": "run-notion-target"}
+
+    class FakeQueueManager:
+        def __init__(self) -> None:
+            self.run_ids: list[str] = []
+
+        async def enqueue_automation_run(self, run_id: str) -> None:
+            self.run_ids.append(run_id)
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "notion-meeting-autofill",
+                        "schedule_display": "0 8 * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SCHEDULE_RECONCILIATION_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SCHEDULE_HANDOFF_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_AUTOMATION_CONTROL_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    get_settings.cache_clear()
+    automation_repo = FakeScheduleHandoffAutomationRepo(
+        [
+            {
+                "id": "adopted-marker",
+                "scope": "org",
+                "owner_user_id": "admin-1",
+                "kind": "managed_schedule_adoption",
+                "name": "Notion meeting autofill",
+                "schedule_cron": "0 8 * * *",
+                "paused": True,
+                "inputs": {
+                    "managed_schedule_key": "notion-meeting-autofill",
+                    "source_keys": ["notion"],
+                    "adoption": {"status": "adopted", "execution_handoff": "pending"},
+                },
+            },
+            {
+                "id": "auto-neura-notion-target",
+                "scope": "org",
+                "owner_user_id": "other-user",
+                "kind": "notion_daily_digest",
+                "kind_version": 1,
+                "name": "Notion meeting autofill",
+                "schedule_cron": "0 8 * * *",
+                "paused": False,
+                "inputs": {
+                    "managed_schedule_key": "notion-meeting-autofill",
+                    "source_key": "notion",
+                    "prompt": "Hermes Gbrain TOKEN must-not-surface",
+                    "workdir": "/home/abhirup/private",
+                },
+            },
+        ]
+    )
+    run_repo = FakeAutomationRunRepo()
+    queue_manager = FakeQueueManager()
+    control_repo = FakeControlEventRepo()
+    ctx = SimpleNamespace(
+        automation_repo=automation_repo,
+        automation_run_repo=run_repo,
+        queue_manager=queue_manager,
+        slack_control_event_repo=control_repo,
+    )
+
+    response = _client(ctx).post(
+        "/api/knowledge/schedules/notion-meeting-autofill/handoff",
+        headers=_signed_auth_headers("admin-1", role="admin"),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "configured",
+        "action": "handoff",
+        "control_key": "notion-meeting-autofill",
+        "configured": True,
+    }
+    assert automation_repo.list_calls[0] == {
+        "scope": "org",
+        "owner_user_id": None,
+        "paused": None,
+    }
+    assert len(automation_repo.update_calls) == 1
+    updated_id, updated_fields = automation_repo.update_calls[0]
+    assert updated_id == "adopted-marker"
+    adoption = updated_fields["inputs"]["adoption"]
+    assert adoption["status"] == "adopted"
+    assert adoption["execution_handoff"] == "ready"
+    assert adoption["handoff_target_automation_id"] == "auto-neura-notion-target"
+    assert adoption["handoff_configured_by_user_id"] == "admin-1"
+    assert adoption["handoff_policy"] == "single_target_same_schedule_key"
+
+    schedules_response = _client(ctx).get(
+        "/api/knowledge/schedules",
+        headers=AUTH_HEADER,
+    )
+
+    assert schedules_response.status_code == 200
+    item = schedules_response.json()["items"][0]
+    assert item["key"] == "notion-meeting-autofill"
+    assert item["ownership_status"] == "matched"
+    assert item["authority_status"] == "neura_controlled"
+    assert item["control_status"] == "controllable"
+    assert item["control_key"] == "notion-meeting-autofill"
+    assert item["automation_match_count"] == 1
+
+    direct_control = _client(ctx).post(
+        "/api/knowledge/schedules/notion-meeting-autofill/control",
+        headers=_signed_auth_headers("admin-1", role="admin"),
+        json={"action": "run"},
+    )
+
+    assert direct_control.status_code == 200
+    assert direct_control.json() == {
+        "status": "queued",
+        "action": "run",
+        "control_key": "notion-meeting-autofill",
+        "enqueued": True,
+    }
+    assert automation_repo.get_calls == ["auto-neura-notion-target"]
+    assert run_repo.calls[0]["automation_id"] == "auto-neura-notion-target"
+    assert queue_manager.run_ids == ["run-notion-target"]
+    assert control_repo.events == [
+        {
+            "actor_user_id": "admin-1",
+            "intent": "schedule_handoff",
+            "action": "handoff",
+            "target_kind": "schedule",
+            "target_ref": "notion-meeting-autofill",
+            "status": "responded",
+            "surface": "web",
+        },
+        {
+            "actor_user_id": "admin-1",
+            "intent": "schedule_action",
+            "action": "run",
+            "target_kind": "schedule",
+            "target_ref": "notion-meeting-autofill",
+            "status": "responded",
+            "surface": "web",
+        },
+    ]
+    forbidden = (
+        "auto-neura-notion-target",
+        "adopted-marker",
+        "managed_schedule_adoption",
+        "Hermes",
+        "Gbrain",
+        "TOKEN",
+        "/home/abhirup",
+    )
+    for term in forbidden:
+        assert term not in response.text
+        assert term not in schedules_response.text
+        assert term not in direct_control.text
+
+
+def test_knowledge_schedule_handoff_rejects_missing_valid_target_without_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    class FakeScheduleHandoffAutomationRepo:
+        def __init__(self, rows: list[dict[str, object]]) -> None:
+            self.rows = rows
+            self.update_calls: list[tuple[str, dict[str, object]]] = []
+
+        async def list(self, **_kwargs: object) -> list[dict[str, object]]:
+            return [dict(row) for row in self.rows]
+
+        async def update(self, automation_id: str, **fields: object) -> dict[str, object] | None:
+            self.update_calls.append((automation_id, dict(fields)))
+            return None
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "notion-meeting-autofill",
+                        "schedule_display": "0 8 * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SCHEDULE_RECONCILIATION_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SCHEDULE_HANDOFF_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    get_settings.cache_clear()
+    automation_repo = FakeScheduleHandoffAutomationRepo(
+        [
+            {
+                "id": "adopted-marker",
+                "scope": "org",
+                "kind": "managed_schedule_adoption",
+                "name": "Notion meeting autofill",
+                "schedule_cron": "0 8 * * *",
+                "paused": True,
+                "inputs": {
+                    "managed_schedule_key": "notion-meeting-autofill",
+                    "source_keys": ["notion"],
+                    "adoption": {"status": "adopted", "execution_handoff": "pending"},
+                },
+            },
+            {
+                "id": "helper-row",
+                "scope": "org",
+                "kind": "notion_daily_digest",
+                "kind_version": 1,
+                "name": "Helper row",
+                "schedule_cron": "0 8 * * *",
+                "paused": False,
+                "inputs": {
+                    "schedule_key": "notion-meeting-autofill",
+                    "source_key": "notion",
+                },
+            },
+        ]
+    )
+
+    response = _client(SimpleNamespace(automation_repo=automation_repo)).post(
+        "/api/knowledge/schedules/notion-meeting-autofill/handoff",
+        headers=_signed_auth_headers("admin-1", role="admin"),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "target_not_found",
+        "action": "handoff",
+        "control_key": "notion-meeting-autofill",
+        "configured": False,
+    }
+    assert automation_repo.update_calls == []
+
+
+def test_knowledge_schedule_handoff_rejects_duplicate_targets_without_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    class FakeScheduleHandoffAutomationRepo:
+        def __init__(self, rows: list[dict[str, object]]) -> None:
+            self.rows = rows
+            self.update_calls: list[tuple[str, dict[str, object]]] = []
+
+        async def list(self, **_kwargs: object) -> list[dict[str, object]]:
+            return [dict(row) for row in self.rows]
+
+        async def update(self, automation_id: str, **fields: object) -> dict[str, object] | None:
+            self.update_calls.append((automation_id, dict(fields)))
+            return None
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "notion-meeting-autofill",
+                        "schedule_display": "0 8 * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SCHEDULE_RECONCILIATION_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SCHEDULE_HANDOFF_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    get_settings.cache_clear()
+    valid_target = {
+        "scope": "org",
+        "owner_user_id": "other-user",
+        "kind": "notion_daily_digest",
+        "kind_version": 1,
+        "name": "Notion meeting autofill",
+        "schedule_cron": "0 8 * * *",
+        "paused": False,
+        "inputs": {
+            "managed_schedule_key": "notion-meeting-autofill",
+            "source_key": "notion",
+        },
+    }
+    automation_repo = FakeScheduleHandoffAutomationRepo(
+        [
+            {
+                "id": "adopted-marker",
+                "scope": "org",
+                "kind": "managed_schedule_adoption",
+                "name": "Notion meeting autofill",
+                "schedule_cron": "0 8 * * *",
+                "paused": True,
+                "inputs": {
+                    "managed_schedule_key": "notion-meeting-autofill",
+                    "source_keys": ["notion"],
+                    "adoption": {"status": "adopted", "execution_handoff": "pending"},
+                },
+            },
+            {"id": "target-one", **valid_target},
+            {"id": "target-two", **valid_target},
+        ]
+    )
+
+    response = _client(SimpleNamespace(automation_repo=automation_repo)).post(
+        "/api/knowledge/schedules/notion-meeting-autofill/handoff",
+        headers=_signed_auth_headers("admin-1", role="admin"),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ambiguous",
+        "action": "handoff",
+        "control_key": "notion-meeting-autofill",
+        "configured": False,
+    }
+    assert automation_repo.update_calls == []
+
+
+def test_knowledge_schedule_reconciliation_blocks_stale_handoff_target(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    class FakeScheduleHandoffAutomationRepo:
+        def __init__(self, rows: list[dict[str, object]]) -> None:
+            self.rows = rows
+            self.get_calls: list[str] = []
+
+        async def list(self, **_kwargs: object) -> list[dict[str, object]]:
+            return [dict(row) for row in self.rows]
+
+        async def get(self, automation_id: str) -> dict[str, object] | None:
+            self.get_calls.append(automation_id)
+            return None
+
+    manifest_path = tmp_path / "jobs.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "notion-meeting-autofill",
+                        "schedule_display": "0 8 * * *",
+                        "enabled": True,
+                        "state": "scheduled",
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SCHEDULE_RECONCILIATION_ENABLED", "true")
+    monkeypatch.setenv("AUTOMATIONS_ENABLED", "true")
+    monkeypatch.setenv("NEURA_SLACK_AUTOMATION_CONTROL_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH", str(manifest_path))
+    get_settings.cache_clear()
+    automation_repo = FakeScheduleHandoffAutomationRepo(
+        [
+            {
+                "id": "adopted-marker",
+                "scope": "org",
+                "kind": "managed_schedule_adoption",
+                "name": "Notion meeting autofill",
+                "schedule_cron": "0 8 * * *",
+                "paused": True,
+                "inputs": {
+                    "managed_schedule_key": "notion-meeting-autofill",
+                    "source_keys": ["notion"],
+                    "adoption": {
+                        "status": "adopted",
+                        "execution_handoff": "ready",
+                        "handoff_target_automation_id": "stale-target",
+                    },
+                },
+            },
+            {
+                "id": "stale-target",
+                "scope": "org",
+                "owner_user_id": "other-user",
+                "kind": "notion_daily_digest",
+                "kind_version": 1,
+                "name": "Notion meeting autofill",
+                "schedule_cron": "30 8 * * *",
+                "paused": False,
+                "inputs": {
+                    "managed_schedule_key": "notion-meeting-autofill",
+                    "source_key": "notion",
+                },
+            },
+        ]
+    )
+    ctx = SimpleNamespace(automation_repo=automation_repo)
+
+    schedules_response = _client(ctx).get(
+        "/api/knowledge/schedules",
+        headers=AUTH_HEADER,
+    )
+
+    assert schedules_response.status_code == 200
+    item = schedules_response.json()["items"][0]
+    assert item["key"] == "notion-meeting-autofill"
+    assert item["control_status"] == "ambiguous"
+    assert item["control_key"] is None
+    assert item["automation_match_count"] == 2
+
+    direct_control = _client(ctx).post(
+        "/api/knowledge/schedules/notion-meeting-autofill/control",
+        headers=_signed_auth_headers("admin-1", role="admin"),
+        json={"action": "run"},
+    )
+
+    assert direct_control.status_code == 200
+    assert direct_control.json() == {
+        "status": "not_found",
+        "action": "run",
+        "control_key": "notion-meeting-autofill",
+        "enqueued": None,
+    }
+    assert automation_repo.get_calls == []
+
+
 def test_knowledge_schedule_adoption_rejects_unsupported_schedule_without_mutation(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
