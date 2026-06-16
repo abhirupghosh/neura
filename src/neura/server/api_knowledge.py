@@ -640,46 +640,6 @@ async def refresh_all_knowledge_sources(request: Request) -> SourceRefreshAllRes
 
 
 @knowledge_router.post(
-    "/automations/{automation_id}/control",
-    response_model=AutomationControlResponse,
-)
-async def control_knowledge_automation(
-    automation_id: str,
-    body: AutomationControlRequestBody,
-    request: Request,
-) -> AutomationControlResponse:
-    """Run a visible Neura automation without exposing internals."""
-
-    settings = get_settings()
-    if not settings.NEURA_INTELLIGENCE_ENABLED:
-        raise HTTPException(status_code=503, detail="Automation control is disabled")
-    if not (settings.AUTOMATIONS_ENABLED and settings.NEURA_SLACK_AUTOMATION_CONTROL_ENABLED):
-        raise HTTPException(status_code=503, detail="Automation controls are disabled")
-
-    user_id = get_current_user_id(request)
-    ctx = getattr(request.app.state, "ctx", None)
-    result = await execute_automation_control(
-        context=ctx,
-        request=AutomationControlRequest(
-            action=body.action,
-            automation_id=automation_id,
-            actor_user_id=user_id,
-            actor_role=_current_user_role(request),
-        ),
-    )
-    await _record_web_control_event(
-        request,
-        actor_user_id=user_id,
-        intent="automation_action",
-        action=body.action,
-        target_kind="automation",
-        target_ref=automation_id,
-        status=_control_event_status(result.status),
-    )
-    return _automation_control_response(result)
-
-
-@knowledge_router.post(
     "/schedules/{schedule_key}/control",
     response_model=AutomationControlResponse,
 )

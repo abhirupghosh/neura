@@ -36,7 +36,6 @@ from neura.intelligence.status import (
     SourceCoverage,
 )
 
-AutomationActionCommand = Literal["run", "pause", "resume"]
 ScheduleActionCommand = Literal["run", "pause", "resume"]
 SourceRefreshActionCommand = Literal["refresh", "sync"]
 MemoryCredentialActionCommand = Literal["status", "revoke"]
@@ -59,11 +58,6 @@ ControlCommand = Literal[
 
 _MENTION_RE = re.compile(r"^<@[A-Z0-9]+>\s*")
 _MEMORY_QUERY_RE = re.compile(r"^(?:ask\s+memory|memory)\s*:\s*(?P<question>.+)$", re.I | re.S)
-_AUTOMATION_ACTION_RE = re.compile(
-    r"^(?P<action>run|pause|resume)\s+automation\s*:\s*"
-    r"(?P<automation_id>[A-Za-z0-9][A-Za-z0-9:_-]{0,127})$",
-    re.I,
-)
 _SCHEDULE_ACTION_RE = re.compile(
     r"^(?P<action>run|pause|resume)\s+schedule\s*:\s*"
     r"(?P<schedule_key>[A-Za-z0-9][A-Za-z0-9_-]{0,127})$",
@@ -99,12 +93,9 @@ _PUBLIC_HELP_HIDDEN_COMMANDS = frozenset(
     {
         "refresh source:<key>",
         "refresh sources",
-        "run automation:<id>",
         "run schedule:<key>",
         "pause schedule:<key>",
         "resume schedule:<key>",
-        "pause automation:<id>",
-        "resume automation:<id>",
         "complete review:<item-id>",
         "dismiss review:<item-id>",
     }
@@ -177,14 +168,6 @@ class ParsedMemoryQuery:
 
 
 @dataclass(frozen=True)
-class ParsedAutomationAction:
-    """A strict Slack automation action parsed before chat fallback."""
-
-    action: AutomationActionCommand
-    automation_id: str
-
-
-@dataclass(frozen=True)
 class ParsedScheduleAction:
     """A strict Slack schedule action parsed before chat fallback."""
 
@@ -251,27 +234,6 @@ def parse_memory_query(text: str) -> ParsedMemoryQuery | None:
         return None
     question = re.sub(r"\s+", " ", match.group("question").strip())
     return ParsedMemoryQuery(question=question) if question else None
-
-
-def parse_automation_action(text: str) -> ParsedAutomationAction | None:
-    """Parse exact automation action commands without capturing free-form chat."""
-
-    cleaned = _clean_command_text(text)
-    if cleaned.startswith("/"):
-        cleaned = cleaned[1:].strip()
-    if cleaned.lower().startswith("neura "):
-        cleaned = cleaned[6:].strip()
-    cleaned = re.sub(r"\s+", " ", cleaned)
-    match = _AUTOMATION_ACTION_RE.fullmatch(cleaned)
-    if not match:
-        return None
-    action = match.group("action").lower()
-    if action not in {"run", "pause", "resume"}:
-        return None
-    return ParsedAutomationAction(
-        action=cast(AutomationActionCommand, action),
-        automation_id=match.group("automation_id"),
-    )
 
 
 def parse_schedule_action(text: str) -> ParsedScheduleAction | None:
@@ -665,32 +627,6 @@ def render_review_action_response(*, status: str) -> str:
     return "\n".join(lines)
 
 
-def render_automation_action_response(result: AutomationControlResult) -> str:
-    lines = ["*Neura automation control*"]
-    if result.status == "queued":
-        run_state = "queued" if result.enqueued else "created but not queued"
-        lines.append(f"- Automation run {run_state}.")
-    elif result.status == "updated":
-        action = "paused" if result.action == "pause" else "resumed"
-        lines.append(f"- Automation {action}.")
-    elif result.status == "not_configured":
-        lines.append("- Automation controls are not configured in this environment.")
-    elif result.status == "not_found":
-        lines.append("- Automation not found.")
-    elif result.status == "not_authorized":
-        lines.append("- You are not authorized to control that automation.")
-    else:
-        lines.append("- Automation control is temporarily unavailable.")
-    lines.extend(
-        [
-            "",
-            "- Output is control metadata only; inputs, prompts, commands, paths, "
-            "and secrets stay hidden.",
-        ]
-    )
-    return "\n".join(lines)
-
-
 def render_schedule_action_response(result: AutomationControlResult) -> str:
     lines = ["*Neura schedule control*"]
     if result.status == "queued":
@@ -732,7 +668,7 @@ def render_source_refresh_response(result: SourceRefreshResult) -> str:
     elif result.status == "ambiguous":
         lines.append(
             f"- More than one {source_label} refresh automation matched; "
-            "use automation control for a specific run."
+            "tighten the Neura schedule/source mapping before retrying."
         )
     else:
         lines.append("- Source refresh is temporarily unavailable.")
@@ -1112,7 +1048,6 @@ def render_admin_controls_response(
     lines = [
         "*Neura admin controls*",
         f"- Source refresh: {_flag_label(source_refresh_enabled)}",
-        f"- Automation control: {_flag_label(automation_control_enabled)}",
         f"- Schedule control: {_flag_label(schedule_control_enabled)}",
         f"- Memory credential control: {_flag_label(memory_credentials_enabled)}",
         "",
@@ -1129,13 +1064,6 @@ def render_admin_controls_response(
                 "- `refresh sources`",
             ]
         )
-    if automation_control_enabled:
-        lines.extend(
-            [
-                "- `run automation:<automation-id>`",
-                "- `pause automation:<automation-id>` / `resume automation:<automation-id>`",
-            ]
-        )
     if schedule_control_enabled:
         lines.extend(
             [
@@ -1146,7 +1074,7 @@ def render_admin_controls_response(
         )
     if memory_credentials_enabled:
         lines.extend(["- `memory credentials`", "- `revoke memory credentials`"])
-    if len(lines) == 7:
+    if len(lines) == 6:
         lines.append("- No admin control commands are enabled in this environment.")
     lines.extend(
         [

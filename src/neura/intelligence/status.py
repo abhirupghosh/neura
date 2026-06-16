@@ -1064,10 +1064,6 @@ def _commands() -> tuple[IntelligenceCommand, ...]:
             description="Queue all configured source refreshes when controls are enabled.",
         ),
         IntelligenceCommand(
-            name="run automation:<id>",
-            description="Queue a visible Neura automation now when controls are enabled.",
-        ),
-        IntelligenceCommand(
             name="run schedule:<key>",
             description="Queue a controllable Neura schedule by its safe schedule key.",
         ),
@@ -1078,14 +1074,6 @@ def _commands() -> tuple[IntelligenceCommand, ...]:
         IntelligenceCommand(
             name="resume schedule:<key>",
             description="Resume a controllable Neura schedule by its safe schedule key.",
-        ),
-        IntelligenceCommand(
-            name="pause automation:<id>",
-            description="Pause a Neura automation you are allowed to edit.",
-        ),
-        IntelligenceCommand(
-            name="resume automation:<id>",
-            description="Resume a Neura automation you are allowed to edit.",
         ),
         IntelligenceCommand(name="help", description="Show available Neura control commands."),
     )

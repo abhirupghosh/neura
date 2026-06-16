@@ -40,7 +40,6 @@ from neura.intelligence.review_queue import build_review_queue_snapshot
 from neura.intelligence.schedule_reconciliation import build_schedule_reconciliation
 from neura.intelligence.slack_control import (
     parse_admin_controls,
-    parse_automation_action,
     parse_control_command,
     parse_memory_credential_action,
     parse_memory_query,
@@ -50,7 +49,6 @@ from neura.intelligence.slack_control import (
     parse_source_refresh_all,
     render_activity_response,
     render_admin_controls_response,
-    render_automation_action_response,
     render_brief_activity_response,
     render_control_response,
     render_conversation_activity_response,
@@ -97,7 +95,6 @@ SlackControlIntent = Literal[
     "automations",
     "schedules",
     "memory_query",
-    "automation_action",
     "schedule_action",
     "source_refresh",
     "source_refresh_all",
@@ -112,7 +109,6 @@ class SlackControlCommand:
     raw_text: str
     question: str | None = None
     action: str | None = None
-    automation_id: str | None = None
     schedule_key: str | None = None
     source_key: str | None = None
     review_item_id: str | None = None
@@ -128,14 +124,6 @@ def parse_slack_control_command(text: str) -> SlackControlCommand | None:
     memory_query = parse_memory_query(raw_text)
     if memory_query is not None:
         return SlackControlCommand("memory_query", raw_text, memory_query.question)
-    automation_action = parse_automation_action(raw_text)
-    if automation_action is not None:
-        return SlackControlCommand(
-            "automation_action",
-            raw_text,
-            action=automation_action.action,
-            automation_id=automation_action.automation_id,
-        )
     schedule_action = parse_schedule_action(raw_text)
     if schedule_action is not None:
         return SlackControlCommand(
@@ -428,21 +416,6 @@ class SlackControlFlow(FlowDefinition):
             )
             return FlowResult(True, response, time.monotonic() - start)
 
-        if command.intent == "automation_action":
-            response = await _run_automation_action_command(
-                command,
-                authorized_user=authorized_user,
-                context=context,
-                settings=settings,
-            )
-            await post_control_response(response, actor_user_id=authorized_user.user_id)
-            logger.info(
-                "slack_control.automation_action_executed",
-                channel=channel,
-                slack_user=payload.get("user"),
-            )
-            return FlowResult(True, response, time.monotonic() - start)
-
         if command.intent == "schedule_action":
             response = await _run_schedule_action_command(
                 command,
@@ -670,29 +643,6 @@ async def _run_memory_credentials_command(
     )
 
 
-async def _run_automation_action_command(
-    command: SlackControlCommand,
-    *,
-    authorized_user: AuthorizedSlackUser,
-    context: dict[str, Any],
-    settings: Settings,
-) -> str:
-    if not (settings.AUTOMATIONS_ENABLED and settings.NEURA_SLACK_AUTOMATION_CONTROL_ENABLED):
-        return "Automation controls are not enabled in this environment."
-    if command.action not in {"run", "pause", "resume"} or not command.automation_id:
-        return "Automation command was not recognized."
-    result = await execute_automation_control(
-        context=context,
-        request=AutomationControlRequest(
-            action=cast(Literal["run", "pause", "resume"], command.action),
-            automation_id=command.automation_id,
-            actor_user_id=authorized_user.user_id,
-            actor_role=authorized_user.role,
-        ),
-    )
-    return render_automation_action_response(result)
-
-
 async def _run_schedule_action_command(
     command: SlackControlCommand,
     *,
@@ -799,8 +749,6 @@ async def _record_slack_control_event(
 
 
 def _control_event_target(command: SlackControlCommand) -> tuple[str | None, str | None]:
-    if command.intent == "automation_action":
-        return "automation", command.automation_id
     if command.intent == "schedule_action":
         return "schedule", command.schedule_key
     if command.intent == "source_refresh":
