@@ -42,5 +42,18 @@ startCommand = "python -m neura.sales.temporal_worker"
 # If the worker cannot reach Temporal Cloud (missing/invalid AXON_TEMPORAL_*),
 # the process exits non-zero and Railway restarts it per the policy below, so
 # a misconfiguration crash-loops visibly instead of silently idling.
+#
+# Restart effectively unbounded (not 5): a *transient* Temporal Cloud outage can
+# burn through a low retry cap and then PERMANENTLY park the poller, after which
+# submitted runs sit "running" forever with nothing consuming the queue. A high
+# cap means the worker keeps trying until Temporal recovers. Pair this with an
+# alert on the service's restart count / "no live poller" so a genuine
+# misconfiguration (vs. a blip) still gets a human's attention.
+#
+# Submitter↔worker invariant: the API submitter (neura.server.api_sales /
+# neura.sales.submit) and THIS worker MUST share identical
+# AXON_TEMPORAL_TASK_QUEUE, AXON_TEMPORAL_NAMESPACE, and AXON_TEMPORAL_ADDRESS —
+# otherwise submitted runs land on a queue nothing is polling. See
+# docs/architecture/deployment.md#sales-temporal-worker-neura-sales-worker.
 restartPolicyType = "on_failure"
-restartPolicyMaxRetries = 5
+restartPolicyMaxRetries = 10000000

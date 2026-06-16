@@ -254,6 +254,19 @@ The worker and the submitter both resolve their connection from the same
 `AXON_TEMPORAL_*` env via `temporal_settings()`, so aligning these variables on
 both services is what guarantees submitted runs reach this worker.
 
+> **Invariant — submitter and worker must match.** The API submitter
+> (`neura.server.api_sales` / `neura.sales.submit`) and `neura-sales-worker`
+> **must** share identical `AXON_TEMPORAL_TASK_QUEUE`, `AXON_TEMPORAL_NAMESPACE`,
+> and `AXON_TEMPORAL_ADDRESS`. A mismatch lands submitted runs on a queue nothing
+> is polling, so they sit "running" forever.
+
+> **Restart policy.** `railway.worker.toml` sets `restartPolicyMaxRetries` very
+> high (effectively unbounded) on purpose: a low cap can be exhausted by a
+> *transient* Temporal Cloud outage and then permanently park the poller. Add an
+> alert on the service's restart count (or a "no live poller on the task queue"
+> check) so a genuine misconfiguration still surfaces to a human rather than
+> hiding behind the high retry cap.
+
 ### Verifying it's polling
 
 1. **Logs.** On boot the worker prints one line:

@@ -83,9 +83,9 @@ def upgrade() -> None:
         mysql_charset="utf8mb4",
         mysql_collate="utf8mb4_0900_ai_ci",
     )
-    op.create_index(
-        "idx_sales_run_event_run", TABLE, ["tenant_id", "run_id", "sequence"]
-    )
+    # No separate (tenant_id, run_id, sequence) index: the
+    # uq_sales_run_event_run_sequence unique constraint already creates a btree
+    # over those exact columns, which serves the per-run event reads.
     op.create_index(
         "idx_sales_run_event_tenant_time", TABLE, ["tenant_id", "timestamp"]
     )
@@ -107,5 +107,4 @@ def downgrade() -> None:
         op.execute(f"ALTER TABLE {TABLE} DISABLE ROW LEVEL SECURITY")
 
     op.drop_index("idx_sales_run_event_tenant_time", table_name=TABLE)
-    op.drop_index("idx_sales_run_event_run", table_name=TABLE)
     op.drop_table(TABLE)
