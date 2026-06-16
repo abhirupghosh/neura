@@ -928,6 +928,59 @@ async def test_execute_slash_command_responds_ephemerally_without_thread(
     ]
 
 
+async def test_execute_slash_command_response_failure_is_audited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_resolve(slack_user_id: str) -> str:
+        assert slack_user_id == "U123"
+        return "person@abhirupghosh.com"
+
+    warning_events: list[tuple[str, dict[str, Any]]] = []
+
+    class FakeLogger:
+        def warning(self, event: str, **kwargs: Any) -> None:
+            warning_events.append((event, kwargs))
+
+        def info(self, event: str, **kwargs: Any) -> None:
+            pass
+
+    monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
+    monkeypatch.setattr("neura.flows.slack_control.logger", FakeLogger())
+    respond = AsyncMock(side_effect=RuntimeError("Hermes TOKEN /home/abhirup/private"))
+    control_event_repo = FakeSlackControlEventRepo()
+    flow = SlackControlFlow(
+        settings=_settings(
+            NEURA_INTELLIGENCE_ENABLED=True,
+            NEURA_SLACK_CONTROL_ENABLED=True,
+            AUTOMATIONS_ENABLED=True,
+        )
+    )
+
+    result = await flow.execute(
+        _slash_event("status"),
+        {
+            "slack_respond": respond,
+            "user_repo": FakeUserRepo(),
+            "slack_control_event_repo": control_event_repo,
+        },
+    )
+
+    assert result.success is True
+    assert "*Neura status*" in result.output
+    respond.assert_awaited_once()
+    assert warning_events == [("slack_control.slash_response_failed", {})]
+    assert control_event_repo.events == [
+        {
+            "actor_user_id": "user-1",
+            "intent": "status",
+            "action": None,
+            "target_kind": None,
+            "target_ref": None,
+            "status": "failed",
+        }
+    ]
+
+
 async def test_execute_unknown_slash_command_returns_help_without_ingest_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -873,6 +873,15 @@ The first slice should prove the integration shape without duplicating source in
 - Halley review found one payload-boundary issue: the normalized event initially retained a derived response URL presence bit. That signal was removed along with the trigger id, and follow-up review passed with no blockers.
 - Validation passed after review fixes: targeted Ruff format/check, focused Slack adapter/control/router regressions, the broader Slack control/lifespan/adapter suite (`94 passed`), docs index check, and scoped whitespace check.
 
+## Slack Slash Response Failure Posture Slice
+
+- Hardened the `/neura` slash-command response path so a Slack ephemeral-response callback failure after `ack()` is caught inside the control flow instead of raising out of the live Slack route.
+- Failed slash response delivery records the existing metadata-only control event as `failed` when the audit repository is wired. The recorded metadata remains intent/action/target/status only; it does not store command text, Slack response URLs, trigger ids, prompt text, source payloads, local paths, or credentials.
+- The command result is still computed and returned to the router for observability/tests, but the Slack delivery warning is sanitized and contains no response body or provider/runtime details.
+- GitNexus impact was LOW for `_send_slash_command_response`, `_record_slack_control_event`, and `SlackControlFlow.execute`; direct blast radius is limited to Slack control flow tests, with no affected processes.
+- Euler the 2nd review found that logging the exception class could still expose provider/runtime detail, and that the sanitizer claim needed a direct regression. The warning now logs only the fixed event name with no fields, and the regression asserts the warning payload is empty. Follow-up review passed with no findings.
+- Validation after review fixes passed: focused Slack control-flow suite (`66 passed`), broader Slack adapter/control/router suite (`95 passed`), targeted Ruff check/format, docs index check, and whitespace check.
+
 ## Source Materialization Content Safety Follow-Up
 
 - Draft PR review found that Slack message materialization still persisted raw message text and that GitHub PR materialization still persisted raw PR bodies.
@@ -963,6 +972,8 @@ Parallel subagent review is required before PR:
 - Memory access policy summary is now metadata-only in the API, Slack memory credential response, and web Memory Access panel. It reports readiness counts and a next-review cue; data residency remains a human approval boundary and is not marked ready.
 - Source parity normalization now uses shared Neura source aliases for observed source health and explicit source-refresh metadata, so provider-specific event names such as GitHub PR comments, Linear issues, Notion pages, Slack messages, Circleback meetings, daily digests, and operations monitors roll up under the same Neura source rows and controls without exposing implementation provider names.
 - GitHub decision materialization now persists source-text fingerprints and lengths instead of raw `source_text` on decision entities/edges; explicit decision statements become digest-backed decision references so raw statement bodies do not surface through entity properties.
+- Dedicated Slack slash ingress is resolved for this PR: Neura handles `/neura` through the existing Slack app/Bolt command callback and routes it into the same feature-flagged `SlackControlFlow`; no separate public slash endpoint is planned unless the Slack app architecture changes.
+- Slack Slash Response Failure Posture review completed by Euler the 2nd. Initial log-safety and missing-log-regression findings were addressed, and follow-up review passed with no findings.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR readiness now depends on the current CI and review gates rather than Huygens' resolved P1 findings.
 
@@ -970,4 +981,3 @@ Parallel subagent review is required before PR:
 
 - Decide whether to migrate adoption-candidate schedules into Neura-owned automation rows. Neura now marks each schedule row as Neura-controlled, observed-only, adoption candidate, or needs-review, summarizes the adoption decision state, but still does not mutate external schedulers.
 - Approve the production memory access policy: Neura now surfaces credential provisioning, timeout posture, audit trail, data-residency readiness metadata, and a policy next-review cue, but data residency remains `needs_review` until the allowed persistence boundary is approved.
-- Decide whether to add a dedicated Slack slash-command endpoint later. The implemented Neura control ingress is the existing Slack app mention, DM/group-DM, and known-thread reply path with strict command parsing.

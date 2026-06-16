@@ -233,15 +233,16 @@ class SlackControlFlow(FlowDefinition):
             actor_user_id: str | None,
             status: str = "responded",
         ) -> None:
+            delivered = True
             if payload.get("is_slash_command") and can_respond:
-                await _send_slash_command_response(slack_respond, response)
+                delivered = await _send_slash_command_response(slack_respond, response)
             else:
                 await slack_client.post_message(channel=channel, thread_ts=thread_ts, text=response)
             await _record_slack_control_event(
                 context=context,
                 command=command,
                 actor_user_id=actor_user_id,
-                status=status,
+                status=status if delivered else "failed",
             )
 
         authorized_user = await _resolve_authorized_user(
@@ -760,10 +761,15 @@ async def _record_slack_control_event(
         logger.warning("slack_control.event_record_failed", exc_info=True)
 
 
-async def _send_slash_command_response(respond: Any, response: str) -> None:
-    result = respond(text=response, response_type="ephemeral")
-    if inspect.isawaitable(result):
-        await result
+async def _send_slash_command_response(respond: Any, response: str) -> bool:
+    try:
+        result = respond(text=response, response_type="ephemeral")
+        if inspect.isawaitable(result):
+            await result
+    except Exception:
+        logger.warning("slack_control.slash_response_failed")
+        return False
+    return True
 
 
 def _control_event_target(command: SlackControlCommand) -> tuple[str | None, str | None]:
