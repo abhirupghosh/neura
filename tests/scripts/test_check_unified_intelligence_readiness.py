@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -102,7 +103,15 @@ def _schedules_payload(
     return {
         "enabled": True,
         "status": "ready",
-        "summary": {"total": 1},
+        "summary": {
+            "total": 1,
+            "neura_controlled": 1 if authority_status == "neura_controlled" else 0,
+            "adoption_candidates": 1 if authority_status == "adoption_candidate" else 0,
+            "needs_review": 1 if authority_status == "needs_review" else 0,
+            "observed_only": 1 if authority_status == "observed_only" else 0,
+            "controllable": 0,
+            "not_controllable": 1,
+        },
         "items": [
             {
                 "key": "pull-request-refresh",
@@ -122,6 +131,84 @@ def _schedules_payload(
         ],
         "unavailable": [],
     }
+
+
+def _memory_credentials_payload(
+    *,
+    data_residency_status: str = "ready",
+) -> dict[str, object]:
+    return {
+        "configured": True,
+        "revoked": False,
+        "token_url_configured": True,
+        "scope_configured": True,
+        "client_id_suffix": "abcd",
+        "policy_requirements": [
+            {
+                "key": "credential_provisioning",
+                "label": "Credential provisioning",
+                "status": "ready",
+                "detail": "Stored access is configured for runtime use.",
+            },
+            {
+                "key": "timeout_posture",
+                "label": "Timeout posture",
+                "status": "ready",
+                "detail": "Memory answers use Neura request timeouts.",
+            },
+            {
+                "key": "audit_trail",
+                "label": "Audit trail",
+                "status": "ready",
+                "detail": "Control activity metadata is available.",
+            },
+            {
+                "key": "data_residency",
+                "label": "Data residency",
+                "status": data_residency_status,
+                "detail": "Approved Neura residency boundary covers storage classes.",
+            },
+        ],
+        "policy_summary": {
+            "total": 4,
+            "ready": 4 if data_residency_status == "ready" else 3,
+            "needs_setup": 0,
+            "needs_review": 0 if data_residency_status == "ready" else 1,
+            "next_review": "none" if data_residency_status == "ready" else "data_residency_review",
+        },
+    }
+
+
+def _data_residency_evidence_payload(
+    *,
+    storage_classes: list[str] | None = None,
+) -> dict[str, object]:
+    return {
+        "artifact_storage": {
+            "hosting": "neura_hosted_s3",
+            "lifecycle_policy": "ready",
+        },
+        "database_storage": {
+            "storage_classes": storage_classes
+            or [
+                "audit_state",
+                "citations",
+                "indexes",
+                "metadata",
+                "normalized_content",
+                "structured_records",
+            ],
+        },
+        "retention_policy": {"status": "ready"},
+        "provenance": {"status": "ready"},
+        "credential_storage": {"encrypted_at_rest": True},
+        "product_surface": {"provider_neutral": True},
+    }
+
+
+def _write_json(path: Path, payload: dict[str, object]) -> Path:
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
 
 
 def test_scan_payload_blocks_raw_ids_and_implementation_terms() -> None:
@@ -678,6 +765,378 @@ def test_source_refresh_requirement_accepts_controllable_schedule_item() -> None
     result = next(result for result in report.results if result.key == "source_refresh:github")
     assert report.ok is True
     assert result.outcome == "pass"
+
+
+def test_schedule_adoption_complete_requirement_uses_read_only_schedule_metadata() -> None:
+    seen_methods: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_methods.append(request.method)
+        if request.method != "GET":
+            return httpx.Response(500, json={"detail": "unexpected mutation"})
+        if request.url.path == "/api/knowledge/schedules":
+            return httpx.Response(
+                200,
+                json=_schedules_payload(
+                    authority_status="neura_controlled",
+                    ownership_status="matched",
+                    control_status="not_enabled",
+                    detail="Matched to one Neura automation; controls are currently off.",
+                ),
+            )
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_schedule_adoption_complete=True,
+        )
+
+    result = next(result for result in report.results if result.key == "schedule_adoption_complete")
+    assert report.ok is True
+    assert result.required is True
+    assert result.outcome == "pass"
+    assert set(seen_methods) == {"GET"}
+    assert "schedule_adoption_complete" in report.required
+
+
+def test_schedule_adoption_complete_requirement_fails_with_remaining_candidates() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/schedules":
+            return httpx.Response(
+                200,
+                json=_schedules_payload(
+                    authority_status="adoption_candidate",
+                    ownership_status="visible_only",
+                    control_status="visible_only",
+                    automation_match_count=0,
+                    detail="Visible schedule can be adopted after review.",
+                ),
+            )
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_schedule_adoption_complete=True,
+        )
+
+    result = next(result for result in report.results if result.key == "schedule_adoption_complete")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "1 adoption candidate schedule remains unmigrated"
+
+
+def test_schedule_adoption_complete_requirement_fails_on_summary_candidates() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/schedules":
+            return httpx.Response(
+                200,
+                json={
+                    **_schedules_payload(),
+                    "summary": {
+                        "total": 2,
+                        "neura_controlled": 1,
+                        "adoption_candidates": 2,
+                    },
+                    "items": [],
+                },
+            )
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_schedule_adoption_complete=True,
+        )
+
+    result = next(result for result in report.results if result.key == "schedule_adoption_complete")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "2 adoption candidate schedules remain unmigrated"
+
+
+def test_schedule_adoption_complete_requirement_fails_when_summary_count_is_missing() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/schedules":
+            return httpx.Response(
+                200,
+                json={
+                    **_schedules_payload(),
+                    "summary": {"total": 0},
+                    "items": [],
+                },
+            )
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_schedule_adoption_complete=True,
+        )
+
+    result = next(result for result in report.results if result.key == "schedule_adoption_complete")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "schedule adoption metadata is missing"
+
+
+def test_schedule_adoption_complete_requirement_fails_when_items_are_missing() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/schedules":
+            payload = _schedules_payload()
+            payload.pop("items")
+            return httpx.Response(200, json=payload)
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_schedule_adoption_complete=True,
+        )
+
+    result = next(result for result in report.results if result.key == "schedule_adoption_complete")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "schedule adoption metadata is missing"
+
+
+def test_data_residency_requirement_uses_read_only_memory_policy_and_evidence_metadata(
+    tmp_path: Path,
+) -> None:
+    seen_methods: list[str] = []
+    evidence_path = _write_json(
+        tmp_path / "data-residency.json",
+        _data_residency_evidence_payload(),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_methods.append(request.method)
+        if request.method != "GET":
+            return httpx.Response(500, json={"detail": "unexpected mutation"})
+        if request.url.path == "/api/knowledge/memory/credentials":
+            return httpx.Response(200, json=_memory_credentials_payload())
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_data_residency=True,
+            data_residency_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "data_residency")
+    assert report.ok is True
+    assert result.required is True
+    assert result.outcome == "pass"
+    assert result.path == (
+        "/api/knowledge/memory/credentials#policy_requirements[data_residency],"
+        "operator_evidence#data_residency"
+    )
+    assert set(seen_methods) == {"GET"}
+    assert "data_residency" in report.required
+
+
+def test_data_residency_requirement_fails_without_evidence_file() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/memory/credentials":
+            return httpx.Response(200, json=_memory_credentials_payload())
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_data_residency=True,
+        )
+
+    result = next(result for result in report.results if result.key == "data_residency")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.path == "operator_evidence#data_residency"
+    assert result.detail == "data residency evidence file is required"
+
+
+def test_data_residency_requirement_fails_when_policy_is_not_ready() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/memory/credentials":
+            return httpx.Response(
+                200,
+                json=_memory_credentials_payload(data_residency_status="needs_review"),
+            )
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_data_residency=True,
+        )
+
+    result = next(result for result in report.results if result.key == "data_residency")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "data residency policy is needs_review"
+
+
+def test_data_residency_requirement_fails_when_evidence_is_incomplete(tmp_path: Path) -> None:
+    evidence_path = _write_json(
+        tmp_path / "data-residency.json",
+        _data_residency_evidence_payload(storage_classes=["metadata"]),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/memory/credentials":
+            return httpx.Response(200, json=_memory_credentials_payload())
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_data_residency=True,
+            data_residency_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "data_residency")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.path == "operator_evidence#data_residency"
+    assert result.detail == "data residency evidence is missing storage class audit_state"
+
+
+def test_data_residency_requirement_rejects_unexpected_evidence_fields(
+    tmp_path: Path,
+) -> None:
+    evidence = _data_residency_evidence_payload()
+    artifact_storage = evidence["artifact_storage"]
+    assert isinstance(artifact_storage, dict)
+    artifact_storage["bucket_name"] = "internal-rollout-bucket"
+    evidence_path = _write_json(tmp_path / "data-residency.json", evidence)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/memory/credentials":
+            return httpx.Response(200, json=_memory_credentials_payload())
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_data_residency=True,
+            data_residency_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "data_residency")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == (
+        "data residency evidence contains unsupported field artifact_storage.bucket_name"
+    )
+
+
+def test_data_residency_requirement_rejects_extra_storage_classes(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "data-residency.json",
+        _data_residency_evidence_payload(
+            storage_classes=[
+                "audit_state",
+                "citations",
+                "indexes",
+                "metadata",
+                "normalized_content",
+                "raw_provider_payloads",
+                "structured_records",
+            ],
+        ),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/memory/credentials":
+            return httpx.Response(200, json=_memory_credentials_payload())
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_data_residency=True,
+            data_residency_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "data_residency")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == (
+        "data residency evidence contains unsupported storage class raw_provider_payloads"
+    )
+
+
+def test_data_residency_requirement_rejects_invalid_storage_classes(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "data-residency.json",
+        _data_residency_evidence_payload(
+            storage_classes=[
+                "audit_state",
+                "citations",
+                "indexes",
+                "metadata",
+                "normalized_content",
+                "structured_records",
+                {"raw": "content"},
+            ],
+        ),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/memory/credentials":
+            return httpx.Response(200, json=_memory_credentials_payload())
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_data_residency=True,
+            data_residency_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "data_residency")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "data residency evidence contains invalid storage class"
+
+
+def test_data_residency_requirement_fails_when_policy_is_missing() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/knowledge/memory/credentials":
+            return httpx.Response(
+                200,
+                json={**_memory_credentials_payload(), "policy_requirements": []},
+            )
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_data_residency=True,
+        )
+
+    result = next(result for result in report.results if result.key == "data_residency")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "data residency policy requirement is missing"
 
 
 def test_source_refresh_requirement_fails_when_source_coverage_is_disabled() -> None:

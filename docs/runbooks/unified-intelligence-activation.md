@@ -71,6 +71,13 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: '289'
+- date: '2026-06-16'
+  author: codex
+  change_type: updated
+  summary: Added machine-checkable schedule-adoption-complete and data-residency evidence activation gates.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 order: 108
 summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
 source_paths:
@@ -373,6 +380,21 @@ Expected observation:
 
 Turn `NEURA_SCHEDULE_ADOPTION_ENABLED=false` after the approved adoption batch.
 
+Verify that the approved adoption candidates have migrated into Neura-owned rows:
+
+```bash
+NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
+  uv run python scripts/check-unified-intelligence-readiness.py \
+  --require schedules \
+  --require-schedule-adoption-complete
+```
+
+Expected observation:
+
+- The `schedule_adoption_complete` check passes only when the schedules endpoint reports zero remaining adoption candidates and no schedule item still has adoption-candidate authority.
+- The check is read-only; it does not adopt schedules, create automation rows, hand off execution, or run jobs.
+- If adoption candidates remain, keep `NEURA_SCHEDULE_ADOPTION_ENABLED=false` after the approved batch and do not enable handoff for those schedules until a human reviews the remaining candidates.
+
 ### 6. Handoff Execution
 
 Before handoff, create exactly one explicit Neura execution automation row for the adopted schedule. For source refresh schedules, the target should generally be a `source_refresh` row with:
@@ -425,7 +447,7 @@ Record:
 - Feature flag state by phase. Record true/false and service scope only; do not record secret values.
 - Infisical/Railway sync evidence: timestamp, operator, target services, and dry-run/apply status. Record secret names only when needed to explain a missing setting.
 - Migration evidence: production Alembic upgrade status and any failed/retried migration identifiers.
-- Read-only preflight JSON output from `scripts/check-unified-intelligence-readiness.py --json`, redacted to status, endpoint, required/optional state, unavailable counts, and source-refresh readiness details. If the safety scan finds blocked metadata in a payload, the report records generic failure detail instead of echoing the endpoint-provided detail.
+- Read-only preflight JSON output from `scripts/check-unified-intelligence-readiness.py --json`, redacted to status, endpoint, required/optional state, unavailable counts, source-refresh readiness details, `schedule_adoption_complete`, and `data_residency`. The `data_residency` check requires a metadata-only local JSON evidence file in addition to the secrets-free policy endpoint. If the safety scan finds blocked metadata in a payload, the report records generic failure detail instead of echoing the endpoint-provided detail.
 - Slack verification: admin command names exercised, non-admin denial result, and timestamp. Do not paste command payloads, response URLs, source content, or user private data.
 - Source-refresh readiness: planned source keys, registered-row readiness, schedule ownership state, bounded fanout limits, and worker result count/status/provenance summaries.
 - Schedule adoption evidence: safe schedule key, prior authority classification, adoption command timestamp, Neura-owned row creation status, paused/non-runnable marker state, and provenance presence.
@@ -443,12 +465,50 @@ The approval baseline for the packet is:
 
 Generate the read-only preflight evidence as JSON so reviewers can diff it without copying secrets or source content:
 
+Create `data-residency-evidence.json` in the rollout evidence workspace, not in the repository:
+
+```json
+{
+  "artifact_storage": {
+    "hosting": "neura_hosted_s3",
+    "lifecycle_policy": "ready"
+  },
+  "database_storage": {
+    "storage_classes": [
+      "structured_records",
+      "metadata",
+      "indexes",
+      "citations",
+      "audit_state",
+      "normalized_content"
+    ]
+  },
+  "retention_policy": {
+    "status": "ready"
+  },
+  "provenance": {
+    "status": "ready"
+  },
+  "credential_storage": {
+    "encrypted_at_rest": true
+  },
+  "product_surface": {
+    "provider_neutral": true
+  }
+}
+```
+
+The evidence file must use this exact top-level and nested-field shape. The preflight rejects extra fields so bucket names, emails, credentials, provider payloads, local paths, source text, raw ids, and private data do not enter the evidence file.
+
 ```bash
 NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
   uv run python scripts/check-unified-intelligence-readiness.py \
   --json \
   --require schedules \
   --require memory-credentials \
+  --require-schedule-adoption-complete \
+  --require-data-residency \
+  --data-residency-evidence data-residency-evidence.json \
   --require-source-refresh github \
   --require-source-refresh linear \
   --require-source-refresh notion \
@@ -477,6 +537,9 @@ NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
   uv run python scripts/check-unified-intelligence-readiness.py \
   --require schedules \
   --require memory-credentials \
+  --require-schedule-adoption-complete \
+  --require-data-residency \
+  --data-residency-evidence data-residency-evidence.json \
   --require-source-refresh github \
   --require-source-refresh linear \
   --require-source-refresh notion \
@@ -488,6 +551,7 @@ Production checks:
 - `neura-api`, `neura-worker`, and `neura-frontend` Railway deployments are green.
 - GitHub PR checks pass or are understood and documented.
 - `/api/knowledge/status`, `/api/knowledge/sources`, `/api/knowledge/store`, `/api/knowledge/activity`, `/api/knowledge/review`, `/api/knowledge/conversations`, `/api/knowledge/reasoning`, `/api/knowledge/briefs`, `/api/knowledge/schedules`, and `/api/knowledge/memory/credentials` respond for an admin when their flags are enabled, with no unavailable metadata on required endpoints.
+- `schedule_adoption_complete` passes after the reviewed adoption batch, and `data_residency` passes only when both the policy endpoint and metadata-only evidence file are ready before persisting approved memory artifacts, structured records, metadata, indexes, citations, audit state, or smaller normalized content in Neura stores.
 - `/neura status`, `/neura sources`, `/neura schedules`, `/neura memory`, and `/neura admin controls` work for a mapped admin.
 - Non-admin Slack users are denied mutable controls.
 - Product UI and Slack copy contain no backing implementation names, secrets, local paths, raw automation ids, raw run ids, or unbounded source content.

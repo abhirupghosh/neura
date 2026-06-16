@@ -71,6 +71,13 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: '289'
+- date: '2026-06-16'
+  author: codex
+  change_type: updated
+  summary: Added machine-checkable schedule-adoption-complete and data-residency evidence activation gates.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 order: 108
 summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
 source_paths:
@@ -133,15 +140,52 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
 /neura refresh source:slack</code></pre>
 <h2 id="schedules">Schedules</h2>
 <p>Approved adoption candidates migrate into Neura-owned automation rows. Adopted rows stay hidden, paused, and non-runnable until handoff validates exactly one execution target with matching schedule key, cron, and source coverage. Operators must check timezone against the approved source schedule before handoff.</p>
+<pre><code>NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
+  uv run python scripts/check-unified-intelligence-readiness.py \
+  --require schedules \
+  --require-schedule-adoption-complete</code></pre>
+<p>The <code>schedule_adoption_complete</code> check is read-only and passes only after the schedules endpoint reports zero remaining adoption candidates. It does not adopt, hand off, or run schedules.</p>
 <h2 id="evidence">Activation Evidence</h2>
 <p>Create one activation evidence packet per production rollout window. Store safe rollout metadata in the project tracker or deployment record, not in Slack. Do not copy secrets, provider payloads, local paths, raw source content, raw automation ids, raw run ids, or credentials.</p>
-<p>Record the PR and deployment commit, Railway service deployment ids, CI state, feature flag states, Infisical/Railway sync timestamp, production migration status, read-only preflight JSON output, admin Slack verification, non-admin denial, source-refresh readiness, schedule adoption evidence, handoff evidence, data-residency evidence, and rollback evidence when applicable. If the safety scan finds blocked metadata in a payload, the report records generic failure detail instead of echoing the endpoint-provided detail.</p>
+<p>Record the PR and deployment commit, Railway service deployment ids, CI state, feature flag states, Infisical/Railway sync timestamp, production migration status, read-only preflight JSON output, admin Slack verification, non-admin denial, source-refresh readiness, schedule adoption evidence, handoff evidence, data-residency evidence, and rollback evidence when applicable. The JSON preflight includes <code>schedule_adoption_complete</code> and <code>data_residency</code> activation gates. The <code>data_residency</code> gate requires a metadata-only local evidence file in addition to the secrets-free policy endpoint. If the safety scan finds blocked metadata in a payload, the report records generic failure detail instead of echoing the endpoint-provided detail.</p>
 <p>The approved baseline is: adoption candidates migrate into Neura-owned automation rows only after explicit admin action; adopted schedule rows remain paused and non-runnable until handoff validates exactly one target; large files and artifacts may reside in Neura-hosted S3; structured records, metadata, indexes, citations, audit state, and smaller normalized content may reside in Neura databases; secrets remain encrypted, provenance remains attached, retention policy applies, and product surfaces remain provider-neutral.</p>
+<pre><code>{
+  "artifact_storage": {
+    "hosting": "neura_hosted_s3",
+    "lifecycle_policy": "ready"
+  },
+  "database_storage": {
+    "storage_classes": [
+      "structured_records",
+      "metadata",
+      "indexes",
+      "citations",
+      "audit_state",
+      "normalized_content"
+    ]
+  },
+  "retention_policy": {
+    "status": "ready"
+  },
+  "provenance": {
+    "status": "ready"
+  },
+  "credential_storage": {
+    "encrypted_at_rest": true
+  },
+  "product_surface": {
+    "provider_neutral": true
+  }
+}</code></pre>
+<p>The evidence file must use this exact top-level and nested-field shape. The preflight rejects extra fields so bucket names, emails, credentials, provider payloads, local paths, source text, raw ids, and private data do not enter the evidence file.</p>
 <pre><code>NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
   uv run python scripts/check-unified-intelligence-readiness.py \
   --json \
   --require schedules \
   --require memory-credentials \
+  --require-schedule-adoption-complete \
+  --require-data-residency \
+  --data-residency-evidence data-residency-evidence.json \
   --require-source-refresh github \
   --require-source-refresh linear \
   --require-source-refresh notion \
@@ -152,7 +196,7 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
 <pre><code>uv run neura docs index check --format json
 git diff --check
 node .gitnexus/run.cjs detect-changes --scope staged</code></pre>
-<p>Production verification includes green Railway services, passing PR checks, working admin Slack commands, non-admin denial, metadata-only activity, no unavailable metadata on required endpoints, and no secrets, local paths, raw ids, or implementation names in product surfaces. Run <code>uv run python scripts/check-unified-intelligence-readiness.py</code> after each rollout phase; by default it checks status, sources, materialized knowledge inventory, activity, review queue, conversations, reasoning, and briefs. Add <code>--require schedules</code>, <code>--require memory-credentials</code>, and planned <code>--require-source-refresh &lt;source&gt;</code> checks once those controls are enabled.</p>
+<p>Production verification includes green Railway services, passing PR checks, working admin Slack commands, non-admin denial, metadata-only activity, no unavailable metadata on required endpoints, and no secrets, local paths, raw ids, or implementation names in product surfaces. Run <code>uv run python scripts/check-unified-intelligence-readiness.py</code> after each rollout phase; by default it checks status, sources, materialized knowledge inventory, activity, review queue, conversations, reasoning, and briefs. Add <code>--require schedules</code>, <code>--require memory-credentials</code>, <code>--require-schedule-adoption-complete</code>, <code>--require-data-residency</code>, <code>--data-residency-evidence data-residency-evidence.json</code>, and <code>--require-source-refresh &lt;source&gt;</code> checks once those controls are enabled.</p>
 <h2 id="rollback">Rollback</h2>
 <p>Disable write paths first, then memory runtime behavior, then read-only surfaces only if needed.</p>
 <pre><code>NEURA_SCHEDULE_HANDOFF_ENABLED=false

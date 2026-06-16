@@ -16,6 +16,7 @@ import os
 import re
 import sys
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -110,6 +111,24 @@ _SOURCE_REFRESH_KEYS = frozenset(
     }
 )
 _SOURCE_REFRESH_AVAILABLE_STATUSES = frozenset({"available", "ready"})
+_DATA_RESIDENCY_STORAGE_CLASSES = frozenset(
+    {
+        "audit_state",
+        "citations",
+        "indexes",
+        "metadata",
+        "normalized_content",
+        "structured_records",
+    }
+)
+_DATA_RESIDENCY_EVIDENCE_KEYS = {
+    "artifact_storage": frozenset({"hosting", "lifecycle_policy"}),
+    "credential_storage": frozenset({"encrypted_at_rest"}),
+    "database_storage": frozenset({"storage_classes"}),
+    "product_surface": frozenset({"provider_neutral"}),
+    "provenance": frozenset({"status"}),
+    "retention_policy": frozenset({"status"}),
+}
 _REQUIRE_ALIASES = {
     "activity": "activity",
     "briefs": "briefs",
@@ -310,6 +329,9 @@ def run_readiness_checks(
     required: set[str] | None = None,
     required_source_refresh: set[str] | None = None,
     require_all: bool = False,
+    require_schedule_adoption_complete: bool = False,
+    require_data_residency: bool = False,
+    data_residency_evidence_path: str | None = None,
 ) -> ReadinessReport:
     """Run all read-only activation checks and return a secrets-free report."""
 
@@ -317,6 +339,7 @@ def run_readiness_checks(
     required_source_refresh_keys = _normalize_source_refresh_sources(
         required_source_refresh or set()
     )
+    activation_requirements: set[str] = set()
     results = [
         _check_endpoint(
             client,
@@ -327,8 +350,23 @@ def run_readiness_checks(
     ]
     if required_source_refresh_keys:
         results.extend(_check_source_refresh_sources(client, required_source_refresh_keys))
+    if require_schedule_adoption_complete:
+        activation_requirements.add("schedule_adoption_complete")
+        results.append(_check_schedule_adoption_complete(client))
+    if require_data_residency:
+        activation_requirements.add("data_residency")
+        results.append(
+            _check_data_residency_ready(
+                client,
+                evidence_path=data_residency_evidence_path,
+            )
+        )
     required_checks = sorted(
-        [*required_keys, *(f"source_refresh:{key}" for key in required_source_refresh_keys)]
+        [
+            *required_keys,
+            *(f"source_refresh:{key}" for key in required_source_refresh_keys),
+            *activation_requirements,
+        ]
     )
     return ReadinessReport(
         ok=all(result.outcome in {"pass", "disabled"} for result in results),
@@ -704,6 +742,343 @@ def _source_refresh_result(
     )
 
 
+def _check_schedule_adoption_complete(client: httpx.Client) -> EndpointResult:
+    """Verify approved adoption candidates have been migrated into Neura rows."""
+
+    path = "/api/knowledge/schedules"
+    try:
+        response = client.get(path)
+    except httpx.HTTPError as exc:
+        return _activation_result(
+            key="schedule_adoption_complete",
+            path=f"{path}#adoption",
+            status_code=None,
+            outcome="fail",
+            detail=f"request failed: {type(exc).__name__}",
+        )
+
+    payload = _response_json(response)
+    findings = scan_payload_for_unsafe_metadata(payload)
+    unavailable_count = _unavailable_metadata_count(payload)
+    if findings:
+        return _activation_result(
+            key="schedule_adoption_complete",
+            path=f"{path}#adoption",
+            status_code=response.status_code,
+            outcome="fail",
+            detail="schedule adoption payload failed metadata safety scan",
+            unavailable_count=unavailable_count,
+            findings=findings,
+        )
+    if response.status_code != 200:
+        return _activation_result(
+            key="schedule_adoption_complete",
+            path=f"{path}#adoption",
+            status_code=response.status_code,
+            outcome="fail",
+            detail=_response_detail(payload, "schedule ownership is unavailable"),
+            unavailable_count=unavailable_count,
+        )
+    if unavailable_count > 0:
+        return _activation_result(
+            key="schedule_adoption_complete",
+            path=f"{path}#adoption",
+            status_code=response.status_code,
+            outcome="fail",
+            detail="schedule ownership reports unavailable metadata",
+            unavailable_count=unavailable_count,
+        )
+
+    candidate_count = _schedule_adoption_candidate_count(payload)
+    if candidate_count is None:
+        return _activation_result(
+            key="schedule_adoption_complete",
+            path=f"{path}#adoption",
+            status_code=response.status_code,
+            outcome="fail",
+            detail="schedule adoption metadata is missing",
+        )
+    if candidate_count > 0:
+        noun = "schedule" if candidate_count == 1 else "schedules"
+        verb = "remains" if candidate_count == 1 else "remain"
+        return _activation_result(
+            key="schedule_adoption_complete",
+            path=f"{path}#adoption",
+            status_code=response.status_code,
+            outcome="fail",
+            detail=f"{candidate_count} adoption candidate {noun} {verb} unmigrated",
+        )
+
+    return _activation_result(
+        key="schedule_adoption_complete",
+        path=f"{path}#adoption",
+        status_code=response.status_code,
+        outcome="pass",
+        detail="all adoption candidates are represented as Neura-owned schedule rows",
+    )
+
+
+def _check_data_residency_ready(
+    client: httpx.Client,
+    *,
+    evidence_path: str | None,
+) -> EndpointResult:
+    """Verify the approved Neura data-residency policy and evidence are ready."""
+
+    path = "/api/knowledge/memory/credentials"
+    try:
+        response = client.get(path)
+    except httpx.HTTPError as exc:
+        return _activation_result(
+            key="data_residency",
+            path=f"{path}#policy_requirements[data_residency]",
+            status_code=None,
+            outcome="fail",
+            detail=f"request failed: {type(exc).__name__}",
+        )
+
+    payload = _response_json(response)
+    findings = scan_payload_for_unsafe_metadata(payload)
+    unavailable_count = _unavailable_metadata_count(payload)
+    if findings:
+        return _activation_result(
+            key="data_residency",
+            path=f"{path}#policy_requirements[data_residency]",
+            status_code=response.status_code,
+            outcome="fail",
+            detail="data residency payload failed metadata safety scan",
+            unavailable_count=unavailable_count,
+            findings=findings,
+        )
+    if response.status_code != 200:
+        return _activation_result(
+            key="data_residency",
+            path=f"{path}#policy_requirements[data_residency]",
+            status_code=response.status_code,
+            outcome="fail",
+            detail=_response_detail(payload, "memory credential policy is unavailable"),
+            unavailable_count=unavailable_count,
+        )
+    if unavailable_count > 0:
+        return _activation_result(
+            key="data_residency",
+            path=f"{path}#policy_requirements[data_residency]",
+            status_code=response.status_code,
+            outcome="fail",
+            detail="memory credential policy reports unavailable metadata",
+            unavailable_count=unavailable_count,
+        )
+
+    status = _policy_requirement_status(payload, "data_residency")
+    if status is None:
+        return _activation_result(
+            key="data_residency",
+            path=f"{path}#policy_requirements[data_residency]",
+            status_code=response.status_code,
+            outcome="fail",
+            detail="data residency policy requirement is missing",
+        )
+    if status != "ready":
+        return _activation_result(
+            key="data_residency",
+            path=f"{path}#policy_requirements[data_residency]",
+            status_code=response.status_code,
+            outcome="fail",
+            detail=f"data residency policy is {status}",
+        )
+
+    evidence = _load_data_residency_evidence(evidence_path)
+    if isinstance(evidence, EndpointResult):
+        return evidence
+    evidence_findings = scan_payload_for_unsafe_metadata(evidence)
+    if evidence_findings:
+        return _activation_result(
+            key="data_residency",
+            path="operator_evidence#data_residency",
+            status_code=response.status_code,
+            outcome="fail",
+            detail="data residency evidence failed metadata safety scan",
+            findings=evidence_findings,
+        )
+    evidence_gap = _data_residency_evidence_gap(evidence)
+    if evidence_gap is not None:
+        return _activation_result(
+            key="data_residency",
+            path="operator_evidence#data_residency",
+            status_code=response.status_code,
+            outcome="fail",
+            detail=evidence_gap,
+        )
+
+    return _activation_result(
+        key="data_residency",
+        path=f"{path}#policy_requirements[data_residency],operator_evidence#data_residency",
+        status_code=response.status_code,
+        outcome="pass",
+        detail="data residency policy and storage-boundary evidence are ready",
+    )
+
+
+def _activation_result(
+    *,
+    key: str,
+    path: str,
+    status_code: int | None,
+    outcome: str,
+    detail: str,
+    unavailable_count: int = 0,
+    findings: list[SafetyFinding] | None = None,
+) -> EndpointResult:
+    return EndpointResult(
+        key=key,
+        path=path,
+        status_code=status_code,
+        outcome=outcome,
+        required=True,
+        detail=detail,
+        unavailable_count=unavailable_count,
+        findings=[] if findings is None else findings,
+    )
+
+
+def _schedule_adoption_candidate_count(payload: Any) -> int | None:
+    if not isinstance(payload, dict):
+        return None
+    summary = payload.get("summary")
+    if not isinstance(summary, dict):
+        return None
+    raw_count = summary.get("adoption_candidates")
+    if not isinstance(raw_count, int) or isinstance(raw_count, bool):
+        return None
+    raw_items = payload.get("items")
+    if not isinstance(raw_items, list):
+        return None
+    item_count = sum(
+        1
+        for item in raw_items
+        if isinstance(item, dict)
+        and _string_value(item.get("authority_status")) == "adoption_candidate"
+    )
+    return max(raw_count, item_count)
+
+
+def _policy_requirement_status(payload: Any, key: str) -> str | None:
+    if not isinstance(payload, dict):
+        return None
+    requirements = payload.get("policy_requirements")
+    if not isinstance(requirements, list):
+        return None
+    for item in requirements:
+        if not isinstance(item, dict):
+            continue
+        if _string_value(item.get("key")) == key:
+            return _string_value(item.get("status"))
+    return None
+
+
+def _load_data_residency_evidence(evidence_path: str | None) -> Any | EndpointResult:
+    if evidence_path is None:
+        return _activation_result(
+            key="data_residency",
+            path="operator_evidence#data_residency",
+            status_code=None,
+            outcome="fail",
+            detail="data residency evidence file is required",
+        )
+    try:
+        with Path(evidence_path).open(encoding="utf-8") as handle:
+            return json.load(handle)
+    except OSError:
+        return _activation_result(
+            key="data_residency",
+            path="operator_evidence#data_residency",
+            status_code=None,
+            outcome="fail",
+            detail="data residency evidence file is unavailable",
+        )
+    except ValueError:
+        return _activation_result(
+            key="data_residency",
+            path="operator_evidence#data_residency",
+            status_code=None,
+            outcome="fail",
+            detail="data residency evidence JSON is invalid",
+        )
+
+
+def _data_residency_evidence_gap(evidence: Any) -> str | None:
+    if not isinstance(evidence, dict):
+        return "data residency evidence must be a JSON object"
+    unexpected_key = _unexpected_data_residency_evidence_key(evidence)
+    if unexpected_key is not None:
+        return f"data residency evidence contains unsupported field {unexpected_key}"
+    artifact_storage = evidence.get("artifact_storage")
+    if not isinstance(artifact_storage, dict):
+        return "data residency evidence is missing artifact_storage"
+    if _string_value(artifact_storage.get("hosting")) != "neura_hosted_s3":
+        return "data residency evidence is missing artifact_storage.hosting"
+    if _string_value(artifact_storage.get("lifecycle_policy")) != "ready":
+        return "data residency evidence is missing artifact_storage.lifecycle_policy"
+
+    database_storage = evidence.get("database_storage")
+    if not isinstance(database_storage, dict):
+        return "data residency evidence is missing database_storage"
+    raw_classes = database_storage.get("storage_classes")
+    if not isinstance(raw_classes, list):
+        return "data residency evidence is missing database_storage.storage_classes"
+    classes: set[str] = set()
+    for item in raw_classes:
+        normalized = _string_value(item)
+        if normalized is None:
+            return "data residency evidence contains invalid storage class"
+        classes.add(normalized)
+    missing_classes = sorted(_DATA_RESIDENCY_STORAGE_CLASSES - classes)
+    if missing_classes:
+        return f"data residency evidence is missing storage class {missing_classes[0]}"
+    unsupported_classes = sorted(classes - _DATA_RESIDENCY_STORAGE_CLASSES)
+    if unsupported_classes:
+        return (
+            f"data residency evidence contains unsupported storage class {unsupported_classes[0]}"
+        )
+
+    if not _evidence_ready(evidence, "retention_policy"):
+        return "data residency evidence is missing retention_policy"
+    if not _evidence_ready(evidence, "provenance"):
+        return "data residency evidence is missing provenance"
+
+    credential_storage = evidence.get("credential_storage")
+    if not isinstance(credential_storage, dict):
+        return "data residency evidence is missing credential_storage"
+    if credential_storage.get("encrypted_at_rest") is not True:
+        return "data residency evidence is missing credential_storage.encrypted_at_rest"
+
+    product_surface = evidence.get("product_surface")
+    if not isinstance(product_surface, dict):
+        return "data residency evidence is missing product_surface"
+    if product_surface.get("provider_neutral") is not True:
+        return "data residency evidence is missing product_surface.provider_neutral"
+    return None
+
+
+def _unexpected_data_residency_evidence_key(evidence: dict[str, Any]) -> str | None:
+    for key, value in evidence.items():
+        normalized_key = str(key)
+        allowed_nested = _DATA_RESIDENCY_EVIDENCE_KEYS.get(normalized_key)
+        if allowed_nested is None:
+            return normalized_key
+        if isinstance(value, dict):
+            for nested_key in value:
+                normalized_nested_key = str(nested_key)
+                if normalized_nested_key not in allowed_nested:
+                    return f"{normalized_key}.{normalized_nested_key}"
+    return None
+
+
+def _evidence_ready(evidence: dict[str, Any], key: str) -> bool:
+    value = evidence.get(key)
+    return isinstance(value, dict) and _string_value(value.get("status")) == "ready"
+
+
 def _source_coverage_by_key(payload: Any) -> dict[str, dict[str, Any]] | None:
     if not isinstance(payload, dict):
         return None
@@ -890,6 +1265,30 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--require-schedule-adoption-complete",
+        action="store_true",
+        help=(
+            "Require schedule adoption metadata to show no remaining adoption-candidate "
+            "schedules. Uses only the read-only schedules endpoint."
+        ),
+    )
+    parser.add_argument(
+        "--require-data-residency",
+        action="store_true",
+        help=(
+            "Require the data-residency policy requirement and operator evidence file to be ready."
+        ),
+    )
+    parser.add_argument(
+        "--data-residency-evidence",
+        default=os.getenv("NEURA_DATA_RESIDENCY_EVIDENCE"),
+        help=(
+            "Path to metadata-only JSON evidence for the approved storage boundary. "
+            "Required with --require-data-residency; defaults to "
+            "NEURA_DATA_RESIDENCY_EVIDENCE."
+        ),
+    )
+    parser.add_argument(
         "--timeout",
         type=float,
         default=10.0,
@@ -925,6 +1324,9 @@ def main(argv: list[str] | None = None) -> int:
                 required=set(args.require),
                 required_source_refresh=set(args.require_source_refresh),
                 require_all=args.require_all,
+                require_schedule_adoption_complete=args.require_schedule_adoption_complete,
+                require_data_residency=args.require_data_residency,
+                data_residency_evidence_path=args.data_residency_evidence,
             )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
