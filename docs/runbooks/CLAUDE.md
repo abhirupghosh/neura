@@ -9,12 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-06-16'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-21'
 review_cadence: 90d
-human_summary: Agent router for docs/runbooks/. Indexes all 17 operational procedures with a "Read when..." column so agents pick the right runbook without scanning files.
-machine_summary: Agent router for docs/runbooks/ indexing 10 new + 7 migrated runbooks across deploy, rollback, secret rotation, RLS verification, mobile E2E, Greptile review, Langfuse debugging, MCP smoke tests, preview-env seeding, migration rollback, and infrastructure setup.
+human_summary: Agent router for docs/runbooks/. Indexes operational procedures with a "Read when..." column so agents pick the right runbook without scanning files.
+machine_summary: Agent router for docs/runbooks/ indexing deploy, rollback, secret rotation, RLS verification, mobile E2E, Greptile review, Langfuse debugging, MCP smoke tests, preview-env seeding, migration rollback, infrastructure setup, and unified intelligence activation procedures.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -55,6 +55,13 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: null
+- date: '2026-06-16'
+  author: codex
+  change_type: updated
+  summary: Added the unified intelligence activation runbook to the operator router.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 ---
 
 # Runbooks — How-To Procedures
@@ -83,6 +90,7 @@ Neura's operational runbooks. Each follows the 4-section template (Scope / Alert
 | [agent-workbench-r2-setup.md](agent-workbench-r2-setup.md) | You're provisioning or repairing the Cloudflare R2 + Infisical setup for Agent Workbench evidence uploads. |
 | [railway-postgres-cutover.md](railway-postgres-cutover.md) | You're wiring or operating Neura's Postgres / pgvector deployment on Railway. |
 | [railway-private-networking.md](railway-private-networking.md) | You're switching server-side frontend-to-backend traffic to Railway private networking or measuring before/after latency. |
+| [unified-intelligence-activation.md](unified-intelligence-activation.md) | You're enabling or rolling back Neura intelligence, memory, source refresh, Slack controls, schedule adoption, or schedule handoff. |
 
 ### Database operations
 

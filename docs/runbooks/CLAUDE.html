@@ -9,12 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-06-16'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-21'
 review_cadence: 90d
-human_summary: Agent router for docs/runbooks/. Indexes all 17 operational procedures with a "Read when..." column so agents pick the right runbook without scanning files.
-machine_summary: Agent router for docs/runbooks/ indexing 10 new + 7 migrated runbooks across deploy, rollback, secret rotation, RLS verification, mobile E2E, Greptile review, Langfuse debugging, MCP smoke tests, preview-env seeding, migration rollback, and infrastructure setup.
+human_summary: Agent router for docs/runbooks/. Indexes operational procedures with a "Read when..." column so agents pick the right runbook without scanning files.
+machine_summary: Agent router for docs/runbooks/ indexing deploy, rollback, secret rotation, RLS verification, mobile E2E, Greptile review, Langfuse debugging, MCP smoke tests, preview-env seeding, migration rollback, infrastructure setup, and unified intelligence activation procedures.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -55,6 +55,13 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: null
+- date: '2026-06-16'
+  author: codex
+  change_type: updated
+  summary: Added the unified intelligence activation runbook to the operator router.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 --->
 <!DOCTYPE html>
 <html lang="en">
@@ -70,7 +77,7 @@ changelog:
 <h2>Categories</h2>
 <ul>
 <li>Deploy and release — production-deploy, production-rollback, migration-rollback, greptile-review-loop</li>
-<li>Infrastructure and secrets — infisical-railway-sync, secret-rotation, agent-workbench-r2-setup, railway-postgres-cutover, railway-private-networking</li>
+<li>Infrastructure and secrets — infisical-railway-sync, secret-rotation, agent-workbench-r2-setup, railway-postgres-cutover, railway-private-networking, unified-intelligence-activation</li>
 <li>Database operations — rls-verification, seed-preview-postgres, railway-preview-postgres-seeding</li>
 <li>Preview environments — railway-preview-envs</li>
 <li>Testing and validation — agent-e2e-testing, mobile-e2e-execution, smoke-mcp-tools</li>

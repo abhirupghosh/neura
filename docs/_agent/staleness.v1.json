@@ -3307,7 +3307,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "1beba6f9af59f89146b2d257384a8f863758ff05891bd6594aa12f7fabf5e324",
+      "content_hash": "77a59a62fa915e8d06b49b69cc4819aa4f371e015773d983d3ac7eb308bc9f65",
       "doc_id": "runbooks.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3389,6 +3389,21 @@
         "state": "needs_human_review"
       },
       "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "04731695b53c90820e63eb64c3d3623b222aad82b3b761b648276d1498b4adaa",
+      "doc_id": "runbooks.unified-intelligence-activation",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-16",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "review_due_at": "2026-07-16"
     }
   ],
   "version": 1

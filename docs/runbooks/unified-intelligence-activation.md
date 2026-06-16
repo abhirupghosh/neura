@@ -1,0 +1,420 @@
+---
+doc_id: runbooks.unified-intelligence-activation
+title: Unified Intelligence Activation
+section: runbooks
+type: runbook
+doc_kind: runbook
+status: draft
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-06-16'
+last_updated: '2026-06-16'
+last_reviewed_at: '2026-06-16'
+review_due_at: '2026-07-16'
+review_cadence: 30d
+human_summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
+machine_summary: Activation procedure for PR 289 unified intelligence rollout covering feature flag order, Infisical and encrypted credential provisioning, source-refresh worker verification, Neura-owned schedule adoption, schedule execution handoff, Slack controls, data-residency boundaries, and rollback.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- operator
+systems:
+- neura-intelligence
+- slack-control
+- source-ingestion
+- automation
+- memory
+related_docs:
+  implements:
+  - projects.027-multi-tenancy-and-hermes.decision-readiness
+  depends_on:
+  - runbooks.infisical-railway-sync
+  - runbooks.production-deploy
+  - runbooks.production-rollback
+  - projects.027-multi-tenancy-and-hermes.execution-log
+  governed_by:
+  - decisions.0014-infisical-secrets-management
+  - decisions.0026-multi-binding-project-integrations
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - runbooks.secret-rotation
+  - runbooks.docs-ci-gate
+disclosure_group: procedure
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-06-16'
+  author: codex
+  change_type: created
+  summary: Added the activation procedure for the feature-flagged unified intelligence rollout after schedule-adoption and data-residency approvals.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
+order: 108
+summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
+source_paths:
+  md: docs/runbooks/unified-intelligence-activation.md
+  html: docs/runbooks/unified-intelligence-activation.html
+---
+
+# Unified Intelligence Activation
+
+> **Read when:** you are enabling or rolling back Neura's unified intelligence, memory, source-refresh, Slack control, or schedule-adoption surfaces in production.
+
+> **Companion HTML:** [unified-intelligence-activation.html](unified-intelligence-activation.html)
+
+## Scope
+
+This runbook covers the feature-flagged activation path for the internal Neura rollout of Neura's unified intelligence control plane.
+
+It includes:
+
+- Neura-native Slack control for status, sources, memory readiness, activity, review queue, schedules, and source refresh.
+- Memory query readiness through Neura's existing MCP client seam and encrypted credential store.
+- Source-refresh controls for Neura-owned automation rows.
+- Bounded manual source refresh for GitHub, Linear, and selected-page Notion through the source-refresh worker.
+- Adoption-candidate schedules migrating into Neura-owned automation rows.
+- Schedule execution handoff from hidden adoption markers to explicit runnable Neura execution rows.
+- Data-residency boundaries for files, structured records, indexes, citations, audit state, and provider-neutral product surfaces.
+
+It does not cover multi-tenant product rollout. The current activation assumption is internal Neura only, with all new mutable behavior default-off until the flags below are explicitly enabled.
+
+## Severity
+
+- **SEV-3** - A read-only intelligence or Slack status surface is unavailable. Keep mutable flags off and debug the missing dependency.
+- **SEV-2** - Source-refresh, schedule adoption, or handoff controls are enabled but return unavailable, ambiguous, or not configured for a production operator.
+- **SEV-1** - A control mutates the wrong schedule/source, persists unauthorized content, leaks a credential, or exposes implementation/provider names in a user-facing product surface. Disable mutable flags immediately and follow [production-rollback.md](production-rollback.md) if a deploy caused it.
+
+## Prerequisites
+
+- PR #289 or its successor has deployed to `neura-api`, `neura-worker`, and `neura-frontend`.
+- Alembic migrations have run successfully in production.
+- Infisical is the source of truth for environment variables; Railway is synchronized through [infisical-railway-sync.md](infisical-railway-sync.md).
+- The operator has an active Neura admin user mapped to the Slack identity being used.
+- Slack app events and `/neura` slash handling are configured in the existing Slack app/Bolt path.
+- Source integrations are configured through Neura project integrations:
+  - GitHub App installation and project repo bindings.
+  - Linear project bindings; team-only refresh is intentionally rejected.
+  - Notion project bindings with selected page ids and encrypted project token storage.
+- Memory service credentials are available through Infisical or will be stored through Neura's encrypted credential API.
+- Adoption candidates have been reviewed in the Schedule Ownership panel or `GET /api/knowledge/schedules`.
+- Any approved source schedule to be adopted has exactly one planned Neura execution target before handoff.
+
+Do not paste secrets into Slack, logs, issue comments, or local shell history. Store secrets in Infisical or through the encrypted Neura credential API.
+
+## Data Residency Rules
+
+Human approval is resolved for this rollout:
+
+- Adoption-candidate schedules should migrate into Neura-owned automation rows.
+- Large files and artifacts may reside in Neura-hosted S3.
+- Structured records, metadata, indexes, citations, audit state, and smaller normalized content may reside in Neura databases.
+- Secrets stay encrypted at rest.
+- Provenance and audit metadata must be preserved.
+- Retention policy applies to stored records and artifacts.
+- Product surfaces stay provider-neutral. User-facing Neura UI and Slack copy should say Knowledge, Memory, Activity, Sources, Schedules, Review Queue, Briefs, and Automations rather than naming backing implementations.
+
+## Activation Order
+
+Enable in this order. Stop at the first unexpected result.
+
+### 1. Read-only Control Plane
+
+Set these through Infisical and sync to Railway:
+
+```bash
+NEURA_INTELLIGENCE_ENABLED=true
+NEURA_SLACK_CONTROL_ENABLED=true
+NEURA_SLACK_CONTROL_ALLOWED_EMAIL_DOMAINS=abhirupghosh.com
+```
+
+Redeploy `neura-api` and `neura-frontend` if Railway does not restart automatically.
+
+Verify:
+
+```bash
+curl -fsS "$NEURA_API_URL/api/knowledge/status" \
+  -H "Authorization: Bearer $NEURA_USER_TOKEN" | jq '.flags'
+```
+
+Expected observation:
+
+- `intelligence` is true.
+- Mutable control flags may still be false.
+- Product text is Neura-native and contains no credentials, local paths, raw automation ids, or run ids.
+
+In Slack, verify as an admin:
+
+```text
+/neura status
+/neura sources
+/neura activity
+/neura admin controls
+```
+
+Expected observation:
+
+- Responses are ephemeral or scoped to the requesting channel behavior configured for the Slack app.
+- Non-admin users cannot see hidden admin controls.
+- Unknown commands return help instead of entering source ingestion.
+
+### 2. Memory Readiness
+
+If using environment-backed runtime credentials, set the MCP server/tool names plus OAuth values through Infisical:
+
+```bash
+NEURA_MEMORY_QUERY_ENABLED=true
+NEURA_MEMORY_MCP_SERVER_NAME=neura-memory
+NEURA_MEMORY_MCP_TOOL_NAME=query
+```
+
+Only set OAuth URL, client id, client secret, and scope in Infisical. Do not put those values in this runbook or Slack.
+
+If using Neura's encrypted credential store, set:
+
+```bash
+NEURA_MEMORY_CREDENTIALS_ENABLED=true
+NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY=<fernet-key-from-infisical>
+```
+
+Store or rotate the credential through the admin API:
+
+```bash
+curl -fsS -X POST "$NEURA_API_URL/api/knowledge/memory/credentials" \
+  -H "Authorization: Bearer $NEURA_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data @/path/to/local-redacted-memory-credential.json
+```
+
+Expected observation:
+
+- API and Slack responses show only configured/revoked state, timestamp metadata, policy status, and bounded client-id suffixes.
+- Token URL, client secret, full client id, raw scopes, provider payloads, ciphertext, and access tokens do not appear in API, Slack, logs, or browser responses.
+
+Verify:
+
+```text
+/neura memory
+/neura memory credentials
+```
+
+If memory queries time out or return unavailable, keep source refresh and schedule handoff disabled. Readiness failures should not block read-only status rollout.
+
+### 3. Source And Schedule Controls
+
+Enable source/schedule visibility before mutable controls:
+
+```bash
+NEURA_SCHEDULE_RECONCILIATION_ENABLED=true
+NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH=<infisical-managed-path>
+```
+
+Optional output metadata visibility:
+
+```bash
+NEURA_MANAGED_AUTOMATION_OUTPUTS_ENABLED=true
+NEURA_MANAGED_AUTOMATION_OUTPUTS_PATH=<infisical-managed-path>
+```
+
+Verify:
+
+```bash
+curl -fsS "$NEURA_API_URL/api/knowledge/schedules" \
+  -H "Authorization: Bearer $NEURA_ADMIN_TOKEN" | jq '.summary'
+```
+
+Expected observation:
+
+- Schedules are classified as Neura controlled, observed only, adoption candidate, or needs review.
+- Adoption candidates preserve provenance but are not mutated yet.
+- Raw scheduler commands, prompts, env values, local paths, provider ids, automation ids, and run ids are not exposed.
+
+In Slack:
+
+```text
+/neura schedules
+/neura sources
+```
+
+### 4. Source Refresh Queue
+
+Enable mutable source-refresh queueing only after the source-refresh automation rows exist and the worker is deployed:
+
+```bash
+AUTOMATIONS_ENABLED=true
+NEURA_SLACK_SOURCE_REFRESH_ENABLED=true
+```
+
+Ensure `neura-worker` is running the arq worker with `process_source_refresh_requests` registered. The worker cron polls manual refresh requests every five minutes, but returns disabled unless both flags above are true.
+
+Create or verify Neura-owned `source_refresh` automation rows:
+
+- `kind`: `source_refresh`
+- `kind_version`: `1`
+- `inputs.source_key` or `inputs.source_keys`: explicit Neura source key.
+- `inputs.ingest_mode`: `manual_request` only for GitHub, Linear, or selected-page Notion execution.
+- `inputs.project_id`: required for bounded project refresh.
+- `inputs.repo_full_name`, `max_repos`, `max_bindings`, and `max_pages`: set to the smallest safe scope.
+
+Expected source-refresh behavior:
+
+- GitHub refresh requires explicit project scope and bounded repo fanout.
+- Linear refresh requires explicit project scope and rejects team-only bindings.
+- Notion refresh requires selected page ids and encrypted project token resolution.
+- Slack, calendar, meetings, briefs, knowledge, and operations can be represented in source coverage and schedule ownership, but do not use the current manual source-refresh worker unless a matching Neura execution row explicitly supports that source.
+
+Verify queueing:
+
+```text
+/neura refresh source:github
+/neura refresh source:linear
+/neura refresh source:notion
+```
+
+Expected observation:
+
+- The response says queued, not found, ambiguous, unavailable, or not authorized.
+- A queued response does not expose automation ids, run ids, raw provider payloads, repository credentials, selected page titles, or source content.
+- Manual request rows store control metadata and provenance only. Refreshed source caches follow the approved Neura data-residency boundary.
+
+### 5. Adopt Schedules
+
+Enable adoption only for the reviewed adoption window:
+
+```bash
+NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=true
+NEURA_SCHEDULE_ADOPTION_ENABLED=true
+```
+
+For each reviewed adoption candidate:
+
+```text
+/neura adopt schedule:<safe-schedule-key>
+```
+
+Expected observation:
+
+- A Neura-owned automation row is created as a hidden paused adoption marker.
+- The marker preserves safe source schedule provenance.
+- The marker is not runnable and cannot be the target of run/pause/resume controls.
+- Duplicate adoption attempts fail closed.
+
+Turn `NEURA_SCHEDULE_ADOPTION_ENABLED=false` after the approved adoption batch.
+
+### 6. Handoff Execution
+
+Before handoff, create exactly one explicit Neura execution automation row for the adopted schedule. For source refresh schedules, the target should generally be a `source_refresh` row with:
+
+- Matching `managed_schedule_key`.
+- Matching cron.
+- Timezone checked by the operator against the approved source schedule.
+- Registered `source_refresh` kind and `kind_version`.
+- Explicit source-key coverage.
+- Valid bounded source-refresh inputs.
+- `ingest_mode="manual_request"` only when the worker should perform a bounded refresh.
+
+Enable handoff:
+
+```bash
+NEURA_SCHEDULE_HANDOFF_ENABLED=true
+```
+
+Then hand off one reviewed schedule:
+
+```text
+/neura handoff schedule:<safe-schedule-key>
+```
+
+Expected observation:
+
+- Handoff records a target pointer on the hidden adoption marker.
+- Controls resolve to the target row only while reconciliation can revalidate the same contract.
+- No job runs during handoff itself.
+- Ambiguous, missing, stale, disabled, or invalid targets fail closed.
+
+After handoff, verify safe schedule controls:
+
+```text
+/neura run schedule:<safe-schedule-key>
+/neura pause schedule:<safe-schedule-key>
+/neura resume schedule:<safe-schedule-key>
+```
+
+Use one low-risk schedule first. Keep the external/original schedule active until a human explicitly retires it; this runbook migrates Neura ownership and handoff state but does not decommission external schedulers.
+
+## Verification Checklist
+
+Run local/doc checks before promoting the PR:
+
+```bash
+uv run neura docs index check --format json
+git diff --check
+node .gitnexus/run.cjs detect-changes --scope staged
+```
+
+Use focused test suites for any changed runtime slice. For a docs-only activation update, docs index check and whitespace check are sufficient locally, but CI remains the source of truth after push.
+
+Production checks:
+
+- `neura-api`, `neura-worker`, and `neura-frontend` Railway deployments are green.
+- GitHub PR checks pass or are understood and documented.
+- `/api/knowledge/status`, `/api/knowledge/activity`, `/api/knowledge/schedules`, and `/api/knowledge/memory/credentials` respond for an admin when their flags are enabled.
+- `/neura status`, `/neura sources`, `/neura schedules`, `/neura memory`, and `/neura admin controls` work for a mapped admin.
+- Non-admin Slack users are denied mutable controls.
+- Product UI and Slack copy contain no backing implementation names, secrets, local paths, raw automation ids, raw run ids, or unbounded source content.
+- Source-refresh worker results report counts, statuses, and provenance metadata rather than raw content.
+- Adopted schedules remain paused until handoff; handoff validates exactly one execution target.
+
+## Rollback
+
+Disable write paths first:
+
+```bash
+NEURA_SCHEDULE_HANDOFF_ENABLED=false
+NEURA_SCHEDULE_ADOPTION_ENABLED=false
+NEURA_SLACK_SOURCE_REFRESH_ENABLED=false
+NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=false
+```
+
+Then disable memory query/memory credential runtime behavior if needed:
+
+```bash
+NEURA_MEMORY_QUERY_ENABLED=false
+NEURA_MEMORY_CREDENTIALS_ENABLED=false
+```
+
+Then disable read-only surfaces only if the product surface itself is degraded:
+
+```bash
+NEURA_SLACK_CONTROL_ENABLED=false
+NEURA_INTELLIGENCE_ENABLED=false
+```
+
+Redeploy affected Railway services after environment changes if they do not restart automatically.
+
+Rollback expectations:
+
+- Existing adopted marker rows can remain as audit/provenance records while disabled.
+- Do not delete Neura-owned rows during emergency rollback unless a data leak or incorrect mutation requires it.
+- External schedules should not be changed by this rollback unless a human separately decides to retire or restore them.
+- If credential compromise is suspected, revoke the memory credential through the admin API and rotate the upstream secret through [secret-rotation.md](secret-rotation.md).
+
+## Escalation
+
+Page platform/security for SEV-1. Include only safe metadata:
+
+- PR or deploy commit.
+- Railway service name.
+- Enabled feature flags.
+- Safe schedule key or source key.
+- Control-event id, request id, or timestamp.
+- Observed status or count metadata.
+
+Do not include secrets, OAuth payloads, Slack response URLs, raw command text, raw source content, local paths, provider payloads, automation ids, or run ids in incident channels.

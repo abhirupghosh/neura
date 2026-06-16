@@ -3911,6 +3911,60 @@
       "target_state": "known",
       "to": "runbooks.production-deploy",
       "type": "related_to"
+    },
+    {
+      "from": "runbooks.unified-intelligence-activation",
+      "target_state": "external_or_missing",
+      "to": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "type": "depends_on"
+    },
+    {
+      "from": "runbooks.unified-intelligence-activation",
+      "target_state": "known",
+      "to": "runbooks.infisical-railway-sync",
+      "type": "depends_on"
+    },
+    {
+      "from": "runbooks.unified-intelligence-activation",
+      "target_state": "known",
+      "to": "runbooks.production-deploy",
+      "type": "depends_on"
+    },
+    {
+      "from": "runbooks.unified-intelligence-activation",
+      "target_state": "known",
+      "to": "runbooks.production-rollback",
+      "type": "depends_on"
+    },
+    {
+      "from": "runbooks.unified-intelligence-activation",
+      "target_state": "known",
+      "to": "decisions.0014-infisical-secrets-management",
+      "type": "governed_by"
+    },
+    {
+      "from": "runbooks.unified-intelligence-activation",
+      "target_state": "external_or_missing",
+      "to": "decisions.0026-multi-binding-project-integrations",
+      "type": "governed_by"
+    },
+    {
+      "from": "runbooks.unified-intelligence-activation",
+      "target_state": "external_or_missing",
+      "to": "projects.027-multi-tenancy-and-hermes.decision-readiness",
+      "type": "implements"
+    },
+    {
+      "from": "runbooks.unified-intelligence-activation",
+      "target_state": "known",
+      "to": "runbooks.docs-ci-gate",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.unified-intelligence-activation",
+      "target_state": "known",
+      "to": "runbooks.secret-rotation",
+      "type": "related_to"
     }
   ],
   "nodes": [
@@ -5839,6 +5893,15 @@
         "md": "docs/runbooks/_template.md"
       },
       "title": "Runbook Template"
+    },
+    {
+      "doc_id": "runbooks.unified-intelligence-activation",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/unified-intelligence-activation.html",
+        "md": "docs/runbooks/unified-intelligence-activation.md"
+      },
+      "title": "Unified Intelligence Activation"
     }
   ],
   "version": 1

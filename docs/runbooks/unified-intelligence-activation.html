@@ -1,0 +1,125 @@
+<!---
+doc_id: runbooks.unified-intelligence-activation
+title: Unified Intelligence Activation
+section: runbooks
+type: runbook
+doc_kind: runbook
+status: draft
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-06-16'
+last_updated: '2026-06-16'
+last_reviewed_at: '2026-06-16'
+review_due_at: '2026-07-16'
+review_cadence: 30d
+human_summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
+machine_summary: Activation procedure for PR 289 unified intelligence rollout covering feature flag order, Infisical and encrypted credential provisioning, source-refresh worker verification, Neura-owned schedule adoption, schedule execution handoff, Slack controls, data-residency boundaries, and rollback.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- operator
+systems:
+- neura-intelligence
+- slack-control
+- source-ingestion
+- automation
+- memory
+related_docs:
+  implements:
+  - projects.027-multi-tenancy-and-hermes.decision-readiness
+  depends_on:
+  - runbooks.infisical-railway-sync
+  - runbooks.production-deploy
+  - runbooks.production-rollback
+  - projects.027-multi-tenancy-and-hermes.execution-log
+  governed_by:
+  - decisions.0014-infisical-secrets-management
+  - decisions.0026-multi-binding-project-integrations
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - runbooks.secret-rotation
+  - runbooks.docs-ci-gate
+disclosure_group: procedure
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-06-16'
+  author: codex
+  change_type: created
+  summary: Added the activation procedure for the feature-flagged unified intelligence rollout after schedule-adoption and data-residency approvals.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
+order: 108
+summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
+source_paths:
+  md: docs/runbooks/unified-intelligence-activation.md
+  html: docs/runbooks/unified-intelligence-activation.html
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Unified Intelligence Activation</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<nav class="topbar"><div class="inner"><a href="../index.html" class="brand">Neura Docs</a><span class="crumbs"><span class="sep">/</span><a href="../index.html">Home</a><span class="sep">/</span> Runbooks</span></div></nav>
+<header class="hero">
+  <div class="inner">
+    <div style="margin-bottom: 12px;"><span class="pill">RUNBOOK</span> <span class="pill pill-blue">INTELLIGENCE</span></div>
+    <h1>Unified Intelligence Activation</h1>
+    <p class="subtitle">Enable Neura intelligence, memory, source refresh, Slack controls, and schedule adoption in a safe feature-flag order.</p>
+    <div class="meta"><span>Owner: Platform</span><span class="sep">-</span><span>Reviewed 2026-06-16</span><span class="sep">-</span><span><a href="unified-intelligence-activation.md">Markdown view</a></span></div>
+  </div>
+</header>
+<div class="layout">
+<aside class="sidebar">
+  <h3>Contents</h3>
+  <ul>
+    <li><a href="#order">Activation Order</a></li>
+    <li><a href="#source-refresh">Source Refresh</a></li>
+    <li><a href="#schedules">Schedules</a></li>
+    <li><a href="#verify">Verification</a></li>
+    <li><a href="#rollback">Rollback</a></li>
+  </ul>
+</aside>
+<main>
+<h2 id="order">Activation Order</h2>
+<p>Start with read-only status and Slack controls, then memory readiness, then source/schedule visibility, then mutable source refresh, adoption, and execution handoff. Stop at the first unexpected result.</p>
+<pre><code>NEURA_INTELLIGENCE_ENABLED=true
+NEURA_SLACK_CONTROL_ENABLED=true
+NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
+<p>Mutable controls remain off until an admin has verified status, source, schedule, memory, and activity surfaces.</p>
+<h2 id="source-refresh">Source Refresh</h2>
+<p>Enable <code>AUTOMATIONS_ENABLED</code> and <code>NEURA_SLACK_SOURCE_REFRESH_ENABLED</code> only after explicit <code>source_refresh</code> automation rows exist. GitHub, Linear, and selected-page Notion can enqueue bounded manual requests through the worker. Other source areas need explicit execution support before they should be run through this path.</p>
+<h2 id="schedules">Schedules</h2>
+<p>Approved adoption candidates migrate into Neura-owned automation rows. Adopted rows stay hidden, paused, and non-runnable until handoff validates exactly one execution target with matching schedule key, cron, and source coverage. Operators must check timezone against the approved source schedule before handoff.</p>
+<h2 id="verify">Verification</h2>
+<pre><code>uv run neura docs index check --format json
+git diff --check
+node .gitnexus/run.cjs detect-changes --scope staged</code></pre>
+<p>Production verification includes green Railway services, passing PR checks, working admin Slack commands, non-admin denial, metadata-only activity, and no secrets, local paths, raw ids, or implementation names in product surfaces.</p>
+<h2 id="rollback">Rollback</h2>
+<p>Disable write paths first, then memory runtime behavior, then read-only surfaces only if needed.</p>
+<pre><code>NEURA_SCHEDULE_HANDOFF_ENABLED=false
+NEURA_SCHEDULE_ADOPTION_ENABLED=false
+NEURA_SLACK_SOURCE_REFRESH_ENABLED=false
+NEURA_SLACK_AUTOMATION_CONTROL_ENABLED=false</code></pre>
+<div class="stack-nav">
+  <a href="infisical-railway-sync.html"><span class="label">RELATED</span><span>Infisical to Railway Secret Sync</span></a>
+  <a href="../projects/027-multi-tenancy-and-hermes/decision-readiness.md"><span class="label">PROJECT</span><span>Decision readiness</span></a>
+</div>
+</main>
+</div>
+<footer>Neura Docs - reviewed 2026-06-16</footer>
+</body>
+</html>

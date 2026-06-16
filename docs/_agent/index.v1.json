@@ -12643,9 +12643,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/runbooks.router.jsonl",
       "chunk_hashes": [
-        "8060279cc24bd9f97c85979fece4abc5ad3b744181bfa7cb618aa603f62a6dfe"
+        "aeae225ecc8bf808cb34e7fe5137f23a2628cb5a58cea4733db9efe6abe6aa4c"
       ],
-      "content_hash": "1beba6f9af59f89146b2d257384a8f863758ff05891bd6594aa12f7fabf5e324",
+      "content_hash": "77a59a62fa915e8d06b49b69cc4819aa4f371e015773d983d3ac7eb308bc9f65",
       "disclosure_group": "reference",
       "doc_id": "runbooks.router",
       "doc_kind": "encyclopedia_index",
@@ -12655,8 +12655,8 @@
       },
       "excerpt": "Runbooks \u2014 How To Procedures Read when: an agent or engineer needs to navigate or file work under docs/runbooks/. Neura's operational runbooks. Each follows the 4 section template (Scope / Alert signal / Severity / Cause per flavor + Recovery / Escalation / Changelog). Per runbook SQL pins tenant via SET LOCAL app.current tenant id where the query is tenant scoped. Files in this directory Deploy and release Doc Read ",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
-      "machine_summary": "Agent router for docs/runbooks/ indexing 10 new + 7 migrated runbooks across deploy, rollback, secret rotation, RLS verification, mobile E2E, Greptile review, Langfuse debugging, MCP smoke tests, preview-env seeding, migration rollback, and infrastructure setup.",
+      "last_updated": "2026-06-16",
+      "machine_summary": "Agent router for docs/runbooks/ indexing deploy, rollback, secret rotation, RLS verification, mobile E2E, Greptile review, Langfuse debugging, MCP smoke tests, preview-env seeding, migration rollback, infrastructure setup, and unified intelligence activation procedures.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -12936,6 +12936,78 @@
       ],
       "title": "Runbook Template",
       "type": "runbook"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "operator"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/runbooks.unified-intelligence-activation.jsonl",
+      "chunk_hashes": [
+        "52c9d6c361c19141d07d5bbab0a4303fba1f9f4602518d724af0f70adeb0ef37"
+      ],
+      "content_hash": "04731695b53c90820e63eb64c3d3623b222aad82b3b761b648276d1498b4adaa",
+      "disclosure_group": "procedure",
+      "doc_id": "runbooks.unified-intelligence-activation",
+      "doc_kind": "runbook",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Unified Intelligence Activation Read when: you are enabling or rolling back Neura's unified intelligence, memory, source refresh, Slack control, or schedule adoption surfaces in production. Companion HTML: Scope This runbook covers the feature flagged activation path for the internal Neura rollout of Neura's unified intelligence control plane. It includes: Neura native Slack control for status, sources, memory rea",
+      "last_reviewed_at": "2026-06-16",
+      "last_updated": "2026-06-16",
+      "machine_summary": "Activation procedure for PR 289 unified intelligence rollout covering feature flag order, Infisical and encrypted credential provisioning, source-refresh worker verification, Neura-owned schedule adoption, schedule execution handoff, Slack controls, data-residency boundaries, and rollback.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "runbooks.infisical-railway-sync",
+          "runbooks.production-deploy",
+          "runbooks.production-rollback",
+          "projects.027-multi-tenancy-and-hermes.execution-log"
+        ],
+        "governed_by": [
+          "decisions.0014-infisical-secrets-management",
+          "decisions.0026-multi-binding-project-integrations"
+        ],
+        "implements": [
+          "projects.027-multi-tenancy-and-hermes.decision-readiness"
+        ],
+        "related_to": [
+          "runbooks.secret-rotation",
+          "runbooks.docs-ci-gate"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-07-16",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/unified-intelligence-activation.html",
+        "md": "docs/runbooks/unified-intelligence-activation.md"
+      },
+      "status": "draft",
+      "systems": [
+        "neura-intelligence",
+        "slack-control",
+        "source-ingestion",
+        "automation",
+        "memory"
+      ],
+      "title": "Unified Intelligence Activation",
+      "type": "runbook"
     }
   ],
   "embedding": {
@@ -12951,7 +13023,7 @@
     "path": "docs/_agent/embeddings.v1.jsonl",
     "provider": "ollama",
     "status": "ready",
-    "stored_rows": 214
+    "stored_rows": 215
   },
   "schema": "neura.docs.agent-index.v1",
   "version": 1
