@@ -974,6 +974,15 @@ def _check_data_residency_ready(
     evidence = _load_data_residency_evidence(evidence_path)
     if isinstance(evidence, EndpointResult):
         return evidence
+    evidence_gap = _data_residency_evidence_gap(evidence)
+    if evidence_gap is not None:
+        return _activation_result(
+            key="data_residency",
+            path="operator_evidence#data_residency",
+            status_code=response.status_code,
+            outcome="fail",
+            detail=evidence_gap,
+        )
     evidence_findings = scan_payload_for_unsafe_metadata(evidence)
     if evidence_findings:
         return _activation_result(
@@ -983,15 +992,6 @@ def _check_data_residency_ready(
             outcome="fail",
             detail="data residency evidence failed metadata safety scan",
             findings=evidence_findings,
-        )
-    evidence_gap = _data_residency_evidence_gap(evidence)
-    if evidence_gap is not None:
-        return _activation_result(
-            key="data_residency",
-            path="operator_evidence#data_residency",
-            status_code=response.status_code,
-            outcome="fail",
-            detail=evidence_gap,
         )
 
     return _activation_result(
@@ -1095,7 +1095,7 @@ def _data_residency_evidence_gap(evidence: Any) -> str | None:
         return "data residency evidence must be a JSON object"
     unexpected_key = _unexpected_data_residency_evidence_key(evidence)
     if unexpected_key is not None:
-        return f"data residency evidence contains unsupported field {unexpected_key}"
+        return "data residency evidence contains unsupported fields"
     artifact_storage = evidence.get("artifact_storage")
     if not isinstance(artifact_storage, dict):
         return "data residency evidence is missing artifact_storage"
@@ -1121,9 +1121,7 @@ def _data_residency_evidence_gap(evidence: Any) -> str | None:
         return f"data residency evidence is missing storage class {missing_classes[0]}"
     unsupported_classes = sorted(classes - _DATA_RESIDENCY_STORAGE_CLASSES)
     if unsupported_classes:
-        return (
-            f"data residency evidence contains unsupported storage class {unsupported_classes[0]}"
-        )
+        return "data residency evidence contains unsupported storage classes"
 
     if not _evidence_ready(evidence, "retention_policy"):
         return "data residency evidence is missing retention_policy"

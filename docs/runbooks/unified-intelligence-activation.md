@@ -106,6 +106,13 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: '289'
+- date: '2026-06-16'
+  author: codex
+  change_type: updated
+  summary: Documented that data-residency evidence schema failures do not echo unsupported operator-provided fields or values.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 order: 108
 summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
 source_paths:
@@ -554,7 +561,7 @@ Create `data-residency-evidence.json` in the rollout evidence workspace, not in 
 }
 ```
 
-The evidence file must use this exact top-level and nested-field shape. The preflight rejects extra fields so bucket names, emails, credentials, provider payloads, local paths, source text, raw ids, and private data do not enter the evidence file.
+The evidence file must use this exact top-level and nested-field shape. The preflight rejects extra fields so bucket names, emails, credentials, provider payloads, local paths, source text, raw ids, and private data do not enter the evidence file. Unsupported field names and unsupported storage-class values are reported as generic schema failures, not echoed into the JSON report.
 
 ```bash
 NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \

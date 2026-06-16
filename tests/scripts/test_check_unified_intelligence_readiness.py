@@ -1082,7 +1082,7 @@ def test_data_residency_requirement_rejects_unexpected_evidence_fields(
     evidence = _data_residency_evidence_payload()
     artifact_storage = evidence["artifact_storage"]
     assert isinstance(artifact_storage, dict)
-    artifact_storage["bucket_name"] = "internal-rollout-bucket"
+    artifact_storage["client_secret"] = "internal-rollout-bucket"
     evidence_path = _write_json(tmp_path / "data-residency.json", evidence)
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1101,9 +1101,10 @@ def test_data_residency_requirement_rejects_unexpected_evidence_fields(
     result = next(result for result in report.results if result.key == "data_residency")
     assert report.ok is False
     assert result.outcome == "fail"
-    assert result.detail == (
-        "data residency evidence contains unsupported field artifact_storage.bucket_name"
-    )
+    assert result.detail == "data residency evidence contains unsupported fields"
+    assert result.findings == []
+    assert "client_secret" not in repr(asdict(report))
+    assert "internal-rollout-bucket" not in repr(asdict(report))
 
 
 def test_data_residency_requirement_rejects_extra_storage_classes(
@@ -1140,9 +1141,9 @@ def test_data_residency_requirement_rejects_extra_storage_classes(
     result = next(result for result in report.results if result.key == "data_residency")
     assert report.ok is False
     assert result.outcome == "fail"
-    assert result.detail == (
-        "data residency evidence contains unsupported storage class raw_provider_payloads"
-    )
+    assert result.detail == "data residency evidence contains unsupported storage classes"
+    assert result.findings == []
+    assert "raw_provider_payloads" not in repr(asdict(report))
 
 
 def test_data_residency_requirement_rejects_invalid_storage_classes(
