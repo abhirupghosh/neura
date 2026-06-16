@@ -189,6 +189,54 @@ async def _configure_memory_mcp_from_db(ctx: Any, settings: object) -> bool:
     return True
 
 
+_BASE_SLACK_FLOW_CONTEXT_ATTRS: tuple[tuple[str, str], ...] = (
+    ("slack_client", "slack_client"),
+    ("conversation_repo", "conversation_repo"),
+    ("project_integration_repo", "project_integration_repo"),
+    ("artifact_repo", "artifact_repo"),
+    ("mcp_manager", "mcp_manager"),
+    ("llm_usage_repo", "llm_usage_repo"),
+    ("graph_grounding_service", "graph_grounding_service"),
+    ("user_repo", "user_repo"),
+    ("ingest_event_repo", "ingest_event_repo"),
+    ("automation_repo", "automation_repo"),
+    ("automation_run_repo", "automation_run_repo"),
+    ("queue_manager", "queue_manager"),
+    ("todo_repo", "todo_repo"),
+    ("user_identity_link_repo", "user_identity_link_repo"),
+)
+
+_SLACK_CONTROL_FLOW_CONTEXT_ATTRS: tuple[tuple[str, str], ...] = (
+    ("mcp_configs", "mcp_configs"),
+    ("memory_query_service", "memory_query_service"),
+    ("memory_runtime_status", "memory_runtime_status"),
+    ("memory_mcp_credentials_repo", "memory_mcp_credentials_repo"),
+    ("slack_control_event_repo", "slack_control_event_repo"),
+    ("db_pool", "db_pool"),
+    ("meeting_preferences_repo", "meeting_preferences_repo"),
+    ("meeting_preferences_repository", "meeting_preferences_repo"),
+    ("github_pr_repo", "github_pr_repo"),
+    ("github_pr_comment_repo", "github_pr_comment_repo"),
+    ("linear_issue_repo", "linear_issue_repo"),
+    ("project_repo", "project_repo"),
+    ("project_member_repo", "project_member_repo"),
+    ("database_view_repo", "database_view_repo"),
+)
+
+
+def _slack_flow_context(ctx: Any, *, include_control_plane: bool = False) -> dict[str, Any]:
+    """Return the live app dependencies available to Slack-routed flows."""
+
+    attrs = _BASE_SLACK_FLOW_CONTEXT_ATTRS
+    if include_control_plane:
+        attrs = attrs + _SLACK_CONTROL_FLOW_CONTEXT_ATTRS
+
+    return {
+        key: getattr(ctx, attr, None)
+        for key, attr in attrs
+    }
+
+
 def create_app() -> FastAPI:
     """Build the FastAPI application with security middleware.
 
@@ -402,25 +450,8 @@ def create_app() -> FastAPI:
             logger.info("slack.no_matching_flow", event_type=event.event_type)
             return
 
-        flow_context: dict = {
-            "slack_client": ctx.slack_client,
-            "conversation_repo": ctx.conversation_repo,
-            "project_integration_repo": ctx.project_integration_repo,
-            "artifact_repo": ctx.artifact_repo,
-            "mcp_manager": ctx.mcp_manager,
-            "llm_usage_repo": ctx.llm_usage_repo,
-            "graph_grounding_service": ctx.graph_grounding_service,
-            "user_repo": ctx.user_repo,
-            "ingest_event_repo": ctx.ingest_event_repo,
-            "automation_repo": ctx.automation_repo,
-            "automation_run_repo": ctx.automation_run_repo,
-            "queue_manager": ctx.queue_manager,
-            # Project 016 — to-do capture branch (gated by TODO_CAPTURE_ENABLED).
-            "todo_repo": ctx.todo_repo,
-            "user_identity_link_repo": ctx.user_identity_link_repo,
-        }
-
         if flow.name == "slack-control":
+            flow_context = _slack_flow_context(ctx, include_control_plane=True)
             result = await flow.execute(event, flow_context)
             logger.info(
                 "slack.flow_executed",
@@ -431,6 +462,7 @@ def create_app() -> FastAPI:
             return
 
         _schedule_slack_ingest_event(ctx, event)
+        flow_context = _slack_flow_context(ctx)
         result = await flow.execute(event, flow_context)
         logger.info(
             "slack.flow_executed",

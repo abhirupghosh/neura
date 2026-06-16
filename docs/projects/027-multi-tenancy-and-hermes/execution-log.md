@@ -816,6 +816,16 @@ The first slice should prove the integration shape without duplicating source in
 - Maxwell review found two issues: memory access status was initially flag-only and could contradict credential metadata errors, and the schedule-map detail used implementation-facing cron copy. Both were fixed before commit.
 - Validation passed before review and after review fixes: frontend lint for the touched Intelligence files, focused `/intelligence` Vitest coverage (`23 passed` after fixes), interface-copy guard (`2 passed`), docs index check, and whitespace check.
 
+## Slack Live Control Context Bridge Slice
+
+- Wired the live Slack event path to pass the full Neura control-plane context into `SlackControlFlow` instead of the older reduced chat-flow context.
+- Ordinary Slack chat flows still receive the historical base Slack context. The broader memory, source, automation, schedule, and activity handles are added only for the strict `slack-control` route.
+- The bridge exposes existing app-context handles for memory answers/readiness, encrypted memory credential metadata, source refresh queues, automation run control, source/activity metadata, schedules, brief metadata, knowledge inventory, and control-event audit.
+- Runtime behavior remains gated by existing Neura intelligence, Slack, source, automation, and memory flags plus strict command parsing; free-form Slack chat fallback is unchanged.
+- The change does not add new commands, execute jobs by default, read source payloads, or surface provider/runtime implementation names.
+- GitNexus impact was LOW for `create_app`, `_on_slack_event`, and `SlackControlFlow`; direct blast radius is limited to the live Slack event routing path.
+- Validation passed before review: targeted Ruff check, main lifespan regression (`13 passed`), Slack control-flow suite (`69 passed`), interface-copy guard (`2 passed`), and whitespace check.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -874,6 +884,7 @@ Parallel subagent review is required before PR:
 - Source Coverage Parity review completed by Euler and Raman. Euler's findings on Calendar source aliasing, generic meeting schedule overclaiming, and covered-source readiness downgrades were addressed; Raman follow-up and final alias hardening review passed with no findings.
 - Slack Data Control Map review completed by Helmholtz. Initial effective-gate and copy-coverage findings were addressed; final follow-up review passed with no findings.
 - Web Data Control Map review completed by Maxwell. Initial memory-access status and schedule-copy findings were addressed before follow-up review.
+- Slack Live Control Context Bridge review completed by Boyle with no findings. Residual test gap is limited to the nested callback branch not being directly unit-tested; the helper contract and adjacent live-flow suites passed.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.

@@ -14,6 +14,7 @@ behavior so a future contributor who re-adds ``lifespan=`` to the constructor
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -138,6 +139,63 @@ def test_critical_handler_is_inside_lifespan_closure(handler_name: str) -> None:
         f"Lifespan closure must capture {handler_name!r}; got {sorted(handler_qualnames)}. "
         f"If this fails, FastAPI is again silently ignoring the on_event handler "
         f"and production will 500 with 'Database pool not connected' (NEURA-539)."
+    )
+
+
+def test_slack_flow_context_exposes_control_plane_dependencies() -> None:
+    """Live Slack routing must pass the repositories SlackControlFlow needs."""
+    from neura.main import _slack_flow_context
+
+    base_attrs = {
+        "slack_client": object(),
+        "conversation_repo": object(),
+        "project_integration_repo": object(),
+        "artifact_repo": object(),
+        "mcp_manager": object(),
+        "llm_usage_repo": object(),
+        "graph_grounding_service": object(),
+        "user_repo": object(),
+        "ingest_event_repo": object(),
+        "automation_repo": object(),
+        "automation_run_repo": object(),
+        "queue_manager": object(),
+        "todo_repo": object(),
+        "user_identity_link_repo": object(),
+    }
+    control_attrs = {
+        "mcp_configs": object(),
+        "memory_query_service": object(),
+        "memory_runtime_status": object(),
+        "memory_mcp_credentials_repo": object(),
+        "slack_control_event_repo": object(),
+        "db_pool": object(),
+        "meeting_preferences_repo": object(),
+        "github_pr_repo": object(),
+        "github_pr_comment_repo": object(),
+        "linear_issue_repo": object(),
+        "project_repo": object(),
+        "project_member_repo": object(),
+        "database_view_repo": object(),
+    }
+    attrs = base_attrs | control_attrs
+
+    base_context = _slack_flow_context(SimpleNamespace(**attrs))
+
+    for key, value in base_attrs.items():
+        assert base_context[key] is value
+    for key in control_attrs:
+        assert key not in base_context
+
+    control_context = _slack_flow_context(
+        SimpleNamespace(**attrs),
+        include_control_plane=True,
+    )
+
+    for key, value in attrs.items():
+        assert control_context[key] is value
+    assert (
+        control_context["meeting_preferences_repository"]
+        is attrs["meeting_preferences_repo"]
     )
 
 
