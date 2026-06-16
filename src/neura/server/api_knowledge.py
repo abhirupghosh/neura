@@ -27,6 +27,7 @@ from neura.intelligence.knowledge_store import build_knowledge_store_snapshot
 from neura.intelligence.memory_credentials import (
     MemoryCredentialError,
     get_memory_credential_status,
+    memory_credential_policy_requirements,
     revoke_memory_credential,
     store_memory_credential,
 )
@@ -386,6 +387,18 @@ class MemoryQueryResponse(BaseModel):
     latency_ms: int | None = None
 
 
+class MemoryCredentialPolicyRequirementResponse(BaseModel):
+    key: Literal[
+        "credential_provisioning",
+        "timeout_posture",
+        "audit_trail",
+        "data_residency",
+    ]
+    label: str
+    status: Literal["ready", "needs_setup", "needs_review"]
+    detail: str
+
+
 class MemoryCredentialStatusResponse(BaseModel):
     configured: bool
     revoked: bool = False
@@ -394,6 +407,9 @@ class MemoryCredentialStatusResponse(BaseModel):
     client_id_suffix: str | None = None
     updated_at: str | None = None
     revoked_at: str | None = None
+    policy_requirements: list[MemoryCredentialPolicyRequirementResponse] = Field(
+        default_factory=list
+    )
 
 
 @knowledge_router.get("/status", response_model=KnowledgeStatusResponse)
@@ -921,7 +937,10 @@ async def get_memory_credentials(request: Request) -> MemoryCredentialStatusResp
     _require_memory_credential_controls()
     _require_admin_user_id(request)
     status = await get_memory_credential_status(_memory_credential_repo(request))
-    return _memory_credential_response(status)
+    return _memory_credential_response(
+        status,
+        audit_metadata_available=_memory_audit_metadata_available(request),
+    )
 
 
 @knowledge_router.post(
@@ -961,7 +980,10 @@ async def put_memory_credentials(
         action="store",
         target_kind="memory_credentials",
     )
-    return _memory_credential_response(status)
+    return _memory_credential_response(
+        status,
+        audit_metadata_available=_memory_audit_metadata_available(request),
+    )
 
 
 @knowledge_router.delete(
@@ -984,7 +1006,10 @@ async def delete_memory_credentials(request: Request) -> MemoryCredentialStatusR
         action="revoke",
         target_kind="memory_credentials",
     )
-    return _memory_credential_response(status)
+    return _memory_credential_response(
+        status,
+        audit_metadata_available=_memory_audit_metadata_available(request),
+    )
 
 
 def _memory_query_service(ctx: object | None) -> object | None:
@@ -1122,7 +1147,11 @@ def _aggregate_control_event_status(
     return "responded"
 
 
-def _memory_credential_response(status: dict[str, object]) -> MemoryCredentialStatusResponse:
+def _memory_credential_response(
+    status: dict[str, object],
+    *,
+    audit_metadata_available: bool,
+) -> MemoryCredentialStatusResponse:
     return MemoryCredentialStatusResponse(
         configured=bool(status.get("configured")),
         revoked=bool(status.get("revoked")),
@@ -1135,7 +1164,20 @@ def _memory_credential_response(status: dict[str, object]) -> MemoryCredentialSt
         ),
         updated_at=_iso(status.get("updated_at")),
         revoked_at=_iso(status.get("revoked_at")),
+        policy_requirements=[
+            MemoryCredentialPolicyRequirementResponse(**requirement)
+            for requirement in memory_credential_policy_requirements(
+                status,
+                audit_metadata_available=audit_metadata_available,
+            )
+        ],
     )
+
+
+def _memory_audit_metadata_available(request: Request) -> bool:
+    ctx = getattr(request.app.state, "ctx", None)
+    repo = getattr(ctx, "slack_control_event_repo", None) if ctx else None
+    return callable(getattr(repo, "record_event", None))
 
 
 def _iso(value: object) -> str | None:

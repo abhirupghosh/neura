@@ -180,6 +180,11 @@ async function mockKnowledgeApi(page: Page) {
         configured: false,
         revoked: true,
         revoked_at: "2026-06-15T11:58:00Z",
+        policy_requirements: memoryCredentialStatusResponse.policy_requirements.map((item) =>
+          item.key === "credential_provisioning"
+            ? { ...item, status: "needs_setup" }
+            : item,
+        ),
       });
       return;
     }
@@ -504,6 +509,33 @@ const memoryCredentialStatusResponse = {
   client_id_suffix: "cdef",
   updated_at: "2026-06-15T11:40:00Z",
   revoked_at: null,
+  policy_requirements: [
+    {
+      key: "credential_provisioning",
+      label: "Credential provisioning",
+      status: "ready",
+      detail: "Stored access is configured for runtime use.",
+    },
+    {
+      key: "timeout_posture",
+      label: "Timeout posture",
+      status: "ready",
+      detail: "Memory answers use Neura request timeouts.",
+    },
+    {
+      key: "audit_trail",
+      label: "Audit trail",
+      status: "ready",
+      detail: "Control activity metadata is available for credential actions.",
+    },
+    {
+      key: "data_residency",
+      label: "Data residency",
+      status: "needs_review",
+      detail:
+        "Memory answers are not stored by this credential status path; allowed persistence still needs approval.",
+    },
+  ],
 };
 
 const schedulesResponse = {
@@ -603,6 +635,19 @@ test("renders unified intelligence and control surfaces without implementation c
     "Stored access configured",
   );
   await expect(page.getByTestId("memory-access-panel")).toContainText("...cdef");
+  await expect(page.getByTestId("memory-access-panel")).toContainText(
+    "Policy readiness",
+  );
+  await expect(page.getByTestId("memory-access-panel")).toContainText(
+    "Credential provisioning",
+  );
+  await expect(page.getByTestId("memory-access-panel")).toContainText(
+    "Timeout posture",
+  );
+  await expect(page.getByTestId("memory-access-panel")).toContainText("Audit trail");
+  await expect(page.getByTestId("memory-access-panel")).toContainText(
+    "Data residency",
+  );
 
   await main.getByRole("button", { name: "Refresh all" }).click();
   await expect(page.getByTestId("source-health-panel")).toContainText(
@@ -623,6 +668,9 @@ test("renders unified intelligence and control surfaces without implementation c
   await page.getByTestId("memory-access-panel").getByRole("button", { name: "Revoke" }).click();
   await expect(page.getByTestId("memory-access-panel")).toContainText(
     "Stored access revoked.",
+  );
+  await expect(page.getByTestId("memory-access-panel")).toContainText(
+    "Store approved access before enabling memory answers.",
   );
 
   await main

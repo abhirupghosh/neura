@@ -1094,6 +1094,7 @@ async def test_execute_memory_credential_status_is_admin_metadata_only(
     monkeypatch.setattr("neura.slack.thread_store.resolve_slack_user", fake_resolve)
     slack_client = AsyncMock()
     repo = FakeMemoryCredentialRepo()
+    control_event_repo = FakeSlackControlEventRepo()
     flow = SlackControlFlow(
         settings=_settings(
             NEURA_INTELLIGENCE_ENABLED=True,
@@ -1107,6 +1108,7 @@ async def test_execute_memory_credential_status_is_admin_metadata_only(
         {
             "slack_client": slack_client,
             "memory_mcp_credentials_repo": repo,
+            "slack_control_event_repo": control_event_repo,
             "user_repo": FakeUserRepo(FakeUser(role="admin")),
         },
     )
@@ -1116,6 +1118,11 @@ async def test_execute_memory_credential_status_is_admin_metadata_only(
     assert "*Neura memory credentials*" in text
     assert "Stored memory credentials are configured." in text
     assert "Client identifier suffix: ...cdef." in text
+    assert "*Policy readiness*" in text
+    assert "Credential provisioning: ready" in text
+    assert "Timeout posture: ready" in text
+    assert "Audit trail: ready" in text
+    assert "Data residency: needs review" in text
     forbidden = (
         "https://secret.example",
         "memory-client-abcdef",
@@ -1123,7 +1130,7 @@ async def test_execute_memory_credential_status_is_admin_metadata_only(
         "Gbrain",
         "TOKEN",
         "/home/abhirup",
-        "read",
+        "Scope: read",
     )
     for term in forbidden:
         assert term not in text
@@ -1192,6 +1199,11 @@ async def test_execute_memory_credential_revoke_is_metadata_only(
     assert repo.revoked_by == "user-1"
     text = slack_client.post_message.await_args.kwargs["text"]
     assert "Stored memory credentials were revoked." in text
+    assert "*Policy readiness*" in text
+    assert "Credential provisioning: needs setup" in text
+    assert "Timeout posture: ready" in text
+    assert "Audit trail: needs review" in text
+    assert "Data residency: needs review" in text
     forbidden = (
         "https://secret.example",
         "memory-client-abcdef",
@@ -1199,7 +1211,7 @@ async def test_execute_memory_credential_revoke_is_metadata_only(
         "Gbrain",
         "TOKEN",
         "/home/abhirup",
-        "read",
+        "Scope: read",
     )
     for term in forbidden:
         assert term not in text

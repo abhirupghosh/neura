@@ -226,6 +226,27 @@ def test_memory_credentials_require_admin(monkeypatch: pytest.MonkeyPatch) -> No
     assert response.json()["detail"] == "Admin access required"
 
 
+def test_memory_credentials_policy_marks_missing_audit_store_for_review(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    monkeypatch.setenv("NEURA_MEMORY_CREDENTIALS_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace(memory_mcp_credentials_repo=FakeMemoryCredentialRepo())).get(
+        "/api/knowledge/memory/credentials",
+        headers=_signed_auth_headers(role="admin"),
+    )
+
+    assert response.status_code == 200
+    requirements = {item["key"]: item for item in response.json()["policy_requirements"]}
+    assert requirements["credential_provisioning"]["status"] == "needs_setup"
+    assert requirements["timeout_posture"]["status"] == "ready"
+    assert requirements["audit_trail"]["status"] == "needs_review"
+    assert requirements["data_residency"]["status"] == "needs_review"
+    assert "secret" not in response.text.lower()
+
+
 def test_memory_credentials_store_status_and_revoke_without_secrets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -277,6 +298,35 @@ def test_memory_credentials_store_status_and_revoke_without_secrets(
         "client_id_suffix": "cdef",
         "updated_at": "2026-06-15T12:00:00+00:00",
         "revoked_at": None,
+        "policy_requirements": [
+            {
+                "key": "credential_provisioning",
+                "label": "Credential provisioning",
+                "status": "ready",
+                "detail": "Stored access is configured for runtime use.",
+            },
+            {
+                "key": "timeout_posture",
+                "label": "Timeout posture",
+                "status": "ready",
+                "detail": "Memory answers use Neura request timeouts.",
+            },
+            {
+                "key": "audit_trail",
+                "label": "Audit trail",
+                "status": "ready",
+                "detail": "Control activity metadata is available for credential actions.",
+            },
+            {
+                "key": "data_residency",
+                "label": "Data residency",
+                "status": "needs_review",
+                "detail": (
+                    "Memory answers are not stored by this credential status path; "
+                    "allowed persistence still needs approval."
+                ),
+            },
+        ],
     }
     assert "memory-client-abcdef" not in stored.text
     assert "secret-value" not in stored.text
@@ -300,6 +350,7 @@ def test_memory_credentials_store_status_and_revoke_without_secrets(
     )
     assert status.status_code == 200
     assert status.json()["client_id_suffix"] == "cdef"
+    assert status.json()["policy_requirements"][2]["status"] == "ready"
     assert "secret-value" not in status.text
 
     revoked = client.delete(
@@ -309,6 +360,8 @@ def test_memory_credentials_store_status_and_revoke_without_secrets(
     assert revoked.status_code == 200
     assert revoked.json()["configured"] is False
     assert revoked.json()["revoked"] is True
+    assert revoked.json()["policy_requirements"][0]["status"] == "needs_setup"
+    assert revoked.json()["policy_requirements"][2]["status"] == "ready"
     assert "secret-value" not in revoked.text
     assert control_repo.events[-1] == {
         "actor_user_id": "user-1",

@@ -1033,6 +1033,9 @@ def render_memory_credential_response(
     revoked_at = status.get("revoked_at")
     if revoked_at is not None:
         lines.append(f"- Revoked metadata update: {_safe_metadata_time(revoked_at)}.")
+    policy_lines = _memory_policy_lines(status)
+    if policy_lines:
+        lines.extend(["", "*Policy readiness*", *policy_lines])
     lines.extend(
         [
             "",
@@ -1041,6 +1044,60 @@ def render_memory_credential_response(
         ]
     )
     return "\n".join(lines)
+
+
+def _memory_policy_lines(status: dict[str, object]) -> list[str]:
+    raw_requirements = status.get("policy_requirements")
+    if not isinstance(raw_requirements, list):
+        return []
+    lines: list[str] = []
+    for requirement in raw_requirements:
+        if not isinstance(requirement, dict):
+            continue
+        key = str(requirement.get("key") or "")
+        requirement_status = str(requirement.get("status") or "")
+        policy = _memory_policy_copy(key, requirement_status)
+        if policy is None:
+            continue
+        label, status_label, detail = policy
+        lines.append(f"- {label}: {status_label}; {detail}")
+    return lines
+
+
+def _memory_policy_copy(key: str, status: str) -> tuple[str, str, str] | None:
+    copies = {
+        ("credential_provisioning", "ready"): (
+            "Credential provisioning",
+            "ready",
+            "stored access is configured",
+        ),
+        ("credential_provisioning", "needs_setup"): (
+            "Credential provisioning",
+            "needs setup",
+            "store approved access before enabling memory answers",
+        ),
+        ("timeout_posture", "ready"): (
+            "Timeout posture",
+            "ready",
+            "memory answers use Neura request timeouts",
+        ),
+        ("audit_trail", "ready"): (
+            "Audit trail",
+            "ready",
+            "control activity metadata is available",
+        ),
+        ("audit_trail", "needs_review"): (
+            "Audit trail",
+            "needs review",
+            "control activity metadata is not visible",
+        ),
+        ("data_residency", "needs_review"): (
+            "Data residency",
+            "needs review",
+            "allowed memory persistence still needs approval",
+        ),
+    }
+    return copies.get((key, status))
 
 
 def render_admin_controls_response(

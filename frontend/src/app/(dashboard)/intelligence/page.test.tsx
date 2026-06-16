@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import IntelligencePage, { unavailableMetadataMessage } from "./page";
 import {
   KnowledgeApiError,
+  type MemoryCredentialStatusResponse,
   controlKnowledgeAutomation,
   queryKnowledgeMemory,
   refreshAllKnowledgeSources,
@@ -378,6 +379,36 @@ const reviewResponse = {
   unavailable: ["review_items"],
 };
 
+const memoryCredentialPolicyRequirements: NonNullable<
+  MemoryCredentialStatusResponse["policy_requirements"]
+> = [
+  {
+    key: "credential_provisioning",
+    label: "Credential provisioning",
+    status: "ready",
+    detail: "Stored access is configured for runtime use.",
+  },
+  {
+    key: "timeout_posture",
+    label: "Timeout posture",
+    status: "ready",
+    detail: "Memory answers use Neura request timeouts.",
+  },
+  {
+    key: "audit_trail",
+    label: "Audit trail",
+    status: "ready",
+    detail: "Control activity metadata is available for credential actions.",
+  },
+  {
+    key: "data_residency",
+    label: "Data residency",
+    status: "needs_review",
+    detail:
+      "Memory answers are not stored by this credential status path; allowed persistence still needs approval.",
+  },
+];
+
 const memoryCredentialStatusResponse = {
   configured: true,
   revoked: false,
@@ -386,6 +417,7 @@ const memoryCredentialStatusResponse = {
   client_id_suffix: "cdef",
   updated_at: "2026-06-15T10:35:00Z",
   revoked_at: null,
+  policy_requirements: memoryCredentialPolicyRequirements,
 };
 
 const memoryAnswersCapability = {
@@ -765,6 +797,11 @@ describe("IntelligencePage", () => {
       client_id_suffix: "cdef",
       updated_at: "2026-06-15T10:35:00Z",
       revoked_at: "2026-06-15T10:45:00Z",
+      policy_requirements: memoryCredentialPolicyRequirements.map((item) =>
+        item.key === "credential_provisioning"
+          ? { ...item, status: "needs_setup" }
+          : item,
+      ),
     });
 
     await act(async () => {
@@ -777,6 +814,11 @@ describe("IntelligencePage", () => {
     expect(container.textContent).toContain("Complete");
     expect(container.textContent).toContain("Identifier suffix");
     expect(container.textContent).toContain("...cdef");
+    expect(container.textContent).toContain("Policy readiness");
+    expect(container.textContent).toContain("Credential provisioning");
+    expect(container.textContent).toContain("Timeout posture");
+    expect(container.textContent).toContain("Audit trail");
+    expect(container.textContent).toContain("Data residency");
     expect(container.textContent).not.toContain("memory-client-abcdef");
     expect(container.textContent).not.toContain("secret-value");
     expect(container.textContent).not.toContain("token_url");
@@ -799,6 +841,33 @@ describe("IntelligencePage", () => {
     expect(container.textContent).not.toContain("secret-value");
     expect(container.textContent).not.toContain("Hermes");
     expect(container.textContent).not.toContain("Gbrain");
+  });
+
+  it("renders memory access metadata when policy readiness is omitted", async () => {
+    mockStatusResponse(
+      {
+        ...statusResponse,
+        flags: { ...statusResponse.flags, memory_credentials: true },
+      },
+      {
+        configured: true,
+        revoked: false,
+        token_url_configured: true,
+        scope_configured: true,
+        client_id_suffix: "cdef",
+        updated_at: "2026-06-15T10:35:00Z",
+        revoked_at: null,
+      },
+    );
+
+    await act(async () => {
+      root.render(<IntelligencePage />);
+    });
+
+    expect(container.textContent).toContain("Memory Access");
+    expect(container.textContent).toContain("Stored access configured");
+    expect(container.textContent).not.toContain("Policy readiness");
+    expect(container.textContent).not.toContain("secret-value");
   });
 
   it("hides unsafe memory access identifier suffix values", async () => {
@@ -1292,8 +1361,7 @@ function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
 
 function mockStatusResponse(
   status: typeof statusResponse,
-  memoryCredentials: typeof memoryCredentialStatusResponse | undefined =
-    memoryCredentialStatusResponse,
+  memoryCredentials: MemoryCredentialStatusResponse | undefined = memoryCredentialStatusResponse,
   memoryCredentialsError: unknown = undefined,
 ) {
   useSWRMock.mockImplementation((key: unknown) => {

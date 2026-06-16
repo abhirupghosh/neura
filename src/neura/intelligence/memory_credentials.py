@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -15,6 +15,13 @@ from neura.errors import CredentialDecryptionError, NeuraError
 DEFAULT_MEMORY_CREDENTIAL_KEY = "neura-memory"
 DEFAULT_MEMORY_CREDENTIAL_SCOPE = "read"
 _SAFE_SCOPE_RE = re.compile(r"^[A-Za-z0-9:._/-]+(?: [A-Za-z0-9:._/-]+)*$")
+MemoryCredentialPolicyKey = Literal[
+    "credential_provisioning",
+    "timeout_posture",
+    "audit_trail",
+    "data_residency",
+]
+MemoryCredentialPolicyStatus = Literal["ready", "needs_setup", "needs_review"]
 
 
 class MemoryCredentialError(NeuraError):
@@ -145,6 +152,53 @@ def credential_status(row: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def memory_credential_policy_requirements(
+    status: dict[str, Any],
+    *,
+    audit_metadata_available: bool,
+) -> tuple[dict[str, str], ...]:
+    """Return secrets-free production-readiness metadata for memory access."""
+
+    active = bool(status.get("configured")) and not bool(status.get("revoked"))
+    return (
+        _policy_requirement(
+            key="credential_provisioning",
+            label="Credential provisioning",
+            status="ready" if active else "needs_setup",
+            detail=(
+                "Stored access is configured for runtime use."
+                if active
+                else "Store approved access before enabling memory answers."
+            ),
+        ),
+        _policy_requirement(
+            key="timeout_posture",
+            label="Timeout posture",
+            status="ready",
+            detail="Memory answers use Neura request timeouts.",
+        ),
+        _policy_requirement(
+            key="audit_trail",
+            label="Audit trail",
+            status="ready" if audit_metadata_available else "needs_review",
+            detail=(
+                "Control activity metadata is available for credential actions."
+                if audit_metadata_available
+                else "Control activity metadata is not visible in this runtime."
+            ),
+        ),
+        _policy_requirement(
+            key="data_residency",
+            label="Data residency",
+            status="needs_review",
+            detail=(
+                "Memory answers are not stored by this credential status path; "
+                "allowed persistence still needs approval."
+            ),
+        ),
+    )
+
+
 def _get_fernet() -> Fernet:
     key = get_settings().NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY
     if not key:
@@ -203,3 +257,18 @@ def _suffix(value: str) -> str | None:
     if len(value) < 4:
         return None
     return value[-4:]
+
+
+def _policy_requirement(
+    *,
+    key: MemoryCredentialPolicyKey,
+    label: str,
+    status: MemoryCredentialPolicyStatus,
+    detail: str,
+) -> dict[str, str]:
+    return {
+        "key": key,
+        "label": label,
+        "status": status,
+        "detail": detail,
+    }

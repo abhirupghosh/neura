@@ -933,6 +933,7 @@ function MemoryAccessPanel({
               value={memoryCredentialIdentifierLabel(currentStatus.client_id_suffix)}
             />
           </div>
+          <MemoryAccessPolicyList items={currentStatus.policy_requirements ?? []} />
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs text-muted-foreground">
               {memoryCredentialControlLabel(controlState)}
@@ -957,6 +958,35 @@ function MemoryAccessPanel({
         </div>
       )}
     </section>
+  );
+}
+
+function MemoryAccessPolicyList({
+  items,
+}: {
+  items: NonNullable<MemoryCredentialStatusResponse["policy_requirements"]>;
+}) {
+  const safeItems = items
+    .map(memoryAccessPolicyCopy)
+    .filter((item): item is { label: string; status: string; detail: string } =>
+      Boolean(item),
+    );
+  if (!safeItems.length) return null;
+  return (
+    <div className="rounded-md border p-3">
+      <div className="text-xs font-medium text-muted-foreground">Policy readiness</div>
+      <div className="mt-2 grid gap-2 sm:grid-cols-2">
+        {safeItems.map((item) => (
+          <div key={item.label} className="space-y-1">
+            <div className="flex items-center gap-2 text-sm">
+              <StatusBadge status={item.status} dot />
+              <span>{item.label}</span>
+            </div>
+            <div className="text-xs text-muted-foreground">{item.detail}</div>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -1867,6 +1897,44 @@ function memoryCredentialMetadataTime(
 function memoryCredentialIdentifierLabel(suffix: string | null): string {
   if (!suffix || !/^[A-Za-z0-9_-]{1,12}$/.test(suffix)) return "Hidden";
   return `...${suffix}`;
+}
+
+function memoryAccessPolicyCopy(
+  item: NonNullable<MemoryCredentialStatusResponse["policy_requirements"]>[number],
+): { label: string; status: string; detail: string } | null {
+  const copies: Record<string, { label: string; status: string; detail: string }> = {
+    "credential_provisioning:ready": {
+      label: "Credential provisioning",
+      status: "ready",
+      detail: "Stored access is configured.",
+    },
+    "credential_provisioning:needs_setup": {
+      label: "Credential provisioning",
+      status: "needs_setup",
+      detail: "Store approved access before enabling memory answers.",
+    },
+    "timeout_posture:ready": {
+      label: "Timeout posture",
+      status: "ready",
+      detail: "Memory answers use Neura request timeouts.",
+    },
+    "audit_trail:ready": {
+      label: "Audit trail",
+      status: "ready",
+      detail: "Control activity metadata is available.",
+    },
+    "audit_trail:needs_review": {
+      label: "Audit trail",
+      status: "needs_review",
+      detail: "Control activity metadata is not visible.",
+    },
+    "data_residency:needs_review": {
+      label: "Data residency",
+      status: "needs_review",
+      detail: "Allowed memory persistence still needs approval.",
+    },
+  };
+  return copies[`${item.key}:${item.status}`] ?? null;
 }
 
 function memoryCredentialControlLabel(

@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-06-15'
-last_updated: '2026-06-15'
+last_updated: '2026-06-16'
 last_reviewed_at: null
 review_due_at: '2026-06-22'
 review_cadence: 7d
@@ -224,6 +224,7 @@ Goal statement:
 | 2026-06-15 | Main orchestrator | Complete | Rebuilt the GitNexus graph at current commit `d7c2d4e`; `node .gitnexus/run.cjs analyze` reported `35,443 nodes`, `62,593 edges`, `1,131 clusters`, and `300 flows`, and `status` then reported the index up to date. |
 | 2026-06-15 | Main orchestrator | Complete | Added a browser-level `/intelligence` E2E smoke with mocked Neura knowledge endpoints plus default-preserving Playwright config overrides for system Chromium and video-off runs on this VM. Heisenberg's initial review found an over-narrow provider/secret guard and overstated scope wording; both were addressed, and follow-up review passed with no blocking findings. |
 | 2026-06-15 | Main orchestrator | Complete | Hardened the `/intelligence` E2E smoke so it fails on page/console errors, fails closed on unexpected knowledge API requests, asserts the exact expected knowledge/status/activity/control endpoint set is hit, validates memory-query and schedule-run POST bodies, and covers the schedule-run control path. Carson's initial review found broad handler and POST-body validation gaps; both were addressed, and follow-up review passed with no blocking findings. |
+| 2026-06-16 | Main orchestrator | Complete | Added memory credential policy-readiness metadata across API, Slack, and `/intelligence`: credential provisioning, timeout posture, audit trail, and data residency. Linnaeus' review findings were addressed before commit. |
 
 ## First Vertical Slice Candidate
 
@@ -846,6 +847,16 @@ The first slice should prove the integration shape without duplicating source in
 - Noether review found three low issues: internal schedule-registry copy in Slack/web surfaces, stale browser fixture shape, and missing unavailable-branch coverage. All were addressed before commit.
 - Final validation passed after review fixes: targeted Ruff format/check, focused backend API/Slack suite (`145 passed`), focused frontend `/intelligence` and knowledge-client suite (`26 passed`), targeted frontend lint, docs index check, whitespace check, and mocked Playwright `/intelligence` smoke with system Chromium (`1 passed`). An initial Playwright attempt failed because the bundled browser was missing; rerunning with `/usr/bin/chromium-browser` passed.
 
+## Memory Credential Policy Readiness Slice
+
+- Added a secrets-free policy checklist to Neura memory credential status across `GET`/`POST`/`DELETE /api/knowledge/memory/credentials`, Slack `memory credentials`, and the `/intelligence` Memory Access panel.
+- The checklist reports credential provisioning, timeout posture, audit trail, and data-residency readiness. Credential provisioning is `ready` only for active configured access, timeout posture is `ready` because the memory-answer paths use Neura request timeouts, audit trail is `ready` only when control-event metadata storage is wired, and data residency remains `needs_review` until a human approves the persistence boundary.
+- Slack and web render the checklist from local allowlists instead of trusting backend-provided labels/details. API output remains additive metadata and does not include token URLs, raw scopes, full client ids, client secrets, ciphertext, tokens, provider payloads, local paths, or implementation-provider names.
+- GitNexus impact for this slice was HIGH for `credential_status`, so that core helper was deliberately left untouched. Impact was LOW for `_memory_credential_response`, `MemoryCredentialStatusResponse`, the frontend credential-status type, the Memory Access panel, and the Playwright helper; it was MEDIUM for the Slack credential renderer and flow because they feed Slack control tests.
+- Linnaeus review found two issues: the web client treated the additive `policy_requirements` field as mandatory, and Slack revoke did not assert the conservative policy-copy branch. Fixes made the field optional/defaulted to `[]`, added a stale-response web regression, and pinned Slack revoke policy copy. Follow-up review passed with no blocking findings.
+- Final validation passed after review fixes: targeted Ruff format/check, focused backend API/Slack suite (`146 passed`), focused frontend `/intelligence` and knowledge-client suite (`27 passed`), interface-copy guard (`2 passed`), targeted frontend lint, docs index check, whitespace check, and mocked Playwright `/intelligence` smoke with system Chromium (`1 passed`).
+- Final staged GitNexus detect reported `critical` because the additive response metadata touches the existing memory credential store/delete API flows and frontend knowledge request flows. The high-risk `credential_status` helper remains unchanged; review and focused regressions cover the touched behavior.
+
 ## Review Gate
 
 Parallel subagent review is required before PR:
@@ -908,6 +919,7 @@ Parallel subagent review is required before PR:
 - Slack Ingest Routing Regression review completed by Mendel with no findings. The follow-up argument-identity assertion closed Mendel's residual test gap before commit.
 - Slack Ingress Contract documentation review completed by McClintock. The initial message-event wording was tightened to match the Slack adapter contract: existing Slack app mention, DM/group-DM, and known-thread reply path; a dedicated slash-command endpoint is explicitly left as a separate product decision.
 - Schedule Authority Boundary review completed by Noether. Initial low findings on internal schedule-registry copy, stale browser fixture shape, and unavailable-branch coverage were addressed before commit.
+- Memory Credential Policy Readiness review completed by Linnaeus. Initial additive API compatibility and Slack revoke coverage findings were addressed, and follow-up review passed with no blocking findings. Residual risk: audit readiness is a repository-wiring check rather than a live write-health probe.
 - PR publish is blocked by local GitHub credential write scope, not by code review or validation.
 - Reviewer agent must report findings first, with file/line references when applicable.
 - PR opening is blocked until review findings are addressed or explicitly accepted.
@@ -915,5 +927,5 @@ Parallel subagent review is required before PR:
 ## Open Items
 
 - Decide whether to migrate adoption-candidate schedules into Neura-owned automation rows. Neura now marks each schedule row as Neura-controlled, observed-only, adoption candidate, or needs-review, but still does not mutate external schedulers.
-- Confirm durable live memory credentials and policy: encrypted status/store/revoke API, DB-backed runtime injection, and Slack status/revoke controls now exist behind default-off gates, but standing production enablement still requires approved credential provisioning, timeout posture, audit policy, and data-residency boundaries.
+- Approve the production memory access policy: Neura now surfaces credential provisioning, timeout posture, audit trail, and data-residency readiness metadata, but data residency remains `needs_review` until the allowed persistence boundary is approved.
 - Decide whether to add a dedicated Slack slash-command endpoint later. The implemented Neura control ingress is the existing Slack app mention, DM/group-DM, and known-thread reply path with strict command parsing.

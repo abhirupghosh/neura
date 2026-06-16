@@ -296,6 +296,19 @@ export interface MemoryQueryResponse {
   latency_ms: number | null;
 }
 
+export type MemoryCredentialPolicyStatus = "ready" | "needs_setup" | "needs_review";
+
+export interface MemoryCredentialPolicyRequirementResponse {
+  key:
+    | "credential_provisioning"
+    | "timeout_posture"
+    | "audit_trail"
+    | "data_residency";
+  label: string;
+  status: MemoryCredentialPolicyStatus;
+  detail: string;
+}
+
 export interface MemoryCredentialStatusResponse {
   configured: boolean;
   revoked: boolean;
@@ -304,6 +317,7 @@ export interface MemoryCredentialStatusResponse {
   client_id_suffix: string | null;
   updated_at: string | null;
   revoked_at: string | null;
+  policy_requirements?: MemoryCredentialPolicyRequirementResponse[];
 }
 
 export class KnowledgeApiError extends Error {
