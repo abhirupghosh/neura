@@ -507,6 +507,71 @@ def test_render_markdown_does_not_include_token() -> None:
     assert "https://neura.example" in markdown
 
 
+def test_unauthenticated_smoke_passes_health_and_auth_guard() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "authorization" not in request.headers
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/api/knowledge/status":
+            return httpx.Response(401, json={"detail": "Invalid or missing API token"})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    with _client(handler) as client:
+        report = checker.run_unauthenticated_smoke(client, base_url="https://neura.example")
+
+    outcomes = {result.key: result.outcome for result in report.results}
+    assert report.ok is True
+    assert report.required == ["unauthenticated_smoke"]
+    assert outcomes == {"health": "pass", "knowledge_auth_guard": "pass"}
+    markdown = checker.render_markdown(report)
+    assert "Invalid or missing API token" not in markdown
+    assert "knowledge status rejects unauthenticated requests" in markdown
+
+
+def test_unauthenticated_smoke_fails_when_knowledge_status_is_public() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/api/knowledge/status":
+            return httpx.Response(200, json=_ok_payload())
+        return httpx.Response(404, json={"detail": "not found"})
+
+    with _client(handler) as client:
+        report = checker.run_unauthenticated_smoke(client, base_url="https://neura.example")
+
+    result = next(result for result in report.results if result.key == "knowledge_auth_guard")
+    assert report.ok is False
+    assert result.status_code == 200
+    assert result.outcome == "fail"
+    assert result.detail == "knowledge status allowed unauthenticated access"
+
+
+def test_unauthenticated_smoke_parser_flag_does_not_require_token(monkeypatch) -> None:
+    monkeypatch.delenv("NEURA_ADMIN_TOKEN", raising=False)
+    monkeypatch.delenv("NEURA_USER_TOKEN", raising=False)
+    args = checker._parse_args(["--unauthenticated-smoke"])
+
+    assert args.unauthenticated_smoke is True
+    assert args.token == ""
+
+
+def test_unauthenticated_smoke_rejects_url_userinfo(capsys) -> None:
+    result = checker.main(
+        [
+            "--api-url",
+            "https://user:pass@neura.example",
+            "--unauthenticated-smoke",
+            "--json",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert result == 2
+    assert "must not include username or password" in captured.err
+    assert "user:pass" not in captured.err
+    assert captured.out == ""
+
+
 def test_source_refresh_requirement_uses_read_only_status_metadata() -> None:
     seen_methods: list[str] = []
     seen_paths: list[str] = []

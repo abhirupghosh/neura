@@ -92,6 +92,13 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: '289'
+- date: '2026-06-16'
+  author: codex
+  change_type: updated
+  summary: Documented the no-token deployment smoke check for API reachability and the unauthenticated knowledge auth boundary.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 order: 108
 summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
 source_paths:
@@ -201,6 +208,20 @@ Expected observation:
 - Responses are ephemeral or scoped to the requesting channel behavior configured for the Slack app.
 - Non-admin users cannot see hidden admin controls.
 - Unknown commands return help instead of entering source ingestion.
+
+If an operator bearer token is not available yet, run the no-token deployment smoke first:
+
+```bash
+NEURA_API_URL="$NEURA_API_URL" \
+  uv run python scripts/check-unified-intelligence-readiness.py \
+  --unauthenticated-smoke
+```
+
+Expected observation:
+
+- `/health` passes.
+- `/api/knowledge/status` rejects unauthenticated requests.
+- This check does not replace the authenticated preflight; it proves only API reachability and the unauthenticated auth boundary.
 
 For a repeatable read-only API preflight, run:
 

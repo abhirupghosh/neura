@@ -272,6 +272,21 @@ class ReadinessReport:
     results: list[EndpointResult]
 
 
+def run_unauthenticated_smoke(client: httpx.Client, *, base_url: str) -> ReadinessReport:
+    """Verify the deployed API is reachable and knowledge metadata stays protected."""
+
+    results = [
+        _check_health_endpoint(client),
+        _check_unauthenticated_knowledge_guard(client),
+    ]
+    return ReadinessReport(
+        ok=all(result.outcome == "pass" for result in results),
+        base_url=base_url.rstrip("/"),
+        required=["unauthenticated_smoke"],
+        results=results,
+    )
+
+
 def scan_payload_for_unsafe_metadata(payload: Any) -> list[SafetyFinding]:
     """Return blocked metadata keys or implementation/secret terms in ``payload``."""
 
@@ -401,6 +416,75 @@ def render_markdown(report: ReadinessReport) -> str:
         for finding in findings:
             lines.append(f"- `{finding.reason}` at `{finding.path}` matched `{finding.signal}`.")
     return "\n".join(lines) + "\n"
+
+
+def _check_health_endpoint(client: httpx.Client) -> EndpointResult:
+    path = "/health"
+    try:
+        response = client.get(path)
+    except httpx.HTTPError as exc:
+        return EndpointResult(
+            key="health",
+            path=path,
+            status_code=None,
+            outcome="fail",
+            required=True,
+            detail=f"request failed: {type(exc).__name__}",
+        )
+
+    payload = _response_json(response)
+    findings = scan_payload_for_unsafe_metadata(payload)
+    if findings:
+        outcome = "fail"
+        detail = "metadata safety scan failed"
+    elif response.status_code == 200:
+        outcome = "pass"
+        detail = "API health endpoint is reachable"
+    else:
+        outcome = "fail"
+        detail = "API health endpoint is unavailable"
+    return EndpointResult(
+        key="health",
+        path=path,
+        status_code=response.status_code,
+        outcome=outcome,
+        required=True,
+        detail=detail,
+        findings=findings,
+    )
+
+
+def _check_unauthenticated_knowledge_guard(client: httpx.Client) -> EndpointResult:
+    path = "/api/knowledge/status"
+    try:
+        response = client.get(path)
+    except httpx.HTTPError as exc:
+        return EndpointResult(
+            key="knowledge_auth_guard",
+            path=path,
+            status_code=None,
+            outcome="fail",
+            required=True,
+            detail=f"request failed: {type(exc).__name__}",
+        )
+
+    if response.status_code in {401, 403}:
+        outcome = "pass"
+        detail = "knowledge status rejects unauthenticated requests"
+    elif response.status_code == 200:
+        outcome = "fail"
+        detail = "knowledge status allowed unauthenticated access"
+    else:
+        outcome = "fail"
+        detail = "knowledge status returned an unexpected unauthenticated response"
+    return EndpointResult(
+        key="knowledge_auth_guard",
+        path=path,
+        status_code=response.status_code,
+        outcome=outcome,
+        required=True,
+        detail=detail,
+    )
 
 
 def _check_endpoint(
@@ -1223,6 +1307,15 @@ def _int_value(value: Any) -> int:
     return 0
 
 
+def _sanitize_unauthenticated_base_url(value: str) -> str:
+    """Return a base URL that cannot derive HTTP auth from URL userinfo."""
+
+    url = httpx.URL(value.rstrip("/"))
+    if url.username or url.password:
+        raise ValueError("unauthenticated smoke API URL must not include username or password")
+    return str(url).rstrip("/")
+
+
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
@@ -1239,6 +1332,14 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         "--token",
         default=os.getenv("NEURA_ADMIN_TOKEN") or os.getenv("NEURA_USER_TOKEN") or "",
         help="Bearer token. Defaults to NEURA_ADMIN_TOKEN or NEURA_USER_TOKEN.",
+    )
+    parser.add_argument(
+        "--unauthenticated-smoke",
+        action="store_true",
+        help=(
+            "Do not send a bearer token. Check only /health and that "
+            "/api/knowledge/status rejects unauthenticated access."
+        ),
     )
     parser.add_argument(
         "--require",
@@ -1304,6 +1405,26 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(sys.argv[1:] if argv is None else list(argv))
+    base_url = str(args.api_url).rstrip("/")
+    if args.unauthenticated_smoke:
+        try:
+            base_url = _sanitize_unauthenticated_base_url(base_url)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        with httpx.Client(
+            base_url=base_url,
+            headers={"Accept": "application/json"},
+            auth=None,
+            timeout=args.timeout,
+        ) as client:
+            report = run_unauthenticated_smoke(client, base_url=base_url)
+        if args.json:
+            print(json.dumps(asdict(report), indent=2, sort_keys=True))
+        else:
+            print(render_markdown(report), end="")
+        return 0 if report.ok else 1
+
     if not args.token:
         print(
             "error: provide --token or set NEURA_ADMIN_TOKEN/NEURA_USER_TOKEN",
@@ -1311,7 +1432,6 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    base_url = str(args.api_url).rstrip("/")
     headers = {
         "Accept": "application/json",
         "Authorization": f"Bearer {args.token}",
