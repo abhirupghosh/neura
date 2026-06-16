@@ -48,6 +48,14 @@ _SOURCE_LABELS: dict[str, str] = {
     "knowledge": "Knowledge",
     "operations": "Operations",
 }
+_MANUAL_REQUEST_SOURCE_KEYS = {
+    "github",
+    "linear",
+    "notion",
+    "slack",
+    "calendar",
+    "circleback",
+}
 
 
 class SourceRefreshInputs(BaseModel):
@@ -150,8 +158,18 @@ class SourceRefreshInputs(BaseModel):
 
     @model_validator(mode="after")
     def validate_refresh_contract(self) -> Self:
-        if not _effective_source_keys(self):
+        source_keys = _effective_source_keys(self)
+        if not source_keys:
             raise ValueError("at least one source key is required")
+        unsupported_manual_sources = sorted(
+            source_key
+            for source_key in source_keys
+            if source_key not in _MANUAL_REQUEST_SOURCE_KEYS
+        )
+        if self.ingest_mode == "manual_request" and unsupported_manual_sources:
+            raise ValueError(
+                "manual_request ingest mode is only supported for worker-backed sources"
+            )
         if self.managed_schedule_key is not None:
             key = self.managed_schedule_key.strip().lower()
             if not _SAFE_MANAGED_KEY_RE.fullmatch(key):
@@ -263,7 +281,7 @@ async def _record_ingest_requests(
 
     recorded: list[SourceRefreshSourceKey] = []
     for source_key in source_keys:
-        if source_key not in {"github", "linear", "notion", "slack", "calendar", "circleback"}:
+        if source_key not in _MANUAL_REQUEST_SOURCE_KEYS:
             continue
         event = _manual_ingest_request_event(ctx, inputs, source_key)
         try:

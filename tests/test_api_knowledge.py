@@ -3000,6 +3000,51 @@ def test_knowledge_sources_calendar_manual_refresh_requires_user_scope(
     assert "calendar_user_id" not in response.text
 
 
+def test_knowledge_sources_rejects_manual_request_without_worker_backing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeAutomationRepo:
+        async def list(self, *, scope: str, paused: bool) -> list[dict]:
+            assert {"scope": scope, "paused": paused} == {"scope": "org", "paused": False}
+            return [
+                {
+                    "id": "auto-briefs-refresh",
+                    "scope": "org",
+                    "kind": "source_refresh",
+                    "kind_version": 1,
+                    "name": "Briefs source refresh",
+                    "paused": False,
+                    "inputs": {
+                        "source_key": "briefs",
+                        "refresh_source": True,
+                        "ingest_mode": "manual_request",
+                    },
+                }
+            ]
+
+    monkeypatch.setenv("NEURA_INTELLIGENCE_ENABLED", "true")
+    get_settings.cache_clear()
+
+    response = _client(SimpleNamespace(automation_repo=FakeAutomationRepo())).get(
+        "/api/knowledge/sources",
+        headers=AUTH_HEADER,
+    )
+
+    assert response.status_code == 200
+    readiness = {item["key"]: item for item in response.json()["source_refresh"]}
+    assert readiness["briefs"] == {
+        "key": "briefs",
+        "status": "needs_review",
+        "configured_count": 0,
+        "metadata_only_count": 0,
+        "manual_request_count": 0,
+        "needs_review_count": 1,
+        "detail": "One or more source refresh rows need bounded configuration review.",
+    }
+    assert "auto-briefs-refresh" not in response.text
+    assert "ingest_mode" not in response.text
+
+
 def test_knowledge_sources_excludes_activity_outside_recent_window(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

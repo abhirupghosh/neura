@@ -99,6 +99,13 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: '289'
+- date: '2026-06-16'
+  author: codex
+  change_type: updated
+  summary: Documented that manual source-refresh requests are schema-limited to worker-backed sources.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 order: 108
 summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
 source_paths:
@@ -152,6 +159,7 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
 <p>Expected observation: <code>/health</code> passes, and <code>/api/knowledge/status</code> rejects unauthenticated requests.</p>
 <h2 id="source-refresh">Source Refresh</h2>
 <p>Enable <code>AUTOMATIONS_ENABLED</code> and <code>NEURA_SLACK_SOURCE_REFRESH_ENABLED</code> only after explicit <code>source_refresh</code> automation rows exist. GitHub, Linear, selected-page Notion, Slack access metadata, Calendar events, and meeting metadata can enqueue bounded manual requests through the worker. Calendar refresh uses an explicit Microsoft Graph user scope, recent bounded window, and maximum event count; it rejects <code>me</code> for scheduled worker-backed rows and does not expose a full-history switch through Slack or web controls. Before enabling Calendar execution, record separate Infisical/Railway evidence that <code>OUTLOOK_GRAPH_ACCESS_TOKEN</code> is synced to <code>neura-worker</code>. Meeting refresh uses <code>CIRCLEBACK_MCP_ACCESS_TOKEN</code> or <code>CIRCLEBACK_ACCESS_TOKEN</code> from Infisical, a bounded recent window, and a maximum meeting count; the process token defines the upstream org-wide access boundary until a narrower profile/domain filter is added. It persists sanitized meeting metadata only and does not persist raw notes, full transcripts, or action-item bodies in this slice. Slack refresh does not request message history, transcripts, or thread data, and it does not persist or surface channel ids, channel names, or message text. Briefs, knowledge, and operations need explicit execution support before they should be run through this path.</p>
+<p>The <code>source_refresh</code> schema rejects <code>manual_request</code> for Briefs, Knowledge, and Operations until a matching worker-backed execution adapter exists. Keep those rows <code>metadata_only</code>.</p>
 <pre><code>NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
   uv run python scripts/check-unified-intelligence-readiness.py \
   --require schedules \

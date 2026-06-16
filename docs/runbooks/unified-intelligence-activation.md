@@ -99,6 +99,13 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: '289'
+- date: '2026-06-16'
+  author: codex
+  change_type: updated
+  summary: Documented that manual source-refresh requests are schema-limited to worker-backed sources.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 order: 108
 summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
 source_paths:
@@ -348,6 +355,7 @@ Create or verify Neura-owned `source_refresh` automation rows:
 - `kind_version`: `1`
 - `inputs.source_key` or `inputs.source_keys`: explicit Neura source key.
 - `inputs.ingest_mode`: `manual_request` only for GitHub, Linear, selected-page Notion, Slack access-metadata, Calendar, or meeting-metadata execution.
+- The `source_refresh` schema rejects `manual_request` for Briefs, Knowledge, and Operations until a matching worker-backed execution adapter exists; keep those rows `metadata_only`.
 - `inputs.project_id`: required for bounded project refresh.
 - `inputs.repo_full_name`, `max_repos`, `max_bindings`, `max_pages`, `max_conversations`, `calendar_user_id`, `calendar_window_days`, `max_events`, `circleback_window_days`, and `max_meetings`: set to the smallest safe scope.
 - Calendar source refresh requires an explicit `calendar_user_id`, uses a recent bounded window only, and does not expose a full-history switch through Slack or web controls. `calendar_user_id="me"` is intentionally rejected for Neura-owned scheduled rows because the worker uses a process-scoped Graph credential.
@@ -383,7 +391,7 @@ Expected source-refresh behavior:
 - Slack refresh discovers bounded conversation access metadata only. It does not request message history, transcripts, or thread data, and it does not persist or surface channel ids, channel names, or message text.
 - Calendar refresh requires explicit Microsoft Graph user scope, a bounded recent window, and a bounded maximum event count.
 - Meeting refresh requires a bounded recent window and maximum meeting count, then persists only sanitized org-token-scoped meeting metadata: title, timing, attendees, lifecycle, source link, and content-presence/count metadata.
-- Briefs, knowledge, and operations can be represented in source coverage and schedule ownership, but do not use the current manual source-refresh worker unless a matching Neura execution row explicitly supports that source.
+- Briefs, knowledge, and operations can be represented in source coverage and schedule ownership, but their `source_refresh` rows must stay `metadata_only` until a matching worker-backed execution adapter supports that source.
 
 Verify queueing:
 

@@ -106,6 +106,15 @@ def test_source_refresh_inputs_require_safe_explicit_sources() -> None:
             source_key="calendar",
             calendar_user_id="me",
         )
+    with pytest.raises(ValidationError, match="worker-backed sources"):
+        SourceRefreshInputs(source_key="briefs", ingest_mode="manual_request")
+
+    with pytest.raises(ValidationError, match="worker-backed sources"):
+        SourceRefreshInputs(
+            source_keys=["github", "knowledge"],
+            ingest_mode="manual_request",
+            project_id="project-1",
+        )
 
     with pytest.raises(ValidationError):
         SourceRefreshInputs(source_key="calendar", calendar_window_days=366)
@@ -144,6 +153,49 @@ async def test_source_refresh_run_returns_metadata_only_brief() -> None:
                 "source_keys": ["notion", "github"],
                 "source_labels": ["Notion", "GitHub"],
                 "managed_schedule_key": "notion-meeting-autofill",
+                "execution_state": "accepted",
+                "source_fetch_started": False,
+                "ingest_request_recorded": False,
+                "ingest_request_count": 0,
+                "ingest_request_source_keys": [],
+                "persisted_payload": "metadata_only",
+            }
+        ]
+    }
+    assert chat.tool_results == [
+        {
+            "call_id": "source_refresh.accepted",
+            "result": brief.blocks[0].model_dump(mode="json"),
+            "error": None,
+        }
+    ]
+
+
+async def test_source_refresh_non_worker_sources_remain_metadata_only() -> None:
+    chat = _RecordingChat()
+    repo = _FakeIngestRepository()
+    inputs = SourceRefreshInputs(
+        source_keys=["briefs", "knowledge", "operations"],
+        managed_schedule_key="daily-intelligence",
+    )
+    ctx = SimpleNamespace(
+        automation_id="auto-daily-intelligence",
+        automation_run_id="run-daily-intelligence",
+        inputs=inputs,
+        chat=chat,
+        db_pool=repo,
+    )
+
+    brief = await SourceRefresh().run(ctx)  # type: ignore[arg-type]
+
+    assert repo.events == []
+    assert brief.model_dump(mode="json") == {
+        "blocks": [
+            {
+                "type": "source_refresh.status",
+                "source_keys": ["briefs", "knowledge", "operations"],
+                "source_labels": ["Briefs", "Knowledge", "Operations"],
+                "managed_schedule_key": "daily-intelligence",
                 "execution_state": "accepted",
                 "source_fetch_started": False,
                 "ingest_request_recorded": False,
