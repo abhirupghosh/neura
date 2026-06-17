@@ -9,12 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-06-16'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
 human_summary: "Architecture of the Railway deployment — services, env vars, preview envs, health checks, migrations on boot."
-machine_summary: "Three Railway services (neura-api, neura-worker, neura-frontend) per railway.toml; Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume. Infisical injects secrets. Alembic runs in deploy-production.sh. NEURA_SKIP_DB_LIFESPAN flag for preview envs."
+machine_summary: "Railway services neura-api, neura-worker (arq queue), neura-frontend per root railway.toml, plus neura-sales-worker (GTM Temporal worker) per railway.worker.toml; Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume. Infisical injects secrets. Alembic runs in deploy-production.sh. NEURA_SKIP_DB_LIFESPAN flag for preview envs."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -64,6 +64,14 @@ changelog:
   change_type: created
   summary: Scaffolded empty stub during Phase 1 of docs overhaul (project 012).
   content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-06-16'
+  author: neura-worker-service-author
+  change_type: updated
+  summary: Documented the neura-sales-worker service (GTM Temporal worker) and its
+    railway.worker.toml config; clarified it is distinct from neura-worker (arq).
+  content_changed: true
   reviewers: []
   related_pr: null
 order: 10
