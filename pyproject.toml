@@ -34,6 +34,11 @@ dependencies = [
     # user-uploaded HTML/markdown served on the public share domain.
     "markdown-it-py>=3.0.0",
     "nh3>=0.2.18",
+    # GTM sales vertical → neura-harness (axon) execution substrate.
+    # Pinned to the cut tag v0.5.0 via [tool.uv.sources] below (D27 axon rename:
+    # import root `axon`, dist `axon-harness`).
+    "axon-harness",
+    "temporalio>=1.7.0",
 ]
 
 [project.scripts]
@@ -55,6 +60,11 @@ dev = [
 sandbox = [
     "modal>=0.64",
 ]
+
+[tool.uv.sources]
+# GTM sales vertical pins the harness SDK to the cut tag v0.5.0.
+# Swap `tag` to bump the harness version; `uv lock` repins.
+axon-harness = { git = "https://github.com/abhirupghosh/neura-harness.git", tag = "v0.5.0", subdirectory = "packages/sdk" }
 
 [build-system]
 requires = ["hatchling"]
