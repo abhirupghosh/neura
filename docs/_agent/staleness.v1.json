@@ -410,7 +410,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "13ef0a5607e18a7001ebb30a2372ae5980d427f2a7cf54d72033fc209d173715",
+      "content_hash": "81da6545904a01fff289d801878277cd20858befc373fafc4a3256600f48990f",
       "doc_id": "architecture.deployment",
       "embedding_coverage": {
         "expected_chunks": 1,
