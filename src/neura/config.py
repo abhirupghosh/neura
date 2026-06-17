@@ -144,6 +144,20 @@ class Settings(BaseSettings):
     chat_max_tool_calls: int = Field(default=25)
     chat_title_model: str = Field(default="openai/gpt-5.4-nano")
 
+    # GTM sales vertical (per-field enrichment Neuron).
+    # SALES_ENRICH_ENABLED is the master switch for live mode: with it off (or
+    # any key absent) the discovery backend + Kimi extractor fall back to stub
+    # mode, so the vertical imports and runs without provisioned credentials.
+    # The research backend is a Neura-provided websets-style web-research
+    # capability; the hiring-signals source is optional and user-toggled.
+    SALES_ENRICH_ENABLED: bool = False
+    NEURA_RESEARCH_API_KEY: str = ""  # research backend (websets capability)
+    NEURA_RESEARCH_BASE_URL: str = "https://api.research.abhirupghosh.com"
+    SALES_KIMI_MODEL: str = "moonshotai/kimi-k2-0905"  # OpenRouter model id for extraction
+    SALES_HIRING_SIGNALS_ENABLED: bool = False  # optional hiring-intent signal source
+    HIRING_SIGNALS_API_KEY: str = ""
+    HIRING_SIGNALS_BASE_URL: str = ""
+
     # To-do capture (project 016). The Slack @mention capture branch is a
     # *Slack event flow*, gated OFF by default: with TODO_CAPTURE_ENABLED unset
     # a mention only answers (no extraction, no DB writes). TODO_CAPTURE_TRIGGER

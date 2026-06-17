@@ -1,0 +1,46 @@
+# Railway config for the `neura-sales-worker` service.
+#
+# This is a SEPARATE Railway service from `neura-worker`. They are different
+# processes that must not be conflated:
+#
+#   neura-worker         → `python -m neura.queue.run_worker`  (arq / Redis
+#                          queue; the background coding-harness worker; uses
+#                          the root railway.toml and serves /health).
+#   neura-sales-worker   → `python -m neura.sales.temporal_worker`  (THIS file;
+#                          the GTM sales Temporal worker; polls Temporal Cloud).
+#
+# Repurposing `neura-worker` to run the Temporal worker would take down the
+# coding-harness queue, so the sales worker gets its own service + config.
+#
+# Point the `neura-sales-worker` Railway service's "Config-as-code" path at
+# this file (Settings → Config-as-code → `railway.worker.toml`). It builds the
+# same root Python image as neura-api/neura-worker, but overrides the start
+# command to run the Temporal worker instead of Alembic + uvicorn.
+
+[build]
+builder = "dockerfile"
+# Explicit (unlike root railway.toml, which omits it and relies on per-service
+# settings): this service builds the root Python image, NOT frontend/Dockerfile.
+dockerfilePath = "Dockerfile"
+
+[deploy]
+# Override the Dockerfile CMD (which runs `alembic upgrade head` then uvicorn).
+# The worker must NOT run migrations — neura-api owns Alembic. This start
+# command skips Alembic entirely and never touches the DB schema.
+#
+# docker-entrypoint.sh still runs first (chown the volume if attached, then
+# `gosu neura`), so the worker runs as the non-root `neura` user like the
+# other services. No Railway volume is required for this service.
+startCommand = "python -m neura.sales.temporal_worker"
+
+# No healthcheckPath: the Temporal worker is a queue poller with no HTTP
+# surface, so there is nothing to probe. Railway treats a service with no
+# healthcheck as healthy while its process stays up — the correct liveness
+# signal for a worker. (Contrast neura-worker/arq, which serves a /health
+# endpoint only because it reuses the root railway.toml's healthcheckPath.)
+#
+# If the worker cannot reach Temporal Cloud (missing/invalid AXON_TEMPORAL_*),
+# the process exits non-zero and Railway restarts it per the policy below, so
+# a misconfiguration crash-loops visibly instead of silently idling.
+restartPolicyType = "on_failure"
+restartPolicyMaxRetries = 5

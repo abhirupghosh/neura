@@ -9,12 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-06-16'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
 human_summary: "Architecture of the Railway deployment — services, env vars, preview envs, health checks, migrations on boot."
-machine_summary: "Three Railway services (neura-api, neura-worker, neura-frontend) per railway.toml; Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume. Infisical injects secrets. Alembic runs in deploy-production.sh. NEURA_SKIP_DB_LIFESPAN flag for preview envs."
+machine_summary: "Railway services neura-api, neura-worker (arq queue), neura-frontend per root railway.toml, plus neura-sales-worker (GTM Temporal worker) per railway.worker.toml; Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume. Infisical injects secrets. Alembic runs in deploy-production.sh. NEURA_SKIP_DB_LIFESPAN flag for preview envs."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -66,6 +66,14 @@ changelog:
   content_changed: false
   reviewers: []
   related_pr: null
+- date: '2026-06-16'
+  author: neura-worker-service-author
+  change_type: updated
+  summary: Documented the neura-sales-worker service (GTM Temporal worker) and its
+    railway.worker.toml config; clarified it is distinct from neura-worker (arq).
+  content_changed: true
+  reviewers: []
+  related_pr: null
 order: 10
 summary: "Architecture of the Railway deployment — services, env vars, preview envs, health checks."
 ---
@@ -74,8 +82,10 @@ summary: "Architecture of the Railway deployment — services, env vars, preview
 
 > **Companion HTML:** [deployment.html](deployment.html)
 
-Neura runs on Railway across three services (`neura-api`, `neura-worker`,
-`neura-frontend`) plus a managed Postgres service and a Redis service.
+Neura runs on Railway across three web/queue services (`neura-api`,
+`neura-worker`, `neura-frontend`) plus a managed Postgres service and a Redis
+service. A fourth service, `neura-sales-worker`, runs the GTM sales Temporal
+worker against Temporal Cloud — see [Sales Temporal worker](#sales-temporal-worker-neura-sales-worker).
 Builds are Dockerfile-driven; secrets are injected via Infisical per
 [ADR-0014][adr14]; Alembic migrations run inside the deploy script before
 the app boots. Per [ADR-0013][adr13] (and detailed in
@@ -85,7 +95,8 @@ the app boots. Per [ADR-0013][adr13] (and detailed in
 
 | Component | Source | Purpose |
 |---|---|---|
-| `railway.toml` | [`railway.toml`][railway] | Build = `dockerfile`. Deploy: `healthcheckPath=/health`, `healthcheckTimeout=60`, `restartPolicyType=on_failure`, `restartPolicyMaxRetries=5`. |
+| `railway.toml` | [`railway.toml`][railway] | Shared config for `neura-api`/`neura-worker`/`neura-frontend`. Build = `dockerfile`. Deploy: `healthcheckPath=/health`, `healthcheckTimeout=300`, `restartPolicyType=on_failure`, `restartPolicyMaxRetries=5`. |
+| `railway.worker.toml` | [`railway.worker.toml`][workercfg] | Config for the `neura-sales-worker` service (GTM Temporal worker). Build = `dockerfile` (root); start command runs the Temporal worker; no Alembic; no healthcheck. |
 | Python Dockerfile | [`Dockerfile`][dockerfile] | Python 3.12-slim, uv-driven dependency install, `neura` non-root user (uid 1000), gosu installed for the entrypoint privilege drop. |
 | `docker-entrypoint.sh` | [`scripts/docker-entrypoint.sh`][entrypoint] | Runs as root: chown the Railway volume mount to `neura:neura`, then `gosu neura` to drop privileges and `exec` the CMD. |
 | `deploy-production.sh` | [`scripts/deploy-production.sh`][deploy] | Pre-boot: `alembic upgrade head` against `DATABASE_URL`. |
@@ -197,6 +208,65 @@ Service marked healthy; traffic routed.
 | `LANGFUSE_*` | Infisical → env | optional | Observability. |
 | `prototype_asset_dir` | env | `/app/var/prototype-assets` | Railway volume mount path. |
 
+## Sales Temporal worker (`neura-sales-worker`)
+
+The GTM sales vertical executes Neuron runs (`gtm_roster`, `gtm_field_enrich`)
+on the [neura-harness][harness] (axon) Temporal substrate. Submitting a run
+enqueues a `NeuronRunWorkflow` on a Temporal Cloud task queue; **a worker must
+be polling that queue or runs sit pending forever.** That worker is a separate,
+long-lived Railway service: `neura-sales-worker`.
+
+> ⚠️ **Not the same as `neura-worker`.** `neura-worker` runs the **arq / Redis**
+> background-queue worker (`python -m neura.queue.run_worker`) for the coding
+> harness and uses the root `railway.toml` (it serves its own `/health`).
+> `neura-sales-worker` runs the **Temporal** worker
+> (`python -m neura.sales.temporal_worker`) and uses
+> [`railway.worker.toml`](../../railway.worker.toml). Do not merge them — the
+> two are independent processes with independent failure domains.
+
+| Aspect | Value |
+|---|---|
+| Service | `neura-sales-worker` |
+| Config file | [`railway.worker.toml`][workercfg] (set as the service's Config-as-code path) |
+| Build | Root [`Dockerfile`][dockerfile] (`dockerfilePath = "Dockerfile"`) |
+| Start command | `python -m neura.sales.temporal_worker` (or console script `neura-sales-worker`) |
+| Entrypoint | [`docker-entrypoint.sh`][entrypoint] — same gosu privilege-drop; runs as `neura` |
+| Migrations | **None.** The start command bypasses the Dockerfile CMD's `alembic upgrade head`; `neura-api` owns migrations. |
+| Healthcheck | **None.** A Temporal poller has no HTTP surface; Railway marks it healthy while the process runs. |
+| Restart policy | `on_failure`, max 5 retries — a bad/missing Temporal config crash-loops visibly instead of idling. |
+| `NEURA_SKIP_DB_LIFESPAN` | Not applicable — the worker is not uvicorn and never runs the FastAPI lifespan. |
+
+### Environment (Infisical → Railway, `prod`)
+
+The service must receive these secrets (sync the Infisical environment to the
+`neura-sales-worker` Railway service the same way the other services get theirs):
+
+| Var | Purpose |
+|---|---|
+| `AXON_TEMPORAL_ADDRESS` | Temporal Cloud gRPC endpoint, e.g. `<ns>.<acct>.tmprl.cloud:7233`. |
+| `AXON_TEMPORAL_NAMESPACE` | Temporal Cloud namespace. |
+| `AXON_TEMPORAL_API_KEY` | Temporal Cloud API key. When set, the client forces TLS automatically. |
+| `AXON_TEMPORAL_TLS` | `1`/`true` to force TLS when not using an API key (belt-and-suspenders with the API key). |
+| `AXON_TEMPORAL_TASK_QUEUE` | Task queue (default `axon-harness`). **Must match the submitter** (`neura.sales.submit` / API). |
+| Provider keys | Whatever `build_field_enrich_runtime()` needs for live field enrichment; absent ⇒ deterministic stub mode. |
+
+The worker and the submitter both resolve their connection from the same
+`AXON_TEMPORAL_*` env via `temporal_settings()`, so aligning these variables on
+both services is what guarantees submitted runs reach this worker.
+
+### Verifying it's polling
+
+1. **Logs.** On boot the worker prints one line:
+   `GTM worker polling axon-harness @ <address> (ns=<ns>, auth=api-key+tls)`.
+   `auth=api-key+tls` confirms it connected to Temporal Cloud (not a plaintext
+   localhost fallback). If you see `auth=plaintext` in prod, `AXON_TEMPORAL_*`
+   was not injected.
+2. **Temporal Cloud UI.** The namespace's *Workers* / task-queue view for
+   `axon-harness` should list a live poller.
+3. **End-to-end.** Submit a run (`python -m neura.sales.submit` against the same
+   env, or via the API). It should transition out of pending and complete; with
+   no worker it would hang.
+
 ## Governing decisions
 
 - [ADR-0013 — Postgres cutover][adr13]
@@ -209,6 +279,8 @@ Service marked healthy; traffic routed.
 - Repo CLAUDE.md (env-var section): [`../../CLAUDE.md`](../../CLAUDE.md)
 
 [railway]: ../../railway.toml
+[workercfg]: ../../railway.worker.toml
+[harness]: https://github.com/abhirupghosh/neura-harness
 [dockerfile]: ../../Dockerfile
 [entrypoint]: ../../scripts/docker-entrypoint.sh
 [deploy]: ../../scripts/deploy-production.sh
