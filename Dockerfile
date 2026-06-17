@@ -1,6 +1,38 @@
+# ---- builder: resolve Python deps, including the private git-hosted axon-harness ----
+# axon-harness is a private git dependency; uv shells out to `git` to fetch it, so this
+# stage needs both git and a read-scoped token. The token is consumed ONLY in this stage
+# (via the GH_TOKEN build arg) and the stage is discarded, so it never appears in the
+# deployed image or its `docker history` — unlike a single-stage ARG, which would.
+FROM python:3.12-slim AS builder
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+
+# GH_TOKEN: read-scoped token for the private harness repo. Railway injects it as a
+# build variable (an `ARG` declaration is what picks the service var up); CI passes it
+# via `--build-arg`. Empty by default so a fully-cached build can still succeed without it.
+ARG GH_TOKEN=""
+RUN if [ -n "$GH_TOKEN" ]; then \
+        git config --global url."https://x-access-token:${GH_TOKEN}@github.com/".insteadOf "https://github.com/"; \
+    fi
+
+# Install dependencies first (cached layer)
+COPY pyproject.toml uv.lock* ./
+RUN uv sync --no-dev --no-editable --no-install-project
+
+# Copy source and install project
+COPY src/ src/
+COPY mcp_servers/ mcp_servers/
+COPY alembic_telemetry.ini ./
+COPY scripts/ scripts/
+RUN uv sync --no-dev --no-editable
+
+# ---- runtime: no token, no git, no build toolchain ----
 FROM node:20-slim AS node
 FROM python:3.12-slim AS base
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 WORKDIR /app
@@ -13,16 +45,9 @@ RUN apt-get update \
     && ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
-# Install dependencies first (cached layer)
-COPY pyproject.toml uv.lock* ./
-RUN uv sync --no-dev --no-editable --no-install-project
-
-# Copy source and install project
-COPY src/ src/
-COPY mcp_servers/ mcp_servers/
-COPY alembic_telemetry.ini ./
-COPY scripts/ scripts/
-RUN uv sync --no-dev --no-editable
+# Bring over the fully-built app (venv + source) from the builder. The token that
+# fetched the private dependency lived only in the builder stage and is absent here.
+COPY --from=builder /app /app
 
 # Create non-root user — Claude CLI refuses --dangerously-skip-permissions as root
 RUN groupadd --gid 1000 neura && useradd --uid 1000 --gid neura --create-home neura \
