@@ -35,7 +35,7 @@ strict `Content-Security-Policy` (`default-src 'none'`). Sanitization + CSP are
 two independent layers.
 
 **Public documents are served by a separate, origin-isolated service**
-(`neura.share.app` → Railway `neura-share` → `share.abhirupghosh.com`). Running on a
+(`neura.share.app` → Railway `neura-share` → `share.neura.abhirupghosh.com`). Running on a
 distinct origin is the third layer: even a script that defeated sanitization +
 CSP runs on a cookieless domain and cannot touch the main app. The share
 service shares the DB (read) and S3 bucket but mounts none of the app's routes

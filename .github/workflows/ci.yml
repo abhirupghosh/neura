@@ -30,7 +30,12 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
-        run: uv sync --extra dev
+        env:
+          HARNESS_REPO_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
+        run: |
+          # axon-harness is a private git dependency; authenticate git before uv fetches it.
+          git config --global url."https://x-access-token:${HARNESS_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
+          uv sync --extra dev
 
       - name: Ruff check
         run: uv run ruff check src tests
@@ -53,7 +58,12 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
-        run: uv sync --extra dev
+        env:
+          HARNESS_REPO_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
+        run: |
+          # axon-harness is a private git dependency; authenticate git before uv fetches it.
+          git config --global url."https://x-access-token:${HARNESS_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
+          uv sync --extra dev
 
       - name: Validate docs pairs and frontmatter
         run: uv run neura docs check --format json
@@ -100,7 +110,12 @@ jobs:
           node-version: "22"
 
       - name: Install dependencies
-        run: uv sync --extra dev
+        env:
+          HARNESS_REPO_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
+        run: |
+          # axon-harness is a private git dependency; authenticate git before uv fetches it.
+          git config --global url."https://x-access-token:${HARNESS_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
+          uv sync --extra dev
 
       - name: Install GitNexus
         run: |
@@ -259,4 +274,6 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build production image
-        run: docker build -t neura-api:ci .
+        env:
+          GH_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
+        run: docker build --build-arg GH_TOKEN="$GH_TOKEN" -t neura-api:ci .

@@ -75,6 +75,7 @@
   --color-primary: var(--primary);
   --color-brand-accent-foreground: var(--brand-accent-foreground);
   --color-brand-accent: var(--brand-accent);
+  --color-interactive: var(--interactive);
   --color-popover-foreground: var(--popover-foreground);
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
@@ -112,6 +113,14 @@
   --ring: #cc785c;
   --brand-accent: #4f7e7c;
   --brand-accent-foreground: #fdfbf7;
+  /* Interactive text (links, inline link buttons). A darker teal than
+   * --brand-accent (#4f7e7c) so it clears WCAG AA 4.5:1 on every warm neutral
+   * surface — ivory --background (#f0eee6 → 5.73:1), cream --card (#fafaf7 →
+   * 6.36:1), and --muted (#e9e5d8 → 5.28:1). The brand teal itself only hits
+   * ~3.9–4.4:1 on these, and clay --primary (#cc785c) is ~2.8–3.1:1, so neither
+   * is usable as link text at normal weight/size. On-brand per DESIGN.md, which
+   * designates teal for links. */
+  --interactive: #3d6361;
   --chart-1: #cc785c;
   --chart-2: #4f7e7c;
   --chart-3: #3f7a57;
@@ -182,6 +191,11 @@
   --ring: #dc8e6e;
   --brand-accent: #7baaa8;
   --brand-accent-foreground: #10201f;
+  /* Interactive text (links, inline link buttons), dark theme. The brand teal
+   * is already AA-safe on dark surfaces — #7baaa8 hits 6.83:1 on --background
+   * (#1a1916), 6.18:1 on --card (#232220), 5.57:1 on --muted (#2c2a25) — so we
+   * reuse it rather than darkening (which would reduce contrast on dark). */
+  --interactive: #7baaa8;
   --chart-1: #dc8e6e;
   --chart-2: #7baaa8;
   --chart-3: #7fbe95;

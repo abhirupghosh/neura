@@ -28,7 +28,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     from neura.config import get_settings
 
     monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
-    monkeypatch.setenv("PUBLIC_DOCS_BASE_URL", "https://share.abhirupghosh.com")
+    monkeypatch.setenv("PUBLIC_DOCS_BASE_URL", "https://share.neura.abhirupghosh.com")
     monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://app.abhirupghosh.com")
     get_settings.cache_clear()
     yield
@@ -417,7 +417,7 @@ class TestReadAndManage:
             result = await fn(document_id=created["id"], visibility="public")
         assert result["visibility"] == "public"
         # Public docs surface on the share origin.
-        assert result["share_url"].startswith("https://share.abhirupghosh.com/")
+        assert result["share_url"].startswith("https://share.neura.abhirupghosh.com/")
 
     async def test_set_visibility_invalid_value(self, mcp: Any) -> None:
         from unittest.mock import patch

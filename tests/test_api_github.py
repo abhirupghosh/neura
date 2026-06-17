@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -381,3 +382,54 @@ class TestSyncTrigger:
         mock_ctx.github_pr_repo = None
         r = client.post("/api/github/sync/p1")
         assert r.status_code == 503
+
+    def test_manual_sync_fans_out_per_repo_with_own_client(
+        self, client: TestClient, mock_ctx: MockCtx, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Regression: manual re-sync must resolve a client *per repo owner*.
+
+        A project may link N repos under different GitHub App installations
+        (ADR 0026). Using the first repo's client for every repo would
+        404/403 on repos owned elsewhere. We assert one client per owner and
+        ``sync_repo`` (not ``sync_project``) called once per binding.
+        """
+
+        # Two bindings under two different owners.
+        async def _list_github(int_repo: Any, project_id: str) -> list[Any]:
+            from neura.projects.integrations import GitHubIntegrationConfig
+
+            return [
+                GitHubIntegrationConfig(repo_full_name="owner-a/repo1", repo_id=1),
+                GitHubIntegrationConfig(repo_full_name="owner-b/repo2", repo_id=2),
+            ]
+
+        resolved_owners: list[str] = []
+
+        async def _resolve(owner_login: str) -> AsyncMock:
+            resolved_owners.append(owner_login)
+            cli = AsyncMock()
+            cli.close = AsyncMock()
+            return cli
+
+        synced_repos: list[str] = []
+
+        class _FakeSync:
+            def __init__(self, **kwargs: Any) -> None:
+                self._client = kwargs["client"]
+
+            async def sync_repo(self, project_id: str, repo_full_name: str) -> Any:
+                synced_repos.append(repo_full_name)
+                return SimpleNamespace(prs=0, comments=0, errors=[])
+
+            async def sync_project(self, project_id: str) -> Any:  # pragma: no cover
+                raise AssertionError("manual sync must call sync_repo per repo, not sync_project")
+
+        monkeypatch.setattr("neura.projects.integrations.list_github_integrations", _list_github)
+        monkeypatch.setattr("neura.github.app_auth.resolve_github_client_for_repo", _resolve)
+        monkeypatch.setattr("neura.github.sync.GitHubRepoSync", _FakeSync)
+
+        r = client.post("/api/github/sync/p1")
+        assert r.status_code == 200
+        # One client resolved per distinct owner; each repo synced exactly once.
+        assert resolved_owners == ["owner-a", "owner-b"]
+        assert synced_repos == ["owner-a/repo1", "owner-b/repo2"]

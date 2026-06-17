@@ -16,6 +16,7 @@ from neura.documents.service import (
     CONTENT_TYPE,
     infer_doc_type,
     load_and_render,
+    load_and_render_response,
     make_storage_key,
     safe_name,
     share_url,
@@ -119,8 +120,10 @@ class TestMakeStorageKey:
 class TestShareUrl:
     def test_public_uses_public_docs_base(self) -> None:
         row = {"visibility": "public", "share_token": "tok123"}
-        url = share_url(row, public_docs_base="https://share.abhirupghosh.com", app_base="https://app.x")
-        assert url == "https://share.abhirupghosh.com/tok123"
+        url = share_url(
+            row, public_docs_base="https://share.neura.abhirupghosh.com", app_base="https://app.x"
+        )
+        assert url == "https://share.neura.abhirupghosh.com/tok123"
 
     def test_public_strips_trailing_slash(self) -> None:
         row = {"visibility": "public", "share_token": "tok123"}
@@ -180,6 +183,20 @@ class TestLoadAndRender:
         html = await load_and_render(storage, row)
         assert "<p>ok</p>" in html
         assert "<script" not in html
+
+    async def test_response_internal_html_rich_sandboxed(self) -> None:
+        storage = _FakeStorage(b"<style>.a{}</style><script>go()</script><div>hi</div>")
+        row = {"storage_key": "k", "name": "doc", "doc_type": "html", "visibility": "project"}
+        html, headers = await load_and_render_response(storage, row, frame_ancestors="'self'")
+        assert "<script>go()</script>" in html and "<style>.a{}</style>" in html
+        assert "sandbox allow-scripts" in headers["Content-Security-Policy"]
+
+    async def test_response_public_html_sanitized_strict(self) -> None:
+        storage = _FakeStorage(b"<div>hi</div><script>go()</script>")
+        row = {"storage_key": "k", "name": "doc", "doc_type": "html", "visibility": "public"}
+        html, headers = await load_and_render_response(storage, row, frame_ancestors="'none'")
+        assert "<script" not in html.lower()
+        assert "default-src 'none'" in headers["Content-Security-Policy"]
 
     async def test_missing_name_falls_back_to_document_title(self) -> None:
         storage = _FakeStorage(b"# x")

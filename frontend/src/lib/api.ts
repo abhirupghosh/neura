@@ -980,6 +980,86 @@ export async function deleteIntegration(
   }
 }
 
+// ---------- Notion workspace picker / sync ----------
+
+/** One browseable page or database returned by the Notion picker. */
+export interface NotionPickerItem {
+  id: string;
+  object: "page" | "database" | string;
+  title: string;
+  url?: string | null;
+  last_edited_time?: string | null;
+  selected: boolean;
+}
+
+export interface NotionPickerResponse {
+  integration_id: string;
+  workspace_id: string;
+  query: string;
+  results: NotionPickerItem[];
+}
+
+export interface NotionSyncStatus {
+  integration_id: string;
+  workspace_id: string;
+  workspace_name: string;
+  selected_page_ids: string[];
+  total_events: number;
+  processed_events: number;
+  pending_events: number;
+  failed_events: number;
+  last_enqueued_at: string | null;
+  last_processed_at: string | null;
+}
+
+export interface NotionResyncResult {
+  integration_id: string;
+  workspace_id: string;
+  status: string;
+  scope: "all" | "selected" | string;
+  page_count: number;
+}
+
+/**
+ * Browse/search the pages & databases a Notion workspace binding can see.
+ * The server proxies the Notion search API with the binding's stored token
+ * (which never reaches the browser). Items already selected are flagged.
+ */
+export async function searchNotionWorkspace(
+  projectId: string,
+  integrationId: string,
+  opts: { q?: string; kind?: "page" | "database" } = {}
+): Promise<NotionPickerResponse> {
+  const params = new URLSearchParams();
+  if (opts.q) params.set("q", opts.q);
+  if (opts.kind) params.set("kind", opts.kind);
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  return apiFetch<NotionPickerResponse>(
+    `/api/projects/${projectId}/notion/${integrationId}/search${qs}`
+  );
+}
+
+/** Fetch the ingest sync status (counts + last sync times) for a binding. */
+export async function getNotionSyncStatus(
+  projectId: string,
+  integrationId: string
+): Promise<NotionSyncStatus> {
+  return apiFetch<NotionSyncStatus>(
+    `/api/projects/${projectId}/notion/${integrationId}/sync-status`
+  );
+}
+
+/** Trigger a manual resync of a Notion workspace binding. */
+export async function resyncNotionWorkspace(
+  projectId: string,
+  integrationId: string
+): Promise<NotionResyncResult> {
+  return apiFetch<NotionResyncResult>(
+    `/api/projects/${projectId}/notion/${integrationId}/resync`,
+    { method: "POST" }
+  );
+}
+
 export interface ProjectPageResponse<T> {
   items: T[];
   total: number;

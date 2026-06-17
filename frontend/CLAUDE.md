@@ -20,6 +20,7 @@ are implemented in `src/app/globals.css` (`@theme` + `:root`/`.dark`).
    |---|---|
    | Brand / primary action | `primary`, `primary-foreground`, `ring` (clay) |
    | Cool secondary accent | `brand-accent`, `brand-accent-foreground` (teal) |
+   | Link / interactive text | `interactive` (deep teal, AA-safe — `text-interactive`) |
    | Success | `surface-success` / `-foreground` / `-border` |
    | Warning | `surface-warning` / `-foreground` / `-border` |
    | Error / danger | `surface-error` / `-foreground` / `-border`, or `destructive` |

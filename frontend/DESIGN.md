@@ -62,6 +62,7 @@ working — only the values changed (plus a new `--brand-accent` pair).
 | `--primary` | `#cc785c` **clay** | `#dc8e6e` clay | Primary action / brand |
 | `--primary-foreground` | `#fdfbf7` | `#1b1714` | Text on primary |
 | `--brand-accent` | `#4f7e7c` **teal** | `#7baaa8` teal | Cool secondary accent |
+| `--interactive` | `#3d6361` **deep teal** | `#7baaa8` teal | Link / interactive text (AA-safe) |
 | `--accent` | `#f3e7e0` clay-tint | `#352a24` | Hover/selected fills |
 | `--border` | `#e1ddd0` | `oklch(1 0 0 / 10%)` | Hairlines |
 | `--ring` | `#cc785c` clay | `#dc8e6e` clay | Focus rings |
@@ -69,6 +70,14 @@ working — only the values changed (plus a new `--brand-accent` pair).
 > Neutrals carry a faint warm tint (never pure `#000`/`#fff` or blue-gray). Clay is the only
 > high-chroma brand color; teal is the single cool secondary. Charts use `chart-1..5` =
 > clay → teal → sage → kraft → warm-gray.
+>
+> **Links / interactive text** use `--interactive`, not `--primary` or `--brand-accent`.
+> Clay (`--primary #cc785c`, ~2.8–3.1:1 on warm neutrals) and the brand teal
+> (`--brand-accent #4f7e7c`, ~3.9–4.4:1) both fail WCAG AA 4.5:1 as link text at normal
+> weight/size in light mode. `--interactive` is a darker teal (`#3d6361`, ≥5.28:1 on every
+> warm neutral surface) so link/`link`-variant text clears AA. In dark mode the brand teal
+> is already AA-safe, so `--interactive` reuses it (`#7baaa8`). Use `text-interactive` for
+> link text; the Button `link` variant already maps to it.
 
 ### 2.2 Status surfaces (the big cleanup)
 
