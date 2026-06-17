@@ -55,9 +55,7 @@ def upgrade() -> None:
     op.create_table(
         TABLE,
         sa.Column("id", sa.BigInteger, primary_key=True, autoincrement=True),
-        sa.Column(
-            "tenant_id", sa.String(64), nullable=False, server_default=TENANT_DEFAULT
-        ),
+        sa.Column("tenant_id", sa.String(64), nullable=False, server_default=TENANT_DEFAULT),
         sa.Column("run_id", sa.String(255), nullable=False),
         sa.Column("sequence", sa.Integer, nullable=False),
         sa.Column("event_id", sa.String(64), nullable=False),
@@ -86,18 +84,13 @@ def upgrade() -> None:
     # No separate (tenant_id, run_id, sequence) index: the
     # uq_sales_run_event_run_sequence unique constraint already creates a btree
     # over those exact columns, which serves the per-run event reads.
-    op.create_index(
-        "idx_sales_run_event_tenant_time", TABLE, ["tenant_id", "timestamp"]
-    )
+    op.create_index("idx_sales_run_event_tenant_time", TABLE, ["tenant_id", "timestamp"])
 
     if _is_postgres():
         clause = f"tenant_id = current_setting('{TENANT_SETTING}', true)"
         op.execute(f"ALTER TABLE {TABLE} ENABLE ROW LEVEL SECURITY")
         op.execute(f"ALTER TABLE {TABLE} FORCE ROW LEVEL SECURITY")
-        op.execute(
-            f"CREATE POLICY {RLS_POLICY} ON {TABLE} "
-            f"USING ({clause}) WITH CHECK ({clause})"
-        )
+        op.execute(f"CREATE POLICY {RLS_POLICY} ON {TABLE} USING ({clause}) WITH CHECK ({clause})")
 
 
 def downgrade() -> None:

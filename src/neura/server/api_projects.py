@@ -389,7 +389,10 @@ def _integration_row_to_response(row: dict) -> IntegrationResponse:
             config = {}
     if isinstance(config, dict):
         config = dict(config)
-        if config.get("type") == "notion":
+        # Redact the Notion token on every read path. Key off BOTH the config's
+        # own ``type`` and the row's ``integration_type`` column so a malformed
+        # config (missing/wrong ``type``) on a notion row can never leak it.
+        if config.get("type") == "notion" or row.get("integration_type") == "notion":
             config.pop("notion_token", None)
     created = row.get("created_at")
     updated = row.get("updated_at")

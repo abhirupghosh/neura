@@ -351,7 +351,16 @@ async def _resolve_linear_scopes(
         from neura.projects.integrations import list_linear_integrations
 
         cfgs = await list_linear_integrations(int_repo, project.get("project_id", ""))
-        scopes = [(c.linear_project_id, c.linear_team_id) for c in cfgs]
+        # De-dup identical bindings: the dropped UNIQUE constraint (ADR 0026)
+        # lets a project hold two identical Linear bindings; querying each
+        # twice would pool every issue twice.
+        seen: set[tuple[str, str]] = set()
+        scopes: list[tuple[str, str]] = []
+        for c in cfgs:
+            pair = (c.linear_project_id, c.linear_team_id)
+            if pair not in seen:
+                seen.add(pair)
+                scopes.append(pair)
         if scopes:
             return scopes
     legacy_project = project.get("linear_project_id") or ""
@@ -564,6 +573,19 @@ async def get_project_board(
                 )
             else:
                 issue_rows.extend(await issue_repo.list_by_team(linear_team_id, limit=limit))
+
+    # Overlapping bindings (project-scoped + a team containing it) can surface
+    # the same issue twice; de-dup by id so each card appears once.
+    _seen_ids: set[str] = set()
+    _deduped_rows: list[dict] = []
+    for _r in issue_rows:
+        _rid = _r.get("id", "")
+        if _rid and _rid in _seen_ids:
+            continue
+        if _rid:
+            _seen_ids.add(_rid)
+        _deduped_rows.append(_r)
+    issue_rows = _deduped_rows
 
     issues = [_issue_row_to_lite(r) for r in issue_rows]
     if summary:

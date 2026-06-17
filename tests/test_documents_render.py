@@ -14,11 +14,62 @@ from __future__ import annotations
 from neura.documents.render import (
     build_page,
     render_body,
+    render_document,
     render_full_page,
     render_markdown,
+    sandbox_headers,
     sanitize_html,
     security_headers,
 )
+
+
+class TestSandboxHeaders:
+    def test_uses_sandbox_directive_without_same_origin(self) -> None:
+        h = sandbox_headers()
+        csp = h["Content-Security-Policy"]
+        assert "sandbox allow-scripts" in csp
+        assert "allow-same-origin" not in csp  # opaque origin isolation
+        assert "frame-ancestors 'self'" in csp
+        assert h["X-Content-Type-Options"] == "nosniff"
+        assert "noindex" in h["X-Robots-Tag"]
+
+    def test_frame_ancestors_honored(self) -> None:
+        assert (
+            "frame-ancestors 'none'"
+            in sandbox_headers(frame_ancestors="'none'")["Content-Security-Policy"]
+        )
+
+
+class TestRenderDocument:
+    def test_internal_html_served_verbatim(self) -> None:
+        raw = b"<style>.a{color:red}</style><div onclick='x()'>hi</div><script>go()</script>"
+        html, headers = render_document(
+            visibility="project", doc_type="html", title="t", raw_bytes=raw
+        )
+        # Rich content kept intact (NOT sanitized) for internal docs...
+        assert "<style>.a{color:red}</style>" in html
+        assert "<script>go()</script>" in html
+        assert "onclick='x()'" in html
+        # ...made safe by the sandbox CSP instead.
+        assert "sandbox allow-scripts" in headers["Content-Security-Policy"]
+
+    def test_internal_markdown_rendered_and_wrapped(self) -> None:
+        html, headers = render_document(
+            visibility="project", doc_type="markdown", title="t", raw_bytes=b"# Hi"
+        )
+        assert "<h1>Hi</h1>" in html
+        assert "<!doctype html>" in html
+        assert "sandbox allow-scripts" in headers["Content-Security-Policy"]
+
+    def test_public_html_sanitized_and_strict(self) -> None:
+        raw = b"<div>safe</div><script>steal()</script>"
+        html, headers = render_document(
+            visibility="public", doc_type="html", title="t", raw_bytes=raw, frame_ancestors="'none'"
+        )
+        assert "<script" not in html.lower()  # sanitized
+        csp = headers["Content-Security-Policy"]
+        assert "default-src 'none'" in csp
+        assert "frame-ancestors 'none'" in csp
 
 
 class TestSanitizeHtml:

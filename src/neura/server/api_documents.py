@@ -22,11 +22,10 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-from neura.documents.render import security_headers
 from neura.documents.service import (
     CONTENT_TYPE,
     infer_doc_type,
-    load_and_render,
+    load_and_render_response,
     make_storage_key,
     safe_name,
     share_url,
@@ -184,8 +183,10 @@ async def get_document(doc_id: str, request: Request) -> DocumentResponse:
 @document_router.get("/{doc_id}/content")
 async def get_document_content(doc_id: str, request: Request) -> HTMLResponse:
     row = await _get_or_404(request, doc_id, "viewer")
-    html = await load_and_render(_s3_storage(request), row)
-    return HTMLResponse(html, headers=security_headers(frame_ancestors="'self'"))
+    html, headers = await load_and_render_response(
+        _s3_storage(request), row, frame_ancestors="'self'"
+    )
+    return HTMLResponse(html, headers=headers)
 
 
 @document_router.get("/by-token/{share_token}/content")
@@ -203,8 +204,10 @@ async def get_document_content_by_token(share_token: str, request: Request) -> H
     await require_project_role_for_request(
         request, str(row["project_id"]), "viewer", not_found_on_denied=True
     )
-    html = await load_and_render(_s3_storage(request), row)
-    return HTMLResponse(html, headers=security_headers(frame_ancestors="'self'"))
+    html, headers = await load_and_render_response(
+        _s3_storage(request), row, frame_ancestors="'self'"
+    )
+    return HTMLResponse(html, headers=headers)
 
 
 @document_router.patch("/{doc_id}", response_model=DocumentResponse)
