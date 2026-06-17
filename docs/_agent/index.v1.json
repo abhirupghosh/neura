@@ -1639,7 +1639,7 @@
       "chunk_hashes": [
         "6736f3064407a6ca4f3ceec06d1025e6fdc54ad0092623b52eef5a7807984300"
       ],
-      "content_hash": "e4913facc3246c276bd82c044cd5c6d27ccb7929bf526f44a93cf508b90c79eb",
+      "content_hash": "81da6545904a01fff289d801878277cd20858befc373fafc4a3256600f48990f",
       "disclosure_group": "reference",
       "doc_id": "architecture.deployment",
       "doc_kind": "architecture_detail",
