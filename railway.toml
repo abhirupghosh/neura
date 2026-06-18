@@ -3,11 +3,10 @@
 # this file and serves its own /health endpoint to satisfy the healthcheck
 # below.
 #
-# The GTM sales Temporal worker runs as a SEPARATE service, `neura-sales-worker`,
-# whose config lives in `railway.worker.toml` (no healthcheck; start command
-# runs the Temporal worker instead of Alembic + uvicorn). It is intentionally
-# NOT defined here: Railway has no multi-service block in a single config file —
-# each service points at its own config path.
+# The GTM sales Temporal worker is co-located INSIDE `neura-worker` (started as a
+# supervised daemon thread by `neura.queue.run_worker`), so there is no separate
+# `neura-sales-worker` service. `railway.worker.toml` is retained only for the
+# optional case of splitting it back out into its own service.
 
 [build]
 builder = "dockerfile"

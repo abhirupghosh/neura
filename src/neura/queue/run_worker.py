@@ -13,6 +13,7 @@ Usage (PM2 / CLI):
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -51,6 +52,23 @@ def _start_health_server() -> None:
 
 def main() -> None:
     _start_health_server()
+
+    # Co-locate the GTM sales Temporal worker here so the deployment needs only
+    # one worker service. It runs in its own daemon thread + event loop,
+    # supervised and isolated, so a Temporal Cloud issue can't take down this arq
+    # queue. No-op unless Temporal is configured (sales_worker_enabled()).
+    #
+    # Wrapped in try/except so NOTHING on the sales side — not even an import
+    # error in the sales/axon stack — can prevent the arq coding-harness queue
+    # below from starting. The sales worker is best-effort; the queue is not.
+    try:
+        from neura.sales import temporal_worker as sales_temporal_worker
+
+        sales_temporal_worker.start_in_background_thread()
+    except Exception:
+        logging.getLogger(__name__).exception(
+            "sales Temporal worker failed to start; continuing with the arq queue"
+        )
 
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
