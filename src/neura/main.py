@@ -31,7 +31,10 @@ from neura.documents.mcp import register_docs_mcp
 from neura.server.api import api_router
 from neura.server.api_agent_orchestrator import agent_orchestrator_router
 from neura.server.api_artifacts import artifact_router
-from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.api_auth import (
+    rate_limit_dependency,
+    read_rate_limit_dependency,
+)
 from neura.server.api_automations import automations_router, automations_tick_router
 from neura.server.api_browser_tests import browser_test_router
 from neura.server.api_chats import chat_router
@@ -48,7 +51,7 @@ from neura.server.api_notion import notion_router
 from neura.server.api_projects import project_router
 from neura.server.api_projects_members import project_members_router
 from neura.server.api_repos import repos_router
-from neura.server.api_sales import router as sales_router
+from neura.server.api_sales import build_sales_router
 from neura.server.api_slack import slack_router
 from neura.server.api_telemetry import telemetry_read_router, telemetry_router
 from neura.server.api_todos import register_todos_api
@@ -153,15 +156,19 @@ def create_app() -> FastAPI:
     application.include_router(project_members_router)
     application.include_router(agent_orchestrator_router)
     application.include_router(design_system_router)
-    # Match every sibling REST router: gate the sales surface behind the API
-    # auth token (injected by the Next proxy) + rate limiting. build_sales_router
-    # itself stays dependency-free so unit tests can mount it directly; auth is
-    # applied here at the app mount. Without this, POST /api/sales/enrich would be
-    # an unauthenticated trigger for (paid) Temporal runs if the backend host is
-    # reachable directly rather than only through the session-gated proxy.
+    # Gate the sales surface behind the API auth token (injected by the Next
+    # proxy) + rate limiting. Both limiter deps transitively require
+    # api_auth_dependency, so auth is enforced on every route. Reads (roster +
+    # run-event polling, which the enrich popup hits once per run per second) use
+    # the relaxed read limiter — the strict one trips on a normal multi-run
+    # enrichment; the (paid, Temporal-triggering) writes keep the strict limiter.
+    # build_sales_router stays dependency-free by default so unit tests mount it
+    # directly without auth.
     application.include_router(
-        sales_router,
-        dependencies=[Depends(rate_limit_dependency), Depends(api_auth_dependency)],
+        build_sales_router(
+            read_dependencies=[Depends(read_rate_limit_dependency)],
+            write_dependencies=[Depends(rate_limit_dependency)],
+        )
     )
     register_api_me(application)
     register_todos_api(application)
