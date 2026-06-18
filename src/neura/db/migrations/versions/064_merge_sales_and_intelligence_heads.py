@@ -1,6 +1,6 @@
 """Merge sales and unified intelligence migration heads.
 
-Revision ID: 064_merge_sales_and_intelligence_heads
+Revision ID: 064_merge_sales_intel_heads
 Revises: 060_sales_connection, 063_notion_token_encryption
 Create Date: 2026-06-18
 """
@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 # revision identifiers, used by Alembic.
-revision: str = "064_merge_sales_and_intelligence_heads"
+revision: str = "064_merge_sales_intel_heads"
 down_revision: str | tuple[str, str] = (
     "060_sales_connection",
     "063_notion_token_encryption",
