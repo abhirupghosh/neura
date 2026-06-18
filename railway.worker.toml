@@ -1,5 +1,12 @@
-# Railway config for the `neura-sales-worker` service.
+# DEPRECATED — the GTM sales Temporal worker now runs INSIDE `neura-worker`
+# (see neura/queue/run_worker.py → temporal_worker.start_in_background_thread),
+# so the deployment needs only one worker service. This file is NOT referenced
+# by any active service; it is retained only for the optional case of splitting
+# the sales worker back out into its own `neura-sales-worker` service. If you do
+# that, set SALES_WORKER_ENABLED=0 on `neura-worker` so it doesn't run in two
+# places.
 #
+# Original notes (still accurate for the standalone case):
 # This is a SEPARATE Railway service from `neura-worker`. They are different
 # processes that must not be conflated:
 #
