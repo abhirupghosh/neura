@@ -1551,8 +1551,7 @@ def _deployment_status_evidence_gap(
             return "deployment status evidence is missing share_service"
         if share_service.get("config_as_code_path_verified") is not True:
             return (
-                "deployment status evidence is missing "
-                "share_service.config_as_code_path_verified"
+                "deployment status evidence is missing share_service.config_as_code_path_verified"
             )
         if share_service.get("watch_patterns_verified") is not True:
             return "deployment status evidence is missing share_service.watch_patterns_verified"

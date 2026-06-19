@@ -1857,8 +1857,7 @@ def test_deployment_status_requirement_requires_each_share_proof(
 ) -> None:
     cases = {
         "config_as_code_path_verified": (
-            "deployment status evidence is missing "
-            "share_service.config_as_code_path_verified"
+            "deployment status evidence is missing share_service.config_as_code_path_verified"
         ),
         "watch_patterns_verified": (
             "deployment status evidence is missing share_service.watch_patterns_verified"
