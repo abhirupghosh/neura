@@ -8,8 +8,9 @@ FROM python:3.12-slim
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 WORKDIR /app
 
-COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-install-project --only-group share --compile-bytecode
+COPY requirements-share.txt ./
+RUN uv venv .venv \
+    && uv pip install --python .venv/bin/python --compile-bytecode -r requirements-share.txt
 
 COPY src/ src/
 

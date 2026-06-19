@@ -43,6 +43,7 @@ def test_share_railway_config_limits_watch_patterns() -> None:
 
     assert "src/neura/share/**" in watch_patterns
     assert "Dockerfile.share" in watch_patterns
+    assert "requirements-share.txt" in watch_patterns
     assert "src/neura/documents/**" in watch_patterns
     assert "src/neura/db/repositories/base.py" in watch_patterns
     assert "src/neura/db/repositories/document_repo.py" in watch_patterns
@@ -54,9 +55,12 @@ def test_share_railway_config_limits_watch_patterns() -> None:
 def test_share_dockerfile_uses_share_dependency_group_without_private_harness() -> None:
     dockerfile = Path("Dockerfile.share").read_text()
 
-    assert "--only-group share" in dockerfile
+    assert "requirements-share.txt" in dockerfile
+    assert "uv pip install" in dockerfile
     assert 'PYTHONPATH="/app/src"' in dockerfile
     assert "USER neura" in dockerfile
     assert "EXPOSE 8080" in dockerfile
+    assert "pyproject.toml" not in dockerfile
+    assert "uv.lock" not in dockerfile
     assert "axon-harness" not in dockerfile
     assert "GH_TOKEN" not in dockerfile

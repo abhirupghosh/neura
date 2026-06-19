@@ -14,7 +14,7 @@ last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
 human_summary: "Architecture of the Railway deployment — services, env vars, preview envs, health checks, migrations on boot."
-machine_summary: "Railway services neura-api, neura-worker (arq queue plus co-located GTM Temporal worker), and neura-frontend use root railway.toml. The repo config for the origin-isolated neura-share public document app is railway.share.toml, and Railway must point that service at Dockerfile.share before watch-pattern no-op evidence is valid. railway.worker.toml is retained only for an optional future split-out neura-sales-worker service. Main Python services use Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume. neura-share uses a dedicated public-dependency image with USER neura and sh -c PORT expansion, avoiding the private harness build dependency. Infisical injects secrets. Alembic runs in deploy-production.sh for main app services. NEURA_SKIP_DB_LIFESPAN flag for preview envs."
+machine_summary: "Railway services neura-api, neura-worker (arq queue plus co-located GTM Temporal worker), and neura-frontend use root railway.toml. The repo config for the origin-isolated neura-share public document app is railway.share.toml, and Railway must point that service at Dockerfile.share before watch-pattern no-op evidence is valid. railway.worker.toml is retained only for an optional future split-out neura-sales-worker service. Main Python services use Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume and need a read-scoped GH_TOKEN build variable for the private harness dependency. neura-share uses a dedicated public-dependency image with USER neura and sh -c PORT expansion, avoiding the private harness build dependency and root pyproject/uv.lock. Infisical injects secrets. Alembic runs in deploy-production.sh for main app services. NEURA_SKIP_DB_LIFESPAN flag for preview envs."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -98,6 +98,14 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: '289'
+- date: '2026-06-19'
+  author: unified-intelligence-orchestrator
+  change_type: updated
+  summary: Clarified the main Python image build-token requirement and isolated
+    neura-share dependencies in requirements-share.txt.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 order: 10
 summary: "Architecture of the Railway deployment — services, env vars, preview envs, health checks."
 ---
@@ -125,9 +133,9 @@ deploy script before the app boots. Per [ADR-0013][adr13] (and detailed in
 |---|---|---|
 | `railway.toml` | [`railway.toml`][railway] | Shared config for `neura-api`/`neura-worker`/`neura-frontend`. Build = `DOCKERFILE`. Deploy: `healthcheckPath=/health`, `healthcheckTimeout=300`, `restartPolicyType=ON_FAILURE`, `restartPolicyMaxRetries=5`. |
 | `railway.share.toml` | [`railway.share.toml`][sharecfg] | Repo config for `neura-share`, the origin-isolated public document share app. Build = [`Dockerfile.share`][share_dockerfile]; start command runs `neura.share.app`; deploy has `/health`; watch patterns are intentionally narrow so docs-only and unrelated app changes do not redeploy this service after Railway points the service at this file. |
-| Share Dockerfile | [`Dockerfile.share`][share_dockerfile] | Python 3.12-slim image for `neura-share` only. Installs the `share` dependency group, copies `src/`, sets `PYTHONPATH=/app/src`, and runs as `USER neura`. It does not install the main app project or private harness dependency. |
+| Share Dockerfile | [`Dockerfile.share`][share_dockerfile] | Python 3.12-slim image for `neura-share` only. Installs [`requirements-share.txt`][share_requirements], copies `src/`, sets `PYTHONPATH=/app/src`, and runs as `USER neura`. It does not read the root project metadata, install the main app project, or resolve the private harness dependency. |
 | `railway.worker.toml` | [`railway.worker.toml`][workercfg] | Deprecated optional split-out config for a future standalone `neura-sales-worker` service. It is not referenced by an active service while the GTM Temporal worker runs inside `neura-worker`. |
-| Python Dockerfile | [`Dockerfile`][dockerfile] | Python 3.12-slim, uv-driven dependency install, `neura` non-root user (uid 1000), gosu installed for the entrypoint privilege drop. |
+| Python Dockerfile | [`Dockerfile`][dockerfile] | Python 3.12-slim, uv-driven dependency install, `neura` non-root user (uid 1000), gosu installed for the entrypoint privilege drop. The builder stage fetches the private harness dependency and therefore needs a read-scoped `GH_TOKEN` build variable on `neura-api` and `neura-worker`. |
 | `docker-entrypoint.sh` | [`scripts/docker-entrypoint.sh`][entrypoint] | Runs as root: chown the Railway volume mount to `neura:neura`, then `gosu neura` to drop privileges and `exec` the CMD. |
 | `deploy-production.sh` | [`scripts/deploy-production.sh`][deploy] | Pre-boot: `alembic upgrade head` against `DATABASE_URL`. |
 | Frontend Dockerfile | [`frontend/Dockerfile`][fe_dockerfile] | Next.js production build; mounted at `neura-frontend`. |
@@ -145,6 +153,8 @@ git push origin main
   ▼
 Railway build pipeline
   │  per service: docker build using Dockerfile (or frontend/Dockerfile)
+  │  neura-api/neura-worker root image: GH_TOKEN build variable required for private harness fetch
+  │  neura-share image: requirements-share.txt only, no GH_TOKEN/private harness fetch
   ▼
 Image push to Railway registry
   │
@@ -266,9 +276,11 @@ Neura app isolated from public document rendering. See [ADR-0025][adr25] and the
 | Watch patterns | Narrow share/runtime dependencies only; docs and frontend files are intentionally excluded. |
 
 `neura-share` does not build the root Python image and should not need the
-read-scoped private dependency build token used by the main app image. If
-Railway logs ask for `GH_TOKEN`, treat that as a signal that the service is not
-using `Dockerfile.share` or that a new dependency crossed the share boundary.
+read-scoped private dependency build token used by the main app image. It also
+does not read the root `pyproject.toml` or `uv.lock`; share dependencies are
+pinned in [`requirements-share.txt`][share_requirements]. If Railway logs ask
+for `GH_TOKEN`, treat that as a signal that the service is not using
+`Dockerfile.share` or that a new dependency crossed the share boundary.
 
 The key rollout invariant is config-path ownership: if `neura-share` deploys on
 docs-only changes, do not treat the failed deployment as an application-code
@@ -364,6 +376,7 @@ reach this poller.
 [harness]: https://github.com/abhirupghosh/neura-harness
 [dockerfile]: ../../Dockerfile
 [share_dockerfile]: ../../Dockerfile.share
+[share_requirements]: ../../requirements-share.txt
 [entrypoint]: ../../scripts/docker-entrypoint.sh
 [deploy]: ../../scripts/deploy-production.sh
 [fe_dockerfile]: ../../frontend/Dockerfile

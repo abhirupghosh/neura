@@ -1639,7 +1639,7 @@
       "chunk_hashes": [
         "a730aae1777b0c71af1cf1a3cc8a4b7a9c6842f10df65dad1fee5888734d9695"
       ],
-      "content_hash": "c93e7387f5e837ec2be1bdb599e474abee05ecb90efc03c8768e3919edd41f2b",
+      "content_hash": "2f2014493852b44e03519246a7be0056c59035d4865659514a6875cac9662795",
       "disclosure_group": "reference",
       "doc_id": "architecture.deployment",
       "doc_kind": "architecture_detail",
@@ -1650,7 +1650,7 @@
       "excerpt": "Deployment Architecture Companion HTML: Neura runs on Railway across three core web/queue services (neura api, neura worker, neura frontend) plus a managed Postgres service and a Redis service. The origin isolated public document share app runs as neura share and must point at its own config as code file before watch patterns are meaningful \u2014 see . The GTM sales Temporal worker currently runs inside neura worker; the",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-06-19",
-      "machine_summary": "Railway services neura-api, neura-worker (arq queue plus co-located GTM Temporal worker), and neura-frontend use root railway.toml. The repo config for the origin-isolated neura-share public document app is railway.share.toml, and Railway must point that service at Dockerfile.share before watch-pattern no-op evidence is valid. railway.worker.toml is retained only for an optional future split-out neura-sales-worker service. Main Python services use Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume. neura-share uses a dedicated public-dependency image with USER neura and sh -c PORT expansion, avoiding the private harness build dependency. Infisical injects secrets. Alembic runs in deploy-production.sh for main app services. NEURA_SKIP_DB_LIFESPAN flag for preview envs.",
+      "machine_summary": "Railway services neura-api, neura-worker (arq queue plus co-located GTM Temporal worker), and neura-frontend use root railway.toml. The repo config for the origin-isolated neura-share public document app is railway.share.toml, and Railway must point that service at Dockerfile.share before watch-pattern no-op evidence is valid. railway.worker.toml is retained only for an optional future split-out neura-sales-worker service. Main Python services use Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume and need a read-scoped GH_TOKEN build variable for the private harness dependency. neura-share uses a dedicated public-dependency image with USER neura and sh -c PORT expansion, avoiding the private harness build dependency and root pyproject/uv.lock. Infisical injects secrets. Alembic runs in deploy-production.sh for main app services. NEURA_SKIP_DB_LIFESPAN flag for preview envs.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -11970,7 +11970,7 @@
       "chunk_hashes": [
         "d050e526fa19612cfe1887647dd72c1d24092b3d3b66a2ac08aacf954b91db21"
       ],
-      "content_hash": "f1ccc1e81bd1c0f8523f358693f668babbe6a12ca3876a1dc2d0c1fe17e5e60f",
+      "content_hash": "382a7846b9faf9a61696f32c97f5027d9bd18cd87e40ed77f01373e84ab36279",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.infisical-railway-sync",
       "doc_kind": "runbook",
@@ -11980,8 +11980,8 @@
       },
       "excerpt": "Infisical to Railway Secret Sync Scope Infisical prod is the source of truth for Neura secrets. Railway services still need their own environment variables, so this runbook covers the steady state native integration and the repo fallback script at scripts/sync secrets to railway.sh. Use it when a new secret was added, a Railway service is missing a value, or a deployment fails because Railway drifted from Infisical. ",
       "last_reviewed_at": "2026-05-20",
-      "last_updated": "2026-05-23",
-      "machine_summary": "Infisical Railway sync runbook documenting native integration setup, scripts/sync-secrets-to-railway.sh dry-run/apply behavior, service scoping, skip-deploys semantics, drift verification, and rollback.",
+      "last_updated": "2026-06-19",
+      "machine_summary": "Infisical Railway sync runbook documenting native integration setup, scripts/sync-secrets-to-railway.sh dry-run/apply behavior, service scoping, skip-deploys semantics, private GitHub build-token requirements for root Python services, drift verification, and rollback.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],

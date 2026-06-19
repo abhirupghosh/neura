@@ -410,7 +410,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "c93e7387f5e837ec2be1bdb599e474abee05ecb90efc03c8768e3919edd41f2b",
+      "content_hash": "2f2014493852b44e03519246a7be0056c59035d4865659514a6875cac9662795",
       "doc_id": "architecture.deployment",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3135,7 +3135,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "f1ccc1e81bd1c0f8523f358693f668babbe6a12ca3876a1dc2d0c1fe17e5e60f",
+      "content_hash": "382a7846b9faf9a61696f32c97f5027d9bd18cd87e40ed77f01373e84ab36279",
       "doc_id": "runbooks.infisical-railway-sync",
       "embedding_coverage": {
         "expected_chunks": 1,

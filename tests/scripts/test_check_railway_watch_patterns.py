@@ -34,7 +34,7 @@ def test_docs_and_script_changes_do_not_match_share_watch_patterns() -> None:
     assert report == {
         "config": {
             "path": "railway.share.toml",
-            "watch_pattern_count": 12,
+            "watch_pattern_count": 11,
         },
         "changed_file_count": 4,
         "matched": [],

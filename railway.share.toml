@@ -9,8 +9,7 @@ dockerfilePath = "Dockerfile.share"
 # Railway watch patterns are gitignore-style and evaluated from the repo root.
 watchPatterns = [
   "Dockerfile.share",
-  "pyproject.toml",
-  "uv.lock",
+  "requirements-share.txt",
   "railway.share.toml",
   "src/neura/config.py",
   "src/neura/share/**",

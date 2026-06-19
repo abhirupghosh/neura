@@ -26,11 +26,12 @@ the main app at `/api/documents/{id}/content` and viewed via the dashboard
 ## Create the Railway service (one-time)
 
 The service uses its own **`Dockerfile.share`** image. It installs only the
-public share-service dependency group and imports from `/app/src`, so it does
-not resolve the main app's private harness dependency or run Alembic. Keep the
-service's Railway config-as-code path set to `/railway.share.toml` so the share
-image, start command, healthcheck, and watch patterns are versioned with the
-repo instead of living only in dashboard state.
+public dependencies pinned in `requirements-share.txt` and imports from
+`/app/src`, so it does not read the root `pyproject.toml`/`uv.lock`, resolve the
+main app's private harness dependency, or run Alembic. Keep the service's
+Railway config-as-code path set to `/railway.share.toml` so the share image,
+start command, healthcheck, and watch patterns are versioned with the repo
+instead of living only in dashboard state.
 
 1. In the Neura Railway project: **New Service → from the same repo**
    (`abhirupghosh/neura`). Name it `neura-share`.
