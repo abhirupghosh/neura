@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 from dataclasses import dataclass, replace
@@ -13,7 +14,11 @@ MemoryQueryScope = Literal["organization", "user", "workspace"]
 MemoryQueryStatus = Literal["ready", "partial", "unavailable"]
 MEMORY_QUERY_TIMEOUT_SECONDS = 5.0
 
-_PROVIDER_COPY_RE = re.compile(r"(?i)\b(?:hermes|gbrain|company[-_ ]brain)\b")
+_PROVIDER_COPY_RE = re.compile(
+    r"(?i)(?<![a-z0-9])"
+    r"(?:mcp[-_]+)*(?:hermes|gbrain|company[-_ ]brain)(?:[-_]+mcp)*"
+    r"(?![a-z0-9])"
+)
 _LOCAL_PATH_RE = re.compile(r"/home/[^\s,;)]*")
 _SECRET_ASSIGNMENT_RE = re.compile(
     r"(?i)\b(?:"
@@ -203,19 +208,19 @@ def _memory_result_from_mcp_response(
     if isinstance(raw, dict) and bool(raw.get("isError")):
         raise MemoryQueryError("Memory MCP provider returned an error")
 
-    payload = _structured_mcp_payload(raw)
+    payload = _structured_mcp_payload(raw) or _structured_json_payload_from_content(raw)
     if payload is None:
+        search_result = _memory_result_from_search_content(raw, request=request)
+        if search_result is not None:
+            return search_result
         text = _text_from_mcp_content(raw)
         if not text:
             raise MemoryQueryError("Memory MCP provider returned no answer")
+        if _is_unsupported_json_content(text):
+            raise MemoryQueryError("Memory MCP provider returned unsupported JSON content")
         return MemoryQueryResult(status="ready", answer=text, scope=request.scope)
 
-    answer = _string_or_none(
-        payload.get("answer")
-        or payload.get("text")
-        or payload.get("summary")
-        or payload.get("result")
-    )
+    answer = _first_string_field(payload, ("answer", "text", "summary", "result"))
     if answer is None:
         answer = _text_from_mcp_content(payload)
     if not answer:
@@ -243,12 +248,31 @@ def _structured_mcp_payload(raw: Any) -> dict[str, Any] | None:
     return None
 
 
+def _structured_json_payload_from_content(raw: Any) -> dict[str, Any] | None:
+    text = _text_from_mcp_content(raw)
+    if not text:
+        return None
+    try:
+        decoded = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(decoded, dict):
+        return None
+    if any(key in decoded for key in ("answer", "text", "summary", "result", "citations")):
+        return decoded
+    return None
+
+
 def _text_from_mcp_content(raw: Any) -> str:
     if isinstance(raw, str):
         return raw.strip()
-    if not isinstance(raw, dict):
-        return ""
-    content = raw.get("content")
+    content = (
+        raw
+        if isinstance(raw, (list, tuple))
+        else raw.get("content")
+        if isinstance(raw, dict)
+        else None
+    )
     if isinstance(content, str):
         return content.strip()
     if not isinstance(content, list):
@@ -262,6 +286,109 @@ def _text_from_mcp_content(raw: Any) -> str:
             if isinstance(text, str):
                 parts.append(text)
     return "\n".join(part.strip() for part in parts if part.strip()).strip()
+
+
+def _memory_result_from_search_content(
+    raw: Any,
+    *,
+    request: MemoryQueryRequest,
+) -> MemoryQueryResult | None:
+    results = _search_results_from_content(raw)
+    if results is None:
+        return None
+    if not results:
+        return MemoryQueryResult(
+            status="partial",
+            answer="I did not find relevant memory for this question.",
+            scope=request.scope,
+            citations=(),
+        )
+
+    top = results[0]
+    title = _first_string_field(top, ("title", "name", "slug"))
+    snippet = _memory_snippet_from_search_result(top)
+    if title and snippet:
+        answer = f"I found relevant memory in {title}: {snippet}"
+    elif title:
+        answer = f"I found relevant memory in {title}."
+    elif snippet:
+        answer = snippet
+    else:
+        answer = "I found relevant memory, but it did not include a readable summary."
+
+    return MemoryQueryResult(
+        status="ready",
+        answer=answer,
+        scope=request.scope,
+        citations=_citations_from_search_results(results, fallback_scope=request.scope),
+        confidence=_safe_confidence(_first_present_field(top, ("score", "base_score"))),
+    )
+
+
+def _search_results_from_content(raw: Any) -> list[dict[str, Any]] | None:
+    text = _text_from_mcp_content(raw)
+    if not text:
+        return None
+    try:
+        decoded = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(decoded, list):
+        return None
+    if not decoded:
+        return []
+    results: list[dict[str, Any]] = []
+    for item in decoded[:10]:
+        if not isinstance(item, dict):
+            continue
+        if _has_search_result_shape(item):
+            results.append(item)
+    return results or None
+
+
+def _is_unsupported_json_content(text: str) -> bool:
+    rendered = text.strip()
+    if not rendered.startswith(("{", "[")):
+        return False
+    try:
+        decoded = json.loads(rendered)
+    except ValueError:
+        return True
+    return isinstance(decoded, (dict, list))
+
+
+def _memory_snippet_from_search_result(result: dict[str, Any]) -> str:
+    text = _first_string_field(result, ("answer", "summary", "chunk_text", "text", "content"))
+    if not text:
+        return ""
+    normalized = " ".join(text.split())
+    if len(normalized) <= 600:
+        return normalized
+    return f"{normalized[:597].rstrip()}..."
+
+
+def _citations_from_search_results(
+    results: list[dict[str, Any]],
+    *,
+    fallback_scope: MemoryQueryScope,
+) -> tuple[MemoryCitation, ...]:
+    citations: list[MemoryCitation] = []
+    for item in results[:5]:
+        title = _first_string_field(item, ("title", "name", "slug"))
+        if not title:
+            continue
+        citations.append(
+            MemoryCitation(
+                title=title,
+                source=_citation_source_or_default(
+                    _first_present_field(item, ("source", "type")),
+                    default="memory",
+                ),
+                scope=_safe_scope(item.get("scope"), fallback=fallback_scope),
+                url=_safe_url(_string_field_or_none(item.get("url"))),
+            )
+        )
+    return tuple(citations)
 
 
 def _citations_from_payload(
@@ -284,14 +411,17 @@ def _citations_from_payload(
             continue
         if not isinstance(item, dict):
             continue
-        title = _string_or_none(item.get("title") or item.get("name")) or "Untitled source"
-        source = _string_or_none(item.get("source") or item.get("type")) or "source"
+        title = _first_string_field(item, ("title", "name")) or "Untitled source"
+        source = _citation_source_or_default(
+            _first_present_field(item, ("source", "type")),
+            default="source",
+        )
         citations.append(
             MemoryCitation(
                 title=title,
                 source=source,
                 scope=_safe_scope(item.get("scope"), fallback=fallback_scope),
-                url=_string_or_none(item.get("url")),
+                url=_safe_url(_string_field_or_none(item.get("url"))),
             )
         )
     return tuple(citations)
@@ -323,11 +453,76 @@ def _safe_latency(value: Any) -> int | None:
     return latency if latency >= 0 else None
 
 
-def _string_or_none(value: Any) -> str | None:
-    if value is None:
+def _string_field_or_none(value: Any) -> str | None:
+    if not isinstance(value, str):
         return None
-    rendered = str(value).strip()
+    rendered = value.strip()
     return rendered or None
+
+
+def _first_string_field(mapping: dict[str, Any], keys: tuple[str, ...]) -> str | None:
+    for key in keys:
+        value = _string_field_or_none(mapping.get(key))
+        if value:
+            return value
+    return None
+
+
+def _first_present_field(mapping: dict[str, Any], keys: tuple[str, ...]) -> Any:
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return None
+
+
+def _has_search_result_shape(item: dict[str, Any]) -> bool:
+    return bool(
+        _first_string_field(
+            item,
+            ("title", "name", "slug", "answer", "summary", "chunk_text", "text", "content"),
+        )
+    )
+
+
+def _citation_source_or_default(value: Any, *, default: str) -> str:
+    source = _string_field_or_none(value)
+    if not source:
+        return default
+    if (
+        _PROVIDER_COPY_RE.search(source)
+        or _LOCAL_PATH_RE.search(source)
+        or _SENSITIVE_WORD_RE.search(source)
+        or _SECRET_VALUE_RE.search(source)
+    ):
+        return default
+
+    normalized = source.lower().replace("_", "-")
+    collapsed = re.sub(r"[^a-z0-9]+", "", normalized)
+    if (
+        "hermes" in collapsed
+        or "gbrain" in collapsed
+        or "companybrain" in collapsed
+        or normalized.startswith("mcp-")
+        or "-mcp" in normalized
+    ):
+        return default
+
+    known_sources = (
+        ("github", "GitHub"),
+        ("linear", "Linear"),
+        ("notion", "Notion"),
+        ("slack", "Slack"),
+        ("calendar", "Calendar"),
+        ("circleback", "Circleback"),
+        ("document", "Document"),
+        ("meeting", "Meeting"),
+    )
+    for prefix, label in known_sources:
+        if normalized == prefix or normalized.startswith(f"{prefix}-"):
+            return label
+    if normalized.endswith("-source") or normalized.endswith("-sources"):
+        return default
+    return source
 
 
 def _safe_text(value: str) -> str:

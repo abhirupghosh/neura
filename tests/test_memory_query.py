@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 
@@ -58,12 +59,13 @@ async def test_memory_query_service_sanitizes_provider_output() -> None:
                 status="ready",
                 answer=(
                     "Hermes and Gbrain used TOKEN=/home/abhirup/.secret "
-                    "ghp_123456789abcdefghi sk-proj-123456789abcdef xoxb-123456789"
+                    "ghp_123456789abcdefghi sk-proj-123456789abcdef xoxb-123456789 "
+                    "mcp__gbrain gbrain_mcp"
                 ),
                 scope=request.scope,
                 citations=(
                     MemoryCitation(
-                        title="Gbrain source TOKEN",
+                        title="mcp__gbrain source TOKEN",
                         source="Hermes",
                         scope="organization",
                         url="https://example.com/page",
@@ -96,6 +98,8 @@ async def test_memory_query_service_sanitizes_provider_output() -> None:
     assert result.latency_ms is not None
     assert "Hermes" not in rendered
     assert "Gbrain" not in rendered
+    assert "mcp__" not in rendered
+    assert "gbrain_mcp" not in rendered
     assert "company-brain" not in rendered
     assert "TOKEN" not in rendered
     assert "ghp_123456789abcdefghi" not in rendered
@@ -153,7 +157,7 @@ async def test_mcp_memory_provider_maps_structured_response() -> None:
     assert result.citations == (
         MemoryCitation(
             title="Launch notes",
-            source="notion",
+            source="Notion",
             scope="organization",
             url="https://example.com/launch",
         ),
@@ -190,6 +194,258 @@ async def test_mcp_memory_provider_maps_standard_text_content() -> None:
     assert result.status == "ready"
     assert result.answer == "Remember the customer quote."
     assert result.scope == "user"
+
+
+async def test_mcp_memory_provider_maps_top_level_text_content_list() -> None:
+    provider = MCPMemoryQueryProvider(
+        mcp_manager=FakeMCPManager([{"type": "text", "text": "Remember the board follow-up."}]),
+        server_name="neura-memory",
+        tool_name="answer_memory",
+    )
+
+    result = await provider.query(_request())
+
+    assert result.status == "ready"
+    assert result.answer == "Remember the board follow-up."
+    assert result.scope == "user"
+
+
+async def test_mcp_memory_provider_maps_search_result_json_content() -> None:
+    provider = MCPMemoryQueryProvider(
+        mcp_manager=FakeMCPManager(
+            {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            [
+                                {
+                                    "title": "Launch notes",
+                                    "type": "notion-page-source",
+                                    "chunk_text": "Customer asked for the launch plan.",
+                                    "score": 0.82,
+                                    "url": "https://example.com/launch",
+                                }
+                            ]
+                        ),
+                    }
+                ]
+            }
+        ),
+        server_name="neura-memory",
+        tool_name="query",
+    )
+
+    result = await provider.query(_request())
+
+    assert result.status == "ready"
+    assert result.answer == (
+        "I found relevant memory in Launch notes: Customer asked for the launch plan."
+    )
+    assert result.scope == "user"
+    assert result.confidence == 0.82
+    assert result.citations == (
+        MemoryCitation(
+            title="Launch notes",
+            source="Notion",
+            scope="user",
+            url="https://example.com/launch",
+        ),
+    )
+
+
+async def test_mcp_memory_provider_maps_json_object_text_content() -> None:
+    provider = MCPMemoryQueryProvider(
+        mcp_manager=FakeMCPManager(
+            {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {
+                                "status": "partial",
+                                "answer": "Use the partner memo.",
+                                "confidence": 0.62,
+                                "citations": [
+                                    {
+                                        "title": "Partner memo",
+                                        "source": "notion-page-source",
+                                        "scope": "workspace",
+                                    }
+                                ],
+                            }
+                        ),
+                    }
+                ]
+            }
+        ),
+        server_name="neura-memory",
+        tool_name="query",
+    )
+
+    result = await provider.query(_request())
+
+    assert result.status == "partial"
+    assert result.answer == "Use the partner memo."
+    assert result.confidence == 0.62
+    assert result.citations == (
+        MemoryCitation(
+            title="Partner memo",
+            source="Notion",
+            scope="workspace",
+            url=None,
+        ),
+    )
+
+
+async def test_memory_query_service_sanitizes_search_result_json_content() -> None:
+    provider = MCPMemoryQueryProvider(
+        mcp_manager=FakeMCPManager(
+            {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            [
+                                {
+                                    "title": "Gbrain launch TOKEN",
+                                    "type": "Hermes",
+                                    "chunk_text": (
+                                        "Hermes and Gbrain remembered TOKEN=/home/abhirup/private "
+                                        "ghp_123456789abcdefghi"
+                                    ),
+                                    "score": 0.91,
+                                }
+                            ]
+                        ),
+                    }
+                ]
+            }
+        ),
+        server_name="neura-memory",
+        tool_name="query",
+    )
+
+    result = await MemoryQueryService(provider).query(_request())
+
+    rendered = str(result)
+    assert result.status == "ready"
+    assert "Hermes" not in rendered
+    assert "Gbrain" not in rendered
+    assert "TOKEN" not in rendered
+    assert "ghp_123456789abcdefghi" not in rendered
+    assert "/home/abhirup" not in rendered
+
+
+async def test_mcp_memory_provider_rejects_unsupported_json_text_content() -> None:
+    provider = MCPMemoryQueryProvider(
+        mcp_manager=FakeMCPManager(
+            {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps([{"unexpected": "raw provider payload"}]),
+                    }
+                ]
+            }
+        ),
+        server_name="neura-memory",
+        tool_name="query",
+    )
+
+    with pytest.raises(MemoryQueryError):
+        await provider.query(_request())
+
+
+async def test_mcp_memory_provider_rejects_unsupported_json_object_text_content() -> None:
+    provider = MCPMemoryQueryProvider(
+        mcp_manager=FakeMCPManager(
+            {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            {
+                                "source_markdown_slug": "private/internal",
+                                "path": "/tmp/provider-payload.json",
+                            }
+                        ),
+                    }
+                ]
+            }
+        ),
+        server_name="neura-memory",
+        tool_name="query",
+    )
+
+    with pytest.raises(MemoryQueryError):
+        await provider.query(_request())
+
+
+async def test_mcp_memory_provider_rejects_malformed_json_text_content() -> None:
+    provider = MCPMemoryQueryProvider(
+        mcp_manager=FakeMCPManager(
+            {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            '{"source_markdown_slug":"private","path":"/tmp/provider-payload.json"'
+                        ),
+                    }
+                ]
+            }
+        ),
+        server_name="neura-memory",
+        tool_name="query",
+    )
+
+    with pytest.raises(MemoryQueryError):
+        await provider.query(_request())
+
+
+async def test_mcp_memory_provider_does_not_render_nested_search_result_fields() -> None:
+    provider = MCPMemoryQueryProvider(
+        mcp_manager=FakeMCPManager(
+            {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": json.dumps(
+                            [
+                                {
+                                    "title": "Launch notes",
+                                    "source": "mcp__gbrain",
+                                    "type": {"provider": "hidden"},
+                                    "chunk_text": {"path": "/tmp/provider-payload.json"},
+                                    "score": 0.0,
+                                }
+                            ]
+                        ),
+                    }
+                ]
+            }
+        ),
+        server_name="neura-memory",
+        tool_name="query",
+    )
+
+    result = await provider.query(_request())
+
+    assert result.answer == "I found relevant memory in Launch notes."
+    assert result.confidence == 0.0
+    assert result.citations == (
+        MemoryCitation(
+            title="Launch notes",
+            source="memory",
+            scope="user",
+            url=None,
+        ),
+    )
+    rendered = str(result)
+    assert "/tmp/provider-payload.json" not in rendered
+    assert "{'path'" not in rendered
+    assert '"path"' not in rendered
 
 
 async def test_mcp_memory_provider_errors_on_empty_answer() -> None:
