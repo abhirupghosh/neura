@@ -650,6 +650,28 @@ Create `deployment-status-evidence.json` in the rollout evidence workspace, not 
 
 The deployment-status evidence file must use this shape. The `ready` list means the latest Railway check passed or was intentionally no-op because watched paths were not modified; the `failed` list must be empty for rollout. Required services are `neura-api`, `neura-worker`, and `neura-frontend`; add `--require-deployment-service neura-share` when the share service must be green. When `neura-share` is required, `share_service` must prove that the Railway service config-as-code path is `/railway.share.toml`, the config file's narrow watch patterns were inspected, and a docs-only follow-up push left `neura-share` as no-op after the service config path was corrected. For rollouts that do not require `neura-share`, omit `neura-share` from `services.ready` and omit the `share_service` block. The file must not include deployment URLs, logs, secret names, secret values, local paths, provider payloads, or raw check output. Unsupported fields and unsupported service names are reported as generic schema failures, not echoed into the JSON report.
 
+To generate the service-ready/failed lists from GitHub PR status contexts without
+copying Railway deployment URLs or logs into the evidence packet:
+
+```bash
+PR_NUMBER="<pr-number>"
+
+gh pr view "$PR_NUMBER" --repo abhirupghosh/neura \
+  --json statusCheckRollup \
+  | uv run python scripts/export-deployment-status-evidence.py \
+      --checks-json - \
+      --output deployment-status-evidence.json
+```
+
+When `neura-share` is required and the operator has verified the live Railway
+service config path plus docs-only no-op behavior, add:
+
+```bash
+--share-config-as-code-path-verified \
+--share-watch-patterns-verified \
+--share-docs-only-noop-verified
+```
+
 Create `source-refresh-results-evidence.json` in the rollout evidence workspace, not in the repository:
 
 ```json

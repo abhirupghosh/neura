@@ -11103,9 +11103,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/reference.scripts.jsonl",
       "chunk_hashes": [
-        "7874d25be65531fc4e2c0d114504e4bc15b7760b8b615a5729114494688a41e6"
+        "18cbb1980d8fec1329e7a426187fd0e966c9b0fa4f963fdc1632fad254c175d5"
       ],
-      "content_hash": "101afe0474e5b8bc9cedb86190a9f23de6c6dd4cf5b5e40e6acffe0104470541",
+      "content_hash": "dffe47dd84c07bf71e3b79ee75feb73da37c64bd12ef1aed99c14bde88edc289",
       "disclosure_group": "reference",
       "doc_id": "reference.scripts",
       "doc_kind": "api_reference",
@@ -11115,8 +11115,8 @@
       },
       "excerpt": "Scripts Companion HTML: Operational scripts under [scripts/][dir]. Most assume an Infisical injected env (infisical run ./scripts/foo.sh) or a populated .env. Deploy / ops Script Purpose [agent deploy.sh][agent deploy] Deploy an agent instance (Railway service per slot). [agent env.sh][agent env] Set up env vars + Redis prefix for an agent slot. [agent pre pr check.sh][agent pre pr] Pre PR gates (ruff, pytest, mypy w",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
-      "machine_summary": "Scripts inventory under scripts/; covers deploy/health/agent-env/agent-pre-pr-check, seed_users/reset_password/user-api-token, smoke-mcp-tools, sync-secrets-to-railway, perf_baseline, backfill, phase3_official_e2e, test-frontend, setup, check-docs-parity, slack-reconsent-url, run-prd, seed-preview-postgres-from-production.",
+      "last_updated": "2026-06-19",
+      "machine_summary": "Scripts inventory under scripts/; covers deploy/health/agent-env/agent-pre-pr-check, export-deployment-status-evidence, seed_users/reset_password/user-api-token, smoke-mcp-tools, sync-secrets-to-railway, perf_baseline, backfill, phase3_official_e2e, test-frontend, setup, check-docs-parity, slack-reconsent-url, run-prd, seed-preview-postgres-from-production.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -12948,7 +12948,7 @@
       "chunk_hashes": [
         "0ab432c1941f6bdd70228526a6b220d7f8b441c5494a1ec394eceb54df197267"
       ],
-      "content_hash": "188712879b92c510d738d6dd2d1de9ceb79e4cc22d3fa2c12d8cf04eae769541",
+      "content_hash": "48c70b767f529fc975421c59eaaf7d3b83c5665dcce33e53379897da59af4573",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.unified-intelligence-activation",
       "doc_kind": "runbook",

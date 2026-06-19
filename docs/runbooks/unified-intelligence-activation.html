@@ -298,6 +298,18 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
   }
 }</code></pre>
 <p>The deployment-status evidence file must use this shape. The <code>ready</code> list means the latest Railway check passed or was intentionally no-op because watched paths were not modified; the <code>failed</code> list must be empty for rollout. Required services are <code>neura-api</code>, <code>neura-worker</code>, and <code>neura-frontend</code>; add <code>--require-deployment-service neura-share</code> when the share service must be green. When <code>neura-share</code> is required, <code>share_service</code> must prove that the Railway service config-as-code path is <code>/railway.share.toml</code>, the config file's narrow watch patterns were inspected, and a docs-only follow-up push left <code>neura-share</code> as no-op after the service config path was corrected. For rollouts that do not require <code>neura-share</code>, omit <code>neura-share</code> from <code>services.ready</code> and omit the <code>share_service</code> block. The file must not include deployment URLs, logs, secret names, secret values, local paths, provider payloads, or raw check output. Unsupported fields and unsupported service names are reported as generic schema failures, not echoed into the JSON report.</p>
+<p>To generate the service-ready/failed lists from GitHub PR status contexts without copying Railway deployment URLs or logs into the evidence packet:</p>
+<pre><code>PR_NUMBER="&lt;pr-number&gt;"
+
+gh pr view "$PR_NUMBER" --repo abhirupghosh/neura \
+  --json statusCheckRollup \
+  | uv run python scripts/export-deployment-status-evidence.py \
+      --checks-json - \
+      --output deployment-status-evidence.json</code></pre>
+<p>When <code>neura-share</code> is required and the operator has verified the live Railway service config path plus docs-only no-op behavior, add:</p>
+<pre><code>--share-config-as-code-path-verified \
+--share-watch-patterns-verified \
+--share-docs-only-noop-verified</code></pre>
 <pre><code>{
   "record": {
     "timestamp_recorded": true,

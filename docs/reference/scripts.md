@@ -9,16 +9,17 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-06-19'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
 human_summary: 'Operational scripts under scripts/: deploy, seed users, smoke MCP,
   sync secrets to Railway, agent runtime helpers, perf baselines.'
 machine_summary: Scripts inventory under scripts/; covers deploy/health/agent-env/agent-pre-pr-check,
-  seed_users/reset_password/user-api-token, smoke-mcp-tools, sync-secrets-to-railway,
-  perf_baseline, backfill, phase3_official_e2e, test-frontend, setup, check-docs-parity,
-  slack-reconsent-url, run-prd, seed-preview-postgres-from-production.
+  export-deployment-status-evidence, seed_users/reset_password/user-api-token,
+  smoke-mcp-tools, sync-secrets-to-railway, perf_baseline, backfill,
+  phase3_official_e2e, test-frontend, setup, check-docs-parity, slack-reconsent-url,
+  run-prd, seed-preview-postgres-from-production.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -44,6 +45,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-06-19'
+  author: codex
+  change_type: updated
+  summary: Added the deployment status evidence exporter to the operational scripts inventory.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 - date: '2026-05-23'
   author: docs-overhaul-reference-author
   change_type: updated
@@ -77,6 +85,7 @@ Operational scripts under [`scripts/`][dir]. Most assume an Infisical-injected e
 | [`deploy.sh`][deploy] | Generic deploy entry. |
 | [`deploy-production.sh`][deploy-prod] | Production-specific deploy. |
 | [`docker-entrypoint.sh`][docker] | Container entrypoint — runs migrations then starts uvicorn. |
+| [`export-deployment-status-evidence.py`][deploy-evidence] | Convert GitHub PR status JSON into metadata-only deployment evidence for unified intelligence rollout checks. |
 | [`health_check.sh`][health] | One-shot health-check hitting `/health`. |
 | [`setup.sh`][setup] | One-time machine bootstrap (uv sync, link agent-skills, etc.). |
 
@@ -122,6 +131,7 @@ Operational scripts under [`scripts/`][dir]. Most assume an Infisical-injected e
 [deploy]: ../../scripts/deploy.sh
 [deploy-prod]: ../../scripts/deploy-production.sh
 [docker]: ../../scripts/docker-entrypoint.sh
+[deploy-evidence]: ../../scripts/export-deployment-status-evidence.py
 [health]: ../../scripts/health_check.sh
 [setup]: ../../scripts/setup.sh
 [seed-users]: ../../scripts/seed_users.py
@@ -140,4 +150,3 @@ Operational scripts under [`scripts/`][dir]. Most assume an Infisical-injected e
 [phase3]: ../../scripts/phase3_official_e2e.py
 [prereq]: ../../scripts/check-prerequisites.sh
 [run-prd]: ../../scripts/run-prd.sh
-
