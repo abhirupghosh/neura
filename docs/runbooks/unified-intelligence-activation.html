@@ -286,13 +286,18 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
     ],
     "failed": []
   },
+  "share_service": {
+    "config_as_code_path_verified": true,
+    "watch_patterns_verified": true,
+    "docs_only_noop_verified": true
+  },
   "content_boundary": {
     "logs_excluded": true,
     "deployment_urls_excluded": true,
     "secret_values_excluded": true
   }
 }</code></pre>
-<p>The deployment-status evidence file must use this exact shape. The <code>ready</code> list means the latest Railway check passed or was intentionally no-op because watched paths were not modified; the <code>failed</code> list must be empty for rollout. Required services are <code>neura-api</code>, <code>neura-worker</code>, and <code>neura-frontend</code>; add <code>--require-deployment-service neura-share</code> when the share service must be green. The file must not include deployment URLs, logs, secret names, secret values, local paths, provider payloads, or raw check output. Unsupported fields and unsupported service names are reported as generic schema failures, not echoed into the JSON report.</p>
+<p>The deployment-status evidence file must use this shape. The <code>ready</code> list means the latest Railway check passed or was intentionally no-op because watched paths were not modified; the <code>failed</code> list must be empty for rollout. Required services are <code>neura-api</code>, <code>neura-worker</code>, and <code>neura-frontend</code>; add <code>--require-deployment-service neura-share</code> when the share service must be green. When <code>neura-share</code> is required, <code>share_service</code> must prove that the Railway service config-as-code path is <code>/railway.share.toml</code>, the config file's narrow watch patterns were inspected, and a docs-only follow-up push left <code>neura-share</code> as no-op after the service config path was corrected. For rollouts that do not require <code>neura-share</code>, omit <code>neura-share</code> from <code>services.ready</code> and omit the <code>share_service</code> block. The file must not include deployment URLs, logs, secret names, secret values, local paths, provider payloads, or raw check output. Unsupported fields and unsupported service names are reported as generic schema failures, not echoed into the JSON report.</p>
 <pre><code>{
   "record": {
     "timestamp_recorded": true,

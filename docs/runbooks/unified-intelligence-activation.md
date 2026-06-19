@@ -618,7 +618,7 @@ Create `credential-sync-evidence.json` in the rollout evidence workspace, not in
 
 The credential-sync evidence file must use this exact shape. Target services must include `neura-api` and `neura-worker`; `neura-frontend` and `neura-share` are also accepted when they are part of the rollout. When `neura-share` must be green, include it in `targets.services` and run the preflight with `--require-credential-sync-service neura-share` so the evidence check fails if the share service is omitted. The file must not include secret names, secret values, local paths, provider payloads, or deployment URLs. Unsupported fields and unsupported service names are reported as generic schema failures, not echoed into the JSON report.
 
-Create `deployment-status-evidence.json` in the rollout evidence workspace, not in the repository:
+Create `deployment-status-evidence.json` in the rollout evidence workspace, not in the repository. This example includes the optional `neura-share` proof block:
 
 ```json
 {
@@ -635,6 +635,11 @@ Create `deployment-status-evidence.json` in the rollout evidence workspace, not 
     ],
     "failed": []
   },
+  "share_service": {
+    "config_as_code_path_verified": true,
+    "watch_patterns_verified": true,
+    "docs_only_noop_verified": true
+  },
   "content_boundary": {
     "logs_excluded": true,
     "deployment_urls_excluded": true,
@@ -643,7 +648,7 @@ Create `deployment-status-evidence.json` in the rollout evidence workspace, not 
 }
 ```
 
-The deployment-status evidence file must use this exact shape. The `ready` list means the latest Railway check passed or was intentionally no-op because watched paths were not modified; the `failed` list must be empty for rollout. Required services are `neura-api`, `neura-worker`, and `neura-frontend`; add `--require-deployment-service neura-share` when the share service must be green. The file must not include deployment URLs, logs, secret names, secret values, local paths, provider payloads, or raw check output. Unsupported fields and unsupported service names are reported as generic schema failures, not echoed into the JSON report.
+The deployment-status evidence file must use this shape. The `ready` list means the latest Railway check passed or was intentionally no-op because watched paths were not modified; the `failed` list must be empty for rollout. Required services are `neura-api`, `neura-worker`, and `neura-frontend`; add `--require-deployment-service neura-share` when the share service must be green. When `neura-share` is required, `share_service` must prove that the Railway service config-as-code path is `/railway.share.toml`, the config file's narrow watch patterns were inspected, and a docs-only follow-up push left `neura-share` as no-op after the service config path was corrected. For rollouts that do not require `neura-share`, omit `neura-share` from `services.ready` and omit the `share_service` block. The file must not include deployment URLs, logs, secret names, secret values, local paths, provider payloads, or raw check output. Unsupported fields and unsupported service names are reported as generic schema failures, not echoed into the JSON report.
 
 Create `source-refresh-results-evidence.json` in the rollout evidence workspace, not in the repository:
 

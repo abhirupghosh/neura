@@ -232,8 +232,9 @@ def _deployment_status_evidence_payload(
     *,
     ready: list[str] | None = None,
     failed: list[str] | None = None,
+    share_service: dict[str, object] | None = None,
 ) -> dict[str, object]:
-    return {
+    payload: dict[str, object] = {
         "record": {
             "timestamp_recorded": True,
             "operator_recorded": True,
@@ -248,6 +249,9 @@ def _deployment_status_evidence_payload(
             "secret_values_excluded": True,
         },
     }
+    if share_service is not None:
+        payload["share_service"] = share_service
+    return payload
 
 
 def _source_refresh_result_evidence_payload(
@@ -658,6 +662,11 @@ def test_cli_deployment_status_flags_use_env_evidence_path(
         tmp_path / "deployment-status.json",
         _deployment_status_evidence_payload(
             ready=["neura-api", "neura-worker", "neura-frontend", "neura-share"],
+            share_service={
+                "config_as_code_path_verified": True,
+                "watch_patterns_verified": True,
+                "docs_only_noop_verified": True,
+            },
         ),
     )
     seen_paths: list[str] = []
@@ -1790,6 +1799,11 @@ def test_deployment_status_requirement_accepts_required_share_service(
         tmp_path / "deployment-status.json",
         _deployment_status_evidence_payload(
             ready=["neura-api", "neura-worker", "neura-frontend", "neura-share"],
+            share_service={
+                "config_as_code_path_verified": True,
+                "watch_patterns_verified": True,
+                "docs_only_noop_verified": True,
+            },
         ),
     )
 
@@ -1809,6 +1823,81 @@ def test_deployment_status_requirement_accepts_required_share_service(
     assert result.required is True
     assert result.outcome == "pass"
     assert result.detail == "deployment status evidence is ready"
+
+
+def test_deployment_status_requirement_requires_share_config_evidence(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "deployment-status.json",
+        _deployment_status_evidence_payload(
+            ready=["neura-api", "neura-worker", "neura-frontend", "neura-share"],
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            deployment_status_evidence_path=str(evidence_path),
+            required_deployment_services={"neura-share"},
+        )
+
+    result = next(result for result in report.results if result.key == "deployment_status")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "deployment status evidence is missing share_service"
+
+
+def test_deployment_status_requirement_requires_each_share_proof(
+    tmp_path: Path,
+) -> None:
+    cases = {
+        "config_as_code_path_verified": (
+            "deployment status evidence is missing "
+            "share_service.config_as_code_path_verified"
+        ),
+        "watch_patterns_verified": (
+            "deployment status evidence is missing share_service.watch_patterns_verified"
+        ),
+        "docs_only_noop_verified": (
+            "deployment status evidence is missing share_service.docs_only_noop_verified"
+        ),
+    }
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    for missing_field, expected_detail in cases.items():
+        share_service = {
+            "config_as_code_path_verified": True,
+            "watch_patterns_verified": True,
+            "docs_only_noop_verified": True,
+        }
+        share_service[missing_field] = False
+        evidence_path = _write_json(
+            tmp_path / f"deployment-status-{missing_field}.json",
+            _deployment_status_evidence_payload(
+                ready=["neura-api", "neura-worker", "neura-frontend", "neura-share"],
+                share_service=share_service,
+            ),
+        )
+
+        with _client(handler) as client:
+            report = checker.run_readiness_checks(
+                client,
+                base_url="https://neura.example",
+                deployment_status_evidence_path=str(evidence_path),
+                required_deployment_services={"neura-share"},
+            )
+
+        result = next(result for result in report.results if result.key == "deployment_status")
+        assert report.ok is False
+        assert result.outcome == "fail"
+        assert result.detail == expected_detail
 
 
 def test_deployment_status_requirement_fails_when_any_service_failed(

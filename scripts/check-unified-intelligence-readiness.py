@@ -158,6 +158,13 @@ _DEPLOYMENT_STATUS_EVIDENCE_KEYS = {
     ),
     "record": frozenset({"operator_recorded", "timestamp_recorded"}),
     "services": frozenset({"failed", "ready"}),
+    "share_service": frozenset(
+        {
+            "config_as_code_path_verified",
+            "docs_only_noop_verified",
+            "watch_patterns_verified",
+        }
+    ),
 }
 _SOURCE_REFRESH_RESULT_EVIDENCE_KEYS = {
     "content_boundary": frozenset(
@@ -1536,6 +1543,21 @@ def _deployment_status_evidence_gap(
         required.update(required_services)
     if not required.issubset(ready_services):
         return "deployment status evidence is missing required services"
+
+    share_service = evidence.get("share_service")
+    share_required = "neura-share" in required
+    if share_service is not None or share_required:
+        if not isinstance(share_service, dict):
+            return "deployment status evidence is missing share_service"
+        if share_service.get("config_as_code_path_verified") is not True:
+            return (
+                "deployment status evidence is missing "
+                "share_service.config_as_code_path_verified"
+            )
+        if share_service.get("watch_patterns_verified") is not True:
+            return "deployment status evidence is missing share_service.watch_patterns_verified"
+        if share_service.get("docs_only_noop_verified") is not True:
+            return "deployment status evidence is missing share_service.docs_only_noop_verified"
 
     content_boundary = evidence.get("content_boundary")
     if not isinstance(content_boundary, dict):
