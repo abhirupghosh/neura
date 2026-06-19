@@ -1639,7 +1639,7 @@
       "chunk_hashes": [
         "a730aae1777b0c71af1cf1a3cc8a4b7a9c6842f10df65dad1fee5888734d9695"
       ],
-      "content_hash": "2aed5a3bf828f1dfc3927d27ff7bdf771fa6178603066caa2ad29f68112a4367",
+      "content_hash": "ea1ad11645b9c37ede989c3863fcb0ea72a8c251afd1a336e8bc6e9a0fd873c0",
       "disclosure_group": "reference",
       "doc_id": "architecture.deployment",
       "doc_kind": "architecture_detail",
@@ -1650,7 +1650,7 @@
       "excerpt": "Deployment Architecture Companion HTML: Neura runs on Railway across three core web/queue services (neura api, neura worker, neura frontend) plus a managed Postgres service and a Redis service. The origin isolated public document share app runs as neura share and must point at its own config as code file before watch patterns are meaningful \u2014 see . The GTM sales Temporal worker currently runs inside neura worker; the",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-06-19",
-      "machine_summary": "Railway services neura-api, neura-worker (arq queue plus co-located GTM Temporal worker), and neura-frontend use root railway.toml. The repo config for the origin-isolated neura-share public document app is railway.share.toml, and Railway must point that service at the file before watch-pattern no-op evidence is valid. railway.worker.toml is retained only for an optional future split-out neura-sales-worker service. Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume. Infisical injects secrets. Alembic runs in deploy-production.sh for main app services. NEURA_SKIP_DB_LIFESPAN flag for preview envs.",
+      "machine_summary": "Railway services neura-api, neura-worker (arq queue plus co-located GTM Temporal worker), and neura-frontend use root railway.toml. The repo config for the origin-isolated neura-share public document app is railway.share.toml, and Railway must point that service at the file before watch-pattern no-op evidence is valid. railway.worker.toml is retained only for an optional future split-out neura-sales-worker service. Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume. neura-share uses an explicit gosu + sh -c start command because Railway Dockerfile start commands override ENTRYPOINT and need a shell for PORT expansion. Infisical injects secrets. Alembic runs in deploy-production.sh for main app services. NEURA_SKIP_DB_LIFESPAN flag for preview envs.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],

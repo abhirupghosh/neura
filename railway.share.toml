@@ -24,7 +24,7 @@ watchPatterns = [
 ]
 
 [deploy]
-startCommand = "python -m uvicorn neura.share.app:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips '*'"
+startCommand = "gosu neura:neura sh -c 'exec python -m uvicorn neura.share.app:app --host 0.0.0.0 --port \"${PORT:-8080}\" --proxy-headers --forwarded-allow-ips \"*\"'"
 healthcheckPath = "/health"
 healthcheckTimeout = 300
 restartPolicyType = "ON_FAILURE"

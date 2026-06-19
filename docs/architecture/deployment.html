@@ -14,7 +14,7 @@ last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
 human_summary: "Architecture of the Railway deployment — services, env vars, preview envs, health checks, migrations on boot."
-machine_summary: "Railway services neura-api, neura-worker (arq queue plus co-located GTM Temporal worker), and neura-frontend use root railway.toml. The repo config for the origin-isolated neura-share public document app is railway.share.toml, and Railway must point that service at the file before watch-pattern no-op evidence is valid. railway.worker.toml is retained only for an optional future split-out neura-sales-worker service. Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume. Infisical injects secrets. Alembic runs in deploy-production.sh for main app services. NEURA_SKIP_DB_LIFESPAN flag for preview envs."
+machine_summary: "Railway services neura-api, neura-worker (arq queue plus co-located GTM Temporal worker), and neura-frontend use root railway.toml. The repo config for the origin-isolated neura-share public document app is railway.share.toml, and Railway must point that service at the file before watch-pattern no-op evidence is valid. railway.worker.toml is retained only for an optional future split-out neura-sales-worker service. Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume. neura-share uses an explicit gosu + sh -c start command because Railway Dockerfile start commands override ENTRYPOINT and need a shell for PORT expansion. Infisical injects secrets. Alembic runs in deploy-production.sh for main app services. NEURA_SKIP_DB_LIFESPAN flag for preview envs."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -79,6 +79,14 @@ changelog:
   change_type: updated
   summary: Documented the neura-share Railway service, railway.share.toml config,
     docs-only no-op evidence expectation, and current co-located sales-worker posture.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
+- date: '2026-06-19'
+  author: unified-intelligence-orchestrator
+  change_type: updated
+  summary: Clarified the neura-share Dockerfile start command must run through gosu
+    and sh -c so Railway keeps non-root execution and expands PORT.
   content_changed: true
   reviewers: []
   related_pr: '289'

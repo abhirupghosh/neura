@@ -45,10 +45,14 @@ patterns are versioned with the repo instead of living only in dashboard state.
    Infisical/Railway rather than committing it or pasting it into a PR.
 3. **Settings → Deploy → Custom Start Command** should match the config file:
    ```
-   python -m uvicorn neura.share.app:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips '*'
+   gosu neura:neura sh -c 'exec python -m uvicorn neura.share.app:app --host 0.0.0.0 --port "${PORT:-8080}" --proxy-headers --forwarded-allow-ips "*"'
    ```
-   (The image's default CMD runs Alembic + the main app — we override it. The
-   share service owns no migrations.)
+   The share service uses a Dockerfile deploy, so Railway runs the custom start
+   command in exec form and overrides the image `ENTRYPOINT`. Keep `gosu
+   neura:neura` so the app runs as the non-root image user, and keep the
+   `sh -c` wrapper so `${PORT:-8080}` expands before uvicorn receives it. The
+   image's default CMD runs Alembic + the main app — we override it because the
+   share service owns no migrations.
 4. **Settings → Deploy → Healthcheck Path** should match the config file:
    `/health`.
 5. **Variables** (set on `neura-share`):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 import tomllib
 from pathlib import Path
 
@@ -23,10 +24,15 @@ def test_railway_configs_use_schema_enum_values() -> None:
 
 def test_share_railway_config_uses_share_app_start_command() -> None:
     config = _config("railway.share.toml")
+    start_command = config["deploy"]["startCommand"]
+    start_tokens = shlex.split(start_command)
 
     assert config["build"]["builder"] == "DOCKERFILE"
     assert config["build"]["dockerfilePath"] == "Dockerfile"
-    assert config["deploy"]["startCommand"].startswith("python -m uvicorn neura.share.app:app ")
+    assert start_tokens[:4] == ["gosu", "neura:neura", "sh", "-c"]
+    assert start_tokens[4].startswith("exec python -m uvicorn neura.share.app:app ")
+    assert '--port "${PORT:-8080}"' in start_tokens[4]
+    assert '--forwarded-allow-ips "*"' in start_tokens[4]
     assert config["deploy"]["healthcheckPath"] == "/health"
     assert config["deploy"]["restartPolicyType"] == "ON_FAILURE"
 
