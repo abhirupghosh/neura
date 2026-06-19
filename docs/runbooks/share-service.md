@@ -26,11 +26,16 @@ the main app at `/api/documents/{id}/content` and viewed via the dashboard
 ## Create the Railway service (one-time)
 
 The service reuses the **root `Dockerfile`** (same image as `neura-api`); only
-the start command differs.
+the start command differs. Keep the service's Railway config-as-code path set
+to `/railway.share.toml` so the share start command, healthcheck, and watch
+patterns are versioned with the repo instead of living only in dashboard state.
 
 1. In the Neura Railway project: **New Service → from the same repo**
    (`abhirupghosh/neura`). Name it `neura-share`.
-2. **Settings → Build**: `dockerfilePath = Dockerfile` (root Python image).
+2. **Settings → Build / Config as Code**: set the service config path to
+   `/railway.share.toml`. That file sets `dockerfilePath = Dockerfile`, the
+   share app start command, `/health`, and narrow watch patterns so docs-only
+   or unrelated app changes do not redeploy `neura-share`.
    Set the same read-scoped `GH_TOKEN` service variable used by `neura-api` and
    `neura-worker`; the root Dockerfile reads it during build while resolving
    the private `axon-harness` dependency from `neura-harness`. The share app
@@ -38,13 +43,14 @@ the start command differs.
    available to both the build and running deployment, so keep it read-only,
    service-scoped, sealed if possible, and never log it. Provision it through
    Infisical/Railway rather than committing it or pasting it into a PR.
-3. **Settings → Deploy → Custom Start Command**:
+3. **Settings → Deploy → Custom Start Command** should match the config file:
    ```
    python -m uvicorn neura.share.app:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips '*'
    ```
    (The image's default CMD runs Alembic + the main app — we override it. The
    share service owns no migrations.)
-4. **Settings → Deploy → Healthcheck Path**: `/health`.
+4. **Settings → Deploy → Healthcheck Path** should match the config file:
+   `/health`.
 5. **Variables** (set on `neura-share`):
    - `NEURA_SKIP_ALEMBIC=1` — it must not run migrations.
    - Database: the same main app DB the API uses — `DATABASE_URL` **or** the

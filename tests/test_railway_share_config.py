@@ -1,0 +1,32 @@
+"""Regression tests for the Railway config-as-code file used by neura-share."""
+
+from __future__ import annotations
+
+import tomllib
+from pathlib import Path
+
+
+def _share_config() -> dict:
+    return tomllib.loads(Path("railway.share.toml").read_text())
+
+
+def test_share_railway_config_uses_share_app_start_command() -> None:
+    config = _share_config()
+
+    assert config["build"]["builder"] == "DOCKERFILE"
+    assert config["build"]["dockerfilePath"] == "Dockerfile"
+    assert config["deploy"]["startCommand"].startswith("python -m uvicorn neura.share.app:app ")
+    assert config["deploy"]["healthcheckPath"] == "/health"
+    assert config["deploy"]["restartPolicyType"] == "ON_FAILURE"
+
+
+def test_share_railway_config_limits_watch_patterns() -> None:
+    config = _share_config()
+    watch_patterns = set(config["build"]["watchPatterns"])
+
+    assert "src/neura/share/**" in watch_patterns
+    assert "src/neura/documents/**" in watch_patterns
+    assert "src/neura/db/repositories/base.py" in watch_patterns
+    assert "src/neura/db/repositories/document_repo.py" in watch_patterns
+    assert "docs/**" not in watch_patterns
+    assert "frontend/**" not in watch_patterns
