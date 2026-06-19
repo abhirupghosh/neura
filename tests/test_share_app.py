@@ -112,6 +112,29 @@ class TestHealth:
         assert resp.status_code == 200
         assert resp.json() == {"status": "ok"}
 
+    def test_missing_github_webhook_secret_does_not_block_share_health(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Any,
+    ) -> None:
+        from pydantic import ValidationError
+
+        from neura.config import Settings, get_settings
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("GITHUB_WEBHOOK_SECRET", raising=False)
+        get_settings.cache_clear()
+
+        with pytest.raises(ValidationError):
+            Settings()
+
+        app = create_share_app()
+        app.state.db_pool = None
+        app.state.storage = FakeStorage(b"x")
+        resp = TestClient(app).get("/health")
+
+        assert resp.status_code == 200
+
     def test_healthz_ok(self) -> None:
         client = _client({})
         assert client.get("/healthz").status_code == 200

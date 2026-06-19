@@ -59,6 +59,9 @@ patterns are versioned with the repo instead of living only in dashboard state.
    - S3/MinIO: `S3_ENDPOINT_URL`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`,
      `S3_BUCKET`, `S3_REGION`, `S3_FORCE_PATH_STYLE`, `S3_SUPPORTS_OBJECT_ACL`
      — the same bucket the API writes documents to.
+   - `GITHUB_WEBHOOK_SECRET` is not required for this service. The main app
+     still requires it, but `neura-share` has no webhook routes and tolerates a
+     missing value on import.
    - It does **not** need `PUBLIC_DOCS_BASE_URL` / `APP_PUBLIC_BASE_URL` (it
      computes no share links).
 6. **Networking → Custom Domain**: add `share.neura.abhirupghosh.com` and point the DNS
