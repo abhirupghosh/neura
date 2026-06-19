@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-10'
-last_updated: '2026-05-23'
+last_updated: '2026-06-19'
 last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
 review_cadence: 90d
@@ -42,6 +42,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-06-19'
+  author: codex
+  change_type: updated
+  summary: Added reviewer login paths for PR preview and local HTTPS validation, clarified that Neura has disposable browser sessions and revocable per-user bearer tokens rather than PR-specific tokens, and documented secret-safe evidence handling.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 - date: '2026-05-23'
   author: docs-overhaul-runbook-author
   change_type: updated
@@ -81,7 +88,7 @@ source_paths:
 
 ## Scope
 
-Use this runbook when a PR changes `frontend/`, frontend proxy routes, auth/session behavior, project flows, chat, artifacts, graph-grounding display, model/reasoning controls, or any user-visible workflow.
+Use this runbook when a PR changes `frontend/`, frontend proxy routes, auth/session behavior, project flows, chat, artifacts, graph-grounding display, model/reasoning controls, Neura intelligence surfaces, Slack-control visibility, or any user-visible workflow.
 
 The canonical current flow is implemented in `frontend/e2e/project-and-personal-chat.spec.ts`: create a disposable user, create a project without Linear/GitHub, open project chat, exercise artifact and model/reasoning controls, send a deterministic prompt, verify the visible response, and verify persisted `/api/proxy/chats/:id/messages` state.
 
@@ -97,6 +104,7 @@ Every frontend-affecting PR should leave review evidence with:
 
 - environment tested;
 - test account email prefix, never the password;
+- auth path used: disposable browser user, existing human browser session, or revocable per-user bearer token;
 - flow covered;
 - assertion that proved success;
 - video artifact location or CI artifact link;
@@ -124,6 +132,7 @@ Never commit generated screenshots, traces, WebM files, or MP4 files. Keep them 
 - `bun`, Node.js, `ffmpeg`, and Playwright Chromium installed.
 - Feature branch checked out.
 - No real customer or integration data used unless the PR explicitly changes that integration.
+- For PR preview testing, read [railway-preview-envs.md](railway-preview-envs.md) first. Preview frontend/API deployments share production `neura-auth` but use PR-scoped app services and databases.
 
 Quick checks:
 
@@ -200,6 +209,27 @@ await page.context().request.post("/api/auth/sign-up/email", {
 ```
 
 Never reuse a human session for automated E2E.
+
+## Human PR Preview Login
+
+Use this path when a human reviewer needs to test a Railway PR preview directly instead of the local HTTPS harness.
+
+1. Verify the preview `neura-frontend` and `neura-api` health checks are green from the PR checks or Railway.
+2. Open the PR preview frontend URL from the Railway check.
+3. Sign in on the preview origin. The backing auth service is production `neura-auth`, but the browser session must still be established or verified for the preview frontend origin.
+4. Prefer a credentials/password login for an existing Neura reviewer account or an operator-created disposable test user. If the preview asks for a magic-link email and the email does not arrive, stop using the preview login path and run the local HTTPS harness above with a disposable `codex-e2e-*` user.
+5. Do not paste browser cookies, magic links, API bearer tokens, preview URLs containing credentials, or passwords into a PR comment. Record only the account prefix, environment, flow, assertion, and video/artifact location.
+
+There is no PR-specific Neura bearer token today. Neura has two auth tracks:
+
+- Browser sessions from Better Auth. Use disposable users for automated E2E and existing human sessions for manual review.
+- Per-user API bearer tokens for scripts and MCP/programmatic callers. If an authenticated script smoke is required, mint or use a revocable token for a disposable or operator-approved user, load it only into the local shell as `NEURA_USER_TOKEN`, and revoke or rotate it after the rollout window. Do not reuse the production shared `API_AUTH_TOKEN` as a human-review credential.
+
+If a reviewer cannot receive auth email, prefer one of these paths in order:
+
+1. Use credentials login on the PR preview origin for an existing reviewer or disposable test user.
+2. Ask an operator to create or reset a disposable Better Auth test user out-of-band and pass the password through the approved secret manager, not Slack or GitHub.
+3. Run the no-token deployment smoke from the unified intelligence activation runbook to prove reachability and auth denial while waiting for a real browser session.
 
 ## Minimum Project Chat Flow
 
@@ -316,6 +346,7 @@ E2E frontend validation completed.
 
 Environment: local frontend on this branch against production neura-auth and neura-api
 Test user: codex-e2e-<timestamp>@abhirupghosh.com
+Auth path: disposable browser user
 Flow: sign in -> create project -> open project chat -> artifact picker -> model/reasoning picker -> send deterministic prompt -> personal chat
 Assertion: project assistant response persisted as complete with `BETA`; personal assistant response persisted with `project_id=null`
 Video: /tmp/neura-e2e/<run-id>/neura-e2e.mp4

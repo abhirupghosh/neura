@@ -3060,7 +3060,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "73b11c195a697faa1e85ff7dc97118405aa0e1c9e23d5f51e68d9c8e950f7fad",
+      "content_hash": "38c87e1d502a4119ce34779141b1bebec2af0197ec42bd343f9ceba6148984c5",
       "doc_id": "runbooks.agent-e2e-testing",
       "embedding_coverage": {
         "expected_chunks": 1,

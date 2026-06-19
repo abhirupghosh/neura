@@ -11664,7 +11664,7 @@
       "chunk_hashes": [
         "63aafb5f7966ef0efb66e882ecf240291de7390e0715a2db1ef6eabb66d1f7ed"
       ],
-      "content_hash": "73b11c195a697faa1e85ff7dc97118405aa0e1c9e23d5f51e68d9c8e950f7fad",
+      "content_hash": "38c87e1d502a4119ce34779141b1bebec2af0197ec42bd343f9ceba6148984c5",
       "disclosure_group": "runbooks",
       "doc_id": "runbooks.agent-e2e-testing",
       "doc_kind": "runbook",
@@ -11672,9 +11672,9 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Agent End to End Frontend Testing Scope Use this runbook when a PR changes frontend/, frontend proxy routes, auth/session behavior, project flows, chat, artifacts, graph grounding display, model/reasoning controls, or any user visible workflow. The canonical current flow is implemented in frontend/e2e/project and personal chat.spec.ts: create a disposable user, create a project without Linear/GitHub, open project cha",
+      "excerpt": "Agent End to End Frontend Testing Scope Use this runbook when a PR changes frontend/, frontend proxy routes, auth/session behavior, project flows, chat, artifacts, graph grounding display, model/reasoning controls, Neura intelligence surfaces, Slack control visibility, or any user visible workflow. The canonical current flow is implemented in frontend/e2e/project and personal chat.spec.ts: create a disposable user, c",
       "last_reviewed_at": "2026-05-20",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-06-19",
       "machine_summary": "Agent E2E frontend testing runbook for Neura project chat and personal chat flows, covering local HTTPS harness, Better Auth forwarded headers, Playwright video capture, API persistence assertions, mobile device matrix, and PR/Linear evidence.",
       "metadata_quality": {
         "inferred_from": [],

@@ -19,7 +19,7 @@
 
 ### Agent E2E frontend testing
 
-Use `docs/agent-e2e-testing.md` when a PR changes frontend UI, frontend proxy routes, auth/session behavior, project flows, chat, artifacts, or other user-visible workflows.
+Use `docs/runbooks/agent-e2e-testing.md` when a PR changes frontend UI, frontend proxy routes, auth/session behavior, project flows, chat, artifacts, or other user-visible workflows.
 
 Default harness: run the local Next.js frontend from the branch under test against production `neura-auth` and production `neura-api`, create an ephemeral `codex-e2e-<timestamp>@abhirupghosh.com` Better Auth user, record Playwright video under `/tmp/neura-e2e/<run-id>/`, convert WebM to MP4, and leave a PR comment with the environment, flow, assertion, and video artifact location.
 
