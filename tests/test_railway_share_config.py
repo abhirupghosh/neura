@@ -28,11 +28,11 @@ def test_share_railway_config_uses_share_app_start_command() -> None:
     start_tokens = shlex.split(start_command)
 
     assert config["build"]["builder"] == "DOCKERFILE"
-    assert config["build"]["dockerfilePath"] == "Dockerfile"
-    assert start_tokens[:4] == ["gosu", "neura:neura", "sh", "-c"]
-    assert start_tokens[4].startswith("exec python -m uvicorn neura.share.app:app ")
-    assert '--port "${PORT:-8080}"' in start_tokens[4]
-    assert '--forwarded-allow-ips "*"' in start_tokens[4]
+    assert config["build"]["dockerfilePath"] == "Dockerfile.share"
+    assert start_tokens[:2] == ["sh", "-c"]
+    assert start_tokens[2].startswith("exec python -m uvicorn neura.share.app:app ")
+    assert '--port "${PORT:-8080}"' in start_tokens[2]
+    assert '--forwarded-allow-ips "*"' in start_tokens[2]
     assert config["deploy"]["healthcheckPath"] == "/health"
     assert config["deploy"]["restartPolicyType"] == "ON_FAILURE"
 
@@ -42,8 +42,21 @@ def test_share_railway_config_limits_watch_patterns() -> None:
     watch_patterns = set(config["build"]["watchPatterns"])
 
     assert "src/neura/share/**" in watch_patterns
+    assert "Dockerfile.share" in watch_patterns
     assert "src/neura/documents/**" in watch_patterns
     assert "src/neura/db/repositories/base.py" in watch_patterns
     assert "src/neura/db/repositories/document_repo.py" in watch_patterns
+    assert "Dockerfile" not in watch_patterns
     assert "docs/**" not in watch_patterns
     assert "frontend/**" not in watch_patterns
+
+
+def test_share_dockerfile_uses_share_dependency_group_without_private_harness() -> None:
+    dockerfile = Path("Dockerfile.share").read_text()
+
+    assert "--only-group share" in dockerfile
+    assert 'PYTHONPATH="/app/src"' in dockerfile
+    assert "USER neura" in dockerfile
+    assert "EXPOSE 8080" in dockerfile
+    assert "axon-harness" not in dockerfile
+    assert "GH_TOKEN" not in dockerfile

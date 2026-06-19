@@ -65,6 +65,19 @@ sandbox = [
     "modal>=0.64",
 ]
 
+[dependency-groups]
+share = [
+    "aioboto3>=13.0.0",
+    "asyncpg>=0.29.0",
+    "fastapi>=0.115.0",
+    "markdown-it-py>=3.0.0",
+    "nh3>=0.2.18",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+    "structlog>=24.4.0",
+    "uvicorn[standard]>=0.34.0",
+]
+
 [tool.uv.sources]
 # GTM sales vertical pins the harness SDK to the cut tag v0.5.0.
 # Swap `tag` to bump the harness version; `uv lock` repins.

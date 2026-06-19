@@ -3,16 +3,15 @@
 
 [build]
 builder = "DOCKERFILE"
-dockerfilePath = "Dockerfile"
+dockerfilePath = "Dockerfile.share"
 
 # Keep share deploys tied to files that can affect the share app/runtime image.
 # Railway watch patterns are gitignore-style and evaluated from the repo root.
 watchPatterns = [
-  "Dockerfile",
+  "Dockerfile.share",
   "pyproject.toml",
   "uv.lock",
   "railway.share.toml",
-  "scripts/docker-entrypoint.sh",
   "src/neura/config.py",
   "src/neura/share/**",
   "src/neura/documents/**",
@@ -24,7 +23,7 @@ watchPatterns = [
 ]
 
 [deploy]
-startCommand = "gosu neura:neura sh -c 'exec python -m uvicorn neura.share.app:app --host 0.0.0.0 --port \"${PORT:-8080}\" --proxy-headers --forwarded-allow-ips \"*\"'"
+startCommand = "sh -c 'exec python -m uvicorn neura.share.app:app --host 0.0.0.0 --port \"${PORT:-8080}\" --proxy-headers --forwarded-allow-ips \"*\"'"
 healthcheckPath = "/health"
 healthcheckTimeout = 300
 restartPolicyType = "ON_FAILURE"

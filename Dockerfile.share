@@ -1,0 +1,26 @@
+# Dedicated image for the origin-isolated public document share service.
+#
+# Keep this separate from the root Dockerfile so neura-share does not resolve
+# private app-only dependencies or run the main app Alembic entrypoint. The app
+# imports directly from /app/src via PYTHONPATH.
+FROM python:3.12-slim
+
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+WORKDIR /app
+
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-install-project --only-group share --compile-bytecode
+
+COPY src/ src/
+
+RUN groupadd --gid 1000 neura \
+    && useradd --uid 1000 --gid neura --create-home neura \
+    && chown -R neura:neura /app
+
+USER neura
+ENV PATH="/app/.venv/bin:$PATH"
+ENV PYTHONPATH="/app/src"
+ENV PYTHONUNBUFFERED=1
+
+EXPOSE 8080
+CMD ["sh", "-c", "exec python -m uvicorn neura.share.app:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips '*'"]
