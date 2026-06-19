@@ -78,17 +78,17 @@ def create_share_app() -> FastAPI:
         pool = _build_pool(settings)
         try:
             await pool.connect()
-        except Exception:
-            logger.warning("share.pool_connect_failed", exc_info=True)
+        except Exception as exc:
+            logger.warning("share.pool_connect_failed", error_type=type(exc).__name__)
         app.state.db_pool = pool
         app.state.storage = _build_storage(settings)
         try:
             yield
         finally:
             try:
-                await pool.close()
-            except Exception:  # noqa: BLE001
-                logger.warning("share.pool_close_failed", exc_info=True)
+                await pool.disconnect()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("share.pool_disconnect_failed", error_type=type(exc).__name__)
 
     app = FastAPI(title="Neura Share", lifespan=_lifespan, docs_url=None, redoc_url=None)
 
