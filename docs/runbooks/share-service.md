@@ -31,6 +31,13 @@ the start command differs.
 1. In the Neura Railway project: **New Service → from the same repo**
    (`abhirupghosh/neura`). Name it `neura-share`.
 2. **Settings → Build**: `dockerfilePath = Dockerfile` (root Python image).
+   Set the same read-scoped `GH_TOKEN` service variable used by `neura-api` and
+   `neura-worker`; the root Dockerfile reads it during build while resolving
+   the private `axon-harness` dependency from `neura-harness`. The share app
+   does not use this token at runtime, but Railway service variables can be
+   available to both the build and running deployment, so keep it read-only,
+   service-scoped, sealed if possible, and never log it. Provision it through
+   Infisical/Railway rather than committing it or pasting it into a PR.
 3. **Settings → Deploy → Custom Start Command**:
    ```
    python -m uvicorn neura.share.app:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips '*'
