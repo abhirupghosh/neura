@@ -1637,9 +1637,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/architecture.deployment.jsonl",
       "chunk_hashes": [
-        "6736f3064407a6ca4f3ceec06d1025e6fdc54ad0092623b52eef5a7807984300"
+        "a730aae1777b0c71af1cf1a3cc8a4b7a9c6842f10df65dad1fee5888734d9695"
       ],
-      "content_hash": "532e7560951779a08e02ed00e24ba8cc086ae0c2aee3bb7870849f16b4ec9563",
+      "content_hash": "2aed5a3bf828f1dfc3927d27ff7bdf771fa6178603066caa2ad29f68112a4367",
       "disclosure_group": "reference",
       "doc_id": "architecture.deployment",
       "doc_kind": "architecture_detail",
@@ -1647,10 +1647,10 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Deployment Architecture Companion HTML: Neura runs on Railway across three web/queue services (neura api, neura worker, neura frontend) plus a managed Postgres service and a Redis service. A fourth service, neura sales worker, runs the GTM sales Temporal worker against Temporal Cloud \u2014 see . Builds are Dockerfile driven; secrets are injected via Infisical per [ADR 0014][adr14]; Alembic migrations run inside the deplo",
+      "excerpt": "Deployment Architecture Companion HTML: Neura runs on Railway across three core web/queue services (neura api, neura worker, neura frontend) plus a managed Postgres service and a Redis service. The origin isolated public document share app runs as neura share and must point at its own config as code file before watch patterns are meaningful \u2014 see . The GTM sales Temporal worker currently runs inside neura worker; the",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-06-16",
-      "machine_summary": "Railway services neura-api, neura-worker (arq queue), neura-frontend per root railway.toml, plus neura-sales-worker (GTM Temporal worker) per railway.worker.toml; Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume. Infisical injects secrets. Alembic runs in deploy-production.sh. NEURA_SKIP_DB_LIFESPAN flag for preview envs.",
+      "last_updated": "2026-06-19",
+      "machine_summary": "Railway services neura-api, neura-worker (arq queue plus co-located GTM Temporal worker), and neura-frontend use root railway.toml. The repo config for the origin-isolated neura-share public document app is railway.share.toml, and Railway must point that service at the file before watch-pattern no-op evidence is valid. railway.worker.toml is retained only for an optional future split-out neura-sales-worker service. Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume. Infisical injects secrets. Alembic runs in deploy-production.sh for main app services. NEURA_SKIP_DB_LIFESPAN flag for preview envs.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],

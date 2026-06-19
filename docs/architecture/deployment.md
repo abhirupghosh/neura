@@ -9,12 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-06-16'
+last_updated: '2026-06-19'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
 human_summary: "Architecture of the Railway deployment — services, env vars, preview envs, health checks, migrations on boot."
-machine_summary: "Railway services neura-api, neura-worker (arq queue), neura-frontend per root railway.toml, plus neura-sales-worker (GTM Temporal worker) per railway.worker.toml; Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume. Infisical injects secrets. Alembic runs in deploy-production.sh. NEURA_SKIP_DB_LIFESPAN flag for preview envs."
+machine_summary: "Railway services neura-api, neura-worker (arq queue plus co-located GTM Temporal worker), and neura-frontend use root railway.toml. The repo config for the origin-isolated neura-share public document app is railway.share.toml, and Railway must point that service at the file before watch-pattern no-op evidence is valid. railway.worker.toml is retained only for an optional future split-out neura-sales-worker service. Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume. Infisical injects secrets. Alembic runs in deploy-production.sh for main app services. NEURA_SKIP_DB_LIFESPAN flag for preview envs."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -74,6 +74,14 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: null
+- date: '2026-06-19'
+  author: unified-intelligence-orchestrator
+  change_type: updated
+  summary: Documented the neura-share Railway service, railway.share.toml config,
+    docs-only no-op evidence expectation, and current co-located sales-worker posture.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 order: 10
 summary: "Architecture of the Railway deployment — services, env vars, preview envs, health checks."
 ---
@@ -82,13 +90,17 @@ summary: "Architecture of the Railway deployment — services, env vars, preview
 
 > **Companion HTML:** [deployment.html](deployment.html)
 
-Neura runs on Railway across three web/queue services (`neura-api`,
+Neura runs on Railway across three core web/queue services (`neura-api`,
 `neura-worker`, `neura-frontend`) plus a managed Postgres service and a Redis
-service. A fourth service, `neura-sales-worker`, runs the GTM sales Temporal
-worker against Temporal Cloud — see [Sales Temporal worker](#sales-temporal-worker-neura-sales-worker).
+service. The origin-isolated public document share app runs as `neura-share`
+and must point at its own config-as-code file before watch patterns are
+meaningful — see [Public document share service](#public-document-share-service-neura-share).
+The GTM sales Temporal worker currently runs inside `neura-worker`; the old
+`railway.worker.toml` split-out config is retained only as an optional future
+service template — see [Sales Temporal worker](#sales-temporal-worker-inside-neura-worker).
 Builds are Dockerfile-driven; secrets are injected via Infisical per
-[ADR-0014][adr14]; Alembic migrations run inside the deploy script before
-the app boots. Per [ADR-0013][adr13] (and detailed in
+[ADR-0014][adr14]. For the main app services, Alembic migrations run inside the
+deploy script before the app boots. Per [ADR-0013][adr13] (and detailed in
 [`postgres-cutover.md`](postgres-cutover.md)), the app is Postgres-only.
 
 ## Components
@@ -96,7 +108,8 @@ the app boots. Per [ADR-0013][adr13] (and detailed in
 | Component | Source | Purpose |
 |---|---|---|
 | `railway.toml` | [`railway.toml`][railway] | Shared config for `neura-api`/`neura-worker`/`neura-frontend`. Build = `DOCKERFILE`. Deploy: `healthcheckPath=/health`, `healthcheckTimeout=300`, `restartPolicyType=ON_FAILURE`, `restartPolicyMaxRetries=5`. |
-| `railway.worker.toml` | [`railway.worker.toml`][workercfg] | Config for the `neura-sales-worker` service (GTM Temporal worker). Build = `DOCKERFILE` (root); start command runs the Temporal worker; no Alembic; no healthcheck. |
+| `railway.share.toml` | [`railway.share.toml`][sharecfg] | Repo config for `neura-share`, the origin-isolated public document share app. Build = root `Dockerfile`; start command runs `neura.share.app`; deploy has `/health`; watch patterns are intentionally narrow so docs-only and unrelated app changes do not redeploy this service after Railway points the service at this file. |
+| `railway.worker.toml` | [`railway.worker.toml`][workercfg] | Deprecated optional split-out config for a future standalone `neura-sales-worker` service. It is not referenced by an active service while the GTM Temporal worker runs inside `neura-worker`. |
 | Python Dockerfile | [`Dockerfile`][dockerfile] | Python 3.12-slim, uv-driven dependency install, `neura` non-root user (uid 1000), gosu installed for the entrypoint privilege drop. |
 | `docker-entrypoint.sh` | [`scripts/docker-entrypoint.sh`][entrypoint] | Runs as root: chown the Railway volume mount to `neura:neura`, then `gosu neura` to drop privileges and `exec` the CMD. |
 | `deploy-production.sh` | [`scripts/deploy-production.sh`][deploy] | Pre-boot: `alembic upgrade head` against `DATABASE_URL`. |
@@ -107,7 +120,7 @@ the app boots. Per [ADR-0013][adr13] (and detailed in
 | `NEURA_SKIP_DB_LIFESPAN` | [`config.py`][config] | Preview-env flag — skip pool connect when Railway PR envs inherit `DATABASE_URL` without a paired Postgres service (NEURA-562). |
 | `prototype_asset_dir` | [`config.py`][config] + `main.py` static mount | Railway volume mount at `/app/var/prototype-assets` for prototype assets. |
 
-## Data flow
+## Main App Data Flow
 
 ```
 git push origin main
@@ -148,7 +161,7 @@ Railway health check ──► GET /health → {"status": "ok"}
 Service marked healthy; traffic routed.
 ```
 
-## Lifecycle
+## Main App Lifecycle
 
 1. **Build** — Railway resolves `dockerfilePath` per service. The Python
    Dockerfile installs `uv`, syncs deps, copies source, then creates the
@@ -187,9 +200,16 @@ Service marked healthy; traffic routed.
   before the push.
 - **Infisical not configured.** Without the machine-identity service
   account, `infisical run` fails and the container exits. Mitigation:
-  set the identity in Railway's variable group; smoke-test by running
-  `infisical secrets get DATABASE_URL --env=prod --plain` from a
-  Railway shell.
+  set the identity in Railway's variable group; smoke-test access with a
+  metadata-only command or a non-secret sentinel. Do not print production
+  database URLs, token values, or other secret payloads into logs or PR comments.
+- **Share service config path drift.** If a docs-only or unrelated app change
+  redeploys `neura-share`, the Railway service is probably not using
+  [`railway.share.toml`][sharecfg] as its Config-as-code path, or its watch
+  behavior has not been verified. Mitigation: set the service Config-as-code
+  path to `/railway.share.toml`, confirm the `build.watchPatterns` in that
+  file, and record a docs-only no-op deploy proof before treating the share
+  service as rollout-ready.
 - **Claude CLI refuses as root.** The CLI rejects
   `--dangerously-skip-permissions` for `uid == 0`. Mitigated by gosu
   privilege drop in the entrypoint — the app process runs as `neura`,
@@ -208,38 +228,66 @@ Service marked healthy; traffic routed.
 | `LANGFUSE_*` | Infisical → env | optional | Observability. |
 | `prototype_asset_dir` | env | `/app/var/prototype-assets` | Railway volume mount path. |
 
-## Sales Temporal worker (`neura-sales-worker`)
+## Public document share service (`neura-share`)
+
+Hosted document sharing uses an origin-isolated FastAPI app,
+`neura.share.app:app`, deployed as the `neura-share` Railway service. It serves
+public share tokens under the share domain and keeps the main authenticated
+Neura app isolated from public document rendering. See [ADR-0025][adr25] and the
+[share-service runbook][share_runbook] for the operational details.
+
+| Aspect | Value |
+|---|---|
+| Service | `neura-share` |
+| Config file | [`railway.share.toml`][sharecfg] (must be set as the service's Config-as-code path) |
+| Build | Root [`Dockerfile`][dockerfile] (`dockerfilePath = "Dockerfile"`) |
+| Start command | `python -m uvicorn neura.share.app:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips '*'` |
+| Entrypoint | [`docker-entrypoint.sh`][entrypoint] — same gosu privilege-drop; runs as `neura` |
+| Migrations | **None in the start command.** `neura-api` owns Alembic. |
+| Healthcheck | `GET /health` |
+| Restart policy | `ON_FAILURE`, max 5 retries |
+| Watch patterns | Narrow share/runtime dependencies only; docs and frontend files are intentionally excluded. |
+
+`neura-share` still builds the root Python image, so it needs the same
+read-scoped private dependency build token as the other Python services. The
+token is consumed only in the Docker builder stage and must be provisioned
+through Railway/Infisical, not committed or copied into runbooks.
+
+The key rollout invariant is config-path ownership: if `neura-share` deploys on
+docs-only changes, do not treat the failed deployment as an application-code
+signal until a Railway operator verifies the service is pointed at
+`/railway.share.toml` and that a follow-up docs-only push leaves the service as
+no-op.
+
+## Sales Temporal worker inside `neura-worker`
 
 The GTM sales vertical executes Neuron runs (`gtm_roster`, `gtm_field_enrich`)
 on the [neura-harness][harness] (axon) Temporal substrate. Submitting a run
 enqueues a `NeuronRunWorkflow` on a Temporal Cloud task queue; **a worker must
-be polling that queue or runs sit pending forever.** That worker is a separate,
-long-lived Railway service: `neura-sales-worker`.
+be polling that queue or runs sit pending forever.** The active deployment runs
+that Temporal poller inside `neura-worker` as a supervised background thread
+started by `python -m neura.queue.run_worker`.
 
-> ⚠️ **Not the same as `neura-worker`.** `neura-worker` runs the **arq / Redis**
-> background-queue worker (`python -m neura.queue.run_worker`) for the coding
-> harness and uses the root `railway.toml` (it serves its own `/health`).
-> `neura-sales-worker` runs the **Temporal** worker
-> (`python -m neura.sales.temporal_worker`) and uses
-> [`railway.worker.toml`](../../railway.worker.toml). Do not merge them — the
-> two are independent processes with independent failure domains.
+[`railway.worker.toml`][workercfg] is retained only for the optional future case
+where the Temporal poller is split back out into a standalone
+`neura-sales-worker` service. Do not point an active Railway service at that
+file unless `SALES_WORKER_ENABLED=0` is also set on `neura-worker`, otherwise
+the same poller could run in two places.
 
-| Aspect | Value |
+| Aspect | Active deployment |
 |---|---|
-| Service | `neura-sales-worker` |
-| Config file | [`railway.worker.toml`][workercfg] (set as the service's Config-as-code path) |
-| Build | Root [`Dockerfile`][dockerfile] (`dockerfilePath = "Dockerfile"`) |
-| Start command | `python -m neura.sales.temporal_worker` (or console script `neura-sales-worker`) |
-| Entrypoint | [`docker-entrypoint.sh`][entrypoint] — same gosu privilege-drop; runs as `neura` |
-| Migrations | **None.** The start command bypasses the Dockerfile CMD's `alembic upgrade head`; `neura-api` owns migrations. |
-| Healthcheck | **None.** A Temporal poller has no HTTP surface; Railway marks it healthy while the process runs. |
-| Restart policy | `ON_FAILURE`, high retry cap — a bad/missing Temporal config crash-loops visibly instead of idling, while transient Temporal outages do not permanently park the poller. |
-| `NEURA_SKIP_DB_LIFESPAN` | Not applicable — the worker is not uvicorn and never runs the FastAPI lifespan. |
+| Service | `neura-worker` |
+| Config file | [`railway.toml`][railway] |
+| Queue worker start | `python -m neura.queue.run_worker` |
+| Sales poller start | Supervised background thread inside `neura.queue.run_worker` |
+| Optional split-out config | [`railway.worker.toml`][workercfg], only if the poller is deliberately moved back to `neura-sales-worker` |
+| Healthcheck | `neura-worker` serves `/health` through the root config |
+| Restart policy | Root `railway.toml` policy while co-located |
 
 ### Environment (Infisical → Railway, `prod`)
 
-The service must receive these secrets (sync the Infisical environment to the
-`neura-sales-worker` Railway service the same way the other services get theirs):
+The active `neura-worker` service must receive these secrets (sync the Infisical
+environment to `neura-worker` the same way the other services get theirs):
 
 | Var | Purpose |
 |---|---|
@@ -250,26 +298,26 @@ The service must receive these secrets (sync the Infisical environment to the
 | `AXON_TEMPORAL_TASK_QUEUE` | Task queue (default `axon-harness`). **Must match the submitter** (`neura.sales.submit` / API). |
 | Provider keys | Whatever `build_field_enrich_runtime()` needs for live field enrichment; absent ⇒ deterministic stub mode. |
 
-The worker and the submitter both resolve their connection from the same
+The poller and the submitter both resolve their connection from the same
 `AXON_TEMPORAL_*` env via `temporal_settings()`, so aligning these variables on
-both services is what guarantees submitted runs reach this worker.
+the active worker service and API submitter is what guarantees submitted runs
+reach this poller.
 
-> **Invariant — submitter and worker must match.** The API submitter
-> (`neura.server.api_sales` / `neura.sales.submit`) and `neura-sales-worker`
-> **must** share identical `AXON_TEMPORAL_TASK_QUEUE`, `AXON_TEMPORAL_NAMESPACE`,
-> and `AXON_TEMPORAL_ADDRESS`. A mismatch lands submitted runs on a queue nothing
-> is polling, so they sit "running" forever.
+> **Invariant — submitter and poller must match.** The API submitter
+> (`neura.server.api_sales` / `neura.sales.submit`) and the active `neura-worker`
+> sales poller **must** share identical `AXON_TEMPORAL_TASK_QUEUE`,
+> `AXON_TEMPORAL_NAMESPACE`, and `AXON_TEMPORAL_ADDRESS`. A mismatch lands
+> submitted runs on a queue nothing is polling, so they sit "running" forever.
 
-> **Restart policy.** `railway.worker.toml` sets `restartPolicyMaxRetries` very
-> high (effectively unbounded) on purpose: a low cap can be exhausted by a
-> *transient* Temporal Cloud outage and then permanently park the poller. Add an
-> alert on the service's restart count (or a "no live poller on the task queue"
-> check) so a genuine misconfiguration still surfaces to a human rather than
-> hiding behind the high retry cap.
+> **Optional split-out policy.** If the poller is ever split back into a
+> standalone `neura-sales-worker`, `railway.worker.toml` sets
+> `restartPolicyMaxRetries` very high on purpose. A low cap can be exhausted by a
+> transient Temporal Cloud outage and then permanently park the poller. Pair any
+> split-out service with an alert on restart count or a no-live-poller check.
 
 ### Verifying it's polling
 
-1. **Logs.** On boot the worker prints one line:
+1. **Logs.** On boot the sales poller prints one line:
    `GTM worker polling axon-harness @ <address> (ns=<ns>, auth=api-key+tls)`.
    `auth=api-key+tls` confirms it connected to Temporal Cloud (not a plaintext
    localhost fallback). If you see `auth=plaintext` in prod, `AXON_TEMPORAL_*`
@@ -284,6 +332,7 @@ both services is what guarantees submitted runs reach this worker.
 
 - [ADR-0013 — Postgres cutover][adr13]
 - [ADR-0014 — Infisical secrets management][adr14]
+- [ADR-0025 — Hosted documents with an origin-isolated public share service][adr25]
 
 ## References
 
@@ -292,7 +341,9 @@ both services is what guarantees submitted runs reach this worker.
 - Repo CLAUDE.md (env-var section): [`../../CLAUDE.md`](../../CLAUDE.md)
 
 [railway]: ../../railway.toml
+[sharecfg]: ../../railway.share.toml
 [workercfg]: ../../railway.worker.toml
+[share_runbook]: ../runbooks/share-service.md
 [harness]: https://github.com/abhirupghosh/neura-harness
 [dockerfile]: ../../Dockerfile
 [entrypoint]: ../../scripts/docker-entrypoint.sh
@@ -303,5 +354,6 @@ both services is what guarantees submitted runs reach this worker.
 [seed]: ../../scripts/seed_users.py
 [config]: ../../src/neura/config.py
 [main]: ../../src/neura/main.py
-[adr13]: ../decisions/0013-postgres-cutover.md
-[adr14]: ../decisions/0014-infisical-secrets.md
+[adr13]: ../decisions/0013-postgres-cutover-from-mysql.md
+[adr14]: ../decisions/0014-infisical-secrets-management.md
+[adr25]: ../decisions/0025-hosted-documents.md
