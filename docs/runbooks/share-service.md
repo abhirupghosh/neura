@@ -42,6 +42,12 @@ instead of living only in dashboard state.
    Do not set `GH_TOKEN` on this service unless Railway logs prove a new build
    dependency needs it; the dedicated share image avoids the private harness
    dependency used by the main app image.
+   For every new deployment, open the Railway deployment details and verify the
+   config-source indicator for build/deploy settings points at
+   `/railway.share.toml`. If the service deploys on a docs-only commit while
+   local `scripts/check-railway-watch-patterns.py --config railway.share.toml`
+   reports `should_deploy: false`, treat that as live Railway config drift or a
+   Railway-side trigger/log issue, not proof that the share app code is broken.
 3. **Settings → Deploy → Custom Start Command** should match the config file:
    ```
    sh -c 'exec python -m uvicorn neura.share.app:app --host 0.0.0.0 --port "${PORT:-8080}" --proxy-headers --forwarded-allow-ips "*"'
@@ -94,6 +100,32 @@ curl -i  https://share.neura.abhirupghosh.com/<share_token>      # 200, Content-
 
 Verify the response carries `Content-Security-Policy: default-src 'none'; …;
 frame-ancestors 'none'` and `X-Content-Type-Options: nosniff`.
+
+## Diagnosing docs-only Railway failures
+
+If `neura-share` fails on a commit that only changes docs or other files outside
+`railway.share.toml` watch patterns:
+
+1. Record the Railway deployment id and the commit SHA. The PR #289 docs-only
+   evidence was deployment `074d85bf-383c-4c87-bca9-5c6af0c3824d` on commit
+   `4e5dbaba`, while `neura-api`, `neura-worker`, and `neura-frontend` reported
+   no deployment needed.
+2. Run the local verifier against the same file list:
+   ```bash
+   git diff --name-only <previous-sha>..<docs-only-sha> > /tmp/share-changed.txt
+   uv run --python 3.12 python scripts/check-railway-watch-patterns.py \
+     --config railway.share.toml \
+     --changed-files /tmp/share-changed.txt \
+     --expect-no-deploy
+   ```
+3. In Railway, verify the failed deployment used `/railway.share.toml` as the
+   config-as-code source and that the deployment details show
+   `build.watchPatterns` from that file.
+4. If Railway did not use `/railway.share.toml`, fix the service config path and
+   repeat with another docs-only follow-up push. If it did use the file, inspect
+   Railway logs for the actual runtime/build error and record only sanitized
+   service names, statuses, config-source booleans, and deployment ids in PR
+   evidence.
 
 ## Rollback
 

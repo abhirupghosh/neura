@@ -106,6 +106,14 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: '289'
+- date: '2026-06-19'
+  author: unified-intelligence-orchestrator
+  change_type: updated
+  summary: Added Railway deployment-details checks for neura-share config-source
+    and watch-pattern drift after a docs-only deployment still triggered the service.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 order: 10
 summary: "Architecture of the Railway deployment — services, env vars, preview envs, health checks."
 ---
@@ -233,10 +241,12 @@ Service marked healthy; traffic routed.
 - **Share service config path drift.** If a docs-only or unrelated app change
   redeploys `neura-share`, the Railway service is probably not using
   [`railway.share.toml`][sharecfg] as its Config-as-code path, or its watch
-  behavior has not been verified. Mitigation: set the service Config-as-code
-  path to `/railway.share.toml`, confirm the `build.watchPatterns` in that
-  file, and record a docs-only no-op deploy proof before treating the share
-  service as rollout-ready.
+  behavior has not been verified. Railway deployment details expose the config
+  source for build/deploy settings; that source must be `/railway.share.toml`
+  before repo watch-pattern evidence is meaningful. Mitigation: set the service
+  Config-as-code path to `/railway.share.toml`, confirm the deployment details
+  show `build.watchPatterns` from that file, and record a docs-only no-op
+  deploy proof before treating the share service as rollout-ready.
 - **Claude CLI refuses as root.** The CLI rejects
   `--dangerously-skip-permissions` for `uid == 0`. Mitigated by gosu
   privilege drop in the entrypoint — the app process runs as `neura`,
@@ -285,8 +295,12 @@ for `GH_TOKEN`, treat that as a signal that the service is not using
 The key rollout invariant is config-path ownership: if `neura-share` deploys on
 docs-only changes, do not treat the failed deployment as an application-code
 signal until a Railway operator verifies the service is pointed at
-`/railway.share.toml` and that a follow-up docs-only push leaves the service as
-no-op.
+`/railway.share.toml`, the deployment details show the `build.watchPatterns`
+from that file, and that a follow-up docs-only push leaves the service as no-op.
+PR #289 observed `neura-share` deployment
+`074d85bf-383c-4c87-bca9-5c6af0c3824d` on docs-only commit `4e5dbaba` even
+though the repo verifier reported `should_deploy: false`; that is current
+evidence of live config/watch drift or a Railway-side trigger/log issue.
 
 ## Sales Temporal worker inside `neura-worker`
 
@@ -368,6 +382,8 @@ reach this poller.
 - Postgres cutover: [`postgres-cutover.md`](postgres-cutover.md)
 - Security posture: [`security.md`](security.md)
 - Repo CLAUDE.md (env-var section): [`../../CLAUDE.md`](../../CLAUDE.md)
+- Railway config-as-code reference: <https://docs.railway.com/config-as-code/reference>
+- Railway build watch paths reference: <https://docs.railway.com/builds/build-configuration>
 
 [railway]: ../../railway.toml
 [sharecfg]: ../../railway.share.toml
