@@ -1740,6 +1740,35 @@ def test_deployment_status_requirement_rejects_unsupported_services(
     assert "secret-production-service" not in repr(asdict(report))
 
 
+def test_deployment_status_requirement_rejects_unsupported_failed_services(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "deployment-status.json",
+        _deployment_status_evidence_payload(
+            failed=["secret-production-service"],
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_deployment_status=True,
+            deployment_status_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "deployment_status")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "deployment status evidence contains unsupported services"
+    assert result.findings == []
+    assert "secret-production-service" not in repr(asdict(report))
+
+
 def test_deployment_status_requirement_requires_core_services(
     tmp_path: Path,
 ) -> None:
@@ -1762,7 +1791,9 @@ def test_deployment_status_requirement_requires_core_services(
     result = next(result for result in report.results if result.key == "deployment_status")
     assert report.ok is False
     assert result.outcome == "fail"
-    assert result.detail == "deployment status evidence is missing required services"
+    assert (
+        result.detail == "deployment status evidence is missing required services: neura-frontend"
+    )
 
 
 def test_deployment_status_requirement_can_require_share_service(
@@ -1789,7 +1820,7 @@ def test_deployment_status_requirement_can_require_share_service(
     assert "deployment_status" in report.required
     assert result.required is True
     assert result.outcome == "fail"
-    assert result.detail == "deployment status evidence is missing required services"
+    assert result.detail == "deployment status evidence is missing required services: neura-share"
 
 
 def test_deployment_status_requirement_accepts_required_share_service(
@@ -1905,8 +1936,8 @@ def test_deployment_status_requirement_fails_when_any_service_failed(
     evidence_path = _write_json(
         tmp_path / "deployment-status.json",
         _deployment_status_evidence_payload(
-            ready=["neura-api", "neura-worker", "neura-frontend"],
-            failed=["neura-share"],
+            ready=["neura-frontend"],
+            failed=["neura-share", "neura-worker", "neura-api"],
         ),
     )
 
@@ -1924,7 +1955,10 @@ def test_deployment_status_requirement_fails_when_any_service_failed(
     result = next(result for result in report.results if result.key == "deployment_status")
     assert report.ok is False
     assert result.outcome == "fail"
-    assert result.detail == "deployment status evidence records failed services"
+    expected = (
+        "deployment status evidence records failed services: neura-api, neura-share, neura-worker"
+    )
+    assert result.detail == expected
 
 
 def test_source_refresh_result_requirement_uses_metadata_only_operator_evidence(

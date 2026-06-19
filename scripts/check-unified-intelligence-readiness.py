@@ -1535,14 +1535,16 @@ def _deployment_status_evidence_gap(
     if ready_services & failed_services:
         return "deployment status evidence has conflicting service statuses"
     if failed_services:
-        return "deployment status evidence records failed services"
+        failed = ", ".join(sorted(failed_services))
+        return f"deployment status evidence records failed services: {failed}"
     required = set(_DEPLOYMENT_STATUS_REQUIRED_SERVICES)
     if required_services:
         if required_services - _DEPLOYMENT_STATUS_ALLOWED_SERVICES:
             return "deployment status evidence contains unsupported required services"
         required.update(required_services)
     if not required.issubset(ready_services):
-        return "deployment status evidence is missing required services"
+        missing = ", ".join(sorted(required - ready_services))
+        return f"deployment status evidence is missing required services: {missing}"
 
     share_service = evidence.get("share_service")
     share_required = "neura-share" in required
