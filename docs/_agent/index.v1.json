@@ -11103,9 +11103,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/reference.scripts.jsonl",
       "chunk_hashes": [
-        "18cbb1980d8fec1329e7a426187fd0e966c9b0fa4f963fdc1632fad254c175d5"
+        "59677ebbc7609ceb62936fbe1c09b316c94a00ff3404b5bdf4aacc746e849464"
       ],
-      "content_hash": "dffe47dd84c07bf71e3b79ee75feb73da37c64bd12ef1aed99c14bde88edc289",
+      "content_hash": "e5a70608654bf47c0ce06bfc2b635a48c927564a13bb6ede9aab9a32169d19bc",
       "disclosure_group": "reference",
       "doc_id": "reference.scripts",
       "doc_kind": "api_reference",
@@ -11116,7 +11116,7 @@
       "excerpt": "Scripts Companion HTML: Operational scripts under [scripts/][dir]. Most assume an Infisical injected env (infisical run ./scripts/foo.sh) or a populated .env. Deploy / ops Script Purpose [agent deploy.sh][agent deploy] Deploy an agent instance (Railway service per slot). [agent env.sh][agent env] Set up env vars + Redis prefix for an agent slot. [agent pre pr check.sh][agent pre pr] Pre PR gates (ruff, pytest, mypy w",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-06-19",
-      "machine_summary": "Scripts inventory under scripts/; covers deploy/health/agent-env/agent-pre-pr-check, export-deployment-status-evidence, seed_users/reset_password/user-api-token, smoke-mcp-tools, sync-secrets-to-railway, perf_baseline, backfill, phase3_official_e2e, test-frontend, setup, check-docs-parity, slack-reconsent-url, run-prd, seed-preview-postgres-from-production.",
+      "machine_summary": "Scripts inventory under scripts/; covers deploy/health/agent-env/agent-pre-pr-check, check-railway-watch-patterns, export-deployment-status-evidence, seed_users/reset_password/user-api-token, smoke-mcp-tools, sync-secrets-to-railway, perf_baseline, backfill, phase3_official_e2e, test-frontend, setup, check-docs-parity, slack-reconsent-url, run-prd, seed-preview-postgres-from-production.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -12948,7 +12948,7 @@
       "chunk_hashes": [
         "0ab432c1941f6bdd70228526a6b220d7f8b441c5494a1ec394eceb54df197267"
       ],
-      "content_hash": "48c70b767f529fc975421c59eaaf7d3b83c5665dcce33e53379897da59af4573",
+      "content_hash": "f99438e7c5e1de78936d6f27e1d5c539e5e0727615b1065f594cfca705588642",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.unified-intelligence-activation",
       "doc_kind": "runbook",
@@ -12959,7 +12959,7 @@
       "excerpt": "Unified Intelligence Activation Read when: you are enabling or rolling back Neura's unified intelligence, memory, source refresh, Slack control, or schedule adoption surfaces in production. Companion HTML: Scope This runbook covers the feature flagged activation path for the internal Neura rollout of Neura's unified intelligence control plane. It includes: Neura native Slack control for status, sources, memory rea",
       "last_reviewed_at": "2026-06-16",
       "last_updated": "2026-06-19",
-      "machine_summary": "JSON activation evidence and procedure for PR 289 unified intelligence rollout covering feature flag order, Infisical and encrypted credential provisioning, source-refresh worker verification, Neura-owned schedule adoption, schedule execution handoff, Slack controls, data-residency boundaries, and rollback.",
+      "machine_summary": "JSON activation evidence and procedure for PR 289 unified intelligence rollout covering feature flag order, Infisical and encrypted credential provisioning, source-refresh worker verification, Neura-owned schedule adoption, schedule execution handoff, Slack controls, deployment-status and Railway watch-pattern evidence, data-residency boundaries, and rollback.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],

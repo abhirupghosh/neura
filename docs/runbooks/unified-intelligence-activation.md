@@ -14,7 +14,7 @@ last_reviewed_at: '2026-06-16'
 review_due_at: '2026-07-16'
 review_cadence: 30d
 human_summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
-machine_summary: JSON activation evidence and procedure for PR 289 unified intelligence rollout covering feature flag order, Infisical and encrypted credential provisioning, source-refresh worker verification, Neura-owned schedule adoption, schedule execution handoff, Slack controls, data-residency boundaries, and rollback.
+machine_summary: JSON activation evidence and procedure for PR 289 unified intelligence rollout covering feature flag order, Infisical and encrypted credential provisioning, source-refresh worker verification, Neura-owned schedule adoption, schedule execution handoff, Slack controls, deployment-status and Railway watch-pattern evidence, data-residency boundaries, and rollback.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -50,6 +50,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-06-19'
+  author: codex
+  change_type: updated
+  summary: Added Railway watch-pattern verification guidance for proving whether neura-share should deploy on a follow-up changeset.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 - date: '2026-06-16'
   author: codex
   change_type: created
@@ -662,6 +669,24 @@ gh pr view "$PR_NUMBER" --repo abhirupghosh/neura \
       --checks-json - \
       --output deployment-status-evidence.json
 ```
+
+To prove whether a follow-up changeset should have triggered `neura-share`
+according to the repo config-as-code watch patterns:
+
+```bash
+BASE_SHA="<base-sha>"
+HEAD_SHA="<head-sha>"
+
+git diff --name-only "$BASE_SHA".."$HEAD_SHA" \
+  | uv run python scripts/check-railway-watch-patterns.py \
+      --config railway.share.toml \
+      --changed-files - \
+      --expect-no-deploy
+```
+
+If that command reports `should_deploy: false` while Railway still deploys or
+fails `neura-share`, do not mark `--share-docs-only-noop-verified`; the live
+Railway service config path or watch-pattern state still needs operator repair.
 
 When `neura-share` is required and the operator has verified the live Railway
 service config path plus docs-only no-op behavior, add:

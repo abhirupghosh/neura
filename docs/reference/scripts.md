@@ -16,10 +16,11 @@ review_cadence: 90d
 human_summary: 'Operational scripts under scripts/: deploy, seed users, smoke MCP,
   sync secrets to Railway, agent runtime helpers, perf baselines.'
 machine_summary: Scripts inventory under scripts/; covers deploy/health/agent-env/agent-pre-pr-check,
-  export-deployment-status-evidence, seed_users/reset_password/user-api-token,
-  smoke-mcp-tools, sync-secrets-to-railway, perf_baseline, backfill,
-  phase3_official_e2e, test-frontend, setup, check-docs-parity, slack-reconsent-url,
-  run-prd, seed-preview-postgres-from-production.
+  check-railway-watch-patterns, export-deployment-status-evidence,
+  seed_users/reset_password/user-api-token, smoke-mcp-tools,
+  sync-secrets-to-railway, perf_baseline, backfill, phase3_official_e2e,
+  test-frontend, setup, check-docs-parity, slack-reconsent-url, run-prd,
+  seed-preview-postgres-from-production.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -45,6 +46,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-06-19'
+  author: codex
+  change_type: updated
+  summary: Added the Railway watch-pattern verifier to the operational scripts inventory.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 - date: '2026-06-19'
   author: codex
   change_type: updated
@@ -82,6 +90,7 @@ Operational scripts under [`scripts/`][dir]. Most assume an Infisical-injected e
 | [`agent-deploy.sh`][agent-deploy] | Deploy an agent instance (Railway service per slot). |
 | [`agent-env.sh`][agent-env] | Set up env vars + Redis prefix for an agent slot. |
 | [`agent-pre-pr-check.sh`][agent-pre-pr] | Pre-PR gates (ruff, pytest, mypy where configured). |
+| [`check-railway-watch-patterns.py`][railway-watch] | Compare changed files to a Railway config's watch patterns to prove whether a service should deploy. |
 | [`deploy.sh`][deploy] | Generic deploy entry. |
 | [`deploy-production.sh`][deploy-prod] | Production-specific deploy. |
 | [`docker-entrypoint.sh`][docker] | Container entrypoint — runs migrations then starts uvicorn. |
@@ -128,6 +137,7 @@ Operational scripts under [`scripts/`][dir]. Most assume an Infisical-injected e
 [agent-deploy]: ../../scripts/agent-deploy.sh
 [agent-env]: ../../scripts/agent-env.sh
 [agent-pre-pr]: ../../scripts/agent-pre-pr-check.sh
+[railway-watch]: ../../scripts/check-railway-watch-patterns.py
 [deploy]: ../../scripts/deploy.sh
 [deploy-prod]: ../../scripts/deploy-production.sh
 [docker]: ../../scripts/docker-entrypoint.sh

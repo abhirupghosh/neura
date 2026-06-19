@@ -16,10 +16,11 @@ review_cadence: 90d
 human_summary: 'Operational scripts under scripts/: deploy, seed users, smoke MCP,
   sync secrets to Railway, agent runtime helpers, perf baselines.'
 machine_summary: Scripts inventory under scripts/; covers deploy/health/agent-env/agent-pre-pr-check,
-  export-deployment-status-evidence, seed_users/reset_password/user-api-token,
-  smoke-mcp-tools, sync-secrets-to-railway, perf_baseline, backfill,
-  phase3_official_e2e, test-frontend, setup, check-docs-parity, slack-reconsent-url,
-  run-prd, seed-preview-postgres-from-production.
+  check-railway-watch-patterns, export-deployment-status-evidence,
+  seed_users/reset_password/user-api-token, smoke-mcp-tools,
+  sync-secrets-to-railway, perf_baseline, backfill, phase3_official_e2e,
+  test-frontend, setup, check-docs-parity, slack-reconsent-url, run-prd,
+  seed-preview-postgres-from-production.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -45,6 +46,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-06-19'
+  author: codex
+  change_type: updated
+  summary: Added the Railway watch-pattern verifier to the operational scripts inventory.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 - date: '2026-06-19'
   author: codex
   change_type: updated
