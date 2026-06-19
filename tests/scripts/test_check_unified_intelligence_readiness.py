@@ -1438,6 +1438,61 @@ def test_credential_sync_requirement_requires_api_and_worker_services(
     assert result.detail == "credential sync evidence is missing required services"
 
 
+def test_credential_sync_requirement_can_require_share_service(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "credential-sync.json",
+        _credential_sync_evidence_payload(),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            credential_sync_evidence_path=str(evidence_path),
+            required_credential_sync_services={"neura-share"},
+        )
+
+    result = next(result for result in report.results if result.key == "credential_sync")
+    assert report.ok is False
+    assert "credential_sync" in report.required
+    assert result.required is True
+    assert result.outcome == "fail"
+    assert result.detail == "credential sync evidence is missing required services"
+
+
+def test_credential_sync_requirement_accepts_required_share_service(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "credential-sync.json",
+        _credential_sync_evidence_payload(
+            services=["neura-api", "neura-worker", "neura-share"],
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            credential_sync_evidence_path=str(evidence_path),
+            required_credential_sync_services={"neura-share"},
+        )
+
+    result = next(result for result in report.results if result.key == "credential_sync")
+    assert report.ok is True
+    assert result.required is True
+    assert result.outcome == "pass"
+    assert result.detail == "credential sync evidence is ready"
+
+
 def test_source_refresh_result_requirement_uses_metadata_only_operator_evidence(
     tmp_path: Path,
 ) -> None:

@@ -256,14 +256,15 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
   "targets": {
     "services": [
       "neura-api",
-      "neura-worker"
+      "neura-worker",
+      "neura-share"
     ]
   },
   "secret_material": {
     "values_excluded": true
   }
 }</code></pre>
-<p>The credential-sync evidence file must use this exact shape. Target services must include <code>neura-api</code> and <code>neura-worker</code>; <code>neura-frontend</code> and <code>neura-share</code> are also accepted when they are part of the rollout. The file must not include secret names, secret values, local paths, provider payloads, or deployment URLs. Unsupported fields and unsupported service names are reported as generic schema failures, not echoed into the JSON report.</p>
+<p>The credential-sync evidence file must use this exact shape. Target services must include <code>neura-api</code> and <code>neura-worker</code>; <code>neura-frontend</code> and <code>neura-share</code> are also accepted when they are part of the rollout. When <code>neura-share</code> must be green, include it in <code>targets.services</code> and run the preflight with <code>--require-credential-sync-service neura-share</code> so the evidence check fails if the share service is omitted. The file must not include secret names, secret values, local paths, provider payloads, or deployment URLs. Unsupported fields and unsupported service names are reported as generic schema failures, not echoed into the JSON report.</p>
 <pre><code>{
   "record": {
     "timestamp_recorded": true,
@@ -306,6 +307,7 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
   --require memory-credentials \
   --require-schedule-adoption-complete \
   --require-credential-sync \
+  --require-credential-sync-service neura-share \
   --credential-sync-evidence credential-sync-evidence.json \
   --require-data-residency \
   --data-residency-evidence data-residency-evidence.json \

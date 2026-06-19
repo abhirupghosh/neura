@@ -599,7 +599,8 @@ Create `credential-sync-evidence.json` in the rollout evidence workspace, not in
   "targets": {
     "services": [
       "neura-api",
-      "neura-worker"
+      "neura-worker",
+      "neura-share"
     ]
   },
   "secret_material": {
@@ -608,7 +609,7 @@ Create `credential-sync-evidence.json` in the rollout evidence workspace, not in
 }
 ```
 
-The credential-sync evidence file must use this exact shape. Target services must include `neura-api` and `neura-worker`; `neura-frontend` and `neura-share` are also accepted when they are part of the rollout. The file must not include secret names, secret values, local paths, provider payloads, or deployment URLs. Unsupported fields and unsupported service names are reported as generic schema failures, not echoed into the JSON report.
+The credential-sync evidence file must use this exact shape. Target services must include `neura-api` and `neura-worker`; `neura-frontend` and `neura-share` are also accepted when they are part of the rollout. When `neura-share` must be green, include it in `targets.services` and run the preflight with `--require-credential-sync-service neura-share` so the evidence check fails if the share service is omitted. The file must not include secret names, secret values, local paths, provider payloads, or deployment URLs. Unsupported fields and unsupported service names are reported as generic schema failures, not echoed into the JSON report.
 
 Create `source-refresh-results-evidence.json` in the rollout evidence workspace, not in the repository:
 
@@ -659,6 +660,7 @@ NEURA_API_URL="$NEURA_API_URL" NEURA_ADMIN_TOKEN="$NEURA_ADMIN_TOKEN" \
   --require memory-credentials \
   --require-schedule-adoption-complete \
   --require-credential-sync \
+  --require-credential-sync-service neura-share \
   --credential-sync-evidence credential-sync-evidence.json \
   --require-data-residency \
   --data-residency-evidence data-residency-evidence.json \

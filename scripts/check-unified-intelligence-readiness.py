@@ -389,6 +389,7 @@ def run_readiness_checks(
     data_residency_evidence_path: str | None = None,
     require_credential_sync: bool = False,
     credential_sync_evidence_path: str | None = None,
+    required_credential_sync_services: set[str] | None = None,
 ) -> ReadinessReport:
     """Run all read-only activation checks and return a secrets-free report."""
 
@@ -399,6 +400,7 @@ def run_readiness_checks(
     required_source_refresh_result_keys = _normalize_source_refresh_result_sources(
         required_source_refresh_results or set()
     )
+    required_credential_services = required_credential_sync_services or set()
     activation_requirements: set[str] = set()
     results = [
         _check_endpoint(
@@ -428,9 +430,14 @@ def run_readiness_checks(
                 evidence_path=data_residency_evidence_path,
             )
         )
-    if require_credential_sync:
+    if require_credential_sync or required_credential_services:
         activation_requirements.add("credential_sync")
-        results.append(_check_credential_sync_ready(credential_sync_evidence_path))
+        results.append(
+            _check_credential_sync_ready(
+                credential_sync_evidence_path,
+                required_services=required_credential_services,
+            )
+        )
     required_checks = sorted(
         [
             *required_keys,
@@ -1059,13 +1066,20 @@ def _check_data_residency_ready(
     )
 
 
-def _check_credential_sync_ready(evidence_path: str | None) -> EndpointResult:
+def _check_credential_sync_ready(
+    evidence_path: str | None,
+    *,
+    required_services: set[str] | None = None,
+) -> EndpointResult:
     """Verify operator evidence that rollout credentials were synced without values."""
 
     evidence = _load_credential_sync_evidence(evidence_path)
     if isinstance(evidence, EndpointResult):
         return evidence
-    evidence_gap = _credential_sync_evidence_gap(evidence)
+    evidence_gap = _credential_sync_evidence_gap(
+        evidence,
+        required_services=required_services or set(),
+    )
     if evidence_gap is not None:
         return _activation_result(
             key="credential_sync",
@@ -1330,7 +1344,11 @@ def _data_residency_evidence_gap(evidence: Any) -> str | None:
     return None
 
 
-def _credential_sync_evidence_gap(evidence: Any) -> str | None:
+def _credential_sync_evidence_gap(
+    evidence: Any,
+    *,
+    required_services: set[str] | None = None,
+) -> str | None:
     if not isinstance(evidence, dict):
         return "credential sync evidence must be a JSON object"
     unexpected_key = _unexpected_evidence_key(evidence, _CREDENTIAL_SYNC_EVIDENCE_KEYS)
@@ -1367,7 +1385,12 @@ def _credential_sync_evidence_gap(evidence: Any) -> str | None:
         services.add(normalized)
     if services - _CREDENTIAL_SYNC_ALLOWED_SERVICES:
         return "credential sync evidence contains unsupported services"
-    if not _CREDENTIAL_SYNC_REQUIRED_SERVICES.issubset(services):
+    required = set(_CREDENTIAL_SYNC_REQUIRED_SERVICES)
+    if required_services:
+        if required_services - _CREDENTIAL_SYNC_ALLOWED_SERVICES:
+            return "credential sync evidence contains unsupported required services"
+        required.update(required_services)
+    if not required.issubset(services):
         return "credential sync evidence is missing required services"
 
     secret_material = evidence.get("secret_material")
@@ -1775,6 +1798,18 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--require-credential-sync-service",
+        action="append",
+        default=[],
+        choices=sorted(_CREDENTIAL_SYNC_ALLOWED_SERVICES),
+        metavar="SERVICE",
+        help=(
+            "Additional Railway service that must appear in metadata-only "
+            "credential-sync evidence. Repeatable; useful for service-scoped "
+            "build/runtime variables such as neura-share."
+        ),
+    )
+    parser.add_argument(
         "--data-residency-evidence",
         default=os.getenv("NEURA_DATA_RESIDENCY_EVIDENCE"),
         help=(
@@ -1788,8 +1823,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         default=os.getenv("NEURA_CREDENTIAL_SYNC_EVIDENCE"),
         help=(
             "Path to metadata-only JSON evidence for Infisical/Railway credential sync. "
-            "Required with --require-credential-sync; defaults to "
-            "NEURA_CREDENTIAL_SYNC_EVIDENCE."
+            "Required with --require-credential-sync or "
+            "--require-credential-sync-service; defaults to NEURA_CREDENTIAL_SYNC_EVIDENCE."
         ),
     )
     parser.add_argument(
@@ -1864,6 +1899,7 @@ def main(argv: list[str] | None = None) -> int:
                 data_residency_evidence_path=args.data_residency_evidence,
                 require_credential_sync=args.require_credential_sync,
                 credential_sync_evidence_path=args.credential_sync_evidence,
+                required_credential_sync_services=set(args.require_credential_sync_service),
             )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
