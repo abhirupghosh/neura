@@ -39,6 +39,7 @@ related_docs:
   superseded_by: []
   related_to:
   - projects.027-multi-tenancy-and-hermes.decision-readiness
+  - projects.027-multi-tenancy-and-hermes.rollout-readiness
 disclosure_group: project
 ---
 
@@ -62,6 +63,7 @@ Goal statement:
 | Time (UTC) | Actor | Status | Notes |
 |---|---|---|---|
 | 2026-06-15 | Main orchestrator | Complete | Discovery doc created: `docs/projects/027-multi-tenancy-and-hermes/discovery.md`. |
+| 2026-06-19 | Main orchestrator | Active | Added `docs/projects/027-multi-tenancy-and-hermes/rollout-readiness.md` as a compact reviewer/operator traceability map for PR `#289`: it maps the unified Neura intelligence goal to implemented web, Slack, memory, source-refresh, schedule, data-residency, deployment, and activation-evidence gates. The note keeps rollout gated on all required Railway services, records that latest observed PR head `dcd40a98` had `neura-api`, `neura-frontend`, and `neura-worker` success/no-op with only `neura-share` failing, and calls out deferred transcript/action-item decisions. |
 | 2026-06-19 | Main orchestrator | Active | Updated `docs/architecture/deployment.md` so the canonical deployment architecture now includes the `neura-share` repo config at `/railway.share.toml`, the origin-isolated share app start command, narrow watch-pattern/no-op expectation, and the current config-path drift failure mode exposed by PR `#289`. The same pass corrected stale deployment copy that treated `railway.worker.toml` as an active sales-worker service and removed an unsafe Infisical command that would print a production database URL. |
 | 2026-06-19 | Main orchestrator | Active | Tightened the `deployment_status` activation evidence gate for the remaining `neura-share` deployment issue. A docs-only PR push still triggered a `neura-share` Railway deploy even though `/railway.share.toml` has valid schema-level `build.watchPatterns` that exclude docs, so the next rollout evidence must prove the service config-as-code path is actually `/railway.share.toml`, the watch patterns were inspected, and a docs-only follow-up push left `neura-share` as no-op after the operator fixes the service path. |
 | 2026-06-19 | Main orchestrator | Active | Added a reviewer-facing E2E/auth documentation slice after the PR deployment gate exposed human testing friction: `AGENTS.md` now points to `docs/runbooks/agent-e2e-testing.md`, and the runbook now distinguishes local HTTPS disposable-user E2E, manual Railway PR preview login on the preview origin against shared production auth, and revocable per-user bearer-token smokes. The docs explicitly reject the idea of PR-specific Neura bearer tokens and prohibit posting cookies, magic links, tokens, passwords, or credential-bearing URLs in PR comments. |

@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-06-16'
-last_updated: '2026-06-16'
+last_updated: '2026-06-19'
 last_reviewed_at: null
 review_due_at: '2026-06-22'
 review_cadence: 7d
@@ -37,13 +37,16 @@ related_docs:
   verified_by: []
   supersedes: []
   superseded_by: []
-  related_to: []
+  related_to:
+  - projects.027-multi-tenancy-and-hermes.rollout-readiness
 disclosure_group: project
 ---
 
 # 027. Unified Neura Intelligence Decision Readiness
 
 This packet records the human decisions for PR #289. The implemented product surface stays Neura-native: Slack, web, and API labels say Knowledge, Memory, Activity, Briefs, Automations, Review Queue, Data Map, Schedule Ownership, and Memory Access. Backing implementation names remain out of product copy.
+
+For the compact reviewer/operator map from those decisions to rollout evidence and remaining gates, read [rollout-readiness.md](rollout-readiness.md).
 
 ## Current Readiness
 
