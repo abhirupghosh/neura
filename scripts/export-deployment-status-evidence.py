@@ -87,6 +87,9 @@ def _status_items(payload: Any) -> list[Any]:
         rollup = payload.get("statusCheckRollup")
         if isinstance(rollup, list):
             return rollup
+        statuses = payload.get("statuses")
+        if isinstance(statuses, list):
+            return statuses
         if "context" in payload or "name" in payload:
             return [payload]
     if isinstance(payload, list):

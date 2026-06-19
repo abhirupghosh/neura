@@ -53,6 +53,13 @@ changelog:
 - date: '2026-06-19'
   author: codex
   change_type: updated
+  summary: Documented commit-status API input for deployment-status evidence export so operators do not need jq.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
+- date: '2026-06-19'
+  author: codex
+  change_type: updated
   summary: Added Railway watch-pattern verification guidance for docs-only no-op and share-service deploy changesets.
   content_changed: true
   reviewers: []
@@ -683,6 +690,23 @@ gh pr view "$PR_NUMBER" --repo abhirupghosh/neura \
       --checks-json - \
       --output deployment-status-evidence.json
 ```
+
+If `jq` is unavailable or you want the Railway status descriptions preserved
+only in the local input stream, the exporter also accepts GitHub's commit-status
+API response directly:
+
+```bash
+HEAD_SHA="<head-sha>"
+
+gh api "repos/abhirupghosh/neura/commits/$HEAD_SHA/status" \
+  | uv run python scripts/export-deployment-status-evidence.py \
+      --checks-json - \
+      --output deployment-status-evidence.json
+```
+
+The exporter still writes only allowlisted service names and ready/failed
+lists; it does not copy status descriptions, deployment URLs, logs, SHAs, or
+secret values into the evidence packet.
 
 To prove whether a follow-up changeset should have triggered `neura-share`
 according to the repo config-as-code watch patterns, use an expectation that

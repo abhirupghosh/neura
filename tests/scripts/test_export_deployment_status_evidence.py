@@ -71,6 +71,39 @@ def _rollup_payload() -> dict[str, object]:
     }
 
 
+def _commit_status_payload() -> dict[str, object]:
+    return {
+        "state": "failure",
+        "sha": "1f6e3189b20f046b0730620afbea81bc4794241b",
+        "statuses": [
+            {
+                "context": "neura - neura-worker",
+                "state": "success",
+                "description": "No deployment needed - watched paths not modified",
+                "target_url": "https://railway.example/worker-deploy",
+            },
+            {
+                "context": "neura - neura-frontend",
+                "state": "success",
+                "description": "No deployment needed - watched paths not modified",
+                "target_url": "https://railway.example/frontend-deploy",
+            },
+            {
+                "context": "neura - neura-api",
+                "state": "success",
+                "description": "No deployment needed - watched paths not modified",
+                "target_url": "https://railway.example/api-deploy",
+            },
+            {
+                "context": "neura - neura-share",
+                "state": "failure",
+                "description": "Deployment failed",
+                "target_url": "https://railway.example/share-deploy?token=must-not-copy",
+            },
+        ],
+    }
+
+
 def _watch_pattern_payload() -> dict[str, object]:
     return {
         "changed_file_count": 2,
@@ -111,6 +144,21 @@ def test_builds_metadata_only_deployment_status_evidence() -> None:
     assert "railway.example" not in serialized
     assert "github.example" not in serialized
     assert "must-not-copy" not in serialized
+
+
+def test_builds_metadata_only_evidence_from_commit_status_api_payload() -> None:
+    evidence = exporter.build_deployment_status_evidence(_commit_status_payload())
+
+    assert evidence["services"] == {
+        "ready": ["neura-api", "neura-frontend", "neura-worker"],
+        "failed": ["neura-share"],
+    }
+    serialized = json.dumps(evidence)
+    assert "railway.example" not in serialized
+    assert "No deployment needed" not in serialized
+    assert "Deployment failed" not in serialized
+    assert "must-not-copy" not in serialized
+    assert "1f6e3189" not in serialized
 
 
 def test_pending_service_is_not_reported_ready_or_failed() -> None:
@@ -253,6 +301,29 @@ def test_cli_writes_evidence_file(tmp_path: Path) -> None:
     evidence = json.loads(output_path.read_text())
     assert evidence["services"]["failed"] == ["neura-share"]
     assert "targetUrl" not in output_path.read_text()
+
+
+def test_cli_accepts_commit_status_api_payload(tmp_path: Path) -> None:
+    checks_path = tmp_path / "commit-status.json"
+    output_path = tmp_path / "deployment-status-evidence.json"
+    checks_path.write_text(json.dumps(_commit_status_payload()))
+
+    result = exporter.main(
+        [
+            "--checks-json",
+            str(checks_path),
+            "--output",
+            str(output_path),
+        ]
+    )
+
+    assert result == 0
+    evidence_text = output_path.read_text()
+    evidence = json.loads(evidence_text)
+    assert evidence["services"]["ready"] == ["neura-api", "neura-frontend", "neura-worker"]
+    assert evidence["services"]["failed"] == ["neura-share"]
+    assert "target_url" not in evidence_text
+    assert "description" not in evidence_text
 
 
 def test_cli_includes_sanitized_watch_pattern_check(tmp_path: Path) -> None:
