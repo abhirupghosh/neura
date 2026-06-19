@@ -410,7 +410,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "81da6545904a01fff289d801878277cd20858befc373fafc4a3256600f48990f",
+      "content_hash": "532e7560951779a08e02ed00e24ba8cc086ae0c2aee3bb7870849f16b4ec9563",
       "doc_id": "architecture.deployment",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3195,7 +3195,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "961795609e4f8ee220079d838763d4263046271c8127c4916cbeb05c9d2d5295",
+      "content_hash": "a52268a60c79b1f137b21b31298c1775ba9f5b7820eeac2b81db65d4546c3170",
       "doc_id": "runbooks.production-deploy",
       "embedding_coverage": {
         "expected_chunks": 1,

@@ -9,7 +9,7 @@
 # optional case of splitting it back out into its own service.
 
 [build]
-builder = "dockerfile"
+builder = "DOCKERFILE"
 # dockerfilePath intentionally omitted: Railway resolves it via per-service
 # settings instead. neura-api / neura-worker have dockerfilePath="Dockerfile"
 # (root python Dockerfile); neura-frontend has dockerfilePath="frontend/Dockerfile".
@@ -25,5 +25,5 @@ healthcheckPath = "/health"
 # the first deploy of every fresh preview env fail (build OK, /health
 # never reachable in time) — see NEURA-644 PR #242.
 healthcheckTimeout = 300
-restartPolicyType = "on_failure"
+restartPolicyType = "ON_FAILURE"
 restartPolicyMaxRetries = 5

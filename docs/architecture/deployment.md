@@ -95,8 +95,8 @@ the app boots. Per [ADR-0013][adr13] (and detailed in
 
 | Component | Source | Purpose |
 |---|---|---|
-| `railway.toml` | [`railway.toml`][railway] | Shared config for `neura-api`/`neura-worker`/`neura-frontend`. Build = `dockerfile`. Deploy: `healthcheckPath=/health`, `healthcheckTimeout=300`, `restartPolicyType=on_failure`, `restartPolicyMaxRetries=5`. |
-| `railway.worker.toml` | [`railway.worker.toml`][workercfg] | Config for the `neura-sales-worker` service (GTM Temporal worker). Build = `dockerfile` (root); start command runs the Temporal worker; no Alembic; no healthcheck. |
+| `railway.toml` | [`railway.toml`][railway] | Shared config for `neura-api`/`neura-worker`/`neura-frontend`. Build = `DOCKERFILE`. Deploy: `healthcheckPath=/health`, `healthcheckTimeout=300`, `restartPolicyType=ON_FAILURE`, `restartPolicyMaxRetries=5`. |
+| `railway.worker.toml` | [`railway.worker.toml`][workercfg] | Config for the `neura-sales-worker` service (GTM Temporal worker). Build = `DOCKERFILE` (root); start command runs the Temporal worker; no Alembic; no healthcheck. |
 | Python Dockerfile | [`Dockerfile`][dockerfile] | Python 3.12-slim, uv-driven dependency install, `neura` non-root user (uid 1000), gosu installed for the entrypoint privilege drop. |
 | `docker-entrypoint.sh` | [`scripts/docker-entrypoint.sh`][entrypoint] | Runs as root: chown the Railway volume mount to `neura:neura`, then `gosu neura` to drop privileges and `exec` the CMD. |
 | `deploy-production.sh` | [`scripts/deploy-production.sh`][deploy] | Pre-boot: `alembic upgrade head` against `DATABASE_URL`. |
@@ -166,8 +166,8 @@ Service marked healthy; traffic routed.
    The custom lifespan in [`main.py`][main] runs every legacy
    `on_event("startup")` handler before yielding (NEURA-539).
 7. **Health gate** — Railway probes `/health` every few seconds; up to
-   60s for the first probe to pass.
-8. **Steady state** — Restart policy: `on_failure`, max 5 retries.
+   300s for the first probe to pass.
+8. **Steady state** — Restart policy: `ON_FAILURE`, max 5 retries.
 
 ## Failure modes
 
@@ -233,7 +233,7 @@ long-lived Railway service: `neura-sales-worker`.
 | Entrypoint | [`docker-entrypoint.sh`][entrypoint] — same gosu privilege-drop; runs as `neura` |
 | Migrations | **None.** The start command bypasses the Dockerfile CMD's `alembic upgrade head`; `neura-api` owns migrations. |
 | Healthcheck | **None.** A Temporal poller has no HTTP surface; Railway marks it healthy while the process runs. |
-| Restart policy | `on_failure`, max 5 retries — a bad/missing Temporal config crash-loops visibly instead of idling. |
+| Restart policy | `ON_FAILURE`, high retry cap — a bad/missing Temporal config crash-loops visibly instead of idling, while transient Temporal outages do not permanently park the poller. |
 | `NEURA_SKIP_DB_LIFESPAN` | Not applicable — the worker is not uvicorn and never runs the FastAPI lifespan. |
 
 ### Environment (Infisical → Railway, `prod`)

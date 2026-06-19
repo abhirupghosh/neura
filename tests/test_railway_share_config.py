@@ -1,17 +1,28 @@
-"""Regression tests for the Railway config-as-code file used by neura-share."""
+"""Regression tests for Railway config-as-code files."""
 
 from __future__ import annotations
 
 import tomllib
 from pathlib import Path
 
+_VALID_BUILDERS = {"NIXPACKS", "DOCKERFILE", "RAILPACK", "HEROKU", "PAKETO"}
+_VALID_RESTART_POLICIES = {"ON_FAILURE", "ALWAYS", "NEVER"}
 
-def _share_config() -> dict:
-    return tomllib.loads(Path("railway.share.toml").read_text())
+
+def _config(path: str) -> dict:
+    return tomllib.loads(Path(path).read_text())
+
+
+def test_railway_configs_use_schema_enum_values() -> None:
+    for path in ("railway.toml", "railway.worker.toml", "railway.share.toml"):
+        config = _config(path)
+
+        assert config["build"]["builder"] in _VALID_BUILDERS
+        assert config["deploy"]["restartPolicyType"] in _VALID_RESTART_POLICIES
 
 
 def test_share_railway_config_uses_share_app_start_command() -> None:
-    config = _share_config()
+    config = _config("railway.share.toml")
 
     assert config["build"]["builder"] == "DOCKERFILE"
     assert config["build"]["dockerfilePath"] == "Dockerfile"
@@ -21,7 +32,7 @@ def test_share_railway_config_uses_share_app_start_command() -> None:
 
 
 def test_share_railway_config_limits_watch_patterns() -> None:
-    config = _share_config()
+    config = _config("railway.share.toml")
     watch_patterns = set(config["build"]["watchPatterns"])
 
     assert "src/neura/share/**" in watch_patterns
