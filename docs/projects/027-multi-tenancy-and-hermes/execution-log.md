@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-06-15'
-last_updated: '2026-06-16'
+last_updated: '2026-06-18'
 last_reviewed_at: null
 review_due_at: '2026-06-22'
 review_cadence: 7d
@@ -62,6 +62,8 @@ Goal statement:
 | Time (UTC) | Actor | Status | Notes |
 |---|---|---|---|
 | 2026-06-15 | Main orchestrator | Complete | Discovery doc created: `docs/projects/027-multi-tenancy-and-hermes/discovery.md`. |
+| 2026-06-18 | Main orchestrator | Complete | Rebased PR `#289` branch `docs/multi-tenancy-hermes-discovery` onto current `origin/main` and force-with-lease pushed the branch. The rebase introduced an Alembic multiple-head conflict with the new sales branch head; commit `34cea7fa` added a no-op merge migration, and commit `da1a0582` shortened that revision id to fit Alembic's `varchar(32)` version column. GitHub Docs, Lint, Test, Frontend Accessibility, Mobile E2E, and GitNexus Impact Analysis are green at `da1a0582`; Docker Build remains skipped by workflow. |
+| 2026-06-18 | Main orchestrator | Active | Remaining PR `#289` integration gate is external Railway deployment status, not GitHub Actions: Railway status contexts report failure for `neura-api`, `neura-share`, and `neura-worker`, while `neura-frontend` reports success with no deployment needed. `gh` exposes only the Railway target URLs and "Deployment failed" status text; this VM has no Railway CLI, no `RAILWAY_API_TOKEN`/`RAILWAY_TOKEN`, and no local `GH_TOKEN`/`HARNESS_REPO_TOKEN`, so the exact Railway log error still requires Railway project access. Local evidence points away from an application import failure: `from neura.main import app` passed with `NEURA_SKIP_DB_LIFESPAN=1`, worker imports passed, `python -m compileall -q src/neura` passed, and GitHub CI's Postgres-backed Test job passed. |
 | 2026-06-16 | Main orchestrator | Complete | Added `docs/projects/027-multi-tenancy-and-hermes/decision-readiness.md` to centralize the two remaining human approvals for schedule adoption and memory data residency. Rawls' initial metadata-only wording finding was fixed, follow-up review passed, docs checks passed, staged GitNexus detect was LOW with 0 affected processes, and PR `#289` GitHub CI plus Railway checks are green at `e4cddedf`; Docker Build remains skipped by workflow. |
 | 2026-06-16 | Main orchestrator | Complete | PR `#289` is now ready for human review: it is non-draft, merge-clean, branch-synced, and GitHub/Railway checks are green with Docker Build skipped by workflow. Final readiness review by Mendel the 2nd found no blocking issues; the broader rollout remains gated on production feature flags, Infisical/Railway credential sync, operator preflight evidence, schedule adoption/handoff action, and the explicit transcript/action-item data-model decision. |
 | 2026-06-16 | Main orchestrator | Complete | Performed a read-only PR deployment probe after the ready-for-review state. The deployed PR API health endpoint returned `200` with `{"status":"ok"}`, and unauthenticated `GET /api/knowledge/status` returned `401` with `{"detail":"Invalid or missing API token"}` instead of exposing knowledge metadata. The authenticated activation preflight could not run from this VM because `NEURA_ADMIN_TOKEN`, `NEURA_USER_TOKEN`, and `API_AUTH_TOKEN` are not present in the shell environment; production rollout evidence still requires an operator token and the runbook preflight. |
