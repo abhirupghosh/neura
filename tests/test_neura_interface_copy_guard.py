@@ -17,8 +17,7 @@ EXPECTED_BACKEND_SANITIZER_MATCHES = sorted(
         ),
         (
             "src/neura/intelligence/memory_query.py: "
-            '_PROVIDER_COPY_RE = re.compile(r"(?i)\\b'
-            '(?:hermes|gbrain|company[-_ ]brain)\\b")'
+            'r"(?:mcp[-_]+)*(?:hermes|gbrain|company[-_ ]brain)(?:[-_]+mcp)*"'
         ),
         (
             "src/neura/intelligence/reasoning_activity.py: "

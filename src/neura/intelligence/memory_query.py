@@ -497,14 +497,7 @@ def _citation_source_or_default(value: Any, *, default: str) -> str:
         return default
 
     normalized = source.lower().replace("_", "-")
-    collapsed = re.sub(r"[^a-z0-9]+", "", normalized)
-    if (
-        "hermes" in collapsed
-        or "gbrain" in collapsed
-        or "companybrain" in collapsed
-        or normalized.startswith("mcp-")
-        or "-mcp" in normalized
-    ):
+    if normalized.startswith("mcp-") or "-mcp" in normalized:
         return default
 
     known_sources = (
