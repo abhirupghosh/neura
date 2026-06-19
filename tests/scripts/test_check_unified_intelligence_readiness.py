@@ -1856,6 +1856,162 @@ def test_deployment_status_requirement_accepts_required_share_service(
     assert result.detail == "deployment status evidence is ready"
 
 
+def test_deployment_status_requirement_accepts_sanitized_share_watch_pattern_check(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "deployment-status.json",
+        _deployment_status_evidence_payload(
+            ready=["neura-api", "neura-worker", "neura-frontend", "neura-share"],
+            share_service={
+                "config_as_code_path_verified": True,
+                "watch_patterns_verified": True,
+                "docs_only_noop_verified": True,
+                "watch_pattern_check": {
+                    "changed_file_count": 11,
+                    "matched_file_count": 0,
+                    "should_deploy": False,
+                    "matched_paths_excluded": True,
+                    "unmatched_paths_excluded": True,
+                },
+            },
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            deployment_status_evidence_path=str(evidence_path),
+            required_deployment_services={"neura-share"},
+        )
+
+    result = next(result for result in report.results if result.key == "deployment_status")
+    assert report.ok is True
+    assert result.outcome == "pass"
+
+
+def test_deployment_status_requirement_rejects_raw_share_watch_pattern_report(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "deployment-status.json",
+        _deployment_status_evidence_payload(
+            ready=["neura-api", "neura-worker", "neura-frontend", "neura-share"],
+            share_service={
+                "config_as_code_path_verified": True,
+                "watch_patterns_verified": True,
+                "docs_only_noop_verified": True,
+                "watch_pattern_check": {
+                    "changed_file_count": 1,
+                    "matched": [{"path": "src/neura/share/app.py"}],
+                    "should_deploy": True,
+                },
+            },
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            deployment_status_evidence_path=str(evidence_path),
+            required_deployment_services={"neura-share"},
+        )
+
+    result = next(result for result in report.results if result.key == "deployment_status")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert (
+        result.detail
+        == "deployment status evidence contains unsupported share watch-pattern fields"
+    )
+
+
+def test_deployment_status_requirement_rejects_inconsistent_share_watch_pattern_check(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "deployment-status.json",
+        _deployment_status_evidence_payload(
+            ready=["neura-api", "neura-worker", "neura-frontend", "neura-share"],
+            share_service={
+                "config_as_code_path_verified": True,
+                "watch_patterns_verified": True,
+                "docs_only_noop_verified": True,
+                "watch_pattern_check": {
+                    "changed_file_count": 1,
+                    "matched_file_count": 1,
+                    "should_deploy": False,
+                    "matched_paths_excluded": True,
+                    "unmatched_paths_excluded": True,
+                },
+            },
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            deployment_status_evidence_path=str(evidence_path),
+            required_deployment_services={"neura-share"},
+        )
+
+    result = next(result for result in report.results if result.key == "deployment_status")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "deployment status evidence has inconsistent share watch-pattern check"
+
+
+def test_deployment_status_requirement_rejects_impossible_share_watch_pattern_counts(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "deployment-status.json",
+        _deployment_status_evidence_payload(
+            ready=["neura-api", "neura-worker", "neura-frontend", "neura-share"],
+            share_service={
+                "config_as_code_path_verified": True,
+                "watch_patterns_verified": True,
+                "docs_only_noop_verified": True,
+                "watch_pattern_check": {
+                    "changed_file_count": 1,
+                    "matched_file_count": 2,
+                    "should_deploy": True,
+                    "matched_paths_excluded": True,
+                    "unmatched_paths_excluded": True,
+                },
+            },
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            deployment_status_evidence_path=str(evidence_path),
+            required_deployment_services={"neura-share"},
+        )
+
+    result = next(result for result in report.results if result.key == "deployment_status")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "deployment status evidence has inconsistent share watch-pattern check"
+
+
 def test_deployment_status_requirement_requires_share_config_evidence(
     tmp_path: Path,
 ) -> None:

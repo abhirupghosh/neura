@@ -71,6 +71,24 @@ def _rollup_payload() -> dict[str, object]:
     }
 
 
+def _watch_pattern_payload() -> dict[str, object]:
+    return {
+        "changed_file_count": 2,
+        "config": {
+            "path": "railway.share.toml",
+            "watch_pattern_count": 13,
+        },
+        "matched": [
+            {
+                "path": "src/neura/share/app.py",
+                "pattern": "src/neura/share/**",
+            }
+        ],
+        "should_deploy": True,
+        "unmatched": ["docs/runbooks/unified-intelligence-activation.md"],
+    }
+
+
 def test_builds_metadata_only_deployment_status_evidence() -> None:
     evidence = exporter.build_deployment_status_evidence(_rollup_payload())
 
@@ -172,6 +190,51 @@ def test_exported_evidence_is_accepted_by_readiness_checker() -> None:
     )
 
 
+def test_can_include_sanitized_share_watch_pattern_check() -> None:
+    evidence = exporter.build_deployment_status_evidence(
+        _rollup_payload(),
+        share_config_as_code_path_verified=True,
+        share_watch_patterns_verified=True,
+        share_docs_only_noop_verified=True,
+        share_watch_pattern_check=_watch_pattern_payload(),
+    )
+
+    assert evidence["share_service"]["watch_pattern_check"] == {
+        "changed_file_count": 2,
+        "matched_file_count": 1,
+        "should_deploy": True,
+        "matched_paths_excluded": True,
+        "unmatched_paths_excluded": True,
+    }
+    serialized = json.dumps(evidence)
+    assert "src/neura/share/app.py" not in serialized
+    assert "docs/runbooks/unified-intelligence-activation.md" not in serialized
+    assert "railway.share.toml" not in serialized
+
+
+def test_rejects_impossible_share_watch_pattern_counts() -> None:
+    malformed_watch_check = {
+        "changed_file_count": 1,
+        "matched_file_count": 2,
+        "should_deploy": True,
+        "matched_paths_excluded": True,
+        "unmatched_paths_excluded": True,
+    }
+
+    try:
+        exporter.build_deployment_status_evidence(
+            _rollup_payload(),
+            share_config_as_code_path_verified=True,
+            share_watch_pattern_check=malformed_watch_check,
+        )
+    except ValueError as exc:
+        message = str(exc)
+    else:  # pragma: no cover - defensive branch
+        raise AssertionError("expected impossible watch-pattern counts to fail")
+
+    assert message == "watch-pattern input has inconsistent counts"
+
+
 def test_cli_writes_evidence_file(tmp_path: Path) -> None:
     checks_path = tmp_path / "checks.json"
     output_path = tmp_path / "deployment-status-evidence.json"
@@ -190,3 +253,29 @@ def test_cli_writes_evidence_file(tmp_path: Path) -> None:
     evidence = json.loads(output_path.read_text())
     assert evidence["services"]["failed"] == ["neura-share"]
     assert "targetUrl" not in output_path.read_text()
+
+
+def test_cli_includes_sanitized_watch_pattern_check(tmp_path: Path) -> None:
+    checks_path = tmp_path / "checks.json"
+    watch_path = tmp_path / "watch.json"
+    output_path = tmp_path / "deployment-status-evidence.json"
+    checks_path.write_text(json.dumps(_rollup_payload()))
+    watch_path.write_text(json.dumps(_watch_pattern_payload()))
+
+    result = exporter.main(
+        [
+            "--checks-json",
+            str(checks_path),
+            "--share-watch-pattern-json",
+            str(watch_path),
+            "--output",
+            str(output_path),
+        ]
+    )
+
+    assert result == 0
+    evidence_text = output_path.read_text()
+    evidence = json.loads(evidence_text)
+    assert evidence["share_service"]["watch_pattern_check"]["matched_file_count"] == 1
+    assert "src/neura/share/app.py" not in evidence_text
+    assert "docs/runbooks/unified-intelligence-activation.md" not in evidence_text

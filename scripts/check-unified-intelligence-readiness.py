@@ -162,10 +162,20 @@ _DEPLOYMENT_STATUS_EVIDENCE_KEYS = {
         {
             "config_as_code_path_verified",
             "docs_only_noop_verified",
+            "watch_pattern_check",
             "watch_patterns_verified",
         }
     ),
 }
+_DEPLOYMENT_STATUS_WATCH_PATTERN_CHECK_KEYS = frozenset(
+    {
+        "changed_file_count",
+        "matched_file_count",
+        "matched_paths_excluded",
+        "should_deploy",
+        "unmatched_paths_excluded",
+    }
+)
 _SOURCE_REFRESH_RESULT_EVIDENCE_KEYS = {
     "content_boundary": frozenset(
         {
@@ -1559,6 +1569,11 @@ def _deployment_status_evidence_gap(
             return "deployment status evidence is missing share_service.watch_patterns_verified"
         if share_service.get("docs_only_noop_verified") is not True:
             return "deployment status evidence is missing share_service.docs_only_noop_verified"
+        watch_pattern_gap = _deployment_status_watch_pattern_check_gap(
+            share_service.get("watch_pattern_check")
+        )
+        if watch_pattern_gap is not None:
+            return watch_pattern_gap
 
     content_boundary = evidence.get("content_boundary")
     if not isinstance(content_boundary, dict):
@@ -1569,6 +1584,36 @@ def _deployment_status_evidence_gap(
         return "deployment status evidence is missing content_boundary.deployment_urls_excluded"
     if content_boundary.get("secret_values_excluded") is not True:
         return "deployment status evidence is missing content_boundary.secret_values_excluded"
+    return None
+
+
+def _deployment_status_watch_pattern_check_gap(evidence: Any) -> str | None:
+    if evidence is None:
+        return None
+    if not isinstance(evidence, dict):
+        return "deployment status evidence has invalid share watch-pattern check"
+    if set(str(key) for key in evidence) - _DEPLOYMENT_STATUS_WATCH_PATTERN_CHECK_KEYS:
+        return "deployment status evidence contains unsupported share watch-pattern fields"
+
+    changed_file_count = evidence.get("changed_file_count")
+    if type(changed_file_count) is not int or changed_file_count < 0:
+        return "deployment status evidence has invalid share watch-pattern changed file count"
+    matched_file_count = evidence.get("matched_file_count")
+    if type(matched_file_count) is not int or matched_file_count < 0:
+        return "deployment status evidence has invalid share watch-pattern matched file count"
+    if matched_file_count > changed_file_count:
+        return "deployment status evidence has inconsistent share watch-pattern check"
+    should_deploy = evidence.get("should_deploy")
+    if not isinstance(should_deploy, bool):
+        return "deployment status evidence has invalid share watch-pattern deploy flag"
+    if evidence.get("matched_paths_excluded") is not True:
+        return "deployment status evidence is missing share watch-pattern matched_paths_excluded"
+    if evidence.get("unmatched_paths_excluded") is not True:
+        return "deployment status evidence is missing share watch-pattern unmatched_paths_excluded"
+    if should_deploy and matched_file_count == 0:
+        return "deployment status evidence has inconsistent share watch-pattern check"
+    if not should_deploy and matched_file_count != 0:
+        return "deployment status evidence has inconsistent share watch-pattern check"
     return None
 
 

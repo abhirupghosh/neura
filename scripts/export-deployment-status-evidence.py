@@ -20,6 +20,15 @@ _ALLOWED_SERVICES = frozenset(
 )
 _READY_STATES = frozenset({"SUCCESS", "PASS"})
 _FAILED_STATES = frozenset({"FAILURE", "ERROR", "FAIL", "FAILED"})
+_WATCH_PATTERN_CHECK_KEYS = frozenset(
+    {
+        "changed_file_count",
+        "matched_file_count",
+        "matched_paths_excluded",
+        "should_deploy",
+        "unmatched_paths_excluded",
+    }
+)
 
 
 def build_deployment_status_evidence(
@@ -28,6 +37,7 @@ def build_deployment_status_evidence(
     share_config_as_code_path_verified: bool = False,
     share_watch_patterns_verified: bool = False,
     share_docs_only_noop_verified: bool = False,
+    share_watch_pattern_check: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return deployment evidence without copying URLs, logs, or raw check output."""
 
@@ -65,6 +75,8 @@ def build_deployment_status_evidence(
         "watch_patterns_verified": share_watch_patterns_verified,
         "docs_only_noop_verified": share_docs_only_noop_verified,
     }
+    if share_watch_pattern_check is not None:
+        share_proof["watch_pattern_check"] = _watch_pattern_check(share_watch_pattern_check)
     if any(share_proof.values()):
         evidence["share_service"] = share_proof
     return evidence
@@ -107,14 +119,73 @@ def _state(item: Any) -> str:
     return value.strip().upper()
 
 
-def _read_json(path: str) -> Any:
+def _read_json(path: str, label: str = "status check input") -> Any:
     try:
         text = sys.stdin.read() if path == "-" else Path(path).read_text()
         return json.loads(text)
     except OSError as exc:
-        raise ValueError("could not read status check input") from exc
+        raise ValueError(f"could not read {label}") from exc
     except json.JSONDecodeError as exc:
-        raise ValueError("status check input is not valid JSON") from exc
+        raise ValueError(f"{label} is not valid JSON") from exc
+
+
+def _watch_pattern_check(payload: Any) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ValueError("watch-pattern input must be a JSON object")
+    if set(str(key) for key in payload) == _WATCH_PATTERN_CHECK_KEYS:
+        return _validated_sanitized_watch_pattern_check(payload)
+    changed_file_count = payload.get("changed_file_count")
+    if type(changed_file_count) is not int or changed_file_count < 0:
+        raise ValueError("watch-pattern input is missing changed_file_count")
+    matched = payload.get("matched")
+    if not isinstance(matched, list):
+        raise ValueError("watch-pattern input is missing matched")
+    should_deploy = payload.get("should_deploy")
+    if not isinstance(should_deploy, bool):
+        raise ValueError("watch-pattern input is missing should_deploy")
+    matched_file_count = len(matched)
+    if matched_file_count > changed_file_count:
+        raise ValueError("watch-pattern input has inconsistent counts")
+    if should_deploy and matched_file_count == 0:
+        raise ValueError("watch-pattern input has inconsistent counts")
+    if not should_deploy and matched_file_count != 0:
+        raise ValueError("watch-pattern input has inconsistent counts")
+    return {
+        "changed_file_count": changed_file_count,
+        "matched_file_count": matched_file_count,
+        "should_deploy": should_deploy,
+        "matched_paths_excluded": True,
+        "unmatched_paths_excluded": True,
+    }
+
+
+def _validated_sanitized_watch_pattern_check(payload: dict[str, Any]) -> dict[str, Any]:
+    changed_file_count = payload.get("changed_file_count")
+    if type(changed_file_count) is not int or changed_file_count < 0:
+        raise ValueError("watch-pattern input is missing changed_file_count")
+    matched_file_count = payload.get("matched_file_count")
+    if type(matched_file_count) is not int or matched_file_count < 0:
+        raise ValueError("watch-pattern input is missing matched_file_count")
+    should_deploy = payload.get("should_deploy")
+    if not isinstance(should_deploy, bool):
+        raise ValueError("watch-pattern input is missing should_deploy")
+    if matched_file_count > changed_file_count:
+        raise ValueError("watch-pattern input has inconsistent counts")
+    if should_deploy and matched_file_count == 0:
+        raise ValueError("watch-pattern input has inconsistent counts")
+    if not should_deploy and matched_file_count != 0:
+        raise ValueError("watch-pattern input has inconsistent counts")
+    if payload.get("matched_paths_excluded") is not True:
+        raise ValueError("watch-pattern input is missing matched_paths_excluded")
+    if payload.get("unmatched_paths_excluded") is not True:
+        raise ValueError("watch-pattern input is missing unmatched_paths_excluded")
+    return {
+        "changed_file_count": changed_file_count,
+        "matched_file_count": matched_file_count,
+        "should_deploy": should_deploy,
+        "matched_paths_excluded": True,
+        "unmatched_paths_excluded": True,
+    }
 
 
 def _write_json(path: str | None, payload: Any) -> None:
@@ -155,6 +226,13 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Record that a docs-only push left neura-share as no-op.",
     )
+    parser.add_argument(
+        "--share-watch-pattern-json",
+        help=(
+            "Path to check-railway-watch-patterns.py JSON output. The exporter "
+            "records counts and booleans only, not changed paths."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -162,11 +240,17 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     try:
         payload = _read_json(args.checks_json)
+        share_watch_pattern_check = (
+            _watch_pattern_check(_read_json(args.share_watch_pattern_json, "watch-pattern input"))
+            if args.share_watch_pattern_json
+            else None
+        )
         evidence = build_deployment_status_evidence(
             payload,
             share_config_as_code_path_verified=args.share_config_as_code_path_verified,
             share_watch_patterns_verified=args.share_watch_patterns_verified,
             share_docs_only_noop_verified=args.share_docs_only_noop_verified,
+            share_watch_pattern_check=share_watch_pattern_check,
         )
         _write_json(args.output, evidence)
     except ValueError as exc:

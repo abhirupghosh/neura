@@ -53,7 +53,14 @@ changelog:
 - date: '2026-06-19'
   author: codex
   change_type: updated
-  summary: Added Railway watch-pattern verification guidance for proving whether neura-share should deploy on a follow-up changeset.
+  summary: Added Railway watch-pattern verification guidance for docs-only no-op and share-service deploy changesets.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
+- date: '2026-06-19'
+  author: codex
+  change_type: updated
+  summary: Added sanitized share watch-pattern evidence to the deployment-status evidence packet.
   content_changed: true
   reviewers: []
   related_pr: '289'
@@ -645,7 +652,14 @@ Create `deployment-status-evidence.json` in the rollout evidence workspace, not 
   "share_service": {
     "config_as_code_path_verified": true,
     "watch_patterns_verified": true,
-    "docs_only_noop_verified": true
+    "docs_only_noop_verified": true,
+    "watch_pattern_check": {
+      "changed_file_count": 11,
+      "matched_file_count": 0,
+      "should_deploy": false,
+      "matched_paths_excluded": true,
+      "unmatched_paths_excluded": true
+    }
   },
   "content_boundary": {
     "logs_excluded": true,
@@ -671,7 +685,8 @@ gh pr view "$PR_NUMBER" --repo abhirupghosh/neura \
 ```
 
 To prove whether a follow-up changeset should have triggered `neura-share`
-according to the repo config-as-code watch patterns:
+according to the repo config-as-code watch patterns, use an expectation that
+matches the changed-file set. The example below is for a docs-only no-op proof:
 
 ```bash
 BASE_SHA="<base-sha>"
@@ -681,7 +696,27 @@ git diff --name-only "$BASE_SHA".."$HEAD_SHA" \
   | uv run python scripts/check-railway-watch-patterns.py \
       --config railway.share.toml \
       --changed-files - \
-      --expect-no-deploy
+      --expect-no-deploy \
+      > share-watch-pattern-raw-report.json
+```
+
+For a full PR diff or a changeset that includes share-service paths, replace
+`--expect-no-deploy` with `--expect-deploy` or omit the expectation flag. In
+that case, a failed Railway status is a service deployment failure to inspect
+with Railway logs, not watch-pattern drift by itself.
+
+The watch-pattern report may include matched repo-relative paths when
+`should_deploy` is `true`. Do not attach that raw file to the rollout packet.
+Instead, pass it through the deployment evidence exporter, which records only
+counts and exclusion booleans:
+
+```bash
+gh pr view "$PR_NUMBER" --repo abhirupghosh/neura \
+      --json statusCheckRollup \
+  | uv run python scripts/export-deployment-status-evidence.py \
+      --checks-json - \
+      --share-watch-pattern-json share-watch-pattern-raw-report.json \
+      --output deployment-status-evidence.json
 ```
 
 If that command reports `should_deploy: false` while Railway still deploys or
