@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-06-16'
-last_updated: '2026-06-16'
+last_updated: '2026-06-19'
 last_reviewed_at: '2026-06-16'
 review_due_at: '2026-07-16'
 review_cadence: 30d
@@ -127,6 +127,13 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: '289'
+- date: '2026-06-19'
+  author: codex
+  change_type: updated
+  summary: Added a machine-checkable deployment-status evidence gate for Railway service readiness without copying deployment URLs or logs.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 - date: '2026-06-16'
   author: codex
   change_type: updated
@@ -213,7 +220,7 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
 <p>The <code>schedule_adoption_complete</code> check is read-only and passes only after the schedules endpoint reports zero remaining adoption candidates. It does not adopt, hand off, or run schedules.</p>
 <h2 id="evidence">Activation Evidence</h2>
 <p>Create one activation evidence packet per production rollout window. Store safe rollout metadata in the project tracker or deployment record, not in Slack. Do not copy secrets, provider payloads, local paths, raw source content, raw automation ids, raw run ids, or credentials.</p>
-<p>Record the PR and deployment commit, Railway service deployment ids, CI state, feature flag states, Infisical/Railway sync timestamp, production migration status, read-only preflight JSON output, admin Slack verification, non-admin denial, source-refresh readiness, schedule adoption evidence, handoff evidence, credential-sync evidence, data-residency evidence, and rollback evidence when applicable. The JSON preflight includes <code>schedule_adoption_complete</code>, <code>credential_sync</code>, and <code>data_residency</code> activation gates. The <code>credential_sync</code> and <code>data_residency</code> gates require metadata-only local evidence files. If the safety scan finds blocked metadata in a payload, the report records generic failure detail instead of echoing the endpoint-provided detail.</p>
+<p>Record the PR and deployment commit, Railway service deployment ids, CI state, feature flag states, Infisical/Railway sync timestamp, production migration status, read-only preflight JSON output, admin Slack verification, non-admin denial, source-refresh readiness, schedule adoption evidence, handoff evidence, credential-sync evidence, deployment-status evidence, data-residency evidence, and rollback evidence when applicable. The JSON preflight includes <code>schedule_adoption_complete</code>, <code>credential_sync</code>, <code>deployment_status</code>, <code>source_refresh_results</code>, and <code>data_residency</code> activation gates. The <code>credential_sync</code>, <code>deployment_status</code>, <code>source_refresh_results</code>, and <code>data_residency</code> gates require metadata-only local evidence files. If the safety scan finds blocked metadata in a payload, the report records generic failure detail instead of echoing the endpoint-provided detail.</p>
 <p>The approved baseline is: adoption candidates migrate into Neura-owned automation rows only after explicit admin action; adopted schedule rows remain paused and non-runnable until handoff validates exactly one target; large files and artifacts may reside in Neura-hosted S3; structured records, metadata, indexes, citations, audit state, and smaller normalized content may reside in Neura databases; secrets remain encrypted, provenance remains attached, retention policy applies, and product surfaces remain provider-neutral.</p>
 <pre><code>{
   "artifact_storage": {
@@ -270,6 +277,27 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
     "timestamp_recorded": true,
     "operator_recorded": true
   },
+  "services": {
+    "ready": [
+      "neura-api",
+      "neura-worker",
+      "neura-frontend",
+      "neura-share"
+    ],
+    "failed": []
+  },
+  "content_boundary": {
+    "logs_excluded": true,
+    "deployment_urls_excluded": true,
+    "secret_values_excluded": true
+  }
+}</code></pre>
+<p>The deployment-status evidence file must use this exact shape. The <code>ready</code> list means the latest Railway check passed or was intentionally no-op because watched paths were not modified; the <code>failed</code> list must be empty for rollout. Required services are <code>neura-api</code>, <code>neura-worker</code>, and <code>neura-frontend</code>; add <code>--require-deployment-service neura-share</code> when the share service must be green. The file must not include deployment URLs, logs, secret names, secret values, local paths, provider payloads, or raw check output. Unsupported fields and unsupported service names are reported as generic schema failures, not echoed into the JSON report.</p>
+<pre><code>{
+  "record": {
+    "timestamp_recorded": true,
+    "operator_recorded": true
+  },
   "sources": {
     "completed": [
       "github",
@@ -309,6 +337,9 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
   --require-credential-sync \
   --require-credential-sync-service neura-share \
   --credential-sync-evidence credential-sync-evidence.json \
+  --require-deployment-status \
+  --require-deployment-service neura-share \
+  --deployment-status-evidence deployment-status-evidence.json \
   --require-data-residency \
   --data-residency-evidence data-residency-evidence.json \
   --require-source-refresh github \
@@ -330,7 +361,7 @@ NEURA_SCHEDULE_RECONCILIATION_ENABLED=true</code></pre>
 <pre><code>uv run neura docs index check --format json
 git diff --check
 node .gitnexus/run.cjs detect-changes --scope staged</code></pre>
-<p>Production verification includes green Railway services, passing PR checks, working admin Slack commands, non-admin denial, metadata-only activity, no unavailable metadata on required endpoints, and no secrets, local paths, raw ids, or implementation names in product surfaces. Run <code>uv run python scripts/check-unified-intelligence-readiness.py</code> after each rollout phase; by default it checks status, sources, materialized knowledge inventory, activity, review queue, conversations, reasoning, and briefs. Add <code>--require schedules</code>, <code>--require memory-credentials</code>, <code>--require-schedule-adoption-complete</code>, <code>--require-credential-sync</code>, <code>--credential-sync-evidence credential-sync-evidence.json</code>, <code>--require-data-residency</code>, <code>--data-residency-evidence data-residency-evidence.json</code>, <code>--require-source-refresh &lt;source&gt;</code>, <code>--require-source-refresh-result &lt;source&gt;</code>, and <code>--source-refresh-result-evidence source-refresh-results-evidence.json</code> checks once those controls are enabled.</p>
+<p>Production verification includes green Railway services, passing PR checks, working admin Slack commands, non-admin denial, metadata-only activity, no unavailable metadata on required endpoints, and no secrets, local paths, raw ids, or implementation names in product surfaces. Run <code>uv run python scripts/check-unified-intelligence-readiness.py</code> after each rollout phase; by default it checks status, sources, materialized knowledge inventory, activity, review queue, conversations, reasoning, and briefs. Add <code>--require schedules</code>, <code>--require memory-credentials</code>, <code>--require-schedule-adoption-complete</code>, <code>--require-credential-sync</code>, <code>--credential-sync-evidence credential-sync-evidence.json</code>, <code>--require-deployment-status</code>, <code>--require-deployment-service neura-share</code>, <code>--deployment-status-evidence deployment-status-evidence.json</code>, <code>--require-data-residency</code>, <code>--data-residency-evidence data-residency-evidence.json</code>, <code>--require-source-refresh &lt;source&gt;</code>, <code>--require-source-refresh-result &lt;source&gt;</code>, and <code>--source-refresh-result-evidence source-refresh-results-evidence.json</code> checks once those controls are enabled.</p>
 <h2 id="rollback">Rollback</h2>
 <p>Disable write paths first, then memory runtime behavior, then read-only surfaces only if needed.</p>
 <pre><code>NEURA_SCHEDULE_HANDOFF_ENABLED=false

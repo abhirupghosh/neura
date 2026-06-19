@@ -146,6 +146,19 @@ _CREDENTIAL_SYNC_EVIDENCE_KEYS = {
     "sync": frozenset({"apply", "dry_run"}),
     "targets": frozenset({"services"}),
 }
+_DEPLOYMENT_STATUS_ALLOWED_SERVICES = _CREDENTIAL_SYNC_ALLOWED_SERVICES
+_DEPLOYMENT_STATUS_REQUIRED_SERVICES = frozenset({"neura-api", "neura-frontend", "neura-worker"})
+_DEPLOYMENT_STATUS_EVIDENCE_KEYS = {
+    "content_boundary": frozenset(
+        {
+            "deployment_urls_excluded",
+            "logs_excluded",
+            "secret_values_excluded",
+        }
+    ),
+    "record": frozenset({"operator_recorded", "timestamp_recorded"}),
+    "services": frozenset({"failed", "ready"}),
+}
 _SOURCE_REFRESH_RESULT_EVIDENCE_KEYS = {
     "content_boundary": frozenset(
         {
@@ -390,6 +403,9 @@ def run_readiness_checks(
     require_credential_sync: bool = False,
     credential_sync_evidence_path: str | None = None,
     required_credential_sync_services: set[str] | None = None,
+    require_deployment_status: bool = False,
+    deployment_status_evidence_path: str | None = None,
+    required_deployment_services: set[str] | None = None,
 ) -> ReadinessReport:
     """Run all read-only activation checks and return a secrets-free report."""
 
@@ -401,6 +417,7 @@ def run_readiness_checks(
         required_source_refresh_results or set()
     )
     required_credential_services = required_credential_sync_services or set()
+    required_deploy_services = required_deployment_services or set()
     activation_requirements: set[str] = set()
     results = [
         _check_endpoint(
@@ -436,6 +453,14 @@ def run_readiness_checks(
             _check_credential_sync_ready(
                 credential_sync_evidence_path,
                 required_services=required_credential_services,
+            )
+        )
+    if require_deployment_status or required_deploy_services:
+        activation_requirements.add("deployment_status")
+        results.append(
+            _check_deployment_status_ready(
+                deployment_status_evidence_path,
+                required_services=required_deploy_services,
             )
         )
     required_checks = sorted(
@@ -1107,6 +1132,47 @@ def _check_credential_sync_ready(
     )
 
 
+def _check_deployment_status_ready(
+    evidence_path: str | None,
+    *,
+    required_services: set[str] | None = None,
+) -> EndpointResult:
+    """Verify operator evidence that required Railway services are deployment-ready."""
+
+    evidence = _load_deployment_status_evidence(evidence_path)
+    if isinstance(evidence, EndpointResult):
+        return evidence
+    evidence_gap = _deployment_status_evidence_gap(
+        evidence,
+        required_services=required_services or set(),
+    )
+    if evidence_gap is not None:
+        return _activation_result(
+            key="deployment_status",
+            path="operator_evidence#deployment_status",
+            status_code=None,
+            outcome="fail",
+            detail=evidence_gap,
+        )
+    findings = scan_payload_for_unsafe_metadata(evidence)
+    if findings:
+        return _activation_result(
+            key="deployment_status",
+            path="operator_evidence#deployment_status",
+            status_code=None,
+            outcome="fail",
+            detail="deployment status evidence failed metadata safety scan",
+            findings=findings,
+        )
+    return _activation_result(
+        key="deployment_status",
+        path="operator_evidence#deployment_status",
+        status_code=None,
+        outcome="pass",
+        detail="deployment status evidence is ready",
+    )
+
+
 def _check_source_refresh_results_ready(
     evidence_path: str | None,
     *,
@@ -1262,6 +1328,36 @@ def _load_credential_sync_evidence(evidence_path: str | None) -> Any | EndpointR
         )
 
 
+def _load_deployment_status_evidence(evidence_path: str | None) -> Any | EndpointResult:
+    if evidence_path is None:
+        return _activation_result(
+            key="deployment_status",
+            path="operator_evidence#deployment_status",
+            status_code=None,
+            outcome="fail",
+            detail="deployment status evidence file is required",
+        )
+    try:
+        with Path(evidence_path).open(encoding="utf-8") as handle:
+            return json.load(handle)
+    except OSError:
+        return _activation_result(
+            key="deployment_status",
+            path="operator_evidence#deployment_status",
+            status_code=None,
+            outcome="fail",
+            detail="deployment status evidence file is unavailable",
+        )
+    except ValueError:
+        return _activation_result(
+            key="deployment_status",
+            path="operator_evidence#deployment_status",
+            status_code=None,
+            outcome="fail",
+            detail="deployment status evidence JSON is invalid",
+        )
+
+
 def _load_source_refresh_result_evidence(evidence_path: str | None) -> Any | EndpointResult:
     if evidence_path is None:
         return _activation_result(
@@ -1401,6 +1497,58 @@ def _credential_sync_evidence_gap(
     return None
 
 
+def _deployment_status_evidence_gap(
+    evidence: Any,
+    *,
+    required_services: set[str] | None = None,
+) -> str | None:
+    if not isinstance(evidence, dict):
+        return "deployment status evidence must be a JSON object"
+    unexpected_key = _unexpected_evidence_key(evidence, _DEPLOYMENT_STATUS_EVIDENCE_KEYS)
+    if unexpected_key is not None:
+        return "deployment status evidence contains unsupported fields"
+
+    record = evidence.get("record")
+    if not isinstance(record, dict):
+        return "deployment status evidence is missing record"
+    if record.get("timestamp_recorded") is not True:
+        return "deployment status evidence is missing record.timestamp_recorded"
+    if record.get("operator_recorded") is not True:
+        return "deployment status evidence is missing record.operator_recorded"
+
+    services = evidence.get("services")
+    if not isinstance(services, dict):
+        return "deployment status evidence is missing services"
+    ready_services = _deployment_status_service_set(services.get("ready"))
+    if isinstance(ready_services, str):
+        return ready_services
+    failed_services = _deployment_status_service_set(services.get("failed"))
+    if isinstance(failed_services, str):
+        return failed_services
+    if ready_services & failed_services:
+        return "deployment status evidence has conflicting service statuses"
+    if failed_services:
+        return "deployment status evidence records failed services"
+    required = set(_DEPLOYMENT_STATUS_REQUIRED_SERVICES)
+    if required_services:
+        if required_services - _DEPLOYMENT_STATUS_ALLOWED_SERVICES:
+            return "deployment status evidence contains unsupported required services"
+        required.update(required_services)
+    if not required.issubset(ready_services):
+        return "deployment status evidence is missing required services"
+
+    content_boundary = evidence.get("content_boundary")
+    if not isinstance(content_boundary, dict):
+        return "deployment status evidence is missing content_boundary"
+    if content_boundary.get("logs_excluded") is not True:
+        return "deployment status evidence is missing content_boundary.logs_excluded"
+    if content_boundary.get("deployment_urls_excluded") is not True:
+        return "deployment status evidence is missing content_boundary.deployment_urls_excluded"
+    if content_boundary.get("secret_values_excluded") is not True:
+        return "deployment status evidence is missing content_boundary.secret_values_excluded"
+    return None
+
+
 def _source_refresh_result_evidence_gap(
     evidence: Any,
     required_sources: set[str],
@@ -1520,6 +1668,20 @@ def _source_refresh_result_source_set(value: Any) -> set[str] | str:
     if sources - _SOURCE_REFRESH_RESULT_KEYS:
         return "source-refresh result evidence contains unsupported sources"
     return sources
+
+
+def _deployment_status_service_set(value: Any) -> set[str] | str:
+    if not isinstance(value, list):
+        return "deployment status evidence is missing services"
+    services: set[str] = set()
+    for item in value:
+        normalized = _string_value(item)
+        if normalized is None:
+            return "deployment status evidence contains invalid services"
+        services.add(normalized)
+    if services - _DEPLOYMENT_STATUS_ALLOWED_SERVICES:
+        return "deployment status evidence contains unsupported services"
+    return services
 
 
 def _unexpected_data_residency_evidence_key(evidence: dict[str, Any]) -> str | None:
@@ -1810,6 +1972,26 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--require-deployment-status",
+        action="store_true",
+        help=(
+            "Require metadata-only operator evidence that required Railway "
+            "deployment checks are green or intentionally no-op."
+        ),
+    )
+    parser.add_argument(
+        "--require-deployment-service",
+        action="append",
+        default=[],
+        choices=sorted(_DEPLOYMENT_STATUS_ALLOWED_SERVICES),
+        metavar="SERVICE",
+        help=(
+            "Additional Railway service that must appear as ready in "
+            "metadata-only deployment evidence. Repeatable; useful for "
+            "service-scoped rollout dependencies such as neura-share."
+        ),
+    )
+    parser.add_argument(
         "--data-residency-evidence",
         default=os.getenv("NEURA_DATA_RESIDENCY_EVIDENCE"),
         help=(
@@ -1825,6 +2007,16 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
             "Path to metadata-only JSON evidence for Infisical/Railway credential sync. "
             "Required with --require-credential-sync or "
             "--require-credential-sync-service; defaults to NEURA_CREDENTIAL_SYNC_EVIDENCE."
+        ),
+    )
+    parser.add_argument(
+        "--deployment-status-evidence",
+        default=os.getenv("NEURA_DEPLOYMENT_STATUS_EVIDENCE"),
+        help=(
+            "Path to metadata-only JSON evidence for Railway deployment status. "
+            "Required with --require-deployment-status or "
+            "--require-deployment-service; defaults to "
+            "NEURA_DEPLOYMENT_STATUS_EVIDENCE."
         ),
     )
     parser.add_argument(
@@ -1900,6 +2092,9 @@ def main(argv: list[str] | None = None) -> int:
                 require_credential_sync=args.require_credential_sync,
                 credential_sync_evidence_path=args.credential_sync_evidence,
                 required_credential_sync_services=set(args.require_credential_sync_service),
+                require_deployment_status=args.require_deployment_status,
+                deployment_status_evidence_path=args.deployment_status_evidence,
+                required_deployment_services=set(args.require_deployment_service),
             )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)

@@ -228,6 +228,28 @@ def _credential_sync_evidence_payload(
     }
 
 
+def _deployment_status_evidence_payload(
+    *,
+    ready: list[str] | None = None,
+    failed: list[str] | None = None,
+) -> dict[str, object]:
+    return {
+        "record": {
+            "timestamp_recorded": True,
+            "operator_recorded": True,
+        },
+        "services": {
+            "ready": ready or ["neura-api", "neura-worker", "neura-frontend"],
+            "failed": failed or [],
+        },
+        "content_boundary": {
+            "logs_excluded": True,
+            "deployment_urls_excluded": True,
+            "secret_values_excluded": True,
+        },
+    }
+
+
 def _source_refresh_result_evidence_payload(
     *,
     completed: list[str] | None = None,
@@ -625,6 +647,69 @@ def test_unauthenticated_smoke_rejects_url_userinfo(capsys) -> None:
     assert "must not include username or password" in captured.err
     assert "user:pass" not in captured.err
     assert captured.out == ""
+
+
+def test_cli_deployment_status_flags_use_env_evidence_path(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "deployment-status.json",
+        _deployment_status_evidence_payload(
+            ready=["neura-api", "neura-worker", "neura-frontend", "neura-share"],
+        ),
+    )
+    seen_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        if request.method != "GET":
+            return httpx.Response(500, json={"detail": "unexpected mutation"})
+        return httpx.Response(200, json=_ok_payload())
+
+    real_client = httpx.Client
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs) -> None:
+            self.client = real_client(
+                base_url=kwargs["base_url"],
+                headers=kwargs["headers"],
+                timeout=kwargs["timeout"],
+                transport=httpx.MockTransport(handler),
+            )
+
+        def __enter__(self):
+            return self.client.__enter__()
+
+        def __exit__(self, exc_type, exc, tb):
+            return self.client.__exit__(exc_type, exc, tb)
+
+    monkeypatch.setenv("NEURA_ADMIN_TOKEN", "test-admin-token")
+    monkeypatch.setenv("NEURA_DEPLOYMENT_STATUS_EVIDENCE", str(evidence_path))
+    monkeypatch.setattr(checker.httpx, "Client", FakeClient)
+
+    result = checker.main(
+        [
+            "--api-url",
+            "https://neura.example",
+            "--require-deployment-status",
+            "--require-deployment-service",
+            "neura-share",
+            "--json",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert result == 0
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    deployment = next(item for item in payload["results"] if item["key"] == "deployment_status")
+    assert deployment["outcome"] == "pass"
+    assert "deployment_status" in payload["required"]
+    assert seen_paths
+    assert "test-admin-token" not in captured.out
+    assert str(evidence_path) not in captured.out
 
 
 def test_source_refresh_requirement_uses_read_only_status_metadata() -> None:
@@ -1491,6 +1576,267 @@ def test_credential_sync_requirement_accepts_required_share_service(
     assert result.required is True
     assert result.outcome == "pass"
     assert result.detail == "credential sync evidence is ready"
+
+
+def test_deployment_status_requirement_uses_metadata_only_operator_evidence(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "deployment-status.json",
+        _deployment_status_evidence_payload(),
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method != "GET":
+            return httpx.Response(500, json={"detail": "unexpected mutation"})
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_deployment_status=True,
+            deployment_status_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "deployment_status")
+    assert report.ok is True
+    assert result.required is True
+    assert result.status_code is None
+    assert result.outcome == "pass"
+    assert result.path == "operator_evidence#deployment_status"
+    assert result.detail == "deployment status evidence is ready"
+    assert "deployment_status" in report.required
+
+
+def test_deployment_status_requirement_fails_without_evidence_file() -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_deployment_status=True,
+        )
+
+    result = next(result for result in report.results if result.key == "deployment_status")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.path == "operator_evidence#deployment_status"
+    assert result.detail == "deployment status evidence file is required"
+
+
+def test_deployment_status_requirement_is_default_off(tmp_path: Path) -> None:
+    evidence_path = tmp_path / "deployment-status.json"
+    evidence_path.write_text('{"deployment_url":"should-not-surface"}', encoding="utf-8")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            deployment_status_evidence_path=str(evidence_path),
+        )
+
+    assert report.ok is True
+    assert "deployment_status" not in report.required
+    assert all(result.key != "deployment_status" for result in report.results)
+    assert "should-not-surface" not in repr(asdict(report))
+
+
+def test_deployment_status_requirement_rejects_invalid_json_without_echoing_contents(
+    tmp_path: Path,
+) -> None:
+    evidence_path = tmp_path / "deployment-status.json"
+    evidence_path.write_text('{"deployment_url":"should-not-surface"', encoding="utf-8")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_deployment_status=True,
+            deployment_status_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "deployment_status")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "deployment status evidence JSON is invalid"
+    assert result.findings == []
+    assert "deployment_url" not in repr(asdict(report))
+    assert "should-not-surface" not in repr(asdict(report))
+
+
+def test_deployment_status_requirement_rejects_unexpected_evidence_fields(
+    tmp_path: Path,
+) -> None:
+    evidence = _deployment_status_evidence_payload()
+    services = evidence["services"]
+    assert isinstance(services, dict)
+    services["deployment_url"] = "https://secret.example/deployment"
+    evidence_path = _write_json(tmp_path / "deployment-status.json", evidence)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_deployment_status=True,
+            deployment_status_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "deployment_status")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "deployment status evidence contains unsupported fields"
+    assert result.findings == []
+    assert "deployment_url" not in repr(asdict(report))
+    assert "secret.example" not in repr(asdict(report))
+
+
+def test_deployment_status_requirement_rejects_unsupported_services(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "deployment-status.json",
+        _deployment_status_evidence_payload(
+            ready=["neura-api", "neura-worker", "secret-production-service"],
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_deployment_status=True,
+            deployment_status_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "deployment_status")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "deployment status evidence contains unsupported services"
+    assert result.findings == []
+    assert "secret-production-service" not in repr(asdict(report))
+
+
+def test_deployment_status_requirement_requires_core_services(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "deployment-status.json",
+        _deployment_status_evidence_payload(ready=["neura-api", "neura-worker"]),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_deployment_status=True,
+            deployment_status_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "deployment_status")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "deployment status evidence is missing required services"
+
+
+def test_deployment_status_requirement_can_require_share_service(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "deployment-status.json",
+        _deployment_status_evidence_payload(),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            deployment_status_evidence_path=str(evidence_path),
+            required_deployment_services={"neura-share"},
+        )
+
+    result = next(result for result in report.results if result.key == "deployment_status")
+    assert report.ok is False
+    assert "deployment_status" in report.required
+    assert result.required is True
+    assert result.outcome == "fail"
+    assert result.detail == "deployment status evidence is missing required services"
+
+
+def test_deployment_status_requirement_accepts_required_share_service(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "deployment-status.json",
+        _deployment_status_evidence_payload(
+            ready=["neura-api", "neura-worker", "neura-frontend", "neura-share"],
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            deployment_status_evidence_path=str(evidence_path),
+            required_deployment_services={"neura-share"},
+        )
+
+    result = next(result for result in report.results if result.key == "deployment_status")
+    assert report.ok is True
+    assert result.required is True
+    assert result.outcome == "pass"
+    assert result.detail == "deployment status evidence is ready"
+
+
+def test_deployment_status_requirement_fails_when_any_service_failed(
+    tmp_path: Path,
+) -> None:
+    evidence_path = _write_json(
+        tmp_path / "deployment-status.json",
+        _deployment_status_evidence_payload(
+            ready=["neura-api", "neura-worker", "neura-frontend"],
+            failed=["neura-share"],
+        ),
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=_ok_payload())
+
+    with _client(handler) as client:
+        report = checker.run_readiness_checks(
+            client,
+            base_url="https://neura.example",
+            require_deployment_status=True,
+            deployment_status_evidence_path=str(evidence_path),
+        )
+
+    result = next(result for result in report.results if result.key == "deployment_status")
+    assert report.ok is False
+    assert result.outcome == "fail"
+    assert result.detail == "deployment status evidence records failed services"
 
 
 def test_source_refresh_result_requirement_uses_metadata_only_operator_evidence(
