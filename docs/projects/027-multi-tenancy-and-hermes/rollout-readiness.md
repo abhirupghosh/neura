@@ -32,6 +32,7 @@ related_docs:
   depends_on:
   - projects.027-multi-tenancy-and-hermes.discovery
   - projects.027-multi-tenancy-and-hermes.decision-readiness
+  - projects.027-multi-tenancy-and-hermes.meeting-content-model
   - projects.027-multi-tenancy-and-hermes.execution-log
   - runbooks.unified-intelligence-activation
   governed_by:
@@ -87,7 +88,7 @@ The product contract is provider-neutral: Neura owns the interface for Knowledge
 
 ## Deferred Or Operator-Owned
 
-- Full meeting transcripts and action-item body persistence remain deferred until Neura has an explicit content/data-model decision for those records.
+- Full meeting transcripts, meeting-note bodies, decision records, and action-item body persistence remain deferred until the [meeting-content-model.md](meeting-content-model.md) approval questions are answered.
 - Briefs, Knowledge, and Operations may appear in source coverage and schedule ownership, but their `source_refresh` rows stay `metadata_only` until worker-backed execution adapters exist.
 - External scheduler retirement is not automated by this PR. Keep original schedules active until a human explicitly retires them after Neura handoff evidence is complete.
 - Production credential values are not committed and are not copied into the PR. They must be provisioned through Infisical or the encrypted credential store.

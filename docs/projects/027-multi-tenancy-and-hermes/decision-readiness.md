@@ -38,6 +38,7 @@ related_docs:
   supersedes: []
   superseded_by: []
   related_to:
+  - projects.027-multi-tenancy-and-hermes.meeting-content-model
   - projects.027-multi-tenancy-and-hermes.rollout-readiness
 disclosure_group: project
 ---
@@ -47,6 +48,8 @@ disclosure_group: project
 This packet records the human decisions for PR #289. The implemented product surface stays Neura-native: Slack, web, and API labels say Knowledge, Memory, Activity, Briefs, Automations, Review Queue, Data Map, Schedule Ownership, and Memory Access. Backing implementation names remain out of product copy.
 
 For the compact reviewer/operator map from those decisions to rollout evidence and remaining gates, read [rollout-readiness.md](rollout-readiness.md).
+
+For the remaining meeting transcript, meeting-note, decision, and action-item body persistence approval, read [meeting-content-model.md](meeting-content-model.md).
 
 ## Current Readiness
 
