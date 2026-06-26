@@ -1361,6 +1361,8 @@ async def _read_pr_workbench_evidence(
     try:
         from neura.agent_workbench.pool import AgentWorkbenchNotConfiguredError, get_pool
         from neura.agent_workbench.repositories import PREvidenceRepo
+        from neura.agent_workbench.storage import build_storage_from_settings
+        from neura.config import get_settings
 
         pool = await get_pool()
         rows, _ = await PREvidenceRepo(pool).list(
@@ -1372,6 +1374,7 @@ async def _read_pr_workbench_evidence(
             limit=25,
             offset=0,
         )
+        storage = build_storage_from_settings(get_settings())
     except AgentWorkbenchNotConfiguredError:
         return []
     except Exception as exc:  # noqa: BLE001
@@ -1383,7 +1386,37 @@ async def _read_pr_workbench_evidence(
             error_type=type(exc).__name__,
         )
         return []
-    return [row.model_dump(mode="json") for row in rows]
+    evidence_rows = [row.model_dump(mode="json") for row in rows]
+    await _hydrate_workbench_evidence_urls(evidence_rows, storage=storage)
+    return evidence_rows
+
+
+async def _hydrate_workbench_evidence_urls(
+    rows: list[dict[str, Any]],
+    *,
+    storage: Any,
+    ttl_seconds: int = 3600,
+) -> None:
+    from neura.agent_workbench.storage import is_private_r2_api_url
+
+    for row in rows:
+        public_url = row.get("public_url")
+        if public_url and not is_private_r2_api_url(str(public_url)):
+            continue
+        r2_key = row.get("r2_key")
+        if not r2_key:
+            continue
+        try:
+            row["display_url"] = await storage.presign_get(str(r2_key), ttl_seconds=ttl_seconds)
+            row["display_url_ttl_seconds"] = ttl_seconds
+        except Exception as exc:  # noqa: BLE001
+            _get_pr_lookup_logger().warning(
+                "pr_companion.workbench_evidence_presign_failed",
+                evidence_id=row.get("id"),
+                r2_key=r2_key,
+                error=str(exc),
+                error_type=type(exc).__name__,
+            )
 
 
 async def _execute_proxy_select(
@@ -1608,7 +1641,7 @@ def _workbench_evidence_source(row: dict[str, Any]) -> dict[str, Any]:
         "metadata": row.get("agent_id"),
         "timestamp": row.get("created_at"),
         "excerpt": title,
-        "source_url": row.get("public_url"),
+        "source_url": _workbench_evidence_url(row),
         "confidence": 1.0,
         "status": row.get("kind") or "evidence",
     }
@@ -1639,7 +1672,7 @@ def _workbench_evidence_linked_items(rows: list[dict[str, Any]]) -> list[dict[st
                 "title": title,
                 "description": row.get("description") or row.get("filename"),
                 "status": row.get("kind"),
-                "url": row.get("public_url"),
+                "url": _workbench_evidence_url(row),
                 "sources": [_workbench_evidence_source(row)],
             }
         )
@@ -1659,7 +1692,7 @@ def _workbench_test_media(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "title": title,
                 "status": row.get("kind"),
                 "caption": row.get("description") or row.get("filename"),
-                "media_url": row.get("public_url"),
+                "media_url": _workbench_evidence_url(row),
                 "content_type": row.get("content_type"),
                 "media_kind": media_kind,
                 "greptile_score": None,
@@ -1667,6 +1700,16 @@ def _workbench_test_media(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             }
         )
     return items
+
+
+def _workbench_evidence_url(row: dict[str, Any]) -> str | None:
+    display_url = row.get("display_url")
+    if display_url:
+        return str(display_url)
+    public_url = row.get("public_url")
+    if public_url:
+        return str(public_url)
+    return None
 
 
 def _pr_readiness(pr_data: dict[str, Any]) -> dict[str, Any]:

@@ -97,6 +97,7 @@ from neura.agent_workbench.repositories import PREvidenceRepo
 from neura.agent_workbench.storage import (
     AgentWorkbenchStorage,
     build_storage_from_settings,
+    is_private_r2_api_url,
 )
 from neura.config import get_settings
 from neura.server.mcp_auth import (
@@ -1006,7 +1007,7 @@ def _build_mcp() -> FastMCP:
                 message=f"No evidence row with id={evidence_id}.",
             )
         payload = row.model_dump(mode="json")
-        if row.public_url is None:
+        if row.public_url is None or is_private_r2_api_url(row.public_url):
             try:
                 payload["presigned_url"] = await _storage().presign_get(
                     row.r2_key, ttl_seconds=presign_seconds

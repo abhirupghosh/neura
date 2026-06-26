@@ -22,6 +22,7 @@ from neura.agent_workbench.storage import (
     _build_key,
     _sanitize_filename,
     build_storage_from_settings,
+    is_private_r2_api_url,
 )
 from neura.server.mcp_auth import MCPToolError
 
@@ -384,6 +385,27 @@ class TestBuildStorageFromSettings:
     def test_returns_agent_workbench_storage(self) -> None:
         storage = build_storage_from_settings(_FakeSettings())
         assert isinstance(storage, AgentWorkbenchStorage)
+
+    def test_unset_public_base_does_not_fallback_to_r2_api_endpoint(self) -> None:
+        class _NoPublicBase(_FakeSettings):
+            R2_PUBLIC_BASE_URL = ""
+
+        storage = build_storage_from_settings(_NoPublicBase())
+
+        assert storage._s3._public_base == ""  # noqa: SLF001
+
+    def test_ignores_r2_api_endpoint_as_public_base(self) -> None:
+        class _BadPublicBase(_FakeSettings):
+            R2_ENDPOINT_URL = "https://account-id.r2.cloudflarestorage.com"
+            R2_PUBLIC_BASE_URL = "https://account-id.r2.cloudflarestorage.com/test-bucket"
+
+        storage = build_storage_from_settings(_BadPublicBase())
+
+        assert storage._s3._public_base == ""  # noqa: SLF001
+
+    def test_detects_private_r2_api_urls(self) -> None:
+        assert is_private_r2_api_url("https://account-id.r2.cloudflarestorage.com/b/key")
+        assert not is_private_r2_api_url("https://pub-abcd.r2.dev/b/key")
 
 
 # ---------------------------------------------------------------------------

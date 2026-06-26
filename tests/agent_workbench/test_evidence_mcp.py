@@ -524,6 +524,33 @@ class TestGetEvidence:
         assert "presigned_url" not in result
         assert patched_storage.presign_calls == []
 
+    async def test_r2_api_public_url_still_presigns(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: FakeS3Storage,
+    ) -> None:
+        patched_storage._public_base = (  # noqa: SLF001
+            "https://account-id.r2.cloudflarestorage.com/neura-agent-workbench"
+        )
+        up = await get_tool_fn(mcp, "upload_evidence")(
+            repo="owner/repo",
+            pr_number=42,
+            agent_id="claude",
+            kind="screenshot",
+            filename="cover.png",
+            content_base64=_png_b64(16),
+            content_type="image/png",
+            public=True,
+        )
+        patched_storage.presign_calls.clear()
+
+        result = await get_tool_fn(mcp, "get_evidence")(evidence_id=up["id"], presign_seconds=900)
+
+        assert "r2.cloudflarestorage.com" in result["public_url"]
+        assert result["presigned_url"].endswith("ttl=900")
+        assert patched_storage.presign_calls == [(up["r2_key"], 900)]
+
     async def test_presign_failure_returns_error_field(
         self,
         mcp: Any,
