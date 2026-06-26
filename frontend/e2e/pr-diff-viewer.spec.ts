@@ -148,6 +148,53 @@ test.describe("PR diff viewer", () => {
     await expect(page.getByTestId("diff-style-unified")).toBeVisible();
   });
 
+  test("contains wide diff content without scrolling the viewport", async ({ page }) => {
+    await authenticateFixture(page);
+    await page.setViewportSize({ width: 1440, height: 950 });
+    await page.route(
+      "**/api/proxy/prs/abhirupghosh/neura/84",
+      async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(PR_COMPANION_FIXTURE),
+        });
+      }
+    );
+    await page.route(
+      "**/api/proxy/prs/abhirupghosh/neura/84/files",
+      async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            ...PR_FILES_FIXTURE,
+            files: [
+              {
+                ...PR_FILES_FIXTURE.files[0],
+                patch:
+                  "@@ -0,0 +1,4 @@\n+export const veryLongLine = \"https://example.com/" +
+                  "a".repeat(360) +
+                  "\";\n+export function PrDiffView() {\n+  return <div>Hello diff</div>;\n+}\n",
+              },
+              ...PR_FILES_FIXTURE.files.slice(1),
+            ],
+          }),
+        });
+      }
+    );
+
+    await page.goto("/pr/r/abhirupghosh/neura/84");
+
+    await expect(page.getByTestId("pr-diff-view")).toBeVisible();
+    await expect(page.getByTestId("pr-diff-file-file-0")).toBeVisible();
+    const widths = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+    }));
+    expect(widths.scrollWidth).toBeLessThanOrEqual(widths.clientWidth + 1);
+  });
+
   test("switches to unified style below 900px viewport", async ({ page }) => {
     await authenticateFixture(page);
     await page.setViewportSize({ width: 800, height: 900 });

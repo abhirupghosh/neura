@@ -297,7 +297,7 @@ export function PrDiffView({ owner, repo, prNumber }: PrDiffViewProps) {
       ref={containerRef}
       aria-labelledby="pr-diff-heading"
       data-testid="pr-diff-view"
-      className="rounded-lg border bg-card p-4 text-card-foreground"
+      className="min-w-0 max-w-full overflow-hidden rounded-lg border bg-card p-4 text-card-foreground"
     >
       <DiffHeader
         files={files}
@@ -533,7 +533,7 @@ function DiffBody({
   registerRef,
 }: DiffBodyProps) {
   return (
-    <div className="mt-4 grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
+    <div className="mt-4 grid min-w-0 max-w-full gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
       {/* Desktop sidebar — hidden under `lg` so the diff body owns full width */}
       <aside className="hidden lg:sticky lg:top-4 lg:block lg:max-h-[calc(100vh-6rem)]">
         <PrFileTree
@@ -543,7 +543,7 @@ function DiffBody({
           originatingPRByFile={originatingPRByFile}
         />
       </aside>
-      <div className="min-w-0 space-y-3">
+      <div className="min-w-0 max-w-full space-y-3">
         {files.map((file, index) => {
           const fileId = `file-${index}`;
           return (

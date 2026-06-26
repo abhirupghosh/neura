@@ -257,7 +257,7 @@ function PrCompanionSurfaceInner({
     // Phase 3 (NEURA-505): drop the 1480px clamp on `<lg` so PR Companion content
     // bleeds to the viewport edges on phone/tablet — every saved horizontal
     // pixel matters when the diff and Checks panel both stack vertically.
-    <div className="mx-auto flex w-full flex-col gap-5 lg:max-w-[1480px]">
+    <div className="mx-auto flex w-full min-w-0 max-w-full flex-col gap-5 overflow-x-hidden lg:max-w-[1480px]">
       <header className="flex flex-wrap items-start justify-between gap-4 border-b pb-4">
         <div className="min-w-0 space-y-2">
           <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
@@ -314,7 +314,7 @@ function PrCompanionSurfaceInner({
         </output>
       ) : null}
 
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">
+      <div className="grid min-w-0 max-w-full gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">
         <div className="min-w-0 space-y-5">
           <section
             aria-labelledby="readiness-heading"
