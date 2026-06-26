@@ -157,6 +157,12 @@ Set `R2_PUBLIC_BASE_URL` only if the bucket later gets an approved public hostna
 infisical secrets set --env=prod R2_PUBLIC_BASE_URL=https://pub-<hash>.r2.dev
 ```
 
+Do not set `R2_PUBLIC_BASE_URL` to `R2_ENDPOINT_URL` or any
+`*.r2.cloudflarestorage.com` URL. That hostname is the authenticated S3 API
+endpoint; browsers will fail with `InvalidArgument: Authorization`. When
+`R2_PUBLIC_BASE_URL` is unset, Neura keeps evidence private and API readers mint
+short-lived presigned display URLs.
+
 Do not set duplicate values in `dev` or `staging`; this repo treats `prod` as the imported source of truth for shared secrets.
 
 ### 4. Confirm The Database DSN

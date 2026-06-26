@@ -521,6 +521,18 @@ class TestS3StorageConstruction:
         assert "r2.example.com" in s._public_base
         assert s._public_base.endswith("b")
 
+    def test_explicit_empty_public_base_disables_public_urls(self) -> None:
+        from neura.storage.s3 import S3Storage
+
+        s = S3Storage(
+            endpoint_url="https://r2.example.com/",
+            access_key="ak",
+            secret_key="sk",
+            bucket="b",
+            public_base_url="",
+        )
+        assert s._public_base == ""
+
     def test_no_endpoint_no_public_base(self) -> None:
         from neura.storage.s3 import S3Storage
 

@@ -11,6 +11,7 @@ evidence repos are reused unchanged.
 
 from __future__ import annotations
 
+import base64
 from typing import Any
 
 import pytest
@@ -20,6 +21,14 @@ from neura.workbench import workbench_mcp
 from .conftest import get_tool_fn, requires_pg
 
 pytestmark = requires_pg
+
+_WEBM_EBML_SIGNATURE = b"\x1aE\xdf\xa3"
+
+
+def _webm_b64(size: int) -> str:
+    assert size >= len(_WEBM_EBML_SIGNATURE)
+    data = _WEBM_EBML_SIGNATURE + (b"\x00" * (size - len(_WEBM_EBML_SIGNATURE)))
+    return base64.b64encode(data).decode("ascii")
 
 
 def _assert_error(result: Any, *, category: str, code: str) -> dict[str, Any]:
@@ -288,6 +297,29 @@ class TestGetContext:
 
 
 class TestEvidence:
+    async def test_upload_webm_public_preview_metadata(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+    ) -> None:
+        out = await get_tool_fn(mcp, "upload_evidence")(
+            repo="abhirupghosh/neura",
+            pr_number=42,
+            agent_id="codex",
+            kind="video",
+            filename="qa-recording.webm",
+            content_base64=_webm_b64(64),
+            content_type="application/octet-stream",
+            public=True,
+        )
+        assert "error" not in out, out
+        assert out["content_type"] == "video/webm"
+        assert out["public_url"] is not None
+        assert out["metadata"]["media_kind"] == "video"
+        assert out["metadata"]["renderable"] is True
+        assert patched_storage.upload_calls[0]["content_type"] == "video/webm"
+
     async def test_get_evidence_missing_404s(self, mcp: Any, user_scope: Any) -> None:
         result = await get_tool_fn(mcp, "get_evidence")(
             evidence_id="00000000-0000-0000-0000-000000000000"

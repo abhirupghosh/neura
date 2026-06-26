@@ -22,6 +22,7 @@ from neura.agent_workbench.storage import (
     _build_key,
     _sanitize_filename,
     build_storage_from_settings,
+    is_private_r2_api_url,
 )
 from neura.server.mcp_auth import MCPToolError
 
@@ -111,8 +112,26 @@ class TestBuildKey:
 # ---------------------------------------------------------------------------
 
 
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_WEBM_EBML_SIGNATURE = b"\x1aE\xdf\xa3"
+
+
 def _payload(size: int) -> str:
     return base64.b64encode(b"a" * size).decode("ascii")
+
+
+def _payload_bytes(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+def _png_payload(size: int) -> str:
+    assert size >= len(_PNG_SIGNATURE)
+    return _payload_bytes(_PNG_SIGNATURE + (b"a" * (size - len(_PNG_SIGNATURE))))
+
+
+def _webm_payload(size: int) -> str:
+    assert size >= len(_WEBM_EBML_SIGNATURE)
+    return _payload_bytes(_WEBM_EBML_SIGNATURE + (b"\x00" * (size - len(_WEBM_EBML_SIGNATURE))))
 
 
 class TestUploadBase64:
@@ -124,7 +143,7 @@ class TestUploadBase64:
             agent_id="agent",
             kind="screenshot",
             filename="login.png",
-            content_b64=_payload(64),
+            content_b64=_png_payload(64),
             content_type="image/png",
             public=False,
         )
@@ -138,6 +157,59 @@ class TestUploadBase64:
         assert call["size"] == 64
         assert call["content_type"] == "image/png"
         assert call["public"] is False
+
+    async def test_webm_happy_path(self, r2_storage_mock: FakeS3Storage) -> None:
+        storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=25 * 1024 * 1024)
+        outcome = await storage.upload_base64(
+            repo="owner/repo",
+            pr_number=1,
+            agent_id="agent",
+            kind="video",
+            filename="recording.webm",
+            content_b64=_webm_payload(32),
+            content_type="video/webm",
+            public=True,
+        )
+        assert outcome.size_bytes == 32
+        assert outcome.public_url is not None
+        assert outcome.content_type == "video/webm"
+        assert r2_storage_mock.upload_calls[0]["content_type"] == "video/webm"
+
+    async def test_invalid_png_rejected_pre_put(self, r2_storage_mock: FakeS3Storage) -> None:
+        storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=1024)
+        with pytest.raises(MCPToolError) as ei:
+            await storage.upload_base64(
+                repo="owner/repo",
+                pr_number=1,
+                agent_id="agent",
+                kind="screenshot",
+                filename="login.png",
+                content_b64=_payload(64),
+                content_type="image/png",
+                public=False,
+            )
+        assert ei.value.category == "client"
+        assert ei.value.code == "invalid_media"
+        assert r2_storage_mock.upload_calls == []
+
+    async def test_invalid_webm_extension_rejected_pre_put(
+        self, r2_storage_mock: FakeS3Storage
+    ) -> None:
+        storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=1024)
+        with pytest.raises(MCPToolError) as ei:
+            await storage.upload_base64(
+                repo="owner/repo",
+                pr_number=1,
+                agent_id="agent",
+                kind="video",
+                filename="recording.webm",
+                content_b64=_payload(64),
+                content_type="application/octet-stream",
+                public=False,
+            )
+        assert ei.value.category == "client"
+        assert ei.value.code == "invalid_media"
+        assert r2_storage_mock.upload_calls == []
 
     async def test_public_returns_public_url(self, r2_storage_mock: FakeS3Storage) -> None:
         storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=25 * 1024 * 1024)
@@ -313,6 +385,27 @@ class TestBuildStorageFromSettings:
     def test_returns_agent_workbench_storage(self) -> None:
         storage = build_storage_from_settings(_FakeSettings())
         assert isinstance(storage, AgentWorkbenchStorage)
+
+    def test_unset_public_base_does_not_fallback_to_r2_api_endpoint(self) -> None:
+        class _NoPublicBase(_FakeSettings):
+            R2_PUBLIC_BASE_URL = ""
+
+        storage = build_storage_from_settings(_NoPublicBase())
+
+        assert storage._s3._public_base == ""  # noqa: SLF001
+
+    def test_ignores_r2_api_endpoint_as_public_base(self) -> None:
+        class _BadPublicBase(_FakeSettings):
+            R2_ENDPOINT_URL = "https://account-id.r2.cloudflarestorage.com"
+            R2_PUBLIC_BASE_URL = "https://account-id.r2.cloudflarestorage.com/test-bucket"
+
+        storage = build_storage_from_settings(_BadPublicBase())
+
+        assert storage._s3._public_base == ""  # noqa: SLF001
+
+    def test_detects_private_r2_api_urls(self) -> None:
+        assert is_private_r2_api_url("https://account-id.r2.cloudflarestorage.com/b/key")
+        assert not is_private_r2_api_url("https://pub-abcd.r2.dev/b/key")
 
 
 # ---------------------------------------------------------------------------

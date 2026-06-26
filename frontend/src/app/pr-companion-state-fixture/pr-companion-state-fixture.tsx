@@ -27,11 +27,13 @@ const source = {
 
 const passingTestMedia: PrCompanionTestMedia[] = [
   {
-    id: "browser-mp4-passed",
-    title: "Browser E2E MP4",
+    id: "browser-png-passed",
+    title: "Browser E2E Screenshot",
     status: "passed",
     caption: "Browser test passed.",
-    media_url: "https://media.example.com/pr-287-passed.mp4",
+    media_url: "https://media.example.com/pr-287-passed.png",
+    content_type: "image/png",
+    media_kind: "image",
     greptile_score: 4.6,
     sources: [source],
   },
@@ -39,11 +41,13 @@ const passingTestMedia: PrCompanionTestMedia[] = [
 
 const failedTestMedia: PrCompanionTestMedia[] = [
   {
-    id: "browser-mp4-failed",
-    title: "Browser E2E MP4",
+    id: "browser-webm-failed",
+    title: "Browser E2E WebM",
     status: "failed",
-    caption: "Test failed at step 4 of 7. Watch video ->",
-    media_url: "https://media.example.com/pr-287-failed.mp4",
+    caption: "Test failed at step 4 of 7.",
+    media_url: "https://media.example.com/pr-287-failed.webm",
+    content_type: "video/webm",
+    media_kind: "video",
     greptile_score: 2.7,
     sources: [source],
   },
