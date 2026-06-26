@@ -46,6 +46,7 @@ from dataclasses import dataclass
 
 import structlog
 
+from neura.agent_workbench.media import validate_renderable_media_bytes
 from neura.server.mcp_auth import MCPToolError
 from neura.storage.s3 import S3Storage, StoredObject
 
@@ -165,6 +166,7 @@ class AgentWorkbenchStorage:
                 ),
                 details={"max_bytes": self._max_bytes, "actual_bytes": len(data)},
             )
+        validate_renderable_media_bytes(data, content_type=content_type, filename=filename)
 
         key = _build_key(
             repo=repo,

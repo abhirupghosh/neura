@@ -37,8 +37,26 @@ pytestmark = requires_pg
 # ---------------------------------------------------------------------------
 
 
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_WEBM_EBML_SIGNATURE = b"\x1aE\xdf\xa3"
+
+
 def _b64(size: int) -> str:
     return base64.b64encode(b"x" * size).decode("ascii")
+
+
+def _b64_bytes(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+def _png_b64(size: int) -> str:
+    assert size >= len(_PNG_SIGNATURE)
+    return _b64_bytes(_PNG_SIGNATURE + (b"x" * (size - len(_PNG_SIGNATURE))))
+
+
+def _webm_b64(size: int) -> str:
+    assert size >= len(_WEBM_EBML_SIGNATURE)
+    return _b64_bytes(_WEBM_EBML_SIGNATURE + (b"\x00" * (size - len(_WEBM_EBML_SIGNATURE))))
 
 
 def _assert_error(result: Any, *, category: str, code: str) -> dict[str, Any]:
@@ -217,11 +235,14 @@ class TestUploadEvidence:
             agent_id="claude-test",
             kind="screenshot",
             filename="login.png",
-            content_base64=_b64(128),
+            content_base64=_png_b64(128),
             content_type="image/png",
         )
         assert "error" not in result, result
         assert result["size_bytes"] == 128
+        assert result["content_type"] == "image/png"
+        assert result["metadata"]["renderable"] is True
+        assert result["metadata"]["media_kind"] == "image"
         assert result["public_url"] is None
         assert result["r2_key"].startswith("agents/owner/repo/42/claude-test/screenshot/")
         assert result["r2_key"].endswith("login.png")
@@ -297,12 +318,56 @@ class TestUploadEvidence:
             agent_id="claude",
             kind="screenshot",
             filename="cover.png",
-            content_base64=_b64(64),
+            content_base64=_png_b64(64),
             content_type="image/png",
             public=True,
         )
         assert result["public_url"] is not None
         assert result["public_url"].startswith("https://r2-public.test/")
+
+    async def test_webm_upload_normalizes_from_extension(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: FakeS3Storage,
+    ) -> None:
+        result = await get_tool_fn(mcp, "upload_evidence")(
+            repo="owner/repo",
+            pr_number=42,
+            agent_id="codex",
+            kind="video",
+            title="Browser replay",
+            description="E2E recording for the PR preview.",
+            filename="recording.webm",
+            content_base64=_webm_b64(96),
+            content_type="application/octet-stream",
+            public=True,
+        )
+        assert "error" not in result, result
+        assert result["content_type"] == "video/webm"
+        assert result["metadata"]["renderable"] is True
+        assert result["metadata"]["media_kind"] == "video"
+        assert result["metadata"]["media_format"] == "webm"
+        assert result["metadata"]["artifact_role"] == "recording"
+        assert patched_storage.upload_calls[0]["content_type"] == "video/webm"
+
+    async def test_invalid_png_rejected_before_put(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: FakeS3Storage,
+    ) -> None:
+        result = await get_tool_fn(mcp, "upload_evidence")(
+            repo="owner/repo",
+            pr_number=42,
+            agent_id="claude",
+            kind="screenshot",
+            filename="cover.png",
+            content_base64=_b64(64),
+            content_type="image/png",
+        )
+        _assert_error(result, category="client", code="invalid_media")
+        assert patched_storage.upload_calls == []
 
     async def test_shared_token_blocked(
         self,
@@ -316,7 +381,7 @@ class TestUploadEvidence:
             agent_id="claude",
             kind="screenshot",
             filename="x.png",
-            content_base64=_b64(16),
+            content_base64=_png_b64(16),
             content_type="image/png",
         )
         _assert_error(result, category="client", code="write_requires_user_token")
@@ -337,7 +402,7 @@ class TestListEvidence:
                 agent_id=("claude" if i < 3 else "codex"),
                 kind=("screenshot" if i % 2 == 0 else "log"),
                 filename=f"f-{i}.png",
-                content_base64=_b64(16),
+                content_base64=_png_b64(16),
                 content_type="image/png",
                 tags=(["before"] if i < 2 else ["after"]),
             )
@@ -424,7 +489,7 @@ class TestGetEvidence:
             agent_id="claude",
             kind="screenshot",
             filename="x.png",
-            content_base64=_b64(16),
+            content_base64=_png_b64(16),
             content_type="image/png",
         )
         result = await get_tool_fn(mcp, "get_evidence")(evidence_id=up["id"], presign_seconds=900)
@@ -448,7 +513,7 @@ class TestGetEvidence:
             agent_id="claude",
             kind="screenshot",
             filename="cover.png",
-            content_base64=_b64(16),
+            content_base64=_png_b64(16),
             content_type="image/png",
             public=True,
         )
@@ -471,7 +536,7 @@ class TestGetEvidence:
             agent_id="claude",
             kind="screenshot",
             filename="x.png",
-            content_base64=_b64(16),
+            content_base64=_png_b64(16),
             content_type="image/png",
         )
         patched_storage.presign_should_raise = True
@@ -500,7 +565,7 @@ class TestDeleteEvidence:
             agent_id="claude",
             kind="screenshot",
             filename="x.png",
-            content_base64=_b64(16),
+            content_base64=_png_b64(16),
             content_type="image/png",
         )
         # delete the upload

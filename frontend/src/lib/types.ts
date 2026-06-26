@@ -130,6 +130,8 @@ export interface PrCompanionTestMedia {
   status: string | null;
   caption: string | null;
   media_url: string | null;
+  content_type?: string | null;
+  media_kind?: "image" | "video" | null;
   greptile_score: number | null;
   sources: PrCompanionSource[];
 }

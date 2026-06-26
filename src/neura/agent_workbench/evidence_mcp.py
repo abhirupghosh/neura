@@ -46,6 +46,10 @@ from pydantic import Field
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import Scope
 
+from neura.agent_workbench.media import (
+    normalize_evidence_content_type,
+    renderable_media_metadata,
+)
 from neura.agent_workbench.models import (
     AgentLearning,
     EvidenceKind,
@@ -353,11 +357,13 @@ def _build_mcp() -> FastMCP:
         name="upload_evidence",
         description=(
             _deprecated("upload_evidence")
-            + "Upload a base64-encoded artifact (screenshot, video, log, …) "
+            + "Upload a base64-encoded artifact (PNG screenshot, WebM video, log, …) "
             "to R2 and record the metadata. Decoded size is capped at "
             "``AGENT_WORKBENCH_MAX_UPLOAD_BYTES`` (25 MB default). When "
             "``public=False`` the object lives in the private bucket — use "
-            "``get_evidence`` to mint a short-lived presigned GET URL."
+            "``get_evidence`` to mint a short-lived presigned GET URL. Use "
+            "``kind='screenshot'`` + ``image/png`` or ``kind='video'`` + "
+            "``video/webm`` for PR Companion inline previews."
         ),
         annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
     )
@@ -378,6 +384,13 @@ def _build_mcp() -> FastMCP:
     ) -> dict[str, Any]:
         await _check_pool_breaker()
         ctx = authorize_write_or_raise()
+        normalized_content_type = normalize_evidence_content_type(content_type, filename)
+        enriched_metadata = renderable_media_metadata(
+            filename=filename,
+            content_type=normalized_content_type,
+            kind=kind,
+            metadata=metadata or {},
+        )
         input_ = PREvidenceInput(
             repo=repo,
             pr_number=pr_number,
@@ -386,9 +399,9 @@ def _build_mcp() -> FastMCP:
             title=title,
             description=description,
             filename=filename,
-            content_type=content_type,
+            content_type=normalized_content_type,
             tags=tags or [],
-            metadata=metadata or {},
+            metadata=enriched_metadata,
         )
 
         storage = _storage()

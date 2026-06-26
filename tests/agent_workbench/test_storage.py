@@ -111,8 +111,26 @@ class TestBuildKey:
 # ---------------------------------------------------------------------------
 
 
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_WEBM_EBML_SIGNATURE = b"\x1aE\xdf\xa3"
+
+
 def _payload(size: int) -> str:
     return base64.b64encode(b"a" * size).decode("ascii")
+
+
+def _payload_bytes(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
+def _png_payload(size: int) -> str:
+    assert size >= len(_PNG_SIGNATURE)
+    return _payload_bytes(_PNG_SIGNATURE + (b"a" * (size - len(_PNG_SIGNATURE))))
+
+
+def _webm_payload(size: int) -> str:
+    assert size >= len(_WEBM_EBML_SIGNATURE)
+    return _payload_bytes(_WEBM_EBML_SIGNATURE + (b"\x00" * (size - len(_WEBM_EBML_SIGNATURE))))
 
 
 class TestUploadBase64:
@@ -124,7 +142,7 @@ class TestUploadBase64:
             agent_id="agent",
             kind="screenshot",
             filename="login.png",
-            content_b64=_payload(64),
+            content_b64=_png_payload(64),
             content_type="image/png",
             public=False,
         )
@@ -138,6 +156,59 @@ class TestUploadBase64:
         assert call["size"] == 64
         assert call["content_type"] == "image/png"
         assert call["public"] is False
+
+    async def test_webm_happy_path(self, r2_storage_mock: FakeS3Storage) -> None:
+        storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=25 * 1024 * 1024)
+        outcome = await storage.upload_base64(
+            repo="owner/repo",
+            pr_number=1,
+            agent_id="agent",
+            kind="video",
+            filename="recording.webm",
+            content_b64=_webm_payload(32),
+            content_type="video/webm",
+            public=True,
+        )
+        assert outcome.size_bytes == 32
+        assert outcome.public_url is not None
+        assert outcome.content_type == "video/webm"
+        assert r2_storage_mock.upload_calls[0]["content_type"] == "video/webm"
+
+    async def test_invalid_png_rejected_pre_put(self, r2_storage_mock: FakeS3Storage) -> None:
+        storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=1024)
+        with pytest.raises(MCPToolError) as ei:
+            await storage.upload_base64(
+                repo="owner/repo",
+                pr_number=1,
+                agent_id="agent",
+                kind="screenshot",
+                filename="login.png",
+                content_b64=_payload(64),
+                content_type="image/png",
+                public=False,
+            )
+        assert ei.value.category == "client"
+        assert ei.value.code == "invalid_media"
+        assert r2_storage_mock.upload_calls == []
+
+    async def test_invalid_webm_extension_rejected_pre_put(
+        self, r2_storage_mock: FakeS3Storage
+    ) -> None:
+        storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=1024)
+        with pytest.raises(MCPToolError) as ei:
+            await storage.upload_base64(
+                repo="owner/repo",
+                pr_number=1,
+                agent_id="agent",
+                kind="video",
+                filename="recording.webm",
+                content_b64=_payload(64),
+                content_type="application/octet-stream",
+                public=False,
+            )
+        assert ei.value.category == "client"
+        assert ei.value.code == "invalid_media"
+        assert r2_storage_mock.upload_calls == []
 
     async def test_public_returns_public_url(self, r2_storage_mock: FakeS3Storage) -> None:
         storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=25 * 1024 * 1024)

@@ -20,6 +20,7 @@ truncate before AND after each test so a crashed test cannot leak.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 from collections.abc import AsyncIterator, Iterator
@@ -32,6 +33,7 @@ import pytest_asyncio
 from neura.agent_workbench.config import get_agent_workbench_settings
 from neura.config import get_settings
 from neura.server import mcp_auth
+from neura.storage.s3 import StoredObject
 
 
 def _resolve_test_dsn() -> str | None:
@@ -382,6 +384,57 @@ def patched_pools(monkeypatch: pytest.MonkeyPatch, pg_pool: asyncpg.Pool) -> asy
     monkeypatch.setattr(orch_pool_module, "_pool", pg_pool)
     monkeypatch.setattr(wb_pool_module, "_pool", pg_pool)
     return pg_pool
+
+
+class FakeS3Storage:
+    def __init__(self, *, public_base_url: str = "https://r2-public.test") -> None:
+        self._public_base = public_base_url
+        self.upload_calls: list[dict[str, Any]] = []
+        self.presign_calls: list[tuple[str, int]] = []
+
+    async def upload(
+        self,
+        *,
+        storage_key: str,
+        data: bytes,
+        content_type: str,
+        public: bool,
+    ) -> StoredObject:
+        self.upload_calls.append(
+            {
+                "storage_key": storage_key,
+                "size": len(data),
+                "content_type": content_type,
+                "public": public,
+            }
+        )
+        return StoredObject(
+            storage_key=storage_key,
+            size_bytes=len(data),
+            checksum_sha256=hashlib.sha256(data).hexdigest(),
+            content_type=content_type,
+            public_url=f"{self._public_base}/{storage_key}" if public else None,
+        )
+
+    async def presign_get(self, storage_key: str, expires_in: int = 3600) -> str:
+        self.presign_calls.append((storage_key, expires_in))
+        return f"https://r2.test/presigned/{storage_key}?ttl={expires_in}"
+
+
+@pytest.fixture()
+def patched_storage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> FakeS3Storage:
+    from neura.agent_workbench.storage import AgentWorkbenchStorage
+    from neura.workbench import workbench_mcp
+
+    fake = FakeS3Storage()
+
+    def _build_fake(_settings: object) -> Any:
+        return AgentWorkbenchStorage(s3=fake, max_bytes=25 * 1024 * 1024)
+
+    monkeypatch.setattr(workbench_mcp, "build_storage_from_settings", _build_fake)
+    return fake
 
 
 @pytest.fixture()

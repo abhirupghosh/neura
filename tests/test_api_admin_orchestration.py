@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi import FastAPI
@@ -15,7 +15,11 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from neura.meetings import MeetingIntelligenceService
 from neura.meetings.intelligence import ActionItemStateConflictError
 from neura.server.api import api_router
-from neura.server.api_admin_orchestration import _json_loads, _proxy_visible_to_asker
+from neura.server.api_admin_orchestration import (
+    _json_loads,
+    _pr_companion_payload,
+    _proxy_visible_to_asker,
+)
 from neura.server.api_auth import get_rate_limiter
 
 
@@ -659,7 +663,11 @@ def test_proxy_pr_falls_back_to_materialized_github_pr_artifact() -> None:
     db = RecordingPrCompanionDb()
     client = _client(SimpleNamespace(db_pool=db), role="viewer", tenant_id="tenant-e2e")
 
-    response = client.get("/api/proxy/prs/42")
+    with patch(
+        "neura.server.api_admin_orchestration._read_pr_workbench_evidence",
+        new=AsyncMock(return_value=[]),
+    ):
+        response = client.get("/api/proxy/prs/42")
 
     assert response.status_code == 200
     data = response.json()
@@ -680,6 +688,81 @@ def test_proxy_pr_falls_back_to_materialized_github_pr_artifact() -> None:
     ]
 
 
+def test_pr_companion_payload_projects_public_workbench_evidence() -> None:
+    pr_row = {
+        "id": "artifact-pr-42",
+        "display_name": "abhirupghosh/neura #42: Ship PR Companion",
+        "properties": {
+            "subtype": "github_pr",
+            "pr": {
+                "number": 42,
+                "title": "Ship PR Companion",
+                "state": "open",
+                "created_at": "2026-05-10T20:00:00Z",
+                "updated_at": "2026-05-10T20:01:00Z",
+                "author": {"login": "codex"},
+                "urls": {
+                    "html": "https://github.com/abhirupghosh/neura/pull/42",
+                },
+                "base": {"ref": "main", "repo_full_name": "abhirupghosh/neura"},
+                "head": {"ref": "feat/pr-companion"},
+            },
+            "repository": {"full_name": "abhirupghosh/neura"},
+        },
+        "metadata": {},
+        "source_ref": "https://github.com/abhirupghosh/neura/pull/42",
+        "source_id": "github-pr:abhirupghosh/neura#42",
+    }
+    payload = _pr_companion_payload(
+        pr_row,
+        decision_rows=[],
+        evidence_rows=[
+            {
+                "id": "ev-png",
+                "agent_id": "codex",
+                "kind": "screenshot",
+                "title": "Login screenshot",
+                "description": "Successful login state.",
+                "filename": "login.png",
+                "content_type": "image/png",
+                "public_url": "https://r2.example.com/login.png",
+                "metadata": {"media_kind": "image"},
+                "created_at": "2026-05-10T20:02:00Z",
+            },
+            {
+                "id": "ev-webm",
+                "agent_id": "codex",
+                "kind": "video",
+                "title": "Browser replay",
+                "description": "End-to-end run video.",
+                "filename": "run.webm",
+                "content_type": "video/webm",
+                "public_url": "https://r2.example.com/run.webm",
+                "metadata": {"media_kind": "video"},
+                "created_at": "2026-05-10T20:03:00Z",
+            },
+            {
+                "id": "ev-log",
+                "agent_id": "codex",
+                "kind": "log",
+                "title": "Server log",
+                "description": "Backend trace.",
+                "filename": "server.log",
+                "content_type": "text/plain",
+                "public_url": "https://r2.example.com/server.log",
+                "metadata": {},
+                "created_at": "2026-05-10T20:04:00Z",
+            },
+        ],
+    )
+
+    assert [item["media_kind"] for item in payload["test_media"]] == ["image", "video"]
+    assert payload["test_media"][0]["media_url"] == "https://r2.example.com/login.png"
+    assert payload["test_media"][1]["content_type"] == "video/webm"
+    assert [item["title"] for item in payload["artifacts"]] == ["Server log"]
+    assert payload["artifacts"][0]["url"] == "https://r2.example.com/server.log"
+
+
 def test_repo_aware_proxy_pr_filters_db_lookup_by_owner_and_repo() -> None:
     """The new ``/proxy/prs/{owner}/{repo}/{number}`` endpoint must filter on
     the exact ``(owner, repo, number)`` tuple — no LIKE wildcard, no
@@ -687,7 +770,11 @@ def test_repo_aware_proxy_pr_filters_db_lookup_by_owner_and_repo() -> None:
     db = RecordingPrCompanionDb()
     client = _client(SimpleNamespace(db_pool=db), role="viewer", tenant_id="tenant-e2e")
 
-    response = client.get("/api/proxy/prs/abhirupghosh/neura/42")
+    with patch(
+        "neura.server.api_admin_orchestration._read_pr_workbench_evidence",
+        new=AsyncMock(return_value=[]),
+    ):
+        response = client.get("/api/proxy/prs/abhirupghosh/neura/42")
 
     assert response.status_code == 200
     assert response.json()["number"] == 42
@@ -737,9 +824,15 @@ def test_legacy_proxy_pr_emits_warning_when_falling_back_to_number_only() -> Non
         def warning(self, event: str, **kwargs: Any) -> None:
             recorded.append({"event": event, **kwargs})
 
-    with patch(
-        "neura.server.api_admin_orchestration._get_pr_lookup_logger",
-        return_value=_Recorder(),
+    with (
+        patch(
+            "neura.server.api_admin_orchestration._get_pr_lookup_logger",
+            return_value=_Recorder(),
+        ),
+        patch(
+            "neura.server.api_admin_orchestration._read_pr_workbench_evidence",
+            new=AsyncMock(return_value=[]),
+        ),
     ):
         response = client.get("/api/proxy/prs/42")
 

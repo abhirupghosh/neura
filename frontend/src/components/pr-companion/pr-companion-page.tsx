@@ -1,6 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Image from "next/image";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -917,14 +918,73 @@ function TestMediaRow({ item }: { item: PrCompanionTestMedia }) {
             : "not reviewed"}
         </span>
       </div>
+      <TestMediaPreview item={item} />
       <RowFooter
         url={item.media_url}
         sources={item.sources}
         title={`${item.title} evidence`}
-        linkLabel="Watch video"
+        linkLabel={mediaLinkLabel(item)}
       />
     </div>
   );
+}
+
+function TestMediaPreview({ item }: { item: PrCompanionTestMedia }) {
+  if (!item.media_url) return null;
+  const mediaKind = resolveTestMediaKind(item);
+  if (mediaKind === "image") {
+    return (
+      <a
+        href={item.media_url}
+        target="_blank"
+        rel="noreferrer"
+        className="mt-3 block overflow-hidden rounded-md border bg-muted"
+      >
+        <Image
+          src={item.media_url}
+          alt={item.title}
+          width={1280}
+          height={720}
+          unoptimized
+          className="feel-image-outline max-h-72 w-full object-contain"
+          loading="lazy"
+        />
+      </a>
+    );
+  }
+  if (mediaKind === "video") {
+    return (
+      <video
+        controls
+        preload="metadata"
+        className="feel-image-outline mt-3 max-h-72 w-full rounded-md bg-muted"
+      >
+        <source src={item.media_url} type={item.content_type || "video/webm"} />
+        <track kind="captions" label="No captions" />
+      </video>
+    );
+  }
+  return null;
+}
+
+function resolveTestMediaKind(item: PrCompanionTestMedia): "image" | "video" | null {
+  if (item.media_kind === "image" || item.media_kind === "video") {
+    return item.media_kind;
+  }
+  const contentType = (item.content_type || "").split(";", 1)[0].toLowerCase();
+  if (contentType === "image/png") return "image";
+  if (contentType === "video/webm") return "video";
+  const url = item.media_url || "";
+  if (/\.png(?:[?#]|$)/i.test(url)) return "image";
+  if (/\.webm(?:[?#]|$)/i.test(url)) return "video";
+  return null;
+}
+
+function mediaLinkLabel(item: PrCompanionTestMedia): string {
+  const mediaKind = resolveTestMediaKind(item);
+  if (mediaKind === "image") return "Open image";
+  if (mediaKind === "video") return "Watch video";
+  return "Open media";
 }
 
 function DiscussionRow({ discussion }: { discussion: PrCompanionDiscussion }) {
