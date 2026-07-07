@@ -293,3 +293,75 @@ async def test_get_entity_strips_acl_filtered_profile_state_buckets() -> None:
 
     assert entity is not None
     assert entity.properties == {"title": "CEO"}
+
+
+@pytest.mark.asyncio
+async def test_knowledge_store_summary_selects_aggregate_entity_metadata_only() -> None:
+    db = FakeDB(
+        [
+            {
+                "entity_type": "artifact",
+                "source": "github",
+                "total_entities": 3,
+                "dirty_entities": 1,
+                "latest_entity_at": datetime(2026, 6, 15, 9, 0, tzinfo=UTC),
+            }
+        ]
+    )
+    repo = EntityReadRepository(db)  # type: ignore[arg-type]
+
+    rows = await repo.knowledge_store_summary(tenant_id="tenant-e2e", limit=25)
+
+    assert rows[0]["total_entities"] == 3
+    query, args = db.calls[0]
+    assert "entity_type" in query
+    assert "source" in query
+    assert "COUNT(*) AS total_entities" in query
+    assert "compiled_truth_dirty" in query
+    assert "MAX(updated_at) AS latest_entity_at" in query
+    assert "FROM entities" in query
+    assert "WHERE tenant_id = %s" in query
+    assert "GROUP BY entity_type, source" in query
+    assert "LIMIT %s" in query
+    assert "display_name" not in query
+    assert "slug" not in query
+    assert "aliases" not in query
+    assert "properties" not in query
+    assert "source_id" not in query
+    assert "source_ref" not in query
+    assert "entities_personal" not in query
+    assert args == ("tenant-e2e", 25)
+
+
+@pytest.mark.asyncio
+async def test_knowledge_store_totals_count_only_org_brain_tables() -> None:
+    db = FakeDB(
+        [
+            {
+                "total_entities": 5,
+                "dirty_entities": 2,
+                "latest_entity_at": datetime(2026, 6, 15, 9, 0, tzinfo=UTC),
+                "total_relationships": 4,
+                "total_facts": 3,
+            }
+        ]
+    )
+    repo = EntityReadRepository(db)  # type: ignore[arg-type]
+
+    row = await repo.knowledge_store_totals(tenant_id="tenant-e2e")
+
+    assert row["total_relationships"] == 4
+    assert row["total_facts"] == 3
+    query, args = db.calls[0]
+    assert "COUNT(*) FROM entities" in query
+    assert "COUNT(*) FROM edges" in query
+    assert "COUNT(*) FROM typed_facts" in query
+    assert "MAX(updated_at) FROM entities" in query
+    assert "display_name" not in query
+    assert "properties" not in query
+    assert "source_id" not in query
+    assert "source_ref" not in query
+    assert "entities_personal" not in query
+    assert "edges_personal" not in query
+    assert "value" not in query
+    assert args == ("tenant-e2e", "tenant-e2e", "tenant-e2e", "tenant-e2e", "tenant-e2e")

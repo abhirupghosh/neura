@@ -126,6 +126,28 @@ class TestOpenDm:
         assert result is None
 
 
+class TestConversationsList:
+    async def test_delegates_to_web_client(
+        self, slack_client: SlackClient, mock_web_client: AsyncMock
+    ) -> None:
+        response = MagicMock()
+        response.data = {"ok": True, "channels": [{"id": "C123"}]}
+        mock_web_client.conversations_list.return_value = response
+
+        result = await slack_client.conversations_list(
+            types="public_channel",
+            exclude_archived=True,
+            limit=10,
+        )
+
+        mock_web_client.conversations_list.assert_called_once_with(
+            types="public_channel",
+            exclude_archived=True,
+            limit=10,
+        )
+        assert result == {"ok": True, "channels": [{"id": "C123"}]}
+
+
 class TestAddReaction:
     async def test_adds_reaction(
         self, slack_client: SlackClient, mock_web_client: AsyncMock

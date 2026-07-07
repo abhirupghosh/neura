@@ -12,6 +12,8 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, model_validator
 
+from neura.errors import CredentialDecryptionError
+from neura.notion.crypto import encrypt_token as encrypt_notion_token
 from neura.projects.integrations import (
     GitHubIntegrationConfig,
     LinearIntegrationConfig,
@@ -47,6 +49,7 @@ project_router = APIRouter(
 
 
 IntegrationType = Literal["linear", "github", "notion", "slack"]
+ProjectIntegrationDraft = tuple[str, str, str | None] | tuple[str, str, str | None, str | None]
 
 
 class IntegrationResponse(BaseModel):
@@ -172,6 +175,12 @@ class NotionBindingInput(BaseModel):
     workspace_name: str = ""
     notion_token: str
     label: str = ""
+
+    @model_validator(mode="after")
+    def validate_required_fields(self) -> NotionBindingInput:
+        if not self.workspace_id.strip() or not self.notion_token.strip():
+            raise ValueError("workspace_id and notion_token are required")
+        return self
 
 
 class SlackBindingInput(BaseModel):
@@ -408,6 +417,54 @@ def _integration_row_to_response(row: dict) -> IntegrationResponse:
     )
 
 
+def _encrypt_notion_token_for_storage(token: str) -> str:
+    """Encrypt a Notion token for project-integration storage."""
+    try:
+        return encrypt_notion_token(token)
+    except (CredentialDecryptionError, ValueError) as exc:
+        raise HTTPException(503, "Notion token encryption is not configured") from exc
+
+
+def _notion_config_without_token(
+    config: dict[str, Any] | NotionIntegrationConfig,
+) -> dict[str, Any]:
+    """Return Notion integration config metadata without credential material."""
+    payload = config.model_dump() if isinstance(config, NotionIntegrationConfig) else dict(config)
+    payload.pop("notion_token", None)
+    return payload
+
+
+def _prepare_new_notion_integration(
+    cfg: NotionIntegrationConfig,
+) -> tuple[str, str]:
+    """Return metadata-only config JSON plus encrypted token for a new binding."""
+    if not cfg.notion_token.strip():
+        raise HTTPException(422, "Invalid Notion integration config: notion_token is required")
+    return json.dumps(_notion_config_without_token(cfg)), _encrypt_notion_token_for_storage(
+        cfg.notion_token
+    )
+
+
+def _prepare_existing_notion_integration(
+    *,
+    merged: dict[str, Any],
+    existing: dict[str, Any],
+    token_update_requested: bool,
+) -> tuple[dict[str, Any], str | None]:
+    """Strip token from a merged Notion config and encrypt it when needed.
+
+    Legacy rows may still carry plaintext ``config.notion_token``. Any Notion
+    update that sees such a token encrypts it into the dedicated column and
+    returns metadata-only config for persistence.
+    """
+    token = str(merged.get("notion_token") or "").strip()
+    encrypted = existing.get("notion_token_encrypted")
+    notion_token_encrypted = None
+    if token and (token_update_requested or not encrypted):
+        notion_token_encrypted = _encrypt_notion_token_for_storage(token)
+    return _notion_config_without_token(merged), notion_token_encrypted
+
+
 def _row_to_response(
     row: dict,
     integrations: list[dict] | None = None,
@@ -518,7 +575,7 @@ async def create_project(
         raise HTTPException(409, "Project slug already exists")
 
     # (integration_type, config_json, label) tuples to insert atomically.
-    integrations: list[tuple[str, str, str | None]] = []
+    integrations: list[ProjectIntegrationDraft] = []
     # Legacy mirror columns: keep the FIRST linear binding's ids on the
     # projects row for back-compat (no longer the source of truth).
     legacy_linear_project_id = ""
@@ -572,7 +629,8 @@ async def create_project(
             )
         except Exception as exc:
             raise HTTPException(422, f"Invalid Notion integration config: {exc}") from exc
-        integrations.append(("notion", json.dumps(notion_cfg.model_dump()), nb.label or None))
+        notion_config, notion_token_encrypted = _prepare_new_notion_integration(notion_cfg)
+        integrations.append(("notion", notion_config, nb.label or None, notion_token_encrypted))
 
     # --- Slack bindings ---
     for sb in body.slack_channels:
@@ -606,7 +664,7 @@ async def create_project(
     # GitHub-only: auto-backfill PRs + comments for EACH linked repo so the
     # frontend's `/prs` tab has data the first time the user opens it. The
     # backfill helper fans out over every GitHub binding on the project.
-    if any(itype == "github" for itype, _cfg, _label in integrations):
+    if any(entry[0] == "github" for entry in integrations):
         _schedule_github_backfill(request, background_tasks, project_id)
 
     logger.info(
@@ -759,12 +817,17 @@ async def add_integration(
 
     integration_type = parsed.type
 
-    config_str = json.dumps(parsed.model_dump())
+    notion_token_encrypted = None
+    if isinstance(parsed, NotionIntegrationConfig):
+        config_str, notion_token_encrypted = _prepare_new_notion_integration(parsed)
+    else:
+        config_str = json.dumps(parsed.model_dump())
     row = await int_repo.create(
         project_id=project_id,
         integration_type=integration_type,
         config=config_str,
         label=body.label or None,
+        notion_token_encrypted=notion_token_encrypted,
     )
     logger.info(
         "project.integration_added",
@@ -894,6 +957,13 @@ async def update_integration(
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(422, f"Invalid integration config: {exc}") from exc
+    notion_token_encrypted = None
+    if existing.get("integration_type") == "notion" or merged.get("type") == "notion":
+        merged, notion_token_encrypted = _prepare_existing_notion_integration(
+            merged=merged,
+            existing=existing,
+            token_update_requested="notion_token" in config_updates,
+        )
 
     # ``label`` is a binding-level field; accept it on PATCH out-of-band
     # from the config merge so it can be renamed without re-sending config.
@@ -903,6 +973,7 @@ async def update_integration(
         integration_id,
         config=config_str,
         label=str(label_update) if label_update is not None else None,
+        notion_token_encrypted=notion_token_encrypted,
     )
     if not row:
         raise HTTPException(500, "Failed to update integration")

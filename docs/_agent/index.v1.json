@@ -1637,9 +1637,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/architecture.deployment.jsonl",
       "chunk_hashes": [
-        "6736f3064407a6ca4f3ceec06d1025e6fdc54ad0092623b52eef5a7807984300"
+        "a730aae1777b0c71af1cf1a3cc8a4b7a9c6842f10df65dad1fee5888734d9695"
       ],
-      "content_hash": "81da6545904a01fff289d801878277cd20858befc373fafc4a3256600f48990f",
+      "content_hash": "df3e89061681d483eafa8d78b5a6d6c5edf2483e9623c2cf0b575fd8b3386b9a",
       "disclosure_group": "reference",
       "doc_id": "architecture.deployment",
       "doc_kind": "architecture_detail",
@@ -1647,10 +1647,10 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Deployment Architecture Companion HTML: Neura runs on Railway across three web/queue services (neura api, neura worker, neura frontend) plus a managed Postgres service and a Redis service. A fourth service, neura sales worker, runs the GTM sales Temporal worker against Temporal Cloud \u2014 see . Builds are Dockerfile driven; secrets are injected via Infisical per [ADR 0014][adr14]; Alembic migrations run inside the deplo",
+      "excerpt": "Deployment Architecture Companion HTML: Neura runs on Railway across three core web/queue services (neura api, neura worker, neura frontend) plus a managed Postgres service and a Redis service. The origin isolated public document share app runs as neura share and must point at its own config as code file before watch patterns are meaningful \u2014 see . The GTM sales Temporal worker currently runs inside neura worker; the",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-06-16",
-      "machine_summary": "Railway services neura-api, neura-worker (arq queue), neura-frontend per root railway.toml, plus neura-sales-worker (GTM Temporal worker) per railway.worker.toml; Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume. Infisical injects secrets. Alembic runs in deploy-production.sh. NEURA_SKIP_DB_LIFESPAN flag for preview envs.",
+      "last_updated": "2026-06-19",
+      "machine_summary": "Railway services neura-api, neura-worker (arq queue plus co-located GTM Temporal worker), and neura-frontend use root railway.toml. The repo config for the origin-isolated neura-share public document app is railway.share.toml, and Railway must point that service at Dockerfile.share before watch-pattern no-op evidence is valid. railway.worker.toml is retained only for an optional future split-out neura-sales-worker service. Main Python services use Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume and need a read-scoped GH_TOKEN build variable for the private harness dependency. neura-share uses a dedicated public-dependency image with USER neura and sh -c PORT expansion, avoiding the private harness build dependency and root pyproject/uv.lock. Infisical injects secrets. Alembic runs in deploy-production.sh for main app services. NEURA_SKIP_DB_LIFESPAN flag for preview envs.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -9465,7 +9465,7 @@
       "chunk_hashes": [
         "8d9e494fd49eb9b9e00b8b9d7cd31515ba41f58ed98fec7012a4e9c0ef98591c"
       ],
-      "content_hash": "11ca9766d41f78fef254ba82ab6532f6d23aab9f7c643ef1f5a77e2d6c9d520d",
+      "content_hash": "75dff1821b1dc1ce03d48b5c98236713a094d7dc63c832721e688131b581a7e7",
       "disclosure_group": "reference",
       "doc_id": "reference.config",
       "doc_kind": "api_reference",
@@ -11103,9 +11103,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/reference.scripts.jsonl",
       "chunk_hashes": [
-        "7874d25be65531fc4e2c0d114504e4bc15b7760b8b615a5729114494688a41e6"
+        "59677ebbc7609ceb62936fbe1c09b316c94a00ff3404b5bdf4aacc746e849464"
       ],
-      "content_hash": "101afe0474e5b8bc9cedb86190a9f23de6c6dd4cf5b5e40e6acffe0104470541",
+      "content_hash": "e5a70608654bf47c0ce06bfc2b635a48c927564a13bb6ede9aab9a32169d19bc",
       "disclosure_group": "reference",
       "doc_id": "reference.scripts",
       "doc_kind": "api_reference",
@@ -11115,8 +11115,8 @@
       },
       "excerpt": "Scripts Companion HTML: Operational scripts under [scripts/][dir]. Most assume an Infisical injected env (infisical run ./scripts/foo.sh) or a populated .env. Deploy / ops Script Purpose [agent deploy.sh][agent deploy] Deploy an agent instance (Railway service per slot). [agent env.sh][agent env] Set up env vars + Redis prefix for an agent slot. [agent pre pr check.sh][agent pre pr] Pre PR gates (ruff, pytest, mypy w",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
-      "machine_summary": "Scripts inventory under scripts/; covers deploy/health/agent-env/agent-pre-pr-check, seed_users/reset_password/user-api-token, smoke-mcp-tools, sync-secrets-to-railway, perf_baseline, backfill, phase3_official_e2e, test-frontend, setup, check-docs-parity, slack-reconsent-url, run-prd, seed-preview-postgres-from-production.",
+      "last_updated": "2026-06-19",
+      "machine_summary": "Scripts inventory under scripts/; covers deploy/health/agent-env/agent-pre-pr-check, check-railway-watch-patterns, export-deployment-status-evidence, seed_users/reset_password/user-api-token, smoke-mcp-tools, sync-secrets-to-railway, perf_baseline, backfill, phase3_official_e2e, test-frontend, setup, check-docs-parity, slack-reconsent-url, run-prd, seed-preview-postgres-from-production.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -11664,7 +11664,7 @@
       "chunk_hashes": [
         "63aafb5f7966ef0efb66e882ecf240291de7390e0715a2db1ef6eabb66d1f7ed"
       ],
-      "content_hash": "73b11c195a697faa1e85ff7dc97118405aa0e1c9e23d5f51e68d9c8e950f7fad",
+      "content_hash": "1f25b5c20223aa0b26b5c4e49c646e12bd7a747ec9397f308f765601c457db57",
       "disclosure_group": "runbooks",
       "doc_id": "runbooks.agent-e2e-testing",
       "doc_kind": "runbook",
@@ -11672,9 +11672,9 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Agent End to End Frontend Testing Scope Use this runbook when a PR changes frontend/, frontend proxy routes, auth/session behavior, project flows, chat, artifacts, graph grounding display, model/reasoning controls, or any user visible workflow. The canonical current flow is implemented in frontend/e2e/project and personal chat.spec.ts: create a disposable user, create a project without Linear/GitHub, open project cha",
+      "excerpt": "Agent End to End Frontend Testing Scope Use this runbook when a PR changes frontend/, frontend proxy routes, auth/session behavior, project flows, chat, artifacts, graph grounding display, model/reasoning controls, Neura intelligence surfaces, Slack control visibility, or any user visible workflow. The canonical current flow is implemented in frontend/e2e/project and personal chat.spec.ts: create a disposable user, c",
       "last_reviewed_at": "2026-05-20",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-06-19",
       "machine_summary": "Agent E2E frontend testing runbook for Neura project chat and personal chat flows, covering local HTTPS harness, Better Auth forwarded headers, Playwright video capture, API persistence assertions, mobile device matrix, and PR/Linear evidence.",
       "metadata_quality": {
         "inferred_from": [],
@@ -11970,7 +11970,7 @@
       "chunk_hashes": [
         "d050e526fa19612cfe1887647dd72c1d24092b3d3b66a2ac08aacf954b91db21"
       ],
-      "content_hash": "f1ccc1e81bd1c0f8523f358693f668babbe6a12ca3876a1dc2d0c1fe17e5e60f",
+      "content_hash": "382a7846b9faf9a61696f32c97f5027d9bd18cd87e40ed77f01373e84ab36279",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.infisical-railway-sync",
       "doc_kind": "runbook",
@@ -11980,8 +11980,8 @@
       },
       "excerpt": "Infisical to Railway Secret Sync Scope Infisical prod is the source of truth for Neura secrets. Railway services still need their own environment variables, so this runbook covers the steady state native integration and the repo fallback script at scripts/sync secrets to railway.sh. Use it when a new secret was added, a Railway service is missing a value, or a deployment fails because Railway drifted from Infisical. ",
       "last_reviewed_at": "2026-05-20",
-      "last_updated": "2026-05-23",
-      "machine_summary": "Infisical Railway sync runbook documenting native integration setup, scripts/sync-secrets-to-railway.sh dry-run/apply behavior, service scoping, skip-deploys semantics, drift verification, and rollback.",
+      "last_updated": "2026-06-19",
+      "machine_summary": "Infisical Railway sync runbook documenting native integration setup, scripts/sync-secrets-to-railway.sh dry-run/apply behavior, service scoping, skip-deploys semantics, private GitHub build-token requirements for root Python services, drift verification, and rollback.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -12210,7 +12210,7 @@
       "chunk_hashes": [
         "bfdab0c256bcc430c7c446c5044331a0b1ae2a0c06486ddcb5e1ab0cd269450a"
       ],
-      "content_hash": "961795609e4f8ee220079d838763d4263046271c8127c4916cbeb05c9d2d5295",
+      "content_hash": "a52268a60c79b1f137b21b31298c1775ba9f5b7820eeac2b81db65d4546c3170",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.production-deploy",
       "doc_kind": "runbook",
@@ -12643,9 +12643,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/runbooks.router.jsonl",
       "chunk_hashes": [
-        "8060279cc24bd9f97c85979fece4abc5ad3b744181bfa7cb618aa603f62a6dfe"
+        "aeae225ecc8bf808cb34e7fe5137f23a2628cb5a58cea4733db9efe6abe6aa4c"
       ],
-      "content_hash": "1beba6f9af59f89146b2d257384a8f863758ff05891bd6594aa12f7fabf5e324",
+      "content_hash": "77a59a62fa915e8d06b49b69cc4819aa4f371e015773d983d3ac7eb308bc9f65",
       "disclosure_group": "reference",
       "doc_id": "runbooks.router",
       "doc_kind": "encyclopedia_index",
@@ -12655,8 +12655,8 @@
       },
       "excerpt": "Runbooks \u2014 How To Procedures Read when: an agent or engineer needs to navigate or file work under docs/runbooks/. Neura's operational runbooks. Each follows the 4 section template (Scope / Alert signal / Severity / Cause per flavor + Recovery / Escalation / Changelog). Per runbook SQL pins tenant via SET LOCAL app.current tenant id where the query is tenant scoped. Files in this directory Deploy and release Doc Read ",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
-      "machine_summary": "Agent router for docs/runbooks/ indexing 10 new + 7 migrated runbooks across deploy, rollback, secret rotation, RLS verification, mobile E2E, Greptile review, Langfuse debugging, MCP smoke tests, preview-env seeding, migration rollback, and infrastructure setup.",
+      "last_updated": "2026-06-16",
+      "machine_summary": "Agent router for docs/runbooks/ indexing deploy, rollback, secret rotation, RLS verification, mobile E2E, Greptile review, Langfuse debugging, MCP smoke tests, preview-env seeding, migration rollback, infrastructure setup, and unified intelligence activation procedures.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -12936,6 +12936,78 @@
       ],
       "title": "Runbook Template",
       "type": "runbook"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "operator"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/runbooks.unified-intelligence-activation.jsonl",
+      "chunk_hashes": [
+        "0ab432c1941f6bdd70228526a6b220d7f8b441c5494a1ec394eceb54df197267"
+      ],
+      "content_hash": "2cf84acb506f452e6127d29ffb25ba38c0ab5fb32adf54defe9f9c8e169a8124",
+      "disclosure_group": "procedure",
+      "doc_id": "runbooks.unified-intelligence-activation",
+      "doc_kind": "runbook",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Unified Intelligence Activation Read when: you are enabling or rolling back Neura's unified intelligence, memory, source refresh, Slack control, or schedule adoption surfaces in production. Companion HTML: Scope This runbook covers the feature flagged activation path for the internal Neura rollout of Neura's unified intelligence control plane. It includes: Neura native Slack control for status, sources, memory rea",
+      "last_reviewed_at": "2026-06-16",
+      "last_updated": "2026-06-19",
+      "machine_summary": "JSON activation evidence and procedure for PR 289 unified intelligence rollout covering feature flag order, Infisical and encrypted credential provisioning, source-refresh worker verification, Neura-owned schedule adoption, schedule execution handoff, Slack controls, deployment-status and Railway watch-pattern evidence, data-residency boundaries, and rollback.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "runbooks.infisical-railway-sync",
+          "runbooks.production-deploy",
+          "runbooks.production-rollback",
+          "projects.027-multi-tenancy-and-hermes.execution-log"
+        ],
+        "governed_by": [
+          "decisions.0014-infisical-secrets-management",
+          "decisions.0026-multi-binding-project-integrations"
+        ],
+        "implements": [
+          "projects.027-multi-tenancy-and-hermes.decision-readiness"
+        ],
+        "related_to": [
+          "runbooks.secret-rotation",
+          "runbooks.docs-ci-gate"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-07-16",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/unified-intelligence-activation.html",
+        "md": "docs/runbooks/unified-intelligence-activation.md"
+      },
+      "status": "draft",
+      "systems": [
+        "neura-intelligence",
+        "slack-control",
+        "source-ingestion",
+        "automation",
+        "memory"
+      ],
+      "title": "Unified Intelligence Activation",
+      "type": "runbook"
     }
   ],
   "embedding": {
@@ -12951,7 +13023,7 @@
     "path": "docs/_agent/embeddings.v1.jsonl",
     "provider": "ollama",
     "status": "ready",
-    "stored_rows": 214
+    "stored_rows": 215
   },
   "schema": "neura.docs.agent-index.v1",
   "version": 1

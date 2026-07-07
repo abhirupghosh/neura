@@ -410,7 +410,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "81da6545904a01fff289d801878277cd20858befc373fafc4a3256600f48990f",
+      "content_hash": "df3e89061681d483eafa8d78b5a6d6c5edf2483e9623c2cf0b575fd8b3386b9a",
       "doc_id": "architecture.deployment",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2465,7 +2465,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "11ca9766d41f78fef254ba82ab6532f6d23aab9f7c643ef1f5a77e2d6c9d520d",
+      "content_hash": "75dff1821b1dc1ce03d48b5c98236713a094d7dc63c832721e688131b581a7e7",
       "doc_id": "reference.config",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2885,7 +2885,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "101afe0474e5b8bc9cedb86190a9f23de6c6dd4cf5b5e40e6acffe0104470541",
+      "content_hash": "e5a70608654bf47c0ce06bfc2b635a48c927564a13bb6ede9aab9a32169d19bc",
       "doc_id": "reference.scripts",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3060,7 +3060,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "73b11c195a697faa1e85ff7dc97118405aa0e1c9e23d5f51e68d9c8e950f7fad",
+      "content_hash": "1f25b5c20223aa0b26b5c4e49c646e12bd7a747ec9397f308f765601c457db57",
       "doc_id": "runbooks.agent-e2e-testing",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3135,7 +3135,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "f1ccc1e81bd1c0f8523f358693f668babbe6a12ca3876a1dc2d0c1fe17e5e60f",
+      "content_hash": "382a7846b9faf9a61696f32c97f5027d9bd18cd87e40ed77f01373e84ab36279",
       "doc_id": "runbooks.infisical-railway-sync",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3195,7 +3195,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "961795609e4f8ee220079d838763d4263046271c8127c4916cbeb05c9d2d5295",
+      "content_hash": "a52268a60c79b1f137b21b31298c1775ba9f5b7820eeac2b81db65d4546c3170",
       "doc_id": "runbooks.production-deploy",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3307,7 +3307,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "1beba6f9af59f89146b2d257384a8f863758ff05891bd6594aa12f7fabf5e324",
+      "content_hash": "77a59a62fa915e8d06b49b69cc4819aa4f371e015773d983d3ac7eb308bc9f65",
       "doc_id": "runbooks.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3389,6 +3389,21 @@
         "state": "needs_human_review"
       },
       "review_due_at": "2026-06-23"
+    },
+    {
+      "content_hash": "2cf84acb506f452e6127d29ffb25ba38c0ab5fb32adf54defe9f9c8e169a8124",
+      "doc_id": "runbooks.unified-intelligence-activation",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-16",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "review_due_at": "2026-07-16"
     }
   ],
   "version": 1

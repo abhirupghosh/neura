@@ -6,11 +6,13 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import httpx
+import structlog
 
 from neura.ingest.models import IngestEventDraft
 from neura.server.adapters.notion import build_notion_ingest_event
 
 NOTION_VERSION = "2022-06-28"
+logger = structlog.get_logger(__name__)
 
 
 class NotionPageClient(Protocol):
@@ -89,6 +91,61 @@ class NotionRestIngestionClient:
                 return blocks
 
 
+class ScopedNotionPageClient:
+    """A :class:`NotionPageClient` that returns only selected pages.
+
+    Wraps :class:`NotionRestIngestionClient`'s block reader but replaces
+    page discovery with a direct fetch of each chosen page so ingestion is
+    scoped to an explicit picker selection.
+    """
+
+    def __init__(
+        self,
+        *,
+        notion_token: str,
+        workspace_id: str,
+        page_ids: list[str],
+    ) -> None:
+        self._workspace_id = workspace_id
+        self._page_ids = page_ids
+        self._inner = NotionRestIngestionClient(
+            notion_token=notion_token,
+            workspace_id=workspace_id,
+        )
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+    async def iter_accessible_pages(self) -> list[dict[str, Any]]:
+        pages: list[dict[str, Any]] = []
+        for page_id in self._page_ids:
+            try:
+                response = await self._inner._client.get(f"/pages/{page_id}")  # noqa: SLF001
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                logger.warning(
+                    "notion.scoped_page_fetch_failed",
+                    workspace_id=self._workspace_id,
+                    page_id=page_id,
+                    status_code=exc.response.status_code,
+                )
+                raise
+            except httpx.HTTPError:
+                logger.warning(
+                    "notion.scoped_page_fetch_failed",
+                    workspace_id=self._workspace_id,
+                    page_id=page_id,
+                )
+                raise
+            page = response.json()
+            if isinstance(page, dict):
+                pages.append({**page, "workspace_id": self._workspace_id})
+        return pages
+
+    async def list_block_children(self, block_id: str) -> list[dict[str, Any]]:
+        return await self._inner.list_block_children(block_id)
+
+
 class NotionIngestionRunner:
     """Discover pages the Notion integration can see and enqueue them."""
 
@@ -101,6 +158,7 @@ class NotionIngestionRunner:
         *,
         tenant_id: str = "platform",
         dry_run: bool = False,
+        provenance_extra: dict[str, Any] | None = None,
     ) -> NotionIngestionSummary:
         pages = await self._client.iter_accessible_pages()
         drafts: list[IngestEventDraft] = []
@@ -110,7 +168,12 @@ class NotionIngestionRunner:
             if not page_id:
                 continue
             blocks = await self._client.list_block_children(page_id)
-            draft = build_notion_ingest_event(page, blocks=blocks, tenant_id=tenant_id)
+            draft = build_notion_ingest_event(
+                page,
+                blocks=blocks,
+                tenant_id=tenant_id,
+                provenance_extra=provenance_extra,
+            )
             drafts.append(draft)
             payload = draft.payload["normalized_event"]["payload"]
             accessible_pages.append(

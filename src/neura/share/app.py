@@ -21,8 +21,9 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
+from pydantic import ValidationError
 
-from neura.config import get_settings
+from neura.config import Settings, get_settings
 from neura.db.repositories.document_repo import DocumentRepository
 from neura.documents.render import build_page, security_headers
 from neura.documents.service import load_and_render_response
@@ -70,25 +71,44 @@ def _build_storage(settings: Any) -> Any:
     )
 
 
+def _validation_error_is_missing_webhook_secret(exc: ValidationError) -> bool:
+    errors = exc.errors(include_context=False, include_input=False, include_url=False)
+    return (
+        len(errors) == 1
+        and errors[0].get("type") == "missing"
+        and tuple(errors[0].get("loc", ())) == ("GITHUB_WEBHOOK_SECRET",)
+    )
+
+
+def _load_share_settings() -> Settings:
+    try:
+        return get_settings()
+    except ValidationError as exc:
+        if not _validation_error_is_missing_webhook_secret(exc):
+            raise
+        logger.warning("share.webhook_secret_missing_ignored")
+        return Settings(GITHUB_WEBHOOK_SECRET="")
+
+
 def create_share_app() -> FastAPI:
-    settings = get_settings()
+    settings = _load_share_settings()
 
     @asynccontextmanager
     async def _lifespan(app: FastAPI):
         pool = _build_pool(settings)
         try:
             await pool.connect()
-        except Exception:
-            logger.warning("share.pool_connect_failed", exc_info=True)
+        except Exception as exc:
+            logger.warning("share.pool_connect_failed", error_type=type(exc).__name__)
         app.state.db_pool = pool
         app.state.storage = _build_storage(settings)
         try:
             yield
         finally:
             try:
-                await pool.close()
-            except Exception:  # noqa: BLE001
-                logger.warning("share.pool_close_failed", exc_info=True)
+                await pool.disconnect()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("share.pool_disconnect_failed", error_type=type(exc).__name__)
 
     app = FastAPI(title="Neura Share", lifespan=_lifespan, docs_url=None, redoc_url=None)
 

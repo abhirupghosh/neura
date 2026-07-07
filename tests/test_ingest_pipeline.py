@@ -16,7 +16,11 @@ from neura.entities.compiled_truth import (
 )
 from neura.ingest.event_processor import EventProcessor
 from neura.ingest.models import IngestEventDraft, IngestEventRecord
-from neura.ingest.repository import PROCESSING_STATUS, IngestEventRepository
+from neura.ingest.repository import (
+    MANUAL_REFRESH_PROCESSING_STATUS,
+    PROCESSING_STATUS,
+    IngestEventRepository,
+)
 from neura.server.adapters.github import record_github_ingest_event
 from neura.server.adapters.linear import record_linear_ingest_event
 from neura.server.adapters.slack import record_slack_ingest_event
@@ -215,6 +219,28 @@ def _record(
     )
 
 
+def _manual_refresh_record(event_id: int) -> IngestEventRecord:
+    return IngestEventRecord(
+        id=event_id,
+        tenant_id="platform",
+        source="github",
+        source_event_id=f"manual-refresh-{event_id}",
+        source_ref="neura:source_refresh:github",
+        event_type="manual_refresh_request",
+        idempotency_key=f"manual-refresh-{event_id}",
+        payload={
+            "request": {
+                "source_key": "github",
+                "project_id": "project-1",
+                "repo_full_name": "owner/repo",
+                "max_repos": 1,
+            }
+        },
+        provenance={"adapter": "source_refresh"},
+        status=MANUAL_REFRESH_PROCESSING_STATUS,
+    )
+
+
 @pytest.mark.asyncio
 async def test_event_processor_enqueues_enrichment_and_marks_processed() -> None:
     store = FakeEventStore([_record(1)])
@@ -350,6 +376,30 @@ async def test_repository_schedules_retry_in_the_future() -> None:
 
 
 @pytest.mark.asyncio
+async def test_repository_schedules_manual_refresh_retry_without_generic_retry_status() -> None:
+    repo = RecordingIngestEventRepository()
+    before = datetime.now(UTC).replace(tzinfo=None)
+
+    await repo.mark_manual_refresh_failed_or_retry(
+        _manual_refresh_record(1),
+        error_message="manual refresh timeout",
+        max_retries=3,
+        result={"status": "failed", "source": "github"},
+    )
+
+    query, args, tenant_id = repo.calls[0]
+    metadata = json.loads(args[4])
+    assert "next_attempt_at = %s" in query
+    assert tenant_id == "platform"
+    assert args[0] == "manual_retry"
+    assert args[1] == 1
+    assert isinstance(args[2], datetime)
+    assert args[2] > before
+    assert args[3] == "manual refresh timeout"
+    assert metadata["manual_refresh_result"] == {"status": "failed", "source": "github"}
+
+
+@pytest.mark.asyncio
 async def test_phase_1_sources_schedule_compiled_truth_regen_with_same_debounce() -> None:
     repo = RecordingEnrichmentRepository()
 
@@ -389,6 +439,33 @@ async def test_repository_reclaims_stale_processing_leases() -> None:
     assert isinstance(args[4], datetime)
     assert args[4] < before
     assert args[5] == PROCESSING_STATUS
+
+
+@pytest.mark.asyncio
+async def test_repository_leases_manual_refresh_requests_separately() -> None:
+    repo = RecordingLeaseRepository()
+    before = datetime.now(UTC).replace(tzinfo=None)
+
+    leased = await repo.lease_manual_refresh_requests(
+        tenant_id="platform",
+        worker_id="worker-2",
+        source="github",
+        limit=5,
+    )
+
+    assert leased == []
+    query, args = repo.cursor.calls[0]
+    assert "event_type = 'manual_refresh_request'" in query
+    assert "status IN (%s, %s)" in query
+    assert "locked_at <= %s" in query
+    assert args[0] == "platform"
+    assert args[1] == "github"
+    assert args[2] == "manual_request"
+    assert args[3] == "manual_retry"
+    assert args[4] == MANUAL_REFRESH_PROCESSING_STATUS
+    assert isinstance(args[5], datetime)
+    assert args[5] < before
+    assert args[6] == MANUAL_REFRESH_PROCESSING_STATUS
 
 
 def _phase_1_record(event_id: int, *, source: str) -> IngestEventRecord:

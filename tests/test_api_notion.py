@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -193,6 +193,33 @@ def test_search_404_when_wrong_project(client: TestClient, mock_ctx: MockContext
     mock_ctx.project_integration_repo.get_by_id.return_value = _notion_row(project_id="other")
     resp = client.get("/api/projects/p-1/notion/int-notion-1/search")
     assert resp.status_code == 404
+
+
+@respx.mock
+def test_search_uses_encrypted_token_when_present(
+    client: TestClient,
+    mock_ctx: MockContext,
+) -> None:
+    mock_ctx.project_integration_repo.get_by_id.return_value = _notion_row(
+        notion_token_encrypted="ciphertext",
+        config_overrides={"notion_token": ""},
+    )
+    respx.post(f"{NOTION_BASE}/search").mock(return_value=httpx.Response(200, json={"results": []}))
+
+    with patch("neura.server.api_notion.decrypt_notion_token", return_value="decrypted-token"):
+        resp = client.get("/api/projects/p-1/notion/int-notion-1/search")
+
+    assert resp.status_code == 200
+    sent = respx.calls.last.request
+    assert sent.headers["authorization"] == "Bearer decrypted-token"
+
+
+def test_search_503_when_token_missing(client: TestClient, mock_ctx: MockContext) -> None:
+    mock_ctx.project_integration_repo.get_by_id.return_value = _notion_row(
+        config_overrides={"notion_token": ""},
+    )
+    resp = client.get("/api/projects/p-1/notion/int-notion-1/search")
+    assert resp.status_code == 503
 
 
 # ---------------------------------------------------------------------------

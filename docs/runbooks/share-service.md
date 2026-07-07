@@ -25,19 +25,38 @@ the main app at `/api/documents/{id}/content` and viewed via the dashboard
 
 ## Create the Railway service (one-time)
 
-The service reuses the **root `Dockerfile`** (same image as `neura-api`); only
-the start command differs.
+The service uses its own **`Dockerfile.share`** image. It installs only the
+public dependencies pinned in `requirements-share.txt` and imports from
+`/app/src`, so it does not read the root `pyproject.toml`/`uv.lock`, resolve the
+main app's private harness dependency, or run Alembic. Keep the service's
+Railway config-as-code path set to `/railway.share.toml` so the share image,
+start command, healthcheck, and watch patterns are versioned with the repo
+instead of living only in dashboard state.
 
 1. In the Neura Railway project: **New Service → from the same repo**
    (`abhirupghosh/neura`). Name it `neura-share`.
-2. **Settings → Build**: `dockerfilePath = Dockerfile` (root Python image).
-3. **Settings → Deploy → Custom Start Command**:
+2. **Settings → Build / Config as Code**: set the service config path to
+   `/railway.share.toml`. That file sets `dockerfilePath = Dockerfile.share`, the
+   share app start command, `/health`, and narrow watch patterns so docs-only
+   or unrelated app changes do not redeploy `neura-share`.
+   Do not set `GH_TOKEN` on this service unless Railway logs prove a new build
+   dependency needs it; the dedicated share image avoids the private harness
+   dependency used by the main app image.
+   For every new deployment, open the Railway deployment details and verify the
+   config-source indicator for build/deploy settings points at
+   `/railway.share.toml`. If the service deploys on a docs-only commit while
+   local `scripts/check-railway-watch-patterns.py --config railway.share.toml`
+   reports `should_deploy: false`, treat that as live Railway config drift or a
+   Railway-side trigger/log issue, not proof that the share app code is broken.
+3. **Settings → Deploy → Custom Start Command** should match the config file:
    ```
-   python -m uvicorn neura.share.app:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers --forwarded-allow-ips '*'
+   sh -c 'exec python -m uvicorn neura.share.app:app --host 0.0.0.0 --port "${PORT:-8080}" --proxy-headers --forwarded-allow-ips "*"'
    ```
-   (The image's default CMD runs Alembic + the main app — we override it. The
-   share service owns no migrations.)
-4. **Settings → Deploy → Healthcheck Path**: `/health`.
+   The share service uses a Dockerfile deploy, so Railway runs the custom start
+   command in exec form. `Dockerfile.share` sets `USER neura`; keep the `sh -c`
+   wrapper so `${PORT:-8080}` expands before uvicorn receives it.
+4. **Settings → Deploy → Healthcheck Path** should match the config file:
+   `/health`.
 5. **Variables** (set on `neura-share`):
    - `NEURA_SKIP_ALEMBIC=1` — it must not run migrations.
    - Database: the same main app DB the API uses — `DATABASE_URL` **or** the
@@ -46,6 +65,9 @@ the start command differs.
    - S3/MinIO: `S3_ENDPOINT_URL`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`,
      `S3_BUCKET`, `S3_REGION`, `S3_FORCE_PATH_STYLE`, `S3_SUPPORTS_OBJECT_ACL`
      — the same bucket the API writes documents to.
+   - `GITHUB_WEBHOOK_SECRET` is not required for this service. The main app
+     still requires it, but `neura-share` has no webhook routes and tolerates a
+     missing value on import.
    - It does **not** need `PUBLIC_DOCS_BASE_URL` / `APP_PUBLIC_BASE_URL` (it
      computes no share links).
 6. **Networking → Custom Domain**: add `share.neura.abhirupghosh.com` and point the DNS
@@ -78,6 +100,32 @@ curl -i  https://share.neura.abhirupghosh.com/<share_token>      # 200, Content-
 
 Verify the response carries `Content-Security-Policy: default-src 'none'; …;
 frame-ancestors 'none'` and `X-Content-Type-Options: nosniff`.
+
+## Diagnosing docs-only Railway failures
+
+If `neura-share` fails on a commit that only changes docs or other files outside
+`railway.share.toml` watch patterns:
+
+1. Record the Railway deployment id and the commit SHA. The PR #289 docs-only
+   evidence was deployment `074d85bf-383c-4c87-bca9-5c6af0c3824d` on commit
+   `4e5dbaba`, while `neura-api`, `neura-worker`, and `neura-frontend` reported
+   no deployment needed.
+2. Run the local verifier against the same file list:
+   ```bash
+   git diff --name-only <previous-sha>..<docs-only-sha> > /tmp/share-changed.txt
+   uv run --python 3.12 python scripts/check-railway-watch-patterns.py \
+     --config railway.share.toml \
+     --changed-files /tmp/share-changed.txt \
+     --expect-no-deploy
+   ```
+3. In Railway, verify the failed deployment used `/railway.share.toml` as the
+   config-as-code source and that the deployment details show
+   `build.watchPatterns` from that file.
+4. If Railway did not use `/railway.share.toml`, fix the service config path and
+   repeat with another docs-only follow-up push. If it did use the file, inspect
+   Railway logs for the actual runtime/build error and record only sanitized
+   service names, statuses, config-source booleans, and deployment ids in PR
+   evidence.
 
 ## Rollback
 

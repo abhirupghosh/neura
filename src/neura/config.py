@@ -35,11 +35,29 @@ class Settings(BaseSettings):
     SLACK_SIGNING_SECRET: str = ""
     SLACK_APP_TOKEN: str = ""
     SLACK_USER_MAP: str = ""  # JSON: Slack IDs to emails or [canonical, ...aliases]
+    NEURA_INTELLIGENCE_ENABLED: bool = False
+    NEURA_SLACK_CONTROL_ENABLED: bool = False
+    NEURA_SLACK_AUTOMATION_CONTROL_ENABLED: bool = False
+    NEURA_SLACK_SOURCE_REFRESH_ENABLED: bool = False
+    NEURA_SLACK_REVIEW_CONTROL_ENABLED: bool = False
+    NEURA_SCHEDULE_RECONCILIATION_ENABLED: bool = False
+    NEURA_SCHEDULE_ADOPTION_ENABLED: bool = False
+    NEURA_SCHEDULE_HANDOFF_ENABLED: bool = False
+    NEURA_MEMORY_QUERY_ENABLED: bool = False
+    NEURA_MEMORY_CREDENTIALS_ENABLED: bool = False
+    NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY: str = ""
+    NEURA_MEMORY_MCP_SERVER_NAME: str = ""
+    NEURA_MEMORY_MCP_TOOL_NAME: str = ""
+    NEURA_SLACK_CONTROL_ALLOWED_EMAIL_DOMAINS: str = "abhirupghosh.com"
+    NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH: str = ""
+    NEURA_MANAGED_AUTOMATION_OUTPUTS_ENABLED: bool = False
+    NEURA_MANAGED_AUTOMATION_OUTPUTS_PATH: str = ""
 
     # API Keys
     ANTHROPIC_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
     NOTION_TOKEN: str = ""
+    NOTION_TOKEN_ENCRYPTION_KEY: str = ""
     PARALLEL_API_KEY: str = ""  # Parallel.ai web search (real-time internet search tool)
 
     # Database URL (composite — alternative to individual POSTGRES_* fields).

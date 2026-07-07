@@ -32,6 +32,7 @@ def parse_notion_page(
             "last_edited_time": page.get("last_edited_time"),
             "created_time": page.get("created_time"),
             "archived": bool(page.get("archived", False)),
+            "in_trash": bool(page.get("in_trash", False)),
             "text": _blocks_text(blocks or []),
             "blocks": blocks or [],
             "visibility_scope": {
@@ -50,6 +51,7 @@ def build_notion_ingest_event(
     blocks: list[dict[str, Any]] | None = None,
     normalized: NormalizedEvent | None = None,
     tenant_id: str = "platform",
+    provenance_extra: dict[str, Any] | None = None,
 ) -> IngestEventDraft:
     """Build the org-brain ingest queue row for an accessible Notion page."""
     normalized = normalized or parse_notion_page(page, blocks=blocks)
@@ -59,6 +61,16 @@ def build_notion_ingest_event(
     if not page_id:
         source_event_id = payload_fingerprint("notion", page)
     source_ref = str(page.get("url") or normalized.payload.get("url") or source_event_id)
+    provenance = {
+        "adapter": "notion",
+        "source_event_id": source_event_id,
+        "source_ref": source_ref,
+        "workspace_id": workspace_id,
+        "page_id": page_id,
+        "visibility_scope": normalized.payload.get("visibility_scope", {}),
+    }
+    if provenance_extra:
+        provenance.update(provenance_extra)
     return IngestEventDraft(
         tenant_id=tenant_id,
         source="notion",
@@ -69,14 +81,7 @@ def build_notion_ingest_event(
             "normalized_event": normalized.model_dump(mode="json"),
             "raw_event": page,
         },
-        provenance={
-            "adapter": "notion",
-            "source_event_id": source_event_id,
-            "source_ref": source_ref,
-            "workspace_id": workspace_id,
-            "page_id": page_id,
-            "visibility_scope": normalized.payload.get("visibility_scope", {}),
-        },
+        provenance=provenance,
     )
 
 
@@ -87,6 +92,7 @@ async def record_notion_ingest_event(
     blocks: list[dict[str, Any]] | None = None,
     normalized: NormalizedEvent | None = None,
     tenant_id: str = "platform",
+    provenance_extra: dict[str, Any] | None = None,
 ) -> Any:
     """Write a Notion page signal to ``ingest_events`` using the supplied repository."""
     return await repository.enqueue_event(
@@ -95,6 +101,7 @@ async def record_notion_ingest_event(
             blocks=blocks,
             normalized=normalized,
             tenant_id=tenant_id,
+            provenance_extra=provenance_extra,
         )
     )
 

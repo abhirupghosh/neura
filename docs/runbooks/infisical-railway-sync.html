@@ -9,12 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-20'
-last_updated: '2026-05-23'
+last_updated: '2026-06-19'
 last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
 review_cadence: 90d
 human_summary: Operational runbook for keeping Infisical production secrets synchronized into Railway services through a native integration or the repository fallback script.
-machine_summary: Infisical Railway sync runbook documenting native integration setup, scripts/sync-secrets-to-railway.sh dry-run/apply behavior, service scoping, skip-deploys semantics, drift verification, and rollback.
+machine_summary: Infisical Railway sync runbook documenting native integration setup, scripts/sync-secrets-to-railway.sh dry-run/apply behavior, service scoping, skip-deploys semantics, private GitHub build-token requirements for root Python services, drift verification, and rollback.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -40,6 +40,14 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-06-19'
+  author: unified-intelligence-orchestrator
+  change_type: updated
+  summary: Documented the read-scoped GH_TOKEN build variable required by root
+    Python Railway services to fetch the private harness dependency.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 - date: '2026-05-23'
   author: docs-overhaul-runbook-author
   change_type: updated
@@ -98,6 +106,7 @@ source_paths:
   <ul>
     <li><a href="#preferred">Preferred Path</a></li>
     <li><a href="#fallback">Fallback Script</a></li>
+    <li><a href="#private-git-build-token">Private Git Build Token</a></li>
     <li><a href="#output">Output</a></li>
     <li><a href="#rollback">Rollback</a></li>
     <li><a href="#tests">Tests</a></li>
@@ -126,6 +135,9 @@ SKIP    neura-api :: GITHUB_WEBHOOK_SECRET
 UPDATE  neura-api :: SLACK_BOT_TOKEN
 MISSING-FROM-INFISICAL neura-api :: RAILWAY_ENVIRONMENT</code></pre>
 <p>Read every <code>UPDATE</code> before applying. Railway-managed keys often show as missing from Infisical and should usually remain Railway-only.</p>
+<h2 id="private-git-build-token">Private Git Build Token</h2>
+<p>The root Python image used by <code>neura-api</code> and <code>neura-worker</code> fetches the private <code>neura-harness</code> dependency during Docker build. Those services need a read-scoped <code>GH_TOKEN</code> Railway build variable synced from Infisical or set directly in Railway. The token is not needed by <code>neura-frontend</code> or <code>neura-share</code>.</p>
+<p>If a clean build fails while fetching <code>axon-harness</code> with a disabled terminal prompt error, run a scoped sync for <code>neura-api</code> and <code>neura-worker</code>, then redeploy those services. Keep the token read-only, service-scoped, and out of PR comments, logs, and command output.</p>
 <h2 id="rollback">Rollback</h2>
 <ol>
   <li>Restore the previous value in Infisical <code>prod</code>.</li>

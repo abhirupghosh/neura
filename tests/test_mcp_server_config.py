@@ -107,6 +107,35 @@ class TestMCPServerConfig:
         cfg = MCPServerConfig(name="s", transport="stdio")
         assert cfg.resolve_url() == ""
 
+    def test_resolve_oauth_client_credentials(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """OAuth client-credentials placeholders resolve from the environment."""
+        monkeypatch.setenv("MCP_TOKEN_URL", "https://auth.test/token")
+        monkeypatch.setenv("MCP_CLIENT_ID", "client-1")
+        monkeypatch.setenv("MCP_CLIENT_SECRET", "secret-1")
+        cfg = MCPServerConfig(
+            name="s",
+            transport="http",
+            url="https://mcp.test/mcp",
+            oauth_client_credentials={
+                "token_url": "${MCP_TOKEN_URL}",
+                "client_id": "${MCP_CLIENT_ID}",
+                "client_secret": "${MCP_CLIENT_SECRET}",
+                "scope": "${MCP_SCOPE:-read}",
+            },
+        )
+
+        assert cfg.resolve_oauth_client_credentials() == {
+            "token_url": "https://auth.test/token",
+            "client_id": "client-1",
+            "client_secret": "secret-1",
+            "scope": "read",
+        }
+
+    def test_resolve_oauth_client_credentials_none(self) -> None:
+        """OAuth settings are optional for HTTP configs."""
+        cfg = MCPServerConfig(name="s", transport="http", url="https://mcp.test/mcp")
+        assert cfg.resolve_oauth_client_credentials() is None
+
 
 class TestLoadMCPConfigs:
     def test_load_from_yaml_dir(self, tmp_path: Path) -> None:
@@ -147,3 +176,50 @@ class TestLoadMCPConfigs:
         configs = load_mcp_configs(tmp_path)
         assert configs[0].name == "first"
         assert configs[1].name == "last"
+
+    def test_committed_neura_memory_template_is_provider_neutral(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The committed memory MCP template is a Neura-named, OAuth-gated read adapter."""
+        monkeypatch.delenv("NEURA_MEMORY_MCP_URL", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_MCP_TOKEN_URL", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_MCP_CLIENT_ID", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_MCP_CLIENT_SECRET", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_MCP_SCOPE", raising=False)
+
+        configs = {config.name: config for config in load_mcp_configs(Path("mcp_servers"))}
+
+        config = configs["neura-memory"]
+        assert config.transport == "http"
+        assert config.resolve_url() == "http://127.0.0.1:8765/mcp"
+        assert "Authorization" not in config.resolve_headers()
+        assert config.resolve_oauth_client_credentials() == {
+            "token_url": "http://127.0.0.1:8765/token",
+            "client_id": "",
+            "client_secret": "",
+            "scope": "read",
+        }
+        assert config.categories == ["memory", "knowledge"]
+        assert config.always_loaded_tools == ["query"]
+
+    def test_committed_neura_memory_template_resolves_url_and_oauth(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("NEURA_MEMORY_MCP_URL", "http://127.0.0.1:9999/mcp")
+        monkeypatch.setenv("NEURA_MEMORY_MCP_TOKEN_URL", "http://127.0.0.1:9999/token")
+        monkeypatch.setenv("NEURA_MEMORY_MCP_CLIENT_ID", "memory-client")
+        monkeypatch.setenv("NEURA_MEMORY_MCP_CLIENT_SECRET", "memory-secret")
+        monkeypatch.setenv("NEURA_MEMORY_MCP_SCOPE", "read write")
+
+        configs = {config.name: config for config in load_mcp_configs(Path("mcp_servers"))}
+
+        config = configs["neura-memory"]
+        assert config.resolve_url() == "http://127.0.0.1:9999/mcp"
+        assert config.resolve_oauth_client_credentials() == {
+            "token_url": "http://127.0.0.1:9999/token",
+            "client_id": "memory-client",
+            "client_secret": "memory-secret",
+            "scope": "read write",
+        }

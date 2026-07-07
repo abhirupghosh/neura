@@ -89,12 +89,14 @@ query WorkflowStates($teamId: ID!) {
 }
 """
 
-_ISSUES_FIELDS = """
+_ISSUES_FIELDS_PREFIX = """
     nodes {
       id
       identifier
       title
-      description
+"""
+
+_ISSUES_FIELDS_SUFFIX = """
       priority
       sortOrder
       url
@@ -137,11 +139,23 @@ _ISSUES_FIELDS = """
     }"""
 
 
-def build_issues_query(*, team_id: bool = False, project_id: bool = False) -> str:
+def _issues_fields(*, include_description: bool = True) -> str:
+    description = "      description\n" if include_description else ""
+    return f"{_ISSUES_FIELDS_PREFIX}{description}{_ISSUES_FIELDS_SUFFIX}"
+
+
+def build_issues_query(
+    *,
+    team_id: bool = False,
+    project_id: bool = False,
+    include_description: bool = True,
+) -> str:
     """Build an issues query with only the filters that are actually needed.
 
     Linear's GraphQL API treats ``eq: null`` as "match NULL", not "skip filter".
     We therefore omit filter clauses for parameters that are not provided.
+    Callers that only need metadata can omit ``description`` from the GraphQL
+    selection so source-refresh jobs do not fetch or persist issue bodies.
     """
     params = ["$first: Int", "$after: String"]
     filters: list[str] = []
@@ -162,7 +176,7 @@ query Issues({params_str}) {{
     {filter_block}first: $first
     after: $after
     orderBy: updatedAt
-  ) {{{_ISSUES_FIELDS}
+  ) {{{_issues_fields(include_description=include_description)}
   }}
 }}
 """

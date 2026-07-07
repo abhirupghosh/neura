@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Iterable
 from pathlib import Path
 
 import yaml
@@ -22,9 +23,13 @@ def set_mcp_env_overrides(overrides: dict[str, str]) -> None:
     _overrides.update(overrides)
 
 
-def clear_mcp_env_overrides() -> None:
-    """Remove all module-level env overrides."""
-    _overrides.clear()
+def clear_mcp_env_overrides(keys: Iterable[str] | None = None) -> None:
+    """Remove module-level env overrides."""
+    if keys is None:
+        _overrides.clear()
+        return
+    for key in keys:
+        _overrides.pop(key, None)
 
 
 def _resolve_value(val: str) -> str:
@@ -40,6 +45,15 @@ def _resolve_value(val: str) -> str:
     return _ENV_VAR_RE.sub(_replace, val)
 
 
+class MCPOAuthClientCredentialsConfig(BaseModel):
+    """OAuth client-credentials settings for an HTTP MCP server."""
+
+    token_url: str
+    client_id: str
+    client_secret: str
+    scope: str = ""
+
+
 class MCPServerConfig(BaseModel):
     """Configuration for a single MCP server."""
 
@@ -51,6 +65,7 @@ class MCPServerConfig(BaseModel):
     url: str | None = None  # For http transport
     headers: dict[str, str] = Field(default_factory=dict)
     env: dict[str, str] = Field(default_factory=dict)
+    oauth_client_credentials: MCPOAuthClientCredentialsConfig | None = None
     categories: list[str] = Field(default_factory=list)
     always_loaded_tools: list[str] = Field(default_factory=list)
 
@@ -65,6 +80,18 @@ class MCPServerConfig(BaseModel):
     def resolve_url(self) -> str:
         """Resolve ${VAR} references in the URL."""
         return _resolve_value(self.url) if self.url else ""
+
+    def resolve_oauth_client_credentials(self) -> dict[str, str] | None:
+        """Resolve OAuth client-credentials placeholders, when configured."""
+        config = self.oauth_client_credentials
+        if config is None:
+            return None
+        return {
+            "token_url": _resolve_value(config.token_url),
+            "client_id": _resolve_value(config.client_id),
+            "client_secret": _resolve_value(config.client_secret),
+            "scope": _resolve_value(config.scope),
+        }
 
 
 def load_mcp_configs(config_dir: str | Path) -> list[MCPServerConfig]:

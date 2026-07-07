@@ -11,6 +11,17 @@ from neura.flows.base import FlowResult, NormalizedEvent
 from neura.flows.slack_mention import SlackMentionFlow
 
 
+class RecordingLogger:
+    def __init__(self) -> None:
+        self.info_calls: list[tuple[str, dict[str, Any]]] = []
+
+    def info(self, event_name: str, **fields: Any) -> None:
+        self.info_calls.append((event_name, fields))
+
+    def warning(self, event_name: str, **fields: Any) -> None:
+        self.info_calls.append((event_name, fields))
+
+
 class TestSlackMentionFlowMatches:
     def test_matches_slack_app_mention(self) -> None:
         flow = SlackMentionFlow()
@@ -122,6 +133,26 @@ class TestSlackMentionFlowExecute:
         result = await flow.execute(mention_event, context)
 
         assert result.success is False
+
+    async def test_execute_start_log_omits_raw_message_text(
+        self,
+        flow: SlackMentionFlow,
+        mention_event: NormalizedEvent,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        logger = RecordingLogger()
+        monkeypatch.setattr("neura.flows.slack_mention.logger", logger)
+        secret_text = "private customer escalation: pricing exception"
+        mention_event.payload["text"] = secret_text
+
+        await flow.execute(mention_event, {"slack_client": AsyncMock()})
+
+        _, fields = logger.info_calls[0]
+        assert "text" not in fields
+        assert fields["message_length"] == len(secret_text)
+        assert isinstance(fields["message_sha256"], str)
+        assert len(fields["message_sha256"]) == 64
+        assert secret_text not in repr(logger.info_calls)
 
     async def test_flow_properties(self, flow: SlackMentionFlow) -> None:
         assert flow.name == "slack-mention"

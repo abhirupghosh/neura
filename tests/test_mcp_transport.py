@@ -279,6 +279,159 @@ class TestHttpTransport:
             await t.send_request("tools/list")
 
     @pytest.mark.asyncio
+    async def test_send_request_uses_oauth_client_credentials_and_caches_token(self) -> None:
+        """OAuth client-credentials tokens are fetched once and used as MCP bearer auth."""
+        t = HttpTransport(
+            url="https://mcp.test/mcp",
+            oauth_client_credentials={
+                "token_url": "https://auth.test/token",
+                "client_id": "client-1",
+                "client_secret": "secret-1",
+                "scope": "read",
+            },
+        )
+        token_response = MagicMock()
+        token_response.raise_for_status = MagicMock()
+        token_response.json.return_value = {
+            "access_token": "access-1",
+            "token_type": "Bearer",
+            "expires_in": 3600,
+        }
+        mcp_response = MagicMock()
+        mcp_response.raise_for_status = MagicMock()
+        mcp_response.json.return_value = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"tools": []},
+        }
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(side_effect=[token_response, mcp_response, mcp_response])
+        t._client = mock_client
+
+        assert await t.send_request("tools/list") == {"tools": []}
+        assert await t.send_request("tools/list") == {"tools": []}
+
+        assert mock_client.post.await_count == 3
+        token_call = mock_client.post.await_args_list[0]
+        assert token_call.args == ("https://auth.test/token",)
+        assert token_call.kwargs["data"] == {
+            "grant_type": "client_credentials",
+            "client_id": "client-1",
+            "client_secret": "secret-1",
+            "scope": "read",
+        }
+        assert token_call.kwargs["headers"]["Content-Type"] == "application/x-www-form-urlencoded"
+
+        first_mcp_call = mock_client.post.await_args_list[1]
+        second_mcp_call = mock_client.post.await_args_list[2]
+        assert first_mcp_call.args == ("https://mcp.test/mcp",)
+        assert first_mcp_call.kwargs["headers"]["Authorization"] == "Bearer access-1"
+        assert second_mcp_call.kwargs["headers"]["Authorization"] == "Bearer access-1"
+
+    @pytest.mark.asyncio
+    async def test_send_request_refetches_oauth_token_once_after_unauthorized(self) -> None:
+        """A cached OAuth token is cleared and refetched once after a 401 MCP response."""
+        t = HttpTransport(
+            url="https://mcp.test/mcp",
+            oauth_client_credentials={
+                "token_url": "https://auth.test/token",
+                "client_id": "client-1",
+                "client_secret": "secret-1",
+                "scope": "read",
+            },
+        )
+        first_token_response = MagicMock()
+        first_token_response.raise_for_status = MagicMock()
+        first_token_response.json.return_value = {
+            "access_token": "expired-token",
+            "token_type": "Bearer",
+            "expires_in": 3600,
+        }
+        unauthorized_response = MagicMock()
+        unauthorized_response.status_code = 401
+        second_token_response = MagicMock()
+        second_token_response.raise_for_status = MagicMock()
+        second_token_response.json.return_value = {
+            "access_token": "fresh-token",
+            "token_type": "Bearer",
+            "expires_in": 3600,
+        }
+        mcp_response = MagicMock()
+        mcp_response.status_code = 200
+        mcp_response.raise_for_status = MagicMock()
+        mcp_response.json.return_value = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "result": {"tools": []},
+        }
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(
+            side_effect=[
+                first_token_response,
+                unauthorized_response,
+                second_token_response,
+                mcp_response,
+            ]
+        )
+        t._client = mock_client
+
+        assert await t.send_request("tools/list") == {"tools": []}
+
+        assert mock_client.post.await_count == 4
+        first_mcp_call = mock_client.post.await_args_list[1]
+        second_mcp_call = mock_client.post.await_args_list[3]
+        assert first_mcp_call.kwargs["headers"]["Authorization"] == "Bearer expired-token"
+        assert second_mcp_call.kwargs["headers"]["Authorization"] == "Bearer fresh-token"
+
+    @pytest.mark.asyncio
+    async def test_send_request_rejects_invalid_oauth_token_response(self) -> None:
+        """OAuth token responses must include a bearer access token."""
+        t = HttpTransport(
+            url="https://mcp.test/mcp",
+            oauth_client_credentials={
+                "token_url": "https://auth.test/token",
+                "client_id": "client-1",
+                "client_secret": "secret-1",
+                "scope": "read",
+            },
+        )
+        token_response = MagicMock()
+        token_response.raise_for_status = MagicMock()
+        token_response.json.return_value = {"token_type": "Bearer", "expires_in": 3600}
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=token_response)
+        t._client = mock_client
+
+        with pytest.raises(MCPError, match="missing access_token"):
+            await t.send_request("tools/list")
+
+    @pytest.mark.asyncio
+    async def test_send_request_rejects_unsupported_oauth_token_type(self) -> None:
+        """OAuth token responses must use bearer tokens."""
+        t = HttpTransport(
+            url="https://mcp.test/mcp",
+            oauth_client_credentials={
+                "token_url": "https://auth.test/token",
+                "client_id": "client-1",
+                "client_secret": "secret-1",
+                "scope": "read",
+            },
+        )
+        token_response = MagicMock()
+        token_response.raise_for_status = MagicMock()
+        token_response.json.return_value = {
+            "access_token": "access-1",
+            "token_type": "mac",
+            "expires_in": 3600,
+        }
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=token_response)
+        t._client = mock_client
+
+        with pytest.raises(MCPError, match="unsupported token_type"):
+            await t.send_request("tools/list")
+
+    @pytest.mark.asyncio
     async def test_is_alive_no_client(self) -> None:
         """is_alive returns False when no client exists."""
         t = HttpTransport(url="https://mcp.test")

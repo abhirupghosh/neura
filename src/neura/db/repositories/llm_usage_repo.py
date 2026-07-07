@@ -108,3 +108,20 @@ class LLMUsageRepository(BaseRepository):
             (conversation_id,),
         )
         return rows[0] if rows else {}
+
+    async def list_recent_for_user(
+        self,
+        user_id: str,
+        *,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        """Return recent owner-scoped usage metadata without provider details."""
+        bounded_limit = max(1, min(int(limit), 50))
+        return await self._execute(
+            "SELECT id, source, reasoning_tokens, total_tokens, created_at "
+            f"FROM {self.TABLE} "
+            "WHERE user_id = %s "
+            "ORDER BY created_at DESC, id DESC "
+            "LIMIT %s",
+            (user_id, bounded_limit),
+        )

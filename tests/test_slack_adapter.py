@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from neura.server.adapters.slack import parse_slack_event
+from neura.server.adapters.slack import parse_neura_slash_command, parse_slack_event
 
 
 class TestParseSlackEvent:
@@ -165,3 +165,34 @@ class TestParseSlackEvent:
         assert result.action == "group_message"
         assert result.payload["is_group_chat"] is True
         assert result.payload["channel_type"] == "mpim"
+
+
+class TestParseNeuraSlashCommand:
+    def test_slash_command_becomes_control_event_without_response_url(self) -> None:
+        result = parse_neura_slash_command(
+            {
+                "command": "/neura",
+                "text": "sources",
+                "channel_id": "C001",
+                "channel_name": "neura",
+                "user_id": "U999",
+                "user_name": "dana",
+                "team_id": "T001",
+                "team_domain": "platform",
+                "trigger_id": "trigger-1",
+                "response_url": "https://hooks.slack.com/secret",
+            }
+        )
+
+        assert result.source == "slack"
+        assert result.event_type == "slash_command"
+        assert result.action == "slash_command"
+        assert result.payload["text"] == "sources"
+        assert result.payload["raw_text"] == "sources"
+        assert result.payload["channel"] == "C001"
+        assert result.payload["user"] == "U999"
+        assert result.payload["team"] == "T001"
+        assert result.payload["is_slash_command"] is True
+        assert "response_url" not in result.payload
+        assert "response_url_present" not in result.payload
+        assert "trigger_id" not in result.payload

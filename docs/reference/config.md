@@ -134,6 +134,8 @@ Set on `prod` only — `dev` and `staging` import from `prod`.
 | `CODEX_API_KEY` | `""` | Codex API-key mode. |
 | `CODEX_TOKEN_ENCRYPTION_KEY` | `""` | Fernet for ChatGPT JWTs. |
 | `DEVIN_TOKEN_ENCRYPTION_KEY` | `""` | Fernet for Devin API keys. |
+| `NEURA_MEMORY_CREDENTIALS_ENABLED` | `false` | Enables admin storage/revoke API for encrypted Neura memory credentials and startup injection into the memory MCP runtime. |
+| `NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY` | `""` | Fernet for encrypted Neura memory OAuth client secrets. |
 
 ## Postgres / Redis
 
@@ -206,6 +208,7 @@ Set on `prod` only — `dev` and `staging` import from `prod`.
 | Setting | Default | Purpose |
 |---|---|---|
 | `NOTION_TOKEN` | `""` | Notion internal connection token. |
+| `NOTION_TOKEN_ENCRYPTION_KEY` | `""` | Fernet key for encrypting project-scoped Notion tokens. |
 | `FIGMA_ACCESS_TOKEN` / `TEAM_ID` / `PROJECT_IDS` / `FILE_KEYS` | `""` | Figma reads. |
 | `MICROSOFT_GRAPH_WEBHOOK_CLIENT_STATE` | `""` | Validates Graph webhooks. |
 | `RAILWAY_API_TOKEN` / `PROJECT_ID` / `ENVIRONMENT_ID` / `SERVICE_IDS` | `""` | Railway ops. |

@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-10'
-last_updated: '2026-05-23'
+last_updated: '2026-06-19'
 last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
 review_cadence: 90d
@@ -42,6 +42,13 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-06-19'
+  author: codex
+  change_type: updated
+  summary: Added reviewer login paths for PR preview and local HTTPS validation, clarified that Neura has disposable browser sessions and revocable per-user bearer tokens rather than PR-specific tokens, and documented secret-safe evidence handling.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 - date: '2026-05-23'
   author: docs-overhaul-runbook-author
   change_type: updated
@@ -91,7 +98,7 @@ source_paths:
     <div style="margin-bottom: 12px;"><span class="pill">RUNBOOK</span> <span class="pill pill-blue">FRONTEND</span></div>
     <h1>Agent End-to-End Frontend Testing</h1>
     <p class="subtitle">Validate branch frontend behavior with local HTTPS, production auth/API, disposable Better Auth users, persisted chat assertions, and video evidence.</p>
-    <div class="meta"><span>Owner: Platform</span><span class="sep">·</span><span>Reviewed 2026-05-20</span><span class="sep">·</span><span><a href="agent-e2e-testing.md">Markdown view</a></span></div>
+    <div class="meta"><span>Owner: Platform</span><span class="sep">·</span><span>Updated 2026-06-19</span><span class="sep">·</span><span><a href="agent-e2e-testing.md">Markdown view</a></span></div>
   </div>
 </header>
 <div class="layout">
@@ -100,6 +107,7 @@ source_paths:
   <ul>
     <li><a href="#surfaces">Code Surfaces</a></li>
     <li><a href="#harness">Harness</a></li>
+    <li><a href="#human-login">Human Login</a></li>
     <li><a href="#chat">Chat Flow</a></li>
     <li><a href="#mobile">Mobile</a></li>
     <li><a href="#comment">PR Comment</a></li>
@@ -124,6 +132,10 @@ AUTH_SERVER_URL=https://neura-auth.up.railway.app \
 API_AUTH_TOKEN="$API_AUTH_TOKEN" \
 PORT=7893 \
 bun run dev --hostname localhost --port 7893 --experimental-https</code></pre>
+<h2 id="human-login">Human PR Preview Login</h2>
+<p>Use the Railway PR preview only for manual review after the preview frontend and API health checks are green. Open the PR preview frontend URL from the Railway check and sign in on the preview origin. The backing auth service is production <code>neura-auth</code>, but the browser session must still be established or verified for the preview frontend origin.</p>
+<p>Prefer a credentials/password login for an existing Neura reviewer account or an operator-created disposable test user. If the preview asks for a magic-link email and the email does not arrive, stop using the preview login path and use the local HTTPS harness with a disposable <code>codex-e2e-*</code> user. Do not paste cookies, magic links, bearer tokens, passwords, or credential-bearing URLs into PR comments.</p>
+<p>There is no PR-specific Neura bearer token today. Browser tests use Better Auth sessions. Scripted authenticated smokes use revocable per-user bearer tokens loaded only into the local shell, never the production shared <code>API_AUTH_TOKEN</code> as a human-review credential.</p>
 <h2 id="chat">Minimum Chat Flow</h2>
 <ol>
   <li>Create a project with no Linear and no GitHub integration.</li>
@@ -140,6 +152,7 @@ bun run dev --hostname localhost --port 7893 --experimental-https</code></pre>
 
 Environment: local frontend on this branch against production neura-auth and neura-api
 Test user: codex-e2e-&lt;timestamp&gt;@abhirupghosh.com
+Auth path: disposable browser user
 Flow: sign in -&gt; create project -&gt; project chat -&gt; controls -&gt; prompt -&gt; personal chat
 Assertion: project response persisted as BETA; personal response persisted with project_id=null
 Video: /tmp/neura-e2e/&lt;run-id&gt;/neura-e2e.mp4

@@ -9,6 +9,7 @@ import structlog
 
 from neura.events.normalized import NormalizedEvent
 from neura.flows.base import FlowDefinition, FlowResult
+from neura.slack.logging import content_log_fields
 
 logger = structlog.get_logger(__name__)
 
@@ -41,8 +42,8 @@ class SlackThreadReplyFlow(FlowDefinition):
         logger.info(
             "slack_thread_reply.start",
             channel=channel,
-            text=payload.get("text", "")[:100],
             thread_ts=payload.get("thread_ts") or payload.get("ts", ""),
+            **content_log_fields(payload.get("text")),
         )
 
         slack_client = context.get("slack_client")

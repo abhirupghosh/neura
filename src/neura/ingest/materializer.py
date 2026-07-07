@@ -27,9 +27,11 @@ PHASE_1_MATERIALIZED_SOURCES = frozenset(
         "teams",
         "outlook_calendar",
         "outlook_mailbox",
+        "circleback",
         "figma",
         "railway",
         "github",
+        "linear",
         "notion",
         "slack",
     }
@@ -200,6 +202,7 @@ class MaterializedEntity:
     source_id: str | None = None
     source_ref: str | None = None
     visibility_scope: dict[str, Any] | None = None
+    insert_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -254,21 +257,24 @@ class SourceEventMaterializer(BaseRepository):
             "visibility_scope",
             "compiled_truth_dirty",
         )
+        update_columns: tuple[str, ...] = ()
+        if not entity.insert_only:
+            update_columns = (
+                "display_name",
+                "properties",
+                "metadata",
+                "source",
+                "source_id",
+                "source_ref",
+                "visibility_scope",
+                "compiled_truth_dirty",
+            )
         await self._execute_materializer_query(
             upsert_sql(
                 table="entities",
                 insert_columns=columns,
                 conflict_columns=("tenant_id", "entity_type", "slug"),
-                update_columns=(
-                    "display_name",
-                    "properties",
-                    "metadata",
-                    "source",
-                    "source_id",
-                    "source_ref",
-                    "visibility_scope",
-                    "compiled_truth_dirty",
-                ),
+                update_columns=update_columns,
                 dialect=self._dialect,
             ),
             (
@@ -361,12 +367,16 @@ def _materialized_rows(
         return _outlook_calendar_rows(event, payload)
     if event.source == "outlook_mailbox":
         return _outlook_mailbox_rows(event, payload)
+    if event.source == "circleback":
+        return _circleback_rows(event, payload)
     if event.source == "figma":
         return _figma_rows(event, payload)
     if event.source == "railway":
         return _railway_rows(event, payload)
     if event.source == "github":
         return _github_rows(event, payload)
+    if event.source == "linear":
+        return _linear_rows(event, payload)
     if event.source == "notion":
         return _notion_rows(event, payload)
     if event.source == "slack":
@@ -486,13 +496,7 @@ def _notion_rows(
     )
     properties = {
         **page.properties,
-        "source_system": "notion",
-        "page_id": page_id,
-        "title": title,
-        "url": payload.get("url") or event.source_ref,
-        "text": payload.get("text") if isinstance(payload.get("text"), str) else "",
-        "last_edited_time": payload.get("last_edited_time"),
-        "created_time": payload.get("created_time"),
+        **_notion_page_properties(event, payload, page_id=page_id, title=title),
     }
     return (MaterializedEntity(**{**page.__dict__, "properties": properties}),), ()
 
@@ -518,6 +522,81 @@ def _notion_meeting_rows(
     )
 
 
+def _notion_page_properties(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    *,
+    page_id: str,
+    title: str,
+) -> dict[str, Any]:
+    text = payload.get("text") if isinstance(payload.get("text"), str) else ""
+    archived = bool(payload.get("archived", False))
+    in_trash = bool(payload.get("in_trash", False))
+    active = not (archived or in_trash)
+    properties: dict[str, Any] = {
+        "source_system": "notion",
+        "page_id": page_id,
+        "title": title,
+        "url": payload.get("url") or event.source_ref,
+        "last_edited_time": payload.get("last_edited_time"),
+        "created_time": payload.get("created_time"),
+        "active": active,
+        "lifecycle": {
+            "active": active,
+            "status": _notion_lifecycle_status(archived=archived, in_trash=in_trash),
+        },
+        "content": {
+            "has_text": bool(text.strip()),
+            "text_length": len(text),
+            "block_count": _notion_block_count(payload.get("blocks")),
+            "block_types": _notion_block_types(payload.get("blocks")),
+        },
+    }
+    parent = _notion_parent_properties(payload.get("parent"))
+    if parent:
+        properties["parent"] = parent
+    return properties
+
+
+def _notion_lifecycle_status(*, archived: bool, in_trash: bool) -> str:
+    if in_trash:
+        return "trashed"
+    if archived:
+        return "archived"
+    return "active"
+
+
+def _notion_block_count(value: Any) -> int:
+    return len(value) if isinstance(value, list) else 0
+
+
+def _notion_block_types(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    types: list[str] = []
+    for block in value:
+        if not isinstance(block, dict):
+            continue
+        block_type = block.get("type")
+        if isinstance(block_type, str) and block_type and block_type not in types:
+            types.append(block_type)
+    return types[:20]
+
+
+def _notion_parent_properties(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    parent_type = value.get("type")
+    if not isinstance(parent_type, str) or not parent_type:
+        return {}
+    properties: dict[str, Any] = {"type": parent_type}
+    for key in ("page_id", "database_id", "workspace"):
+        item = value.get(key)
+        if isinstance(item, str) and item:
+            properties[key] = item
+    return properties
+
+
 def _slack_rows(
     event: IngestEventRecord,
     payload: dict[str, Any],
@@ -539,7 +618,7 @@ def _slack_rows(
         entity_type="artifact",
         slug_prefix="slack-message",
         source_key=message_key,
-        display_name=(text[:80] or f"Slack message {ts}"),
+        display_name=f"Slack message {ts}",
         subtype="slack_message",
         visibility_scope=visibility_scope,
     )
@@ -549,8 +628,10 @@ def _slack_rows(
         "channel": channel,
         "channel_type": payload.get("channel_type") or event.provenance.get("channel_type"),
         "user": payload.get("user"),
-        "text": text,
-        "raw_text": payload.get("raw_text"),
+        "content": {
+            "has_text": bool(text),
+            "text_length": len(text),
+        },
         "ts": ts,
         "thread_ts": payload.get("thread_ts"),
         "action": action,
@@ -601,6 +682,52 @@ def _slack_meeting_rows(
     )
 
 
+def _circleback_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    meeting_id = _circleback_meeting_id(event, payload)
+    visibility_scope = _circleback_visibility_scope(event, payload)
+    title = _meeting_title(payload, fallback=f"Meeting {meeting_id}")
+    source_ref = _meeting_source_ref(event, payload)
+    attendees = _unique_meeting_attendees(_meeting_attendees(payload))
+    meeting = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, meeting_id, "meeting"),
+        tenant_id=event.tenant_id,
+        entity_type="meeting",
+        slug=_slug("meeting", meeting_id),
+        display_name=title[:255],
+        properties=_circleback_meeting_properties(
+            event=event,
+            payload=payload,
+            meeting_id=meeting_id,
+            title=title,
+            source_ref=source_ref,
+            attendees=attendees,
+        ),
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+            "phase": "phase_1_source_parity",
+            "provenance": {
+                "adapter": "circleback",
+                "event_type": event.event_type,
+                "source_ref": source_ref,
+            },
+        },
+        source=event.source,
+        source_id=meeting_id,
+        source_ref=source_ref,
+        visibility_scope=visibility_scope,
+    )
+    people = tuple(_meeting_person_entity(event, attendee) for attendee in attendees)
+    edges = tuple(
+        _circleback_participant_edge(event, person, meeting, visibility_scope) for person in people
+    )
+    return (meeting, *people), edges
+
+
 def _meeting_note_rows(
     event: IngestEventRecord,
     payload: dict[str, Any],
@@ -618,7 +745,7 @@ def _meeting_note_rows(
     title = _meeting_title(payload, fallback=f"Meeting notes {source_value}")
     meeting_id = str(payload.get("meeting_id") or source_value)
     source_ref = _meeting_source_ref(event, payload)
-    attendees = _meeting_attendees(payload)
+    attendees = _unique_meeting_attendees(_meeting_attendees(payload))
     meeting = MaterializedEntity(
         id=_stable_uuid(event.tenant_id, event.source, source_key, "meeting"),
         tenant_id=event.tenant_id,
@@ -762,6 +889,13 @@ def _github_rows(
     event: IngestEventRecord,
     payload: dict[str, Any],
 ) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    if event.event_type in {
+        "issue_comment",
+        "pull_request_review_comment",
+        "pull_request_review",
+    }:
+        return _github_pr_conversation_rows(event, payload)
+
     if event.event_type != "pull_request":
         return (), ()
     raw_event = event.payload.get("raw_event")
@@ -825,6 +959,1398 @@ def _github_rows(
         for decision, decision_ref in zip(decisions, decision_refs, strict=True)
     )
     return (artifact, *decisions), edges
+
+
+def _github_pr_conversation_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    raw_event = event.payload.get("raw_event")
+    if not isinstance(raw_event, dict):
+        raw_event = payload
+
+    repository = raw_event.get("repository")
+    repo = repository if isinstance(repository, dict) else {}
+    repo_full_name = _github_repo_full_name_from_event(event, repo)
+    pr_number = _github_conversation_pr_number(event, raw_event)
+    if pr_number is None:
+        return (), ()
+
+    item = _github_conversation_item(event.event_type, raw_event)
+    if item is None:
+        return (), ()
+    item_id = _github_conversation_item_id(item)
+    if not item_id:
+        return (), ()
+
+    kind = _github_conversation_kind(event.event_type)
+    subtype = _github_conversation_subtype(kind)
+    source_key = _github_conversation_source_key(kind, item_id)
+    source_ref = str(item.get("html_url") or event.source_ref or "")
+    visibility_scope = _github_visibility_scope(event, payload, repo)
+    action = _github_conversation_action(event, raw_event)
+    removed = _github_conversation_is_removed(event.event_type, item, action)
+    comment = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "artifact"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=_github_conversation_slug(kind, item_id),
+        display_name=_github_conversation_display_name(kind, repo_full_name, pr_number),
+        properties=_github_conversation_properties(
+            event=event,
+            item=item,
+            kind=kind,
+            subtype=subtype,
+            source_key=source_key,
+            repo=repo,
+            repo_full_name=repo_full_name,
+            pr_number=pr_number,
+            pr_url=_github_pr_url(raw_event, repo_full_name, pr_number),
+            action=action,
+            active=not removed,
+        ),
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+            "phase": "phase_1_source_parity",
+            "provenance": {
+                "adapter": "github",
+                "event_type": event.event_type,
+                "action": raw_event.get("action"),
+                "delivery": event.provenance.get("delivery"),
+                "source_ref": source_ref or None,
+            },
+        },
+        source=event.source,
+        source_id=source_key,
+        source_ref=source_ref,
+        visibility_scope=visibility_scope,
+    )
+    thread = _github_pr_thread_entity(
+        event,
+        repo_full_name=repo_full_name,
+        pr_number=pr_number,
+        pr_url=_github_pr_url(raw_event, repo_full_name, pr_number),
+        visibility_scope=visibility_scope,
+    )
+    edge = _github_conversation_edge(
+        event,
+        comment,
+        thread,
+        kind,
+        visibility_scope,
+        action=action,
+        active=not removed,
+    )
+    return (comment, thread), (edge,)
+
+
+def _linear_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    if event.event_type == "comment":
+        return _linear_comment_rows(event, payload)
+    if event.event_type == "project":
+        return _linear_project_rows(event, payload)
+    if event.event_type == "cycle":
+        return _linear_cycle_rows(event, payload)
+    if event.event_type == "label":
+        return _linear_label_rows(event, payload)
+    if event.event_type != "issue":
+        return (), ()
+
+    issue_id = str(payload.get("id") or event.provenance.get("data_id") or "").strip()
+    if not issue_id:
+        return (), ()
+
+    raw_event = event.payload.get("raw_event")
+    data = raw_event.get("data") if isinstance(raw_event, dict) else {}
+    raw_issue = data if isinstance(data, dict) else {}
+    identifier = str(raw_issue.get("identifier") or payload.get("identifier") or "").strip()
+    source_key = _linear_issue_source_key(issue_id)
+    visibility_scope = _linear_visibility_scope(event, payload, raw_issue)
+    issue = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "artifact"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=_linear_issue_slug(issue_id),
+        display_name=_linear_issue_display_name(identifier, issue_id),
+        properties=_linear_issue_properties(
+            event=event,
+            payload=payload,
+            raw_issue=raw_issue,
+            issue_id=issue_id,
+            identifier=identifier,
+            source_key=source_key,
+        ),
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+            "phase": "phase_1_source_parity",
+            "provenance": {
+                "adapter": "linear",
+                "event_type": event.event_type,
+                "action": _event_action(event),
+                "source_ref": event.source_ref,
+            },
+        },
+        source=event.source,
+        source_id=source_key,
+        source_ref=str(payload.get("url") or event.source_ref or ""),
+        visibility_scope=visibility_scope,
+    )
+
+    containers = _linear_container_entities(event, payload, raw_issue, visibility_scope)
+    assignee = _linear_assignee_person(event, payload)
+    entities = (issue, *containers, *((assignee,) if assignee is not None else ()))
+    edges = [
+        _edge(
+            event,
+            issue.id,
+            container.id,
+            _linear_container_edge_type(container),
+            {"visibility_scope": visibility_scope},
+        )
+        for container in containers
+    ]
+    if assignee is not None:
+        edges.append(
+            _edge(
+                event,
+                assignee.id,
+                issue.id,
+                "LINEAR_ASSIGNED",
+                {"visibility_scope": visibility_scope},
+            )
+        )
+    return entities, tuple(edges)
+
+
+def _linear_comment_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    raw_event = event.payload.get("raw_event")
+    data = raw_event.get("data") if isinstance(raw_event, dict) else {}
+    raw_comment = data if isinstance(data, dict) else {}
+    comment_id = str(raw_comment.get("id") or payload.get("id") or "").strip()
+    if not comment_id:
+        return (), ()
+
+    raw_issue = _linear_comment_issue(raw_comment)
+    issue_id = _linear_comment_issue_id(raw_comment, raw_issue)
+    if not issue_id:
+        return (), ()
+
+    issue_identifier = _linear_comment_issue_identifier(raw_comment, raw_issue)
+    source_key = _linear_comment_source_key(comment_id)
+    issue_source_key = _linear_issue_source_key(issue_id)
+    thread_source_key = _linear_issue_thread_source_key(issue_id)
+    visibility_scope = _linear_visibility_scope(event, payload, raw_issue)
+    action = _event_action(event)
+    active = _linear_comment_is_active(raw_comment, action)
+    source_ref = str(raw_comment.get("url") or payload.get("url") or event.source_ref or "")
+    comment = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "artifact"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=_linear_comment_slug(comment_id),
+        display_name=_linear_comment_display_name(issue_identifier, issue_id),
+        properties=_linear_comment_properties(
+            event=event,
+            raw_comment=raw_comment,
+            raw_issue=raw_issue,
+            comment_id=comment_id,
+            source_key=source_key,
+            issue_id=issue_id,
+            issue_identifier=issue_identifier,
+            issue_source_key=issue_source_key,
+            action=action,
+            active=active,
+        ),
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+            "phase": "phase_1_source_parity",
+            "provenance": {
+                "adapter": "linear",
+                "event_type": event.event_type,
+                "action": action,
+                "source_ref": event.source_ref,
+            },
+        },
+        source=event.source,
+        source_id=source_key,
+        source_ref=source_ref,
+        visibility_scope=visibility_scope,
+    )
+    thread = _linear_issue_thread_entity(
+        event,
+        raw_issue=raw_issue,
+        issue_id=issue_id,
+        issue_identifier=issue_identifier,
+        source_key=thread_source_key,
+        visibility_scope=visibility_scope,
+    )
+    edge = _linear_comment_edge(
+        event,
+        comment,
+        thread,
+        visibility_scope,
+        action=action,
+        active=active,
+    )
+    return (comment, thread), (edge,)
+
+
+def _linear_project_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    raw_project = _linear_raw_data(event)
+    project_id = _linear_data_id(event, payload, raw_project)
+    if not project_id:
+        return (), ()
+    source_key = _linear_project_source_key(project_id)
+    visibility_scope = _linear_metadata_visibility_scope(
+        event,
+        payload,
+        raw_project,
+        project_id=project_id,
+    )
+    project = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, project_id, "linear_project"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=_slug("linear-project", project_id),
+        display_name=_linear_project_display_name(raw_project, payload, project_id),
+        properties=_linear_project_properties(
+            event=event,
+            payload=payload,
+            raw_project=raw_project,
+            project_id=project_id,
+            source_key=source_key,
+        ),
+        metadata=_linear_metadata(event),
+        source=event.source,
+        source_id=source_key,
+        source_ref=_linear_source_ref(event, payload, raw_project),
+        visibility_scope=visibility_scope,
+    )
+    team = _linear_team_entity(event, payload, raw_project, visibility_scope)
+    if team is None:
+        return (project,), ()
+    edge = _linear_metadata_edge(
+        event,
+        project,
+        team,
+        "LINEAR_PROJECT_IN_TEAM",
+        visibility_scope,
+    )
+    return (project, team), (edge,)
+
+
+def _linear_cycle_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    raw_cycle = _linear_raw_data(event)
+    cycle_id = _linear_data_id(event, payload, raw_cycle)
+    if not cycle_id:
+        return (), ()
+    source_key = _linear_cycle_source_key(cycle_id)
+    visibility_scope = _linear_metadata_visibility_scope(event, payload, raw_cycle)
+    cycle = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "artifact"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=_slug("linear-cycle", cycle_id),
+        display_name=_linear_cycle_display_name(raw_cycle, payload, cycle_id),
+        properties=_linear_cycle_properties(
+            event=event,
+            payload=payload,
+            raw_cycle=raw_cycle,
+            cycle_id=cycle_id,
+            source_key=source_key,
+        ),
+        metadata=_linear_metadata(event),
+        source=event.source,
+        source_id=source_key,
+        source_ref=_linear_source_ref(event, payload, raw_cycle),
+        visibility_scope=visibility_scope,
+    )
+    team = _linear_team_entity(event, payload, raw_cycle, visibility_scope)
+    if team is None:
+        return (cycle,), ()
+    edge = _linear_metadata_edge(
+        event,
+        cycle,
+        team,
+        "LINEAR_CYCLE_IN_TEAM",
+        visibility_scope,
+    )
+    return (cycle, team), (edge,)
+
+
+def _linear_label_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    raw_label = _linear_raw_data(event)
+    label_id = _linear_data_id(event, payload, raw_label)
+    if not label_id:
+        return (), ()
+    source_key = _linear_label_source_key(label_id)
+    visibility_scope = _linear_metadata_visibility_scope(event, payload, raw_label)
+    label = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "artifact"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=_slug("linear-label", label_id),
+        display_name=_linear_label_display_name(raw_label, payload, label_id),
+        properties=_linear_label_properties(
+            event=event,
+            payload=payload,
+            raw_label=raw_label,
+            label_id=label_id,
+            source_key=source_key,
+        ),
+        metadata=_linear_metadata(event),
+        source=event.source,
+        source_id=source_key,
+        source_ref=_linear_source_ref(event, payload, raw_label),
+        visibility_scope=visibility_scope,
+    )
+    team = _linear_team_entity(event, payload, raw_label, visibility_scope)
+    if team is None:
+        return (label,), ()
+    edge = _linear_metadata_edge(
+        event,
+        label,
+        team,
+        "LINEAR_LABEL_IN_TEAM",
+        visibility_scope,
+    )
+    return (label, team), (edge,)
+
+
+def _linear_issue_source_key(issue_id: str) -> str:
+    return f"linear-issue:{issue_id}"[:255]
+
+
+def _linear_issue_slug(issue_id: str) -> str:
+    return _slug("linear-issue", issue_id)
+
+
+def _linear_issue_display_name(
+    identifier: str,
+    issue_id: str,
+) -> str:
+    return (identifier or issue_id)[:255]
+
+
+def _linear_issue_thread_source_key(issue_id: str) -> str:
+    return f"linear-issue-thread:{issue_id}"[:255]
+
+
+def _linear_comment_source_key(comment_id: str) -> str:
+    return f"linear-comment:{comment_id}"[:255]
+
+
+def _linear_project_source_key(project_id: str) -> str:
+    return project_id[:255]
+
+
+def _linear_cycle_source_key(cycle_id: str) -> str:
+    return f"linear-cycle:{cycle_id}"[:255]
+
+
+def _linear_label_source_key(label_id: str) -> str:
+    return f"linear-label:{label_id}"[:255]
+
+
+def _linear_comment_slug(comment_id: str) -> str:
+    return _slug("linear-comment", comment_id)
+
+
+def _linear_comment_display_name(
+    issue_identifier: str,
+    issue_id: str,
+) -> str:
+    issue_label = issue_identifier or issue_id
+    return f"{issue_label} comment"[:255]
+
+
+def _linear_project_display_name(
+    raw_project: dict[str, Any],
+    payload: dict[str, Any],
+    project_id: str,
+) -> str:
+    return f"Linear project {_linear_name(raw_project, payload, project_id)}"[:255]
+
+
+def _linear_cycle_display_name(
+    raw_cycle: dict[str, Any],
+    payload: dict[str, Any],
+    cycle_id: str,
+) -> str:
+    value = raw_cycle.get("number")
+    if isinstance(value, int | float | str) and str(value).strip():
+        return f"Linear cycle {value}"[:255]
+    return f"Linear cycle {_linear_name(raw_cycle, payload, cycle_id)}"[:255]
+
+
+def _linear_label_display_name(
+    raw_label: dict[str, Any],
+    payload: dict[str, Any],
+    label_id: str,
+) -> str:
+    return f"Linear label {_linear_name(raw_label, payload, label_id)}"[:255]
+
+
+def _linear_issue_properties(
+    *,
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_issue: dict[str, Any],
+    issue_id: str,
+    identifier: str,
+    source_key: str,
+) -> dict[str, Any]:
+    state = payload.get("state")
+    return {
+        "subtype": "linear_issue",
+        "source_system": "linear",
+        "source_event_id": event.source_event_id,
+        "source_key": source_key,
+        "issue": {
+            "id": issue_id,
+            "identifier": identifier or None,
+            "url": payload.get("url") or raw_issue.get("url") or event.source_ref,
+            "priority": payload.get("priority"),
+            "state": _linear_compact_dict(state),
+            "labels": _linear_labels(payload.get("labels")),
+            "team_id": payload.get("team_id") or _nested_string(raw_issue, "team", "id"),
+            "team_key": payload.get("team_key") or _nested_string(raw_issue, "team", "key"),
+            "project_id": _nested_string(raw_issue, "project", "id"),
+            "creator_id": payload.get("creator_id"),
+            "created_at": raw_issue.get("createdAt"),
+            "updated_at": raw_issue.get("updatedAt"),
+            "archived_at": raw_issue.get("archivedAt"),
+        },
+    }
+
+
+def _linear_comment_properties(
+    *,
+    event: IngestEventRecord,
+    raw_comment: dict[str, Any],
+    raw_issue: dict[str, Any],
+    comment_id: str,
+    source_key: str,
+    issue_id: str,
+    issue_identifier: str,
+    issue_source_key: str,
+    action: str | None,
+    active: bool,
+) -> dict[str, Any]:
+    author = raw_comment.get("user")
+    raw_author = author if isinstance(author, dict) else {}
+    return {
+        "subtype": "linear_comment",
+        "source_system": "linear",
+        "source_event_id": event.source_event_id,
+        "source_key": source_key,
+        "active": active,
+        "lifecycle": _linear_comment_lifecycle(action, active=active),
+        "comment": {
+            "id": comment_id,
+            "url": raw_comment.get("url") or event.source_ref,
+            "author_id": raw_author.get("id"),
+            "author_name": raw_author.get("name"),
+            "created_at": raw_comment.get("createdAt"),
+            "updated_at": raw_comment.get("updatedAt"),
+            "archived_at": raw_comment.get("archivedAt"),
+        },
+        "issue": {
+            "id": issue_id,
+            "identifier": issue_identifier or None,
+            "source_key": issue_source_key,
+            "url": raw_issue.get("url"),
+            "team_id": _nested_string(raw_issue, "team", "id"),
+            "team_key": _nested_string(raw_issue, "team", "key"),
+            "project_id": _nested_string(raw_issue, "project", "id"),
+        },
+    }
+
+
+def _linear_project_properties(
+    *,
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_project: dict[str, Any],
+    project_id: str,
+    source_key: str,
+) -> dict[str, Any]:
+    action = _event_action(event)
+    active = _linear_metadata_is_active(raw_project, action)
+    return {
+        "subtype": "linear_project",
+        "source_system": "linear",
+        "source_event_id": event.source_event_id,
+        "source_key": source_key,
+        "active": active,
+        "lifecycle": _linear_metadata_lifecycle(action, active=active),
+        "project": {
+            "id": project_id,
+            "name": _linear_name(raw_project, payload, project_id),
+            "url": raw_project.get("url") or payload.get("url") or event.source_ref,
+            "status": _linear_compact_dict(raw_project.get("status")),
+            "state": _linear_compact_dict(raw_project.get("state")),
+            "team_id": payload.get("team_id") or _nested_string(raw_project, "team", "id"),
+            "team_key": payload.get("team_key") or _nested_string(raw_project, "team", "key"),
+            "lead_id": _nested_string(raw_project, "lead", "id") or raw_project.get("leadId"),
+            "created_at": raw_project.get("createdAt"),
+            "updated_at": raw_project.get("updatedAt"),
+            "archived_at": raw_project.get("archivedAt"),
+            "start_date": raw_project.get("startDate"),
+            "target_date": raw_project.get("targetDate"),
+            "completed_at": raw_project.get("completedAt"),
+            "canceled_at": raw_project.get("canceledAt"),
+        },
+    }
+
+
+def _linear_cycle_properties(
+    *,
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_cycle: dict[str, Any],
+    cycle_id: str,
+    source_key: str,
+) -> dict[str, Any]:
+    action = _event_action(event)
+    active = _linear_metadata_is_active(raw_cycle, action)
+    return {
+        "subtype": "linear_cycle",
+        "source_system": "linear",
+        "source_event_id": event.source_event_id,
+        "source_key": source_key,
+        "active": active,
+        "lifecycle": _linear_metadata_lifecycle(action, active=active),
+        "cycle": {
+            "id": cycle_id,
+            "number": raw_cycle.get("number"),
+            "name": _linear_optional_name(raw_cycle, payload),
+            "url": raw_cycle.get("url") or payload.get("url") or event.source_ref,
+            "team_id": payload.get("team_id") or _nested_string(raw_cycle, "team", "id"),
+            "team_key": payload.get("team_key") or _nested_string(raw_cycle, "team", "key"),
+            "starts_at": raw_cycle.get("startsAt"),
+            "ends_at": raw_cycle.get("endsAt"),
+            "completed_at": raw_cycle.get("completedAt"),
+            "created_at": raw_cycle.get("createdAt"),
+            "updated_at": raw_cycle.get("updatedAt"),
+            "archived_at": raw_cycle.get("archivedAt"),
+        },
+    }
+
+
+def _linear_label_properties(
+    *,
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_label: dict[str, Any],
+    label_id: str,
+    source_key: str,
+) -> dict[str, Any]:
+    action = _event_action(event)
+    active = _linear_metadata_is_active(raw_label, action)
+    return {
+        "subtype": "linear_label",
+        "source_system": "linear",
+        "source_event_id": event.source_event_id,
+        "source_key": source_key,
+        "active": active,
+        "lifecycle": _linear_metadata_lifecycle(action, active=active),
+        "label": {
+            "id": label_id,
+            "name": _linear_name(raw_label, payload, label_id),
+            "color": raw_label.get("color"),
+            "team_id": payload.get("team_id") or _nested_string(raw_label, "team", "id"),
+            "team_key": payload.get("team_key") or _nested_string(raw_label, "team", "key"),
+            "created_at": raw_label.get("createdAt"),
+            "updated_at": raw_label.get("updatedAt"),
+            "archived_at": raw_label.get("archivedAt"),
+        },
+    }
+
+
+def _linear_issue_thread_entity(
+    event: IngestEventRecord,
+    *,
+    raw_issue: dict[str, Any],
+    issue_id: str,
+    issue_identifier: str,
+    source_key: str,
+    visibility_scope: dict[str, Any],
+) -> MaterializedEntity:
+    return MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "artifact"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=_slug("linear-issue-thread", issue_id),
+        display_name=f"{issue_identifier or issue_id} discussion"[:255],
+        properties={
+            "subtype": "linear_issue_thread",
+            "source_system": "linear",
+            "source_event_id": event.source_event_id,
+            "source_key": source_key,
+            "issue": {
+                "id": issue_id,
+                "identifier": issue_identifier or None,
+                "source_key": _linear_issue_source_key(issue_id),
+                "url": raw_issue.get("url"),
+                "team_id": _nested_string(raw_issue, "team", "id"),
+                "team_key": _nested_string(raw_issue, "team", "key"),
+                "project_id": _nested_string(raw_issue, "project", "id"),
+            },
+        },
+        metadata={"materialized_from": "ingest_event", "source": event.source},
+        source=event.source,
+        source_id=source_key,
+        source_ref=str(raw_issue.get("url") or event.source_ref or ""),
+        visibility_scope=visibility_scope,
+    )
+
+
+def _linear_comment_edge(
+    event: IngestEventRecord,
+    comment: MaterializedEntity,
+    thread: MaterializedEntity,
+    visibility_scope: dict[str, Any],
+    *,
+    action: str | None,
+    active: bool,
+) -> MaterializedEdge:
+    edge_type = "LINEAR_COMMENT_ON_ISSUE"
+    edge_source_id = _linear_comment_edge_source_id(comment, thread, edge_type)
+    return MaterializedEdge(
+        id=_stable_uuid(event.tenant_id, edge_source_id, comment.id, thread.id, edge_type),
+        tenant_id=event.tenant_id,
+        from_entity_id=comment.id,
+        to_entity_id=thread.id,
+        edge_type=edge_type,
+        source=event.source,
+        source_id=edge_source_id,
+        source_ref=comment.source_ref or thread.source_ref or event.source_ref,
+        properties={
+            "visibility_scope": visibility_scope,
+            "active": active,
+            "lifecycle": _linear_comment_lifecycle(action, active=active),
+        },
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+        },
+    )
+
+
+def _linear_comment_edge_source_id(
+    comment: MaterializedEntity,
+    thread: MaterializedEntity,
+    edge_type: str,
+) -> str:
+    parts = (
+        comment.source_id or comment.id,
+        thread.source_id or thread.id,
+        edge_type,
+    )
+    digest = hashlib.sha256("|".join(parts).encode()).hexdigest()[:32]
+    return f"linear-comment-edge:{digest}"
+
+
+def _linear_comment_issue(raw_comment: dict[str, Any]) -> dict[str, Any]:
+    issue = raw_comment.get("issue")
+    return issue if isinstance(issue, dict) else {}
+
+
+def _linear_comment_issue_id(
+    raw_comment: dict[str, Any],
+    raw_issue: dict[str, Any],
+) -> str:
+    for value in (
+        raw_issue.get("id"),
+        raw_comment.get("issueId"),
+        raw_comment.get("issue_id"),
+    ):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _linear_comment_issue_identifier(
+    raw_comment: dict[str, Any],
+    raw_issue: dict[str, Any],
+) -> str:
+    for value in (
+        raw_issue.get("identifier"),
+        raw_comment.get("issueIdentifier"),
+        raw_comment.get("issue_identifier"),
+    ):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _linear_comment_is_active(
+    raw_comment: dict[str, Any],
+    action: str | None,
+) -> bool:
+    action_token = action.lower() if isinstance(action, str) else None
+    if action_token in {"archive", "archived", "delete", "deleted", "remove", "removed"}:
+        return False
+    return not bool(raw_comment.get("archivedAt"))
+
+
+def _linear_comment_lifecycle(
+    action: str | None,
+    *,
+    active: bool,
+) -> dict[str, Any]:
+    return {
+        "active": active,
+        "status": "active" if active else "removed",
+        "action": action,
+    }
+
+
+def _linear_metadata_edge(
+    event: IngestEventRecord,
+    source_entity: MaterializedEntity,
+    team: MaterializedEntity,
+    edge_type: str,
+    visibility_scope: dict[str, Any],
+) -> MaterializedEdge:
+    edge_source_id = _linear_metadata_edge_source_id(source_entity, team, edge_type)
+    return MaterializedEdge(
+        id=_stable_uuid(event.tenant_id, edge_source_id, source_entity.id, team.id, edge_type),
+        tenant_id=event.tenant_id,
+        from_entity_id=source_entity.id,
+        to_entity_id=team.id,
+        edge_type=edge_type,
+        source=event.source,
+        source_id=edge_source_id,
+        source_ref=source_entity.source_ref or team.source_ref or event.source_ref,
+        properties={"visibility_scope": visibility_scope},
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+        },
+    )
+
+
+def _linear_metadata_edge_source_id(
+    source_entity: MaterializedEntity,
+    team: MaterializedEntity,
+    edge_type: str,
+) -> str:
+    parts = (
+        source_entity.source_id or source_entity.id,
+        team.source_id or team.id,
+        edge_type,
+    )
+    digest = hashlib.sha256("|".join(parts).encode()).hexdigest()[:32]
+    return f"linear-metadata-edge:{digest}"
+
+
+def _linear_team_entity(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_data: dict[str, Any],
+    visibility_scope: dict[str, Any],
+) -> MaterializedEntity | None:
+    team_id = str(payload.get("team_id") or _nested_string(raw_data, "team", "id") or "").strip()
+    if not team_id:
+        return None
+    team_key = str(payload.get("team_key") or _nested_string(raw_data, "team", "key") or "")
+    return _container_entity(
+        event,
+        slug_prefix="linear-team",
+        source_key=team_id,
+        display_name=f"Linear team {team_key or team_id}",
+        subtype="linear_team",
+        visibility_scope=visibility_scope,
+    )
+
+
+def _linear_metadata(
+    event: IngestEventRecord,
+) -> dict[str, Any]:
+    return {
+        "materialized_from": "ingest_event",
+        "source": event.source,
+        "source_event_id": event.source_event_id,
+        "phase": "phase_1_source_parity",
+        "provenance": {
+            "adapter": "linear",
+            "event_type": event.event_type,
+            "action": _event_action(event),
+            "source_ref": event.source_ref,
+        },
+    }
+
+
+def _linear_raw_data(event: IngestEventRecord) -> dict[str, Any]:
+    raw_event = event.payload.get("raw_event")
+    data = raw_event.get("data") if isinstance(raw_event, dict) else {}
+    return data if isinstance(data, dict) else {}
+
+
+def _linear_data_id(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_data: dict[str, Any],
+) -> str:
+    return str(
+        raw_data.get("id") or payload.get("id") or event.provenance.get("data_id") or ""
+    ).strip()
+
+
+def _linear_name(
+    raw_data: dict[str, Any],
+    payload: dict[str, Any],
+    fallback: str,
+) -> str:
+    return _linear_optional_name(raw_data, payload) or fallback
+
+
+def _linear_optional_name(
+    raw_data: dict[str, Any],
+    payload: dict[str, Any],
+) -> str | None:
+    for value in (
+        raw_data.get("name"),
+        raw_data.get("title"),
+        payload.get("title"),
+        payload.get("name"),
+    ):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _linear_source_ref(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_data: dict[str, Any],
+) -> str:
+    return str(raw_data.get("url") or payload.get("url") or event.source_ref or "")
+
+
+def _linear_metadata_visibility_scope(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_data: dict[str, Any],
+    *,
+    project_id: str | None = None,
+) -> dict[str, Any]:
+    existing = _visibility_scope(event, payload)
+    if existing:
+        return existing
+    return {
+        "scope": "workspace",
+        "source": "linear",
+        "organization_id": event.provenance.get("organization_id"),
+        "team_id": payload.get("team_id") or _nested_string(raw_data, "team", "id"),
+        "project_id": project_id or _nested_string(raw_data, "project", "id"),
+    }
+
+
+def _linear_metadata_is_active(
+    raw_data: dict[str, Any],
+    action: str | None,
+) -> bool:
+    action_token = action.lower() if isinstance(action, str) else None
+    if action_token in {"archive", "archived", "delete", "deleted", "remove", "removed"}:
+        return False
+    return not bool(raw_data.get("archivedAt"))
+
+
+def _linear_metadata_lifecycle(
+    action: str | None,
+    *,
+    active: bool,
+) -> dict[str, Any]:
+    return {
+        "active": active,
+        "status": "active" if active else "removed",
+        "action": action,
+    }
+
+
+def _linear_visibility_scope(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_issue: dict[str, Any],
+) -> dict[str, Any]:
+    existing = _visibility_scope(event, payload)
+    if existing:
+        return existing
+    return {
+        "scope": "workspace",
+        "source": "linear",
+        "organization_id": event.provenance.get("organization_id"),
+        "team_id": payload.get("team_id") or _nested_string(raw_issue, "team", "id"),
+        "project_id": _nested_string(raw_issue, "project", "id"),
+    }
+
+
+def _linear_container_entities(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    raw_issue: dict[str, Any],
+    visibility_scope: dict[str, Any],
+) -> tuple[MaterializedEntity, ...]:
+    entities: list[MaterializedEntity] = []
+    team_id = str(payload.get("team_id") or _nested_string(raw_issue, "team", "id") or "").strip()
+    if team_id:
+        team_key = str(payload.get("team_key") or _nested_string(raw_issue, "team", "key") or "")
+        entities.append(
+            _container_entity(
+                event,
+                slug_prefix="linear-team",
+                source_key=team_id,
+                display_name=f"Linear team {team_key or team_id}",
+                subtype="linear_team",
+                visibility_scope=visibility_scope,
+            )
+        )
+
+    project_id = str(_nested_string(raw_issue, "project", "id") or "").strip()
+    if project_id:
+        project_name = str(_nested_string(raw_issue, "project", "name") or project_id)
+        entities.append(
+            _container_entity(
+                event,
+                slug_prefix="linear-project",
+                source_key=project_id,
+                display_name=f"Linear project {project_name}",
+                subtype="linear_project",
+                visibility_scope=visibility_scope,
+                insert_only=True,
+            )
+        )
+    return tuple(entities)
+
+
+def _linear_container_edge_type(container: MaterializedEntity) -> str:
+    subtype = container.properties.get("subtype")
+    if subtype == "linear_project":
+        return "LINEAR_ISSUE_IN_PROJECT"
+    return "LINEAR_ISSUE_IN_TEAM"
+
+
+def _linear_assignee_person(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> MaterializedEntity | None:
+    assignee = payload.get("assignee")
+    if not isinstance(assignee, dict):
+        return None
+    email = _first_email(assignee)
+    if email:
+        return _person_entity(event, email)
+    return None
+
+
+def _linear_labels(value: Any) -> list[dict[str, Any]]:
+    labels = _list_of_dicts(value)
+    return [
+        {key: label.get(key) for key in ("id", "name", "color") if label.get(key) is not None}
+        for label in labels
+    ]
+
+
+def _linear_compact_dict(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    return {
+        key: item
+        for key, item in value.items()
+        if key in {"id", "name", "type", "displayName"} and item is not None
+    }
+
+
+def _nested_string(value: dict[str, Any], *keys: str) -> str | None:
+    item: Any = value
+    for key in keys:
+        if not isinstance(item, dict):
+            return None
+        item = item.get(key)
+    if isinstance(item, str) and item.strip():
+        return item.strip()
+    return None
+
+
+def _event_action(event: IngestEventRecord) -> str | None:
+    normalized = event.payload.get("normalized_event")
+    if not isinstance(normalized, dict):
+        return None
+    action = normalized.get("action")
+    return action if isinstance(action, str) and action else None
+
+
+def _github_repo_full_name_from_event(
+    event: IngestEventRecord,
+    repository: dict[str, Any],
+) -> str:
+    value = str(repository.get("full_name") or "").strip()
+    if value:
+        return value
+    owner = str(event.provenance.get("repo_owner") or "").strip()
+    name = str(event.provenance.get("repo_name") or "").strip()
+    if owner and name:
+        return f"{owner}/{name}"
+    normalized = event.payload.get("normalized_event")
+    if isinstance(normalized, dict):
+        owner = str(normalized.get("repo_owner") or "").strip()
+        name = str(normalized.get("repo_name") or "").strip()
+        if owner and name:
+            return f"{owner}/{name}"
+    return ""
+
+
+def _github_conversation_pr_number(
+    event: IngestEventRecord,
+    raw_event: dict[str, Any],
+) -> int | None:
+    pull_request = raw_event.get("pull_request")
+    if isinstance(pull_request, dict):
+        number = _github_pr_number(pull_request)
+        if number is not None:
+            return number
+
+    issue = raw_event.get("issue")
+    if isinstance(issue, dict) and isinstance(issue.get("pull_request"), dict):
+        number = issue.get("number")
+        if isinstance(number, int):
+            return number
+        if isinstance(number, str) and number.isdigit():
+            return int(number)
+
+    normalized = event.payload.get("normalized_event")
+    if isinstance(normalized, dict):
+        number = normalized.get("pr_number")
+        if isinstance(number, int):
+            return number
+        if isinstance(number, str) and number.isdigit():
+            return int(number)
+    return None
+
+
+def _github_conversation_item(
+    event_type: str,
+    raw_event: dict[str, Any],
+) -> dict[str, Any] | None:
+    if event_type in {"issue_comment", "pull_request_review_comment"}:
+        issue = raw_event.get("issue")
+        if event_type == "issue_comment" and not (
+            isinstance(issue, dict) and isinstance(issue.get("pull_request"), dict)
+        ):
+            return None
+        comment = raw_event.get("comment")
+        return comment if isinstance(comment, dict) else None
+    if event_type == "pull_request_review":
+        review = raw_event.get("review")
+        return review if isinstance(review, dict) else None
+    return None
+
+
+def _github_conversation_item_id(item: dict[str, Any]) -> str:
+    value = item.get("id")
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return ""
+
+
+def _github_conversation_kind(event_type: str) -> str:
+    if event_type == "pull_request_review_comment":
+        return "review_comment"
+    if event_type == "pull_request_review":
+        return "review"
+    return "issue_comment"
+
+
+def _github_conversation_subtype(kind: str) -> str:
+    if kind == "review_comment":
+        return "github_pr_review_comment"
+    if kind == "review":
+        return "github_pr_review"
+    return "github_pr_issue_comment"
+
+
+def _github_conversation_source_key(kind: str, item_id: str) -> str:
+    return f"github-pr-comment:{kind}:{item_id}"[:255]
+
+
+def _github_conversation_action(
+    event: IngestEventRecord,
+    raw_event: dict[str, Any],
+) -> str | None:
+    action = raw_event.get("action")
+    if isinstance(action, str) and action.strip():
+        return action.strip().lower()
+    normalized = event.payload.get("normalized_event")
+    if isinstance(normalized, dict):
+        action = normalized.get("action")
+        if isinstance(action, str) and action.strip():
+            return action.strip().lower()
+    return None
+
+
+def _github_conversation_is_removed(
+    event_type: str,
+    item: dict[str, Any],
+    action: str | None,
+) -> bool:
+    if action == "deleted" and event_type in {"issue_comment", "pull_request_review_comment"}:
+        return True
+    if action == "dismissed" and event_type == "pull_request_review":
+        return True
+    state = item.get("state")
+    return (
+        event_type == "pull_request_review"
+        and isinstance(state, str)
+        and state.lower() == "dismissed"
+    )
+
+
+def _github_conversation_lifecycle(
+    action: str | None,
+    *,
+    active: bool,
+) -> dict[str, Any]:
+    return {
+        "active": active,
+        "status": "active" if active else "removed",
+        "action": action,
+    }
+
+
+def _github_conversation_slug(kind: str, item_id: str) -> str:
+    return _slug("github-pr-comment", f"{kind}-{item_id}")
+
+
+def _github_conversation_display_name(
+    kind: str,
+    repo_full_name: str,
+    pr_number: int,
+) -> str:
+    labels = {
+        "issue_comment": "issue comment",
+        "review_comment": "review comment",
+        "review": "review",
+    }
+    repo_prefix = f"{repo_full_name} " if repo_full_name else ""
+    return f"{repo_prefix}#{pr_number} {labels.get(kind, 'comment')}"[:255]
+
+
+def _github_conversation_properties(
+    *,
+    event: IngestEventRecord,
+    item: dict[str, Any],
+    kind: str,
+    subtype: str,
+    source_key: str,
+    repo: dict[str, Any],
+    repo_full_name: str,
+    pr_number: int,
+    pr_url: str,
+    action: str | None,
+    active: bool,
+) -> dict[str, Any]:
+    return {
+        "subtype": subtype,
+        "source_system": "github",
+        "source_event_id": event.source_event_id,
+        "source_key": source_key,
+        "active": active,
+        "lifecycle": _github_conversation_lifecycle(action, active=active),
+        "comment": _github_conversation_comment_properties(item, kind),
+        "pr": {
+            "number": pr_number,
+            "source_key": _github_pr_source_key(repo_full_name, pr_number),
+            "url": pr_url,
+        },
+        "repository": {
+            "id": repo.get("id"),
+            "node_id": repo.get("node_id"),
+            "owner": _github_repo_owner(repo),
+            "name": repo.get("name"),
+            "full_name": repo_full_name or repo.get("full_name"),
+            "html_url": repo.get("html_url"),
+            "private": bool(repo.get("private", False)),
+            "visibility": repo.get("visibility"),
+        },
+    }
+
+
+def _github_conversation_comment_properties(
+    item: dict[str, Any],
+    kind: str,
+) -> dict[str, Any]:
+    user = item.get("user")
+    author = user if isinstance(user, dict) else {}
+    properties: dict[str, Any] = {
+        "id": item.get("id"),
+        "node_id": item.get("node_id"),
+        "kind": kind,
+        "url": item.get("html_url"),
+        "author_login": author.get("login"),
+        "author_type": author.get("type"),
+        "created_at": item.get("created_at") or item.get("submitted_at"),
+        "updated_at": item.get("updated_at"),
+    }
+    for key in (
+        "state",
+        "path",
+        "commit_id",
+        "original_commit_id",
+        "line",
+        "original_line",
+        "start_line",
+        "original_start_line",
+        "side",
+        "start_side",
+        "pull_request_review_id",
+        "in_reply_to_id",
+        "submitted_at",
+    ):
+        value = item.get(key)
+        if value is not None:
+            properties[key] = value
+    return properties
+
+
+def _github_pr_url(
+    raw_event: dict[str, Any],
+    repo_full_name: str,
+    pr_number: int,
+) -> str:
+    pull_request = raw_event.get("pull_request")
+    if isinstance(pull_request, dict):
+        html_url = pull_request.get("html_url")
+        if isinstance(html_url, str) and html_url:
+            return html_url
+    issue = raw_event.get("issue")
+    if isinstance(issue, dict):
+        html_url = issue.get("html_url")
+        if isinstance(html_url, str) and html_url:
+            return html_url
+    if repo_full_name:
+        return f"https://github.com/{repo_full_name}/pull/{pr_number}"
+    return ""
+
+
+def _github_pr_thread_entity(
+    event: IngestEventRecord,
+    *,
+    repo_full_name: str,
+    pr_number: int,
+    pr_url: str,
+    visibility_scope: dict[str, Any],
+) -> MaterializedEntity:
+    source_key = f"github-pr-thread:{repo_full_name or 'unknown-repo'}#{pr_number}"[:255]
+    return MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "artifact"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=_slug("github-pr-thread", f"{repo_full_name or 'unknown-repo'}-{pr_number}"),
+        display_name=_github_pr_thread_display_name(repo_full_name, pr_number),
+        properties={
+            "subtype": "github_pr_thread",
+            "source_system": "github",
+            "source_event_id": event.source_event_id,
+            "source_key": source_key,
+            "repository": repo_full_name,
+            "pr_number": pr_number,
+        },
+        metadata={"materialized_from": "ingest_event", "source": event.source},
+        source=event.source,
+        source_id=source_key,
+        source_ref=pr_url or event.source_ref,
+        visibility_scope=visibility_scope,
+    )
+
+
+def _github_pr_thread_display_name(repo_full_name: str, pr_number: int) -> str:
+    repo_prefix = f"{repo_full_name} " if repo_full_name else ""
+    return f"{repo_prefix}#{pr_number} conversation"[:255]
+
+
+def _github_conversation_edge_type(kind: str) -> str:
+    if kind == "review":
+        return "GITHUB_REVIEW_ON_PR"
+    if kind == "review_comment":
+        return "GITHUB_REVIEW_COMMENT_ON_PR"
+    return "GITHUB_COMMENT_ON_PR"
+
+
+def _github_conversation_edge(
+    event: IngestEventRecord,
+    comment: MaterializedEntity,
+    thread: MaterializedEntity,
+    kind: str,
+    visibility_scope: dict[str, Any],
+    *,
+    action: str | None,
+    active: bool,
+) -> MaterializedEdge:
+    edge_type = _github_conversation_edge_type(kind)
+    edge_source_id = _github_conversation_edge_source_id(comment, thread, edge_type)
+    return MaterializedEdge(
+        id=_stable_uuid(event.tenant_id, edge_source_id, comment.id, thread.id, edge_type),
+        tenant_id=event.tenant_id,
+        from_entity_id=comment.id,
+        to_entity_id=thread.id,
+        edge_type=edge_type,
+        source=event.source,
+        source_id=edge_source_id,
+        source_ref=comment.source_ref or thread.source_ref or event.source_ref,
+        properties={
+            "visibility_scope": visibility_scope,
+            "kind": kind,
+            "active": active,
+            "lifecycle": _github_conversation_lifecycle(action, active=active),
+        },
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+        },
+    )
+
+
+def _github_conversation_edge_source_id(
+    comment: MaterializedEntity,
+    thread: MaterializedEntity,
+    edge_type: str,
+) -> str:
+    parts = (
+        comment.source_id or comment.id,
+        thread.source_id or thread.id,
+        edge_type,
+    )
+    digest = hashlib.sha256("|".join(parts).encode()).hexdigest()[:32]
+    return f"github-pr-conversation-edge:{digest}"
 
 
 def _github_pr_number(pull_request: dict[str, Any]) -> int | None:
@@ -904,7 +2430,6 @@ def _github_pr_properties(
             "node_id": pull_request.get("node_id"),
             "number": pull_request.get("number"),
             "title": pull_request.get("title"),
-            "body": pull_request.get("body"),
             "state": pull_request.get("state"),
             "draft": bool(pull_request.get("draft", False)),
             "merged": bool(pull_request.get("merged", False)),
@@ -932,6 +2457,10 @@ def _github_pr_properties(
             "additions": pull_request.get("additions"),
             "deletions": pull_request.get("deletions"),
             "changed_files": pull_request.get("changed_files"),
+            "content": {
+                "has_description": bool(str(pull_request.get("body") or "").strip()),
+                "description_length": len(str(pull_request.get("body") or "")),
+            },
         },
         "repository": {
             "id": repository.get("id"),
@@ -948,7 +2477,7 @@ def _github_pr_properties(
             "status": "explicit_refs_found" if decision_refs else "none",
             "count": len(decision_refs),
             "extraction": "explicit_github_pr_patterns_v1",
-            "sources_scanned": ["title", "body", "labels", "metadata"],
+            "sources_scanned": ["title", "labels", "metadata"],
         },
     }
 
@@ -999,7 +2528,7 @@ def _extract_decision_references(
     pull_request: dict[str, Any],
 ) -> tuple[dict[str, Any], ...]:
     candidates: list[tuple[str, str]] = []
-    for field_name in ("title", "body"):
+    for field_name in ("title",):
         value = pull_request.get(field_name)
         if isinstance(value, str) and value.strip():
             candidates.append((field_name, value))
@@ -1012,10 +2541,6 @@ def _extract_decision_references(
             name = label.get("name")
             if isinstance(name, str) and re.match(r"(?i)^\s*(decision|adr)\s*[:/-]", name):
                 candidates.append(("labels", name))
-
-    for field_name in ("comments", "review_comments"):
-        candidates.extend(_comment_decision_candidates(field_name, raw_event.get(field_name)))
-        candidates.extend(_comment_decision_candidates(field_name, pull_request.get(field_name)))
 
     for field_name, value in _explicit_decision_metadata(raw_event):
         candidates.append((field_name, value))
@@ -1081,8 +2606,8 @@ def _string_values(value: Any) -> list[str]:
 def _decision_refs_from_text(source_field: str, text: str) -> list[dict[str, Any]]:
     refs: list[dict[str, Any]] = []
     for match in _DECISION_URL_RE.finditer(text):
-        url = match.group("url").rstrip(".,;")
-        slug = _slug("decision", match.group("slug"))
+        url = _decision_reference_value(match.group("url"))
+        slug = _slug("decision", _decision_reference_value(match.group("slug")))
         refs.append(
             _decision_ref(
                 reference_type="url",
@@ -1095,8 +2620,8 @@ def _decision_refs_from_text(source_field: str, text: str) -> list[dict[str, Any
             )
         )
     for match in _DECISION_PATH_RE.finditer(text):
-        path = match.group("path")
-        slug = _slug("decision", match.group("slug"))
+        path = _decision_reference_value(match.group("path"))
+        slug = _slug("decision", _decision_reference_value(match.group("slug")))
         refs.append(
             _decision_ref(
                 reference_type="path",
@@ -1121,18 +2646,33 @@ def _decision_refs_from_text(source_field: str, text: str) -> list[dict[str, Any
         )
     for match in _DECISION_LINE_RE.finditer(text):
         decision_text = match.group("text").strip()
+        if _is_structured_decision_reference(decision_text):
+            continue
         digest = hashlib.sha256(decision_text.lower().encode("utf-8")).hexdigest()[:12]
         refs.append(
             _decision_ref(
                 reference_type="explicit_statement",
-                reference=decision_text,
-                slug=_slug("decision", f"{decision_text}-{digest}"),
-                display_name=decision_text,
+                reference=f"statement:{digest}",
+                slug=_slug("decision", f"statement-{digest}"),
+                display_name=f"Decision statement {digest}",
                 source_field=source_field,
                 source_text=decision_text,
             )
         )
     return refs
+
+
+def _is_structured_decision_reference(value: str) -> bool:
+    candidate = _decision_reference_value(value)
+    return (
+        _DECISION_TOKEN_RE.fullmatch(candidate) is not None
+        or _DECISION_PATH_RE.fullmatch(candidate) is not None
+        or _DECISION_URL_RE.fullmatch(candidate) is not None
+    )
+
+
+def _decision_reference_value(value: str) -> str:
+    return value.strip().rstrip(".,;")
 
 
 def _decision_ref(
@@ -1153,7 +2693,8 @@ def _decision_ref(
         "slug": slug,
         "display_name": display_name[:255],
         "source_field": source_field,
-        "source_text": source_text[:500],
+        "source_text_sha256": hashlib.sha256(source_text.encode("utf-8")).hexdigest(),
+        "source_text_length": len(source_text),
         "url": url,
         "stable_key": stable_key,
     }
@@ -1184,8 +2725,9 @@ def _github_decision_entity(
             "source_system": "github",
             "reference_type": decision_ref["reference_type"],
             "reference": decision_ref["reference"],
-            "source_text": decision_ref["source_text"],
             "source_field": decision_ref["source_field"],
+            "source_text_sha256": decision_ref["source_text_sha256"],
+            "source_text_length": decision_ref["source_text_length"],
         },
         metadata={
             "materialized_from": "ingest_event",
@@ -1221,7 +2763,8 @@ def _github_decision_edge(
             "reference": decision_ref["reference"],
             "reference_type": decision_ref["reference_type"],
             "source_field": decision_ref["source_field"],
-            "source_text": decision_ref["source_text"],
+            "source_text_sha256": decision_ref["source_text_sha256"],
+            "source_text_length": decision_ref["source_text_length"],
         },
         metadata={
             "materialized_from": "ingest_event",
@@ -1266,6 +2809,7 @@ def _container_entity(
     display_name: str,
     subtype: str,
     visibility_scope: dict[str, Any],
+    insert_only: bool = False,
 ) -> MaterializedEntity:
     entity_id = _stable_uuid(event.tenant_id, event.source, source_key, subtype)
     return MaterializedEntity(
@@ -1280,6 +2824,7 @@ def _container_entity(
         source_id=source_key,
         source_ref=event.source_ref,
         visibility_scope=visibility_scope,
+        insert_only=insert_only,
     )
 
 
@@ -1323,6 +2868,36 @@ def _edge(
         source_ref=event.source_ref,
         properties=properties,
         metadata={"materialized_from": "ingest_event", "source": event.source},
+    )
+
+
+def _circleback_participant_edge(
+    event: IngestEventRecord,
+    person: MaterializedEntity,
+    meeting: MaterializedEntity,
+    visibility_scope: dict[str, Any],
+) -> MaterializedEdge:
+    edge_type = "CIRCLEBACK_PARTICIPANT"
+    digest = hashlib.sha256(
+        f"{meeting.source_id or meeting.id}:{person.source_id or person.id}:{edge_type}".encode()
+    ).hexdigest()[:32]
+    source_id = f"circleback-participant-edge:{digest}"
+    return MaterializedEdge(
+        id=_stable_uuid(event.tenant_id, source_id, person.id, meeting.id, edge_type),
+        tenant_id=event.tenant_id,
+        from_entity_id=person.id,
+        to_entity_id=meeting.id,
+        edge_type=edge_type,
+        source=event.source,
+        source_id=source_id,
+        source_ref=meeting.source_ref,
+        properties={"visibility_scope": visibility_scope, "source_system": "circleback"},
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+            "phase": "phase_1_source_parity",
+        },
     )
 
 
@@ -1566,10 +3141,8 @@ def _meeting_note_properties(
         "subtype": subtype,
         "source_system": source_system,
         "source_event_id": event.source_event_id,
-        "minutes": _meeting_minutes(payload),
         "attendees": attendees,
-        "action_items": _list_of_dicts(payload.get("action_items")),
-        "decisions": _list_of_dicts(payload.get("decisions")),
+        "content": _meeting_note_content_metadata(payload),
         "source": {source_field: source_value},
         "source_links": [
             {
@@ -1585,12 +3158,292 @@ def _meeting_note_properties(
     return properties
 
 
+def _circleback_meeting_id(event: IngestEventRecord, payload: dict[str, Any]) -> str:
+    for key in (
+        "meeting_id",
+        "circleback_meeting_id",
+        "recording_id",
+        "session_id",
+        "call_id",
+        "id",
+    ):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return event.source_event_id
+
+
+def _unique_meeting_attendees(attendees: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    unique: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for attendee in attendees:
+        key = _meeting_attendee_dedupe_key(attendee)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        unique.append(attendee)
+    return unique
+
+
+def _meeting_attendee_dedupe_key(attendee: dict[str, Any]) -> str:
+    for key in ("email", "user_id", "slack_user_id", "notion_user_id", "id", "name"):
+        value = attendee.get(key)
+        if isinstance(value, str) and value.strip():
+            return f"{key}:{value.strip().lower()}"
+    return ""
+
+
+def _circleback_meeting_properties(
+    *,
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+    meeting_id: str,
+    title: str,
+    source_ref: str | None,
+    attendees: list[dict[str, Any]],
+) -> dict[str, Any]:
+    starts_at = _circleback_datetime_value(
+        payload.get("starts_at")
+        or payload.get("started_at")
+        or payload.get("start_time")
+        or payload.get("start")
+    )
+    ends_at = _circleback_datetime_value(
+        payload.get("ends_at")
+        or payload.get("ended_at")
+        or payload.get("end_time")
+        or payload.get("end")
+    )
+    active = _circleback_is_active(payload)
+    properties: dict[str, Any] = {
+        "id": meeting_id,
+        "title": title,
+        "subtype": "circleback_meeting",
+        "source_system": "circleback",
+        "source_event_id": event.source_event_id,
+        "circleback_meeting_id": meeting_id,
+        "starts_at": starts_at,
+        "ends_at": ends_at,
+        "duration_minutes": _circleback_duration_minutes(payload, starts_at, ends_at),
+        "attendees": attendees,
+        "content": _circleback_content_metadata(payload),
+        "active": active,
+        "lifecycle": _circleback_lifecycle(payload, active=active),
+        "source": {"circleback_meeting_id": meeting_id},
+        "source_links": [
+            {
+                "label": "Meeting record",
+                "url": source_ref,
+                "source_system": "circleback",
+            }
+        ],
+    }
+    organizer = _circleback_organizer(payload.get("organizer"))
+    if organizer:
+        properties["organizer"] = organizer
+    for key in ("location", "workspace_id", "calendar_event_id"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            properties[key] = value.strip()
+    return properties
+
+
+def _circleback_organizer(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    organizer: dict[str, Any] = {}
+    for key in ("id", "user_id", "name", "display_name", "email", "email_address", "address"):
+        item = value.get(key)
+        if isinstance(item, str) and item.strip():
+            organizer[key] = item.strip()
+    return organizer
+
+
+def _circleback_visibility_scope(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    scope = _circleback_safe_visibility_scope(_visibility_scope(event, payload))
+    if scope:
+        return scope
+    attendees = _unique_meeting_attendees(_meeting_attendees(payload))
+    participant_user_ids = [
+        str(attendee["user_id"]) for attendee in attendees if attendee.get("user_id")
+    ]
+    attendee_emails = [
+        str(attendee["email"]).lower()
+        for attendee in attendees
+        if isinstance(attendee.get("email"), str) and attendee.get("email")
+    ]
+    if participant_user_ids or attendee_emails:
+        return {
+            "scope": "calendar_participants",
+            "participant_user_ids": participant_user_ids,
+            "attendee_emails": attendee_emails,
+            "source": event.source,
+            "restricted": True,
+        }
+    return {"scope": "source_acl_unavailable", "source": event.source, "restricted": True}
+
+
+def _circleback_safe_visibility_scope(value: dict[str, Any]) -> dict[str, Any]:
+    if not value:
+        return {}
+    scope_name = value.get("scope")
+    if not isinstance(scope_name, str) or not scope_name.strip():
+        return {}
+    scope: dict[str, Any] = {"scope": scope_name.strip()}
+    for key in (
+        "source",
+        "workspace_id",
+        "organization_id",
+        "meeting_id",
+        "calendar_event_id",
+        "channel",
+    ):
+        item = value.get(key)
+        if isinstance(item, str) and item.strip():
+            scope[key] = item.strip()
+    for key in ("participant_user_ids", "attendee_emails", "slack_user_ids"):
+        items = _circleback_visibility_list(value.get(key), normalize=(key == "attendee_emails"))
+        if items:
+            scope[key] = items
+    restricted = value.get("restricted")
+    if isinstance(restricted, bool):
+        scope["restricted"] = restricted
+    return scope
+
+
+def _circleback_visibility_list(value: Any, *, normalize: bool) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    items: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            continue
+        safe_item = normalize_email(item) if normalize else item.strip()
+        if safe_item:
+            items.append(safe_item)
+    return list(dict.fromkeys(items))
+
+
+def _circleback_datetime_value(value: Any) -> str | None:
+    candidate = _calendar_datetime_value(value)
+    if isinstance(candidate, str) and candidate:
+        return candidate
+    if isinstance(value, dict):
+        for key in ("iso", "timestamp", "value"):
+            item = value.get(key)
+            if isinstance(item, str) and item.strip():
+                return item.strip()
+    return None
+
+
+def _circleback_duration_minutes(
+    payload: dict[str, Any],
+    starts_at: str | None,
+    ends_at: str | None,
+) -> int:
+    explicit = payload.get("duration_minutes")
+    if isinstance(explicit, int) and explicit > 0:
+        return explicit
+    if isinstance(explicit, float) and explicit > 0:
+        return int(explicit)
+    seconds = payload.get("duration_seconds")
+    if isinstance(seconds, int | float) and seconds > 0:
+        return max(1, int(seconds // 60))
+    return _duration_minutes(starts_at, ends_at)
+
+
+def _circleback_content_metadata(payload: dict[str, Any]) -> dict[str, Any]:
+    existing = payload.get("content")
+    if isinstance(existing, dict):
+        return {
+            "has_transcript": bool(existing.get("has_transcript", False)),
+            "transcript_length": _non_negative_int(existing.get("transcript_length")),
+            "has_summary": bool(existing.get("has_summary", False)),
+            "summary_length": _non_negative_int(existing.get("summary_length")),
+            "action_item_count": _non_negative_int(existing.get("action_item_count")),
+            "decision_count": _non_negative_int(existing.get("decision_count")),
+        }
+    transcript = _first_string(payload, ("transcript", "transcript_text", "transcript_plaintext"))
+    summary = _first_string(payload, ("summary", "notes", "minutes"))
+    return {
+        "has_transcript": bool(transcript),
+        "transcript_length": len(transcript),
+        "has_summary": bool(summary),
+        "summary_length": len(summary),
+        "action_item_count": len(_list_of_dicts(payload.get("action_items"))),
+        "decision_count": len(_list_of_dicts(payload.get("decisions"))),
+    }
+
+
+def _circleback_is_active(payload: dict[str, Any]) -> bool:
+    if payload.get("deleted_at") or payload.get("removed_at"):
+        return False
+    action = str(payload.get("action") or "").strip().lower()
+    status = str(payload.get("status") or payload.get("state") or "").strip().lower()
+    return action not in {"deleted", "removed"} and status not in {
+        "deleted",
+        "removed",
+        "archived",
+    }
+
+
+def _circleback_lifecycle(payload: dict[str, Any], *, active: bool) -> dict[str, Any]:
+    status = str(payload.get("status") or payload.get("state") or "").strip().lower()
+    action = str(payload.get("action") or "").strip().lower()
+    if payload.get("deleted_at") or status == "deleted" or action == "deleted":
+        lifecycle_status = "deleted"
+    elif payload.get("removed_at") or status == "removed" or action == "removed":
+        lifecycle_status = "removed"
+    elif status == "archived":
+        lifecycle_status = "archived"
+    else:
+        lifecycle_status = "active"
+    return {"active": active, "status": lifecycle_status}
+
+
+def _first_string(payload: dict[str, Any], keys: tuple[str, ...]) -> str:
+    for key in keys:
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _non_negative_int(value: Any) -> int:
+    if isinstance(value, int) and value >= 0:
+        return value
+    if isinstance(value, float) and value >= 0:
+        return int(value)
+    return 0
+
+
 def _meeting_minutes(payload: dict[str, Any]) -> str:
     for key in ("minutes", "notes", "text", "content", "body"):
         value = payload.get(key)
         if isinstance(value, str) and value.strip():
             return value.strip()
     return ""
+
+
+def _meeting_note_content_metadata(payload: dict[str, Any]) -> dict[str, Any]:
+    existing = payload.get("content")
+    if isinstance(existing, dict):
+        return {
+            "has_notes": bool(existing.get("has_notes", False)),
+            "notes_length": _non_negative_int(existing.get("notes_length")),
+            "action_item_count": _non_negative_int(existing.get("action_item_count")),
+            "decision_count": _non_negative_int(existing.get("decision_count")),
+        }
+    note_body = _meeting_minutes(payload)
+    return {
+        "has_notes": bool(note_body),
+        "notes_length": len(note_body),
+        "action_item_count": len(_list_of_dicts(payload.get("action_items"))),
+        "decision_count": len(_list_of_dicts(payload.get("decisions"))),
+    }
 
 
 def _meeting_source_ref(event: IngestEventRecord, payload: dict[str, Any]) -> str | None:

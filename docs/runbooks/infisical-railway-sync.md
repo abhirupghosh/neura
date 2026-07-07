@@ -9,12 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-20'
-last_updated: '2026-05-23'
+last_updated: '2026-06-19'
 last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
 review_cadence: 90d
 human_summary: Operational runbook for keeping Infisical production secrets synchronized into Railway services through a native integration or the repository fallback script.
-machine_summary: Infisical Railway sync runbook documenting native integration setup, scripts/sync-secrets-to-railway.sh dry-run/apply behavior, service scoping, skip-deploys semantics, drift verification, and rollback.
+machine_summary: Infisical Railway sync runbook documenting native integration setup, scripts/sync-secrets-to-railway.sh dry-run/apply behavior, service scoping, skip-deploys semantics, private GitHub build-token requirements for root Python services, drift verification, and rollback.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -40,6 +40,14 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-06-19'
+  author: unified-intelligence-orchestrator
+  change_type: updated
+  summary: Documented the read-scoped GH_TOKEN build variable required by root
+    Python Railway services to fetch the private harness dependency.
+  content_changed: true
+  reviewers: []
+  related_pr: '289'
 - date: '2026-05-23'
   author: docs-overhaul-runbook-author
   change_type: updated
@@ -194,6 +202,20 @@ For a non-prod environment:
 ```bash
 scripts/sync-secrets-to-railway.sh --env=staging --dry-run
 ```
+
+## Private Git Build Token
+
+The root Python image used by `neura-api` and `neura-worker` fetches the private
+`neura-harness` dependency during Docker build. Those services need a
+read-scoped `GH_TOKEN` Railway build variable synced from Infisical or set
+directly in Railway. The token is consumed by the Docker builder stage and is
+not needed by `neura-frontend` or `neura-share`.
+
+If a clean Railway build fails while fetching `axon-harness` with an error like
+`could not read Username for 'https://github.com': terminal prompts disabled`,
+run a scoped secret sync for `neura-api` and `neura-worker`, then redeploy those
+services. Keep the token read-only, service-scoped, and out of PR comments,
+logs, and command output.
 
 ## Expected Output
 

@@ -1456,6 +1456,13 @@ pairs:
   order: 8
   summary: "Runbook for the scripts/smoke-mcp-tools.py harness \u2014 confirming hosted\
     \ MCP tools answer correctly."
+- md_path: docs/runbooks/unified-intelligence-activation.md
+  html_path: docs/runbooks/unified-intelligence-activation.html
+  section: runbooks
+  title: Runbook - Unified Intelligence Activation
+  order: 108
+  summary: Operator runbook for enabling the unified Neura intelligence, memory,
+    source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
 - md_path: docs/pr/66-driver-config.md
   html_path: docs/pr/66-driver-config.html
   section: reviews

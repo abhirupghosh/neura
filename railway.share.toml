@@ -1,0 +1,29 @@
+# Config-as-code for the origin-isolated public document share service.
+# Railway must point the `neura-share` service's config path at this file.
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile.share"
+
+# Keep share deploys tied to files that can affect the share app/runtime image.
+# Railway watch patterns are gitignore-style and evaluated from the repo root.
+watchPatterns = [
+  "Dockerfile.share",
+  "requirements-share.txt",
+  "railway.share.toml",
+  "src/neura/config.py",
+  "src/neura/share/**",
+  "src/neura/documents/**",
+  "src/neura/storage/**",
+  "src/neura/db/_dialects.py",
+  "src/neura/db/connection.py",
+  "src/neura/db/repositories/base.py",
+  "src/neura/db/repositories/document_repo.py",
+]
+
+[deploy]
+startCommand = "sh -c 'exec python -m uvicorn neura.share.app:app --host 0.0.0.0 --port \"${PORT:-8080}\" --proxy-headers --forwarded-allow-ips \"*\"'"
+healthcheckPath = "/health"
+healthcheckTimeout = 300
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5

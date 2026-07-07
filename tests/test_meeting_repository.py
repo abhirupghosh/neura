@@ -321,6 +321,37 @@ async def test_meeting_preference_repository_reads_and_writes_brief_opt_out() ->
 
 
 @pytest.mark.asyncio
+async def test_meeting_preference_repository_lists_recent_brief_delivery_metadata() -> None:
+    db = RecordingDb()
+    db.rows = [
+        {
+            "meeting_id": "meeting-1",
+            "starts_at": "2030-01-01T18:00:00Z",
+            "delivered_at": datetime(2030, 1, 1, 17, 45, tzinfo=UTC),
+        }
+    ]
+    repo = MeetingPreferenceRepository(db)  # type: ignore[arg-type]
+
+    rows = await repo.list_recent_brief_deliveries_for_user(
+        tenant_id="tenant-e2e",
+        user_id="person-priya-acme",
+        limit=8,
+    )
+
+    assert rows[0]["meeting_id"] == "meeting-1"
+    query, args = db.calls[0]
+    assert "SELECT meeting_id, starts_at, delivered_at" in query
+    assert "meeting_brief_deliveries" in query
+    assert "WHERE tenant_id = $1" in query
+    assert "AND user_id = $2" in query
+    assert "ORDER BY delivered_at DESC, meeting_id DESC" in query
+    assert "title" not in query
+    assert "properties" not in query
+    assert "source_ref" not in query
+    assert args == ("tenant-e2e", "person-priya-acme", 8)
+
+
+@pytest.mark.asyncio
 async def test_resolve_user_id_for_email_filters_by_tenant() -> None:
     db = RecordingDb()
     db.rows = [{"id": "user-priya"}]

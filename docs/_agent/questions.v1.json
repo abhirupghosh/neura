@@ -181,6 +181,13 @@
     },
     {
       "doc_ids": [
+        "runbooks.unified-intelligence-activation"
+      ],
+      "id": "7d17bc1388619027",
+      "question": "What should I read before changing automation?"
+    },
+    {
+      "doc_ids": [
         "decisions.0019-automation-run-is-a-chat",
         "decisions.0020-hybrid-automation-recipe-storage",
         "projects.014-automations",
@@ -707,7 +714,8 @@
         "architecture.memory-architecture",
         "encyclopedia.db.memories",
         "encyclopedia.memory",
-        "reference.memory"
+        "reference.memory",
+        "runbooks.unified-intelligence-activation"
       ],
       "id": "8afbe6f771cca469",
       "question": "What should I read before changing memory?"
@@ -734,6 +742,13 @@
       ],
       "id": "94a7882f24dcb2a3",
       "question": "What should I read before changing multi-tenancy?"
+    },
+    {
+      "doc_ids": [
+        "runbooks.unified-intelligence-activation"
+      ],
+      "id": "507d065af21e7809",
+      "question": "What should I read before changing neura-intelligence?"
     },
     {
       "doc_ids": [
@@ -1002,6 +1017,13 @@
     },
     {
       "doc_ids": [
+        "runbooks.unified-intelligence-activation"
+      ],
+      "id": "828b225776173e6e",
+      "question": "What should I read before changing slack-control?"
+    },
+    {
+      "doc_ids": [
         "api.slack-oauth",
         "encyclopedia.db.slack-oauth-config",
         "reference.flows.slack-mention",
@@ -1010,6 +1032,13 @@
       ],
       "id": "f7352d7126a91a40",
       "question": "What should I read before changing slack-integration?"
+    },
+    {
+      "doc_ids": [
+        "runbooks.unified-intelligence-activation"
+      ],
+      "id": "671bb03898850e5c",
+      "question": "What should I read before changing source-ingestion?"
     },
     {
       "doc_ids": [
@@ -2584,6 +2613,13 @@
       ],
       "id": "e23c4a0227e073a6",
       "question": "Explain Runbook Template."
+    },
+    {
+      "doc_ids": [
+        "runbooks.unified-intelligence-activation"
+      ],
+      "id": "f7f649e74928f5bb",
+      "question": "Explain Unified Intelligence Activation."
     }
   ],
   "hand_authored_questions": [

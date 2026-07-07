@@ -12,6 +12,7 @@ from neura.brainstorm import DeterministicGraphGroundingService
 from neura.config import Settings
 from neura.flows.coding_session import CodingSessionFlow
 from neura.flows.merge_cleanup import MergeCleanupFlow
+from neura.flows.slack_control import SlackControlFlow
 from neura.flows.slack_mention import SlackMentionFlow
 from neura.flows.slack_thread_reply import SlackThreadReplyFlow
 from neura.github.pr_tracker import PRTracker
@@ -76,6 +77,9 @@ class AppContext:
 
     # Memory (NEURA-301-303)
     memory_store: Any | None = None
+    memory_runtime_status: Any | None = None
+    memory_query_service: Any | None = None
+    memory_mcp_credentials_repo: Any | None = None
 
     # Queue
     queue_manager: Any | None = None
@@ -121,6 +125,7 @@ class AppContext:
 
     # To-do layer (project 016) — Slack @mention capture + brief
     todo_repo: Any | None = None
+    slack_control_event_repo: Any | None = None
 
     # Laptop-telemetry ingestion (NEURA-644) + continuous aggregates (NEURA-649)
     # + parallelism / transitions (NEURA-651)
@@ -184,6 +189,10 @@ def create_app_context(settings: Settings) -> AppContext:
 
     # 6. Flow registry
     flow_registry = FlowRegistry()
+    # Internal Slack command-control surface. Gated at match time by
+    # NEURA_SLACK_CONTROL_ENABLED and intentionally registered before the
+    # free-form Slack chat flows so explicit commands can intercept cleanly.
+    flow_registry.register(SlackControlFlow(settings=settings))
     flow_registry.register(SlackMentionFlow())
     flow_registry.register(SlackThreadReplyFlow())
     flow_registry.register(
@@ -210,20 +219,12 @@ def create_app_context(settings: Settings) -> AppContext:
     queue_manager = QueueManager()
 
     # 9b. MCP source tools for the persisted chat harness.
-    mcp_manager = None
-    mcp_configs: list[Any] = []
-    if _MCP_SERVERS_DIR.is_dir():
-        from neura.mcp.client_manager import MCPClientManager
-        from neura.mcp.server_config import load_mcp_configs
-
-        mcp_configs = [
-            config
-            for config in load_mcp_configs(_MCP_SERVERS_DIR)
-            if config.name in _CHAT_MCP_SERVER_NAMES and _mcp_config_has_required_auth(config)
-        ]
-        if mcp_configs:
-            mcp_manager = MCPClientManager()
-            logger.info("bootstrap.mcp_configs_loaded", count=len(mcp_configs))
+    mcp_manager, mcp_configs, memory_query_service = build_mcp_runtime(settings)
+    memory_runtime_status = _build_memory_runtime_status(
+        settings=settings,
+        memory_query_service=memory_query_service,
+        mcp_manager=mcp_manager,
+    )
 
     # 10. Validate browser test encryption key at startup
     if settings.BROWSER_TEST_ENCRYPTION_KEY:
@@ -248,6 +249,20 @@ def create_app_context(settings: Settings) -> AppContext:
                 "'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'"
             )
         logger.info("bootstrap.codex_encryption_key_valid")
+
+    # 10c. Validate Neura memory credential encryption key at startup
+    if settings.NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY:
+        from neura.intelligence.memory_credentials import (
+            validate_encryption_key as validate_memory_credential_key,
+        )
+
+        if not validate_memory_credential_key(settings.NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY):
+            raise ValueError(
+                "NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY is configured but invalid. "
+                "Generate a valid Fernet key with: python -c "
+                "'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'"
+            )
+        logger.info("bootstrap.memory_credential_encryption_key_valid")
 
     # 11. Browser test DB repositories (when Postgres is configured)
     browser_test_repo = None
@@ -281,7 +296,9 @@ def create_app_context(settings: Settings) -> AppContext:
     telemetry_agg_repo = None
     telemetry_parallelism_repo = None
     todo_repo = None
+    slack_control_event_repo = None
     user_codex_auth_repo = None
+    memory_mcp_credentials_repo = None
     user_identity_link_repo = None
     github_pr_repo = None
     github_pr_comment_repo = None
@@ -394,6 +411,14 @@ def create_app_context(settings: Settings) -> AppContext:
 
             user_codex_auth_repo = UserCodexAuthRepository(db_pool)
 
+            # Encrypted internal memory MCP credential store. Runtime MCP
+            # config injection remains a separate startup-order slice.
+            from neura.db.repositories.memory_mcp_credentials_repo import (
+                MemoryMCPCredentialsRepository,
+            )
+
+            memory_mcp_credentials_repo = MemoryMCPCredentialsRepository(db_pool)
+
             # Laptop-telemetry ingestion (NEURA-644 ingestion, NEURA-646 cutover).
             # The telemetry tables live in a separate Timescale instance
             # so we wire these repos against a dedicated pool, not the
@@ -444,6 +469,13 @@ def create_app_context(settings: Settings) -> AppContext:
             from neura.db.repositories.todo_repo import TodoRepository
 
             todo_repo = TodoRepository(db_pool)
+
+            # Metadata-only audit trail for explicit Neura Slack control commands.
+            from neura.db.repositories.slack_control_event_repo import (
+                SlackControlEventRepository,
+            )
+
+            slack_control_event_repo = SlackControlEventRepository(db_pool)
 
             # GitHub PR cache (github-repo-view)
             from neura.db.repositories.github_pr_comment_repo import (
@@ -510,6 +542,7 @@ def create_app_context(settings: Settings) -> AppContext:
         github_client=github_client,
         mcp_manager=mcp_manager,
         mcp_configs=mcp_configs,
+        memory_query_service=memory_query_service,
         queue_manager=queue_manager,
         db_pool=db_pool,
         browser_test_repo=browser_test_repo,
@@ -531,6 +564,7 @@ def create_app_context(settings: Settings) -> AppContext:
         ingest_event_repo=ingest_event_repo,
         graph_grounding_service=DeterministicGraphGroundingService(),
         meeting_intelligence_service=meeting_intelligence_service,
+        memory_runtime_status=memory_runtime_status,
         meeting_preferences_repo=meeting_preferences_repo,
         meeting_proxy_service=meeting_intelligence_service,
         cron_orchestration_service=meeting_intelligence_service,
@@ -547,7 +581,9 @@ def create_app_context(settings: Settings) -> AppContext:
         telemetry_agg_repo=telemetry_agg_repo,
         telemetry_parallelism_repo=telemetry_parallelism_repo,
         todo_repo=todo_repo,
+        slack_control_event_repo=slack_control_event_repo,
         user_codex_auth_repo=user_codex_auth_repo,
+        memory_mcp_credentials_repo=memory_mcp_credentials_repo,
         user_identity_link_repo=user_identity_link_repo,
         github_pr_repo=github_pr_repo,
         github_pr_comment_repo=github_pr_comment_repo,
@@ -567,11 +603,97 @@ def _is_database_configured(settings: Settings) -> bool:
     )
 
 
+def build_mcp_runtime(settings: Settings) -> tuple[Any | None, list[Any], Any | None]:
+    """Build MCP manager/configs and the optional memory query service."""
+
+    mcp_manager = None
+    mcp_configs: list[Any] = []
+    if _MCP_SERVERS_DIR.is_dir():
+        from neura.mcp.client_manager import MCPClientManager
+        from neura.mcp.server_config import load_mcp_configs
+
+        allowed_mcp_server_names = _allowed_mcp_server_names(settings)
+        mcp_configs = [
+            config
+            for config in load_mcp_configs(_MCP_SERVERS_DIR)
+            if config.name in allowed_mcp_server_names and _mcp_config_has_required_auth(config)
+        ]
+        if mcp_configs:
+            mcp_manager = MCPClientManager()
+            logger.info("bootstrap.mcp_configs_loaded", count=len(mcp_configs))
+
+    memory_query_service = _build_memory_query_service(
+        settings=settings,
+        mcp_manager=mcp_manager,
+    )
+    return mcp_manager, mcp_configs, memory_query_service
+
+
+def _build_memory_runtime_status(
+    *,
+    settings: Settings,
+    memory_query_service: Any | None,
+    mcp_manager: Any | None,
+) -> Any:
+    """Build provider-neutral memory readiness metadata for initial bootstrap."""
+
+    from neura.intelligence.memory_runtime import memory_runtime_status
+
+    if not settings.NEURA_MEMORY_QUERY_ENABLED:
+        return memory_runtime_status("disabled")
+    if memory_query_service is not None:
+        return memory_runtime_status("runtime_ready")
+    if mcp_manager is not None:
+        return memory_runtime_status("runtime_available")
+    return memory_runtime_status("not_configured")
+
+
 def _mcp_config_has_required_auth(config: Any) -> bool:
     """Skip chat MCP configs whose auth placeholders resolved empty."""
     values = [*config.resolve_env().values(), *config.resolve_headers().values()]
+    oauth = config.resolve_oauth_client_credentials()
+    if oauth is not None:
+        values.extend(
+            [
+                oauth.get("token_url", ""),
+                oauth.get("client_id", ""),
+                oauth.get("client_secret", ""),
+            ]
+        )
     for value in values:
         stripped = value.strip()
         if stripped in {"", "Bearer"} or stripped.endswith("Bearer"):
             return False
     return True
+
+
+def _allowed_mcp_server_names(settings: Settings) -> set[str]:
+    """Return MCP servers that may be loaded for chat and memory surfaces."""
+
+    allowed = set(_CHAT_MCP_SERVER_NAMES)
+    if settings.NEURA_MEMORY_QUERY_ENABLED and settings.NEURA_MEMORY_MCP_TOOL_NAME.strip():
+        memory_server_name = settings.NEURA_MEMORY_MCP_SERVER_NAME.strip()
+        if memory_server_name:
+            allowed.add(memory_server_name)
+    return allowed
+
+
+def _build_memory_query_service(*, settings: Settings, mcp_manager: Any | None) -> Any | None:
+    """Wire the optional MCP-backed Neura memory provider."""
+
+    if not settings.NEURA_MEMORY_QUERY_ENABLED:
+        return None
+    server_name = settings.NEURA_MEMORY_MCP_SERVER_NAME.strip()
+    tool_name = settings.NEURA_MEMORY_MCP_TOOL_NAME.strip()
+    if not (mcp_manager and server_name and tool_name):
+        return None
+
+    from neura.intelligence.memory_query import MCPMemoryQueryProvider, MemoryQueryService
+
+    return MemoryQueryService(
+        MCPMemoryQueryProvider(
+            mcp_manager=mcp_manager,
+            server_name=server_name,
+            tool_name=tool_name,
+        )
+    )

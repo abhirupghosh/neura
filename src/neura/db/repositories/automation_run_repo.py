@@ -130,6 +130,48 @@ class AutomationRunRepository(BaseRepository):
         )
         return [_decode_row(r) for r in rows]
 
+    async def list_recent_activity(
+        self,
+        *,
+        owner_user_id: str | None = None,
+        limit: int = 10,
+    ) -> list[dict]:
+        """List recent run lifecycle metadata for the Neura activity feed."""
+
+        if limit <= 0:
+            return []
+        limit = min(limit, 50)
+        if owner_user_id:
+            visibility_sql = "WHERE a.scope = 'org' OR (a.scope = 'user' AND a.owner_user_id = %s)"
+            args = (owner_user_id, limit)
+        else:
+            visibility_sql = "WHERE a.scope = 'org'"
+            args = (limit,)
+        rows = await self._execute(
+            f"""
+            SELECT
+                r.id,
+                r.automation_id,
+                r.scheduled_for,
+                r.started_at,
+                r.finished_at,
+                r.status,
+                r.created_at,
+                a.name AS automation_name,
+                a.kind,
+                a.scope
+            FROM {self.TABLE} r
+            JOIN automations a ON a.id = r.automation_id
+            {visibility_sql}
+            ORDER BY
+                COALESCE(r.finished_at, r.started_at, r.scheduled_for, r.created_at) DESC,
+                r.id DESC
+            LIMIT %s
+            """,
+            args,
+        )
+        return [_decode_row(r) for r in rows]
+
     async def update_status(
         self,
         run_id: str,

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import httpx
 import pytest
 
-from neura.notion.ingestion import NotionIngestionRunner
+from neura.notion.ingestion import NotionIngestionRunner, ScopedNotionPageClient
 from neura.slack.ingestion import SlackAccessDiscoveryRunner
 
 
@@ -95,10 +96,68 @@ async def test_notion_ingestion_runner_enqueues_every_accessible_page() -> None:
 
 
 @pytest.mark.asyncio
+async def test_notion_ingestion_runner_tags_source_refresh_content_events() -> None:
+    repo = RecordingIngestRepository()
+    provenance_extra = {
+        "data_classification": "selected_source_content",
+        "content_scope": "selected_page_ids",
+        "source_refresh_request": {"source_event_id": "request-1"},
+    }
+
+    await NotionIngestionRunner(FakeNotionClient(), repo).run_once(
+        provenance_extra=provenance_extra
+    )
+
+    assert repo.rows[0].provenance["data_classification"] == "selected_source_content"
+    assert repo.rows[0].provenance["content_scope"] == "selected_page_ids"
+    assert repo.rows[0].provenance["source_refresh_request"] == {"source_event_id": "request-1"}
+
+
+@pytest.mark.asyncio
+async def test_scoped_notion_page_client_raises_on_selected_page_fetch_failure() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"object": "error"}, request=request)
+
+    client = ScopedNotionPageClient(
+        notion_token="token",
+        workspace_id="ws-1",
+        page_ids=["page-1"],
+    )
+    await client._inner._client.aclose()  # noqa: SLF001
+    client._inner._client = httpx.AsyncClient(  # noqa: SLF001
+        base_url="https://api.notion.com/v1",
+        transport=httpx.MockTransport(handler),
+    )
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await client.iter_accessible_pages()
+
+    await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_slack_access_discovery_reports_dm_group_and_joined_channels() -> None:
     summary = await SlackAccessDiscoveryRunner(FakeSlackClient()).run_once()
 
     assert summary.conversations_seen == 4
-    assert [item["id"] for item in summary.ingestible_conversations] == ["C1", "D1", "G1"]
-    assert summary.ingestible_conversations[1]["is_im"] is True
-    assert summary.ingestible_conversations[2]["is_mpim"] is True
+    assert summary.ingestible_conversations == 3
+    assert summary.ingestible_conversation_types == {
+        "direct": 1,
+        "multi_party": 1,
+        "public_channel": 1,
+    }
+    assert summary.truncated is False
+    assert "C1" not in str(summary.to_dict())
+    assert "joined" not in str(summary.to_dict())
+
+
+@pytest.mark.asyncio
+async def test_slack_access_discovery_honors_conversation_cap() -> None:
+    client = FakeSlackClient()
+    summary = await SlackAccessDiscoveryRunner(client).run_once(max_conversations=1)
+
+    assert summary.conversations_seen == 1
+    assert summary.ingestible_conversations == 1
+    assert summary.ingestible_conversation_types == {"public_channel": 1}
+    assert summary.truncated is True
+    assert client.calls == 1

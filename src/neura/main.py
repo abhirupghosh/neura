@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
+from typing import Any
 
 import dotenv
 import structlog
@@ -45,6 +47,7 @@ from neura.server.api_files import file_router
 from neura.server.api_github import github_project_router, github_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
 from neura.server.api_identities import identities_router
+from neura.server.api_knowledge import knowledge_router
 from neura.server.api_linear import linear_router
 from neura.server.api_me import register_api_me
 from neura.server.api_notion import notion_router
@@ -73,6 +76,248 @@ dotenv.load_dotenv()
 
 logger = structlog.get_logger(__name__)
 
+_MEMORY_MCP_CREDENTIAL_OVERRIDE_KEYS = (
+    "NEURA_MEMORY_MCP_TOKEN_URL",
+    "NEURA_MEMORY_MCP_CLIENT_ID",
+    "NEURA_MEMORY_MCP_CLIENT_SECRET",
+    "NEURA_MEMORY_MCP_SCOPE",
+)
+
+
+def _clear_memory_mcp_credential_overrides() -> None:
+    """Clear only DB-backed memory MCP credential overrides."""
+
+    from neura.mcp.server_config import clear_mcp_env_overrides
+
+    clear_mcp_env_overrides(_MEMORY_MCP_CREDENTIAL_OVERRIDE_KEYS)
+
+
+def _memory_mcp_db_credentials_enabled(settings: object) -> bool:
+    """Return whether startup should load DB-stored memory MCP credentials."""
+
+    return bool(
+        getattr(settings, "NEURA_INTELLIGENCE_ENABLED", False)
+        and getattr(settings, "NEURA_MEMORY_QUERY_ENABLED", False)
+        and getattr(settings, "NEURA_MEMORY_CREDENTIALS_ENABLED", False)
+    )
+
+
+def _set_memory_runtime_status(ctx: Any, reason: str) -> None:
+    """Attach secrets-free memory runtime readiness to the app context."""
+
+    from neura.intelligence.memory_runtime import memory_runtime_status
+
+    ctx.memory_runtime_status = memory_runtime_status(reason)
+
+
+def _set_memory_runtime_skip_status(ctx: Any, reason: str) -> None:
+    """Record a DB-credential skip unless an env/Infisical runtime is already ready."""
+
+    if getattr(ctx, "memory_query_service", None) is not None:
+        _set_memory_runtime_status(ctx, "runtime_ready")
+        return
+    _set_memory_runtime_status(ctx, reason)
+
+
+async def _configure_memory_mcp_from_db(ctx: Any, settings: object) -> bool:
+    """Load encrypted memory MCP credentials and rebuild the MCP runtime."""
+
+    _clear_memory_mcp_credential_overrides()
+    if not getattr(settings, "NEURA_MEMORY_QUERY_ENABLED", False):
+        _set_memory_runtime_status(ctx, "disabled")
+        return False
+    if not _memory_mcp_db_credentials_enabled(settings):
+        return False
+
+    repo = getattr(ctx, "memory_mcp_credentials_repo", None)
+    if repo is None:
+        _set_memory_runtime_skip_status(ctx, "credential_store_unavailable")
+        logger.info("memory_mcp.credentials_skipped", reason="credential_store_unavailable")
+        return False
+
+    try:
+        from neura.intelligence.memory_credentials import resolve_active_memory_credential
+
+        credential = await resolve_active_memory_credential(repo)
+    except Exception as exc:  # noqa: BLE001 - memory bridge must degrade at startup
+        logger.warning(
+            "memory_mcp.credentials_skipped",
+            reason="credential_resolution_failed",
+            error_type=type(exc).__name__,
+        )
+        _set_memory_runtime_skip_status(ctx, "credential_resolution_failed")
+        return False
+
+    if not credential:
+        _set_memory_runtime_skip_status(ctx, "credential_not_configured")
+        logger.info("memory_mcp.credentials_skipped", reason="credential_not_configured")
+        return False
+
+    token_url = str(credential.get("token_url") or "").strip()
+    client_id = str(credential.get("client_id") or "").strip()
+    client_secret = str(credential.get("client_secret") or "").strip()
+    scope = str(credential.get("scope") or "read").strip() or "read"
+    if not (token_url and client_id and client_secret):
+        _set_memory_runtime_skip_status(ctx, "credential_incomplete")
+        logger.warning("memory_mcp.credentials_skipped", reason="credential_incomplete")
+        return False
+
+    from neura.bootstrap import build_mcp_runtime
+    from neura.mcp.server_config import set_mcp_env_overrides
+
+    set_mcp_env_overrides(
+        {
+            "NEURA_MEMORY_MCP_TOKEN_URL": token_url,
+            "NEURA_MEMORY_MCP_CLIENT_ID": client_id,
+            "NEURA_MEMORY_MCP_CLIENT_SECRET": client_secret,
+            "NEURA_MEMORY_MCP_SCOPE": scope,
+        }
+    )
+    mcp_manager, mcp_configs, memory_query_service = build_mcp_runtime(settings)
+    ctx.mcp_manager = mcp_manager
+    ctx.mcp_configs = mcp_configs
+    ctx.memory_query_service = memory_query_service
+    _set_memory_runtime_status(
+        ctx,
+        "stored_credential_ready"
+        if memory_query_service is not None
+        else "stored_credential_not_ready",
+    )
+    logger.info(
+        "memory_mcp.credentials_loaded_from_store",
+        runtime_ready=memory_query_service is not None,
+    )
+    return True
+
+
+_BASE_SLACK_FLOW_CONTEXT_ATTRS: tuple[tuple[str, str], ...] = (
+    ("slack_client", "slack_client"),
+    ("conversation_repo", "conversation_repo"),
+    ("project_integration_repo", "project_integration_repo"),
+    ("artifact_repo", "artifact_repo"),
+    ("mcp_manager", "mcp_manager"),
+    ("llm_usage_repo", "llm_usage_repo"),
+    ("graph_grounding_service", "graph_grounding_service"),
+    ("user_repo", "user_repo"),
+    ("ingest_event_repo", "ingest_event_repo"),
+    ("automation_repo", "automation_repo"),
+    ("automation_run_repo", "automation_run_repo"),
+    ("queue_manager", "queue_manager"),
+    ("todo_repo", "todo_repo"),
+    ("user_identity_link_repo", "user_identity_link_repo"),
+)
+
+_SLACK_CONTROL_FLOW_CONTEXT_ATTRS: tuple[tuple[str, str], ...] = (
+    ("mcp_configs", "mcp_configs"),
+    ("memory_query_service", "memory_query_service"),
+    ("memory_runtime_status", "memory_runtime_status"),
+    ("memory_mcp_credentials_repo", "memory_mcp_credentials_repo"),
+    ("slack_control_event_repo", "slack_control_event_repo"),
+    ("db_pool", "db_pool"),
+    ("meeting_preferences_repo", "meeting_preferences_repo"),
+    ("meeting_preferences_repository", "meeting_preferences_repo"),
+    ("github_pr_repo", "github_pr_repo"),
+    ("github_pr_comment_repo", "github_pr_comment_repo"),
+    ("linear_issue_repo", "linear_issue_repo"),
+    ("project_repo", "project_repo"),
+    ("project_member_repo", "project_member_repo"),
+    ("database_view_repo", "database_view_repo"),
+)
+
+
+def _slack_flow_context(
+    ctx: Any,
+    *,
+    include_control_plane: bool = False,
+    slack_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return the live app dependencies available to Slack-routed flows."""
+
+    attrs = _BASE_SLACK_FLOW_CONTEXT_ATTRS
+    if include_control_plane:
+        attrs = attrs + _SLACK_CONTROL_FLOW_CONTEXT_ATTRS
+
+    flow_context = {key: getattr(ctx, attr, None) for key, attr in attrs}
+    if include_control_plane and slack_context:
+        respond = slack_context.get("respond")
+        if callable(respond):
+            flow_context["slack_respond"] = respond
+    return flow_context
+
+
+async def _execute_slack_event(
+    ctx: Any,
+    event: object,
+    *,
+    slack_context: dict[str, Any] | None = None,
+) -> None:
+    """Route one normalized Slack event through the live flow system."""
+    from neura.flows.base import NormalizedEvent
+
+    if not isinstance(event, NormalizedEvent):
+        logger.warning("slack.unexpected_event_type", type=type(event).__name__)
+        return
+
+    flow = ctx.event_router.route(event)
+    if flow is None:
+        if _is_slack_slash_command_event(event):
+            await _respond_to_slack_command(
+                slack_context,
+                "Neura Slack control is not enabled in this environment.",
+            )
+            logger.info("slack.slash_command_unmatched", event_type=event.event_type)
+            return
+        _schedule_slack_ingest_event(ctx, event)
+        logger.info("slack.no_matching_flow", event_type=event.event_type)
+        return
+
+    if flow.name == "slack-control":
+        flow_context = _slack_flow_context(
+            ctx,
+            include_control_plane=True,
+            slack_context=slack_context,
+        )
+        result = await flow.execute(event, flow_context)
+        logger.info(
+            "slack.flow_executed",
+            flow=flow.name,
+            success=result.success,
+            duration=result.duration_seconds,
+        )
+        return
+
+    _schedule_slack_ingest_event(ctx, event)
+    flow_context = _slack_flow_context(ctx)
+    result = await flow.execute(event, flow_context)
+    logger.info(
+        "slack.flow_executed",
+        flow=flow.name,
+        success=result.success,
+        duration=result.duration_seconds,
+    )
+
+
+def _is_slack_slash_command_event(event: object) -> bool:
+    from neura.flows.base import NormalizedEvent
+
+    return (
+        isinstance(event, NormalizedEvent)
+        and event.source == "slack"
+        and bool(event.payload.get("is_slash_command"))
+    )
+
+
+async def _respond_to_slack_command(
+    slack_context: dict[str, Any] | None,
+    text: str,
+) -> None:
+    respond = (slack_context or {}).get("respond")
+    if not callable(respond):
+        return
+    result = respond(text=text, response_type="ephemeral")
+    if inspect.isawaitable(result):
+        await result
+
 
 def create_app() -> FastAPI:
     """Build the FastAPI application with security middleware.
@@ -91,6 +336,7 @@ def create_app() -> FastAPI:
 
     settings = get_settings()
     setup_logging(settings.LOG_LEVEL)
+    _clear_memory_mcp_credential_overrides()
 
     # Lifespan is constructed AFTER the rest of create_app() finishes
     # registering routers and on_event handlers, then attached to the
@@ -125,6 +371,7 @@ def create_app() -> FastAPI:
     application.include_router(browser_test_router)
     application.include_router(auth_router)
     application.include_router(linear_router)
+    application.include_router(knowledge_router)
     application.include_router(slack_router)
     application.include_router(github_app_router)
     application.include_router(github_app_public_router)
@@ -273,40 +520,7 @@ def create_app() -> FastAPI:
     # DB pool is connected and workspace tokens have been loaded.
     async def _on_slack_event(event: object, context: dict) -> None:
         """Route Slack events through the flow system."""
-        from neura.flows.base import NormalizedEvent
-
-        if not isinstance(event, NormalizedEvent):
-            logger.warning("slack.unexpected_event_type", type=type(event).__name__)
-            return
-
-        _schedule_slack_ingest_event(ctx, event)
-
-        flow = ctx.event_router.route(event)
-        if flow is None:
-            logger.info("slack.no_matching_flow", event_type=event.event_type)
-            return
-
-        flow_context: dict = {
-            "slack_client": ctx.slack_client,
-            "conversation_repo": ctx.conversation_repo,
-            "project_integration_repo": ctx.project_integration_repo,
-            "artifact_repo": ctx.artifact_repo,
-            "mcp_manager": ctx.mcp_manager,
-            "llm_usage_repo": ctx.llm_usage_repo,
-            "graph_grounding_service": ctx.graph_grounding_service,
-            "user_repo": ctx.user_repo,
-            # Project 016 — to-do capture branch (gated by TODO_CAPTURE_ENABLED).
-            "todo_repo": ctx.todo_repo,
-            "user_identity_link_repo": ctx.user_identity_link_repo,
-        }
-
-        result = await flow.execute(event, flow_context)
-        logger.info(
-            "slack.flow_executed",
-            flow=flow.name,
-            success=result.success,
-            duration=result.duration_seconds,
-        )
+        await _execute_slack_event(ctx, event, slack_context=context)
 
     async def _on_slack_reaction(event: dict, context: dict) -> None:
         """Record Slack thumbs reactions against persisted chat responses."""
@@ -378,6 +592,7 @@ def create_app() -> FastAPI:
 
     @application.on_event("startup")
     async def _start_chat_mcp_servers() -> None:
+        await _configure_memory_mcp_from_db(ctx, settings)
         if ctx.mcp_manager and ctx.mcp_configs:
             await ctx.mcp_manager.start_all(ctx.mcp_configs)
 
@@ -409,6 +624,7 @@ def create_app() -> FastAPI:
             signing_secret=signing_secret,
             event_callback=_on_slack_event,
             reaction_callback=_on_slack_reaction,
+            command_callback=_on_slack_event,
         )
 
         mount_slack(application, bolt)

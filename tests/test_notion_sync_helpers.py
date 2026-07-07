@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -37,6 +38,13 @@ def test_page_ids_dedupes_and_strips() -> None:
 def test_page_ids_default_empty() -> None:
     cfg = parse_integration_config({"type": "notion", "workspace_id": "ws-1", "notion_token": "t"})
     assert isinstance(cfg, NotionIntegrationConfig)
+    assert cfg.page_ids == []
+
+
+def test_token_free_stored_config_parses() -> None:
+    cfg = parse_integration_config({"type": "notion", "workspace_id": "ws-1"})
+    assert isinstance(cfg, NotionIntegrationConfig)
+    assert cfg.notion_token == ""
     assert cfg.page_ids == []
 
 
@@ -100,4 +108,72 @@ async def test_sync_status_empty_workspace_id_short_circuits() -> None:
     repo = _FakeRepo([])
     summary = await repo.notion_workspace_sync_status(tenant_id="platform", workspace_id="")
     assert summary["total_events"] == 0
+    repo._execute_scoped.assert_not_called()  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_recent_activity_selects_metadata_only() -> None:
+    rows = [
+        {
+            "id": 1,
+            "tenant_id": "platform",
+            "source": "github",
+            "event_type": "pull_request_review",
+            "status": "processed",
+            "attempts": 1,
+            "created_at": "2026-06-15T07:00:00",
+            "updated_at": "2026-06-15T07:01:00",
+            "processed_at": "2026-06-15T07:02:00",
+        }
+    ]
+    repo = _FakeRepo(rows)
+
+    result = await repo.list_recent_activity(tenant_id="platform", limit=10)
+
+    assert result == rows
+    sql = repo._execute_scoped.call_args.args[0]  # type: ignore[attr-defined]
+    args = repo._execute_scoped.call_args.args[1]  # type: ignore[attr-defined]
+    assert args == ("platform",)
+    assert "event_payload" not in sql
+    assert "source_ref" not in sql
+    assert "source_id" not in sql
+    assert "error_message" not in sql
+
+
+@pytest.mark.asyncio
+async def test_source_activity_summary_selects_metadata_only() -> None:
+    rows = [
+        {
+            "source": "github",
+            "total_events": 2,
+            "processed_events": 1,
+            "open_events": 1,
+            "failed_events": 0,
+            "last_enqueued_at": "2026-06-15T07:00:00",
+            "last_processed_at": "2026-06-15T07:02:00",
+            "last_activity_at": "2026-06-15T07:02:00",
+        }
+    ]
+    repo = _FakeRepo(rows)
+    recent_after = datetime(2026, 6, 1)
+
+    result = await repo.source_activity_summary(tenant_id="platform", recent_after=recent_after)
+
+    assert result == rows
+    sql = repo._execute_scoped.call_args.args[0]  # type: ignore[attr-defined]
+    args = repo._execute_scoped.call_args.args[1]  # type: ignore[attr-defined]
+    assert args == ("platform", recent_after)
+    assert "GROUP BY source" in sql
+    assert "COALESCE(processed_at, updated_at, created_at) >= %s" in sql
+    assert "event_payload" not in sql
+    assert "source_ref" not in sql
+    assert "source_id" not in sql
+    assert "error_message" not in sql
+
+
+@pytest.mark.asyncio
+async def test_recent_activity_limit_zero_short_circuits() -> None:
+    repo = _FakeRepo([])
+
+    assert await repo.list_recent_activity(tenant_id="platform", limit=0) == []
     repo._execute_scoped.assert_not_called()  # type: ignore[attr-defined]

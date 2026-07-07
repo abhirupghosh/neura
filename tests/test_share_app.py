@@ -1,9 +1,10 @@
 """Tests for the public share service ASGI app (:mod:`neura.share.app`).
 
-The share origin serves only ``public`` documents with no auth. These tests
-drive ``create_share_app()`` with a ``TestClient`` and inject a fake
-``db_pool`` + ``storage`` directly onto ``app.state`` (the TestClient is NOT
-used as a context manager, so the real-pool lifespan never runs).
+The share origin serves only ``public`` documents with no auth. Most route
+tests drive ``create_share_app()`` with a ``TestClient`` and inject a fake
+``db_pool`` + ``storage`` directly onto ``app.state`` without running lifespan.
+The lifespan regression test intentionally uses ``TestClient`` as a context
+manager with a fake pool.
 
 Key invariants:
 
@@ -59,6 +60,23 @@ class FakeStorage:
         return self._payload
 
 
+class FailingConnectPool:
+    """Fake pool for exercising share lifespan failure handling."""
+
+    instances: list[FailingConnectPool] = []
+    pool = None
+
+    def __init__(self, **_kwargs: Any) -> None:
+        self.disconnected = False
+        self.__class__.instances.append(self)
+
+    async def connect(self) -> None:
+        raise RuntimeError("simulated connect failure")
+
+    async def disconnect(self) -> None:
+        self.disconnected = True
+
+
 def _public_row(token: str) -> dict[str, Any]:
     return {
         "id": "doc-1",
@@ -93,6 +111,29 @@ class TestHealth:
         resp = client.get("/health")
         assert resp.status_code == 200
         assert resp.json() == {"status": "ok"}
+
+    def test_missing_github_webhook_secret_does_not_block_share_health(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Any,
+    ) -> None:
+        from pydantic import ValidationError
+
+        from neura.config import Settings, get_settings
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("GITHUB_WEBHOOK_SECRET", raising=False)
+        get_settings.cache_clear()
+
+        with pytest.raises(ValidationError):
+            Settings()
+
+        app = create_share_app()
+        app.state.db_pool = None
+        app.state.storage = FakeStorage(b"x")
+        resp = TestClient(app).get("/health")
+
+        assert resp.status_code == 200
 
     def test_healthz_ok(self) -> None:
         client = _client({})
@@ -156,3 +197,20 @@ class TestDepsUnavailable:
         client = TestClient(app)
         resp = client.get("/anytoken")
         assert resp.status_code == 503
+
+    def test_lifespan_connect_failure_still_starts_and_disconnects(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import neura.db.connection as connection
+
+        FailingConnectPool.instances.clear()
+        monkeypatch.setattr(connection, "DatabasePool", FailingConnectPool)
+
+        app = create_share_app()
+        with TestClient(app) as client:
+            resp = client.get("/health")
+
+        assert resp.status_code == 200
+        assert FailingConnectPool.instances
+        assert FailingConnectPool.instances[0].disconnected is True

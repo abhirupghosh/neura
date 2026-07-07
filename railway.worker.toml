@@ -25,7 +25,7 @@
 # command to run the Temporal worker instead of Alembic + uvicorn.
 
 [build]
-builder = "dockerfile"
+builder = "DOCKERFILE"
 # Explicit (unlike root railway.toml, which omits it and relies on per-service
 # settings): this service builds the root Python image, NOT frontend/Dockerfile.
 dockerfilePath = "Dockerfile"
@@ -62,5 +62,5 @@ startCommand = "python -m neura.sales.temporal_worker"
 # AXON_TEMPORAL_TASK_QUEUE, AXON_TEMPORAL_NAMESPACE, and AXON_TEMPORAL_ADDRESS —
 # otherwise submitted runs land on a queue nothing is polling. See
 # docs/architecture/deployment.md#sales-temporal-worker-neura-sales-worker.
-restartPolicyType = "on_failure"
+restartPolicyType = "ON_FAILURE"
 restartPolicyMaxRetries = 10000000

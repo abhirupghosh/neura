@@ -44,6 +44,13 @@ class TestMCPEnvOverrides:
         clear_mcp_env_overrides()
         assert _resolve_value("${MY_TOKEN}") == "from-env"
 
+    def test_clear_selected_overrides_preserves_unrelated_values(self) -> None:
+        """Callers can clear only one family of DB-backed overrides."""
+        set_mcp_env_overrides({"A": "1", "B": "2"})
+        clear_mcp_env_overrides(["A"])
+        assert _resolve_value("${A}") == ""
+        assert _resolve_value("${B}") == "2"
+
     def test_clear_overrides_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """After clear with no env var, resolves to empty string."""
         monkeypatch.delenv("MY_TOKEN", raising=False)

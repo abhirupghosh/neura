@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import {
   Bot,
   BookOpen,
+  BrainCircuit,
   CalendarDays,
   FolderGit2,
   Kanban,
@@ -34,6 +35,7 @@ import { cn } from "@/lib/utils";
 
 const GLOBAL_NAV_ITEMS = [
   { href: "/chat", label: "Personal Chat", icon: MessageSquare },
+  { href: "/intelligence", label: "Intelligence", icon: BrainCircuit },
   { href: "/todos", label: "To-dos", icon: ListChecks },
   { href: "/board", label: "Boards", icon: Kanban },
   { href: "/repos", label: "Repositories", icon: FolderGit2 },

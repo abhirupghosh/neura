@@ -14,6 +14,8 @@ behavior so a future contributor who re-adds ``lifespan=`` to the constructor
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -138,6 +140,251 @@ def test_critical_handler_is_inside_lifespan_closure(handler_name: str) -> None:
         f"Lifespan closure must capture {handler_name!r}; got {sorted(handler_qualnames)}. "
         f"If this fails, FastAPI is again silently ignoring the on_event handler "
         f"and production will 500 with 'Database pool not connected' (NEURA-539)."
+    )
+
+
+def test_slack_flow_context_exposes_control_plane_dependencies() -> None:
+    """Live Slack routing must pass the repositories SlackControlFlow needs."""
+    from neura.main import _slack_flow_context
+
+    base_attrs = {
+        "slack_client": object(),
+        "conversation_repo": object(),
+        "project_integration_repo": object(),
+        "artifact_repo": object(),
+        "mcp_manager": object(),
+        "llm_usage_repo": object(),
+        "graph_grounding_service": object(),
+        "user_repo": object(),
+        "ingest_event_repo": object(),
+        "automation_repo": object(),
+        "automation_run_repo": object(),
+        "queue_manager": object(),
+        "todo_repo": object(),
+        "user_identity_link_repo": object(),
+    }
+    control_attrs = {
+        "mcp_configs": object(),
+        "memory_query_service": object(),
+        "memory_runtime_status": object(),
+        "memory_mcp_credentials_repo": object(),
+        "slack_control_event_repo": object(),
+        "db_pool": object(),
+        "meeting_preferences_repo": object(),
+        "github_pr_repo": object(),
+        "github_pr_comment_repo": object(),
+        "linear_issue_repo": object(),
+        "project_repo": object(),
+        "project_member_repo": object(),
+        "database_view_repo": object(),
+    }
+    attrs = base_attrs | control_attrs
+
+    base_context = _slack_flow_context(SimpleNamespace(**attrs))
+
+    for key, value in base_attrs.items():
+        assert base_context[key] is value
+    for key in control_attrs:
+        assert key not in base_context
+
+    control_context = _slack_flow_context(
+        SimpleNamespace(**attrs),
+        include_control_plane=True,
+    )
+
+    for key, value in attrs.items():
+        assert control_context[key] is value
+    assert control_context["meeting_preferences_repository"] is attrs["meeting_preferences_repo"]
+
+
+def test_slack_event_router_scopes_control_plane_to_control_flow() -> None:
+    """The live Slack callback gives control deps only to SlackControlFlow."""
+    from neura.events.normalized import NormalizedEvent
+    from neura.flows.base import FlowResult
+    from neura.main import _execute_slack_event
+
+    class RecordingFlow:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self.contexts: list[dict[str, object]] = []
+
+        async def execute(
+            self,
+            event: NormalizedEvent,
+            context: dict[str, object],
+        ) -> FlowResult:
+            self.contexts.append(context)
+            return FlowResult(success=True, output="", duration_seconds=0.0)
+
+    event = NormalizedEvent(
+        source="slack",
+        event_type="message",
+        action="message",
+        payload={"text": "status"},
+    )
+    base_attrs = {
+        "slack_client": object(),
+        "conversation_repo": object(),
+        "project_integration_repo": object(),
+        "artifact_repo": object(),
+        "mcp_manager": object(),
+        "llm_usage_repo": object(),
+        "graph_grounding_service": object(),
+        "user_repo": object(),
+        "ingest_event_repo": None,
+        "automation_repo": object(),
+        "automation_run_repo": object(),
+        "queue_manager": object(),
+        "todo_repo": object(),
+        "user_identity_link_repo": object(),
+    }
+    control_attrs = {
+        "mcp_configs": object(),
+        "memory_query_service": object(),
+        "memory_runtime_status": object(),
+        "memory_mcp_credentials_repo": object(),
+        "slack_control_event_repo": object(),
+        "db_pool": None,
+        "meeting_preferences_repo": object(),
+        "github_pr_repo": object(),
+        "github_pr_comment_repo": object(),
+        "linear_issue_repo": object(),
+        "project_repo": object(),
+        "project_member_repo": object(),
+        "database_view_repo": object(),
+    }
+    respond = AsyncMock()
+
+    control_flow = RecordingFlow("slack-control")
+    ctx = SimpleNamespace(
+        **base_attrs,
+        **control_attrs,
+        event_router=SimpleNamespace(route=lambda _: control_flow),
+    )
+    asyncio.run(_execute_slack_event(ctx, event, slack_context={"respond": respond}))
+
+    assert len(control_flow.contexts) == 1
+    control_context = control_flow.contexts[0]
+    assert control_context["memory_query_service"] is control_attrs["memory_query_service"]
+    assert control_context["slack_control_event_repo"] is control_attrs["slack_control_event_repo"]
+    assert (
+        control_context["meeting_preferences_repository"]
+        is control_attrs["meeting_preferences_repo"]
+    )
+    assert control_context["slack_respond"] is respond
+
+    ordinary_flow = RecordingFlow("slack-mention")
+    ctx.event_router = SimpleNamespace(route=lambda _: ordinary_flow)
+    asyncio.run(_execute_slack_event(ctx, event, slack_context={"respond": respond}))
+
+    assert len(ordinary_flow.contexts) == 1
+    ordinary_context = ordinary_flow.contexts[0]
+    assert ordinary_context["slack_client"] is base_attrs["slack_client"]
+    assert "memory_query_service" not in ordinary_context
+    assert "slack_control_event_repo" not in ordinary_context
+    assert "meeting_preferences_repository" not in ordinary_context
+    assert "slack_respond" not in ordinary_context
+
+
+def test_slack_event_router_preserves_ingest_scheduling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Slack control bypasses ingest; no-match and ordinary flows still ingest."""
+    from neura.events.normalized import NormalizedEvent
+    from neura.flows.base import FlowResult
+    from neura.main import _execute_slack_event
+
+    actions: list[str] = []
+    ingest_calls: list[tuple[object, object]] = []
+
+    def record_ingest(ctx: object, event: object) -> None:
+        actions.append("ingest")
+        ingest_calls.append((ctx, event))
+
+    class RecordingFlow:
+        name = "slack-mention"
+
+        async def execute(
+            self,
+            event: NormalizedEvent,
+            context: dict[str, object],
+        ) -> FlowResult:
+            actions.append("ordinary-flow")
+            return FlowResult(success=True, output="", duration_seconds=0.0)
+
+    class RecordingControlFlow:
+        name = "slack-control"
+
+        async def execute(
+            self,
+            event: NormalizedEvent,
+            context: dict[str, object],
+        ) -> FlowResult:
+            actions.append("control-flow")
+            return FlowResult(success=True, output="", duration_seconds=0.0)
+
+    event = NormalizedEvent(
+        source="slack",
+        event_type="message",
+        action="message",
+        payload={"text": "status"},
+    )
+    monkeypatch.setattr("neura.main._schedule_slack_ingest_event", record_ingest)
+
+    no_match_ctx = SimpleNamespace(event_router=SimpleNamespace(route=lambda _: None))
+    asyncio.run(_execute_slack_event(no_match_ctx, event))
+
+    ordinary_ctx = SimpleNamespace(event_router=SimpleNamespace(route=lambda _: RecordingFlow()))
+    asyncio.run(_execute_slack_event(ordinary_ctx, event))
+
+    control_ctx = SimpleNamespace(
+        event_router=SimpleNamespace(route=lambda _: RecordingControlFlow())
+    )
+    asyncio.run(_execute_slack_event(control_ctx, event))
+
+    assert actions == [
+        "ingest",
+        "ingest",
+        "ordinary-flow",
+        "control-flow",
+    ]
+    assert ingest_calls == [
+        (no_match_ctx, event),
+        (ordinary_ctx, event),
+    ]
+
+
+def test_slack_event_router_does_not_ingest_unmatched_slash_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unmatched /neura commands should answer ephemerally, not enter source ingest."""
+    from neura.events.normalized import NormalizedEvent
+    from neura.main import _execute_slack_event
+
+    ingest_calls: list[tuple[object, object]] = []
+
+    def record_ingest(ctx: object, event: object) -> None:
+        ingest_calls.append((ctx, event))
+
+    event = NormalizedEvent(
+        source="slack",
+        event_type="slash_command",
+        action="slash_command",
+        payload={
+            "text": "unsupported",
+            "user": "U123",
+            "channel": "C123",
+            "is_slash_command": True,
+        },
+    )
+    respond = AsyncMock()
+    monkeypatch.setattr("neura.main._schedule_slack_ingest_event", record_ingest)
+    ctx = SimpleNamespace(event_router=SimpleNamespace(route=lambda _: None))
+
+    asyncio.run(_execute_slack_event(ctx, event, slack_context={"respond": respond}))
+
+    assert ingest_calls == []
+    respond.assert_awaited_once_with(
+        text="Neura Slack control is not enabled in this environment.",
+        response_type="ephemeral",
     )
 
 

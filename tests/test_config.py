@@ -99,14 +99,43 @@ class TestSettings:
         assert settings.LINEAR_API_KEY == ""
         assert settings.LINEAR_TEAM_ID == ""
 
+    def test_neura_memory_query_defaults_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Memory answers ship dormant until explicitly enabled."""
+        monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+        monkeypatch.delenv("NEURA_SLACK_AUTOMATION_CONTROL_ENABLED", raising=False)
+        monkeypatch.delenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", raising=False)
+        monkeypatch.delenv("NEURA_SLACK_REVIEW_CONTROL_ENABLED", raising=False)
+        monkeypatch.delenv("NEURA_SCHEDULE_RECONCILIATION_ENABLED", raising=False)
+        monkeypatch.delenv("NEURA_SCHEDULE_ADOPTION_ENABLED", raising=False)
+        monkeypatch.delenv("NEURA_SCHEDULE_HANDOFF_ENABLED", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_QUERY_ENABLED", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_CREDENTIALS_ENABLED", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_MCP_SERVER_NAME", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_MCP_TOOL_NAME", raising=False)
+        settings = Settings(_env_file=None)
+        assert settings.NEURA_SLACK_AUTOMATION_CONTROL_ENABLED is False
+        assert settings.NEURA_SLACK_SOURCE_REFRESH_ENABLED is False
+        assert settings.NEURA_SLACK_REVIEW_CONTROL_ENABLED is False
+        assert settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED is False
+        assert settings.NEURA_SCHEDULE_ADOPTION_ENABLED is False
+        assert settings.NEURA_SCHEDULE_HANDOFF_ENABLED is False
+        assert settings.NEURA_MEMORY_QUERY_ENABLED is False
+        assert settings.NEURA_MEMORY_CREDENTIALS_ENABLED is False
+        assert settings.NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY == ""
+        assert settings.NEURA_MEMORY_MCP_SERVER_NAME == ""
+        assert settings.NEURA_MEMORY_MCP_TOOL_NAME == ""
+
     def test_notion_token_uses_canonical_env_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Notion uses NOTION_TOKEN as the canonical environment variable."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
         monkeypatch.setenv("NOTION_TOKEN", "ntn_test")
+        monkeypatch.delenv("NOTION_TOKEN_ENCRYPTION_KEY", raising=False)
         monkeypatch.setenv("NOTION_API_KEY", "legacy")
         monkeypatch.delenv("LINEAR_WEBHOOK_SECRET", raising=False)
         settings = Settings(_env_file=None)
         assert settings.NOTION_TOKEN == "ntn_test"
+        assert settings.NOTION_TOKEN_ENCRYPTION_KEY == ""
         assert "NOTION_API_KEY" not in Settings.model_fields
         assert settings.LINEAR_WEBHOOK_SECRET == ""
 

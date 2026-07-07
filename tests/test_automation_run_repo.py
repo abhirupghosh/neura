@@ -137,6 +137,59 @@ class TestListForAutomation:
         assert args == ("auto-99", 25)
 
 
+class TestListRecentActivity:
+    async def test_selects_lifecycle_metadata_only(self, mock_db: AsyncMock) -> None:
+        repo = AutomationRunRepository(mock_db)
+        mock_db.execute.return_value = [
+            _make_run_row(
+                automation_name="Daily source refresh",
+                kind="notion_daily_digest",
+                scope="org",
+            )
+        ]
+
+        rows = await repo.list_recent_activity(owner_user_id="user-1", limit=10)
+
+        assert rows[0]["automation_name"] == "Daily source refresh"
+        sql, args = mock_db.execute.call_args.args
+        assert "JOIN automations" in sql
+        assert "a.scope = 'org'" in sql
+        assert "a.owner_user_id = %s" in sql
+        assert "ORDER BY" in sql
+        assert args == ("user-1", 10)
+        forbidden_columns = (
+            "inputs_resolved",
+            "fan_out_context",
+            "error",
+            "langfuse_trace_id",
+            "model_config",
+            "tool_grants",
+            "cost_usd",
+            "tokens_in",
+            "tokens_out",
+        )
+        for column in forbidden_columns:
+            assert column not in sql
+
+    async def test_without_owner_returns_org_activity_only(self, mock_db: AsyncMock) -> None:
+        repo = AutomationRunRepository(mock_db)
+        mock_db.execute.return_value = []
+
+        rows = await repo.list_recent_activity(limit=5)
+
+        assert rows == []
+        sql, args = mock_db.execute.call_args.args
+        assert "WHERE a.scope = 'org'" in sql
+        assert "a.owner_user_id" not in sql
+        assert args == (5,)
+
+    async def test_limit_zero_short_circuits(self, mock_db: AsyncMock) -> None:
+        repo = AutomationRunRepository(mock_db)
+
+        assert await repo.list_recent_activity(limit=0) == []
+        mock_db.execute.assert_not_called()
+
+
 class TestUpdateStatus:
     async def test_minimal_status_only(self, mock_db: AsyncMock) -> None:
         repo = AutomationRunRepository(mock_db)

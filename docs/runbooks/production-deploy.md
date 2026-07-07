@@ -164,7 +164,7 @@ railway logs --service neura-api --build 2>&1 | tail -60
    ```bash
    docker build -f Dockerfile -t neura-api-local .
    ```
-   The local build mirrors Railway's `dockerfile` builder — failure
+   The local build mirrors Railway's `DOCKERFILE` builder — failure
    here means the regression is in the repo, not Railway.
 
 ## Cause: Alembic migration fails mid-deploy
@@ -209,7 +209,7 @@ DDL leaves `version_num` lying.
 ## Cause: healthcheck fails after deploy (services restart-loop)
 
 **Diagnosis.** Railway's `[deploy] healthcheckPath = "/health"` config
-(see [`railway.toml`][railway-toml]) has a 60-second window and 5-retry
+(see [`railway.toml`][railway-toml]) has a 300-second window and 5-retry
 budget. If `neura-api` never returns 200 in that window, Railway marks
 the deploy `CRASHED` and rolls back to the previous image.
 
@@ -228,7 +228,7 @@ Common causes:
   by `uid 1000`.
 * **Frontend `/health` route regression** — `frontend/src/app/health/route.ts`
   was edited and now does async work (or a backend proxy) that exceeds
-  60s.
+  300s.
 
 **Recovery.**
 
