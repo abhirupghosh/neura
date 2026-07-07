@@ -29,7 +29,7 @@ class S3Storage:
         secret_key: str,
         bucket: str,
         region: str = "us-east-1",
-        public_base_url: str = "",
+        public_base_url: str | None = None,
         force_path_style: bool = True,
         supports_object_acl: bool = False,
     ) -> None:
@@ -40,7 +40,7 @@ class S3Storage:
         self._region = region
         self._public_base = (
             public_base_url.rstrip("/")
-            if public_base_url
+            if public_base_url is not None
             else (f"{self._endpoint}/{bucket}" if self._endpoint else "")
         )
         self._supports_object_acl = supports_object_acl

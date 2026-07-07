@@ -179,6 +179,8 @@ Set on `prod` only — `dev` and `staging` import from `prod`.
 | Setting | Default | Purpose |
 |---|---|---|
 | `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | `""` | R2 credentials. |
+| `R2_ENDPOINT_URL` | `""` | Authenticated S3-compatible API endpoint, for example `https://<account-id>.r2.cloudflarestorage.com`. Not browser-safe. |
+| `R2_PUBLIC_BASE_URL` | `""` | Optional browser-safe public bucket URL or custom domain. Leave empty for private buckets and presigned display URLs. |
 
 ## Networking + auth
 

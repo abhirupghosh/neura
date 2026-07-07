@@ -256,7 +256,7 @@ function PrDiffFileImpl({
       ref={ref}
       id={fileId}
       data-testid={`pr-diff-file-${fileId}`}
-      className="scroll-mt-24 overflow-hidden rounded-md border bg-background"
+      className="scroll-mt-24 min-w-0 max-w-full overflow-hidden rounded-md border bg-background"
     >
       <header className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
@@ -313,21 +313,23 @@ function PrDiffFileImpl({
       </header>
       <div id={`${fileId}-body`} hidden={!effectiveOpen}>
         {unifiedPatch ? (
-          <PatchDiff<PRCommentThread>
-            patch={unifiedPatch}
-            disableWorkerPool
-            options={{
-              diffStyle,
-              themeType,
-              theme: { light: "pierre-light", dark: "pierre-dark" },
-              expandUnchanged: false,
-              hunkSeparators: "line-info",
-              unsafeCSS: PIERRE_ANNOTATION_CELL_RESET_CSS,
-            }}
-            lineAnnotations={annotations}
-            renderAnnotation={renderAnnotation}
-            renderGutterUtility={renderGutterUtility}
-          />
+          <div className="min-w-0 max-w-full overflow-x-auto overscroll-x-contain">
+            <PatchDiff<PRCommentThread>
+              patch={unifiedPatch}
+              disableWorkerPool
+              options={{
+                diffStyle,
+                themeType,
+                theme: { light: "pierre-light", dark: "pierre-dark" },
+                expandUnchanged: false,
+                hunkSeparators: "line-info",
+                unsafeCSS: PIERRE_ANNOTATION_CELL_RESET_CSS,
+              }}
+              lineAnnotations={annotations}
+              renderAnnotation={renderAnnotation}
+              renderGutterUtility={renderGutterUtility}
+            />
+          </div>
         ) : (
           <div className="flex items-start gap-2 px-3 py-4 text-sm text-muted-foreground">
             <FileWarning className="mt-0.5 size-4 shrink-0" aria-hidden />

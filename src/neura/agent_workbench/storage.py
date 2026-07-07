@@ -46,6 +46,7 @@ from dataclasses import dataclass
 
 import structlog
 
+from neura.agent_workbench.media import validate_renderable_media_bytes
 from neura.server.mcp_auth import MCPToolError
 from neura.storage.s3 import S3Storage, StoredObject
 
@@ -58,6 +59,7 @@ logger = structlog.get_logger(__name__)
 # :func:`re.sub`.
 _FILENAME_ALLOWED_RE = re.compile(r"[^A-Za-z0-9._-]")
 _FILENAME_MAX_LEN = 200
+_R2_API_HOST = ".r2.cloudflarestorage.com"
 
 
 def _sanitize_filename(filename: str) -> str:
@@ -165,6 +167,7 @@ class AgentWorkbenchStorage:
                 ),
                 details={"max_bytes": self._max_bytes, "actual_bytes": len(data)},
             )
+        validate_renderable_media_bytes(data, content_type=content_type, filename=filename)
 
         key = _build_key(
             repo=repo,
@@ -235,6 +238,29 @@ class AgentWorkbenchStorage:
         return True
 
 
+def is_private_r2_api_url(url: str | None) -> bool:
+    """Return True when ``url`` points at R2's authenticated S3 API endpoint."""
+    return bool(url and _R2_API_HOST in url)
+
+
+def _public_base_url_from_settings(settings: object) -> str:
+    public_base = str(getattr(settings, "R2_PUBLIC_BASE_URL", "") or "").rstrip("/")
+    if not public_base:
+        return ""
+
+    endpoint = str(getattr(settings, "R2_ENDPOINT_URL", "") or "").rstrip("/")
+    bucket = str(getattr(settings, "R2_BUCKET", "neura-agent-workbench") or "").strip("/")
+    endpoint_bucket = f"{endpoint}/{bucket}" if endpoint and bucket else ""
+    if is_private_r2_api_url(public_base) or public_base in {endpoint, endpoint_bucket}:
+        logger.warning(
+            "agent_workbench.storage.invalid_r2_public_base_url",
+            public_base_url=public_base,
+            endpoint_url=endpoint,
+        )
+        return ""
+    return public_base
+
+
 def build_storage_from_settings(settings: object) -> AgentWorkbenchStorage:
     """Wire an :class:`AgentWorkbenchStorage` from the global :class:`Settings`.
 
@@ -242,13 +268,14 @@ def build_storage_from_settings(settings: object) -> AgentWorkbenchStorage:
     re-implement the credential plumbing. Reads R2 credentials and the
     upload cap from ``neura.config.Settings``.
     """
+    public_base_url = _public_base_url_from_settings(settings)
     s3 = S3Storage(
         endpoint_url=getattr(settings, "R2_ENDPOINT_URL", ""),
         access_key=getattr(settings, "R2_ACCESS_KEY_ID", ""),
         secret_key=getattr(settings, "R2_SECRET_ACCESS_KEY", ""),
         bucket=getattr(settings, "R2_BUCKET", "neura-agent-workbench"),
         region=getattr(settings, "R2_REGION", "auto"),
-        public_base_url=getattr(settings, "R2_PUBLIC_BASE_URL", "") or "",
+        public_base_url=public_base_url,
         force_path_style=True,
         # R2 ignores ACL params; flag is plumbed for MinIO/local-dev parity.
         supports_object_acl=False,

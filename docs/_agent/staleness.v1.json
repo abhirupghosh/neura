@@ -2465,7 +2465,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "0f8d7ffcda074070e3649a5e324f8dd68a144b91287e7948a6e8d218e307e9bb",
+      "content_hash": "11ca9766d41f78fef254ba82ab6532f6d23aab9f7c643ef1f5a77e2d6c9d520d",
       "doc_id": "reference.config",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3075,7 +3075,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "892ba4768b186abfca3bbec0ce0e1550255fc592466dd5800539dde9cc4c12ce",
+      "content_hash": "a387d002c8ab2e237c1ed09d15e1b830f25c1b16cfc7e7a4bd04593c72bdf49f",
       "doc_id": "runbooks.agent-workbench-r2-setup",
       "embedding_coverage": {
         "expected_chunks": 1,

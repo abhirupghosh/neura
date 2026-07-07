@@ -1346,7 +1346,77 @@ async def _read_pr_companion_from_db(
         (tenant_id, pr_row["id"], "REFERENCES_DECISION", "decision"),
         tenant_id=tenant_id,
     )
-    return _pr_companion_payload(pr_row, decision_rows)
+    evidence_rows = await _read_pr_workbench_evidence(pr_row, number=number)
+    return _pr_companion_payload(pr_row, decision_rows, evidence_rows)
+
+
+async def _read_pr_workbench_evidence(
+    pr_row: dict[str, Any],
+    *,
+    number: int,
+) -> list[dict[str, Any]]:
+    repo_full_name = _pr_row_repo_full_name(pr_row)
+    if not repo_full_name:
+        return []
+    try:
+        from neura.agent_workbench.pool import AgentWorkbenchNotConfiguredError, get_pool
+        from neura.agent_workbench.repositories import PREvidenceRepo
+        from neura.agent_workbench.storage import build_storage_from_settings
+        from neura.config import get_settings
+
+        pool = await get_pool()
+        rows, _ = await PREvidenceRepo(pool).list(
+            repo=repo_full_name,
+            pr_number=number,
+            kind=None,
+            agent_id=None,
+            tags_any=[],
+            limit=25,
+            offset=0,
+        )
+        storage = build_storage_from_settings(get_settings())
+    except AgentWorkbenchNotConfiguredError:
+        return []
+    except Exception as exc:  # noqa: BLE001
+        _get_pr_lookup_logger().warning(
+            "pr_companion.workbench_evidence_unavailable",
+            repo=repo_full_name,
+            number=number,
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
+        return []
+    evidence_rows = [row.model_dump(mode="json") for row in rows]
+    await _hydrate_workbench_evidence_urls(evidence_rows, storage=storage)
+    return evidence_rows
+
+
+async def _hydrate_workbench_evidence_urls(
+    rows: list[dict[str, Any]],
+    *,
+    storage: Any,
+    ttl_seconds: int = 3600,
+) -> None:
+    from neura.agent_workbench.storage import is_private_r2_api_url
+
+    for row in rows:
+        public_url = row.get("public_url")
+        if public_url and not is_private_r2_api_url(str(public_url)):
+            continue
+        r2_key = row.get("r2_key")
+        if not r2_key:
+            continue
+        try:
+            row["display_url"] = await storage.presign_get(str(r2_key), ttl_seconds=ttl_seconds)
+            row["display_url_ttl_seconds"] = ttl_seconds
+        except Exception as exc:  # noqa: BLE001
+            _get_pr_lookup_logger().warning(
+                "pr_companion.workbench_evidence_presign_failed",
+                evidence_id=row.get("id"),
+                r2_key=r2_key,
+                error=str(exc),
+                error_type=type(exc).__name__,
+            )
 
 
 async def _execute_proxy_select(
@@ -1408,6 +1478,7 @@ def _get_pr_lookup_logger() -> Any:
 def _pr_companion_payload(
     pr_row: dict[str, Any],
     decision_rows: list[dict[str, Any]],
+    evidence_rows: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     properties = _json_loads(pr_row.get("properties"), {})
     metadata = _json_loads(pr_row.get("metadata"), {})
@@ -1419,6 +1490,8 @@ def _pr_companion_payload(
     repo_data = repository if isinstance(repository, dict) else {}
     source = _pr_companion_source(pr_row, pr_data, repo_data)
     decision_items = _decision_linked_items(decision_rows, source)
+    evidence_items = _workbench_evidence_linked_items(evidence_rows or [])
+    test_media = _workbench_test_media(evidence_rows or [])
     discussed_in = _trace_discussed_in(properties, metadata, source)
     number = _int_value(pr_data.get("number")) or 0
     return {
@@ -1436,8 +1509,8 @@ def _pr_companion_payload(
         "readiness": _pr_readiness(pr_data),
         "evidence_timeline": _pr_evidence_timeline(pr_data, source),
         "linked_work": [],
-        "artifacts": decision_items,
-        "test_media": [],
+        "artifacts": [*decision_items, *evidence_items],
+        "test_media": test_media,
         "discussed_in": discussed_in,
         "compiled_summary": _pr_compiled_summary(pr_data, repo_data, decision_items, source),
         "per_asker_addenda": [],
@@ -1526,6 +1599,17 @@ def _pr_companion_source(
     }
 
 
+def _pr_row_repo_full_name(pr_row: dict[str, Any]) -> str | None:
+    properties = _json_loads(pr_row.get("properties"), {})
+    properties = properties if isinstance(properties, dict) else {}
+    pr_data = properties.get("pr") if isinstance(properties.get("pr"), dict) else {}
+    repo_data = (
+        properties.get("repository") if isinstance(properties.get("repository"), dict) else {}
+    )
+    full_name = repo_data.get("full_name") or _ref_repo_name(pr_data)
+    return str(full_name) if full_name else None
+
+
 def _decision_linked_items(
     rows: list[dict[str, Any]],
     source: dict[str, Any],
@@ -1546,6 +1630,86 @@ def _decision_linked_items(
             }
         )
     return items
+
+
+def _workbench_evidence_source(row: dict[str, Any]) -> dict[str, Any]:
+    title = str(row.get("title") or row.get("filename") or "PR evidence")
+    return {
+        "id": f"pr-evidence-{row.get('id')}",
+        "source_system": "neura",
+        "source_label": "Neura PR evidence",
+        "metadata": row.get("agent_id"),
+        "timestamp": row.get("created_at"),
+        "excerpt": title,
+        "source_url": _workbench_evidence_url(row),
+        "confidence": 1.0,
+        "status": row.get("kind") or "evidence",
+    }
+
+
+def _workbench_evidence_media_kind(row: dict[str, Any]) -> str | None:
+    metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    media_kind = metadata.get("media_kind")
+    if media_kind in {"image", "video"}:
+        return str(media_kind)
+    content_type = str(row.get("content_type") or "").split(";", 1)[0].lower()
+    if content_type == "image/png":
+        return "image"
+    if content_type == "video/webm":
+        return "video"
+    return None
+
+
+def _workbench_evidence_linked_items(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        if _workbench_evidence_media_kind(row) is not None:
+            continue
+        title = str(row.get("title") or row.get("filename") or "PR evidence")
+        items.append(
+            {
+                "id": f"pr-evidence-{row.get('id')}",
+                "title": title,
+                "description": row.get("description") or row.get("filename"),
+                "status": row.get("kind"),
+                "url": _workbench_evidence_url(row),
+                "sources": [_workbench_evidence_source(row)],
+            }
+        )
+    return items
+
+
+def _workbench_test_media(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        media_kind = _workbench_evidence_media_kind(row)
+        if media_kind is None:
+            continue
+        title = str(row.get("title") or row.get("filename") or "PR evidence")
+        items.append(
+            {
+                "id": f"pr-evidence-{row.get('id')}",
+                "title": title,
+                "status": row.get("kind"),
+                "caption": row.get("description") or row.get("filename"),
+                "media_url": _workbench_evidence_url(row),
+                "content_type": row.get("content_type"),
+                "media_kind": media_kind,
+                "greptile_score": None,
+                "sources": [_workbench_evidence_source(row)],
+            }
+        )
+    return items
+
+
+def _workbench_evidence_url(row: dict[str, Any]) -> str | None:
+    display_url = row.get("display_url")
+    if display_url:
+        return str(display_url)
+    public_url = row.get("public_url")
+    if public_url:
+        return str(public_url)
+    return None
 
 
 def _pr_readiness(pr_data: dict[str, Any]) -> dict[str, Any]:
