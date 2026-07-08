@@ -241,6 +241,19 @@ async def github_webhook(
                     )
                     background_tasks.add_task(processor.process, x_github_event, payload)
 
+                slack_client = getattr(ctx, "slack_client", None)
+                if slack_client is not None:
+                    from neura.server.pr_merge_notifications import (
+                        maybe_notify_greptile_merge_ready,
+                    )
+
+                    background_tasks.add_task(
+                        maybe_notify_greptile_merge_ready,
+                        event_type=x_github_event,
+                        payload=payload,
+                        slack_client=slack_client,
+                    )
+
     # TODO: enqueue event for async processing via arq job queue
     return {"status": "accepted", "event_type": event.event_type, "action": event.action}
 

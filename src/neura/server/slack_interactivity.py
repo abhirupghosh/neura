@@ -181,6 +181,12 @@ def _build_router(signing_secret: str) -> APIRouter:
             logger.warning("slack_interactivity.malformed_payload")
             return JSONResponse(status_code=400, content={"error": "malformed payload"})
 
+        from neura.server.pr_merge_notifications import handle_merge_button
+
+        merge_response = await handle_merge_button(payload)
+        if merge_response is not None:
+            return JSONResponse(status_code=200, content=merge_response)
+
         question_id = _extract_question_id(payload)
         if not question_id:
             logger.warning(
