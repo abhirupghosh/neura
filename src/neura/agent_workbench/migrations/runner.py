@@ -24,7 +24,7 @@ CLI::
     python -m neura.agent_workbench.migrations.runner
 
 The CLI form reads ``AGENT_WORKBENCH_DATABASE_URL`` from the env (with
-``DESIGN_SYSTEM_DATABASE_URL`` as a fallback) and prints the list of
+``DATABASE_URL`` as a fallback) and prints the list of
 versions that were applied.
 """
 
@@ -92,17 +92,16 @@ async def apply_pending(pool: asyncpg.Pool) -> list[str]:
 
 async def _cli_main() -> None:
     """CLI entrypoint — reads DSN from env, applies, prints results."""
-    dsn = (
-        os.environ.get("AGENT_WORKBENCH_DATABASE_URL")
-        or os.environ.get("DESIGN_SYSTEM_DATABASE_URL")
-        or ""
-    )
+    from neura.agent_workbench.config import _coerce_to_asyncpg
+
+    dsn = os.environ.get("AGENT_WORKBENCH_DATABASE_URL") or os.environ.get("DATABASE_URL") or ""
     if not dsn:
         raise SystemExit(
-            "AGENT_WORKBENCH_DATABASE_URL (or DESIGN_SYSTEM_DATABASE_URL) "
+            "AGENT_WORKBENCH_DATABASE_URL (or DATABASE_URL) "
             "is not set. Run via `infisical run -- python -m ...` or export "
             "the DSN before invoking the runner."
         )
+    dsn = _coerce_to_asyncpg(dsn)
     # Use a one-shot pool here so the CLI doesn't depend on the module's
     # cached global pool — the runner is sometimes invoked from contexts
     # (CI, ad-hoc operator shells) where the app pool was never primed.

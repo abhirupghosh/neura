@@ -199,7 +199,7 @@ async def _check_workbench_pool() -> Any:
             category="external",
             code="db_not_configured",
             message=(
-                "AGENT_WORKBENCH_DATABASE_URL (and DESIGN_SYSTEM_DATABASE_URL "
+                "AGENT_WORKBENCH_DATABASE_URL (and the DATABASE_URL "
                 "fallback) is not configured on this Neura deployment."
             ),
             retry_after_s=60,

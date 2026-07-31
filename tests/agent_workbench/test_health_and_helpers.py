@@ -29,25 +29,42 @@ from neura.agent_workbench.config import AgentWorkbenchSettings
 class TestAgentWorkbenchSettings:
     def test_database_url_prefers_agent_workbench(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("AGENT_WORKBENCH_DATABASE_URL", "postgres://agent-workbench")
-        monkeypatch.setenv("DESIGN_SYSTEM_DATABASE_URL", "postgres://design-system")
+        monkeypatch.setenv("DATABASE_URL", "postgres://main-app")
         s = AgentWorkbenchSettings(_env_file=None)  # type: ignore[call-arg]
         assert s.database_url == "postgres://agent-workbench"
 
-    def test_database_url_falls_back_to_design_system(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_database_url_falls_back_to_main_app_db(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("AGENT_WORKBENCH_DATABASE_URL", raising=False)
-        monkeypatch.setenv("DESIGN_SYSTEM_DATABASE_URL", "postgres://design-system")
+        monkeypatch.setenv("DATABASE_URL", "postgres://main-app")
         s = AgentWorkbenchSettings(_env_file=None)  # type: ignore[call-arg]
-        assert s.database_url == "postgres://design-system"
+        assert s.database_url == "postgres://main-app"
 
-    def test_database_url_none_when_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_database_url_coerces_sqlalchemy_scheme(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The SQLAlchemy-shaped DATABASE_URL is coerced for asyncpg."""
         monkeypatch.delenv("AGENT_WORKBENCH_DATABASE_URL", raising=False)
-        monkeypatch.delenv("DESIGN_SYSTEM_DATABASE_URL", raising=False)
+        monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@host:5432/neura")
+        s = AgentWorkbenchSettings(_env_file=None)  # type: ignore[call-arg]
+        assert s.database_url == "postgresql://u:p@host:5432/neura"
+
+    def test_database_url_ignores_design_system_dsn(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """ADR-0027: the design-system DSN must never leak into this pool."""
+        monkeypatch.delenv("AGENT_WORKBENCH_DATABASE_URL", raising=False)
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        monkeypatch.setenv("DESIGN_SYSTEM_DATABASE_URL", "postgres://design-system")
         s = AgentWorkbenchSettings(
             _env_file=None,  # type: ignore[call-arg]
             AGENT_WORKBENCH_DATABASE_URL="",
-            DESIGN_SYSTEM_DATABASE_URL="",
+            DATABASE_URL="",
+        )
+        assert s.database_url is None
+
+    def test_database_url_none_when_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("AGENT_WORKBENCH_DATABASE_URL", raising=False)
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        s = AgentWorkbenchSettings(
+            _env_file=None,  # type: ignore[call-arg]
+            AGENT_WORKBENCH_DATABASE_URL="",
+            DATABASE_URL="",
         )
         assert s.database_url is None
 
@@ -76,7 +93,7 @@ class TestPoolModule:
 
         get_agent_workbench_settings.cache_clear()
         monkeypatch.delenv("AGENT_WORKBENCH_DATABASE_URL", raising=False)
-        monkeypatch.delenv("DESIGN_SYSTEM_DATABASE_URL", raising=False)
+        monkeypatch.delenv("DATABASE_URL", raising=False)
         monkeypatch.setattr(pool_module, "_pool", None)
         # The settings model still reads `.env` — clear via env_file=None
         # by patching the singleton.
@@ -86,7 +103,7 @@ class TestPoolModule:
             lambda: AgentWorkbenchSettings(
                 _env_file=None,  # type: ignore[call-arg]
                 AGENT_WORKBENCH_DATABASE_URL="",
-                DESIGN_SYSTEM_DATABASE_URL="",
+                DATABASE_URL="",
             ),
         )
         with pytest.raises(pool_module.AgentWorkbenchNotConfiguredError):
@@ -616,7 +633,7 @@ class TestMigrationsRunner:
         from neura.agent_workbench.migrations.runner import _cli_main
 
         monkeypatch.delenv("AGENT_WORKBENCH_DATABASE_URL", raising=False)
-        monkeypatch.delenv("DESIGN_SYSTEM_DATABASE_URL", raising=False)
+        monkeypatch.delenv("DATABASE_URL", raising=False)
         with pytest.raises(SystemExit):
             await _cli_main()
 

@@ -49,16 +49,18 @@ def _resolve_test_dsn() -> str | None:
     Resolution order:
     1. ``AGENT_WORKBENCH_TEST_DATABASE_URL`` — explicit override for CI.
     2. ``AGENT_WORKBENCH_DATABASE_URL``.
-    3. ``DESIGN_SYSTEM_DATABASE_URL`` (the documented fallback).
+    3. ``DATABASE_URL`` (the documented fallback per ADR-0027).
     """
+    from neura.agent_workbench.config import _coerce_to_asyncpg
+
     for key in (
         "AGENT_WORKBENCH_TEST_DATABASE_URL",
         "AGENT_WORKBENCH_DATABASE_URL",
-        "DESIGN_SYSTEM_DATABASE_URL",
+        "DATABASE_URL",
     ):
         v = os.environ.get(key)
         if v:
-            return v
+            return _coerce_to_asyncpg(v)
     return None
 
 
@@ -70,7 +72,7 @@ requires_pg = pytest.mark.skipif(
     reason=(
         "Agent-workbench integration tests require a Postgres DSN. "
         "Set AGENT_WORKBENCH_TEST_DATABASE_URL, AGENT_WORKBENCH_DATABASE_URL, "
-        "or DESIGN_SYSTEM_DATABASE_URL to opt in."
+        "or DATABASE_URL to opt in."
     ),
 )
 

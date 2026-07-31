@@ -9,9 +9,11 @@ Env vars
 
 ``AGENT_WORKBENCH_DATABASE_URL``
     asyncpg-compatible DSN for the ``agent_workbench`` schema. Empty /
-    unset falls back to ``DESIGN_SYSTEM_DATABASE_URL`` so dev machines
-    that already point at the design-system Postgres pick up the new
-    schema with zero extra config.
+    unset falls back to ``DATABASE_URL`` — the main app database, where
+    the schema lives per ADR-0027. There is deliberately **no** fallback
+    to ``DESIGN_SYSTEM_DATABASE_URL``: that fallback is what let the
+    workbench pool and Alembic target two different databases (the
+    NEURA-703 split-brain).
 
 ``AGENT_WORKBENCH_MAX_UPLOAD_BYTES``
     Decoded-bytes ceiling for base64 evidence uploads. The DB tier does
@@ -30,6 +32,23 @@ from functools import lru_cache
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def _coerce_to_asyncpg(dsn: str) -> str:
+    """Strip SQLAlchemy ``+asyncpg`` / ``+psycopg`` from the scheme.
+
+    ``DATABASE_URL`` is stored in SQLAlchemy form (``postgresql+asyncpg://``)
+    for Alembic; :func:`asyncpg.create_pool` accepts only plain
+    ``postgresql://`` / ``postgres://``. Mirrors
+    :func:`neura.agent_orchestrator.pool._coerce_to_asyncpg`.
+    """
+    if dsn.startswith("postgresql+asyncpg://"):
+        return "postgresql://" + dsn[len("postgresql+asyncpg://") :]
+    if dsn.startswith("postgresql+psycopg://"):
+        return "postgresql://" + dsn[len("postgresql+psycopg://") :]
+    if dsn.startswith("postgres+asyncpg://"):
+        return "postgres://" + dsn[len("postgres+asyncpg://") :]
+    return dsn
+
+
 class AgentWorkbenchSettings(BaseSettings):
     """Module-scoped settings for the agent-workbench contract.
 
@@ -45,7 +64,7 @@ class AgentWorkbenchSettings(BaseSettings):
     )
 
     AGENT_WORKBENCH_DATABASE_URL: str = ""
-    DESIGN_SYSTEM_DATABASE_URL: str = ""
+    DATABASE_URL: str = ""
     AGENT_WORKBENCH_MAX_UPLOAD_BYTES: int = 25 * 1024 * 1024
     AGENT_WORKBENCH_MCP_ALLOWED_HOSTS: str = (
         "api.neura.abhirupghosh.com,"
@@ -55,8 +74,9 @@ class AgentWorkbenchSettings(BaseSettings):
 
     @property
     def database_url(self) -> str | None:
-        """Return the agent-workbench DSN, falling back to design-system."""
-        return self.AGENT_WORKBENCH_DATABASE_URL or self.DESIGN_SYSTEM_DATABASE_URL or None
+        """Return the agent-workbench DSN: explicit override, else the main app DB."""
+        raw = self.AGENT_WORKBENCH_DATABASE_URL or self.DATABASE_URL
+        return _coerce_to_asyncpg(raw) if raw else None
 
     @property
     def max_upload_bytes(self) -> int:
