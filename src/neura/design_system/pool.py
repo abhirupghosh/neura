@@ -81,12 +81,19 @@ async def get_pool() -> asyncpg.Pool:
         # caller asked for too much. The MCP ``/health`` endpoint uses a
         # tighter 2s timeout on its ``SELECT 1`` ping so that probe never
         # blocks behind a slow query.
+        # ``search_path=design_system,public`` — post ADR-0027 the
+        # design-system tables live in the ``design_system`` schema of the
+        # main app DB. All SQL in this module is unqualified, so the
+        # search_path is what resolves it. Harmless against the legacy
+        # standalone database too: Postgres silently skips schemas that
+        # don't exist, and there the tables sit in ``public``.
         _pool = await asyncpg.create_pool(
             dsn=dsn,
             min_size=2,
             max_size=10,
             command_timeout=30,
             init=_register_codecs,
+            server_settings={"search_path": "design_system,public"},
         )
         logger.info("design_system.pool.connected", min_size=2, max_size=10)
         return _pool

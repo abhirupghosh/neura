@@ -515,6 +515,12 @@ async function main(): Promise<void> {
   try {
     await client.connect();
 
+    // ADR-0027: post-unification the design-system tables live in the
+    // `design_system` schema of the main app DB. Postgres skips schemas
+    // that don't exist, so this is a no-op against the legacy standalone
+    // database (tables in `public`).
+    await client.query("SET search_path TO design_system, public");
+
     // The schema doc and TS types declare a `status` column on design_tokens,
     // but the live production schema (Railway, May 2026) does not have one.
     // We probe information_schema and adapt: if the column exists, filter to
