@@ -24,14 +24,13 @@ CLI::
     python -m neura.agent_workbench.migrations.runner
 
 The CLI form reads ``AGENT_WORKBENCH_DATABASE_URL`` from the env (with
-``DESIGN_SYSTEM_DATABASE_URL`` as a fallback) and prints the list of
+``DATABASE_URL`` as a fallback) and prints the list of
 versions that were applied.
 """
 
 from __future__ import annotations
 
 import asyncio
-import os
 from pathlib import Path
 
 import asyncpg
@@ -91,33 +90,19 @@ async def apply_pending(pool: asyncpg.Pool) -> list[str]:
 
 
 async def _cli_main() -> None:
-    """CLI entrypoint — reads DSN from env, applies, prints results."""
-    dsn = (
-        os.environ.get("AGENT_WORKBENCH_DATABASE_URL")
-        or os.environ.get("DESIGN_SYSTEM_DATABASE_URL")
-        or ""
-    )
-    if not dsn:
-        raise SystemExit(
-            "AGENT_WORKBENCH_DATABASE_URL (or DESIGN_SYSTEM_DATABASE_URL) "
-            "is not set. Run via `infisical run -- python -m ...` or export "
-            "the DSN before invoking the runner."
-        )
-    # Use a one-shot pool here so the CLI doesn't depend on the module's
-    # cached global pool — the runner is sometimes invoked from contexts
-    # (CI, ad-hoc operator shells) where the app pool was never primed.
-    pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=2)
-    try:
-        applied = await apply_pending(pool)
-    finally:
-        await pool.close()
+    """Retired CLI entrypoint — hard-fails per ADR-0027.
 
-    if applied:
-        print("Applied agent_workbench migrations:")
-        for version in applied:
-            print(f"  - {version}")
-    else:
-        print("agent_workbench: already up to date.")
+    Alembic owns all ``agent_workbench`` DDL now (revision
+    ``065_agent_workbench_home`` carries the tables this runner used to
+    create). Running the raw SQL against the main DB would create a
+    competing ``schema_migrations`` ledger and then fail on duplicate
+    DDL. :func:`apply_pending` is kept importable for tests only.
+    """
+    raise SystemExit(
+        "This runner is retired (ADR-0027 / NEURA-703): Alembic owns the "
+        "agent_workbench schema. Run `infisical run -- uv run alembic "
+        "-c src/neura/db/migrations/alembic.ini upgrade head` instead."
+    )
 
 
 if __name__ == "__main__":

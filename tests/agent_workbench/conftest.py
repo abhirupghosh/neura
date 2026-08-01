@@ -49,16 +49,23 @@ def _resolve_test_dsn() -> str | None:
     Resolution order:
     1. ``AGENT_WORKBENCH_TEST_DATABASE_URL`` — explicit override for CI.
     2. ``AGENT_WORKBENCH_DATABASE_URL``.
-    3. ``DESIGN_SYSTEM_DATABASE_URL`` (the documented fallback).
+
+    Deliberately does NOT fall back to ``DATABASE_URL`` even though the
+    production pool does (ADR-0027): CI's test job exports DATABASE_URL
+    for the app-level suites, and activating these integration fixtures
+    there pollutes the database that the "Verify Alembic migrations"
+    step expects to be pristine (037 dies on the pre-created
+    ``ticket_claim``). Tests opt in explicitly.
     """
+    from neura.agent_workbench.config import _coerce_to_asyncpg
+
     for key in (
         "AGENT_WORKBENCH_TEST_DATABASE_URL",
         "AGENT_WORKBENCH_DATABASE_URL",
-        "DESIGN_SYSTEM_DATABASE_URL",
     ):
         v = os.environ.get(key)
         if v:
-            return v
+            return _coerce_to_asyncpg(v)
     return None
 
 
@@ -69,8 +76,8 @@ requires_pg = pytest.mark.skipif(
     _DSN is None,
     reason=(
         "Agent-workbench integration tests require a Postgres DSN. "
-        "Set AGENT_WORKBENCH_TEST_DATABASE_URL, AGENT_WORKBENCH_DATABASE_URL, "
-        "or DESIGN_SYSTEM_DATABASE_URL to opt in."
+        "Set AGENT_WORKBENCH_TEST_DATABASE_URL or "
+        "AGENT_WORKBENCH_DATABASE_URL to opt in."
     ),
 )
 

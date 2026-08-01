@@ -37,15 +37,20 @@ from neura.storage.s3 import StoredObject
 
 
 def _resolve_test_dsn() -> str | None:
+    # No DATABASE_URL fallback here on purpose — CI exports it for the
+    # app suites, and running these fixtures there pollutes the database
+    # the "Verify Alembic migrations" CI step needs pristine (see
+    # tests/agent_workbench/conftest.py). Opt in explicitly.
+    from neura.agent_workbench.config import _coerce_to_asyncpg
+
     for key in (
         "AGENT_WORKBENCH_TEST_DATABASE_URL",
         "AGENT_ORCHESTRATOR_TEST_DATABASE_URL",
         "AGENT_WORKBENCH_DATABASE_URL",
-        "DESIGN_SYSTEM_DATABASE_URL",
     ):
         v = os.environ.get(key)
         if v:
-            return v
+            return _coerce_to_asyncpg(v)
     return None
 
 

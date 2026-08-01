@@ -54,8 +54,7 @@ async def get_pool() -> asyncpg.Pool:
     """Return (and lazily create) the module-scoped asyncpg pool.
 
     Raises :class:`AgentWorkbenchNotConfiguredError` when neither
-    ``AGENT_WORKBENCH_DATABASE_URL`` nor ``DESIGN_SYSTEM_DATABASE_URL``
-    is set.
+    ``AGENT_WORKBENCH_DATABASE_URL`` nor ``DATABASE_URL`` is set.
     """
     global _pool
     if _pool is not None:
@@ -66,9 +65,9 @@ async def get_pool() -> asyncpg.Pool:
     if not dsn:
         raise AgentWorkbenchNotConfiguredError(
             "AGENT_WORKBENCH_DATABASE_URL is not configured "
-            "(and DESIGN_SYSTEM_DATABASE_URL fallback is also unset). "
-            "Set one of them to the asyncpg DSN of the Postgres "
-            "hosting the ``agent_workbench`` schema."
+            "(and DATABASE_URL fallback is also unset). "
+            "The agent_workbench schema lives in the main app Postgres "
+            "(ADR-0027); the pool needs the same DSN Alembic uses."
         )
 
     async with _pool_lock:
