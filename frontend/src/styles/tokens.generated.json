@@ -1,1 +1,1260 @@
-[]
+[
+  {
+    "family": "color",
+    "name": "accent",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.269 0 0)",
+      "light": "oklch(0.97 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "accent-foreground",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.985 0 0)",
+      "light": "oklch(0.205 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "background",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.145 0 0)",
+      "light": "oklch(1 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "bg-surface-hover",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.27 0 0)",
+      "light": "oklch(0.97 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "bg-surface-pressed",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.32 0 0)",
+      "light": "oklch(0.94 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "border",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(1 0 0 / 10%)",
+      "light": "oklch(0.922 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "border-focus",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.66 0 0)",
+      "light": "oklch(0.76 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "border-strong",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.74 0 0)",
+      "light": "oklch(0.49 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "border-subtle",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.22 0 0)",
+      "light": "oklch(0.93 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "bullet-inactive",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.40 0 0)",
+      "light": "oklch(0.88 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "button-border-focus",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.66 0 0)",
+      "light": "oklch(0.76 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "button-cta-bg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.36 0 0)",
+      "light": "oklch(0.83 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "button-cta-bg-active",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.50 0 0)",
+      "light": "oklch(0.68 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "button-cta-bg-hover",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.43 0 0)",
+      "light": "oklch(0.76 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "button-ghost-bg-active",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.40 0 0)",
+      "light": "oklch(0.76 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "button-ghost-bg-hover",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.32 0 0)",
+      "light": "oklch(0.86 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "button-secondary-bg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.30 0 0)",
+      "light": "oklch(0.93 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "button-secondary-bg-active",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.44 0 0)",
+      "light": "oklch(0.76 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "button-secondary-bg-hover",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.37 0 0)",
+      "light": "oklch(0.86 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "button-text-disabled",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.50 0 0)",
+      "light": "oklch(0.66 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "card",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.205 0 0)",
+      "light": "oklch(1 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "card-foreground",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.985 0 0)",
+      "light": "oklch(0.145 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "chart-1",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.87 0 0)",
+      "light": "oklch(0.87 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "chart-2",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.556 0 0)",
+      "light": "oklch(0.556 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "chart-3",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.439 0 0)",
+      "light": "oklch(0.439 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "chart-4",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.371 0 0)",
+      "light": "oklch(0.371 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "chart-5",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.269 0 0)",
+      "light": "oklch(0.269 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "destructive",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.704 0.191 22.216)",
+      "light": "oklch(0.577 0.245 27.325)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "foreground",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.985 0 0)",
+      "light": "oklch(0.145 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "input",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(1 0 0 / 15%)",
+      "light": "oklch(0.922 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "list-row-hover",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.30 0 0)",
+      "light": "oklch(0.86 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "muted",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.269 0 0)",
+      "light": "oklch(0.97 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "muted-foreground",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.708 0 0)",
+      "light": "oklch(0.556 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "popover",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.205 0 0)",
+      "light": "oklch(1 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "popover-foreground",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.985 0 0)",
+      "light": "oklch(0.145 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "primary",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.922 0 0)",
+      "light": "oklch(0.205 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "primary-foreground",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.205 0 0)",
+      "light": "oklch(0.985 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "ring",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.556 0 0)",
+      "light": "oklch(0.708 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "secondary",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.269 0 0)",
+      "light": "oklch(0.97 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "secondary-foreground",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.985 0 0)",
+      "light": "oklch(0.205 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "sidebar",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.205 0 0)",
+      "light": "oklch(0.985 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "sidebar-accent",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.269 0 0)",
+      "light": "oklch(0.97 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "sidebar-accent-foreground",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.985 0 0)",
+      "light": "oklch(0.205 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "sidebar-border",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(1 0 0 / 10%)",
+      "light": "oklch(0.922 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "sidebar-foreground",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.985 0 0)",
+      "light": "oklch(0.145 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "sidebar-primary",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.488 0.243 264.376)",
+      "light": "oklch(0.205 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "sidebar-primary-foreground",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.985 0 0)",
+      "light": "oklch(0.985 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "sidebar-ring",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.556 0 0)",
+      "light": "oklch(0.708 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-default-bg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.94 0 0)",
+      "light": "oklch(0.94 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-default-fg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.24 0 0)",
+      "light": "oklch(0.24 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-figma-bg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.92 0.065 45)",
+      "light": "oklch(0.92 0.065 45)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-figma-fg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.25 0.07 35)",
+      "light": "oklch(0.25 0.07 35)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-github-bg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.94 0 0)",
+      "light": "oklch(0.94 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-github-fg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.18 0 0)",
+      "light": "oklch(0.18 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-linear-bg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.92 0.07 75)",
+      "light": "oklch(0.92 0.07 75)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-linear-fg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.26 0.06 55)",
+      "light": "oklch(0.26 0.06 55)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-manual-bg",
+    "css_var": null,
+    "value": {
+      "dark": "var(--surface-warning)",
+      "light": "var(--surface-warning)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-manual-fg",
+    "css_var": null,
+    "value": {
+      "dark": "var(--surface-warning-foreground)",
+      "light": "var(--surface-warning-foreground)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-notion-bg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.18 0 0)",
+      "light": "oklch(0.18 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-notion-fg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.98 0 0)",
+      "light": "oklch(0.98 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-outlook-bg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.91 0.06 230)",
+      "light": "oklch(0.91 0.06 230)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-outlook-fg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.23 0.08 240)",
+      "light": "oklch(0.23 0.08 240)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-railway-bg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.91 0 0)",
+      "light": "oklch(0.91 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-railway-fg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.22 0 0)",
+      "light": "oklch(0.22 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-slack-bg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.92 0.055 195)",
+      "light": "oklch(0.92 0.055 195)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-slack-fg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.22 0.075 210)",
+      "light": "oklch(0.22 0.075 210)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-teams-bg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.9 0.045 260)",
+      "light": "oklch(0.9 0.045 260)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "source-teams-fg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.24 0.075 265)",
+      "light": "oklch(0.24 0.075 265)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "surface-error",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.96 0.04 25)",
+      "light": "oklch(0.96 0.04 25)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "surface-error-border",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.78 0.12 25)",
+      "light": "oklch(0.78 0.12 25)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "surface-error-foreground",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.32 0.13 25)",
+      "light": "oklch(0.32 0.13 25)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "surface-info",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.97 0.035 195)",
+      "light": "oklch(0.97 0.035 195)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "surface-info-border",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.82 0.06 195)",
+      "light": "oklch(0.82 0.06 195)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "surface-info-foreground",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.25 0.055 210)",
+      "light": "oklch(0.25 0.055 210)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "surface-personal",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.98 0.025 165)",
+      "light": "oklch(0.98 0.025 165)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "surface-success",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.96 0.04 150)",
+      "light": "oklch(0.96 0.04 150)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "surface-success-border",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.78 0.08 150)",
+      "light": "oklch(0.78 0.08 150)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "surface-success-foreground",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.25 0.07 155)",
+      "light": "oklch(0.25 0.07 155)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "surface-warning",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.97 0.045 85)",
+      "light": "oklch(0.97 0.045 85)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "surface-warning-border",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.82 0.09 80)",
+      "light": "oklch(0.82 0.09 80)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "surface-warning-foreground",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.29 0.055 65)",
+      "light": "oklch(0.29 0.055 65)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "text-danger",
+    "css_var": null,
+    "value": {
+      "dark": "#ff7a7a",
+      "light": "#c41e1e"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "text-disabled",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.46 0 0)",
+      "light": "oklch(0.72 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "text-link",
+    "css_var": null,
+    "value": {
+      "dark": "#ff7a7a",
+      "light": "#c41e1e"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "text-secondary",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.78 0 0)",
+      "light": "oklch(0.40 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "text-tertiary",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.66 0 0)",
+      "light": "oklch(0.56 0 0)"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "tone-danger-bg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.30 0.08 25)",
+      "light": "#fde8e8"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "tone-danger-text",
+    "css_var": null,
+    "value": {
+      "dark": "#ff9b9b",
+      "light": "#c41e1e"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "tone-info-bg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.30 0.07 240)",
+      "light": "#e4efff"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "tone-info-text",
+    "css_var": null,
+    "value": {
+      "dark": "#7eb0ff",
+      "light": "#1e5ac8"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "tone-success-bg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.30 0.06 145)",
+      "light": "#e8f5e9"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "tone-success-text",
+    "css_var": null,
+    "value": {
+      "dark": "#7ddc92",
+      "light": "#1e7832"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "tone-warning-bg",
+    "css_var": null,
+    "value": {
+      "dark": "oklch(0.30 0.06 70)",
+      "light": "#fff3e0"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "color",
+    "name": "tone-warning-text",
+    "css_var": null,
+    "value": {
+      "dark": "#f5b34c",
+      "light": "#b46400"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "radius",
+    "name": "radius",
+    "css_var": null,
+    "value": {
+      "dark": "0.625rem",
+      "light": "0.625rem"
+    },
+    "status": "approved"
+  },
+  {
+    "family": "typography",
+    "name": "text-body",
+    "css_var": null,
+    "value": {
+      "dark": {
+        "family": "Geist Sans",
+        "weight": 400,
+        "size_px": 16,
+        "line_height": 1.6,
+        "letter_spacing": "0.005em"
+      },
+      "light": {
+        "family": "Geist Sans",
+        "weight": 400,
+        "size_px": 16,
+        "line_height": 1.6,
+        "letter_spacing": "0.005em"
+      }
+    },
+    "status": "approved"
+  },
+  {
+    "family": "typography",
+    "name": "text-body-lg",
+    "css_var": null,
+    "value": {
+      "dark": {
+        "family": "Geist Sans",
+        "weight": 400,
+        "size_px": 18,
+        "line_height": 1.6,
+        "letter_spacing": "-0.025em"
+      },
+      "light": {
+        "family": "Geist Sans",
+        "weight": 400,
+        "size_px": 18,
+        "line_height": 1.6,
+        "letter_spacing": "-0.025em"
+      }
+    },
+    "status": "approved"
+  },
+  {
+    "family": "typography",
+    "name": "text-body-sm",
+    "css_var": null,
+    "value": {
+      "dark": {
+        "family": "Geist Sans",
+        "weight": 400,
+        "size_px": 14,
+        "line_height": 1.5,
+        "letter_spacing": "0.015em"
+      },
+      "light": {
+        "family": "Geist Sans",
+        "weight": 400,
+        "size_px": 14,
+        "line_height": 1.5,
+        "letter_spacing": "0.015em"
+      }
+    },
+    "status": "approved"
+  },
+  {
+    "family": "typography",
+    "name": "text-caption",
+    "css_var": null,
+    "value": {
+      "dark": {
+        "family": "Geist Sans",
+        "weight": 400,
+        "size_px": 12,
+        "line_height": 1.4,
+        "letter_spacing": "0.015em"
+      },
+      "light": {
+        "family": "Geist Sans",
+        "weight": 400,
+        "size_px": 12,
+        "line_height": 1.4,
+        "letter_spacing": "0.015em"
+      }
+    },
+    "status": "approved"
+  },
+  {
+    "family": "typography",
+    "name": "text-display",
+    "css_var": null,
+    "value": {
+      "dark": {
+        "family": "Ronzino",
+        "weight": 500,
+        "size_px": 48,
+        "line_height": 1.1,
+        "letter_spacing": "-0.03em"
+      },
+      "light": {
+        "family": "Ronzino",
+        "weight": 500,
+        "size_px": 48,
+        "line_height": 1.1,
+        "letter_spacing": "-0.03em"
+      }
+    },
+    "status": "approved"
+  },
+  {
+    "family": "typography",
+    "name": "text-h1",
+    "css_var": null,
+    "value": {
+      "dark": {
+        "family": "Ronzino",
+        "weight": 500,
+        "size_px": 36,
+        "line_height": 1.15,
+        "letter_spacing": "-0.05em"
+      },
+      "light": {
+        "family": "Ronzino",
+        "weight": 500,
+        "size_px": 36,
+        "line_height": 1.15,
+        "letter_spacing": "-0.05em"
+      }
+    },
+    "status": "approved"
+  },
+  {
+    "family": "typography",
+    "name": "text-h2",
+    "css_var": null,
+    "value": {
+      "dark": {
+        "family": "Ronzino",
+        "weight": 500,
+        "size_px": 30,
+        "line_height": 1.2,
+        "letter_spacing": "-0.04em"
+      },
+      "light": {
+        "family": "Ronzino",
+        "weight": 500,
+        "size_px": 30,
+        "line_height": 1.2,
+        "letter_spacing": "-0.04em"
+      }
+    },
+    "status": "approved"
+  },
+  {
+    "family": "typography",
+    "name": "text-h3",
+    "css_var": null,
+    "value": {
+      "dark": {
+        "family": "Ronzino",
+        "weight": 500,
+        "size_px": 24,
+        "line_height": 1.25,
+        "letter_spacing": "-0.03em"
+      },
+      "light": {
+        "family": "Ronzino",
+        "weight": 500,
+        "size_px": 24,
+        "line_height": 1.25,
+        "letter_spacing": "-0.03em"
+      }
+    },
+    "status": "approved"
+  },
+  {
+    "family": "typography",
+    "name": "text-h4",
+    "css_var": null,
+    "value": {
+      "dark": {
+        "family": "Ronzino",
+        "weight": 500,
+        "size_px": 20,
+        "line_height": 1.3,
+        "letter_spacing": "-0.02em"
+      },
+      "light": {
+        "family": "Ronzino",
+        "weight": 500,
+        "size_px": 20,
+        "line_height": 1.3,
+        "letter_spacing": "-0.02em"
+      }
+    },
+    "status": "approved"
+  },
+  {
+    "family": "typography",
+    "name": "text-h5",
+    "css_var": null,
+    "value": {
+      "dark": {
+        "family": "Ronzino",
+        "weight": 500,
+        "size_px": 18,
+        "line_height": 1.35,
+        "letter_spacing": "0em"
+      },
+      "light": {
+        "family": "Ronzino",
+        "weight": 500,
+        "size_px": 18,
+        "line_height": 1.35,
+        "letter_spacing": "0em"
+      }
+    },
+    "status": "approved"
+  },
+  {
+    "family": "typography",
+    "name": "text-h6",
+    "css_var": null,
+    "value": {
+      "dark": {
+        "family": "Ronzino",
+        "weight": 400,
+        "size_px": 16,
+        "line_height": 1.4,
+        "letter_spacing": "0em"
+      },
+      "light": {
+        "family": "Ronzino",
+        "weight": 400,
+        "size_px": 16,
+        "line_height": 1.4,
+        "letter_spacing": "0em"
+      }
+    },
+    "status": "approved"
+  },
+  {
+    "family": "typography",
+    "name": "text-label",
+    "css_var": null,
+    "value": {
+      "dark": {
+        "family": "Geist Mono",
+        "weight": 400,
+        "size_px": 14,
+        "line_height": 1.4,
+        "letter_spacing": "0.02em"
+      },
+      "light": {
+        "family": "Geist Mono",
+        "weight": 400,
+        "size_px": 14,
+        "line_height": 1.4,
+        "letter_spacing": "0.02em"
+      }
+    },
+    "status": "approved"
+  },
+  {
+    "family": "typography",
+    "name": "text-link",
+    "css_var": null,
+    "value": {
+      "dark": {
+        "family": "Geist Sans",
+        "weight": 400,
+        "size_px": 16,
+        "line_height": 1.4,
+        "letter_spacing": "0.02em"
+      },
+      "light": {
+        "family": "Geist Sans",
+        "weight": 400,
+        "size_px": 16,
+        "line_height": 1.4,
+        "letter_spacing": "0.02em"
+      }
+    },
+    "status": "approved"
+  },
+  {
+    "family": "typography",
+    "name": "text-overline",
+    "css_var": null,
+    "value": {
+      "dark": {
+        "family": "Geist Sans",
+        "weight": 400,
+        "size_px": 11,
+        "line_height": 1.4,
+        "letter_spacing": "0.02em"
+      },
+      "light": {
+        "family": "Geist Sans",
+        "weight": 400,
+        "size_px": 11,
+        "line_height": 1.4,
+        "letter_spacing": "0.02em"
+      }
+    },
+    "status": "approved"
+  }
+]
