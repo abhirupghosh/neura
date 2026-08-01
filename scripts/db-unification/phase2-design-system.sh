@@ -28,7 +28,8 @@ set -euo pipefail
 q() { psql "$1" -X -A -t -v ON_ERROR_STOP=1 -c "$2"; }
 fail() { echo "ABORT: $*" >&2; exit 1; }
 
-WORK=$(mktemp -d)
+WORK="${WORK_DIR:-$(mktemp -d)}"
+mkdir -p "$WORK"
 KEEP_ARTIFACT=1
 cleanup() {
   if [ "$KEEP_ARTIFACT" = "1" ] && [ -f "$WORK/design_system.dump" ]; then
@@ -42,8 +43,16 @@ trap cleanup EXIT
 echo "== 0/7 gates =="
 # Swapped-DSN protection BEFORE any mutation: renaming `public` on the
 # main app DB would be catastrophic.
-q "$DS_DSN" "SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='components'" \
-  | grep -q 1 || fail "DS_DSN does not look like the design-system DB (no public.components)"
+# RESUME support: if a prior run already renamed the source schema (the
+# rename commits even when the restore rolls back), pick up from the dump.
+RESUME=0
+if q "$DS_DSN" "SELECT 1 FROM information_schema.tables WHERE table_schema='design_system' AND table_name='components'" | grep -q 1; then
+  echo "-- source schema already renamed by a prior run: RESUME mode (skipping step 1)"
+  RESUME=1
+else
+  q "$DS_DSN" "SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='components'" \
+    | grep -q 1 || fail "DS_DSN does not look like the design-system DB (no public.components)"
+fi
 q "$DS_DSN" "SELECT CASE WHEN EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='users') THEN 1 ELSE 0 END" \
   | grep -q '^0$' || fail "DS_DSN has public.users — this looks like the MAIN app DB. Swapped DSNs?"
 q "$MAIN_DSN" "SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name='users'" \
@@ -56,23 +65,51 @@ CLIENT_MAJOR=$(pg_dump --version | grep -oE '[0-9]+' | head -1)
 [ "$CLIENT_MAJOR" -ge "$SERVER_MAJOR" ] \
   || fail "pg_dump client v$CLIENT_MAJOR < server v$SERVER_MAJOR — install postgresql-client-$SERVER_MAJOR"
 
-echo "-- extension inventory in DS public (only pgcrypto/plpgsql expected):"
-EXTS=$(q "$DS_DSN" "SELECT string_agg(e.extname, ',') FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE n.nspname='public'")
-echo "   $EXTS"
-case ",${EXTS:-}," in
-  *","plpgsql","*|",plpgsql,"|",,"|",pgcrypto,plpgsql,"|",plpgsql,pgcrypto,"|",pgcrypto,") : ;;
-  *) [ "${FORCE_EXTENSIONS:-0}" = "1" ] || fail "unexpected extensions in DS public: $EXTS — their objects would ride the schema rename but their members are not dumped. Review, then re-run with FORCE_EXTENSIONS=1" ;;
-esac
+echo "-- extension inventory in DS public:"
+EXTS=$(q "$DS_DSN" "SELECT COALESCE(string_agg(e.extname, ','), '') FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE n.nspname='public'")
+echo "   ${EXTS:-<none>}"
+# Known relocatable extensions get shuffled around the rename in step 1
+# (see there). Anything else is an unreviewed hazard: its objects would
+# ride the schema rename but pg_dump does not emit extension members, so
+# the restore would reference types/functions that don't exist.
+RELOCATE_EXTS=""
+for e in ${EXTS//,/ }; do
+  case "$e" in
+    plpgsql) : ;;                       # pg_catalog-backed, unaffected
+    pgcrypto|vector) RELOCATE_EXTS="$RELOCATE_EXTS $e" ;;
+    *) [ "${FORCE_EXTENSIONS:-0}" = "1" ] \
+         || fail "unreviewed extension in DS public: $e — audit it, then re-run with FORCE_EXTENSIONS=1" ;;
+  esac
+done
+# Every relocatable extension used by DS tables must exist in the main DB
+# (dumped column types/opclasses will reference public.<type> there).
+for e in $RELOCATE_EXTS; do
+  q "$MAIN_DSN" "SELECT 1 FROM pg_extension WHERE extname='$e'" | grep -q 1 \
+    || fail "extension '$e' is used by the DS DB but not installed in the main DB — CREATE EXTENSION $e there first"
+done
 
 echo "-- functions whose bodies reference 'public.' explicitly (will NOT be rewritten by the rename):"
 q "$DS_DSN" "SELECT COALESCE(string_agg(p.proname, ', '), '<none>') FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prosrc LIKE '%public.%'"
 echo "   ^ if any listed, audit them: post-restore those references resolve to the MAIN app's public schema."
 
-echo "== 1/7 rename public -> design_system in the source DB =="
-psql "$DS_DSN" -X -v ON_ERROR_STOP=1 <<'SQL'
+echo "== 1/7 rename public -> design_system in the source DB (extension shuffle) =="
+if [ "$RESUME" = "1" ]; then
+  echo "  (skipped — already renamed)"
+else
+# Relocatable extensions (vector, pgcrypto) must NOT ride the rename:
+# park them in a holding schema, rename public, then land them in the NEW
+# public. pg_dump then emits their types/opclasses as public.* — which
+# resolves against the main DB's own extensions on restore. Table columns
+# keep working throughout (type OIDs don't change on SET SCHEMA).
+psql "$DS_DSN" -X -v ON_ERROR_STOP=1 <<SQL
+CREATE SCHEMA IF NOT EXISTS ext_hold;
+$(for e in $RELOCATE_EXTS; do echo "ALTER EXTENSION $e SET SCHEMA ext_hold;"; done)
 ALTER SCHEMA public RENAME TO design_system;
 CREATE SCHEMA public;
+$(for e in $RELOCATE_EXTS; do echo "ALTER EXTENSION $e SET SCHEMA public;"; done)
+DROP SCHEMA ext_hold;
 SQL
+fi
 
 echo "== 2/7 dump the design_system schema =="
 pg_dump "$DS_DSN" \
@@ -83,15 +120,50 @@ pg_dump "$DS_DSN" \
 echo "  dumped: $(du -h "$WORK/design_system.dump" | cut -f1)"
 
 echo "== 3/7 restore into the main DB (single transaction — all or nothing) =="
+# Exclude MATERIALIZED VIEW DATA from the restore: pg_restore runs with an
+# empty search_path, so matview refreshes that call plpgsql helpers with
+# unqualified table references (section_tree_jsonb) fail inside the
+# restore. Step 4/7 refreshes them explicitly under a correct search_path.
+pg_restore -l "$WORK/design_system.dump" | grep -v "MATERIALIZED VIEW DATA" > "$WORK/toc.filtered"
 pg_restore \
   --dbname="$MAIN_DSN" \
   --no-owner --no-privileges \
   --single-transaction \
   --exit-on-error \
+  --use-list="$WORK/toc.filtered" \
   "$WORK/design_system.dump"
+
+echo "== 3.5/7 repin function-level search_path =="
+# Functions restored with a proconfig pin like `search_path=public, pg_temp`
+# (a security pin from their original migration) would resolve `public` to
+# the MAIN app schema here — REFRESH then fails or, worse, reads the wrong
+# tables. Repin every design_system function that names public but not
+# design_system. (Bit us live: section_tree_jsonb, 2026-08-01.)
+psql "$MAIN_DSN" -X -v ON_ERROR_STOP=1 <<'SQL'
+DO $$
+DECLARE f RECORD;
+BEGIN
+    FOR f IN
+        SELECT p.oid::regprocedure AS sig
+        FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'design_system'
+          AND EXISTS (
+            SELECT 1 FROM unnest(p.proconfig) cfg
+            WHERE cfg LIKE 'search_path=%'
+              AND cfg NOT LIKE '%design_system%'
+          )
+    LOOP
+        EXECUTE format('ALTER FUNCTION %s SET search_path = design_system, pg_temp', f.sig);
+        RAISE NOTICE 'repinned search_path on %', f.sig;
+    END LOOP;
+END
+$$;
+SQL
 
 echo "== 4/7 refresh materialized views =="
 psql "$MAIN_DSN" -X -v ON_ERROR_STOP=1 <<'SQL'
+SET search_path TO design_system, public;
 DO $$
 DECLARE mv RECORD;
 BEGIN
