@@ -74,6 +74,12 @@ run against the wrong DB they skipped everything and reported success.
   against the instance's `max_connections` in the cutover preflight.
 - dss build-time matview scans share the DB with OLTP. Same instance before
   and after; no measured change expected.
+- `search_path`-based resolution is inherently weaker than schema-qualified
+  SQL: `pg_temp` is implicitly searched first for relations, and a missing
+  design-system relation falls through to the app's `public` schema. The
+  table sets don't collide today; the long-term fix is schema-qualifying the
+  design-system SQL and dropping `public` from the path, tracked as
+  follow-up work on NEURA-703.
 
 ## Cutover
 
@@ -81,11 +87,14 @@ Two phases, no write freeze (the affected workbench tools were hard-down
 already; reads are re-verified after each step). Scripts:
 `scripts/db-unification/`; runbook: `docs/runbooks/db-unification-cutover.md`.
 
-- **Phase 1 (workbench):** `pg_dump -n agent_workbench` from the design-system
-  DB → restore into main DB → Alembic `065` (re-runnable) creates any missing
-  legacy DDL and re-runs the idempotent 044 backfills → set
-  `AGENT_WORKBENCH_DATABASE_URL` in Infisical → deploy → verify
-  `record_learning` / `search_learnings` / `get_context` / `list_evidence`.
+- **Phase 1 (workbench):** Alembic `065` first (owns all DDL: legacy tables +
+  idempotent 044 backfills) → **data-only** copy of the legacy rows via
+  `psql \copy` (a schema-level dump/restore cannot succeed against a DB that
+  has run 044/065, and `\copy` is immune to pg_dump client/server version
+  mismatches) → set `AGENT_WORKBENCH_DATABASE_URL` (Infisical + the Railway
+  service variable) → deploy → verify `record_learning` / `search_learnings` /
+  `get_context` / `list_evidence` → delta-check stragglers before dropping the
+  old schema. Executed against prod 2026-07-31.
 - **Phase 2 (design system):** dump the design-system DB's `public` schema →
   restore as `design_system` schema in the main DB → rebuild matviews →
   `ALTER ROLE` search_path for reader roles → repoint

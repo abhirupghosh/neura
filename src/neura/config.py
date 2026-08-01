@@ -413,9 +413,9 @@ class Settings(BaseSettings):
     # Agent Workbench / R2
     # Cloudflare R2 (S3v4-compatible) bucket backing the /mcp/pr-evidence MCP
     # server. One bucket, all keys prefixed `agents/`. Postgres metadata lives
-    # in the `agent_workbench` schema on the same instance as the design-system
-    # DB; AGENT_WORKBENCH_DATABASE_URL defaults to DESIGN_SYSTEM_DATABASE_URL
-    # when blank (resolved at pool-init time, not here).
+    # in the `agent_workbench` schema of the MAIN app database (ADR-0027);
+    # AGENT_WORKBENCH_DATABASE_URL defaults to DATABASE_URL when blank
+    # (resolved at pool-init time, not here).
     R2_ACCESS_KEY_ID: str = ""
     R2_SECRET_ACCESS_KEY: str = ""
     R2_BUCKET: str = "neura-agent-workbench"

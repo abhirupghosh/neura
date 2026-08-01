@@ -4,13 +4,15 @@ Kept module-local rather than folded into ``neura.config.Settings`` so the
 module can be imported and exercised in isolation. Both env vars are
 optional; consumers must handle the unset case gracefully.
 
-- ``DESIGN_SYSTEM_DATABASE_URL`` — asyncpg-compatible Postgres DSN. In
-  production this points to the separate ``design_system`` database on the
-  same Railway Postgres service used by the Neura project; it is not the main
-  app ``DATABASE_URL`` database. The recommended role is
-  ``design_system_reader`` (read-only, 20 conns, 30s statement_timeout).
-  Empty / unset → ``database_url`` is ``None`` and any attempt to fetch a pool
-  raises a clear runtime error.
+- ``DESIGN_SYSTEM_DATABASE_URL`` — asyncpg-compatible Postgres DSN. Post
+  ADR-0027 (NEURA-703) this points at the MAIN app database, where the
+  design-system tables live in the ``design_system`` schema and resolve via
+  the pool's ``search_path``. (Pre-cutover deployments pointed it at a
+  separate ``design_system`` database on the same instance.) The DSN's role
+  must be able to write — the MCP surface includes create/update/delete and
+  ``refresh_views``; ``design_system_reader`` is only for external read-only
+  consumers (dss build, token sync). Empty / unset → ``database_url`` is
+  ``None`` and any attempt to fetch a pool raises a clear runtime error.
 - ``DESIGN_SYSTEM_STORYBOOK_URL`` — Chromatic / Storybook publish URL the
   Inspector lens will iframe. Empty / unset → the ``/api/design-system/config``
   endpoint returns ``storybook_url: None`` and the UI hides the iframe.

@@ -228,7 +228,16 @@ def upgrade() -> None:
     op.execute(sa.text("CREATE EXTENSION IF NOT EXISTS pgcrypto"))
 
     # asyncpg refuses multi-statement prepared queries — execute each
-    # statement separately.
+    # statement separately. The naive split(";") is only safe while no
+    # statement in LEGACY_DDL contains an embedded semicolon (no dollar-
+    # quoted bodies, no ';' inside string literals). Guard that invariant
+    # loudly so a future edit fails at migration time, not with silently
+    # truncated DDL.
+    if "$$" in LEGACY_DDL:
+        raise RuntimeError(
+            "LEGACY_DDL must not contain dollar-quoted bodies; "
+            "execute function/procedure DDL via a separate op.execute()"
+        )
     for statement in LEGACY_DDL.split(";"):
         stmt = statement.strip()
         if stmt:

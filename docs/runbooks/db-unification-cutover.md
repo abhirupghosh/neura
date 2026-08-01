@@ -9,9 +9,17 @@ adr: docs/decisions/0027-unify-postgres-databases.md
 
 Executes [ADR-0027](../decisions/0027-unify-postgres-databases.md). Two
 phases, independently shippable. Scripts live in `scripts/db-unification/`.
-No write freeze required: the workbench learning tools are hard-down until
-phase 1 completes (that is the outage being fixed), and the design-system
-write surface tolerates the seconds-long phase 2 window.
+
+**Write-window caveat (adversarial review, 2026-08-01).** "No write freeze"
+is only fully true for the consolidated learning tools (hard-down until
+phase 1). The legacy `/mcp/pr-evidence` + `/mcp/agent-memory` servers and
+the design-system MCP **keep writing to the old DB** between each phase's
+copy step and the DSN repoint + redeploy — a window of minutes, not
+seconds. Every phase therefore ends with a mandatory **delta check**
+(compare `max(created_at)`/`max(updated_at)` per table, re-copy
+stragglers) before any destructive step, and nothing is dropped until it
+passes. For guaranteed-zero-loss, briefly stop `neura-api` (or run phase 2
+in a low-traffic window) instead.
 
 ## Prerequisites
 
@@ -41,17 +49,31 @@ with margin); `agent_workbench.learning`/`link` present in the main DB;
 
 ## Phase 1 — agent_workbench
 
+> Executed against prod on 2026-07-31 (see NEURA-703 execution log). The
+> script is **data-only** (`psql \copy`): Alembic 065 owns all DDL, so a
+> schema-level `pg_dump | pg_restore` cannot work against a main DB that
+> has run 044/065, and `\copy` also sidesteps pg_dump client/server
+> version mismatches.
+
 ```bash
 MAIN_DSN=... DS_DSN=... scripts/db-unification/phase1-workbench.sh
-infisical secrets set --env=prod AGENT_WORKBENCH_DATABASE_URL=<MAIN_DSN>
-# redeploy neura-api, then:
+# Set the secret in BOTH places — Infisical is the source of truth, but
+# the Railway service variable is what the runtime actually reads. Use the
+# internal railway host + the scoped app role, NOT the public proxy /
+# superuser DSN you used for the scripts:
+infisical secrets set --env=prod AGENT_WORKBENCH_DATABASE_URL=<internal app DSN>
+railway variables --service neura-api --set 'AGENT_WORKBENCH_DATABASE_URL=...'
+#   (WITHOUT --skip-deploys: a later `railway redeploy` reuses the OLD env
+#    snapshot and will not pick the variable up.)
+# after the deploy:
 NEURA_BEARER=... scripts/db-unification/verify-workbench.sh
 ```
 
-All four probes (`search_learnings`, `get_context`, `list_evidence`,
-`record_learning`) must pass. The `record_learning` probe writes one
-tagged row (`neura-703,cutover-probe`) — delete it afterwards if you care.
-Then retire the stale source schema:
+All probes assert on the JSON-RPC result shape and finish with a
+write→read round trip. The `record_learning` probe writes one tagged row
+(`neura-703,cutover-probe`) — delete it afterwards if you care. Then run
+the **delta check** printed by the script (stragglers written to the old
+DB between copy and repoint), and only after both pass:
 
 ```bash
 psql "$DS_DSN" -c 'DROP SCHEMA agent_workbench CASCADE'
@@ -65,9 +87,12 @@ before the final DROP.
 ## Phase 2 — design system
 
 ```bash
-MAIN_DSN=... DS_DSN=... scripts/db-unification/phase2-design-system.sh
-infisical secrets set --env=prod DESIGN_SYSTEM_DATABASE_URL=<MAIN_DSN value>
-# redeploy neura-api
+MAIN_DSN=... DS_DSN=... APP_ROLE=<neura-api's DB role> scripts/db-unification/phase2-design-system.sh
+# Same both-places rule as phase 1; the app DSN must use the WRITER role
+# (the MCP surface writes and refresh_views needs matview ownership) —
+# design_system_reader is only for dss build / token sync:
+infisical secrets set --env=prod DESIGN_SYSTEM_DATABASE_URL=<internal app-writer DSN>
+railway variables --service neura-api --set 'DESIGN_SYSTEM_DATABASE_URL=...'  # no --skip-deploys
 ```
 
 Verify, in order:

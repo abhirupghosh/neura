@@ -42,6 +42,8 @@ def _coerce_to_asyncpg(dsn: str) -> str:
     """
     if dsn.startswith("postgresql+asyncpg://"):
         return "postgresql://" + dsn[len("postgresql+asyncpg://") :]
+    if dsn.startswith("postgresql+psycopg2://"):
+        return "postgresql://" + dsn[len("postgresql+psycopg2://") :]
     if dsn.startswith("postgresql+psycopg://"):
         return "postgresql://" + dsn[len("postgresql+psycopg://") :]
     if dsn.startswith("postgres+asyncpg://"):

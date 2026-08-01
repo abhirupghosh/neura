@@ -532,6 +532,7 @@ async function main(): Promise<void> {
       `SELECT EXISTS (
          SELECT 1 FROM information_schema.columns
          WHERE table_name = 'design_tokens' AND column_name = 'status'
+           AND table_schema IN ('design_system', 'public')
        ) AS exists`,
     );
     const hasStatus = statusProbe.rows[0]?.exists === true;
