@@ -29,6 +29,7 @@ jobs:
         if: github.event.action != 'closed'
         env:
           HOOKDECK_API_KEY: ${{ secrets.HOOKDECK_API_KEY }}
+          HOOKDECK_SOURCE_NAME: ${{ vars.HOOKDECK_SOURCE_NAME || 'github' }}
           RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
           RAILWAY_PROJECT_ID: ${{ secrets.RAILWAY_PROJECT_ID }}
         run: python3 scripts/hookdeck_preview_connection.py upsert --pr "${{ github.event.pull_request.number }}"
@@ -37,4 +38,5 @@ jobs:
         if: github.event.action == 'closed'
         env:
           HOOKDECK_API_KEY: ${{ secrets.HOOKDECK_API_KEY }}
+          HOOKDECK_SOURCE_NAME: ${{ vars.HOOKDECK_SOURCE_NAME || 'github' }}
         run: python3 scripts/hookdeck_preview_connection.py delete --pr "${{ github.event.pull_request.number }}"
