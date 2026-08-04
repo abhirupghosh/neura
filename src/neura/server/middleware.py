@@ -20,6 +20,7 @@ from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 
 from neura.db.tenant_context import DEFAULT_TENANT_ID
+from neura.server.hookdeck import request_hookdeck_signatures, verify_hookdeck_signature
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,10 @@ def _parse_cidrs(cidrs: list[str]) -> list[ipaddress.IPv4Network | ipaddress.IPv
 
 
 GITHUB_NETWORKS = _parse_cidrs(GITHUB_WEBHOOK_CIDRS)
+
+
+class _InvalidHookdeckSignatureError(Exception):
+    """A Hookdeck signature header was present but did not verify."""
 
 
 def _is_global_ip(value: str) -> bool:
@@ -75,10 +80,11 @@ class IPAllowlistMiddleware(BaseHTTPMiddleware):
     If *allowed_ips* is empty, falls through to HMAC verification only.
     """
 
-    def __init__(self, app, allowed_ips: str = "") -> None:  # noqa: ANN001
+    def __init__(self, app, allowed_ips: str = "", hookdeck_secret: str = "") -> None:  # noqa: ANN001
         super().__init__(app)
         custom = [c.strip() for c in allowed_ips.split(",") if c.strip()]
         self.networks = GITHUB_NETWORKS + _parse_cidrs(custom)
+        self.hookdeck_secret = hookdeck_secret
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         # Only apply IP allowlist to GitHub webhooks
@@ -99,6 +105,18 @@ class IPAllowlistMiddleware(BaseHTTPMiddleware):
             and request.headers.get("x-forwarded-by") == "neura-webhook-fanout"
         ):
             return await call_next(request)
+
+        # Hookdeck deliveries arrive from Hookdeck's IPs, not GitHub's. A
+        # valid gateway signature over the raw body is a stronger check than
+        # source IP, so it bypasses the allowlist; an invalid signature falls
+        # through to the normal IP check (and the HMAC gate downstream).
+        if self.hookdeck_secret:
+            sig, sig2 = request_hookdeck_signatures(request)
+            if sig or sig2:
+                body = await request.body()
+                if verify_hookdeck_signature(self.hookdeck_secret, body, sig, sig2):
+                    request.state.hookdeck_verified = True
+                    return await call_next(request)
 
         try:
             addr = ipaddress.ip_address(client_ip)
@@ -167,10 +185,34 @@ class HMACMiddleware(BaseHTTPMiddleware):
         app,  # noqa: ANN001
         secret: str | None = None,
         linear_secret: str | None = None,
+        hookdeck_secret: str = "",
     ) -> None:
         super().__init__(app)
         self.github_secret = secret
         self.linear_secret = linear_secret
+        self.hookdeck_secret = hookdeck_secret
+
+    async def _resolve_hookdeck_verified(self, request: Request) -> bool:
+        """Verify the Hookdeck gateway signature, rejecting invalid ones.
+
+        Returns True when the delivery is gateway-verified (either upstream
+        by IPAllowlistMiddleware via ``request.state.hookdeck_verified`` or
+        here), False when no gateway signature is present or the feature is
+        off. Raises nothing — an *invalid* signature is surfaced by the
+        caller as a 401.
+        """
+        if getattr(request.state, "hookdeck_verified", False):
+            return True
+        if not self.hookdeck_secret:
+            return False
+        sig, sig2 = request_hookdeck_signatures(request)
+        if not (sig or sig2):
+            return False
+        body = await request.body()
+        if not verify_hookdeck_signature(self.hookdeck_secret, body, sig, sig2):
+            raise _InvalidHookdeckSignatureError
+        request.state.hookdeck_verified = True
+        return True
 
     def _get_signature_info(self, request: Request) -> tuple[str | None, str | None, bool]:
         """Return (secret, signature_header, use_sha256_prefix) for the webhook provider.
@@ -206,6 +248,16 @@ class HMACMiddleware(BaseHTTPMiddleware):
         if not request.url.path.startswith("/webhook/"):
             return await call_next(request)
 
+        # A Hookdeck gateway signature, when configured and present, must be
+        # valid — and then acts as the trust root for deliveries whose
+        # original provider signature we cannot re-verify locally (preview
+        # envs lack the DB-stored GitHub App secret).
+        try:
+            hookdeck_verified = await self._resolve_hookdeck_verified(request)
+        except _InvalidHookdeckSignatureError:
+            logger.warning("Hookdeck signature mismatch on %s", request.url.path)
+            return Response(content="Invalid gateway signature", status_code=401)
+
         secret, signature_header, use_prefix = self._get_signature_info(request)
 
         # DB-stored GitHub App secret wins over env-var bootstrap when the manifest
@@ -218,9 +270,14 @@ class HMACMiddleware(BaseHTTPMiddleware):
 
         # No secret configured for this provider — skip verification
         if not secret:
+            if hookdeck_verified:
+                request.state.hmac_verified = True
             return await call_next(request)
 
         if not signature_header:
+            if hookdeck_verified:
+                request.state.hmac_verified = True
+                return await call_next(request)
             return Response(content="Missing signature", status_code=401)
 
         body = await request.body()
@@ -235,6 +292,14 @@ class HMACMiddleware(BaseHTTPMiddleware):
         expected = f"sha256={hex_digest}" if use_prefix else hex_digest
 
         if not hmac.compare_digest(expected, signature_header):
+            if hookdeck_verified:
+                logger.info(
+                    "Hookdeck trust root used for %s (provider signature "
+                    "did not match the locally-known secret)",
+                    request.url.path,
+                )
+                request.state.hmac_verified = True
+                return await call_next(request)
             logger.warning("HMAC signature mismatch on %s", request.url.path)
             return Response(content="Invalid signature", status_code=401)
 

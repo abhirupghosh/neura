@@ -355,9 +355,14 @@ def create_app() -> FastAPI:
         HMACMiddleware,
         secret=settings.GITHUB_WEBHOOK_SECRET,
         linear_secret=settings.LINEAR_WEBHOOK_SECRET or None,
+        hookdeck_secret=settings.HOOKDECK_SIGNATURE_SECRET,
     )
     application.add_middleware(RateLimitMiddleware, max_requests=60, window_seconds=60)
-    application.add_middleware(IPAllowlistMiddleware, allowed_ips=settings.ALLOWED_IPS)
+    application.add_middleware(
+        IPAllowlistMiddleware,
+        allowed_ips=settings.ALLOWED_IPS,
+        hookdeck_secret=settings.HOOKDECK_SIGNATURE_SECRET,
+    )
     application.add_middleware(TenantContextMiddleware)
 
     application.include_router(webhook_router)
