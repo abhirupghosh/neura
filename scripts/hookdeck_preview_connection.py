@@ -3,7 +3,11 @@
 Project 028 phase 1: when a PR opens, fan GitHub webhook traffic out to
 the PR's Railway preview environment by upserting a Hookdeck connection
 (`gh-preview-pr-<N>`) from the shared `github` source to the preview's
-`/webhook/github` endpoint; delete it when the PR closes.
+`/webhook/github` endpoint; delete it when the PR closes. Before wiring
+the connection, `OUTBOUND_DRY_RUN=true` is enforced on the preview's
+neura-api/neura-worker services (previews inherit prod credentials, so
+without it a preview receiving real events would perform real
+writebacks).
 
 Runs from GitHub Actions (`.github/workflows/preview-webhooks.yml`) on
 the runner's stock python3 — stdlib only, no dependencies.
@@ -50,6 +54,14 @@ PREVIEW_GITHUB_EVENTS = [
 # Railway preview environments take a couple of minutes to provision.
 ENV_DISCOVERY_ATTEMPTS = 20
 ENV_DISCOVERY_DELAY_S = 30
+
+# Safety: previews replicate prod variables (Infisical sync), so without this
+# flag a preview receiving real events would perform real writebacks (PR
+# comments, Slack posts). Enforced on these services BEFORE the Hookdeck
+# connection is created; failure aborts the run rather than wiring an unsafe
+# preview.
+PREVIEW_ENV_VARS = {"OUTBOUND_DRY_RUN": "true"}
+PREVIEW_VAR_SERVICES = ("neura-api", "neura-worker")
 
 
 def _request(
@@ -115,7 +127,7 @@ def _find_preview_environment(project_id: str, pr_number: int) -> dict | None:
     return None
 
 
-def _resolve_preview_domain(project_id: str, environment_id: str, service_name: str) -> str | None:
+def _project_service_ids(project_id: str) -> dict[str, str]:
     data = _railway(
         """
         query($projectId: String!) {
@@ -126,14 +138,12 @@ def _resolve_preview_domain(project_id: str, environment_id: str, service_name: 
         """,
         {"projectId": project_id},
     )
-    service_id = None
-    for edge in data["project"]["services"]["edges"]:
-        if edge["node"]["name"] == service_name:
-            service_id = edge["node"]["id"]
-            break
-    if service_id is None:
-        raise SystemExit(f"Railway service {service_name!r} not found in project")
+    return {
+        edge["node"]["name"]: edge["node"]["id"] for edge in data["project"]["services"]["edges"]
+    }
 
+
+def _resolve_preview_domain(project_id: str, environment_id: str, service_id: str) -> str | None:
     data = _railway(
         """
         query($projectId: String!, $environmentId: String!, $serviceId: String!) {
@@ -159,22 +169,81 @@ def _resolve_preview_domain(project_id: str, environment_id: str, service_name: 
     return data["serviceDomainCreate"]["domain"]
 
 
-def _discover_preview_url(pr_number: int) -> str:
+def _discover_preview_url(pr_number: int) -> tuple[str, str, dict[str, str]]:
+    """Return (preview url, environment id, service name -> id map)."""
     project_id = os.environ["RAILWAY_PROJECT_ID"]
     service_name = os.environ.get("RAILWAY_SERVICE_NAME", "neura-api")
+    service_ids = _project_service_ids(project_id)
+    if service_name not in service_ids:
+        raise SystemExit(f"Railway service {service_name!r} not found in project")
     for attempt in range(1, ENV_DISCOVERY_ATTEMPTS + 1):
         env = _find_preview_environment(project_id, pr_number)
         if env is not None:
-            domain = _resolve_preview_domain(project_id, env["id"], service_name)
+            domain = _resolve_preview_domain(project_id, env["id"], service_ids[service_name])
             if domain:
                 print(f"Preview environment {env['name']!r} -> https://{domain}")
-                return f"https://{domain}"
+                return f"https://{domain}", env["id"], service_ids
         print(
             f"Preview environment for pr-{pr_number} not ready "
             f"(attempt {attempt}/{ENV_DISCOVERY_ATTEMPTS}); retrying in {ENV_DISCOVERY_DELAY_S}s"
         )
         time.sleep(ENV_DISCOVERY_DELAY_S)
     raise SystemExit(f"No Railway preview environment found for pr-{pr_number}")
+
+
+def _ensure_preview_dry_run(
+    project_id: str, environment_id: str, service_ids: dict[str, str]
+) -> None:
+    """Set the preview-safety variables, redeploying services whose values changed."""
+    for service_name in PREVIEW_VAR_SERVICES:
+        service_id = service_ids.get(service_name)
+        if service_id is None:
+            print(f"Service {service_name!r} not found — skipping its dry-run variable")
+            continue
+        current = _railway(
+            """
+            query($projectId: String!, $environmentId: String!, $serviceId: String!) {
+              variables(projectId: $projectId, environmentId: $environmentId, serviceId: $serviceId)
+            }
+            """,
+            {
+                "projectId": project_id,
+                "environmentId": environment_id,
+                "serviceId": service_id,
+            },
+        )["variables"]
+        changed = False
+        for name, value in PREVIEW_ENV_VARS.items():
+            if current.get(name) != value:
+                _railway(
+                    """
+                    mutation($input: VariableUpsertInput!) {
+                      variableUpsert(input: $input)
+                    }
+                    """,
+                    {
+                        "input": {
+                            "projectId": project_id,
+                            "environmentId": environment_id,
+                            "serviceId": service_id,
+                            "name": name,
+                            "value": value,
+                        }
+                    },
+                )
+                changed = True
+        if changed:
+            _railway(
+                """
+                mutation($environmentId: String!, $serviceId: String!) {
+                  serviceInstanceRedeploy(environmentId: $environmentId, serviceId: $serviceId)
+                }
+                """,
+                {"environmentId": environment_id, "serviceId": service_id},
+            )
+            print(f"Set {', '.join(PREVIEW_ENV_VARS)} on {service_name} and redeployed")
+        else:
+            print(f"Dry-run variables already set on {service_name}")
 
 
 def _connection_name(pr_number: int) -> str:
@@ -201,7 +270,10 @@ def _find_connection(name: str, source_id: str) -> dict | None:
 
 
 def upsert(pr_number: int) -> None:
-    preview_url = _discover_preview_url(pr_number)
+    preview_url, environment_id, service_ids = _discover_preview_url(pr_number)
+    # Safety gate first: never point events at a preview that could act on
+    # the world. A failure here aborts before the connection exists.
+    _ensure_preview_dry_run(os.environ["RAILWAY_PROJECT_ID"], environment_id, service_ids)
     destination_url = f"{preview_url}/webhook/github"
     source = _find_source(os.environ.get("HOOKDECK_SOURCE_NAME", "github"))
     name = _connection_name(pr_number)

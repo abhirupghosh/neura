@@ -109,11 +109,13 @@ GitHub App ──► Hookdeck source `github` (https://hkdk.events/<source_id>)
 
 A preview receives **real production events** and must not act on the world:
 
-- Set `OUTBOUND_DRY_RUN=true` on preview `neura-api`/`neura-worker` services
-  (Railway environment-scoped variable, like `NEURA_SKIP_DB_LIFESPAN` in the
-  preview runbook). Guarded paths log `outbound.dry_run` instead of sending:
-  PR-companion GitHub/Linear writebacks and the Slack merge-ready
-  notification. The log lines double as assertable E2E output.
+- `OUTBOUND_DRY_RUN=true` is **enforced automatically** by the upsert script:
+  before creating the Hookdeck connection it upserts the variable on the
+  preview's `neura-api`/`neura-worker` services via Railway GraphQL and
+  redeploys them if the value changed; a failure aborts the run before any
+  events can route to the preview. Guarded paths log `outbound.dry_run`
+  instead of sending: PR-companion GitHub/Linear writebacks and the Slack
+  merge-ready notification. The log lines double as assertable E2E output.
 - **Never let previews hold `SLACK_APP_TOKEN`.** A preview running Socket
   Mode would steal production Slack events (Slack round-robins across socket
   connections). Withhold outbound write credentials from preview
