@@ -74,6 +74,10 @@ def _request(
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(url, data=data, method=method)
     req.add_header("Content-Type", "application/json")
+    req.add_header("Accept", "application/json")
+    # Cloudflare in front of api.hookdeck.com rejects urllib's default
+    # Python-urllib/3.x agent from CI runners (403, error code 1010).
+    req.add_header("User-Agent", "neura-preview-webhooks/1.0")
     for key, value in (headers or {}).items():
         req.add_header(key, value)
     try:

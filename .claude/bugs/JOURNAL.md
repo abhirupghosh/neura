@@ -27,6 +27,17 @@ This file is a local cache. The source of truth is on Linear (bug entries are ad
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-003: Cloudflare 1010 blocked Hookdeck API calls from CI (Python-urllib User-Agent)
+- **Date**: 2026-08-04
+- **Commit**: 65cd076f (PR #307)
+- **File(s)**: `scripts/hookdeck_preview_connection.py`, `.github/workflows/preview-webhooks.yml`
+- **Root cause**: Cloudflare bot protection in front of `api.hookdeck.com` rejects requests carrying urllib's default `Python-urllib/3.x` User-Agent when they originate from GitHub Actions runner IPs (`HTTP 403`, Cloudflare error code 1010). Local testing with curl (normal UA, residential IP) passed, masking the failure until the first real CI run — PR #306's `closed` event.
+- **Fix**: Send explicit `User-Agent: neura-preview-webhooks/1.0` and `Accept: application/json` headers on every request in the script; add a `workflow_dispatch` trigger so the lifecycle can be re-run from the Actions UI after such failures.
+- **Lesson**: A stdlib-`urllib` script that passes local testing is NOT validated for CI — Cloudflare-fronted APIs commonly block the default Python UA from datacenter IPs. Always set an explicit User-Agent in scripts that call third-party APIs, and treat the first CI execution against the real API as a required validation step, not a formality.
+- **Triggered by**: self-discovered — post-merge verification of the PR #306 workflow run (`gh run view` on the failed `closed` event).
+- **Tags**: ci, github-actions, cloudflare, urllib, user-agent, webhooks, hookdeck
+- **Linear**: none (project 028 has no ticket; spec is source of truth)
+
 ### BUG-002: Database views proxy requests returned 401
 - **Date**: 2026-06-04
 - **Commit**: 582180e
