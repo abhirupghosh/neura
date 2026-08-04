@@ -1,0 +1,40 @@
+name: Preview webhooks (Hookdeck)
+
+# Project 028 phase 1: fan GitHub webhook traffic out to the PR's Railway
+# preview environment via a per-PR Hookdeck connection. The script exits
+# green when HOOKDECK_API_KEY / RAILWAY_* secrets are absent, so this
+# workflow is inert until the Hookdeck account is provisioned.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, closed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-webhooks-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  hookdeck-connection:
+    runs-on: ubuntu-latest
+    # Fork PRs don't get Railway previews and must not see repo secrets.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Upsert Hookdeck preview connection
+        if: github.event.action != 'closed'
+        env:
+          HOOKDECK_API_KEY: ${{ secrets.HOOKDECK_API_KEY }}
+          RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
+          RAILWAY_PROJECT_ID: ${{ secrets.RAILWAY_PROJECT_ID }}
+        run: python3 scripts/hookdeck_preview_connection.py upsert --pr "${{ github.event.pull_request.number }}"
+
+      - name: Delete Hookdeck preview connection
+        if: github.event.action == 'closed'
+        env:
+          HOOKDECK_API_KEY: ${{ secrets.HOOKDECK_API_KEY }}
+        run: python3 scripts/hookdeck_preview_connection.py delete --pr "${{ github.event.pull_request.number }}"

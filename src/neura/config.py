@@ -352,6 +352,10 @@ class Settings(BaseSettings):
     BACKEND_PORT: int = 7892  # Backend API port (overridden per agent slot)
     ALLOWED_IPS: str = ""  # Comma-separated CIDRs; empty = allow all (rely on HMAC)
 
+    # Hookdeck event gateway (project 028)
+    HOOKDECK_SIGNATURE_SECRET: str = ""  # Verify x-hookdeck-signature; empty = disabled
+    OUTBOUND_DRY_RUN: bool = False  # Log instead of send for outbound side effects (previews)
+
     # API Authentication
     API_AUTH_TOKEN: str = ""  # Bearer token for /api/ routes; empty = auth disabled
 

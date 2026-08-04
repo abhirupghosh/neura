@@ -78,6 +78,20 @@ async def _safe_enqueue_ingest_event(
 
     if ctx is None:
         return
+
+    from neura.config import get_settings
+
+    if get_settings().OUTBOUND_DRY_RUN:
+        logger.info(
+            "outbound.dry_run",
+            extra={
+                "suppressed": "pr_companion_writebacks",
+                "source": event.source,
+                "event_type": event.event_type,
+            },
+        )
+        return
+
     try:
         from neura.server.pr_companion_linear_writeback import (
             process_pr_companion_linear_writeback,
@@ -243,16 +257,25 @@ async def github_webhook(
 
                 slack_client = getattr(ctx, "slack_client", None)
                 if slack_client is not None:
-                    from neura.server.pr_merge_notifications import (
-                        maybe_notify_greptile_merge_ready,
-                    )
+                    if settings.OUTBOUND_DRY_RUN:
+                        logger.info(
+                            "outbound.dry_run",
+                            extra={
+                                "suppressed": "slack_merge_ready_notification",
+                                "event_type": x_github_event,
+                            },
+                        )
+                    else:
+                        from neura.server.pr_merge_notifications import (
+                            maybe_notify_greptile_merge_ready,
+                        )
 
-                    background_tasks.add_task(
-                        maybe_notify_greptile_merge_ready,
-                        event_type=x_github_event,
-                        payload=payload,
-                        slack_client=slack_client,
-                    )
+                        background_tasks.add_task(
+                            maybe_notify_greptile_merge_ready,
+                            event_type=x_github_event,
+                            payload=payload,
+                            slack_client=slack_client,
+                        )
 
     # TODO: enqueue event for async processing via arq job queue
     return {"status": "accepted", "event_type": event.event_type, "action": event.action}
