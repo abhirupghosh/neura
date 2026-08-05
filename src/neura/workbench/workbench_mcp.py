@@ -505,7 +505,7 @@ def _build_mcp() -> FastMCP:
         if claim_token is not None:
             async with pool.acquire() as conn:
                 row = await conn.fetchrow(
-                    "SELECT linear_issue_id, claimed_by_user_id, released_at "
+                    "SELECT ticket_id, claimed_by_user_id, released_at "
                     "FROM agent_orchestrator.ticket_claim "
                     "WHERE claim_token = $1::uuid",
                     claim_token,
@@ -516,7 +516,7 @@ def _build_mcp() -> FastMCP:
                     code="claim:not_found",
                     message=f"No claim with token={claim_token}.",
                 )
-            if row["linear_issue_id"] != linear_issue_id:
+            if row["ticket_id"] != linear_issue_id:
                 raise MCPToolError(
                     category="client",
                     code="claim:issue_mismatch",

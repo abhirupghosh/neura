@@ -188,9 +188,10 @@ def _resolve_workspace_token() -> str | None:
 
 async def post_claim_comment(
     *,
-    linear_issue_id: str,
+    linear_issue_id: str | None = None,
     body_md: str,
     user_id: str | None = None,
+    ticket_id: str | None = None,
 ) -> CommentResult:
     """Post one Linear comment on ``linear_issue_id``.
 
@@ -209,6 +210,9 @@ async def post_claim_comment(
             triggered the underlying tool call. The Linear write itself
             is always authenticated by the org-wide ``LINEAR_API_KEY``.
     """
+    linear_issue_id = linear_issue_id or ticket_id
+    if not linear_issue_id:
+        return CommentResult(status="failed", reason="missing_ticket_id")
     access_token = _resolve_workspace_token()
     if access_token is None:
         logger.info(

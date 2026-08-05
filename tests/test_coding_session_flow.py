@@ -94,13 +94,66 @@ class TestMatches:
         assert flow.matches(event) is False
 
 
+
+
+    def test_matches_github_issues_with_label(self) -> None:
+        flow = CodingSessionFlow(
+            settings=_settings(
+                CODING_HARNESS_ENABLED=True,
+                CODING_AGENT_TRIGGER_LABEL="neura-code",
+            )
+        )
+        event = NormalizedEvent(
+            source="github",
+            event_type="issues",
+            action="labeled",
+            repo_owner="abhirupghosh",
+            repo_name="neura",
+            issue_id="42",
+            payload={
+                "issue": {
+                    "number": 42,
+                    "title": "Fix me",
+                    "body": "details",
+                    "labels": [{"name": "neura-code"}],
+                    "html_url": "https://github.com/abhirupghosh/neura/issues/42",
+                },
+                "label": {"name": "neura-code"},
+            },
+        )
+        assert flow.matches(event) is True
+
+    def test_no_match_github_pr_shaped_issue(self) -> None:
+        flow = CodingSessionFlow(
+            settings=_settings(
+                CODING_HARNESS_ENABLED=True,
+                CODING_AGENT_TRIGGER_LABEL="neura-code",
+            )
+        )
+        event = NormalizedEvent(
+            source="github",
+            event_type="issues",
+            action="labeled",
+            repo_owner="abhirupghosh",
+            repo_name="neura",
+            payload={
+                "issue": {
+                    "number": 9,
+                    "pull_request": {"url": "https://api.github.com/..."},
+                    "labels": [{"name": "neura-code"}],
+                }
+            },
+        )
+        assert flow.matches(event) is False
+
+
 class TestExecute:
     @pytest.fixture
     def repo(self) -> AsyncMock:
         repo = AsyncMock()
         repo.create_session = AsyncMock(return_value={"id": "cs-123"})
         # No prior session for the issue → dedup does not short-circuit.
-        repo.get_by_linear_issue = AsyncMock(return_value=None)
+        repo.get_by_ticket = AsyncMock(return_value=None)
         return repo
 
     @pytest.fixture
@@ -131,7 +184,7 @@ class TestExecute:
         assert kwargs["trigger_source"] == "linear"
         assert kwargs["status"] == "pending"
         assert kwargs["repo_full_name"] == "abhirupghosh/neura"
-        assert kwargs["linear_issue_id"] == "NEU-1"
+        assert kwargs["ticket_id"] == "NEU-1"
         assert "Add a widget" in kwargs["model_config"]["prompt"]
         assert kwargs["model_config"]["issue_url"] == "https://linear.app/x/NEU-1"
 
@@ -158,7 +211,7 @@ class TestExecute:
     async def test_execute_fails_when_create_returns_no_id(self, queue: AsyncMock) -> None:
         repo = AsyncMock()
         repo.create_session = AsyncMock(return_value={})
-        repo.get_by_linear_issue = AsyncMock(return_value=None)
+        repo.get_by_ticket = AsyncMock(return_value=None)
         flow = CodingSessionFlow(settings=_settings())
         event = _issue_event(id="NEU-1", assignee={"id": "agent-linear-id"})
         result = await flow.execute(event, {"code_session_repo": repo, "queue_manager": queue})
@@ -170,7 +223,7 @@ class TestExecute:
         self, repo: AsyncMock, queue: AsyncMock
     ) -> None:
         # An in-flight session for the same issue → skip re-dispatch entirely.
-        repo.get_by_linear_issue = AsyncMock(return_value={"id": "cs-old", "status": "running"})
+        repo.get_by_ticket = AsyncMock(return_value={"id": "cs-old", "status": "running"})
         flow = CodingSessionFlow(settings=_settings())
         event = _issue_event(id="NEU-1", assignee={"id": "agent-linear-id"})
         result = await flow.execute(event, {"code_session_repo": repo, "queue_manager": queue})
@@ -183,13 +236,51 @@ class TestExecute:
         self, repo: AsyncMock, queue: AsyncMock
     ) -> None:
         # A released/failed prior session must NOT block a fresh dispatch.
-        repo.get_by_linear_issue = AsyncMock(return_value={"id": "cs-old", "status": "released"})
+        repo.get_by_ticket = AsyncMock(return_value={"id": "cs-old", "status": "released"})
         flow = CodingSessionFlow(settings=_settings())
         event = _issue_event(id="NEU-1", assignee={"id": "agent-linear-id"})
         result = await flow.execute(event, {"code_session_repo": repo, "queue_manager": queue})
         assert result.success is True
         repo.create_session.assert_awaited_once()
         queue.enqueue_job.assert_awaited_once()
+
+
+
+    async def test_execute_github_stores_canonical_ticket_id(
+        self, repo: AsyncMock, queue: AsyncMock
+    ) -> None:
+        flow = CodingSessionFlow(
+            settings=_settings(
+                CODING_HARNESS_ENABLED=True,
+                CODING_AGENT_TRIGGER_LABEL="neura-code",
+            )
+        )
+        event = NormalizedEvent(
+            source="github",
+            event_type="issues",
+            action="labeled",
+            repo_owner="abhirupghosh",
+            repo_name="neura",
+            sender="octocat",
+            issue_id="42",
+            payload={
+                "issue": {
+                    "number": 42,
+                    "title": "Fix me",
+                    "body": "details",
+                    "labels": [{"name": "neura-code"}],
+                    "html_url": "https://github.com/abhirupghosh/neura/issues/42",
+                }
+            },
+        )
+        result = await flow.execute(
+            event, {"code_session_repo": repo, "queue_manager": queue}
+        )
+        assert result.success is True
+        kwargs = repo.create_session.await_args.kwargs
+        assert kwargs["ticket_id"] == "abhirupghosh/neura#42"
+        assert kwargs["trigger_source"] == "github"
+        assert kwargs["repo_full_name"] == "abhirupghosh/neura"
 
 
 class TestProperties:
@@ -235,7 +326,7 @@ class TestRepoSelection:
     def repo(self) -> AsyncMock:
         r = AsyncMock()
         r.create_session = AsyncMock(return_value={"id": "cs-1"})
-        r.get_by_linear_issue = AsyncMock(return_value=None)
+        r.get_by_ticket = AsyncMock(return_value=None)
         return r
 
     @pytest.fixture

@@ -43,7 +43,7 @@ TERMINAL_STATES = frozenset({"completed", "canceled"})
 
 async def on_workflow_state_transition(
     *,
-    linear_issue_id: str,
+    ticket_id: str,
     new_state_type: str,
     old_state_type: str | None = None,
     pool: asyncpg.Pool | None = None,
@@ -55,7 +55,7 @@ async def on_workflow_state_transition(
     pool unavailable, release-on-already-released).
 
     Args:
-        linear_issue_id: The Linear issue id whose state changed.
+        ticket_id: The Linear issue id whose state changed.
         new_state_type: The new ``state.type`` (e.g. ``started``,
             ``completed``, ``canceled``).
         old_state_type: Optional previous state. Not used for the
@@ -75,7 +75,7 @@ async def on_workflow_state_transition(
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "workflow_hook.pool_resolution_failed",
-                linear_issue_id=linear_issue_id,
+                ticket_id=ticket_id,
                 error=f"{type(exc).__name__}: {exc}",
             )
             return False
@@ -84,18 +84,18 @@ async def on_workflow_state_transition(
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "workflow_hook.pool_unavailable",
-                linear_issue_id=linear_issue_id,
+                ticket_id=ticket_id,
                 error=f"{type(exc).__name__}: {exc}",
             )
             return False
 
     claim_repo = TicketClaimRepository(pool)
     try:
-        active = await claim_repo.get_active_for_issue(linear_issue_id)
+        active = await claim_repo.get_active_for_issue(ticket_id)
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "workflow_hook.claim_lookup_failed",
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             error=f"{type(exc).__name__}: {exc}",
         )
         return False
@@ -103,7 +103,7 @@ async def on_workflow_state_transition(
     if active is None:
         logger.debug(
             "workflow_hook.no_active_claim",
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             new_state_type=new_state_type,
         )
         return False
@@ -113,7 +113,7 @@ async def on_workflow_state_transition(
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "workflow_hook.release_failed",
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             claim_token=active.claim_token,
             error=f"{type(exc).__name__}: {exc}",
         )
@@ -126,7 +126,7 @@ async def on_workflow_state_transition(
 
     logger.info(
         "workflow_hook.released",
-        linear_issue_id=linear_issue_id,
+        ticket_id=ticket_id,
         claim_token=active.claim_token,
         old_state_type=old_state_type,
         new_state_type=new_state_type,

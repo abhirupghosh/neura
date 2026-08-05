@@ -102,7 +102,7 @@ class TestTokenResolution:
     async def test_missing_api_key_skips(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_api_key(monkeypatch, key=None)
         result = await post_claim_comment(
-            linear_issue_id="NEU-1",
+            ticket_id="NEU-1",
             body_md="hi",
             user_id="u-1",
         )
@@ -133,7 +133,7 @@ class TestPostComment:
             )
         )
         result = await post_claim_comment(
-            linear_issue_id="NEU-42",
+            ticket_id="NEU-42",
             body_md="**Agent**: claim",
             user_id="u-1",
         )
@@ -151,7 +151,7 @@ class TestPostComment:
             return_value=httpx.Response(200, json={"errors": [{"message": "issue not found"}]})
         )
         result = await post_claim_comment(
-            linear_issue_id="NEU-X",
+            ticket_id="NEU-X",
             body_md="body",
             user_id="u-1",
         )
@@ -165,7 +165,7 @@ class TestPostComment:
             return_value=httpx.Response(401, text="bad token")
         )
         result = await post_claim_comment(
-            linear_issue_id="NEU-X",
+            ticket_id="NEU-X",
             body_md="body",
             user_id="u-1",
         )
@@ -185,7 +185,7 @@ class TestPostComment:
             _no_id,
         )
         result = await post_claim_comment(
-            linear_issue_id="NEU-X",
+            ticket_id="NEU-X",
             body_md="body",
             user_id="u-1",
         )
@@ -206,7 +206,7 @@ class TestPostComment:
             _boom,
         )
         result = await post_claim_comment(
-            linear_issue_id="NEU-X",
+            ticket_id="NEU-X",
             body_md="body",
             user_id="u-1",
         )

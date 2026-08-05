@@ -69,7 +69,9 @@ def _issue_event(action: str = "update", **payload: Any) -> NormalizedEvent:
 def repo() -> AsyncMock:
     repo = AsyncMock()
     repo.create_session = AsyncMock(return_value={"id": "cs-123"})
-    repo.get_by_linear_issue = AsyncMock(return_value=None)  # no in-flight session
+    # Phase C: dedup uses get_by_ticket (get_by_linear_issue remains as alias).
+    repo.get_by_ticket = AsyncMock(return_value=None)
+    repo.get_by_linear_issue = AsyncMock(return_value=None)
     return repo
 
 
@@ -100,7 +102,7 @@ class TestDispatch:
         kwargs = repo.create_session.await_args.kwargs
         assert kwargs["trigger_source"] == "linear"
         assert kwargs["status"] == "pending"
-        assert kwargs["linear_issue_id"] == "NEU-1"
+        assert kwargs["ticket_id"] == "NEU-1"
         queue.enqueue_job.assert_awaited_once_with(
             "process_coding_session", code_session_id="cs-123"
         )

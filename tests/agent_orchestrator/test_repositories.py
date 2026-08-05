@@ -53,7 +53,7 @@ class TestTicketClaimRepository:
         repo = TicketClaimRepository(pg_pool)
         user_id = _new_uuid()
         claim = await repo.claim("NEURA-100", user_id)
-        assert claim.linear_issue_id == "NEURA-100"
+        assert claim.ticket_id == "NEURA-100"
         assert claim.claimed_by_user_id == user_id
         assert claim.released_at is None
         assert claim.claim_ttl_seconds == 1800
@@ -70,7 +70,7 @@ class TestTicketClaimRepository:
         with pytest.raises(ClaimConflictError) as excinfo:
             await repo.claim("NEURA-101", second_user)
         err = excinfo.value
-        assert err.linear_issue_id == "NEURA-101"
+        assert err.ticket_id == "NEURA-101"
         assert err.claim_token == first.claim_token
         assert err.claimed_by_user_id == first_user
 
@@ -235,14 +235,14 @@ class TestTicketProgressRepository:
         progress_repo = TicketProgressRepository(pg_pool)
         agent = _new_uuid()
         first = await progress_repo.append(
-            linear_issue_id="NEURA-300",
+            ticket_id="NEURA-300",
             agent_user_id=agent,
             summary="Started exploring",
             details=None,
         )
         await asyncio.sleep(0.01)
         second = await progress_repo.append(
-            linear_issue_id="NEURA-300",
+            ticket_id="NEURA-300",
             agent_user_id=agent,
             summary="Found the bug",
             details="It was a typo in line 42",
@@ -257,7 +257,7 @@ class TestTicketProgressRepository:
         """Progress can be posted on a released ticket (claim_token=None)."""
         progress_repo = TicketProgressRepository(pg_pool)
         row = await progress_repo.append(
-            linear_issue_id="NEURA-301",
+            ticket_id="NEURA-301",
             agent_user_id=_new_uuid(),
             summary="Final summary on release",
             claim_token=None,
@@ -269,13 +269,13 @@ class TestTicketProgressRepository:
         assert await progress_repo.latest_for_issue("NEURA-999") is None
         agent = _new_uuid()
         await progress_repo.append(
-            linear_issue_id="NEURA-302",
+            ticket_id="NEURA-302",
             agent_user_id=agent,
             summary="first",
         )
         await asyncio.sleep(0.01)
         second = await progress_repo.append(
-            linear_issue_id="NEURA-302",
+            ticket_id="NEURA-302",
             agent_user_id=agent,
             summary="second",
         )
@@ -287,7 +287,7 @@ class TestTicketProgressRepository:
         """NEU-4: callers that already know the mirror state can stamp it inline."""
         progress_repo = TicketProgressRepository(pg_pool)
         row = await progress_repo.append(
-            linear_issue_id="NEURA-310",
+            ticket_id="NEURA-310",
             agent_user_id=_new_uuid(),
             summary="single-shot fan-out",
             slack_thread_ts="1700000000.555",
@@ -306,7 +306,7 @@ class TestTicketProgressRepository:
         """``update_mirror_state`` with NULL kwargs leaves the column untouched."""
         progress_repo = TicketProgressRepository(pg_pool)
         row = await progress_repo.append(
-            linear_issue_id="NEURA-311",
+            ticket_id="NEURA-311",
             agent_user_id=_new_uuid(),
             summary="start",
             mirrored_to_linear=True,
@@ -341,11 +341,11 @@ class TestTicketProgressRepository:
 
         claim_repo = TicketClaimRepository(pg_pool)
         claim = await claim_repo.claim(
-            linear_issue_id="NEURA-312",
+            ticket_id="NEURA-312",
             claimed_by_user_id=_new_uuid(),
         )
         await progress_repo.append(
-            linear_issue_id="NEURA-312",
+            ticket_id="NEURA-312",
             agent_user_id=_new_uuid(),
             summary="parent",
             claim_token=claim.claim_token,
@@ -355,7 +355,7 @@ class TestTicketProgressRepository:
         )
         # Same (issue, claim_token) inside window -> found.
         found = await progress_repo.find_recent_slack_thread(
-            linear_issue_id="NEURA-312",
+            ticket_id="NEURA-312",
             claim_token=claim.claim_token,
             within_seconds=60,
         )
@@ -364,7 +364,7 @@ class TestTicketProgressRepository:
 
         # Different claim_token -> not found.
         miss = await progress_repo.find_recent_slack_thread(
-            linear_issue_id="NEURA-312",
+            ticket_id="NEURA-312",
             claim_token=_new_uuid(),
             within_seconds=60,
         )
@@ -373,7 +373,7 @@ class TestTicketProgressRepository:
         # Zero-second window -> not found (row is older than 0s).
         await asyncio.sleep(0.01)
         miss_window = await progress_repo.find_recent_slack_thread(
-            linear_issue_id="NEURA-312",
+            ticket_id="NEURA-312",
             claim_token=claim.claim_token,
             within_seconds=0,
         )
@@ -381,7 +381,7 @@ class TestTicketProgressRepository:
 
         # Free-floating (claim_token=None) lookup is independent.
         await progress_repo.append(
-            linear_issue_id="NEURA-313",
+            ticket_id="NEURA-313",
             agent_user_id=_new_uuid(),
             summary="ff",
             claim_token=None,
@@ -389,7 +389,7 @@ class TestTicketProgressRepository:
             mirrored_to_slack=True,
         )
         ff = await progress_repo.find_recent_slack_thread(
-            linear_issue_id="NEURA-313",
+            ticket_id="NEURA-313",
             claim_token=None,
             within_seconds=60,
         )
@@ -410,7 +410,7 @@ class TestTicketQuestionRepository:
         answerer = _new_uuid()
         created = await questions.create(
             question_id=question_id,
-            linear_issue_id="NEURA-400",
+            ticket_id="NEURA-400",
             asker_user_id=asker,
             prompt="Use shadcn or radix raw?",
             options=[{"value": "shadcn"}, {"value": "radix"}],
@@ -432,7 +432,7 @@ class TestTicketQuestionRepository:
         question_id = _new_uuid()
         await questions.create(
             question_id=question_id,
-            linear_issue_id="NEURA-401",
+            ticket_id="NEURA-401",
             asker_user_id=_new_uuid(),
             prompt="?",
         )
@@ -445,19 +445,19 @@ class TestTicketQuestionRepository:
         asker = _new_uuid()
         open_q = await questions.create(
             question_id=_new_uuid(),
-            linear_issue_id="NEURA-402",
+            ticket_id="NEURA-402",
             asker_user_id=asker,
             prompt="Still open",
         )
         answered_q = await questions.create(
             question_id=_new_uuid(),
-            linear_issue_id="NEURA-402",
+            ticket_id="NEURA-402",
             asker_user_id=asker,
             prompt="Will be answered",
         )
         released_q = await questions.create(
             question_id=_new_uuid(),
-            linear_issue_id="NEURA-402",
+            ticket_id="NEURA-402",
             asker_user_id=asker,
             prompt="Will be released",
         )
@@ -481,7 +481,7 @@ class TestTicketLearningRepository:
         learnings = TicketLearningRepository(pg_pool)
         agent = _new_uuid()
         await learnings.record(
-            linear_issue_id="NEURA-500",
+            ticket_id="NEURA-500",
             agent_user_id=agent,
             kind="gotcha",
             body="redis token expiry path needs await before publish call",
@@ -491,14 +491,14 @@ class TestTicketLearningRepository:
         )
         await asyncio.sleep(0.01)
         await learnings.record(
-            linear_issue_id="NEURA-500",
+            ticket_id="NEURA-500",
             agent_user_id=agent,
             kind="decision",
             body="Picked Postgres over Redis for claim ownership",
             title="Postgres for claims",
             tags=["postgres", "claim"],
         )
-        rows, ranked_by = await learnings.search(linear_issue_id="NEURA-500")
+        rows, ranked_by = await learnings.search(ticket_id="NEURA-500")
         assert ranked_by == "recency"
         assert [r.title for r in rows] == ["Postgres for claims", "Use await before publish"]
 
@@ -506,20 +506,20 @@ class TestTicketLearningRepository:
         learnings = TicketLearningRepository(pg_pool)
         agent = _new_uuid()
         await learnings.record(
-            linear_issue_id="NEURA-501",
+            ticket_id="NEURA-501",
             agent_user_id=agent,
             kind="reference",
             title="Unrelated note",
             body="Long body that mentions postgres only once.",
         )
         await learnings.record(
-            linear_issue_id="NEURA-501",
+            ticket_id="NEURA-501",
             agent_user_id=agent,
             kind="decision",
             title="Postgres choice",
             body="postgres postgres postgres atomic claim guarantee",
         )
-        rows, ranked_by = await learnings.search(query="postgres", linear_issue_id="NEURA-501")
+        rows, ranked_by = await learnings.search(query="postgres", ticket_id="NEURA-501")
         assert ranked_by == "ts_rank"
         # The denser-postgres row should rank first.
         assert rows[0].title == "Postgres choice"
@@ -528,31 +528,31 @@ class TestTicketLearningRepository:
         learnings = TicketLearningRepository(pg_pool)
         agent = _new_uuid()
         await learnings.record(
-            linear_issue_id="NEURA-502",
+            ticket_id="NEURA-502",
             agent_user_id=agent,
             kind="pattern",
             body="A",
             tags=["redis"],
         )
         await learnings.record(
-            linear_issue_id="NEURA-502",
+            ticket_id="NEURA-502",
             agent_user_id=agent,
             kind="pattern",
             body="B",
             tags=["postgres", "ops"],
         )
         await learnings.record(
-            linear_issue_id="NEURA-502",
+            ticket_id="NEURA-502",
             agent_user_id=agent,
             kind="pattern",
             body="C",
             tags=["postgres", "redis", "ops"],
         )
         # tags_any → row 1 (redis), row 3 (redis).
-        any_rows, _ = await learnings.search(linear_issue_id="NEURA-502", tags_any=["redis"])
+        any_rows, _ = await learnings.search(ticket_id="NEURA-502", tags_any=["redis"])
         assert {r.body for r in any_rows} == {"A", "C"}
         # tags_all → only row 3 has both postgres AND redis.
         all_rows, _ = await learnings.search(
-            linear_issue_id="NEURA-502", tags_all=["postgres", "redis"]
+            ticket_id="NEURA-502", tags_all=["postgres", "redis"]
         )
         assert {r.body for r in all_rows} == {"C"}

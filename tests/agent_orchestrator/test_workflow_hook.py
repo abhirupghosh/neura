@@ -36,10 +36,10 @@ class TestTransitions:
     async def test_completed_releases_active_claim(self, pg_pool: asyncpg.Pool) -> None:
         issue = "NEU-WF-completed"
         claim_repo = TicketClaimRepository(pg_pool)
-        await claim_repo.claim(linear_issue_id=issue, claimed_by_user_id=_USER_ID)
+        await claim_repo.claim(ticket_id=issue, claimed_by_user_id=_USER_ID)
 
         released = await on_workflow_state_transition(
-            linear_issue_id=issue,
+            ticket_id=issue,
             new_state_type="completed",
             old_state_type="started",
             pool=pg_pool,
@@ -51,7 +51,7 @@ class TestTransitions:
             row = await conn.fetchrow(
                 "SELECT released_at, released_reason "
                 "FROM agent_orchestrator.ticket_claim "
-                "WHERE linear_issue_id = $1",
+                "WHERE ticket_id = $1",
                 issue,
             )
         assert row is not None
@@ -61,10 +61,10 @@ class TestTransitions:
     async def test_canceled_releases_active_claim(self, pg_pool: asyncpg.Pool) -> None:
         issue = "NEU-WF-canceled"
         claim_repo = TicketClaimRepository(pg_pool)
-        await claim_repo.claim(linear_issue_id=issue, claimed_by_user_id=_USER_ID)
+        await claim_repo.claim(ticket_id=issue, claimed_by_user_id=_USER_ID)
 
         released = await on_workflow_state_transition(
-            linear_issue_id=issue,
+            ticket_id=issue,
             new_state_type="canceled",
             pool=pg_pool,
         )
@@ -73,11 +73,11 @@ class TestTransitions:
     async def test_non_terminal_is_noop(self, pg_pool: asyncpg.Pool) -> None:
         issue = "NEU-WF-noop"
         claim_repo = TicketClaimRepository(pg_pool)
-        await claim_repo.claim(linear_issue_id=issue, claimed_by_user_id=_USER_ID)
+        await claim_repo.claim(ticket_id=issue, claimed_by_user_id=_USER_ID)
 
         for new_state in ("triage", "backlog", "unstarted", "started", "in_review"):
             released = await on_workflow_state_transition(
-                linear_issue_id=issue,
+                ticket_id=issue,
                 new_state_type=new_state,
                 pool=pg_pool,
             )
@@ -90,7 +90,7 @@ class TestTransitions:
 
     async def test_no_active_claim_is_noop(self, pg_pool: asyncpg.Pool) -> None:
         released = await on_workflow_state_transition(
-            linear_issue_id="NEU-WF-nobody",
+            ticket_id="NEU-WF-nobody",
             new_state_type="completed",
             pool=pg_pool,
         )
@@ -99,11 +99,11 @@ class TestTransitions:
     async def test_already_released_is_noop(self, pg_pool: asyncpg.Pool) -> None:
         issue = "NEU-WF-already-released"
         claim_repo = TicketClaimRepository(pg_pool)
-        claim = await claim_repo.claim(linear_issue_id=issue, claimed_by_user_id=_USER_ID)
+        claim = await claim_repo.claim(ticket_id=issue, claimed_by_user_id=_USER_ID)
         await claim_repo.release(claim.claim_token, "manual_release")
 
         released = await on_workflow_state_transition(
-            linear_issue_id=issue,
+            ticket_id=issue,
             new_state_type="completed",
             pool=pg_pool,
         )
@@ -118,7 +118,7 @@ class TestPoolResolution:
         # the explicit-pool path returns the correct sentinel for a
         # missing claim.
         released = await on_workflow_state_transition(
-            linear_issue_id="NEU-WF-pool",
+            ticket_id="NEU-WF-pool",
             new_state_type="completed",
             pool=pg_pool,
         )

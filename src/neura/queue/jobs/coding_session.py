@@ -12,7 +12,7 @@ Lifecycle (status transitions are persisted on the ``code_sessions`` row and
 mirrored to the ticket via orchestrator ``post_progress``):
 
 1. Load the session; bail with a structured no-op if the DB pool / row is absent.
-2. ``claim_ticket(linear_issue_id)`` → persist ``claim_token``, ``status=dispatched``.
+2. ``claim_ticket(ticket_id)`` → persist ``claim_token``, ``status=dispatched``.
 3. ``status=running`` + ``started_at`` + ``post_progress('started')``.
 4. ``run_session(config)`` on the provider.
 5. On success: append events, persist ``branch`` / ``pr_url``, ``post_progress(PR
@@ -132,19 +132,19 @@ def _resolve_provider(ctx: dict[str, Any]) -> Any:
 async def _safe_progress(
     orchestrator: Any,
     claim_token: str | None,
-    linear_issue_id: str | None,
+    ticket_id: str | None,
     summary: str,
     *,
     details: str | None = None,
     evidence_refs: list[dict[str, Any]] | None = None,
 ) -> None:
     """Post progress, swallowing errors so a reporting blip never fails the job."""
-    if not claim_token or not linear_issue_id:
+    if not claim_token or not ticket_id:
         return
     try:
         await orchestrator.record_progress(
             claim_token,
-            linear_issue_id,
+            ticket_id,
             summary,
             details=details,
             evidence_refs=evidence_refs,
@@ -194,7 +194,7 @@ async def process_coding_session(
         )
         return {"status": str(existing_status), "code_session_id": code_session_id, "noop": True}
 
-    linear_issue_id: str | None = session.get("linear_issue_id")
+    ticket_id: str | None = session.get("ticket_id")
     actor_user_id: str = session.get("actor_user_id", "")
     repo_full_name: str = session.get("repo_full_name", "")
     branch: str | None = session.get("branch")
@@ -217,7 +217,7 @@ async def process_coding_session(
     # ------------------------------------------------------------------
     # 1) Claim the ticket (only when there is a ticket to claim).
     # ------------------------------------------------------------------
-    if linear_issue_id and claim_token is None:
+    if ticket_id and claim_token is None:
         from neura.sandbox import OrchestratorClientError
 
         # The reaper releases a claim after heartbeat silence and this job does
@@ -225,17 +225,17 @@ async def process_coding_session(
         # sandbox run (reaper threshold is ~ttl/3 per the orchestrator contract).
         claim_ttl = max(1800, settings.SANDBOX_RUN_TIMEOUT_SECONDS * 3 + 300)
         try:
-            claim_token = await orchestrator.claim_ticket(linear_issue_id, ttl_seconds=claim_ttl)
+            claim_token = await orchestrator.claim_ticket(ticket_id, ttl_seconds=claim_ttl)
         except OrchestratorClientError as exc:
             if exc.code == "claim:conflict" or "conflict" in str(exc).lower():
                 # Another agent already owns the ticket — back off, do not fail.
                 logger.info(
                     "coding_session.worker.claim_conflict",
                     code_session_id=code_session_id,
-                    linear_issue_id=linear_issue_id,
+                    ticket_id=ticket_id,
                 )
                 await repo.append_event(
-                    code_session_id, "session.claim_conflict", {"linear_issue_id": linear_issue_id}
+                    code_session_id, "session.claim_conflict", {"ticket_id": ticket_id}
                 )
                 await repo.set_status(code_session_id, "released", finished_at=_utcnow())
                 return {"status": "claim_conflict", "code_session_id": code_session_id}
@@ -244,7 +244,7 @@ async def process_coding_session(
                 orchestrator,
                 code_session_id,
                 claim_token=None,
-                linear_issue_id=linear_issue_id,
+                ticket_id=ticket_id,
                 error={"stage": "claim", "message": str(exc)},
             )
         except Exception as exc:
@@ -253,7 +253,7 @@ async def process_coding_session(
                 orchestrator,
                 code_session_id,
                 claim_token=None,
-                linear_issue_id=linear_issue_id,
+                ticket_id=ticket_id,
                 error={"stage": "claim", "message": str(exc)},
             )
         await repo.set_status(code_session_id, "dispatched", claim_token=claim_token)
@@ -266,7 +266,7 @@ async def process_coding_session(
     await _safe_progress(
         orchestrator,
         claim_token,
-        linear_issue_id,
+        ticket_id,
         "Coding session started",
         details=f"runtime={runtime} repo={repo_full_name}",
     )
@@ -296,7 +296,7 @@ async def process_coding_session(
             orchestrator,
             code_session_id,
             claim_token=claim_token,
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             error={"stage": "sandbox", "message": str(exc)},
         )
 
@@ -316,7 +316,7 @@ async def process_coding_session(
             orchestrator,
             code_session_id,
             claim_token=claim_token,
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             error={"stage": "runtime", "message": result.error or "sandbox run failed"},
             cost_usd=result.cost_usd,
         )
@@ -340,7 +340,7 @@ async def process_coding_session(
     await _safe_progress(
         orchestrator,
         claim_token,
-        linear_issue_id,
+        ticket_id,
         pr_summary,
         details=result.last_message or result.diff_stat or None,
         evidence_refs=evidence_refs,
@@ -367,7 +367,7 @@ async def _fail(
     code_session_id: str,
     *,
     claim_token: str | None,
-    linear_issue_id: str | None,
+    ticket_id: str | None,
     error: dict[str, Any],
     cost_usd: float | None = None,
 ) -> dict[str, Any]:
@@ -380,7 +380,7 @@ async def _fail(
     await _safe_progress(
         orchestrator,
         claim_token,
-        linear_issue_id,
+        ticket_id,
         "Coding session failed",
         details=f"{error.get('stage', 'unknown')}: {error.get('message', '')}",
     )

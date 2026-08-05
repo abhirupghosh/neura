@@ -174,11 +174,11 @@ class TestInstructionsContract:
 class TestClaimTicket:
     async def test_happy_path(self, mcp: Any, user_a_scope: Any) -> None:
         fn = _get_tool_fn(mcp, "claim_ticket")
-        result = await fn(linear_issue_id="NEU-TEST-1", ttl_seconds=1800)
+        result = await fn(ticket_id="NEU-TEST-1", ttl_seconds=1800)
         assert "error" not in result
         assert "claim_token" in result
         assert result["expires_in_seconds"] == 1800
-        assert result["linear_issue_id"] == "NEU-TEST-1"
+        assert result["ticket_id"] == "NEU-TEST-1"
 
     async def test_conflict_surfaces_active_claim(
         self, mcp: Any, user_a_scope: Any, user_b_scope: Any
@@ -188,7 +188,7 @@ class TestClaimTicket:
         token = mcp_auth.current_scope_var.set(user_a_scope)
         try:
             first = await _get_tool_fn(mcp, "claim_ticket")(
-                linear_issue_id="NEU-TEST-2", ttl_seconds=1800
+                ticket_id="NEU-TEST-2", ttl_seconds=1800
             )
         finally:
             mcp_auth.current_scope_var.reset(token)
@@ -197,7 +197,7 @@ class TestClaimTicket:
         token2 = mcp_auth.current_scope_var.set(user_b_scope)
         try:
             conflict = await _get_tool_fn(mcp, "claim_ticket")(
-                linear_issue_id="NEU-TEST-2", ttl_seconds=1800
+                ticket_id="NEU-TEST-2", ttl_seconds=1800
             )
         finally:
             mcp_auth.current_scope_var.reset(token2)
@@ -207,7 +207,7 @@ class TestClaimTicket:
         assert err["active_claim"]["claimed_by_user_id"] == _USER_A
 
     async def test_shared_token_blocked(self, mcp: Any, shared_scope: Any) -> None:
-        result = await _get_tool_fn(mcp, "claim_ticket")(linear_issue_id="NEU-TEST-shared")
+        result = await _get_tool_fn(mcp, "claim_ticket")(ticket_id="NEU-TEST-shared")
         _assert_error(result, category="client", code="write_requires_user_token")
 
 
@@ -218,7 +218,7 @@ class TestClaimTicket:
 
 class TestReleaseTicket:
     async def test_happy_path(self, mcp: Any, user_a_scope: Any) -> None:
-        claim = await _get_tool_fn(mcp, "claim_ticket")(linear_issue_id="NEU-TEST-release-1")
+        claim = await _get_tool_fn(mcp, "claim_ticket")(ticket_id="NEU-TEST-release-1")
         result = await _get_tool_fn(mcp, "release_ticket")(
             claim_token=claim["claim_token"], reason="manual_release"
         )
@@ -230,7 +230,7 @@ class TestReleaseTicket:
         # User A claims, user B tries to release.
         token = mcp_auth.current_scope_var.set(user_a_scope)
         try:
-            claim = await _get_tool_fn(mcp, "claim_ticket")(linear_issue_id="NEU-TEST-release-2")
+            claim = await _get_tool_fn(mcp, "claim_ticket")(ticket_id="NEU-TEST-release-2")
         finally:
             mcp_auth.current_scope_var.reset(token)
 
@@ -243,7 +243,7 @@ class TestReleaseTicket:
         _assert_error(result, category="client", code="claim:not_owner")
 
     async def test_idempotent_re_release(self, mcp: Any, user_a_scope: Any) -> None:
-        claim = await _get_tool_fn(mcp, "claim_ticket")(linear_issue_id="NEU-TEST-release-3")
+        claim = await _get_tool_fn(mcp, "claim_ticket")(ticket_id="NEU-TEST-release-3")
         first = await _get_tool_fn(mcp, "release_ticket")(claim_token=claim["claim_token"])
         assert first["released_at"] is not None
         # Second release on the same token returns released_at=None
@@ -259,13 +259,13 @@ class TestReleaseTicket:
 
 class TestHeartbeat:
     async def test_happy_path(self, mcp: Any, user_a_scope: Any) -> None:
-        claim = await _get_tool_fn(mcp, "claim_ticket")(linear_issue_id="NEU-TEST-hb-1")
+        claim = await _get_tool_fn(mcp, "claim_ticket")(ticket_id="NEU-TEST-hb-1")
         result = await _get_tool_fn(mcp, "heartbeat")(claim_token=claim["claim_token"])
         assert "error" not in result
         assert "last_heartbeat_at" in result
 
     async def test_released_claim(self, mcp: Any, user_a_scope: Any) -> None:
-        claim = await _get_tool_fn(mcp, "claim_ticket")(linear_issue_id="NEU-TEST-hb-2")
+        claim = await _get_tool_fn(mcp, "claim_ticket")(ticket_id="NEU-TEST-hb-2")
         await _get_tool_fn(mcp, "release_ticket")(claim_token=claim["claim_token"])
         result = await _get_tool_fn(mcp, "heartbeat")(claim_token=claim["claim_token"])
         _assert_error(result, category="client", code="claim:released")
@@ -278,9 +278,9 @@ class TestHeartbeat:
 
 class TestPostProgress:
     async def test_happy_path_with_claim(self, mcp: Any, user_a_scope: Any) -> None:
-        claim = await _get_tool_fn(mcp, "claim_ticket")(linear_issue_id="NEU-TEST-progress-1")
+        claim = await _get_tool_fn(mcp, "claim_ticket")(ticket_id="NEU-TEST-progress-1")
         result = await _get_tool_fn(mcp, "post_progress")(
-            linear_issue_id="NEU-TEST-progress-1",
+            ticket_id="NEU-TEST-progress-1",
             claim_token=claim["claim_token"],
             summary="Phase 1 done",
             details="Tests pass, ruff clean.",
@@ -293,15 +293,15 @@ class TestPostProgress:
     async def test_happy_path_no_claim(self, mcp: Any, user_a_scope: Any) -> None:
         # claim_token=None is allowed — free-floating progress.
         result = await _get_tool_fn(mcp, "post_progress")(
-            linear_issue_id="NEU-TEST-progress-2",
+            ticket_id="NEU-TEST-progress-2",
             summary="Free-floating note (no claim required)",
         )
         assert "error" not in result
 
     async def test_claim_issue_mismatch(self, mcp: Any, user_a_scope: Any) -> None:
-        claim = await _get_tool_fn(mcp, "claim_ticket")(linear_issue_id="NEU-TEST-progress-3a")
+        claim = await _get_tool_fn(mcp, "claim_ticket")(ticket_id="NEU-TEST-progress-3a")
         result = await _get_tool_fn(mcp, "post_progress")(
-            linear_issue_id="NEU-TEST-progress-3b",  # different issue
+            ticket_id="NEU-TEST-progress-3b",  # different issue
             claim_token=claim["claim_token"],
             summary="should fail",
         )
@@ -309,7 +309,7 @@ class TestPostProgress:
 
     async def test_empty_summary_rejected(self, mcp: Any, user_a_scope: Any) -> None:
         result = await _get_tool_fn(mcp, "post_progress")(
-            linear_issue_id="NEU-TEST-progress-4",
+            ticket_id="NEU-TEST-progress-4",
             summary="   ",
         )
         _assert_error(result, category="client", code="invalid_input")
@@ -324,7 +324,7 @@ class TestGetTicketContext:
     async def test_empty_ticket(self, mcp: Any, shared_scope: Any) -> None:
         """Shared-token reads are allowed; an unknown ticket returns an
         empty bundle (claim=None, repos=[], progress=[], …)."""
-        result = await _get_tool_fn(mcp, "get_ticket_context")(linear_issue_id="NEU-TEST-empty")
+        result = await _get_tool_fn(mcp, "get_ticket_context")(ticket_id="NEU-TEST-empty")
         assert "error" not in result
         assert result["claim"] is None
         assert result["repos"] == []
@@ -335,21 +335,21 @@ class TestGetTicketContext:
     async def test_bundle_populated(self, mcp: Any, user_a_scope: Any) -> None:
         """A claim + repo + progress + learning all surface in the bundle."""
         issue = "NEU-TEST-bundle"
-        await _get_tool_fn(mcp, "claim_ticket")(linear_issue_id=issue)
+        await _get_tool_fn(mcp, "claim_ticket")(ticket_id=issue)
         await _get_tool_fn(mcp, "link_repo")(
-            linear_issue_id=issue, repo_full_name="abhirupghosh/neura"
+            ticket_id=issue, repo_full_name="abhirupghosh/neura"
         )
-        await _get_tool_fn(mcp, "post_progress")(linear_issue_id=issue, summary="progress one")
+        await _get_tool_fn(mcp, "post_progress")(ticket_id=issue, summary="progress one")
         await _get_tool_fn(mcp, "record_ticket_learning")(
-            linear_issue_id=issue,
+            ticket_id=issue,
             kind="gotcha",
             body="watch out for the asyncpg uuid coercion",
             title="asyncpg gotcha",
         )
 
-        bundle = await _get_tool_fn(mcp, "get_ticket_context")(linear_issue_id=issue)
+        bundle = await _get_tool_fn(mcp, "get_ticket_context")(ticket_id=issue)
         assert bundle["claim"] is not None
-        assert bundle["claim"]["linear_issue_id"] == issue
+        assert bundle["claim"]["ticket_id"] == issue
         assert len(bundle["repos"]) == 1
         assert bundle["repos"][0]["repo_full_name"] == "abhirupghosh/neura"
         assert len(bundle["recent_progress"]) == 1
@@ -366,7 +366,7 @@ class TestGetTicketContext:
 class TestRecordTicketLearning:
     async def test_happy_path(self, mcp: Any, user_a_scope: Any) -> None:
         result = await _get_tool_fn(mcp, "record_ticket_learning")(
-            linear_issue_id="NEU-TEST-learn-1",
+            ticket_id="NEU-TEST-learn-1",
             kind="pattern",
             body="always run ruff before committing",
             title="ruff first",
@@ -378,7 +378,7 @@ class TestRecordTicketLearning:
 
     async def test_empty_body_rejected(self, mcp: Any, user_a_scope: Any) -> None:
         result = await _get_tool_fn(mcp, "record_ticket_learning")(
-            linear_issue_id="NEU-TEST-learn-2",
+            ticket_id="NEU-TEST-learn-2",
             kind="reference",
             body="   ",
         )
@@ -386,7 +386,7 @@ class TestRecordTicketLearning:
 
     async def test_shared_token_blocked(self, mcp: Any, shared_scope: Any) -> None:
         result = await _get_tool_fn(mcp, "record_ticket_learning")(
-            linear_issue_id="NEU-TEST-learn-3",
+            ticket_id="NEU-TEST-learn-3",
             kind="reference",
             body="x",
         )
@@ -402,7 +402,7 @@ class TestSearchTicketLearnings:
     async def test_ts_rank_when_query_set(self, mcp: Any, user_a_scope: Any) -> None:
         issue = "NEU-TEST-search-1"
         await _get_tool_fn(mcp, "record_ticket_learning")(
-            linear_issue_id=issue,
+            ticket_id=issue,
             kind="gotcha",
             body=(
                 "redis token expiry needs await before publish to avoid races during auth failover"
@@ -411,14 +411,14 @@ class TestSearchTicketLearnings:
             tags=["auth", "redis"],
         )
         await _get_tool_fn(mcp, "record_ticket_learning")(
-            linear_issue_id=issue,
+            ticket_id=issue,
             kind="pattern",
             body="unrelated webhook retry logic for fanout delivery",
             title="webhook retry logic",
             tags=["webhook"],
         )
         result = await _get_tool_fn(mcp, "search_ticket_learnings")(
-            query="auth token", linear_issue_id=issue
+            query="auth token", ticket_id=issue
         )
         assert result["ranked_by"] == "ts_rank"
         assert result["learnings"][0]["title"] == "auth token validation gotcha"
@@ -426,18 +426,18 @@ class TestSearchTicketLearnings:
     async def test_recency_when_no_query(self, mcp: Any, user_a_scope: Any) -> None:
         issue = "NEU-TEST-search-2"
         await _get_tool_fn(mcp, "record_ticket_learning")(
-            linear_issue_id=issue,
+            ticket_id=issue,
             kind="reference",
             body="first",
             title="row 1",
         )
         await _get_tool_fn(mcp, "record_ticket_learning")(
-            linear_issue_id=issue,
+            ticket_id=issue,
             kind="reference",
             body="second",
             title="row 2",
         )
-        result = await _get_tool_fn(mcp, "search_ticket_learnings")(linear_issue_id=issue)
+        result = await _get_tool_fn(mcp, "search_ticket_learnings")(ticket_id=issue)
         assert result["ranked_by"] == "recency"
         # Most recent first.
         assert result["learnings"][0]["title"] == "row 2"
@@ -452,22 +452,22 @@ class TestLinkRepo:
     async def test_idempotent(self, mcp: Any, user_a_scope: Any) -> None:
         issue = "NEU-TEST-link-1"
         first = await _get_tool_fn(mcp, "link_repo")(
-            linear_issue_id=issue, repo_full_name="abhirupghosh/neura"
+            ticket_id=issue, repo_full_name="abhirupghosh/neura"
         )
         second = await _get_tool_fn(mcp, "link_repo")(
-            linear_issue_id=issue, repo_full_name="abhirupghosh/neura"
+            ticket_id=issue, repo_full_name="abhirupghosh/neura"
         )
         assert "error" not in first
         assert "error" not in second
         # Re-link preserves the original added_at.
         assert first["linked_at"] == second["linked_at"]
 
-        rows = await _get_tool_fn(mcp, "list_repos")(linear_issue_id=issue)
+        rows = await _get_tool_fn(mcp, "list_repos")(ticket_id=issue)
         assert len(rows["repos"]) == 1
 
     async def test_invalid_repo_format(self, mcp: Any, user_a_scope: Any) -> None:
         result = await _get_tool_fn(mcp, "link_repo")(
-            linear_issue_id="NEU-TEST-link-2", repo_full_name="not-an-owner-name"
+            ticket_id="NEU-TEST-link-2", repo_full_name="not-an-owner-name"
         )
         _assert_error(result, category="client", code="invalid_input")
 
@@ -480,7 +480,7 @@ class TestLinkRepo:
         token = mcp_auth.current_scope_var.set(user_a_scope)
         try:
             await _get_tool_fn(mcp, "link_repo")(
-                linear_issue_id=issue,
+                ticket_id=issue,
                 repo_full_name="abhirupghosh/neura",
             )
         finally:
@@ -488,7 +488,7 @@ class TestLinkRepo:
         # Read under shared scope.
         token2 = mcp_auth.current_scope_var.set(shared_scope)
         try:
-            rows = await _get_tool_fn(mcp, "list_repos")(linear_issue_id=issue)
+            rows = await _get_tool_fn(mcp, "list_repos")(ticket_id=issue)
         finally:
             mcp_auth.current_scope_var.reset(token2)
         assert "error" not in rows

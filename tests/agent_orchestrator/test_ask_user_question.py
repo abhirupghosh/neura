@@ -129,7 +129,7 @@ class TestAskUserQuestionHappyPath:
             async with pool.acquire() as conn:
                 row = await conn.fetchrow(
                     "SELECT question_id FROM agent_orchestrator.ticket_question "
-                    "WHERE linear_issue_id = $1",
+                    "WHERE ticket_id = $1",
                     "NEU-AUQ-1",
                 )
             assert row is not None
@@ -145,7 +145,7 @@ class TestAskUserQuestionHappyPath:
 
         resolver = asyncio.create_task(_resolver_loop())
         result = await fn(
-            linear_issue_id="NEU-AUQ-1",
+            ticket_id="NEU-AUQ-1",
             prompt="Should we ship?",
             ctx=ctx,
         )
@@ -161,7 +161,7 @@ class TestAskUserQuestionHappyPath:
         monkeypatch.setenv("MCP_LONG_POLL_DISABLED", "true")
         fn = _get_tool_fn(mcp, "ask_user_question")
         result = await fn(
-            linear_issue_id="NEU-AUQ-2",
+            ticket_id="NEU-AUQ-2",
             prompt="Need clarification",
             ctx=_StubContext(),
         )
@@ -199,7 +199,7 @@ class TestClientDisconnect:
         # we trigger a true disconnect by cancelling the task after a
         # short delay.
         task = asyncio.create_task(
-            fn(linear_issue_id="NEU-AUQ-DISC", prompt="Will you abandon me?", ctx=ctx)
+            fn(ticket_id="NEU-AUQ-DISC", prompt="Will you abandon me?", ctx=ctx)
         )
         await asyncio.sleep(0.05)
         task.cancel()
@@ -211,7 +211,7 @@ class TestClientDisconnect:
         async with pool.acquire() as conn:
             row = await conn.fetchrow(
                 "SELECT released_reason FROM agent_orchestrator.ticket_question "
-                "WHERE linear_issue_id = $1",
+                "WHERE ticket_id = $1",
                 "NEU-AUQ-DISC",
             )
         assert row is not None
@@ -236,7 +236,7 @@ class TestWaitForAnswer:
             async with pool.acquire() as conn:
                 row = await conn.fetchrow(
                     "SELECT question_id FROM agent_orchestrator.ticket_question "
-                    "WHERE linear_issue_id = $1",
+                    "WHERE ticket_id = $1",
                     "NEU-WFA-1",
                 )
             qid = str(row["question_id"])
@@ -263,7 +263,7 @@ class TestWaitForAnswer:
 
         resolver = asyncio.create_task(_resolve_first())
         result = await ask(
-            linear_issue_id="NEU-WFA-1",
+            ticket_id="NEU-WFA-1",
             prompt="What's the answer?",
             ctx=_StubContext(),
         )
@@ -275,7 +275,7 @@ class TestWaitForAnswer:
         async with pool.acquire() as conn:
             row = await conn.fetchrow(
                 "SELECT question_id FROM agent_orchestrator.ticket_question "
-                "WHERE linear_issue_id = $1",
+                "WHERE ticket_id = $1",
                 "NEU-WFA-1",
             )
         qid = str(row["question_id"])
@@ -290,7 +290,7 @@ class TestWaitForAnswer:
         # Kick off ask, then cancel so a question row exists unanswered.
         task = asyncio.create_task(
             ask(
-                linear_issue_id="NEU-WFA-2",
+                ticket_id="NEU-WFA-2",
                 prompt="Will time out",
                 ctx=_StubContext(),
             )
@@ -308,7 +308,7 @@ class TestWaitForAnswer:
         async with pool.acquire() as conn:
             await conn.execute(
                 "INSERT INTO agent_orchestrator.ticket_question "
-                "(question_id, linear_issue_id, asker_user_id, prompt) "
+                "(question_id, ticket_id, asker_user_id, prompt) "
                 "VALUES ($1::uuid, $2, $3::uuid, $4)",
                 new_qid,
                 "NEU-WFA-2-FRESH",

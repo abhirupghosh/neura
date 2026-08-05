@@ -33,6 +33,7 @@ def parse_github_event(headers: dict[str, str], payload: dict[str, Any]) -> Norm
         repo_name = ""
 
     pr_number: int | None = None
+    issue_id: str | None = None
     comment_body: str | None = None
 
     if event_type == "pull_request":
@@ -46,7 +47,20 @@ def parse_github_event(headers: dict[str, str], payload: dict[str, Any]) -> Norm
         issue = payload.get("issue", {})
         if "pull_request" in issue:
             pr_number = issue.get("number")
+        elif issue.get("number") is not None:
+            issue_id = str(issue.get("number"))
         comment_body = payload.get("comment", {}).get("body")
+
+    elif event_type == "issues":
+        issue = payload.get("issue") or {}
+        # Plain issues only — PRs that arrive on the issues event keep
+        # issue_id unset so coding-session matching can skip them.
+        if (
+            isinstance(issue, dict)
+            and issue.get("number") is not None
+            and not isinstance(issue.get("pull_request"), dict)
+        ):
+            issue_id = str(issue.get("number"))
 
     # Store comment_body inside the payload for downstream access
     event_payload = dict(payload)
@@ -60,6 +74,7 @@ def parse_github_event(headers: dict[str, str], payload: dict[str, Any]) -> Norm
         repo_owner=repo_owner,
         repo_name=repo_name,
         pr_number=pr_number,
+        issue_id=issue_id,
         sender=sender,
         payload=event_payload,
     )

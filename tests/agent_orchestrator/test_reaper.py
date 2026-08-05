@@ -29,10 +29,10 @@ async def _seed_claim(
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
             "INSERT INTO agent_orchestrator.ticket_claim "
-            "(linear_issue_id, claimed_by_user_id, claim_ttl_seconds, last_heartbeat_at) "
+            "(ticket_id, claimed_by_user_id, claim_ttl_seconds, last_heartbeat_at) "
             "VALUES ($1, $2::uuid, $3, $4) "
             "RETURNING claim_token",
-            linear_issue_id,
+            ticket_id,
             _USER,
             ttl_seconds,
             aged,
@@ -45,7 +45,7 @@ class TestReapStaleRepo:
         """Claim whose heartbeat is older than ``claim_ttl_seconds`` is reaped."""
         token = await _seed_claim(
             pg_pool,
-            linear_issue_id="NEU-REAP-1",
+            ticket_id="NEU-REAP-1",
             heartbeat_age_seconds=2000,
             ttl_seconds=1800,
         )
@@ -64,7 +64,7 @@ class TestReapStaleRepo:
     async def test_fresh_claim_not_reaped(self, pg_pool: asyncpg.Pool) -> None:
         token = await _seed_claim(
             pg_pool,
-            linear_issue_id="NEU-REAP-2",
+            ticket_id="NEU-REAP-2",
             heartbeat_age_seconds=10,
             ttl_seconds=1800,
         )
@@ -78,7 +78,7 @@ class TestRunReaperLoop:
         """``run_reaper`` ticks at least once and releases stale claims."""
         token = await _seed_claim(
             pg_pool,
-            linear_issue_id="NEU-REAP-LOOP-1",
+            ticket_id="NEU-REAP-LOOP-1",
             heartbeat_age_seconds=3600,
             ttl_seconds=1800,
         )

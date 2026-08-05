@@ -317,6 +317,7 @@ class Settings(BaseSettings):
     # cannot spuriously fire sandboxes.
     CODING_HARNESS_ENABLED: bool = False
     CODING_AGENT_LINEAR_USER_ID: str = ""
+    CODING_AGENT_GITHUB_LOGIN: str = ""
     CODING_AGENT_TRIGGER_LABEL: str = "neura-code"
     # Repo coding sessions target when the Linear event carries no repo hint.
     # P1 is single-repo on neura (spec §Phased delivery / Repo scope).

@@ -19,7 +19,7 @@ Coverage:
   ``model_config`` / ``error``, and rejects disallowed / unsafe columns.
 * ``append_event`` assigns contiguous 0-based ``seq``; ``list_events`` replays
   in ``seq ASC`` order.
-* ``get_by_linear_issue`` returns the most-recent session for an issue.
+* ``get_by_ticket`` returns the most-recent session for an issue.
 """
 
 from __future__ import annotations
@@ -82,7 +82,7 @@ CREATE TABLE IF NOT EXISTS public.code_sessions (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     actor_user_id   VARCHAR(36) NOT NULL REFERENCES public.code_session_test_users(id),
     trigger_source  TEXT NOT NULL,
-    linear_issue_id TEXT,
+    ticket_id TEXT,
     repo_full_name  TEXT NOT NULL,
     branch          TEXT,
     runtime         TEXT NOT NULL DEFAULT 'codex',
@@ -98,7 +98,7 @@ CREATE TABLE IF NOT EXISTS public.code_sessions (
     started_at      TIMESTAMPTZ,
     finished_at     TIMESTAMPTZ,
     CONSTRAINT ck_code_sessions_trigger_source CHECK (
-        trigger_source IN ('linear', 'slack', 'cron', 'manual')
+        trigger_source IN ('linear', 'slack', 'cron', 'manual', 'github')
     ),
     CONSTRAINT ck_code_sessions_runtime CHECK (
         runtime IN ('codex', 'opencode', 'pi', 'claude')
@@ -117,6 +117,30 @@ CREATE TABLE IF NOT EXISTS public.code_session_events (
     ts          TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT uq_code_session_events_seq UNIQUE (session_id, seq)
 );
+
+DO $upgrade$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'code_sessions'
+      AND column_name = 'linear_issue_id'
+  ) AND NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'code_sessions'
+      AND column_name = 'ticket_id'
+  ) THEN
+    ALTER TABLE public.code_sessions RENAME COLUMN linear_issue_id TO ticket_id;
+  END IF;
+  -- widen trigger_source if old constraint
+  BEGIN
+    ALTER TABLE public.code_sessions DROP CONSTRAINT IF EXISTS ck_code_sessions_trigger_source;
+    ALTER TABLE public.code_sessions ADD CONSTRAINT ck_code_sessions_trigger_source
+      CHECK (trigger_source IN ('linear', 'slack', 'cron', 'manual', 'github'));
+  EXCEPTION WHEN others THEN NULL;
+  END;
+END
+$upgrade$;
+
 CREATE INDEX IF NOT EXISTS ix_code_session_events_session_seq
     ON public.code_session_events (session_id, seq);
 """
@@ -232,7 +256,7 @@ class TestCreateAndGet:
             actor_user_id=user_id,
             trigger_source="linear",
             repo_full_name="abhirupghosh/neura",
-            linear_issue_id="NEU-1",
+            ticket_id="NEU-1",
             model_config={"prompt": "do the thing", "issue_url": "https://x"},
         )
         # Server defaults applied. asyncpg returns a native UUID object; coerce
@@ -245,7 +269,7 @@ class TestCreateAndGet:
         assert row["actor_user_id"] == user_id
         assert row["trigger_source"] == "linear"
         assert row["repo_full_name"] == "abhirupghosh/neura"
-        assert row["linear_issue_id"] == "NEU-1"
+        assert row["ticket_id"] == "NEU-1"
         # JSONB decoded back to a dict.
         assert row["model_config"] == {"prompt": "do the thing", "issue_url": "https://x"}
 
@@ -360,13 +384,13 @@ class TestEvents:
 
 
 # ---------------------------------------------------------------------------
-# get_by_linear_issue
+# get_by_ticket
 # ---------------------------------------------------------------------------
 
 
 class TestGetByLinearIssue:
     async def test_returns_none_when_absent(self, repo: CodeSessionRepository) -> None:
-        assert await repo.get_by_linear_issue("NEU-404") is None
+        assert await repo.get_by_ticket("NEU-404") is None
 
     async def test_returns_most_recent_session(self, repo: CodeSessionRepository) -> None:
         user_id = await _seed_user(repo)
@@ -374,17 +398,17 @@ class TestGetByLinearIssue:
             actor_user_id=user_id,
             trigger_source="linear",
             repo_full_name="a/b",
-            linear_issue_id="NEU-7",
+            ticket_id="NEU-7",
         )
         second = await repo.create_session(
             actor_user_id=user_id,
             trigger_source="linear",
             repo_full_name="a/b",
-            linear_issue_id="NEU-7",
+            ticket_id="NEU-7",
         )
-        latest = await repo.get_by_linear_issue("NEU-7")
+        latest = await repo.get_by_ticket("NEU-7")
         assert latest is not None
         assert latest["id"] in {first["id"], second["id"]}
         # created_at DESC — the freshest row wins. Both share now()-ish stamps,
         # so assert the id is one of the two and the lookup is scoped to the issue.
-        assert latest["linear_issue_id"] == "NEU-7"
+        assert latest["ticket_id"] == "NEU-7"

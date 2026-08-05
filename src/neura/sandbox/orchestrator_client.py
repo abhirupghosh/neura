@@ -199,15 +199,23 @@ class OrchestratorClient:
     # ------------------------------------------------------------------
 
     async def claim_ticket(
-        self, linear_issue_id: str, ttl_seconds: int = _DEFAULT_TTL_SECONDS
+        self,
+        ticket_id: str | None = None,
+        ttl_seconds: int = _DEFAULT_TTL_SECONDS,
+        *,
+        linear_issue_id: str | None = None,
     ) -> str:
-        """Atomically claim a Linear ticket; return the ``claim_token`` UUID.
+        """Atomically claim a ticket; return the ``claim_token`` UUID.
 
         Raises :class:`OrchestratorClientError` on conflict
         (``code='claim:conflict'``) — the caller decides whether to back off.
+        Accepts legacy ``linear_issue_id`` as an alias for ``ticket_id``.
         """
+        tid = ticket_id if ticket_id is not None else linear_issue_id
+        if not tid:
+            raise OrchestratorClientError("ticket_id is required", code="claim:missing_ticket")
         result = await self._call_tool(
-            "claim", {"linear_issue_id": linear_issue_id, "ttl_seconds": ttl_seconds}
+            "claim", {"ticket_id": tid, "ttl_seconds": ttl_seconds}
         )
         token = result.get("claim_token")
         if not token:
@@ -223,15 +231,20 @@ class OrchestratorClient:
     async def record_progress(
         self,
         claim_token: str,
-        linear_issue_id: str,
-        summary: str,
+        ticket_id: str | None = None,
+        summary: str = "",
         details: str | None = None,
         evidence_refs: list[dict[str, Any]] | None = None,
+        *,
+        linear_issue_id: str | None = None,
     ) -> dict[str, Any]:
         """Append a structured progress update to the ticket under the claim."""
+        tid = ticket_id if ticket_id is not None else linear_issue_id
+        if not tid:
+            raise OrchestratorClientError("ticket_id is required", code="progress:missing_ticket")
         arguments: dict[str, Any] = {
             "claim_token": claim_token,
-            "linear_issue_id": linear_issue_id,
+            "ticket_id": tid,
             "summary": summary,
         }
         if details is not None:

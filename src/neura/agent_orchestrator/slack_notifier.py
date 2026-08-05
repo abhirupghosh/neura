@@ -8,7 +8,7 @@ Slack DM in parallel. This module owns the Slack half.
 
 Coalescing
 ----------
-A burst of progress posts on the same ``(linear_issue_id, claim_token)``
+A burst of progress posts on the same ``(ticket_id, claim_token)``
 should not blast the assignee with N independent DMs. Instead, the
 notifier looks up the most recent ``ticket_progress`` row within a
 ``coalesce_window_seconds`` window (default 60s) that already carries a
@@ -74,12 +74,12 @@ def _section_block(text: str) -> dict[str, Any]:
 
 def _progress_blocks(
     *,
-    linear_issue_id: str,
+    ticket_id: str,
     summary: str,
     details: str | None,
 ) -> list[dict[str, Any]]:
     """Build a 2-section Block Kit body for a progress DM."""
-    header = f":memo: *Progress on `{linear_issue_id}`*\n\n{md_to_slack(summary.strip())}"
+    header = f":memo: *Progress on `{ticket_id}`*\n\n{md_to_slack(summary.strip())}"
     blocks = [_section_block(header)]
     if details and details.strip():
         # Slack mrkdwn section blocks cap at 3000 chars; keep the
@@ -90,19 +90,19 @@ def _progress_blocks(
 
 
 def _claim_blocks(
-    *, linear_issue_id: str, ttl_seconds: int, agent_label: str | None
+    *, ticket_id: str, ttl_seconds: int, agent_label: str | None
 ) -> list[dict[str, Any]]:
     who = agent_label or "agent"
     text = (
-        f":wave: *`{who}` claimed `{linear_issue_id}`*\n\n"
+        f":wave: *`{who}` claimed `{ticket_id}`*\n\n"
         f"TTL: `{ttl_seconds}s` — agent will heartbeat at least every "
         f"`{max(ttl_seconds // 3, 1)}s`."
     )
     return [_section_block(text)]
 
 
-def _release_blocks(*, linear_issue_id: str, reason: str) -> list[dict[str, Any]]:
-    text = f":checkered_flag: *Released claim on `{linear_issue_id}`*\n\nreason: `{reason}`"
+def _release_blocks(*, ticket_id: str, reason: str) -> list[dict[str, Any]]:
+    text = f":checkered_flag: *Released claim on `{ticket_id}`*\n\nreason: `{reason}`"
     return [_section_block(text)]
 
 
@@ -141,7 +141,7 @@ async def _post_with_coalesce(
     *,
     slack_client: SlackClient,
     progress_repo: TicketProgressRepository | None,
-    linear_issue_id: str,
+    ticket_id: str,
     assignee_email: str,
     claim_token: str | None,
     text_fallback: str,
@@ -154,7 +154,7 @@ async def _post_with_coalesce(
     if channel is None:
         logger.info(
             "slack_notifier.skipped",
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             reason=skip,
         )
         return SlackDmResult(status="skipped", reason=skip)
@@ -164,14 +164,14 @@ async def _post_with_coalesce(
     if allow_coalesce and progress_repo is not None:
         try:
             recent = await progress_repo.find_recent_slack_thread(
-                linear_issue_id=linear_issue_id,
+                ticket_id=ticket_id,
                 claim_token=claim_token,
                 within_seconds=coalesce_window_seconds,
             )
         except Exception as exc:  # noqa: BLE001 — coalesce lookup is best-effort
             logger.warning(
                 "slack_notifier.coalesce_lookup_failed",
-                linear_issue_id=linear_issue_id,
+                ticket_id=ticket_id,
                 error=f"{type(exc).__name__}: {exc}",
             )
             recent = None
@@ -189,7 +189,7 @@ async def _post_with_coalesce(
     except Exception as exc:  # noqa: BLE001 — never raise from fan-out
         logger.warning(
             "slack_notifier.post_failed",
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             channel=channel,
             thread_ts=thread_ts,
             error=f"{type(exc).__name__}: {exc}",
@@ -202,7 +202,7 @@ async def _post_with_coalesce(
     persist_ts = thread_ts if coalesced and thread_ts else new_ts
     logger.info(
         "slack_notifier.posted",
-        linear_issue_id=linear_issue_id,
+        ticket_id=ticket_id,
         channel=channel,
         thread_ts=persist_ts,
         coalesced=coalesced,
@@ -223,7 +223,7 @@ async def _post_with_coalesce(
 
 async def post_progress_dm(
     *,
-    linear_issue_id: str,
+    ticket_id: str,
     assignee_email: str,
     summary: str,
     claim_token: str | None,
@@ -235,21 +235,21 @@ async def post_progress_dm(
     """Post a progress DM to the Linear assignee.
 
     Coalesces with any prior progress row on the same
-    ``(linear_issue_id, claim_token)`` posted within the last
+    ``(ticket_id, claim_token)`` posted within the last
     ``coalesce_window_seconds``. The caller persists the returned
     ``thread_ts`` and ``channel`` on the new ``ticket_progress`` row
     so the next DM in the window threads under the same parent.
     """
     if slack_client is None:
         return SlackDmResult(status="skipped", reason="no_slack_client")
-    blocks = _progress_blocks(linear_issue_id=linear_issue_id, summary=summary, details=details)
+    blocks = _progress_blocks(ticket_id=ticket_id, summary=summary, details=details)
     return await _post_with_coalesce(
         slack_client=slack_client,
         progress_repo=progress_repo,
-        linear_issue_id=linear_issue_id,
+        ticket_id=ticket_id,
         assignee_email=assignee_email,
         claim_token=claim_token,
-        text_fallback=f"Progress on {linear_issue_id}: {summary[:200]}",
+        text_fallback=f"Progress on {ticket_id}: {summary[:200]}",
         blocks=blocks,
         coalesce_window_seconds=coalesce_window_seconds,
         allow_coalesce=True,
@@ -258,7 +258,7 @@ async def post_progress_dm(
 
 async def post_claim_dm(
     *,
-    linear_issue_id: str,
+    ticket_id: str,
     assignee_email: str,
     ttl_seconds: int,
     agent_label: str | None = None,
@@ -273,17 +273,17 @@ async def post_claim_dm(
     if slack_client is None:
         return SlackDmResult(status="skipped", reason="no_slack_client")
     blocks = _claim_blocks(
-        linear_issue_id=linear_issue_id,
+        ticket_id=ticket_id,
         ttl_seconds=ttl_seconds,
         agent_label=agent_label,
     )
     return await _post_with_coalesce(
         slack_client=slack_client,
         progress_repo=None,
-        linear_issue_id=linear_issue_id,
+        ticket_id=ticket_id,
         assignee_email=assignee_email,
         claim_token=None,
-        text_fallback=f"Agent claimed {linear_issue_id}",
+        text_fallback=f"Agent claimed {ticket_id}",
         blocks=blocks,
         coalesce_window_seconds=0,
         allow_coalesce=False,
@@ -292,7 +292,7 @@ async def post_claim_dm(
 
 async def post_release_dm(
     *,
-    linear_issue_id: str,
+    ticket_id: str,
     assignee_email: str,
     reason: str,
     slack_client: SlackClient | None,
@@ -304,14 +304,14 @@ async def post_release_dm(
     """
     if slack_client is None:
         return SlackDmResult(status="skipped", reason="no_slack_client")
-    blocks = _release_blocks(linear_issue_id=linear_issue_id, reason=reason)
+    blocks = _release_blocks(ticket_id=ticket_id, reason=reason)
     return await _post_with_coalesce(
         slack_client=slack_client,
         progress_repo=None,
-        linear_issue_id=linear_issue_id,
+        ticket_id=ticket_id,
         assignee_email=assignee_email,
         claim_token=None,
-        text_fallback=f"Agent released {linear_issue_id} ({reason})",
+        text_fallback=f"Agent released {ticket_id} ({reason})",
         blocks=blocks,
         coalesce_window_seconds=0,
         allow_coalesce=False,

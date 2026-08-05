@@ -231,13 +231,13 @@ class TestEndToEndLifecycle:
         with _user_scope():
             # 1. Link a repo first (no claim required for link_repo).
             link = await _get_tool_fn(mcp, "link_repo")(
-                linear_issue_id=issue,
+                ticket_id=issue,
                 repo_full_name="abhirupghosh/neura",
             )
             assert "error" not in link
 
             # 2. Claim the ticket.
-            claim = await _get_tool_fn(mcp, "claim_ticket")(linear_issue_id=issue, ttl_seconds=1800)
+            claim = await _get_tool_fn(mcp, "claim_ticket")(ticket_id=issue, ttl_seconds=1800)
             assert "error" not in claim
             claim_token = claim["claim_token"]
 
@@ -248,7 +248,7 @@ class TestEndToEndLifecycle:
 
             # 4. Post progress (under the claim).
             progress = await _get_tool_fn(mcp, "post_progress")(
-                linear_issue_id=issue,
+                ticket_id=issue,
                 claim_token=claim_token,
                 summary="phase 2 wired",
                 details="9 tools registered; tests green.",
@@ -258,7 +258,7 @@ class TestEndToEndLifecycle:
 
             # 5. Record a learning.
             learning = await _get_tool_fn(mcp, "record_ticket_learning")(
-                linear_issue_id=issue,
+                ticket_id=issue,
                 kind="decision",
                 body=(
                     "We share the agent_workbench pool rather than minting a "
@@ -273,16 +273,16 @@ class TestEndToEndLifecycle:
         # 6. Search learnings via the shared bearer (reads are permitted).
         with _shared_scope():
             search = await _get_tool_fn(mcp, "search_ticket_learnings")(
-                query="pool", linear_issue_id=issue
+                query="pool", ticket_id=issue
             )
             assert search["ranked_by"] == "ts_rank"
             assert len(search["learnings"]) == 1
             assert search["learnings"][0]["title"] == "pool reuse decision"
 
             # 7. Read the bundle.
-            bundle = await _get_tool_fn(mcp, "get_ticket_context")(linear_issue_id=issue)
+            bundle = await _get_tool_fn(mcp, "get_ticket_context")(ticket_id=issue)
             assert bundle["claim"] is not None
-            assert bundle["claim"]["linear_issue_id"] == issue
+            assert bundle["claim"]["ticket_id"] == issue
             assert len(bundle["repos"]) == 1
             assert len(bundle["recent_progress"]) == 1
             assert len(bundle["recent_learnings"]) == 1
@@ -298,7 +298,7 @@ class TestEndToEndLifecycle:
 
         # 9. Bundle now shows claim=None (active claim filter).
         with _shared_scope():
-            bundle_after = await _get_tool_fn(mcp, "get_ticket_context")(linear_issue_id=issue)
+            bundle_after = await _get_tool_fn(mcp, "get_ticket_context")(ticket_id=issue)
             assert bundle_after["claim"] is None
             # But progress + learnings + repos all survive the release.
             assert len(bundle_after["repos"]) == 1
@@ -314,21 +314,21 @@ class TestAuthorizationBoundaries:
         issue = "NEU-TEST-shared-read"
         with _user_scope():
             await _get_tool_fn(mcp, "link_repo")(
-                linear_issue_id=issue,
+                ticket_id=issue,
                 repo_full_name="abhirupghosh/neura",
             )
         with _shared_scope():
-            result = await _get_tool_fn(mcp, "list_repos")(linear_issue_id=issue)
+            result = await _get_tool_fn(mcp, "list_repos")(ticket_id=issue)
             assert "error" not in result
             assert len(result["repos"]) == 1
-            ctx = await _get_tool_fn(mcp, "get_ticket_context")(linear_issue_id=issue)
+            ctx = await _get_tool_fn(mcp, "get_ticket_context")(ticket_id=issue)
             assert "error" not in ctx
 
     async def test_shared_cannot_write(self, patched_pool_live: Any) -> None:
         mcp = orchestrator_mcp._build_mcp()
         with _shared_scope():
             for tool_name, kwargs in [
-                ("claim_ticket", {"linear_issue_id": "NEU-T"}),
+                ("claim_ticket", {"ticket_id": "NEU-T"}),
                 ("heartbeat", {"claim_token": str(uuid.uuid4())}),
                 (
                     "release_ticket",
@@ -336,15 +336,15 @@ class TestAuthorizationBoundaries:
                 ),
                 (
                     "post_progress",
-                    {"linear_issue_id": "NEU-T", "summary": "x"},
+                    {"ticket_id": "NEU-T", "summary": "x"},
                 ),
                 (
                     "record_ticket_learning",
-                    {"linear_issue_id": "NEU-T", "kind": "reference", "body": "x"},
+                    {"ticket_id": "NEU-T", "kind": "reference", "body": "x"},
                 ),
                 (
                     "link_repo",
-                    {"linear_issue_id": "NEU-T", "repo_full_name": "a/b"},
+                    {"ticket_id": "NEU-T", "repo_full_name": "a/b"},
                 ),
             ]:
                 result = await _get_tool_fn(mcp, tool_name)(**kwargs)
@@ -399,14 +399,14 @@ class TestPostProgressFanout:
 
         with _user_scope():
             await _get_tool_fn(mcp, "link_repo")(
-                linear_issue_id=issue,
+                ticket_id=issue,
                 repo_full_name="abhirupghosh/neura",
             )
-            claim = await _get_tool_fn(mcp, "claim_ticket")(linear_issue_id=issue, ttl_seconds=1800)
+            claim = await _get_tool_fn(mcp, "claim_ticket")(ticket_id=issue, ttl_seconds=1800)
             claim_token = claim["claim_token"]
 
             progress = await _get_tool_fn(mcp, "post_progress")(
-                linear_issue_id=issue,
+                ticket_id=issue,
                 claim_token=claim_token,
                 summary="phase 3 wired",
                 details="fan-out lands here",
@@ -463,7 +463,7 @@ class TestPostProgressFanout:
 
         with _user_scope():
             progress = await _get_tool_fn(mcp, "post_progress")(
-                linear_issue_id=issue,
+                ticket_id=issue,
                 summary="x",
             )
             assert "error" not in progress, "Mirror failure must not surface as a tool error."
