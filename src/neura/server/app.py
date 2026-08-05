@@ -446,6 +446,127 @@ async def _dispatch_linear_flow(ctx: Any | None, event: NormalizedEvent) -> None
     )
 
 
+# Notion webhook event types that trigger a page re-ingest. Matches the
+# subscription's selected events (Notion UI); extending coverage later
+# (page.created, comments, ...) is a checkbox there plus an entry here.
+NOTION_INGEST_EVENT_TYPES = frozenset({"page.content_updated", "page.properties_updated"})
+
+
+@router.post("/notion")
+async def notion_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+) -> dict:
+    """Receive a Notion webhook delivery via the Hookdeck gateway.
+
+    Notion signs deliveries with ``X-Notion-Signature``; that signature is
+    verified at the Hookdeck edge (source auth), so in-app trust is the
+    ``x-hookdeck-signature`` gateway check in ``HMACMiddleware``. Payloads
+    are thin (event type + entity id) — the page itself is fetched via the
+    ``NOTION_TOKEN`` integration before ingestion, which also bounds blast
+    radius: events for pages the integration cannot see fail the fetch.
+
+    The one-time subscription handshake POSTs a ``verification_token``; it
+    is acknowledged here and captured from Hookdeck's request log
+    (``scripts/hookdeck_gateway.py fish-token --provider notion``).
+    """
+    from neura.config import get_settings
+
+    settings = get_settings()
+
+    # With the gateway configured, only Hookdeck-signed deliveries may act.
+    # Empty HOOKDECK_SIGNATURE_SECRET (dev) leaves the route open, matching
+    # the provider-secret-absent posture of the other webhook routes.
+    if settings.HOOKDECK_SIGNATURE_SECRET and not getattr(request.state, "hmac_verified", False):
+        raise HTTPException(status_code=401, detail="Gateway signature required")
+
+    payload: dict = await request.json()
+
+    if "verification_token" in payload:
+        # Never log the token value — it doubles as the subscription's
+        # permanent signing secret.
+        logger.info("notion.webhook_verification_handshake_received")
+        return {"status": "verification_pending"}
+
+    event_type = str(payload.get("type") or "")
+    entity_raw = payload.get("entity")
+    entity = entity_raw if isinstance(entity_raw, dict) else {}
+    entity_id = str(entity.get("id") or "")
+    workspace_id = str(payload.get("workspace_id") or "")
+
+    if event_type not in NOTION_INGEST_EVENT_TYPES or not entity_id:
+        logger.info("notion.webhook_ignored event_type=%s", event_type or "unknown")
+        return {"status": "ignored", "event_type": event_type or "unknown"}
+
+    if not settings.NOTION_TOKEN:
+        logger.warning("notion.webhook_skipped reason=notion_token_missing")
+        return {"status": "skipped", "event_type": event_type}
+
+    ctx = getattr(request.app.state, "ctx", None)
+    repository = _get_ingest_repository(ctx) if ctx is not None else None
+    if repository is None:
+        logger.warning("notion.webhook_skipped reason=ingest_repository_unavailable")
+        return {"status": "skipped", "event_type": event_type}
+
+    background_tasks.add_task(
+        _ingest_notion_page,
+        notion_token=settings.NOTION_TOKEN,
+        repository=repository,
+        page_id=entity_id,
+        workspace_id=workspace_id,
+        tenant_id=_get_tenant_id(request),
+        provenance={
+            "trigger": "notion_webhook",
+            "webhook_event_id": str(payload.get("id") or ""),
+            "webhook_event_type": event_type,
+            "attempt_number": payload.get("attempt_number"),
+        },
+    )
+    logger.info(
+        "Received Notion event: type=%s page=%s workspace=%s",
+        event_type,
+        entity_id,
+        workspace_id,
+    )
+    return {"status": "accepted", "event_type": event_type}
+
+
+async def _ingest_notion_page(
+    *,
+    notion_token: str,
+    repository: Any,
+    page_id: str,
+    workspace_id: str,
+    tenant_id: str,
+    provenance: dict[str, Any],
+) -> None:
+    """Fetch one Notion page and enqueue it for org-brain ingestion.
+
+    Reuses the manual-refresh machinery (``ScopedNotionPageClient`` +
+    ``NotionIngestionRunner``) so a webhook-triggered ingest is identical to
+    a picker-driven refresh of the same page.
+    """
+    from neura.notion.ingestion import NotionIngestionRunner, ScopedNotionPageClient
+
+    client = ScopedNotionPageClient(
+        notion_token=notion_token,
+        workspace_id=workspace_id,
+        page_ids=[page_id],
+    )
+    try:
+        runner = NotionIngestionRunner(client, repository)
+        summary = await runner.run_once(tenant_id=tenant_id, provenance_extra=provenance)
+        logger.info(
+            "notion.webhook_page_ingested page=%s enqueued=%s",
+            page_id,
+            getattr(summary, "pages_enqueued", 0),
+        )
+    except Exception:
+        logger.warning("notion.webhook_ingest_failed page=%s", page_id, exc_info=True)
+    finally:
+        await client.aclose()
+
+
 @router.post("/teams", response_model=None)
 async def teams_webhook(
     request: Request,

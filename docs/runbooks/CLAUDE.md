@@ -106,6 +106,13 @@ Neura's operational runbooks. Each follows the 4-section template (Scope / Alert
 |---|---|
 | [railway-preview-envs.md](railway-preview-envs.md) | A PR's preview env is failing healthchecks, or you need to understand degraded-mode boot. |
 
+### Webhook gateway (Hookdeck)
+
+| Doc | Read when… |
+|---|---|
+| [hookdeck-preview-webhooks.md](hookdeck-preview-webhooks.md) | Webhook traffic isn't reaching a PR preview, you're provisioning the gateway topology (`scripts/hookdeck_gateway.py`), or you need the trust-path / side-effect posture. |
+| [notion-webhooks.md](notion-webhooks.md) | You're activating the Notion webhook subscription (verification-token dance), rotating its secret, or Notion page events aren't ingesting. |
+
 ### Testing and validation
 
 | Doc | Read when… |

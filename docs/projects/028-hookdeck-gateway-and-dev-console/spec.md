@@ -14,7 +14,7 @@ last_reviewed_at: null
 review_due_at: '2026-08-11'
 review_cadence: 7d
 human_summary: Route inbound push webhooks through Hookdeck as a single event gateway with fan-out to Railway PR preview environments; strip the dashboard down to a live, developer-first console; keep Hermes on the project-027 MCP seam (it is not the live-data backend).
-machine_summary: Spec for Hookdeck-as-event-gateway (6 push webhook routes; prod + per-PR preview fan-out; Hookdeck-signature trust path; preview side-effect suppression via credential withholding + OUTBOUND_DRY_RUN), an SSE-first developer console (Redis Streams event bus, EventSource + Last-Event-ID, TanStack Virtual feed), and a research-backed Hermes role decision. Phase 1 = GitHub webhooks via Hookdeck into PR previews.
+machine_summary: Spec for Hookdeck-as-event-gateway (6 push webhook routes; prod + per-PR preview fan-out; Hookdeck-signature trust path; preview side-effect suppression via credential withholding + OUTBOUND_DRY_RUN), an SSE-first developer console (Redis Streams event bus, EventSource + Last-Event-ID, TanStack Virtual feed), and a research-backed Hermes role decision. Phase 1 = GitHub webhooks via Hookdeck into PR previews. Phase 2 = registry-driven provisioning (scripts/hookdeck_gateway.py PROVIDERS) + Notion source with org-brain page ingestion; Linear frozen out per D5 (GitHub Issues replaces it).
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -44,6 +44,10 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-08-04'
+  author: claude-code
+  change_type: updated
+  summary: Phase 2 re-scoped (user-confirmed D5–D7) — Linear frozen out in favor of GitHub Issues, Notion added as a gateway source with org-brain ingestion reaction, provisioning made registry-driven (scripts/hookdeck_gateway.py). Notion pull-only research correction superseded (native webhooks are GA).
 - date: '2026-08-04'
   author: claude-code
   change_type: created
@@ -81,6 +85,9 @@ changelog:
 | D2 | UI direction | **Strip down the existing dashboard**: keep the IA, remove product chrome, make views live (SSE-first), developer-dense. |
 | D3 | Hermes role | Research-derived proposal (see §Hermes below). |
 | D4 | Delivery | Light spec → **implement phase 1** (GitHub via Hookdeck into a Railway PR preview) → iterate. |
+| D5 | Linear exit | **Freeze + strangle** (user-confirmed 2026-08-04): no Linear Hookdeck source, ever; new tracking work targets **GitHub Issues** (sub-issues, issue types, and issue fields are GA as of July 2026); migrating data and removing the ~139-file Linear surface is a follow-up project once GitHub Issues is proven. |
+| D6 | Notion | **Through the gateway** (user-confirmed 2026-08-04): subscribe to `page.content_updated` + `page.properties_updated`; reaction = **org-brain ingestion** (fetch page via `NOTION_TOKEN`, reuse the manual-refresh runner). Preview fan-out off for Notion. Event scope is widened later by a Notion-UI checkbox + one registry constant. |
+| D7 | Provisioning | **Registry-driven script** (user-confirmed 2026-08-04): `PROVIDERS` in `scripts/hookdeck_gateway.py` declares each provider (source type, edge-auth, webhook path, preview flag); `provision` upserts the standing topology idempotently; Terraform rejected (state overhead, poor fit for ephemeral per-PR connections). |
 
 ## Research corrections to the original framing
 
@@ -88,7 +95,12 @@ The audit (2026-08-04) corrected two load-bearing assumptions:
 
 - **"All 10 webhook providers" is actually 6 push-webhook route families.** Notion,
   Figma, Railway, and Circleback are *pull/poll* ingest adapters with no webhook route —
-  there is nothing to put behind Hookdeck for them. The real inbound surface:
+  there is nothing to put behind Hookdeck for them. **Superseded for Notion
+  (2026-08-04):** Notion native webhooks are GA (UI-managed subscriptions, one-time
+  `verification_token` handshake that doubles as the permanent `X-Notion-Signature`
+  HMAC secret, thin payloads, URL locked after verification — which makes a stable
+  Hookdeck source URL the ideal subscription target). Phase 2 adds `/webhook/notion`.
+  The real inbound surface:
   `/webhook/github`, `/webhook/linear`, `/slack/events`, Slack interactivity
   (`/webhooks/slack/interactivity`, `/slack/interactivity`), `/webhook/teams`,
   `/webhook/outlook/calendar`, `/webhook/outlook/mailbox`.
@@ -104,9 +116,10 @@ One Hookdeck **Source** per inbound route family, each fanned out via **Connecti
 
 | Source | Prod destination | Notes |
 |--------|------------------|-------|
-| `github` | `https://api.neura.abhirupghosh.com/webhook/github` | Native source-type verification (`x-hub-signature-256`). Phase 1. |
-| `linear` | `…/webhook/linear` | Native verification. Phase 2. |
-| `teams`, `outlook-calendar`, `outlook-mailbox` | `…/webhook/teams` etc. | MS Graph `validationToken` handshake handled by Hookdeck automatically; `clientState` still verified in-app. Phase 2. |
+| `github` | `https://api.neura.abhirupghosh.com/webhook/github` | Native source-type verification (`x-hub-signature-256`). Phase 1. Also carries GitHub **Issues** traffic (`issues`, `issue_comment`, `sub_issues`) once the App subscribes — the D5 Linear replacement rides this source. |
+| `notion` | `…/webhook/notion` | Generic `WEBHOOK` source + HMAC edge auth (`X-Notion-Signature`, sha256/hex — Hookdeck accepts Notion's `sha256=` prefix, verified empirically). Auth applied only after the handshake token is captured. Phase 2. |
+| ~~`linear`~~ | — | **Removed per D5** — frozen out; never wired. |
+| `teams`, `outlook-calendar`, `outlook-mailbox` | `…/webhook/teams` etc. | MS Graph `validationToken` handshake handled by Hookdeck automatically; `clientState` still verified in-app. Phase 2b. |
 | `slack-events` | `…/slack/events` | **Deferred decision** — prod currently runs Socket Mode + HTTP; see Open Questions. |
 
 **Excluded from the gateway (stay direct):**
@@ -263,7 +276,8 @@ approved in 027's decision log).
 | Phase | Scope | Exit criterion |
 |-------|-------|----------------|
 | **1 (this PR)** | Hookdeck trust path in backend (`HOOKDECK_SIGNATURE_SECRET`, IP-allowlist bypass, HMAC gate); `OUTBOUND_DRY_RUN` on GitHub-triggered writebacks; per-PR connection lifecycle workflow (Railway URL discovery + Hookdeck upsert/delete); runbook + `.env.example`; tests | A real PR preview receives live GitHub webhook traffic through Hookdeck; prod unaffected |
-| 2 | Linear + MS Graph sources; standing preview-slot connections + replay-on-boot; Slack events decision; sweep remaining outbound call sites into `OUTBOUND_DRY_RUN` | All gateway-eligible routes transit Hookdeck; preview boots seeded with recent events |
+| **2 (this PR)** | Provider registry (`scripts/hookdeck_gateway.py`: provision / preview-upsert / preview-delete / fish-token); `notion` source + `/webhook/notion` route with org-brain page ingestion; Linear frozen out per D5 | Editing a shared Notion page re-ingests it into org-brain within seconds, end to end through Hookdeck |
+| 2b | MS Graph sources; GitHub Issues adoption (App event subscriptions + workflows per D5); standing preview-slot connections + replay-on-boot; Slack events decision; sweep remaining outbound call sites into `OUTBOUND_DRY_RUN` | All gateway-eligible routes transit Hookdeck; preview boots seeded with recent events |
 | 3 | Event bus (Redis Streams) + authed `/api/events/stream` + `/events` live feed page (console wave A); auth fix for existing stream endpoints | Live gateway/flow feed in the dashboard |
 | 4 | Console strip-down waves B–C (shared stream manager, virtualized feed, cmdk, facet filters, density pass) | Developer-classified pages on the console grammar |
 | 5 | Hermes seam per 027 (gbrain HTTP MCP + tailscale serve + railtail; console health tile) | Memory query answers served via Gbrain MCP in prod |

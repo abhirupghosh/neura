@@ -14,7 +14,7 @@ last_reviewed_at: null
 review_due_at: '2026-11-04'
 review_cadence: 90d
 human_summary: How GitHub webhook traffic reaches Railway PR preview environments through Hookdeck — one-time account setup, the per-PR connection lifecycle workflow, the gateway-signature trust path, preview side-effect suppression, and troubleshooting.
-machine_summary: Hookdeck preview-webhook runbook (project 028 phase 1). One-time setup (github source, HOOKDECK_API_KEY/RAILWAY_* Actions secrets, HOOKDECK_SIGNATURE_SECRET in Infisical), per-PR connection lifecycle via scripts/hookdeck_preview_connection.py from .github/workflows/preview-webhooks.yml, x-hookdeck-signature trust path in middleware, OUTBOUND_DRY_RUN + credential-withholding posture for previews.
+machine_summary: Hookdeck preview-webhook runbook (project 028 phase 2). One-time setup (provider sources via `scripts/hookdeck_gateway.py provision`, HOOKDECK_API_KEY/RAILWAY_* Actions secrets, HOOKDECK_SIGNATURE_SECRET in Infisical), per-PR connection lifecycle via scripts/hookdeck_gateway.py preview-upsert/preview-delete from .github/workflows/preview-webhooks.yml, x-hookdeck-signature trust path in middleware, OUTBOUND_DRY_RUN + credential-withholding posture for previews.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -42,6 +42,12 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-08-04'
+  author: claude-code
+  change_type: updated
+  summary: Phase 2 — script generalized into the registry-driven scripts/hookdeck_gateway.py (provision / preview-upsert / preview-delete / fish-token).
+  content_changed: true
+  reviewers: []
 - date: '2026-08-04'
   author: claude-code
   change_type: created
@@ -80,11 +86,19 @@ GitHub App ──► Hookdeck source `github` (https://hkdk.events/<source_id>)
   signature is always a 401. With `HOOKDECK_SIGNATURE_SECRET` empty the whole
   path is inert.
 - Per-PR lifecycle: `.github/workflows/preview-webhooks.yml` runs
-  `scripts/hookdeck_preview_connection.py` on PR open/reopen/synchronize
-  (upsert — discovers the preview URL via Railway GraphQL, waits up to ~10 min
-  for the env to provision) and on close (delete). Only a bounded event set is
-  routed to previews (`pull_request`, `push`, `issue_comment`, reviews,
-  `check_suite`, `workflow_run`) to keep fan-out billing bounded.
+  `scripts/hookdeck_gateway.py` on PR open/reopen/synchronize
+  (`preview-upsert` — discovers the preview URL via Railway GraphQL, waits up
+  to ~10 min for the env to provision, then wires one connection per registry
+  provider with `preview_fanout=True`) and on close (`preview-delete`). Only a
+  bounded event set is routed to previews (`pull_request`, `push`,
+  `issue_comment`, reviews, `check_suite`, `workflow_run`) to keep fan-out
+  billing bounded.
+- Provider registry: `PROVIDERS` in `scripts/hookdeck_gateway.py` is the
+  single place a webhook provider is declared — source name/type, optional
+  edge-auth config, `/webhook/*` path, and preview fan-out flag.
+  `python3 scripts/hookdeck_gateway.py provision` idempotently upserts every
+  provider's source + prod connection and prints the source URLs. Linear is
+  deliberately absent (frozen out in favor of GitHub Issues).
 
 ## One-time setup
 
