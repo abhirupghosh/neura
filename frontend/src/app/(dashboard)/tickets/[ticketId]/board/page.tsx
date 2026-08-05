@@ -1,55 +1,29 @@
 "use client";
 
-import { useParams } from "next/navigation";
-import { TicketKanbanBoard } from "@/components/linear/ticket-kanban-board";
-import { AgentOrchestratorDetailDrawer } from "@/components/linear/agent-orchestrator-detail-drawer";
-import { useCallback, useMemo, useState } from "react";
-import { useTicketAgentBoard } from "@/lib/api/agent-orchestrator";
+import Link from "next/link";
+import { FolderKanban } from "lucide-react";
+import { Button } from "@/components/ui/button";
 
 /**
- * Ticket-scoped kanban — renders one Linear ticket (treated as an
- * "epic") plus every Linear sub-issue, each annotated with the
- * agent-orchestrator overlay. Lives at
- * ``/tickets/[ticketId]/board``.
- *
- * The page owns the ``selectedIssueId`` used by the timeline drawer
- * because two callsites can trigger it — the board's "View timeline"
- * button (epic-scoped) and any card click (sub-issue-scoped). Lifting
- * the state here keeps both in sync.
+ * Ticket-scoped Linear kanban was removed in Phase D.
+ * Direct users to project Issues / Board (GitHub Issues cache).
  */
 export default function TicketBoardPage() {
-  const params = useParams();
-  const ticketId = params.ticketId as string;
-  const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
-  const handleSelect = useCallback((issueId: string | null) => {
-    setSelectedIssueId(issueId);
-  }, []);
-
-  // SWR de-dupes — same in-flight fetch as TicketKanbanBoard. We only
-  // read the URL + identifier of the selected issue for the drawer
-  // header's "View in Linear" link.
-  const { data: boardData } = useTicketAgentBoard(ticketId);
-  const selectedIssue = useMemo(() => {
-    if (!selectedIssueId || !boardData) return null;
-    if (boardData.parent.issue.id === selectedIssueId) return boardData.parent.issue;
-    return (
-      boardData.sub_issues.find((s) => s.issue.id === selectedIssueId)?.issue ?? null
-    );
-  }, [boardData, selectedIssueId]);
-
   return (
-    <div className="space-y-4">
-      <TicketKanbanBoard
-        ticketId={ticketId}
-        selectedIssueId={selectedIssueId}
-        onSelectIssue={handleSelect}
-      />
-      <AgentOrchestratorDetailDrawer
-        linearIssueId={selectedIssueId}
-        linearUrl={selectedIssue?.url ?? null}
-        linearIdentifier={selectedIssue?.identifier ?? null}
-        onClose={() => setSelectedIssueId(null)}
-      />
+    <div className="flex flex-col items-center justify-center gap-4 py-16 text-center">
+      <div className="flex size-12 items-center justify-center rounded-full bg-muted">
+        <FolderKanban className="size-6 text-muted-foreground" />
+      </div>
+      <div className="space-y-1">
+        <h1 className="text-lg font-medium">Ticket boards retired</h1>
+        <p className="max-w-md text-sm text-muted-foreground">
+          Linear ticket boards are no longer used. Open a project and use
+          Issues or Board for GitHub Issues.
+        </p>
+      </div>
+      <Button asChild size="sm">
+        <Link href="/projects">Go to projects</Link>
+      </Button>
     </div>
   );
 }

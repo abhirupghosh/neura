@@ -54,7 +54,7 @@ function makeProject(bindings: Binding[]) {
   };
 }
 
-test("settings: list, add GitHub repo, add Linear project, remove", async ({
+test("settings: list, add GitHub repo, remove Slack", async ({
   page,
 }) => {
   // In-memory binding store, mutated by POST/DELETE handlers.
@@ -154,24 +154,6 @@ test("settings: list, add GitHub repo, add Linear project, remove", async ({
         },
       ]);
     }
-    // Linear teams
-    if (method === "GET" && p === "/linear/teams") {
-      return json([{ id: "team_1", name: "Engineering", key: "ENG" }]);
-    }
-    // Linear projects
-    if (method === "GET" && p === "/linear/projects") {
-      return json([
-        {
-          id: "lp_42",
-          name: "Q3 Roadmap",
-          description: null,
-          state: "started",
-          url: "https://linear.app/x",
-          team_ids: ["team_1"],
-          team_names: ["Engineering"],
-        },
-      ]);
-    }
     // Slack channels
     if (method === "GET" && p === "/slack/channels") {
       return json([
@@ -220,38 +202,19 @@ test("settings: list, add GitHub repo, add Linear project, remove", async ({
   await page.waitForTimeout(400);
   await page.screenshot({ path: shot("03-github-added.png"), fullPage: true });
 
-  // --- State 3: add a Linear project ---
-  // Scope to <main> so the sidebar's own project-switcher combobox is excluded.
-  const content = page.getByRole("main");
-  await page.getByRole("button", { name: "Add Linear project" }).click();
-  // Team select → option (options render in a radix portal, queried globally).
-  await content.getByRole("combobox").filter({ hasText: "Select a team" }).click();
-  await page.getByRole("option", { name: /Engineering/ }).click();
-  // Project select.
-  await content
-    .getByRole("combobox")
-    .filter({ hasText: "Select a project" })
-    .click();
-  await page.getByRole("option", { name: "Q3 Roadmap" }).click();
-  await page.getByRole("button", { name: "Add project" }).click();
-  await expect(page.getByText("lp_42")).toBeVisible();
-  await page.waitForTimeout(400);
-  await page.screenshot({ path: shot("04-linear-added.png"), fullPage: true });
-
-  // --- State 4: remove the Slack channel, confirm it persists ---
+  // --- State 3: remove the Slack channel, confirm it persists ---
   await page.getByRole("button", { name: "Remove #eng-roadmap" }).click();
   await expect(page.getByText("#eng-roadmap")).toHaveCount(0);
 
   // Persistence assertion: re-read GET project; slack bucket must be empty
-  // and github must hold 2 bindings.
+  // and github must hold 2 bindings. Linear section was removed in Phase D.
   const persisted = await page.evaluate(async (id) => {
     const res = await fetch(`/api/proxy/projects/${id}`);
     return res.json();
   }, PROJECT_ID);
   expect(persisted.integrations_by_type.slack ?? []).toHaveLength(0);
   expect(persisted.integrations_by_type.github).toHaveLength(2);
-  expect(persisted.integrations_by_type.linear).toHaveLength(1);
 
   await page.waitForTimeout(300);
-  await page.screenshot({ path: shot("05-after-remove.png"), fullPage: true });
+  await page.screenshot({ path: shot("04-after-remove.png"), fullPage: true });
 });

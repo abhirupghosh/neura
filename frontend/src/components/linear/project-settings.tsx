@@ -1,16 +1,12 @@
 "use client";
 
-import { useState } from "react";
 import useSWR from "swr";
-import { RefreshCw } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { GitHubReposSection } from "@/components/projects/github-repos-section";
-import { LinearProjectsSection } from "@/components/projects/linear-projects-section";
 import { SlackChannelsSection } from "@/components/projects/slack-channels-section";
 import { NotionIntegrationSection } from "@/components/notion/notion-integration-section";
-import { getProject, syncLinearProject } from "@/lib/api";
+import { getProject } from "@/lib/api";
 import type { Project, ProjectIntegration } from "@/lib/types";
 
 interface ProjectSettingsProps {
@@ -31,6 +27,10 @@ function bindingsOf(
   return project.integrations.filter((i) => i.integration_type === type);
 }
 
+/**
+ * Project settings — GitHub repo bindings are the issue tracker binding.
+ * Linear project attach/sync was removed from primary UI in Phase D.
+ */
 export function ProjectSettings({ projectId }: ProjectSettingsProps) {
   const {
     data: project,
@@ -39,24 +39,8 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
     mutate,
   } = useSWR<Project>(["project", projectId], () => getProject(projectId));
 
-  const [syncing, setSyncing] = useState(false);
-  const [syncError, setSyncError] = useState<string | null>(null);
-
   const refresh = async () => {
     await mutate();
-  };
-
-  const handleSync = async () => {
-    setSyncing(true);
-    setSyncError(null);
-    try {
-      await syncLinearProject(projectId);
-      await refresh();
-    } catch (err) {
-      setSyncError(err instanceof Error ? err.message : "Sync failed");
-    } finally {
-      setSyncing(false);
-    }
   };
 
   if (isLoading) {
@@ -80,35 +64,15 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
     );
   }
 
-  const linearBindings = bindingsOf(project, "linear");
-
   return (
     <div className="mx-auto max-w-2xl space-y-6">
-      <div className="flex items-center justify-between gap-3">
-        <div className="space-y-0.5">
-          <h2 className="font-serif text-xl font-medium">Project settings</h2>
-          <p className="text-sm text-muted-foreground">
-            Manage the integrations bound to this project.
-          </p>
-        </div>
-        {linearBindings.length > 0 && (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleSync}
-            disabled={syncing}
-          >
-            <RefreshCw
-              className={`mr-2 size-4 ${syncing ? "animate-spin" : ""}`}
-            />
-            {syncing ? "Syncing…" : "Sync Linear"}
-          </Button>
-        )}
+      <div className="space-y-0.5">
+        <h2 className="font-serif text-xl font-medium">Project settings</h2>
+        <p className="text-sm text-muted-foreground">
+          Manage the integrations bound to this project. GitHub repos power
+          Issues, Board, and PRs.
+        </p>
       </div>
-
-      {syncError && (
-        <p className="text-sm text-surface-error-foreground">{syncError}</p>
-      )}
 
       <ProjectInfoCard project={project} />
 
@@ -116,11 +80,6 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
         <GitHubReposSection
           projectId={projectId}
           bindings={bindingsOf(project, "github")}
-          onChanged={refresh}
-        />
-        <LinearProjectsSection
-          projectId={projectId}
-          bindings={linearBindings}
           onChanged={refresh}
         />
         <SlackChannelsSection

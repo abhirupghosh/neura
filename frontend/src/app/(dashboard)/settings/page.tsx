@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { GitHubConnectButton } from "@/components/github/connect-button";
 import {
-  LinearTeamsList,
   GitHubReposList,
   SlackChannelsList,
 } from "@/components/settings/integration-resources";
@@ -104,19 +103,6 @@ export default function SettingsPage() {
   return (
     <div className="space-y-8">
       <h1 className="text-2xl font-bold">Settings</h1>
-
-      <section className="space-y-4">
-        <h2 className="text-lg font-semibold">Linear Integration</h2>
-        <div className="rounded-lg border p-6 space-y-6">
-          <div>
-            <h3 className="text-sm font-medium mb-2">Available Teams</h3>
-            <p className="mb-3 text-sm text-muted-foreground">
-              Neura syncs Linear issues using the org-wide Linear API key.
-            </p>
-            <LinearTeamsList />
-          </div>
-        </div>
-      </section>
 
       <section className="space-y-4">
         <h2 className="text-lg font-semibold">Slack Integration</h2>

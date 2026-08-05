@@ -1,61 +1,29 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useParams } from "next/navigation";
-import { TeamKanbanBoard } from "@/components/linear/team-kanban-board";
-import { AgentOrchestratorDetailDrawer } from "@/components/linear/agent-orchestrator-detail-drawer";
-import {
-  useTeamBoard,
-  writeLastTeamId,
-} from "@/lib/api/agent-orchestrator";
+import Link from "next/link";
+import { FolderKanban } from "lucide-react";
+import { Button } from "@/components/ui/button";
 
 /**
- * Team-scoped kanban — root issues for one Linear team. Sub-issues
- * are deliberately hidden here; parents render a "N sub-issues →"
- * chip and clicking drills into ``/tickets/[identifier]/board``
- * (handled inside :class:`TeamKanbanBoard`).
- *
- * The page owns ``selectedIssueId`` for the timeline drawer just like
- * the ticket-board page — leaf cards open it in place. Drill-in cards
- * never reach the drawer state.
- *
- * Side-effect: persists the current team to localStorage on mount so
- * ``/board`` resolves here next time without an extra round-trip.
+ * Team-scoped Linear kanban was removed in Phase D.
+ * Direct users to project Issues / Board (GitHub Issues cache).
  */
 export default function TeamBoardPage() {
-  const params = useParams();
-  const teamId = params.teamId as string;
-  const [selectedIssueId, setSelectedIssueId] = useState<string | null>(null);
-  const handleSelect = useCallback((issueId: string | null) => {
-    setSelectedIssueId(issueId);
-  }, []);
-
-  // SWR de-dupes by key, so this is the same in-flight request as the
-  // one inside TeamKanbanBoard — used here only to resolve the Linear
-  // URL + human identifier for the drawer header.
-  const { data: boardData } = useTeamBoard(teamId);
-  const selectedIssue = useMemo(() => {
-    if (!selectedIssueId) return null;
-    return boardData?.issues.find((r) => r.issue.id === selectedIssueId)?.issue ?? null;
-  }, [boardData, selectedIssueId]);
-
-  useEffect(() => {
-    if (teamId) writeLastTeamId(teamId);
-  }, [teamId]);
-
   return (
-    <div className="space-y-4">
-      <TeamKanbanBoard
-        teamId={teamId}
-        selectedIssueId={selectedIssueId}
-        onSelectIssue={handleSelect}
-      />
-      <AgentOrchestratorDetailDrawer
-        linearIssueId={selectedIssueId}
-        linearUrl={selectedIssue?.url ?? null}
-        linearIdentifier={selectedIssue?.identifier ?? null}
-        onClose={() => setSelectedIssueId(null)}
-      />
+    <div className="flex flex-col items-center justify-center gap-4 py-16 text-center">
+      <div className="flex size-12 items-center justify-center rounded-full bg-muted">
+        <FolderKanban className="size-6 text-muted-foreground" />
+      </div>
+      <div className="space-y-1">
+        <h1 className="text-lg font-medium">Team Linear boards retired</h1>
+        <p className="max-w-md text-sm text-muted-foreground">
+          Use a project&apos;s Issues or Board tab for GitHub Issues instead of
+          Linear team boards.
+        </p>
+      </div>
+      <Button asChild size="sm">
+        <Link href="/projects">Go to projects</Link>
+      </Button>
     </div>
   );
 }
