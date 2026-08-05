@@ -1,9 +1,10 @@
 name: Preview webhooks (Hookdeck)
 
-# Project 028 phase 1: fan GitHub webhook traffic out to the PR's Railway
-# preview environment via a per-PR Hookdeck connection. The script exits
-# green when HOOKDECK_API_KEY / RAILWAY_* secrets are absent, so this
-# workflow is inert until the Hookdeck account is provisioned.
+# Project 028 phase 2: fan webhook traffic out to the PR's Railway preview
+# environment via per-PR Hookdeck connections — one per provider with
+# preview fan-out enabled in the scripts/hookdeck_gateway.py registry.
+# The script exits green when HOOKDECK_API_KEY / RAILWAY_* secrets are
+# absent, so this workflow is inert until the Hookdeck account exists.
 #
 # workflow_dispatch exists for activation/ops: re-run upsert or delete for
 # a given PR without pushing a commit (e.g. after adding a missing secret).
@@ -46,11 +47,11 @@ jobs:
           HOOKDECK_SOURCE_NAME: ${{ vars.HOOKDECK_SOURCE_NAME || 'github' }}
           RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
           RAILWAY_PROJECT_ID: ${{ secrets.RAILWAY_PROJECT_ID }}
-        run: python3 scripts/hookdeck_preview_connection.py upsert --pr "${{ github.event.pull_request.number || inputs.pr }}"
+        run: python3 scripts/hookdeck_gateway.py preview-upsert --pr "${{ github.event.pull_request.number || inputs.pr }}"
 
       - name: Delete Hookdeck preview connection
         if: (github.event_name == 'pull_request' && github.event.action == 'closed') || (github.event_name == 'workflow_dispatch' && inputs.action == 'delete')
         env:
           HOOKDECK_API_KEY: ${{ secrets.HOOKDECK_API_KEY }}
           HOOKDECK_SOURCE_NAME: ${{ vars.HOOKDECK_SOURCE_NAME || 'github' }}
-        run: python3 scripts/hookdeck_preview_connection.py delete --pr "${{ github.event.pull_request.number || inputs.pr }}"
+        run: python3 scripts/hookdeck_gateway.py preview-delete --pr "${{ github.event.pull_request.number || inputs.pr }}"
