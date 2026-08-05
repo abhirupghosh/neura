@@ -1194,119 +1194,10 @@ async def test_repository_backed_meeting_missing_or_hidden_fails_closed() -> Non
     assert visible["id"] == "private-meeting"
 
 
-@pytest.mark.asyncio
-async def test_action_item_approval_can_create_real_linear_issue(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from neura.config import get_settings
-
-    get_settings.cache_clear()
-    monkeypatch.setenv("LINEAR_API_KEY", "linear-token")
-    RecordingLinearClient.calls = []
-    RecordingLinearClient.label_calls = []
-    service = MeetingIntelligenceService(
-        linear_client_factory=RecordingLinearClient,
-    )
-
-    approved = await service.approve_action_item(
-        meeting_id="phase3-identity-resolver",
-        action_item_id="action-identity-resolver",
-        linear_team_id="team-1",
-        linear_project_id="project-1",
-        linear_label_ids=["label-from-neura"],
-        description="Write-back from Phase 3 E2E.",
-    )
-
-    assert approved["action_item"]["linear_issue"] == {
-        "id": "linear-issue-1",
-        "identifier": "NEURA-123",
-        "title": "Sapna to ship identity resolver by Friday",
-        "url": "https://linear.app/platform/issue/NEURA-123/identity-resolver",
-        "labels": ["from-neura"],
-        "state": "Triage",
-    }
-    assert RecordingLinearClient.calls == [
-        {
-            "token": "linear-token",
-            "input": {
-                "teamId": "team-1",
-                "title": "Sapna to ship identity resolver by Friday",
-                "description": "Write-back from Phase 3 E2E.",
-                "projectId": "project-1",
-                "labelIds": ["label-from-neura"],
-            },
-        }
-    ]
-    assert RecordingLinearClient.label_calls == []
-    get_settings.cache_clear()
 
 
-@pytest.mark.asyncio
-async def test_action_item_approval_uses_default_linear_team_and_from_neura_label(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from neura.config import get_settings
-
-    get_settings.cache_clear()
-    monkeypatch.setenv("LINEAR_API_KEY", "linear-token")
-    RecordingLinearClient.calls = []
-    RecordingLinearClient.label_calls = []
-    service = MeetingIntelligenceService(
-        linear_client_factory=RecordingLinearClient,
-        default_linear_team_id="team-default",
-    )
-
-    approved = await service.approve_action_item(
-        meeting_id="phase3-identity-resolver",
-        action_item_id="action-identity-resolver",
-    )
-
-    assert approved["action_item"]["linear_issue"]["identifier"] == "NEURA-123"
-    assert "from-neura" in approved["action_item"]["linear_issue"]["labels"]
-    assert RecordingLinearClient.label_calls == ["team-default"]
-    assert RecordingLinearClient.calls == [
-        {
-            "token": "linear-token",
-            "input": {
-                "teamId": "team-default",
-                "title": "Sapna to ship identity resolver by Friday",
-                "description": (
-                    "Created from Neura Meeting Action Loop for Identity resolver ship review.\n\n"
-                    "Assignee: Sapna G\n"
-                    "Due: Friday\n\n"
-                    "Minutes excerpt:\n"
-                    "TODO: Sapna to ship identity resolver by Friday."
-                ),
-                "labelIds": ["label-from-neura"],
-            },
-        }
-    ]
-    get_settings.cache_clear()
 
 
-@pytest.mark.asyncio
-async def test_action_item_approval_fails_without_fake_issue_when_linear_writeback_configured(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from neura.config import get_settings
-
-    get_settings.cache_clear()
-    monkeypatch.setenv("LINEAR_API_KEY", "")
-    service = MeetingIntelligenceService(
-        linear_client_factory=RecordingLinearClient,
-        default_linear_team_id="team-default",
-    )
-
-    with pytest.raises(LinearWritebackUnavailableError):
-        await service.approve_action_item(
-            meeting_id="phase3-identity-resolver",
-            action_item_id="action-identity-resolver",
-        )
-
-    meeting = await service.get_meeting(meeting_id="phase3-identity-resolver")
-    assert meeting["action_items"][0]["status"] == "draft"
-    assert meeting["action_items"][0].get("linear_issue") is None
-    get_settings.cache_clear()
 
 
 @pytest.mark.asyncio
@@ -1337,59 +1228,8 @@ async def test_action_item_approval_uses_local_draft_when_linear_repo_has_no_tea
     get_settings.cache_clear()
 
 
-@pytest.mark.asyncio
-async def test_action_item_approval_uses_env_linear_api_key_when_oauth_config_missing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from neura.config import get_settings
-
-    get_settings.cache_clear()
-    monkeypatch.setenv("LINEAR_API_KEY", "linear-env-token")
-    RecordingLinearClient.calls = []
-    RecordingLinearClient.label_calls = []
-    service = MeetingIntelligenceService(
-        linear_client_factory=RecordingLinearClient,
-        default_linear_team_id="team-default",
-    )
-
-    approved = await service.approve_action_item(
-        meeting_id="phase3-identity-resolver",
-        action_item_id="action-identity-resolver",
-    )
-
-    assert approved["action_item"]["linear_issue"]["identifier"] == "NEURA-123"
-    assert RecordingLinearClient.calls[0]["token"] == "linear-env-token"
-    get_settings.cache_clear()
 
 
-@pytest.mark.asyncio
-async def test_action_item_approval_with_existing_linear_issue_is_idempotent(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from neura.config import get_settings
-
-    get_settings.cache_clear()
-    monkeypatch.setenv("LINEAR_API_KEY", "linear-token")
-    RecordingLinearClient.calls = []
-    RecordingLinearClient.label_calls = []
-    service = MeetingIntelligenceService(
-        linear_client_factory=RecordingLinearClient,
-        default_linear_team_id="team-default",
-    )
-
-    first = await service.approve_action_item(
-        meeting_id="phase3-identity-resolver",
-        action_item_id="action-identity-resolver",
-    )
-    second = await service.approve_action_item(
-        meeting_id="phase3-identity-resolver",
-        action_item_id="action-identity-resolver",
-    )
-
-    assert first["action_item"]["linear_issue"]["identifier"] == "NEURA-123"
-    assert second["action_item"]["linear_issue"]["identifier"] == "NEURA-123"
-    assert len(RecordingLinearClient.calls) == 1
-    get_settings.cache_clear()
 
 
 def test_pre_meeting_brief_template_snapshot() -> None:

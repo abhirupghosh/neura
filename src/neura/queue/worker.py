@@ -220,9 +220,6 @@ async def process_source_refresh_requests(
         github_pr_repo=source_refresh_repos["github_pr_repo"],
         github_comment_repo=source_refresh_repos["github_pr_comment_repo"],
         project_integration_repo=source_refresh_repos["project_integration_repo"],
-        linear_issue_repo=source_refresh_repos.get("linear_issue_repo"),
-        linear_state_repo=source_refresh_repos.get("linear_workflow_state_repo"),
-        linear_team_repo=source_refresh_repos.get("linear_team_repo"),
         slack_client=_get_source_refresh_slack_client(ctx, settings),
     )
     result = await processor.process_once()
@@ -262,17 +259,9 @@ def _get_source_refresh_repos(ctx: dict[str, Any]) -> dict[str, Any] | None:
         "github_pr_repo": ctx.get("github_pr_repo"),
         "github_pr_comment_repo": ctx.get("github_pr_comment_repo"),
         "project_integration_repo": ctx.get("project_integration_repo"),
-        "linear_issue_repo": ctx.get("linear_issue_repo"),
-        "linear_workflow_state_repo": ctx.get("linear_workflow_state_repo"),
-        "linear_team_repo": ctx.get("linear_team_repo"),
     }
     required = ("github_pr_repo", "github_pr_comment_repo", "project_integration_repo")
     if all(repos[key] for key in required):
-        if all(repos[key] for key in ("linear_issue_repo", "linear_workflow_state_repo")):
-            return repos
-        if ctx.get("db_pool") is None:
-            return repos
-    if all(repos.values()):
         return repos
     db_pool = ctx.get("db_pool")
     if db_pool is None:
@@ -280,9 +269,6 @@ def _get_source_refresh_repos(ctx: dict[str, Any]) -> dict[str, Any] | None:
 
     from neura.db.repositories.github_pr_comment_repo import GitHubPRCommentRepository
     from neura.db.repositories.github_pr_repo import GitHubPRRepository
-    from neura.db.repositories.linear_issue_repo import LinearIssueRepository
-    from neura.db.repositories.linear_team_repo import LinearTeamRepository
-    from neura.db.repositories.linear_workflow_state_repo import LinearWorkflowStateRepository
     from neura.db.repositories.project_integration_repo import ProjectIntegrationRepository
 
     if repos["github_pr_repo"] is None:
@@ -294,15 +280,6 @@ def _get_source_refresh_repos(ctx: dict[str, Any]) -> dict[str, Any] | None:
     if repos["project_integration_repo"] is None:
         repos["project_integration_repo"] = ProjectIntegrationRepository(db_pool)
         ctx["project_integration_repo"] = repos["project_integration_repo"]
-    if repos["linear_issue_repo"] is None:
-        repos["linear_issue_repo"] = LinearIssueRepository(db_pool)
-        ctx["linear_issue_repo"] = repos["linear_issue_repo"]
-    if repos["linear_workflow_state_repo"] is None:
-        repos["linear_workflow_state_repo"] = LinearWorkflowStateRepository(db_pool)
-        ctx["linear_workflow_state_repo"] = repos["linear_workflow_state_repo"]
-    if repos["linear_team_repo"] is None:
-        repos["linear_team_repo"] = LinearTeamRepository(db_pool)
-        ctx["linear_team_repo"] = repos["linear_team_repo"]
     return repos
 
 

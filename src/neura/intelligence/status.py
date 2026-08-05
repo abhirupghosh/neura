@@ -560,11 +560,8 @@ def _source_configured(
     if key == "notion":
         return bool(settings.NOTION_TOKEN)
     if key == "linear":
-        return bool(
-            settings.LINEAR_API_KEY
-            or settings.LINEAR_WEBHOOK_SECRET
-            or settings.LINEAR_OAUTH_CLIENT_ID
-        )
+        # Phase D: Linear product surface removed.
+        return False
     if key == "github":
         return bool(settings.GITHUB_APP_ID and settings.GITHUB_APP_PRIVATE_KEY)
     return False

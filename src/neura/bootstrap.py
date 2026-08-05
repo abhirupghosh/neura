@@ -33,7 +33,6 @@ _MCP_SERVERS_DIR = (
     else Path.cwd() / "mcp_servers"
 )
 _CHAT_MCP_SERVER_NAMES = {
-    "linear",
     "github",
     "notion",
     "greptile",
@@ -89,10 +88,6 @@ class AppContext:
     browser_test_run_repo: Any | None = None
     browser_test_credential_repo: Any | None = None
 
-    # Linear Integration
-    linear_issue_repo: Any | None = None
-    linear_workflow_state_repo: Any | None = None
-    linear_team_repo: Any | None = None
     project_repo: Any | None = None
     project_integration_repo: Any | None = None
     project_member_repo: Any | None = None
@@ -274,9 +269,6 @@ def create_app_context(settings: Settings) -> AppContext:
     browser_test_credential_repo = None
     user_repo = None
     db_pool = None
-    linear_issue_repo = None
-    linear_workflow_state_repo = None
-    linear_team_repo = None
     project_repo = None
     task_repo = None
     project_integration_repo = None
@@ -331,11 +323,6 @@ def create_app_context(settings: Settings) -> AppContext:
             from neura.db.repositories.github_app_installations_repo import (
                 GitHubAppInstallationsRepo,
             )
-            from neura.db.repositories.linear_issue_repo import LinearIssueRepository
-            from neura.db.repositories.linear_team_repo import LinearTeamRepository
-            from neura.db.repositories.linear_workflow_state_repo import (
-                LinearWorkflowStateRepository,
-            )
             from neura.db.repositories.llm_usage_repo import LLMUsageRepository
             from neura.db.repositories.project_integration_repo import (
                 ProjectIntegrationRepository,
@@ -368,10 +355,6 @@ def create_app_context(settings: Settings) -> AppContext:
             browser_test_credential_repo = BrowserTestCredentialRepository(db_pool)
             user_repo = UserRepository(db_pool)
 
-            # Linear integration repos
-            linear_issue_repo = LinearIssueRepository(db_pool)
-            linear_workflow_state_repo = LinearWorkflowStateRepository(db_pool)
-            linear_team_repo = LinearTeamRepository(db_pool)
             project_repo = ProjectRepository(db_pool)
             task_repo = TaskRepository(db_pool)
             project_integration_repo = ProjectIntegrationRepository(db_pool)
@@ -545,7 +528,6 @@ def create_app_context(settings: Settings) -> AppContext:
         slack_client=slack_client,
         db_pool=db_pool,
         meeting_preferences_repository=meeting_preferences_repo,
-        default_linear_team_id=settings.LINEAR_TEAM_ID,
     )
 
     logger.info("bootstrap.complete")
@@ -564,9 +546,6 @@ def create_app_context(settings: Settings) -> AppContext:
         browser_test_run_repo=browser_test_run_repo,
         browser_test_credential_repo=browser_test_credential_repo,
         user_repo=user_repo,
-        linear_issue_repo=linear_issue_repo,
-        linear_workflow_state_repo=linear_workflow_state_repo,
-        linear_team_repo=linear_team_repo,
         project_repo=project_repo,
         task_repo=task_repo,
         project_integration_repo=project_integration_repo,

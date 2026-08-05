@@ -1,8 +1,10 @@
 """ProjectToolGate — scope enforcement for tool invocations.
 
-Tools in recognized integration categories (linear, github, notion, repo) are
+Tools in recognized integration categories (github, notion, repo) are
 only allowed if the project has the corresponding integration bound. Unrecognized
 tools are allowed through to avoid breaking agent flows when new tools are added.
+
+Linear tools are always denied (Phase D — GitHub Issues is the only tracker).
 """
 
 from __future__ import annotations
@@ -36,14 +38,14 @@ class ProjectToolGate:
     Unrecognized tools are denied unless in the SAFE_TOOLS allowlist.
 
     Categories:
-    * **Linear** — requires a ``linear`` integration on the project.
+    * **Linear** — always denied (product surface removed).
     * **GitHub** — requires a ``github`` integration on the project.
     * **Notion** — requires a ``notion`` integration (V2).
     * **Repo / file** — requires repo_bindings in the project context.
     * **Safe** — always allowed (generic utilities, chat, memory).
     """
 
-    # Tools that require a Linear integration
+    # Legacy Linear MCP tool names — always denied after Phase D.
     LINEAR_TOOLS: frozenset[str] = frozenset(
         {
             "save_issue",
@@ -53,6 +55,9 @@ class ProjectToolGate:
             "list_comments",
             "get_project",
             "save_project",
+            "linear_search",
+            "linear_get_issue",
+            "linear_list_team",
         }
     )
 
@@ -111,17 +116,13 @@ class ProjectToolGate:
     def __init__(self, project_context: ProjectContext) -> None:
         self._ctx = project_context
         # Pre-compute which integration types are bound. Multi-binding
-        # (ADR 0026): a project may have N linear / github bindings — the
+        # (ADR 0026): a project may have N github bindings — the
         # presence check and the scope allow-set span ALL of them.
-        self._linear_project_ids = set(project_context.linear_project_ids()) or (
-            {project_context.linear_project_id} if project_context.linear_project_id else set()
-        )
         self._github_repo_names = set(project_context.github_repo_names) or (
             {project_context.github_repo_full_name}
             if project_context.github_repo_full_name
             else set()
         )
-        self._has_linear = bool(self._linear_project_ids)
         self._has_github = bool(self._github_repo_names)
         self._has_notion = bool(self._ctx.notion_root_page_id)
         self._has_repos = bool(self._ctx.repo_bindings)
@@ -136,13 +137,11 @@ class ProjectToolGate:
             return GateResult(allowed=True, reason="safe tool", tool_name=tool_name)
 
         if tool_name in self.LINEAR_TOOLS:
-            if not self._has_linear:
-                return GateResult(
-                    allowed=False,
-                    reason="no Linear integration bound to this project",
-                    tool_name=tool_name,
-                )
-            return self._check_linear_scope(tool_name, tool_args)
+            return GateResult(
+                allowed=False,
+                reason="Linear tools are no longer supported; use GitHub Issues",
+                tool_name=tool_name,
+            )
 
         if tool_name in self.GITHUB_TOOLS:
             if not self._has_github:
@@ -227,26 +226,6 @@ class ProjectToolGate:
             tool_name=tool_name,
         )
 
-    def _check_linear_scope(self, tool_name: str, tool_args: dict[str, Any]) -> GateResult:
-        """Check Linear tool arguments against project scope."""
-        project_id = tool_args.get("project") or tool_args.get("projectId") or ""
-
-        if project_id and project_id not in self._linear_project_ids:
-            allowed = ", ".join(sorted(self._linear_project_ids)) or "(none)"
-            return GateResult(
-                allowed=False,
-                reason=(
-                    f"Linear project '{project_id}' is not among the project's "
-                    f"bound Linear projects [{allowed}]. Cross-project access denied."
-                ),
-                tool_name=tool_name,
-            )
-
-        return GateResult(
-            allowed=True,
-            reason="in project scope",
-            tool_name=tool_name,
-        )
 
     def _check_github_scope(self, tool_name: str, tool_args: dict[str, Any]) -> GateResult:
         """Check GitHub tool arguments target the project's bound repo."""

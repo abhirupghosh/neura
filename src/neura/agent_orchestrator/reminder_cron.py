@@ -41,39 +41,14 @@ async def _resolve_assignee_email_for_question(
     pool: Any,
     *,
     ticket_id: str,
-    linear_issue_repo: Any,
 ) -> str | None:
-    """Mirror of orchestrator_mcp._resolve_assignee_email — kept local
-    so the reminder cron can run without importing the MCP module
-    (which would create an import cycle when the cron is wired in
-    main.py before the MCP registration finishes)."""
-    if linear_issue_repo is None:
-        return None
-    try:
-        issue = await linear_issue_repo.get(ticket_id)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(
-            "reminder_cron.assignee_lookup_failed",
-            ticket_id=ticket_id,
-            error=f"{type(exc).__name__}: {exc}",
-        )
-        return None
-    if not issue:
-        return None
-    assignee_linear_id = issue.get("assignee_id")
-    if not assignee_linear_id:
-        return None
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT u.email FROM users u "
-            "JOIN user_linear_tokens t ON t.user_id::text = u.id::text "
-            "WHERE t.linear_user_id = $1 AND u.is_active = TRUE LIMIT 1",
-            str(assignee_linear_id),
-        )
-    if row is None:
-        return None
-    email = row["email"]
-    return str(email) if email else None
+    """Resolve assignee email for a pending question.
+
+    Phase D removed Linear assignee lookup. Returns ``None`` so the
+    reminder cron skips until GitHub-issue identity mapping lands.
+    """
+    _ = (pool, ticket_id)
+    return None
 
 
 async def _send_one_reminder(
@@ -114,8 +89,8 @@ async def run_reminder_cron(
     pool: Any,
     *,
     slack_client: SlackClient | None,
-    linear_issue_repo: Any | None,
     interval_seconds: int = DEFAULT_REMINDER_INTERVAL_SECONDS,
+    **_deprecated: object,
 ) -> None:
     """Run the reminder sweep loop until cancelled.
 
@@ -147,7 +122,6 @@ async def run_reminder_cron(
                 assignee_email = await _resolve_assignee_email_for_question(
                     pool,
                     ticket_id=ticket_id,
-                    linear_issue_repo=linear_issue_repo,
                 )
                 if not assignee_email:
                     continue

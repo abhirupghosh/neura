@@ -1,33 +1,127 @@
-"""Dual-path ticket comment writeback (GitHub Issues + Linear).
+"""GitHub Issues ticket comment writeback.
 
-Phase C of the GitHub Issues cutover. Canonical ``ticket_id`` values
-in ``owner/repo#number`` form write to GitHub via
-:meth:`GitHubClient.post_issue_comment`. Legacy Linear ids still route
-through :mod:`neura.agent_orchestrator.linear_writer` until Phase D
-purges the Linear package.
+Phase D of the GitHub Issues cutover. Canonical ``ticket_id`` values in
+``owner/repo#number`` form write to GitHub via
+:meth:`GitHubClient.post_issue_comment`. Non-GitHub ticket ids are
+skipped with a clear reason — Linear writeback has been removed.
 
-Failure mode matches linear_writer: never raise — every path returns
-a :class:`CommentResult` so fan-out cannot block the primary DB write.
+Failure mode: never raise — every path returns a :class:`CommentResult`
+so fan-out cannot block the primary DB write.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Literal
 
 import structlog
 
-from neura.agent_orchestrator.linear_writer import (
-    CommentResult,
-    format_claim_comment_body,
-    format_progress_comment_body,
-    format_release_comment_body,
-)
-from neura.agent_orchestrator.linear_writer import (
-    post_claim_comment as post_linear_comment,
-)
 from neura.agent_orchestrator.ticket_id import parse_github_ticket_id
 
 logger = structlog.get_logger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Public types
+# ---------------------------------------------------------------------------
+
+
+MirrorStatus = Literal["ok", "skipped", "failed"]
+"""Outcome of a single ticket-comment mirror attempt.
+
+* ``ok``      — provider returned a comment id.
+* ``skipped`` — non-error skip (e.g. missing client, non-GitHub ticket_id).
+* ``failed``  — provider raised / returned no comment id.
+"""
+
+
+@dataclass(slots=True)
+class CommentResult:
+    """Outcome of posting one ticket comment via fan-out."""
+
+    status: MirrorStatus
+    reason: str | None = None
+    comment_id: str | None = None
+    raw: dict[str, Any] | None = None
+
+
+# ---------------------------------------------------------------------------
+# Body formatters — markdown shared by GitHub Issues comments
+# ---------------------------------------------------------------------------
+
+
+def _short_token(claim_token: str | None) -> str:
+    """Return the first 8 chars of a claim_token UUID, or ``unknown``."""
+    if not claim_token:
+        return "unknown"
+    raw = str(claim_token).replace("-", "")
+    return raw[:8] if raw else "unknown"
+
+
+def format_claim_comment_body(
+    *,
+    claim_token: str,
+    claimed_by_user: str,
+    ttl_seconds: int,
+    agent_label: str | None = None,
+) -> str:
+    """Build the comment body for a fresh claim."""
+    who = agent_label or claimed_by_user
+    short = _short_token(claim_token)
+    return (
+        f"**Agent**: `{who}` claimed this ticket\n\n"
+        f"TTL: `{ttl_seconds}s` — heartbeat at least every "
+        f"`{max(ttl_seconds // 3, 1)}s` to avoid the reaper.\n\n"
+        f"_claim `{short}` — see `agent_orchestrator.ticket_claim`_"
+    )
+
+
+def format_release_comment_body(
+    *,
+    claim_token: str,
+    reason: str,
+) -> str:
+    """Build the comment body for a release event."""
+    short = _short_token(claim_token)
+    return (
+        f"**Agent**: released claim — `reason={reason}`\n\n"
+        f"_claim `{short}` — see `agent_orchestrator.ticket_claim`_"
+    )
+
+
+def format_progress_comment_body(
+    *,
+    summary: str,
+    details: str | None = None,
+    evidence_refs: list[dict[str, Any]] | None = None,
+    claim_token: str | None = None,
+    agent_label: str | None = None,
+) -> str:
+    """Build the comment body for a progress event."""
+    short = _short_token(claim_token)
+    who = agent_label or "agent"
+    parts: list[str] = [f"**Agent**: `{who}` posted progress", "", summary.strip()]
+    if details and details.strip():
+        parts.append("")
+        parts.append(details.strip())
+    if evidence_refs:
+        parts.append("")
+        parts.append("**Evidence**:")
+        for ref in evidence_refs:
+            kind = ref.get("kind", "ref") if isinstance(ref, dict) else "ref"
+            ref_id = ref.get("id", "") if isinstance(ref, dict) else ""
+            if ref_id:
+                parts.append(f"- `{kind}` → `{ref_id}`")
+            else:
+                parts.append(f"- `{kind}`")
+    parts.append("")
+    parts.append(f"_claim `{short}` — see `agent_orchestrator.ticket_progress`_")
+    return "\n".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Writeback
+# ---------------------------------------------------------------------------
 
 
 async def post_ticket_comment(
@@ -37,11 +131,11 @@ async def post_ticket_comment(
     user_id: str | None = None,
     linear_issue_id: str | None = None,
 ) -> CommentResult:
-    """Post a comment on the ticket identified by ``ticket_id``.
+    """Post a comment on the GitHub issue identified by ``ticket_id``.
 
-    Accepts legacy ``linear_issue_id`` as an alias. GitHub-shaped ids
-    (``owner/repo#number``) go to GitHub Issues; everything else goes
-    to Linear.
+    Accepts legacy ``linear_issue_id`` as an alias for the id parameter.
+    Only ``owner/repo#number`` ids are written; everything else is
+    skipped with ``reason='non_github_ticket_id'``.
     """
     tid = (ticket_id if ticket_id is not None else linear_issue_id) or ""
     tid = str(tid).strip()
@@ -49,19 +143,21 @@ async def post_ticket_comment(
         return CommentResult(status="failed", reason="missing_ticket_id")
 
     gh_ref = parse_github_ticket_id(tid)
-    if gh_ref is not None:
-        return await _post_github_comment(
-            owner=gh_ref.owner,
-            repo=gh_ref.repo,
-            number=gh_ref.number,
-            body_md=body_md,
+    if gh_ref is None:
+        logger.info(
+            "ticket_writer.skipped_non_github",
             ticket_id=tid,
             user_id=user_id,
+            reason="non_github_ticket_id",
         )
+        return CommentResult(status="skipped", reason="non_github_ticket_id")
 
-    return await post_linear_comment(
-        linear_issue_id=tid,
+    return await _post_github_comment(
+        owner=gh_ref.owner,
+        repo=gh_ref.repo,
+        number=gh_ref.number,
         body_md=body_md,
+        ticket_id=tid,
         user_id=user_id,
     )
 
@@ -142,9 +238,9 @@ async def _resolve_github_client(owner: str) -> Any | None:
         return None
 
 
-# Re-export formatters so fan-out callers can import from one module.
 __all__ = [
     "CommentResult",
+    "MirrorStatus",
     "format_claim_comment_body",
     "format_progress_comment_body",
     "format_release_comment_body",

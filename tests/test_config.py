@@ -76,8 +76,7 @@ class TestSettings:
             "REPO_NAME",
             "POSTGRES_HOST",
             "DATABASE_DIALECT",
-            "LINEAR_API_KEY",
-            "SENTRY_DSN",
+                        "SENTRY_DSN",
         ]:
             assert field in env_example
 
@@ -89,15 +88,14 @@ class TestSettings:
         settings = Settings(_env_file=None)
         assert settings.database_dialect == "postgres"
 
-    def test_linear_settings_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Linear settings default to empty strings."""
+    def test_linear_settings_removed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Linear settings were removed in Phase D (GitHub Issues cutover)."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
-        monkeypatch.delenv("LINEAR_API_KEY", raising=False)
-        monkeypatch.delenv("LINEAR_TEAM_ID", raising=False)
-        monkeypatch.delenv("LINEAR_WEBHOOK_SECRET", raising=False)
         settings = Settings(_env_file=None)
-        assert settings.LINEAR_API_KEY == ""
-        assert settings.LINEAR_TEAM_ID == ""
+        assert "LINEAR_API_KEY" not in Settings.model_fields
+        assert "LINEAR_WEBHOOK_SECRET" not in Settings.model_fields
+        assert "CODING_AGENT_LINEAR_USER_ID" not in Settings.model_fields
+        assert not hasattr(settings, "LINEAR_API_KEY")
 
     def test_neura_memory_query_defaults_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Memory answers ship dormant until explicitly enabled."""
@@ -137,7 +135,6 @@ class TestSettings:
         assert settings.NOTION_TOKEN == "ntn_test"
         assert settings.NOTION_TOKEN_ENCRYPTION_KEY == ""
         assert "NOTION_API_KEY" not in Settings.model_fields
-        assert settings.LINEAR_WEBHOOK_SECRET == ""
 
     def test_sentry_settings_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Sentry settings default to empty strings."""

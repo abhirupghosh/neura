@@ -1,7 +1,9 @@
 """Pydantic models for project integration configurations.
 
-Each integration type (Linear, GitHub, etc.) has a typed config model
+Each integration type (GitHub, Notion, Slack, …) has a typed config model
 with a discriminated union for polymorphic JSON storage.
+
+Linear integrations were removed in Phase D of the GitHub Issues cutover.
 """
 
 from __future__ import annotations
@@ -15,28 +17,6 @@ if TYPE_CHECKING:
     from neura.db.repositories.project_integration_repo import (
         ProjectIntegrationRepository,
     )
-
-
-class LinearIntegrationConfig(BaseModel):
-    """Configuration for a Linear project integration."""
-
-    type: Literal["linear"] = "linear"
-    linear_project_id: str
-    linear_team_id: str
-
-    @classmethod
-    def merge_config(
-        cls,
-        existing: LinearIntegrationConfig,
-        updates: dict[str, Any],
-    ) -> LinearIntegrationConfig:
-        """Shallow merge with immutability enforcement on key fields."""
-        for immutable in ("linear_project_id", "linear_team_id"):
-            if immutable in updates and updates[immutable] != getattr(existing, immutable):
-                raise ValueError(f"{immutable} is immutable after creation")
-        merged = existing.model_dump()
-        merged.update({k: v for k, v in updates.items() if k != "type"})
-        return cls.model_validate(merged)
 
 
 class GitHubIntegrationConfig(BaseModel):
@@ -162,12 +142,7 @@ class SlackIntegrationConfig(BaseModel):
 # Discriminated union over every integration config. Adding a new type means
 # adding a model above + a new branch here + (if it has a singular reader) a
 # ``list_*_integrations`` helper below.
-AnyIntegrationConfig = (
-    LinearIntegrationConfig
-    | GitHubIntegrationConfig
-    | NotionIntegrationConfig
-    | SlackIntegrationConfig
-)
+AnyIntegrationConfig = GitHubIntegrationConfig | NotionIntegrationConfig | SlackIntegrationConfig
 
 IntegrationConfig = Annotated[
     AnyIntegrationConfig,
@@ -240,15 +215,6 @@ async def list_github_integrations(
     return _parse_rows(rows, GitHubIntegrationConfig)
 
 
-async def list_linear_integrations(
-    repo: ProjectIntegrationRepository,
-    project_id: str,
-) -> list[LinearIntegrationConfig]:
-    """Return every Linear project/team binding for a project (multi-binding)."""
-    rows = await repo.list_by_type(project_id, "linear")
-    return _parse_rows(rows, LinearIntegrationConfig)
-
-
 async def list_notion_integrations(
     repo: ProjectIntegrationRepository,
     project_id: str,
@@ -295,10 +261,10 @@ def merge_integration_config(
     updates: dict[str, Any],
 ) -> dict[str, Any]:
     """Parse existing config, merge updates, validate, return dict."""
+    if existing_config.get("type") == "linear":
+        raise ValueError("Linear integrations are no longer supported")
     parsed = parse_integration_config(existing_config)
-    if isinstance(parsed, LinearIntegrationConfig):
-        merged = LinearIntegrationConfig.merge_config(parsed, updates)
-    elif isinstance(parsed, GitHubIntegrationConfig):
+    if isinstance(parsed, GitHubIntegrationConfig):
         merged = GitHubIntegrationConfig.merge_config(parsed, updates)
     elif isinstance(parsed, NotionIntegrationConfig):
         merged = NotionIntegrationConfig.merge_config(parsed, updates)

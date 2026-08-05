@@ -48,7 +48,6 @@ from neura.server.api_github import github_project_router, github_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
 from neura.server.api_identities import identities_router
 from neura.server.api_knowledge import knowledge_router
-from neura.server.api_linear import linear_router
 from neura.server.api_me import register_api_me
 from neura.server.api_notion import notion_router
 from neura.server.api_projects import project_router
@@ -70,7 +69,7 @@ from neura.todo.todo_mcp import register_todo_mcp
 from neura.workbench.workbench_mcp import register_agent_workbench_mcp
 
 # Load .env into os.environ so that MCP config resolvers (which use
-# os.environ.get) can access API keys like LINEAR_API_KEY, GREPTILE_API_KEY, etc.
+# os.environ.get) can access API keys like GREPTILE_API_KEY, etc.
 # Must happen after stdlib/third-party imports but before app creation.
 dotenv.load_dotenv()
 
@@ -218,7 +217,6 @@ _SLACK_CONTROL_FLOW_CONTEXT_ATTRS: tuple[tuple[str, str], ...] = (
     ("meeting_preferences_repository", "meeting_preferences_repo"),
     ("github_pr_repo", "github_pr_repo"),
     ("github_pr_comment_repo", "github_pr_comment_repo"),
-    ("linear_issue_repo", "linear_issue_repo"),
     ("project_repo", "project_repo"),
     ("project_member_repo", "project_member_repo"),
     ("database_view_repo", "database_view_repo"),
@@ -354,7 +352,6 @@ def create_app() -> FastAPI:
     application.add_middleware(
         HMACMiddleware,
         secret=settings.GITHUB_WEBHOOK_SECRET,
-        linear_secret=settings.LINEAR_WEBHOOK_SECRET or None,
         hookdeck_secret=settings.HOOKDECK_SIGNATURE_SECRET,
     )
     application.add_middleware(RateLimitMiddleware, max_requests=60, window_seconds=60)
@@ -375,7 +372,6 @@ def create_app() -> FastAPI:
     application.include_router(database_view_router)
     application.include_router(browser_test_router)
     application.include_router(auth_router)
-    application.include_router(linear_router)
     application.include_router(knowledge_router)
     application.include_router(slack_router)
     application.include_router(github_app_router)
@@ -471,8 +467,7 @@ def create_app() -> FastAPI:
     # NEURA-617: MCP server registration MUST happen AFTER
     # ``application.state.ctx = ctx`` because the orchestrator-MCP
     # registration helper resolves fan-out dependencies
-    # (``slack_client``, ``linear_issue_repo``,
-    # ``user_identity_link_repo``) off the ctx.
+    # (``slack_client``, ``user_identity_link_repo``) off the ctx.
     # The fan-out path now reads ``app.state.ctx`` lazily on every
     # call (see :func:`neura.agent_orchestrator.orchestrator_mcp._get_fanout_deps`),
     # but doing the registration AFTER the ctx is attached is the
@@ -485,16 +480,15 @@ def create_app() -> FastAPI:
     # Mounted at /mcp/design-system with bearer-auth middleware.
     register_design_system_mcp(application)
 
-    # Agent-workbench MCP servers — PR ↔ Linear linkage + evidence
-    # uploads, and per-PR/per-repo learnings. Both mounted alongside
-    # /mcp/design-system with the same shared bearer-auth gate.
+    # Agent-workbench MCP servers — PR linkage + evidence uploads, and
+    # per-PR/per-repo learnings. Both mounted alongside /mcp/design-system
+    # with the same shared bearer-auth gate.
     register_pr_evidence_mcp(application)
     register_agent_memory_mcp(application)
 
     # Agent-orchestrator MCP server — ticket claim, heartbeat, progress,
     # learnings. Shares the agent_workbench Postgres pool (same DB,
-    # different schema). NEU-3 ships DB-only writes; NEU-4 adds
-    # Linear/Slack fan-out on top of the same tool surface.
+    # different schema). Fan-out mirrors progress to GitHub Issues + Slack.
     register_agent_orchestrator_mcp(application)
 
     # Consolidated agent-workbench MCP (24 → 12+1 tools). Mounted at
@@ -709,7 +703,6 @@ def create_app() -> FastAPI:
                     run_reminder_cron(
                         pool,
                         slack_client=getattr(ctx, "slack_client", None),
-                        linear_issue_repo=getattr(ctx, "linear_issue_repo", None),
                         interval_seconds=DEFAULT_REMINDER_INTERVAL_SECONDS,
                     )
                 )

@@ -376,12 +376,12 @@ class TestPostProgressFanout:
     ) -> None:
         import asyncio as _asyncio
 
-        from neura.agent_orchestrator import linear_writer as _lw
+        from neura.agent_orchestrator import ticket_writer as _tw
         from neura.agent_orchestrator import slack_notifier as _sn
 
         # Stub the Linear mirror with a passing result.
         async def _ok_linear(**_kwargs: Any) -> Any:
-            return _lw.CommentResult(status="ok", comment_id="lc_NEU4")
+            return _tw.CommentResult(status="ok", comment_id="lc_NEU4")
 
         # Stub the Slack mirror with a passing result + a thread ts.
         async def _ok_slack(**_kwargs: Any) -> Any:
@@ -391,7 +391,7 @@ class TestPostProgressFanout:
                 thread_ts="1700000000.001",
             )
 
-        monkeypatch.setattr(orchestrator_mcp.linear_writer, "post_claim_comment", _ok_linear)
+        monkeypatch.setattr(orchestrator_mcp.ticket_writer, "post_ticket_comment", _ok_linear)
         monkeypatch.setattr(orchestrator_mcp.slack_notifier, "post_progress_dm", _ok_slack)
 
         mcp = orchestrator_mcp._build_mcp()
@@ -446,16 +446,16 @@ class TestPostProgressFanout:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A mirror failure must not propagate into the tool response."""
-        from neura.agent_orchestrator import linear_writer as _lw
+        from neura.agent_orchestrator import ticket_writer as _tw
         from neura.agent_orchestrator import slack_notifier as _sn
 
         async def _fail_linear(**_kwargs: Any) -> Any:
-            return _lw.CommentResult(status="failed", reason="api_error")
+            return _tw.CommentResult(status="failed", reason="api_error")
 
         async def _fail_slack(**_kwargs: Any) -> Any:
             return _sn.SlackDmResult(status="failed", reason="post_failed")
 
-        monkeypatch.setattr(orchestrator_mcp.linear_writer, "post_claim_comment", _fail_linear)
+        monkeypatch.setattr(orchestrator_mcp.ticket_writer, "post_ticket_comment", _fail_linear)
         monkeypatch.setattr(orchestrator_mcp.slack_notifier, "post_progress_dm", _fail_slack)
 
         mcp = orchestrator_mcp._build_mcp()

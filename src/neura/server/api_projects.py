@@ -16,7 +16,6 @@ from neura.errors import CredentialDecryptionError
 from neura.notion.crypto import encrypt_token as encrypt_notion_token
 from neura.projects.integrations import (
     GitHubIntegrationConfig,
-    LinearIntegrationConfig,
     NotionIntegrationConfig,
     SlackIntegrationConfig,
     merge_integration_config,
@@ -48,7 +47,7 @@ project_router = APIRouter(
 # ---------------------------------------------------------------------------
 
 
-IntegrationType = Literal["linear", "github", "notion", "slack"]
+IntegrationType = Literal["github", "notion", "slack"]
 ProjectIntegrationDraft = tuple[str, str, str | None] | tuple[str, str, str | None, str | None]
 
 
@@ -110,9 +109,6 @@ class AddIntegrationRequest(BaseModel):
 
     type: IntegrationType
     label: str = ""
-    # Linear fields (required when type=linear)
-    linear_project_id: str = ""
-    linear_team_id: str = ""
     # GitHub fields (required when type=github)
     repo_full_name: str = ""
     repo_id: int = 0
@@ -127,8 +123,6 @@ class AddIntegrationRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_type_fields(self) -> AddIntegrationRequest:
-        if self.type == "linear" and (not self.linear_project_id or not self.linear_team_id):
-            raise ValueError("linear_project_id and linear_team_id are required for type='linear'")
         if self.type == "github" and (not self.repo_full_name or not self.repo_id):
             raise ValueError("repo_full_name and repo_id are required for type='github'")
         if self.type == "notion" and (
@@ -149,22 +143,6 @@ class GitHubBindingInput(BaseModel):
     repo_full_name: str
     repo_id: int
     default_branch: str = "main"
-    label: str = ""
-
-
-class LinearBindingInput(BaseModel):
-    """One Linear binding in a create request.
-
-    ``binding_mode`` mirrors the legacy single-binding flow: ``attach`` binds
-    an existing Linear project (``linear_project_id`` required), ``create``
-    mints a new Linear project on ``linear_team_id``.
-    """
-
-    binding_mode: Literal["attach", "create"] = "attach"
-    linear_project_id: str = ""
-    linear_project_name: str = ""
-    linear_project_description: str = ""
-    linear_team_id: str = ""
     label: str = ""
 
 
@@ -198,10 +176,9 @@ class ProjectCreateRequest(BaseModel):
     own ``project_integrations`` row — no "primary", full fan-out.
 
     Backward-compatibility shims: the legacy single-value fields
-    (``linear_binding_mode`` + ``linear_*``, ``github_repo_*``) are still
-    accepted. When present they are folded into the corresponding list as an
-    extra binding, so existing callers (and PR-1's own pre-existing tests)
-    keep working unchanged.
+    (``github_repo_*``) are still accepted. When present they are folded into
+    the corresponding list as an extra binding. Linear bindings are rejected
+    (Phase D — GitHub Issues is the only tracker).
     """
 
     project_slug: str
@@ -210,16 +187,18 @@ class ProjectCreateRequest(BaseModel):
 
     # --- New list-based bindings (canonical) ---
     github_repos: list[GitHubBindingInput] = []
-    linear_bindings: list[LinearBindingInput] = []
     notion_workspaces: list[NotionBindingInput] = []
     slack_channels: list[SlackBindingInput] = []
 
-    # --- Legacy single-binding fields (back-compat shims) ---
+    # Rejected Linear fields — kept so old clients receive a clear validation error.
+    linear_bindings: list[dict[str, Any]] = []
     linear_binding_mode: Literal["none", "attach", "create"] = "none"
     linear_project_id: str = ""
     linear_project_name: str = ""
     linear_project_description: str = ""
     linear_team_id: str = ""
+
+    # --- Legacy single-binding fields (back-compat shims) ---
     github_repo_full_name: str = ""
     github_repo_id: int = 0
     github_default_branch: str = "main"
@@ -234,6 +213,13 @@ class ProjectCreateRequest(BaseModel):
         has_github_id = bool(self.github_repo_id)
         if has_github_name != has_github_id:
             raise ValueError("github_repo_full_name and github_repo_id must be provided together")
+        if (
+            self.linear_bindings
+            or self.linear_binding_mode != "none"
+            or self.linear_project_id
+            or self.linear_team_id
+        ):
+            raise ValueError("Linear project bindings are no longer supported; use GitHub Issues")
         return self
 
     def all_github_bindings(self) -> list[GitHubBindingInput]:
@@ -249,21 +235,6 @@ class ProjectCreateRequest(BaseModel):
             )
         return out
 
-    def all_linear_bindings(self) -> list[LinearBindingInput]:
-        """List bindings + the legacy ``linear_binding_mode`` binding (if any)."""
-        out = list(self.linear_bindings)
-        if self.linear_binding_mode != "none":
-            out.append(
-                LinearBindingInput(
-                    binding_mode=self.linear_binding_mode,
-                    linear_project_id=self.linear_project_id,
-                    linear_project_name=self.linear_project_name,
-                    linear_project_description=self.linear_project_description,
-                    linear_team_id=self.linear_team_id,
-                )
-            )
-        return out
-
 
 class ProjectUpdateRequest(BaseModel):
     """Request to update a project."""
@@ -271,6 +242,7 @@ class ProjectUpdateRequest(BaseModel):
     project_slug: str | None = None
     name: str | None = None
     description: str | None = None
+    # Rejected Linear fields — kept so old clients receive a clear 400.
     linear_binding_mode: Literal["none", "attach", "create"] | None = None
     linear_project_id: str | None = None
     linear_project_name: str | None = None
@@ -316,76 +288,6 @@ def _get_member_repo(request: Request) -> Any | None:
     """Extract the project member repo from app context when available."""
     ctx = getattr(request.app.state, "ctx", None)
     return getattr(ctx, "project_member_repo", None) if ctx else None
-
-
-async def _get_linear_client(request: Request) -> Any:  # noqa: ARG001 — kept for symmetry
-    """Get a :class:`LinearGraphQLClient` authenticated with the org token.
-
-    Per-user Linear OAuth was retired in favour of the org-wide
-    ``LINEAR_API_KEY`` (see migration ``046_drop_linear_oauth_surfaces``).
-    """
-    from neura.config import get_settings
-    from neura.linear.client import LinearGraphQLClient
-
-    api_key = (get_settings().LINEAR_API_KEY or "").strip()
-    if not api_key:
-        raise HTTPException(503, "Linear is not configured (LINEAR_API_KEY missing)")
-
-    # Linear personal API keys go in the Authorization header *raw* (no "Bearer"
-    # prefix); only OAuth access tokens use Bearer. Passing the bearer scheme here
-    # makes Linear reject the request with INPUT_ERROR (regressed in #225 when
-    # per-user OAuth was dropped in favour of LINEAR_API_KEY).
-    return LinearGraphQLClient(api_key, authorization_scheme="raw")
-
-
-def _extract_team_ids(project: dict[str, Any]) -> list[str]:
-    teams = (project.get("teams") or {}).get("nodes") or []
-    return [team.get("id", "") for team in teams if team.get("id")]
-
-
-async def _resolve_linear_binding(
-    request: Request,
-    *,
-    binding_mode: Literal["attach", "create"],
-    linear_team_id: str,
-    linear_project_id: str,
-    linear_project_name: str,
-    linear_project_description: str,
-) -> tuple[str, str]:
-    """Resolve the desired Linear binding, creating or validating a project as needed."""
-    if not linear_team_id:
-        raise HTTPException(400, "linear_team_id is required when binding a Linear project")
-
-    client = await _get_linear_client(request)
-    try:
-        if binding_mode == "create":
-            input_data: dict[str, Any] = {
-                "name": linear_project_name or linear_project_id or linear_team_id,
-                "teamIds": [linear_team_id],
-            }
-            if linear_project_description:
-                input_data["description"] = linear_project_description
-            result = await client.create_project(input_data)
-            project = result.get("project", {})
-            if not result.get("success") or not project.get("id"):
-                raise HTTPException(502, "Linear project creation failed")
-            return project["id"], linear_team_id
-
-        if not linear_project_id:
-            raise HTTPException(
-                400,
-                "linear_project_id is required when attaching a Linear project",
-            )
-
-        project = await client.get_project(linear_project_id)
-        if not project:
-            raise HTTPException(404, "Linear project not found")
-        team_ids = _extract_team_ids(project)
-        if team_ids and linear_team_id not in team_ids:
-            raise HTTPException(400, "Linear project does not belong to the selected team")
-        return project.get("id", linear_project_id), linear_team_id
-    finally:
-        await client.close()
 
 
 def _integration_row_to_response(row: dict) -> IntegrationResponse:
@@ -561,11 +463,10 @@ async def create_project(
 ) -> ProjectResponse:
     """Create a new project with N bindings of each integration type.
 
-    Multi-binding (ADR 0026): ``github_repos`` / ``linear_bindings`` /
-    ``notion_workspaces`` / ``slack_channels`` are lists; every entry is its
-    own ``project_integrations`` row with no "primary". Legacy single-value
-    fields are folded in as extra bindings via the request's ``all_*``
-    helpers so older callers keep working.
+    Multi-binding (ADR 0026): ``github_repos`` / ``notion_workspaces`` /
+    ``slack_channels`` are lists; every entry is its own
+    ``project_integrations`` row with no "primary". Legacy single-value
+    GitHub fields are folded in as extra bindings via ``all_github_bindings``.
     """
     repo = _get_project_repo(request)
     user_id = get_current_user_id(request)
@@ -576,36 +477,6 @@ async def create_project(
 
     # (integration_type, config_json, label) tuples to insert atomically.
     integrations: list[ProjectIntegrationDraft] = []
-    # Legacy mirror columns: keep the FIRST linear binding's ids on the
-    # projects row for back-compat (no longer the source of truth).
-    legacy_linear_project_id = ""
-    legacy_linear_team_id = ""
-
-    # --- Linear bindings (each may hit the Linear API to attach/create) ---
-    for lb in body.all_linear_bindings():
-        linear_project_name = lb.linear_project_name.strip() or body.project_slug
-        # Resolve runs before the DB transaction — if Linear creates a project
-        # and the insert later fails, the Linear project is orphaned (V1
-        # trade-off; saga/compensation is a V2 concern).
-        resolved_project_id, resolved_team_id = await _resolve_linear_binding(
-            request,
-            binding_mode=lb.binding_mode,
-            linear_team_id=lb.linear_team_id,
-            linear_project_id=lb.linear_project_id,
-            linear_project_name=linear_project_name,
-            linear_project_description=lb.linear_project_description,
-        )
-        try:
-            linear_cfg = LinearIntegrationConfig(
-                linear_project_id=resolved_project_id,
-                linear_team_id=resolved_team_id,
-            )
-        except Exception as exc:
-            raise HTTPException(422, f"Invalid Linear integration config: {exc}") from exc
-        integrations.append(("linear", json.dumps(linear_cfg.model_dump()), lb.label or None))
-        if not legacy_linear_project_id:
-            legacy_linear_project_id = resolved_project_id
-            legacy_linear_team_id = resolved_team_id
 
     # --- GitHub bindings ---
     for gb in body.all_github_bindings():
@@ -648,8 +519,8 @@ async def create_project(
         project_slug=body.project_slug,
         name=body.name,
         description=body.description,
-        linear_project_id=legacy_linear_project_id,
-        linear_team_id=legacy_linear_team_id,
+        linear_project_id="",
+        linear_team_id="",
         workspace_root=body.workspace_root,
         branch_name=body.branch_name,
         integrations=integrations,
@@ -671,7 +542,6 @@ async def create_project(
         "project.created",
         slug=body.project_slug,
         project_id=project_id,
-        linear_binding_count=len(body.all_linear_bindings()),
         github_binding_count=len(body.all_github_bindings()),
         notion_binding_count=len(body.notion_workspaces),
         slack_binding_count=len(body.slack_channels),
@@ -686,7 +556,7 @@ async def update_project(
     body: ProjectUpdateRequest,
     request: Request,
 ) -> ProjectResponse:
-    """Update a project (bind Linear project/team, etc.)."""
+    """Update a project (name, slug, workspace, etc.)."""
     await require_project_role_for_request(request, project_id, "owner", not_found_on_denied=True)
     repo = _get_project_repo(request)
     int_repo = _get_integration_repo(request)
@@ -699,21 +569,15 @@ async def update_project(
         if slug_match and slug_match.get("project_id") != project_id:
             raise HTTPException(409, "Project slug already exists")
 
-    current_linear_project_id = existing.get("linear_project_id", "")
-    current_linear_team_id = existing.get("linear_team_id", "")
-
     if (
-        current_linear_project_id
-        and body.linear_project_id is not None
-        and body.linear_project_id != current_linear_project_id
+        (body.linear_binding_mode and body.linear_binding_mode != "none")
+        or body.linear_project_id is not None
+        or body.linear_team_id is not None
     ):
-        raise HTTPException(400, "Linear project binding is immutable after initial bind")
-    if (
-        current_linear_project_id
-        and body.linear_team_id is not None
-        and body.linear_team_id != current_linear_team_id
-    ):
-        raise HTTPException(400, "Linear team binding is immutable after initial bind")
+        raise HTTPException(
+            400,
+            "Linear project bindings are no longer supported; use GitHub Issues",
+        )
 
     fields: dict[str, Any] = {}
     if body.project_slug is not None:
@@ -726,28 +590,6 @@ async def update_project(
         fields["workspace_root"] = body.workspace_root
     if body.branch_name is not None:
         fields["branch_name"] = body.branch_name
-
-    if body.linear_binding_mode and body.linear_binding_mode != "none":
-        if current_linear_project_id:
-            raise HTTPException(400, "Linear project binding is immutable after initial bind")
-
-        linear_project_id, linear_team_id = await _resolve_linear_binding(
-            request,
-            binding_mode=body.linear_binding_mode,
-            linear_team_id=body.linear_team_id or "",
-            linear_project_id=body.linear_project_id or "",
-            linear_project_name=(
-                body.linear_project_name or body.project_slug or existing["project_slug"]
-            ),
-            linear_project_description=body.linear_project_description or "",
-        )
-        fields["linear_project_id"] = linear_project_id
-        fields["linear_team_id"] = linear_team_id
-    else:
-        if body.linear_project_id is not None:
-            fields["linear_project_id"] = body.linear_project_id
-        if body.linear_team_id is not None:
-            fields["linear_team_id"] = body.linear_team_id
 
     row = await repo.update(project_id, **fields)
     integrations = await int_repo.get_by_project(project_id)

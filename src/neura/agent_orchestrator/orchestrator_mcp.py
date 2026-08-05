@@ -70,7 +70,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from pydantic import Field
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
-from neura.agent_orchestrator import linear_writer, question_waiter, slack_notifier, ticket_writer
+from neura.agent_orchestrator import question_waiter, slack_notifier, ticket_writer
 from neura.agent_orchestrator.errors import (
     ClaimConflictError,
     ClaimReleasedError,
@@ -365,14 +365,11 @@ class FanoutDeps:
     process, silently disabling Slack DMs from ``ask_user_question``
     and Linear fan-out from ``post_progress`` / ``claim_ticket``.
 
-    Per-user Linear OAuth was retired in favour of the org-wide
-    ``LINEAR_API_KEY``; the Linear mirror reads the key straight from
-    settings inside :mod:`neura.agent_orchestrator.linear_writer`, so
-    this container only exposes the deps the Slack mirror still needs.
+    Ticket comment writeback is GitHub-only (Phase D); this container
+    exposes the deps the Slack mirror still needs.
     """
 
     slack_client: Any = None
-    linear_issue_repo: Any = None
     user_identity_link_repo: Any = None
 
 
@@ -415,60 +412,20 @@ def _get_fanout_deps() -> FanoutDeps:
         return FanoutDeps()
     return FanoutDeps(
         slack_client=getattr(ctx, "slack_client", None),
-        linear_issue_repo=getattr(ctx, "linear_issue_repo", None),
         user_identity_link_repo=getattr(ctx, "user_identity_link_repo", None),
     )
 
 
 async def _resolve_assignee_email(ticket_id: str) -> str | None:
-    """Resolve the Linear assignee's Neura-user email for Slack DM.
+    """Resolve a ticket assignee's Neura-user email for Slack DM.
 
-    The ``linear_issues`` cache exposes ``assignee_id`` (a Linear user
-    UUID) but not an email. Per-user Linear OAuth was retired in favour
-    of the org-wide ``LINEAR_API_KEY`` (see migration
-    ``046_drop_linear_oauth_surfaces``), so we no longer have the
-    ``user_linear_tokens`` join column to walk back to a Neura user.
-    We now consult ``user_identity_links`` rows tagged
-    ``provider='linear'`` — populated by the upcoming Linear identity
-    link flow (project 014, Phase 4a). Returns ``None`` (and lets the
-    caller collapse to ``mirror_status='skipped'``) when any link in
-    the chain is missing.
+    Phase D: Linear assignee lookup was removed. Slack DMs for fan-out
+    currently skip when no email can be resolved; GitHub assignee →
+    identity mapping is a follow-up. Returns ``None`` so callers collapse
+    to ``mirror_status='skipped'``.
     """
-    deps = _get_fanout_deps()
-    issue_repo = deps.linear_issue_repo
-    if issue_repo is None:
-        return None
-    try:
-        issue = await issue_repo.get(ticket_id)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(
-            "orchestrator_mcp.assignee_lookup_failed",
-            ticket_id=ticket_id,
-            error=f"{type(exc).__name__}: {exc}",
-        )
-        return None
-    if not issue:
-        return None
-    assignee_linear_id = issue.get("assignee_id")
-    if not assignee_linear_id:
-        return None
-    try:
-        pool = await get_pool()
-    except Exception:  # noqa: BLE001
-        return None
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT u.email FROM users u "
-            "JOIN user_identity_links l ON l.user_id::text = u.id::text "
-            "WHERE l.provider = 'linear' AND l.external_id = $1 "
-            "  AND u.is_active = TRUE "
-            "LIMIT 1",
-            str(assignee_linear_id),
-        )
-    if row is None:
-        return None
-    email = row["email"]
-    return str(email) if email else None
+    _ = ticket_id
+    return None
 
 
 async def _fanout_progress(
@@ -502,7 +459,7 @@ async def _fanout_progress(
         return
     progress_repo = TicketProgressRepository(pool)
 
-    linear_body = linear_writer.format_progress_comment_body(
+    linear_body = ticket_writer.format_progress_comment_body(
         summary=summary,
         details=details,
         evidence_refs=evidence_refs,
@@ -590,7 +547,7 @@ async def _fanout_claim(
     mirror columns (claims are short-lived and re-comment-able).
     """
     deps = _get_fanout_deps()
-    linear_body = linear_writer.format_claim_comment_body(
+    linear_body = ticket_writer.format_claim_comment_body(
         claim_token=claim_token,
         claimed_by_user=user_id,
         ttl_seconds=ttl_seconds,
@@ -623,7 +580,7 @@ async def _fanout_release(
 ) -> None:
     """Background fan-out for ``release_ticket``."""
     deps = _get_fanout_deps()
-    linear_body = linear_writer.format_release_comment_body(claim_token=claim_token, reason=reason)
+    linear_body = ticket_writer.format_release_comment_body(claim_token=claim_token, reason=reason)
     assignee_email = await _resolve_assignee_email(ticket_id)
     await asyncio.gather(
         ticket_writer.post_ticket_comment(

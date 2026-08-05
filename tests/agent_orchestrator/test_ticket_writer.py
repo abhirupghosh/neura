@@ -1,4 +1,4 @@
-"""Tests for dual-path ticket comment writeback (Phase C)."""
+"""Tests for GitHub-only ticket comment writeback (Phase D)."""
 
 from __future__ import annotations
 
@@ -46,33 +46,25 @@ async def test_github_shaped_skips_when_no_client() -> None:
 
 
 @pytest.mark.asyncio
-async def test_legacy_linear_id_routes_to_linear_writer() -> None:
-    linear_result = MagicMock()
-    linear_result.status = "ok"
-    linear_result.comment_id = "lin-1"
-
-    with patch(
-        "neura.agent_orchestrator.ticket_writer.post_linear_comment",
-        new=AsyncMock(return_value=linear_result),
-    ) as mock_linear:
-        result = await post_ticket_comment(
-            ticket_id="NEURA-100",
-            body_md="legacy",
-            user_id="user-1",
-        )
-
-    assert result is linear_result
-    mock_linear.assert_awaited_once()
-    kwargs = mock_linear.await_args.kwargs
-    assert kwargs["linear_issue_id"] == "NEURA-100"
-    assert kwargs["body_md"] == "legacy"
+async def test_legacy_linear_id_skipped() -> None:
+    result = await post_ticket_comment(
+        ticket_id="NEURA-100",
+        body_md="legacy",
+        user_id="user-1",
+    )
+    assert result.status == "skipped"
+    assert result.reason == "non_github_ticket_id"
 
 
 @pytest.mark.asyncio
-async def test_linear_issue_id_alias() -> None:
-    with patch(
-        "neura.agent_orchestrator.ticket_writer.post_linear_comment",
-        new=AsyncMock(return_value=MagicMock(status="ok", comment_id="x")),
-    ) as mock_linear:
-        await post_ticket_comment(linear_issue_id="NEU-9", body_md="alias")
-    assert mock_linear.await_args.kwargs["linear_issue_id"] == "NEU-9"
+async def test_linear_issue_id_alias_skipped() -> None:
+    result = await post_ticket_comment(linear_issue_id="NEU-9", body_md="alias")
+    assert result.status == "skipped"
+    assert result.reason == "non_github_ticket_id"
+
+
+@pytest.mark.asyncio
+async def test_missing_ticket_id_fails() -> None:
+    result = await post_ticket_comment(body_md="no id")
+    assert result.status == "failed"
+    assert result.reason == "missing_ticket_id"

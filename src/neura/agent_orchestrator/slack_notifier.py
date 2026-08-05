@@ -1,7 +1,7 @@
 """Slack DM fan-out for the agent-orchestrator.
 
 Phase 3 of project 013 (NEU-4). Pairs with
-:mod:`neura.agent_orchestrator.linear_writer`: every
+:mod:`neura.agent_orchestrator.ticket_writer`: every
 ``post_progress`` / ``claim_ticket`` / ``release_ticket`` tool call
 schedules a fire-and-forget fan-out that posts a Linear comment AND a
 Slack DM in parallel. This module owns the Slack half.
@@ -19,7 +19,7 @@ returned for the caller to persist on the new row's
 
 Failure mode
 ------------
-Same non-raising contract as :func:`linear_writer.post_claim_comment` —
+Same non-raising contract as :func:`ticket_writer.post_ticket_comment` —
 every failure path returns a :class:`SlackDmResult`. The caller writes
 the result back to ``ticket_progress.mirrored_to_slack`` /
 ``slack_thread_ts`` / ``slack_channel``.
