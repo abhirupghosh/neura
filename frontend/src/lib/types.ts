@@ -792,6 +792,76 @@ export interface GitHubPRCommentsResponse {
   next_cursor?: string | null;
 }
 
+// ---------- GitHub Issues (project-scoped, cached locally; Linear replacement) ----------
+
+export type GitHubIssueState = "open" | "closed";
+
+export interface GitHubIssue {
+  id: string;
+  project_id: string;
+  repo_full_name: string;
+  issue_number: number;
+  github_id: number | null;
+  node_id: string | null;
+  title: string;
+  body: string | null;
+  state: GitHubIssueState;
+  state_reason: string | null;
+  locked: boolean;
+  author_login: string;
+  author_avatar_url: string | null;
+  assignees_json: string;
+  labels_json: string;
+  milestone_json: string | null;
+  issue_type: string | null;
+  parent_github_id: number | null;
+  parent_issue_number: number | null;
+  comments_count: number;
+  url: string;
+  created_at_remote: string | null;
+  updated_at_remote: string | null;
+  closed_at_remote: string | null;
+  synced_at: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+/** Compact row from ``view=summary`` — body omitted for list paint. */
+export type GitHubIssueSummary = Omit<
+  GitHubIssue,
+  "body" | "assignees_json" | "milestone_json" | "synced_at" | "created_at" | "updated_at" | "created_at_remote" | "closed_at_remote" | "github_id" | "node_id" | "parent_github_id" | "locked"
+> & {
+  github_id?: number | null;
+  locked?: boolean;
+};
+
+export interface GitHubIssueListResponse {
+  issues: GitHubIssue[];
+  next_cursor: string | null;
+}
+
+export interface GitHubIssueSummaryListResponse {
+  issues: GitHubIssueSummary[];
+  next_cursor: string | null;
+}
+
+export interface GitHubIssueComment {
+  id: string;
+  issue_id: string;
+  github_comment_id: number;
+  author_login: string;
+  author_avatar_url: string | null;
+  body: string;
+  url: string;
+  created_at_remote: string | null;
+  updated_at_remote: string | null;
+}
+
+export interface GitHubIssueCommentsResponse {
+  comments: GitHubIssueComment[];
+  next_cursor: string | null;
+}
+
 // ---------- Org-wide repos dashboard ----------
 
 export interface RepoSummary {

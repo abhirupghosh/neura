@@ -1,20 +1,28 @@
-// API client for the project-scoped GitHub PR cache.
+// API client for the project-scoped GitHub PR + Issues cache.
 //
 // Mirrors `listLinearIssues` and friends in `src/lib/api.ts`: every call goes
 // through the Next.js server-side proxy at /api/proxy/* which injects the
 // API_AUTH_TOKEN header. The browser never sees the secret.
 //
-// Backend contract (frozen, phases 2-5 ship the implementation):
+// Backend contract:
 //   GET  /api/projects/{project_id}/prs?state=...&limit=...&cursor=...
 //   GET  /api/projects/{project_id}/prs/{pr_number}?repo=...
 //   GET  /api/projects/{project_id}/prs/{pr_number}/comments?repo&kind&limit&cursor
-//   POST /api/github/sync/{project_id}
+//   GET  /api/projects/{project_id}/issues?state=...&limit=...&cursor=...&q=...
+//   GET  /api/projects/{project_id}/issues/{issue_number}?repo=...
+//   GET  /api/projects/{project_id}/issues/{issue_number}/comments?...
+//   POST /api/github/sync/{project_id}   — PRs + plain Issues backfill
 //
-// Org-wide repos dashboard (NEURA-XXX, see backend agent in parallel):
+// Org-wide repos dashboard:
 //   GET  /api/repos                       — RepoSummary[] aggregated across linked projects
 //   GET  /api/repos/prs?state&repo&author&limit&cursor — firehose PR list
 
 import type {
+  GitHubIssue,
+  GitHubIssueCommentsResponse,
+  GitHubIssueListResponse,
+  GitHubIssueState,
+  GitHubIssueSummaryListResponse,
   GitHubPR,
   GitHubPRCommentKind,
   GitHubPRCommentsResponse,
@@ -127,6 +135,84 @@ export async function syncRepo(
   return ghFetch<{ status: string }>(
     `/api/github/sync/${encodeURIComponent(projectId)}`,
     { method: "POST" }
+  );
+}
+
+// ---------- Project-scoped plain Issues (Linear replacement Phase B) ----------
+
+export interface ListIssuesOptions {
+  state?: GitHubIssueState | "all";
+  cursor?: string;
+  limit?: number;
+  repo?: string;
+  q?: string;
+  view?: "full" | "summary";
+}
+
+export function listIssues(
+  projectId: string,
+  opts: ListIssuesOptions & { view: "summary" }
+): Promise<GitHubIssueSummaryListResponse>;
+export function listIssues(
+  projectId: string,
+  opts?: ListIssuesOptions
+): Promise<GitHubIssueListResponse>;
+export async function listIssues(
+  projectId: string,
+  opts: ListIssuesOptions = {}
+): Promise<GitHubIssueListResponse | GitHubIssueSummaryListResponse> {
+  const params = new URLSearchParams();
+  if (opts.state) params.set("state", opts.state);
+  if (opts.cursor) params.set("cursor", opts.cursor);
+  if (opts.limit) params.set("limit", String(opts.limit));
+  if (opts.repo) params.set("repo", opts.repo);
+  if (opts.q) params.set("q", opts.q);
+  if (opts.view) params.set("view", opts.view);
+  const qs = params.toString();
+  return ghFetch<GitHubIssueListResponse | GitHubIssueSummaryListResponse>(
+    `/api/projects/${encodeURIComponent(projectId)}/issues${qs ? `?${qs}` : ""}`
+  );
+}
+
+export interface GetIssueOptions {
+  repo?: string;
+}
+
+export async function getIssue(
+  projectId: string,
+  issueNumber: number,
+  opts: GetIssueOptions = {}
+): Promise<GitHubIssue> {
+  const params = new URLSearchParams();
+  if (opts.repo) params.set("repo", opts.repo);
+  const qs = params.toString();
+  return ghFetch<GitHubIssue>(
+    `/api/projects/${encodeURIComponent(projectId)}/issues/${issueNumber}${
+      qs ? `?${qs}` : ""
+    }`
+  );
+}
+
+export interface GetIssueCommentsOptions {
+  repo?: string;
+  cursor?: string;
+  limit?: number;
+}
+
+export async function getIssueComments(
+  projectId: string,
+  issueNumber: number,
+  opts: GetIssueCommentsOptions = {}
+): Promise<GitHubIssueCommentsResponse> {
+  const params = new URLSearchParams();
+  if (opts.repo) params.set("repo", opts.repo);
+  if (opts.cursor) params.set("cursor", opts.cursor);
+  if (opts.limit) params.set("limit", String(opts.limit));
+  const qs = params.toString();
+  return ghFetch<GitHubIssueCommentsResponse>(
+    `/api/projects/${encodeURIComponent(projectId)}/issues/${issueNumber}/comments${
+      qs ? `?${qs}` : ""
+    }`
   );
 }
 
