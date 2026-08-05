@@ -229,21 +229,25 @@ async def github_webhook(
 
                 background_tasks.add_task(process_installation_repositories_event, payload)
 
-            # PR + comment cache update — mirrors the Linear webhook
-            # dispatch at line ~270 below. The processor resolves
+            # PR + Issues cache update. The processor resolves
             # `repository.full_name` to one or more linked projects,
-            # upserts the PR (fetching it via the GitHub client when
-            # the payload only carries an issue stub), upserts the
-            # comment, then recounts.
+            # upserts the PR/issue (fetching the PR via the GitHub client
+            # when the payload only carries an issue stub), upserts
+            # comments, then recounts. Plain Issues (Linear replacement)
+            # share this path via ``issues`` / plain ``issue_comment``.
             if x_github_event in (
                 "pull_request",
                 "issue_comment",
                 "pull_request_review",
                 "pull_request_review_comment",
+                "issues",
+                "sub_issues",
             ):
                 pr_repo = getattr(ctx, "github_pr_repo", None)
                 comment_repo = getattr(ctx, "github_pr_comment_repo", None)
                 int_repo = getattr(ctx, "project_integration_repo", None)
+                issue_repo = getattr(ctx, "github_issue_repo", None)
+                issue_comment_repo = getattr(ctx, "github_issue_comment_repo", None)
                 if pr_repo and comment_repo and int_repo:
                     from neura.github.webhook_processor import GitHubWebhookProcessor
 
@@ -252,6 +256,8 @@ async def github_webhook(
                         comment_repo=comment_repo,
                         project_integration_repo=int_repo,
                         client=_resolve_github_client_for_payload(payload),
+                        issue_repo=issue_repo,
+                        issue_comment_repo=issue_comment_repo,
                     )
                     background_tasks.add_task(processor.process, x_github_event, payload)
 

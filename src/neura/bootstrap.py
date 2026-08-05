@@ -142,6 +142,10 @@ class AppContext:
     github_pr_repo: Any | None = None
     github_pr_comment_repo: Any | None = None
 
+    # GitHub Issues cache (Linear replacement Phase A)
+    github_issue_repo: Any | None = None
+    github_issue_comment_repo: Any | None = None
+
     # Neura database views (project 019)
     database_view_repo: Any | None = None
 
@@ -302,6 +306,8 @@ def create_app_context(settings: Settings) -> AppContext:
     user_identity_link_repo = None
     github_pr_repo = None
     github_pr_comment_repo = None
+    github_issue_repo = None
+    github_issue_comment_repo = None
     database_view_repo = None
     s3_storage = None
 
@@ -486,6 +492,15 @@ def create_app_context(settings: Settings) -> AppContext:
             github_pr_repo = GitHubPRRepository(db_pool)
             github_pr_comment_repo = GitHubPRCommentRepository(db_pool)
 
+            # GitHub Issues cache (Linear replacement Phase A)
+            from neura.db.repositories.github_issue_comment_repo import (
+                GitHubIssueCommentRepository,
+            )
+            from neura.db.repositories.github_issue_repo import GitHubIssueRepository
+
+            github_issue_repo = GitHubIssueRepository(db_pool)
+            github_issue_comment_repo = GitHubIssueCommentRepository(db_pool)
+
             # Neura database views (project 019) — saved-view persistence,
             # personal overrides, project link materialization, and annotation
             # sidecars over telemetry/harness execution records.
@@ -587,6 +602,8 @@ def create_app_context(settings: Settings) -> AppContext:
         user_identity_link_repo=user_identity_link_repo,
         github_pr_repo=github_pr_repo,
         github_pr_comment_repo=github_pr_comment_repo,
+        github_issue_repo=github_issue_repo,
+        github_issue_comment_repo=github_issue_comment_repo,
         database_view_repo=database_view_repo,
         s3_storage=s3_storage,
     )

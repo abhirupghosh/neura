@@ -889,11 +889,23 @@ def _github_rows(
     event: IngestEventRecord,
     payload: dict[str, Any],
 ) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    if event.event_type == "issues":
+        return _github_issue_rows(event, payload)
+
     if event.event_type in {
         "issue_comment",
         "pull_request_review_comment",
         "pull_request_review",
     }:
+        # Plain issue comments (no pull_request marker) materialize as
+        # github_issue_comment; PR-attached comments keep the PR path.
+        if event.event_type == "issue_comment":
+            raw_event = event.payload.get("raw_event")
+            if not isinstance(raw_event, dict):
+                raw_event = payload
+            issue = raw_event.get("issue") if isinstance(raw_event, dict) else None
+            if isinstance(issue, dict) and not isinstance(issue.get("pull_request"), dict):
+                return _github_plain_issue_comment_rows(event, payload)
         return _github_pr_conversation_rows(event, payload)
 
     if event.event_type != "pull_request":
@@ -959,6 +971,146 @@ def _github_rows(
         for decision, decision_ref in zip(decisions, decision_refs, strict=True)
     )
     return (artifact, *decisions), edges
+
+
+def _github_issue_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    """Materialize a plain GitHub Issue (not a PR) into org-brain."""
+    raw_event = event.payload.get("raw_event")
+    if not isinstance(raw_event, dict):
+        raw_event = payload
+    issue = raw_event.get("issue")
+    if not isinstance(issue, dict):
+        return (), ()
+    if isinstance(issue.get("pull_request"), dict):
+        return (), ()
+
+    repository = raw_event.get("repository")
+    repo = repository if isinstance(repository, dict) else {}
+    repo_full_name = str(repo.get("full_name") or "").strip()
+    if not repo_full_name:
+        repo_full_name = _github_repo_full_name_from_event(event, repo)
+    number = issue.get("number")
+    if isinstance(number, str) and number.isdigit():
+        number = int(number)
+    if not isinstance(number, int):
+        return (), ()
+
+    source_key = f"github-issue:{repo_full_name}#{number}"[:255]
+    source_ref = str(issue.get("html_url") or event.source_ref or "")
+    visibility_scope = _github_visibility_scope(event, payload, repo)
+    title = str(issue.get("title") or f"{repo_full_name}#{number}")
+    action = raw_event.get("action")
+    action_s = action.strip().lower() if isinstance(action, str) else None
+    active = action_s not in {"deleted"}
+    artifact = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "artifact"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=f"github-issue-{repo_full_name.replace('/', '-')}-{number}"[:255],
+        display_name=title,
+        properties={
+            "subtype": "github_issue",
+            "repo_full_name": repo_full_name,
+            "issue_number": number,
+            "state": issue.get("state"),
+            "state_reason": issue.get("state_reason"),
+            "html_url": source_ref,
+            "action": action_s,
+            "active": active,
+            "source_key": source_key,
+        },
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+            "phase": "github_issues_phase_a",
+            "provenance": {
+                "adapter": "github",
+                "event_type": event.event_type,
+                "action": action_s,
+                "delivery": event.provenance.get("delivery"),
+                "source_ref": source_ref or None,
+            },
+        },
+        source=event.source,
+        source_id=source_key,
+        source_ref=source_ref or event.source_ref,
+        visibility_scope=visibility_scope,
+    )
+    return (artifact,), ()
+
+
+def _github_plain_issue_comment_rows(
+    event: IngestEventRecord,
+    payload: dict[str, Any],
+) -> tuple[tuple[MaterializedEntity, ...], tuple[MaterializedEdge, ...]]:
+    """Materialize a conversation comment on a plain GitHub Issue."""
+    raw_event = event.payload.get("raw_event")
+    if not isinstance(raw_event, dict):
+        raw_event = payload
+    issue = raw_event.get("issue")
+    comment = raw_event.get("comment")
+    if not isinstance(issue, dict) or not isinstance(comment, dict):
+        return (), ()
+    if isinstance(issue.get("pull_request"), dict):
+        return (), ()
+
+    repository = raw_event.get("repository")
+    repo = repository if isinstance(repository, dict) else {}
+    repo_full_name = str(repo.get("full_name") or "").strip()
+    if not repo_full_name:
+        repo_full_name = _github_repo_full_name_from_event(event, repo)
+    number = issue.get("number")
+    if isinstance(number, str) and number.isdigit():
+        number = int(number)
+    comment_id = comment.get("id")
+    if not isinstance(number, int) or comment_id is None:
+        return (), ()
+
+    source_key = f"github-issue-comment:{comment_id}"[:255]
+    source_ref = str(comment.get("html_url") or event.source_ref or "")
+    visibility_scope = _github_visibility_scope(event, payload, repo)
+    action = raw_event.get("action")
+    action_s = action.strip().lower() if isinstance(action, str) else None
+    active = action_s not in {"deleted"}
+    artifact = MaterializedEntity(
+        id=_stable_uuid(event.tenant_id, event.source, source_key, "artifact"),
+        tenant_id=event.tenant_id,
+        entity_type="artifact",
+        slug=f"github-issue-comment-{comment_id}"[:255],
+        display_name=f"Issue comment on {repo_full_name}#{number}",
+        properties={
+            "subtype": "github_issue_comment",
+            "repo_full_name": repo_full_name,
+            "issue_number": number,
+            "github_comment_id": comment_id,
+            "html_url": source_ref,
+            "action": action_s,
+            "active": active,
+            "source_key": source_key,
+        },
+        metadata={
+            "materialized_from": "ingest_event",
+            "source": event.source,
+            "source_event_id": event.source_event_id,
+            "phase": "github_issues_phase_a",
+            "provenance": {
+                "adapter": "github",
+                "event_type": event.event_type,
+                "action": action_s,
+                "delivery": event.provenance.get("delivery"),
+                "source_ref": source_ref or None,
+            },
+        },
+        source=event.source,
+        source_id=source_key,
+        source_ref=source_ref or event.source_ref,
+        visibility_scope=visibility_scope,
+    )
+    return (artifact,), ()
 
 
 def _github_pr_conversation_rows(

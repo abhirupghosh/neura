@@ -638,6 +638,77 @@ class GitHubClient:
                 yield page
             url = _next_page_url(response.headers.get("link"))
 
+    # -----------------------------------------------------------------
+    # Issues (plain issues — not PRs; Linear replacement Phase A)
+    # -----------------------------------------------------------------
+
+    async def list_all_issues(
+        self,
+        owner: str,
+        repo: str,
+        state: str = "all",
+        per_page: int = _DEFAULT_PER_PAGE,
+    ) -> AsyncIterator[list[dict[str, Any]]]:
+        """Yield pages of Issues API items for a repo (includes PRs).
+
+        Callers **must** filter out pull requests (items with a
+        ``pull_request`` key) before caching as plain issues. GitHub's
+        Issues list endpoint returns both issues and PRs; there is no
+        server-side exclude filter.
+
+        State filter: ``open|closed|all``. Exhaustive pagination like
+        :meth:`list_all_prs`.
+        """
+        if state not in ("open", "closed", "all"):
+            raise ValueError(
+                f"state must be one of open|closed|all, got {state!r}",
+            )
+        params: dict[str, Any] = {
+            "state": state,
+            "per_page": per_page,
+            "sort": "updated",
+            "direction": "desc",
+        }
+        url: str | None = f"/repos/{owner}/{repo}/issues"
+        first = True
+        while url:
+            if first:
+                response = await self._request("GET", url, params=params)
+                first = False
+            else:
+                response = await self._request("GET", url)
+            page = response.json()
+            if isinstance(page, list):
+                yield page
+            url = _next_page_url(response.headers.get("link"))
+
+    async def get_issue(
+        self,
+        owner: str,
+        repo: str,
+        issue_number: int,
+    ) -> dict[str, Any]:
+        """GET /repos/{owner}/{repo}/issues/{issue_number}."""
+        url = f"/repos/{owner}/{repo}/issues/{issue_number}"
+        response = await self._request("GET", url)
+        return response.json()
+
+    async def get_issue_comments(
+        self,
+        owner: str,
+        repo: str,
+        issue_number: int,
+        *,
+        per_page: int = _DEFAULT_PER_PAGE,
+        page_cap: int = _DEFAULT_PAGE_CAP,
+    ) -> PaginatedResult:
+        """List conversation comments on an issue (or PR number).
+
+        GET /repos/{owner}/{repo}/issues/{issue_number}/comments
+        """
+        url = f"/repos/{owner}/{repo}/issues/{issue_number}/comments"
+        return await self._paginate(url, per_page=per_page, page_cap=page_cap)
+
     async def list_pr_reviews(
         self,
         owner: str,

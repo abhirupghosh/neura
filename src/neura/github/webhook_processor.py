@@ -1,24 +1,18 @@
-"""Process GitHub webhook events and update the local PR + comment cache.
+"""Process GitHub webhook events and update the local PR + Issues caches.
 
-Mirrors :mod:`neura.linear.webhook_processor`. The handler resolves the
-event's repo to one or more Neura projects (a single repo can be linked
-to multiple projects), then for each project:
-
-1. Upserts the parent PR row. For ``issue_comment`` events the payload
-   doesn't carry the full PR record, so we call ``client.get_pr_status``
-   to fetch it before persisting — guarantees the parent row exists
-   before any comment ``recount`` is invoked (Phase 1 risk #2).
-2. Upserts the comment with the right ``kind``.
-3. Calls ``pr_repo.recount(pr_id)`` so the denormalized counts stay
-   current.
+PR path mirrors the original processor. Issues path (Linear replacement
+Phase A) handles plain ``issues`` events and plain ``issue_comment``
+deliveries (no ``issue.pull_request`` marker).
 """
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from neura.github.issue_sync import map_issue_comment_fields, map_issue_fields
 from neura.github.sync import (
     _map_issue_comment_fields,
     _map_pr_fields,
@@ -28,6 +22,10 @@ from neura.github.sync import (
 from neura.projects.integrations import list_projects_for_github_repo
 
 if TYPE_CHECKING:
+    from neura.db.repositories.github_issue_comment_repo import (
+        GitHubIssueCommentRepository,
+    )
+    from neura.db.repositories.github_issue_repo import GitHubIssueRepository
     from neura.db.repositories.github_pr_comment_repo import (
         GitHubPRCommentRepository,
     )
@@ -41,12 +39,19 @@ logger = structlog.get_logger(__name__)
 
 # GitHub events this processor knows how to handle.
 _HANDLED_EVENTS = frozenset(
-    {"pull_request", "issue_comment", "pull_request_review_comment", "pull_request_review"}
+    {
+        "pull_request",
+        "issue_comment",
+        "pull_request_review_comment",
+        "pull_request_review",
+        "issues",
+        "sub_issues",
+    }
 )
 
 
 class GitHubWebhookProcessor:
-    """Persist PR + comment cache updates triggered by GitHub webhooks."""
+    """Persist PR + Issues cache updates triggered by GitHub webhooks."""
 
     def __init__(
         self,
@@ -55,27 +60,18 @@ class GitHubWebhookProcessor:
         comment_repo: GitHubPRCommentRepository,
         project_integration_repo: ProjectIntegrationRepository,
         client: GitHubClient | None = None,
+        issue_repo: GitHubIssueRepository | None = None,
+        issue_comment_repo: GitHubIssueCommentRepository | None = None,
     ) -> None:
         self._pr_repo = pr_repo
         self._comment_repo = comment_repo
         self._project_integration_repo = project_integration_repo
         self._client = client
+        self._issue_repo = issue_repo
+        self._issue_comment_repo = issue_comment_repo
 
     async def process(self, event_type: str, payload: dict[str, Any]) -> None:
-        """Dispatch a single GitHub webhook delivery to its handler.
-
-        No-op when the event type isn't one we care about or the
-        payload has no repository.
-
-        For repos that *are* linked to one or more Neura projects via
-        ``project_integrations``, we upsert one row per linked project
-        (legacy behavior — preserves per-project rollups). For repos
-        with no project link we upsert a single row with
-        ``project_id=NULL`` so the org-wide ``/repos`` page can surface
-        them. This is the fix for the silent-drop documented in
-        NEURA-620: previously the processor returned early whenever
-        ``list_projects_for_github_repo`` was empty.
-        """
+        """Dispatch a single GitHub webhook delivery to its handler."""
         if event_type not in _HANDLED_EVENTS:
             return
 
@@ -99,9 +95,6 @@ class GitHubWebhookProcessor:
             )
             project_ids = []
 
-        # Single ``project_id=None`` write for unlinked repos so the
-        # org-wide rollup includes them. Handlers iterate
-        # ``effective_ids`` and treat ``None`` as a normal target.
         effective_ids: list[str | None] = list(project_ids) if project_ids else [None]
 
         owner, _, repo_name = repo_full_name.partition("/")
@@ -113,17 +106,20 @@ class GitHubWebhookProcessor:
                 await self._handle_pull_request(payload, repo_full_name, effective_ids)
             elif event_type == "issue_comment":
                 issue = payload.get("issue") or {}
-                # Only PR-attached issue comments matter — the same event
-                # type also fires for plain issues. ``issue.pull_request``
-                # is a non-empty dict when the issue is actually a PR.
                 if isinstance(issue, dict) and isinstance(issue.get("pull_request"), dict):
-                    await self._handle_issue_comment(
+                    await self._handle_pr_issue_comment(
                         payload, repo_full_name, effective_ids, owner, repo_name
                     )
+                elif isinstance(issue, dict):
+                    await self._handle_plain_issue_comment(payload, repo_full_name, effective_ids)
             elif event_type == "pull_request_review_comment":
                 await self._handle_review_comment(payload, repo_full_name, effective_ids)
             elif event_type == "pull_request_review":
                 await self._handle_review(payload, repo_full_name, effective_ids)
+            elif event_type == "issues":
+                await self._handle_issues(payload, repo_full_name, effective_ids)
+            elif event_type == "sub_issues":
+                await self._handle_sub_issues(payload, repo_full_name, effective_ids)
         except Exception:  # noqa: BLE001 — webhook must never crash the caller
             logger.warning(
                 "github.webhook_process_failed",
@@ -133,7 +129,7 @@ class GitHubWebhookProcessor:
             )
 
     # ------------------------------------------------------------------
-    # Per-event handlers
+    # PR handlers
     # ------------------------------------------------------------------
 
     async def _handle_pull_request(
@@ -163,7 +159,7 @@ class GitHubWebhookProcessor:
             project_count=len(project_ids),
         )
 
-    async def _handle_issue_comment(
+    async def _handle_pr_issue_comment(
         self,
         payload: dict[str, Any],
         repo_full_name: str,
@@ -171,15 +167,7 @@ class GitHubWebhookProcessor:
         owner: str,
         repo_name: str,
     ) -> None:
-        """``issue_comment`` payload carries the issue ref but not the full PR.
-
-        The ``issue`` object on the payload has the PR ``number`` and basic
-        metadata, but not the additions/deletions/draft fields the cache
-        needs. To honor Phase 1 risk #2 (parent PR must exist before we
-        touch its comments) we fetch the full PR via the client when one
-        is wired in; without a client we fall back to a thin upsert using
-        the issue object so the row exists in some form.
-        """
+        """PR-attached ``issue_comment`` (``issue.pull_request`` present)."""
         issue = payload.get("issue") or {}
         comment = payload.get("comment") or {}
         pr_number = issue.get("number")
@@ -275,23 +263,129 @@ class GitHubWebhookProcessor:
             pr_id = pr_row.get("id")
             if not pr_id:
                 continue
-            if action == "dismissed":
-                # GitHub flips the review state to DISMISSED — re-upsert
-                # rather than delete so the audit trail survives.
-                await self._comment_repo.upsert(
-                    github_comment_id=review_id,
-                    kind="review",
-                    pr_id=pr_id,
-                    **_map_review_fields(review),
-                )
-            else:
-                await self._comment_repo.upsert(
-                    github_comment_id=review_id,
-                    kind="review",
-                    pr_id=pr_id,
-                    **_map_review_fields(review),
-                )
+            # dismissed re-upserts with DISMISSED state; create/edit upsert too.
+            _ = action
+            await self._comment_repo.upsert(
+                github_comment_id=review_id,
+                kind="review",
+                pr_id=pr_id,
+                **_map_review_fields(review),
+            )
             await self._pr_repo.recount(pr_id)
+
+    # ------------------------------------------------------------------
+    # Issues handlers
+    # ------------------------------------------------------------------
+
+    async def _handle_issues(
+        self,
+        payload: dict[str, Any],
+        repo_full_name: str,
+        project_ids: list[str | None],
+    ) -> None:
+        """``issues`` events: opened/edited/closed/reopened/deleted/…"""
+        if self._issue_repo is None:
+            return
+        issue = payload.get("issue") or {}
+        if not isinstance(issue, dict):
+            return
+        # Defensive: never cache a PR that arrived on the issues event.
+        if isinstance(issue.get("pull_request"), dict):
+            return
+        issue_number = issue.get("number")
+        if issue_number is None:
+            return
+        action = (payload.get("action") or "").lower()
+        fields = map_issue_fields(issue)
+
+        for project_id in project_ids:
+            if action == "deleted":
+                await self._issue_repo.delete(project_id, repo_full_name, int(issue_number))
+            else:
+                await self._issue_repo.upsert(
+                    project_id=project_id,
+                    repo_full_name=repo_full_name,
+                    issue_number=int(issue_number),
+                    **fields,
+                )
+        logger.info(
+            "github.webhook_issue_cached",
+            action=action,
+            issue_number=issue_number,
+            repo=repo_full_name,
+            project_count=len(project_ids),
+        )
+
+    async def _handle_plain_issue_comment(
+        self,
+        payload: dict[str, Any],
+        repo_full_name: str,
+        project_ids: list[str | None],
+    ) -> None:
+        """Plain-issue ``issue_comment`` (no ``issue.pull_request``)."""
+        if self._issue_repo is None or self._issue_comment_repo is None:
+            return
+        issue = payload.get("issue") or {}
+        comment = payload.get("comment") or {}
+        issue_number = issue.get("number")
+        comment_id = comment.get("id")
+        action = (payload.get("action") or "").lower()
+        if issue_number is None or comment_id is None:
+            return
+
+        fields = map_issue_fields(issue)
+        for project_id in project_ids:
+            issue_row = await self._issue_repo.upsert(
+                project_id=project_id,
+                repo_full_name=repo_full_name,
+                issue_number=int(issue_number),
+                **fields,
+            )
+            issue_id = issue_row.get("id")
+            if not issue_id:
+                continue
+            if action == "deleted":
+                await self._issue_comment_repo.delete(int(comment_id))
+            else:
+                await self._issue_comment_repo.upsert(
+                    github_comment_id=int(comment_id),
+                    issue_id=str(issue_id),
+                    **map_issue_comment_fields(comment),
+                )
+            await self._issue_repo.recount(str(issue_id))
+
+    async def _handle_sub_issues(
+        self,
+        payload: dict[str, Any],
+        repo_full_name: str,
+        project_ids: list[str | None],
+    ) -> None:
+        """Best-effort parent/child pointer update for sub-issues webhooks."""
+        if self._issue_repo is None:
+            return
+        # GitHub sub-issues payloads vary; accept common shapes.
+        parent = payload.get("parent_issue") or payload.get("parent") or {}
+        sub = payload.get("sub_issue") or payload.get("issue") or {}
+        if not isinstance(sub, dict):
+            return
+        issue_number = sub.get("number")
+        if issue_number is None:
+            return
+        fields = map_issue_fields(sub)
+        if isinstance(parent, dict):
+            if parent.get("id") is not None:
+                with contextlib.suppress(TypeError, ValueError):
+                    fields["parent_github_id"] = int(parent["id"])
+            if parent.get("number") is not None:
+                with contextlib.suppress(TypeError, ValueError):
+                    fields["parent_issue_number"] = int(parent["number"])
+        for project_id in project_ids:
+            await self._issue_repo.upsert(
+                project_id=project_id,
+                repo_full_name=repo_full_name,
+                issue_number=int(issue_number),
+                **fields,
+            )
 
     # ------------------------------------------------------------------
     # Helpers
@@ -300,10 +394,7 @@ class GitHubWebhookProcessor:
     async def _fetch_pr_or_none(
         self, owner: str, repo: str, pr_number: int
     ) -> dict[str, Any] | None:
-        """Best-effort PR fetch — returns ``None`` when no client is wired
-        or the call fails. Used by ``_handle_issue_comment`` to enrich the
-        PR row beyond the minimal ``issue`` payload.
-        """
+        """Best-effort PR fetch — returns ``None`` when no client is wired."""
         if self._client is None:
             return None
         try:

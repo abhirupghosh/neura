@@ -1,4 +1,4 @@
-"""GitHub PR cache API.
+"""GitHub PR + Issues cache API.
 
 Mirrors :mod:`neura.server.api_linear` for the GitHub side:
 
@@ -11,8 +11,13 @@ Mirrors :mod:`neura.server.api_linear` for the GitHub side:
   ``(project_id, repo_full_name, pr_number)`` — see Phase 1 risk #1).
 * ``GET /api/projects/{project_id}/prs/{pr_number}/comments`` — flat
   comment list grouped by ``kind``.
-* ``POST /api/github/sync/{project_id}`` — kick off a backfill in a
-  background task; returns ``{"status": "queued"}`` immediately.
+* ``GET /api/projects/{project_id}/issues`` — paginated plain Issues
+  (Linear replacement Phase A); PRs are never in this table.
+* ``GET /api/projects/{project_id}/issues/{issue_number}`` — issue detail.
+* ``GET /api/projects/{project_id}/issues/{issue_number}/comments`` —
+  plain-issue conversation comments.
+* ``POST /api/github/sync/{project_id}`` — kick off PR + Issues backfill
+  in a background task; returns ``{"status": "queued"}`` immediately.
 """
 
 from __future__ import annotations
@@ -159,6 +164,93 @@ class GitHubSyncResponse(BaseModel):
 
     status: str
     project_id: str
+
+
+class GitHubIssueResponse(BaseModel):
+    """A cached plain GitHub Issue row."""
+
+    id: str
+    project_id: str
+    repo_full_name: str
+    issue_number: int
+    github_id: int | None = None
+    node_id: str | None = None
+    title: str = ""
+    body: str | None = None
+    state: str = "open"
+    state_reason: str | None = None
+    locked: bool = False
+    author_login: str = ""
+    author_avatar_url: str = ""
+    assignees_json: str = ""
+    labels_json: str = ""
+    milestone_json: str | None = None
+    issue_type: str | None = None
+    parent_github_id: int | None = None
+    parent_issue_number: int | None = None
+    comments_count: int = 0
+    url: str = ""
+    created_at_remote: str | None = None
+    updated_at_remote: str | None = None
+    closed_at_remote: str | None = None
+    synced_at: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class GitHubIssueSummaryResponse(BaseModel):
+    """Compact issue row for list views."""
+
+    id: str
+    project_id: str
+    repo_full_name: str
+    issue_number: int
+    title: str = ""
+    state: str = "open"
+    state_reason: str | None = None
+    author_login: str = ""
+    author_avatar_url: str = ""
+    labels_json: str = ""
+    issue_type: str | None = None
+    parent_issue_number: int | None = None
+    comments_count: int = 0
+    url: str = ""
+    updated_at_remote: str | None = None
+
+
+class GitHubIssueListResponse(BaseModel):
+    """Paginated issue list response."""
+
+    issues: list[GitHubIssueResponse]
+    next_cursor: str | None = None
+
+
+class GitHubIssueSummaryListResponse(BaseModel):
+    """Paginated compact issue list for ``view=summary``."""
+
+    issues: list[GitHubIssueSummaryResponse]
+    next_cursor: str | None = None
+
+
+class GitHubIssueCommentResponse(BaseModel):
+    """A cached plain-issue conversation comment."""
+
+    id: str
+    issue_id: str
+    github_comment_id: int
+    author_login: str = ""
+    author_avatar_url: str = ""
+    body: str = ""
+    url: str = ""
+    created_at_remote: str | None = None
+    updated_at_remote: str | None = None
+
+
+class GitHubIssueCommentsResponse(BaseModel):
+    """Comments for a plain issue."""
+
+    comments: list[GitHubIssueCommentResponse] = []
+    next_cursor: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -500,13 +592,202 @@ async def get_pr_comments(
     return grouped
 
 
+def _issue_row_to_response(row: dict[str, Any]) -> GitHubIssueResponse:
+    return GitHubIssueResponse(
+        id=str(row["id"]),
+        project_id=str(row.get("project_id") or ""),
+        repo_full_name=row.get("repo_full_name", ""),
+        issue_number=int(row.get("issue_number", 0)),
+        github_id=int(row["github_id"]) if row.get("github_id") is not None else None,
+        node_id=row.get("node_id"),
+        title=row.get("title") or "",
+        body=row.get("body"),
+        state=row.get("state") or "open",
+        state_reason=row.get("state_reason"),
+        locked=bool(row.get("locked", False)),
+        author_login=row.get("author_login") or "",
+        author_avatar_url=row.get("author_avatar_url") or "",
+        assignees_json=row.get("assignees_json") or "",
+        labels_json=row.get("labels_json") or "",
+        milestone_json=row.get("milestone_json"),
+        issue_type=row.get("issue_type"),
+        parent_github_id=(
+            int(row["parent_github_id"]) if row.get("parent_github_id") is not None else None
+        ),
+        parent_issue_number=(
+            int(row["parent_issue_number"]) if row.get("parent_issue_number") is not None else None
+        ),
+        comments_count=int(row.get("comments_count") or 0),
+        url=row.get("url") or "",
+        created_at_remote=_ts(row.get("created_at_remote")),
+        updated_at_remote=_ts(row.get("updated_at_remote")),
+        closed_at_remote=_ts(row.get("closed_at_remote")),
+        synced_at=_ts(row.get("synced_at")),
+        created_at=_ts(row.get("created_at")),
+        updated_at=_ts(row.get("updated_at")),
+    )
+
+
+def _issue_row_to_summary_response(row: dict[str, Any]) -> GitHubIssueSummaryResponse:
+    return GitHubIssueSummaryResponse(
+        id=str(row["id"]),
+        project_id=str(row.get("project_id") or ""),
+        repo_full_name=row.get("repo_full_name", ""),
+        issue_number=int(row.get("issue_number", 0)),
+        title=row.get("title") or "",
+        state=row.get("state") or "open",
+        state_reason=row.get("state_reason"),
+        author_login=row.get("author_login") or "",
+        author_avatar_url=row.get("author_avatar_url") or "",
+        labels_json=row.get("labels_json") or "",
+        issue_type=row.get("issue_type"),
+        parent_issue_number=(
+            int(row["parent_issue_number"]) if row.get("parent_issue_number") is not None else None
+        ),
+        comments_count=int(row.get("comments_count") or 0),
+        url=row.get("url") or "",
+        updated_at_remote=_ts(row.get("updated_at_remote")),
+    )
+
+
+def _issue_comment_row_to_response(row: dict[str, Any]) -> GitHubIssueCommentResponse:
+    return GitHubIssueCommentResponse(
+        id=str(row["id"]),
+        issue_id=str(row["issue_id"]),
+        github_comment_id=int(row.get("github_comment_id") or 0),
+        author_login=row.get("author_login") or "",
+        author_avatar_url=row.get("author_avatar_url") or "",
+        body=row.get("body") or "",
+        url=row.get("url") or "",
+        created_at_remote=_ts(row.get("created_at_remote")),
+        updated_at_remote=_ts(row.get("updated_at_remote")),
+    )
+
+
+@github_project_router.get(
+    "/{project_id}/issues",
+    response_model=GitHubIssueListResponse | GitHubIssueSummaryListResponse,
+)
+async def list_issues(
+    project_id: str,
+    request: Request,
+    state: str = Query("all", pattern="^(open|closed|all)$"),
+    limit: int = Query(50, ge=1, le=200),
+    cursor: str | None = Query(None),
+    repo: str | None = Query(None, description="Optional owner/name filter"),
+    q: str | None = Query(None, description="Search title/body"),
+    view: str = Query("full", pattern="^(full|summary)$"),
+) -> GitHubIssueListResponse | GitHubIssueSummaryListResponse:
+    """List cached plain GitHub Issues for a project."""
+    ctx = _ctx(request)
+    issue_repo = getattr(ctx, "github_issue_repo", None)
+    if issue_repo is None:
+        raise HTTPException(503, "GitHub Issues cache not available")
+
+    sql_state = state if state != "all" else None
+    decoded = _decode_cursor(cursor) if cursor else None
+    summary = view == "summary"
+    rows = await issue_repo.list_by_project(
+        project_id,
+        state=sql_state,
+        repo_full_name=repo,
+        q=q,
+        before_updated_at=decoded[0] if decoded else None,
+        before_id=decoded[1] if decoded else None,
+        limit=limit + 1,
+        summary=summary,
+    )
+    page = rows[:limit]
+    next_cursor: str | None = None
+    if len(rows) > limit:
+        last = page[-1]
+        next_cursor = _encode_cursor(last.get("updated_at_remote"), last.get("id", ""))
+
+    if summary:
+        return GitHubIssueSummaryListResponse(
+            issues=[_issue_row_to_summary_response(r) for r in page],
+            next_cursor=next_cursor,
+        )
+    return GitHubIssueListResponse(
+        issues=[_issue_row_to_response(r) for r in page],
+        next_cursor=next_cursor,
+    )
+
+
+@github_project_router.get(
+    "/{project_id}/issues/{issue_number}",
+    response_model=GitHubIssueResponse,
+)
+async def get_issue(
+    project_id: str,
+    issue_number: int,
+    request: Request,
+    repo: str | None = Query(
+        None,
+        description="Optional owner/name disambiguator when a project links to multiple repos",
+    ),
+) -> GitHubIssueResponse:
+    """Get a single cached plain issue by ``(project_id, issue_number)``."""
+    ctx = _ctx(request)
+    issue_repo = getattr(ctx, "github_issue_repo", None)
+    if issue_repo is None:
+        raise HTTPException(503, "GitHub Issues cache not available")
+
+    row = await issue_repo.get(project_id, issue_number, repo_full_name=repo)
+    if not row:
+        raise HTTPException(404, "Issue not found")
+    return _issue_row_to_response(row)
+
+
+@github_project_router.get(
+    "/{project_id}/issues/{issue_number}/comments",
+    response_model=GitHubIssueCommentsResponse,
+)
+async def get_issue_comments(
+    project_id: str,
+    issue_number: int,
+    request: Request,
+    repo: str | None = Query(None),
+    limit: int | None = Query(None, ge=1, le=200),
+    cursor: str | None = Query(None),
+) -> GitHubIssueCommentsResponse:
+    """List cached conversation comments for a plain issue."""
+    ctx = _ctx(request)
+    issue_repo = getattr(ctx, "github_issue_repo", None)
+    comment_repo = getattr(ctx, "github_issue_comment_repo", None)
+    if issue_repo is None or comment_repo is None:
+        raise HTTPException(503, "GitHub Issues cache not available")
+
+    issue_row = await issue_repo.get(project_id, issue_number, repo_full_name=repo)
+    if not issue_row:
+        raise HTTPException(404, "Issue not found")
+
+    decoded = _decode_comment_cursor(cursor) if cursor else None
+    rows = await comment_repo.list_by_issue(
+        issue_row["id"],
+        after_created_at=decoded[0] if decoded else None,
+        after_id=decoded[1] if decoded else None,
+        limit=limit + 1 if limit is not None else None,
+    )
+    page = rows[:limit] if limit is not None else rows
+    next_cursor: str | None = None
+    if limit is not None and len(rows) > limit:
+        last = page[-1]
+        next_cursor = _encode_comment_cursor(last.get("created_at_remote"), last.get("id", ""))
+
+    return GitHubIssueCommentsResponse(
+        comments=[_issue_comment_row_to_response(r) for r in page],
+        next_cursor=next_cursor,
+    )
+
+
 @github_router.post("/sync/{project_id}", response_model=GitHubSyncResponse)
 async def trigger_sync(
     project_id: str,
     request: Request,
     background_tasks: BackgroundTasks,
 ) -> GitHubSyncResponse:
-    """Kick off a full re-sync from GitHub into the cache.
+    """Kick off a full re-sync of PRs + plain Issues from GitHub into the cache.
 
     Returns immediately with ``status="queued"`` because backfilling a
     large repo can take minutes. The same task that the integration POST
@@ -516,6 +797,8 @@ async def trigger_sync(
     pr_repo = getattr(ctx, "github_pr_repo", None)
     comment_repo = getattr(ctx, "github_pr_comment_repo", None)
     int_repo = getattr(ctx, "project_integration_repo", None)
+    issue_repo = getattr(ctx, "github_issue_repo", None)
+    issue_comment_repo = getattr(ctx, "github_issue_comment_repo", None)
     if not pr_repo or not comment_repo or not int_repo:
         raise HTTPException(503, "GitHub PR cache not available")
 
@@ -533,6 +816,7 @@ async def trigger_sync(
         # stay in lockstep. Using one client for every repo would 404/403 on
         # repos owned by a different installation.
         from neura.github.app_auth import resolve_github_client_for_repo
+        from neura.github.issue_sync import GitHubIssueSync
         from neura.github.sync import GitHubRepoSync
         from neura.projects.integrations import list_github_integrations
 
@@ -557,6 +841,15 @@ async def trigger_sync(
             )
             try:
                 await sync.sync_repo(project_id, cfg.repo_full_name)
+                if issue_repo is not None:
+                    issue_sync = GitHubIssueSync(
+                        client=client,
+                        issue_repo=issue_repo,
+                        comment_repo=issue_comment_repo,
+                        project_integration_repo=int_repo,
+                        sync_comments=False,
+                    )
+                    await issue_sync.sync_repo(project_id, cfg.repo_full_name)
             finally:
                 await client.close()
 
