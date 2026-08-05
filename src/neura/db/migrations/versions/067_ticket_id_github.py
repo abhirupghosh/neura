@@ -84,8 +84,7 @@ def upgrade() -> None:
     # Rename the partial index if it still uses the old name.
     op.execute(
         sa.text(
-            "ALTER INDEX IF EXISTS ix_code_sessions_linear_issue "
-            "RENAME TO ix_code_sessions_ticket"
+            "ALTER INDEX IF EXISTS ix_code_sessions_linear_issue RENAME TO ix_code_sessions_ticket"
         )
     )
     # Recreate with correct column expression if the rename left an
@@ -101,8 +100,7 @@ def upgrade() -> None:
     # Widen trigger_source CHECK to include "github".
     op.execute(
         sa.text(
-            "ALTER TABLE code_sessions "
-            "DROP CONSTRAINT IF EXISTS ck_code_sessions_trigger_source"
+            "ALTER TABLE code_sessions DROP CONSTRAINT IF EXISTS ck_code_sessions_trigger_source"
         )
     )
     allowed = ", ".join(f"'{v}'" for v in _TRIGGER_SOURCES_NEW)
@@ -122,8 +120,7 @@ def downgrade() -> None:
     # unless purged first — acceptable for a short-lived dual-path).
     op.execute(
         sa.text(
-            "ALTER TABLE code_sessions "
-            "DROP CONSTRAINT IF EXISTS ck_code_sessions_trigger_source"
+            "ALTER TABLE code_sessions DROP CONSTRAINT IF EXISTS ck_code_sessions_trigger_source"
         )
     )
     allowed = ", ".join(f"'{v}'" for v in _TRIGGER_SOURCES_OLD)

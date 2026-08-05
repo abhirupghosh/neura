@@ -93,9 +93,6 @@ class TestMatches:
         event = _issue_event(id="NEU-1", assignee={"id": "agent-linear-id"})
         assert flow.matches(event) is False
 
-
-
-
     def test_matches_github_issues_with_label(self) -> None:
         flow = CodingSessionFlow(
             settings=_settings(
@@ -244,8 +241,6 @@ class TestExecute:
         repo.create_session.assert_awaited_once()
         queue.enqueue_job.assert_awaited_once()
 
-
-
     async def test_execute_github_stores_canonical_ticket_id(
         self, repo: AsyncMock, queue: AsyncMock
     ) -> None:
@@ -273,9 +268,7 @@ class TestExecute:
                 }
             },
         )
-        result = await flow.execute(
-            event, {"code_session_repo": repo, "queue_manager": queue}
-        )
+        result = await flow.execute(event, {"code_session_repo": repo, "queue_manager": queue})
         assert result.success is True
         kwargs = repo.create_session.await_args.kwargs
         assert kwargs["ticket_id"] == "abhirupghosh/neura#42"

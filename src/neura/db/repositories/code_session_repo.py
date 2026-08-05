@@ -268,10 +268,7 @@ class CodeSessionRepository(BaseRepository):
         if not tid:
             return None
         rows = await self._execute(
-            f"SELECT * FROM {self.TABLE} "
-            "WHERE ticket_id = %s "
-            "ORDER BY created_at DESC "
-            "LIMIT 1",
+            f"SELECT * FROM {self.TABLE} WHERE ticket_id = %s ORDER BY created_at DESC LIMIT 1",
             (tid,),
         )
         return _decode_session_row(rows[0]) if rows else None

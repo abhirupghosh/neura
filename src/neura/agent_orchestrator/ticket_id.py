@@ -14,9 +14,7 @@ import re
 from typing import NamedTuple
 
 # owner/repo#number — owner and repo disallow whitespace / '#'.
-_GITHUB_TICKET_RE = re.compile(
-    r"^(?P<owner>[^/\s#]+)/(?P<repo>[^/\s#]+)#(?P<number>\d+)$"
-)
+_GITHUB_TICKET_RE = re.compile(r"^(?P<owner>[^/\s#]+)/(?P<repo>[^/\s#]+)#(?P<number>\d+)$")
 
 
 class GitHubTicketRef(NamedTuple):

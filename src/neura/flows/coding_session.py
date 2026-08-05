@@ -39,9 +39,7 @@ logger = structlog.get_logger(__name__)
 _LINEAR_TRIGGER_ACTIONS = frozenset({"create", "update"})
 
 # GitHub issues actions that can hand work to the agent.
-_GITHUB_TRIGGER_ACTIONS = frozenset(
-    {"opened", "reopened", "assigned", "labeled", "edited"}
-)
+_GITHUB_TRIGGER_ACTIONS = frozenset({"opened", "reopened", "assigned", "labeled", "edited"})
 
 
 class _AmbiguousRepoError(Exception):

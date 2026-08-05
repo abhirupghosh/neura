@@ -214,9 +214,7 @@ class OrchestratorClient:
         tid = ticket_id if ticket_id is not None else linear_issue_id
         if not tid:
             raise OrchestratorClientError("ticket_id is required", code="claim:missing_ticket")
-        result = await self._call_tool(
-            "claim", {"ticket_id": tid, "ttl_seconds": ttl_seconds}
-        )
+        result = await self._call_tool("claim", {"ticket_id": tid, "ttl_seconds": ttl_seconds})
         token = result.get("claim_token")
         if not token:
             raise OrchestratorClientError(
