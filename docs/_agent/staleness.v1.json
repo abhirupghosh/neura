@@ -3307,7 +3307,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "77a59a62fa915e8d06b49b69cc4819aa4f371e015773d983d3ac7eb308bc9f65",
+      "content_hash": "17a738b0115fca87623303ee369eb9993cc398fe782e2dc36a5acd060803bbde",
       "doc_id": "runbooks.router",
       "embedding_coverage": {
         "expected_chunks": 1,
