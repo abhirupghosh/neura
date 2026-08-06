@@ -9,39 +9,9 @@ PROVIDER_SUBSTRATE_RE = re.compile(r"\b(?:hermes|g\s*-?\s*brain|company[-_ ]?bra
 BACKEND_RUNTIME_ROOT = REPO_ROOT / "src/neura"
 FRONTEND_RUNTIME_ROOT = REPO_ROOT / "frontend/src"
 
-EXPECTED_BACKEND_SANITIZER_MATCHES = sorted(
-    [
-        (
-            "src/neura/intelligence/activity.py: "
-            'r"\\b(?:hermes|gbrain|company[-_ ]brain|brain|mcp|openai|anthropic|claude|"'
-        ),
-        (
-            "src/neura/intelligence/memory_query.py: "
-            'r"(?:mcp[-_]+)*(?:hermes|gbrain|company[-_ ]brain)(?:[-_]+mcp)*"'
-        ),
-        (
-            "src/neura/intelligence/reasoning_activity.py: "
-            'r"\\b(?:hermes|gbrain|company[-_ ]brain|openrouter|anthropic|openai|model|"'
-        ),
-        (
-            "src/neura/intelligence/schedule_reconciliation.py: "
-            '_PROVIDER_COPY_RE = re.compile(r"(?i)\\b'
-            '(?:hermes|gbrain|company[-_ ]brain|mcp)\\b")'
-        ),
-        (
-            "src/neura/intelligence/schedule_reconciliation.py: "
-            'r"\\b(?:hermes|gbrain|company[-_ ]brain|mcp|token|secret|password|passwd|"'
-        ),
-        (
-            "src/neura/intelligence/status.py: "
-            'r"hermes|gbrain|company[-_ ]brain|brain|mcp|openai|anthropic|claude|"'
-        ),
-        (
-            "src/neura/intelligence/status.py: "
-            'r"\\b(?:hermes|gbrain|company[-_ ]brain|brain|mcp|openai|anthropic|claude|"'
-        ),
-    ]
-)
+# Intelligence package (and its sanitizer regexes) were product-deleted in PR4b.
+# Runtime must not re-introduce provider substrate names in user-facing copy.
+EXPECTED_BACKEND_SANITIZER_MATCHES: list[str] = []
 
 
 def _source_files(root: Path) -> list[Path]:
