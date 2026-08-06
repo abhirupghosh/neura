@@ -6,16 +6,16 @@ because build-time database connections are too brittle to gate on.
 
 | Script | npm target | What it does |
 | --- | --- | --- |
-| `parse-schema-docs.ts` | `npm run build:schema-docs` | Parses the canonical `design_system_schema_v2.md` into `src/lib/design-system/schema-docs.json` for the frontend table viewer. Reads from the sibling `design-system-schema` repo or the path in `DESIGN_SYSTEM_SCHEMA_MD`. |
-| `sync-design-tokens.ts` | `npm run sync-design-tokens` | Pulls every approved row out of `design_tokens` in the design-system Postgres DB and renders `src/styles/tokens.generated.css` + `src/styles/tokens.generated.json`. See below. |
+| `sync-design-tokens.ts` | `npm run sync-design-tokens` | Pulls every approved row out of `design_tokens` in the design-system Postgres schema and renders `src/styles/tokens.generated.css` + `src/styles/tokens.generated.json`. See below. |
 
 ## `sync-design-tokens.ts` — design-token sync pipeline
 
-**Purpose.** Neura eats its own dogfood: the design tokens that Neura *exposes
-to other agents* (via `/design-system/tokens/*`) are the same tokens Neura's
-own UI consumes. This script is the bridge — it takes the canonical token
-rows from Postgres and bakes them into CSS variables + a Tailwind v4
-`@theme inline` block that the rest of the frontend imports automatically.
+**Purpose.** Bake canonical design tokens from the `design_system` Postgres
+schema into CSS variables + a Tailwind v4 `@theme inline` block that the
+frontend imports automatically. Neura no longer hosts a design-system product
+UI/API/MCP — this script is the remaining consumer of
+`DESIGN_SYSTEM_DATABASE_URL` inside this repo (alongside the external dss
+freeze pipeline).
 
 **When to run.**
 
@@ -31,12 +31,11 @@ in the **root** `.env.local` (gitignored), NOT in `frontend/.env.local`
 
 ```bash
 # In /path/to/neura/.env.local
-DESIGN_SYSTEM_DATABASE_URL=postgresql://design_system_reader:…@…:5432/design_system
+DESIGN_SYSTEM_DATABASE_URL=postgresql://design_system_reader:…@…:5432/neura
 ```
 
-Use the read-only `design_system_reader` role per
-[`docs/AGENT_DB_GUIDE.md`](../../../design-system-schema/docs/AGENT_DB_GUIDE.md).
-The script only ever issues `SELECT`s.
+Use the read-only `design_system_reader` role. The script only ever issues
+`SELECT`s.
 
 Load the env and run:
 
@@ -53,9 +52,7 @@ npm run sync-design-tokens
   maps color/spacing/radius/shadow vars to Tailwind v4 theme keys so designers
   can write `bg-accent-primary`, `text-foreground`, etc. without restating
   the var name. Imported from `src/app/globals.css`.
-- `frontend/src/styles/tokens.generated.json` — flat manifest read by
-  `useTokensByFamily` / `useTokenFamilies` as a build-time fallback when the
-  live API returns empty.
+- `frontend/src/styles/tokens.generated.json` — flat manifest of token rows.
 
 **Behaviour matrix.**
 
@@ -63,15 +60,9 @@ npm run sync-design-tokens
 | --- | --- | --- |
 | `DESIGN_SYSTEM_DATABASE_URL` unset | Empty stub CSS + `[]` JSON. Logs a hint to set the env var. | 0 |
 | Connection fails | Empty stub CSS + `[]` JSON. Logs the error. Build never blocked. | 0 |
-| Table is empty (production today) | Empty stub CSS + `[]` JSON. | 0 |
+| Table is empty | Empty stub CSS + `[]` JSON. | 0 |
 | Table has rows but a single row is malformed | That row is logged to stderr and skipped; all other rows are emitted. | 0 |
 | Table populated | Full CSS + JSON, summary line on stdout. | 0 |
-
-**Per-family value-shape contract.** Each of the 10 token families has a
-documented JSON shape (see the source file header and `__tests__/`). The
-production color shape is OKLCH (`{l, c, h, a, hex_fallback}`) rendered as
-`oklch(L C H / A)`; the script also tolerates the legacy `{hex, rgb, hsl}`
-shape from the schema doc for forward compatibility.
 
 **Testing.**
 
@@ -86,8 +77,7 @@ cover CLI end-to-end behaviour plus per-family conversion contracts.
 **What NOT to do.**
 
 - Don't wire this into `npm run dev` or `npm run build`. Build-time DB
-  connections are flaky and we removed `build:schema-docs` from those
-  targets for exactly the same reason.
+  connections are flaky.
 - Don't commit credentials in `frontend/.env.local`. That file is tracked
   in git — credentials must live in the root `.env.local`.
 - Don't hand-edit `tokens.generated.css` or `tokens.generated.json`. They

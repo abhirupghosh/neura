@@ -73,14 +73,6 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/neura"]
 
-[tool.hatch.build.targets.wheel.force-include]
-"src/neura/design_system/docs/schema_v2.md" = "neura/design_system/docs/schema_v2.md"
-"src/neura/design_system/docs/agent_guide.md" = "neura/design_system/docs/agent_guide.md"
-"src/neura/design_system/docs/schema_docs.json" = "neura/design_system/docs/schema_docs.json"
-"src/neura/design_system/docs/MCP_CLIENT_SETUP.md" = "neura/design_system/docs/MCP_CLIENT_SETUP.md"
-"src/neura/design_system/docs/action_sequences_explainer.md" = "neura/design_system/docs/action_sequences_explainer.md"
-"src/neura/design_system/docs/seed_first_sequence.md" = "neura/design_system/docs/seed_first_sequence.md"
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"

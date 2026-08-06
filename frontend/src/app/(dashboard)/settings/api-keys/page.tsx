@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Check,
@@ -34,13 +33,13 @@ import {
 // Production MCP endpoints. Kept as module-level constants so the snippet
 // strings stay diff-friendly and the public guide URL is a single source of
 // truth that we can swap if Railway aliases change.
-const MCP_SERVER_URL = "https://api.neura.abhirupghosh.com/mcp/design-system/";
+const MCP_SERVER_URL = "https://api.neura.abhirupghosh.com/mcp/agent-workbench/";
 const MCP_SETUP_GUIDE_URL =
-  "https://api.neura.abhirupghosh.com/mcp/design-system/setup";
+  "https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup";
 
 const CLAUDE_CODE_SNIPPET = `{
   "mcpServers": {
-    "neura-design-system": {
+    "neura-agent-workbench": {
       "type": "http",
       "url": "${MCP_SERVER_URL}",
       "headers": {
@@ -50,7 +49,7 @@ const CLAUDE_CODE_SNIPPET = `{
   }
 }`;
 
-const CODEX_SNIPPET = `[mcp_servers.neura-design-system]
+const CODEX_SNIPPET = `[mcp_servers.neura-agent-workbench]
 type = "http"
 url = "${MCP_SERVER_URL}"
 headers = { Authorization = "Bearer \${NEURA_API_TOKEN}" }`;
@@ -590,8 +589,8 @@ export default function ApiKeysSettingsPage() {
       <header className="space-y-2">
         <h1 className="text-2xl font-bold">API keys</h1>
         <p className="text-sm text-muted-foreground">
-          Personal token for the Neura API and the design-system MCP server.
-          Treat it like a password.
+          Personal token for the Neura API and hosted MCP servers
+          (agent-workbench, docs, todo). Treat it like a password.
         </p>
       </header>
 
@@ -712,12 +711,14 @@ export default function ApiKeysSettingsPage() {
               NEURA_API_TOKEN
             </code>{" "}
             in your MCP client config (Claude Code, Codex CLI). See the{" "}
-            <Link
-              href="/design-system/docs"
+            <a
+              href={MCP_SETUP_GUIDE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
               className="underline underline-offset-2"
             >
-              design-system docs
-            </Link>{" "}
+              agent-workbench setup guide
+            </a>{" "}
             for the full setup.
           </li>
           <li>

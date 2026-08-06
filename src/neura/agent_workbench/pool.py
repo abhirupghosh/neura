@@ -1,10 +1,9 @@
 """asyncpg pool lifecycle for the agent-workbench Postgres schema.
 
-Mirrors :mod:`neura.design_system.pool` so the two modules can run
-side-by-side without sharing pool state. Two independent pools is fine:
-they only point at the same Postgres instance today, but the indirection
-lets ops split them onto distinct clusters tomorrow without touching
-caller code.
+Module-local asyncpg pool (independent of the main app ``db_pool``) so
+callers can open workbench connections without sharing pool state. The
+indirection lets ops point the workbench schema at a distinct cluster
+tomorrow without touching caller code.
 """
 
 from __future__ import annotations
@@ -107,7 +106,7 @@ async def pool_status() -> dict[str, str | int | None]:
 
     Returns a dict (not a string) so the MCP layer can surface size /
     free-conns counters without re-implementing introspection. Async
-    signature matches :mod:`design_system.pool` even though the body is
+    signature matches the historical module-local pool pattern even though the body is
     synchronous — keeping the contract symmetric simplifies callers.
     """
     if _pool is None:

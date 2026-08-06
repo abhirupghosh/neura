@@ -11,7 +11,6 @@ from typing import Any
 import dotenv
 import structlog
 from fastapi import Depends, FastAPI
-from fastapi.staticfiles import StaticFiles
 
 from neura.agent_orchestrator.orchestrator_mcp import register_agent_orchestrator_mcp
 from neura.agent_orchestrator.pool import close_pool as close_agent_orchestrator_pool
@@ -26,9 +25,6 @@ from neura.db.telemetry_pool import (
 from neura.db.telemetry_pool import (
     is_configured as telemetry_is_configured,
 )
-from neura.design_system import router as design_system_router
-from neura.design_system.mcp_server import register_design_system_mcp
-from neura.design_system.pool import close_pool as close_design_system_pool
 from neura.documents.mcp import register_docs_mcp
 from neura.server.api import api_router
 from neura.server.api_agent_orchestrator import agent_orchestrator_router
@@ -402,7 +398,6 @@ def create_app() -> FastAPI:
     application.include_router(notion_router)
     application.include_router(project_members_router)
     application.include_router(agent_orchestrator_router)
-    application.include_router(design_system_router)
     # Gate the sales surface behind the API auth token (injected by the Next
     # proxy) + rate limiting. Both limiter deps transitively require
     # api_auth_dependency, so auth is enforced on every route. Reads (roster +
@@ -420,45 +415,6 @@ def create_app() -> FastAPI:
     register_api_me(application)
     register_todos_api(application)
 
-    # Static mount for prototype-shotgun assets. Wrapped in try/except so
-    # a missing directory at startup (clean CI checkout, fresh deploy
-    # before the first run) doesn't crash the server — the directory is
-    # created lazily by the storage backend when the first variant
-    # lands.
-    #
-    # NEURA-532: on ephemeral container filesystems (Railway without a
-    # mounted Volume) every redeploy wipes the directory but the
-    # ``prototypes`` table rows survive, so old variant URLs 404. The
-    # frontend renders a graceful "image unavailable" placeholder; the
-    # durable fix is documented in
-    # ``src/neura/design_system/docs/shotgun_storage_durability.md``.
-    try:
-        settings.prototype_asset_dir.mkdir(parents=True, exist_ok=True)
-        application.mount(
-            settings.prototype_asset_url_prefix,
-            StaticFiles(directory=settings.prototype_asset_dir, check_dir=False),
-            name="prototype_assets",
-        )
-        # Heuristic durability check: a fresh container starts with zero
-        # subdirectories. If the DB has prototype rows for past runs
-        # (counted elsewhere) but the directory is empty, the operator
-        # likely hasn't attached a persistent volume. We log the on-disk
-        # snapshot here so the missing-bytes case is greppable.
-        existing_runs = sum(1 for _ in settings.prototype_asset_dir.iterdir())
-        logger.info(
-            "prototype_assets.mounted",
-            directory=str(settings.prototype_asset_dir),
-            url_prefix=settings.prototype_asset_url_prefix,
-            existing_run_subdirs=existing_runs,
-        )
-    except Exception:  # noqa: BLE001 — startup-resilience
-        logger.warning(
-            "prototype_assets.mount_failed",
-            directory=str(settings.prototype_asset_dir),
-            url_prefix=settings.prototype_asset_url_prefix,
-            exc_info=True,
-        )
-
     # Bootstrap all services
     ctx = create_app_context(settings)
     application.state.ctx = ctx
@@ -475,13 +431,8 @@ def create_app() -> FastAPI:
     # null deps for the life of the process" footgun from coming back
     # if anyone ever switches the resolution back to eager.
 
-    # Hosted MCP server exposing the design-system DB to remote agents.
-    # Mounted at /mcp/design-system with bearer-auth middleware.
-    register_design_system_mcp(application)
-
     # Agent-workbench MCP servers — PR linkage + evidence uploads, and
-    # per-PR/per-repo learnings. Both mounted alongside /mcp/design-system
-    # with the same shared bearer-auth gate.
+    # per-PR/per-repo learnings. Mounted with the shared bearer-auth gate.
     register_pr_evidence_mcp(application)
     register_agent_memory_mcp(application)
 
@@ -749,10 +700,6 @@ def create_app() -> FastAPI:
     async def _stop_chat_mcp_servers() -> None:
         if ctx.mcp_manager:
             await ctx.mcp_manager.stop_all()
-
-    @application.on_event("shutdown")
-    async def _close_design_system_pool() -> None:
-        await close_design_system_pool()
 
     @application.on_event("shutdown")
     async def _close_telemetry_pool_handler() -> None:

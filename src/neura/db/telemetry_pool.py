@@ -16,11 +16,10 @@ rewrite:
     telemetry_session_repo = TelemetrySessionRepository(telemetry_pool)  # after
 
 Module-scoped (not threaded through ``AppContext``) so the same lazy
-init pattern as :mod:`neura.design_system.pool` and
-:mod:`neura.agent_workbench.pool` applies: any code path can call
-:func:`get_telemetry_pool` and get the live pool back; the FastAPI
-startup hook in :mod:`neura.main` warms it up so the first request
-isn't paying the connect cost.
+init pattern as :mod:`neura.agent_workbench.pool` applies: any code path
+can call :func:`get_telemetry_pool` and get the live pool back; the
+FastAPI startup hook in :mod:`neura.main` warms it up so the first
+request isn't paying the connect cost.
 
 DSN resolution:
 
@@ -118,7 +117,7 @@ def _resolve_dsn() -> str | None:
     rather than from :class:`neura.config.Settings` so the module
     imports cleanly even before the app's settings singleton has
     materialised — matches the pattern used by
-    :mod:`neura.design_system.pool`.
+    :mod:`neura.agent_workbench.pool`.
     """
     import os
 

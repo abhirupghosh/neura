@@ -1,10 +1,9 @@
 """``/mcp/pr-evidence`` — FastMCP server for PR ↔ Linear links + evidence uploads.
 
 Mounted on the Neura FastAPI app at ``/mcp/pr-evidence`` over the
-Streamable HTTP transport. Mirrors :mod:`neura.design_system.mcp_server`
-for auth + observability + lifespan wiring (the
-"Task group is not initialized" lesson — :meth:`mcp.session_manager.run`
-MUST be entered on startup).
+Streamable HTTP transport. Uses :mod:`neura.server.mcp_auth` for auth +
+observability + lifespan wiring (the "Task group is not initialized"
+lesson — :meth:`mcp.session_manager.run` MUST be entered on startup).
 
 Tool surface (7 tools)
 ----------------------
@@ -579,7 +578,7 @@ def _learning_dump(row: AgentLearning) -> dict[str, Any]:
 def register_pr_evidence_mcp(app: FastAPI) -> FastMCP:
     """Wire the pr-evidence MCP server onto ``app`` and return the FastMCP instance.
 
-    Side effects (mirrors :func:`register_design_system_mcp`):
+    Side effects:
 
     - Mounts an ASGI sub-app at ``/mcp/pr-evidence`` behind
       :class:`BearerAuthASGIMiddleware`.
@@ -648,11 +647,9 @@ def register_pr_evidence_mcp(app: FastAPI) -> FastMCP:
     app.mount(_MOUNT_PATH, guarded)
 
     # Forward the mounted MCP app's lifespan. Without this, the first
-    # POST returns 500 with "Task group is not initialized" — same lesson
-    # as the design-system server.
+    # POST returns 500 with "Task group is not initialized".
     # Session-manager lifecycle is owned by the shared FastAPI lifespan in
-    # neura/main.py. See the long-form note in design_system.mcp_server for
-    # why we do not use on_event() here.
+    # neura/main.py — do not use on_event() here.
     starters = getattr(app.state, "mcp_session_starters", [])
     starters.append(mcp.session_manager.run)
     app.state.mcp_session_starters = starters

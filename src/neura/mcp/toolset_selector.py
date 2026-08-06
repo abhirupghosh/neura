@@ -47,32 +47,12 @@ NOTION_LLM_TOOL_NAMES = {
 # not by any MCP subprocess. Surfaced whenever the org-wide
 # PARALLEL_API_KEY is configured. Kept here for documentation only.
 PARALLEL_LLM_TOOL_NAMES = {"web_search"}
-DESIGN_SYSTEM_TOOLS = {
-    "search_components",
-    "get_component",
-    "list_components",
-    "get_section",
-    "list_sections",
-    "get_screen",
-    "list_screens",
-    "get_page",
-    "list_pages",
-    "get_flow",
-    "list_flows",
-    "list_tokens",
-    "get_token",
-    "list_token_families",
-    "search_schema_docs",
-    "get_schema_field",
-    "fetch_docs",
-}
 AGENT_MEMORY_TOOLS = {"search_learnings", "list_learnings_for_pr", "get_learning"}
 PR_EVIDENCE_TOOLS = {"get_pr_context", "list_evidence", "get_evidence"}
 READ_SOURCE_TOOLS_BY_SERVER = {
     "github": GITHUB_TOOLS,
     "greptile": GREPTILE_TOOLS,
     "sentry": SENTRY_TOOLS,
-    "design-system": DESIGN_SYSTEM_TOOLS,
     "agent-memory": AGENT_MEMORY_TOOLS,
     "pr-evidence": PR_EVIDENCE_TOOLS,
 }

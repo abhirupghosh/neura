@@ -126,8 +126,8 @@ export default function SettingsPage() {
         <div className="rounded-lg border p-6 space-y-3">
           <h3 className="text-sm font-medium">Personal API token</h3>
           <p className="text-sm text-muted-foreground">
-            Mint, rotate, or revoke the token used by the Neura REST API and the
-            design-system MCP server.
+            Mint, rotate, or revoke the token used by the Neura REST API and
+            hosted MCP servers (agent-workbench, docs, todo).
           </p>
           <Link
             href="/settings/api-keys"

@@ -40,14 +40,14 @@ class FakeMCPManager:
                 {"name": "list_issues", "description": "List issues", "inputSchema": {}},
                 {"name": "foreign_tool", "description": "Skip", "inputSchema": {}},
             ]
-        if server_name == "design-system":
+        if server_name == "agent-memory":
             return [
                 {
-                    "name": "search_components",
-                    "description": "Search components",
+                    "name": "search_learnings",
+                    "description": "Search learnings",
                     "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
                 },
-                {"name": "create_component", "description": "Skip write", "inputSchema": {}},
+                {"name": "record_learning", "description": "Skip write", "inputSchema": {}},
             ]
         return [{"name": "github_get_file", "description": "Read", "inputSchema": {}}]
 
@@ -324,7 +324,7 @@ async def test_project_without_notion_binding_gets_org_wide_notion_tools(
 @pytest.mark.asyncio
 async def test_personal_chat_gets_connected_read_only_source_tools() -> None:
     manager = FakeMCPManager()
-    manager.servers = ["design-system"]
+    manager.servers = ["agent-memory"]
     selector = MCPToolsetSelector(
         project_integration_repo=FakeIntegrationRepo([]),
         mcp_manager=manager,
@@ -333,8 +333,8 @@ async def test_personal_chat_gets_connected_read_only_source_tools() -> None:
     tools = await selector.select_for_project(None, "u1")
     await tools[0].invoke({"query": "button"})
 
-    assert [tool.name for tool in tools] == ["design_system_search_components"]
-    assert manager.calls == [("design-system", "search_components", {"query": "button"})]
+    assert [tool.name for tool in tools] == ["agent_memory_search_learnings"]
+    assert manager.calls == [("agent-memory", "search_learnings", {"query": "button"})]
 
 
 @pytest.mark.asyncio

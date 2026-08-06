@@ -36,7 +36,6 @@ _CHAT_MCP_SERVER_NAMES = {
     "notion",
     "greptile",
     "sentry",
-    "design-system",
     "agent-memory",
     "pr-evidence",
 }
