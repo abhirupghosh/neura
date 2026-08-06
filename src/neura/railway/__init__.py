@@ -1,15 +1,13 @@
-"""Railway ingest polling helpers."""
+"""Railway deploy client (ingest polling removed)."""
 
-from neura.railway.polling import (
-    DEFAULT_RAILWAY_POLL_INTERVAL,
-    RailwayDeployPoller,
+from neura.railway.client import (
+    RailwayDeployClient,
+    RailwayGraphQLDeployClient,
     RailwayPollingPartition,
-    RailwayPollingSummary,
 )
 
 __all__ = [
-    "DEFAULT_RAILWAY_POLL_INTERVAL",
-    "RailwayDeployPoller",
+    "RailwayDeployClient",
+    "RailwayGraphQLDeployClient",
     "RailwayPollingPartition",
-    "RailwayPollingSummary",
 ]

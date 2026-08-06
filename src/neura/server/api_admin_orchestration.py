@@ -13,10 +13,6 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from neura.db.tenant_context import DEFAULT_TENANT_ID
-from neura.meetings.intelligence import (
-    ActionItemStateConflictError,
-    LinearWritebackUnavailableError,
-)
 
 admin_orchestration_router = APIRouter(tags=["admin-orchestration"])
 
@@ -87,35 +83,6 @@ class ProxyPayloadResponse(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
-class MeetingActionResponse(BaseModel):
-    """Response for Meeting Action Loop mutations."""
-
-    meeting_id: str
-    action_item: dict[str, Any] = Field(default_factory=dict)
-
-
-class MeetingActionRequest(BaseModel):
-    """Optional write-back controls for Meeting Action Loop mutations."""
-
-    linear_team_id: str | None = None
-    linear_project_id: str | None = None
-    linear_label_ids: list[str] = Field(default_factory=list)
-    description: str | None = None
-
-
-class MeetingBriefPreferenceRequest(BaseModel):
-    """Request body for per-user pre-meeting brief preferences."""
-
-    enabled: bool
-
-
-class MeetingBriefPreferenceResponse(BaseModel):
-    """Response for per-user pre-meeting brief preference updates."""
-
-    meeting_id: str
-    preferences: dict[str, Any] = Field(default_factory=dict)
-
-
 # --------------------------------------------------------------------------
 # PR Companion / review-page write (NEURA-500 phase 7a)
 # --------------------------------------------------------------------------
@@ -166,9 +133,6 @@ CreateCommentRequest = Annotated[
     CreateInlineCommentRequest | CreateReplyCommentRequest | CreateConversationCommentRequest,
     Field(discriminator="kind"),
 ]
-
-
-_DEFAULT_MEETING_ACTION_BODY = Body(default_factory=MeetingActionRequest)
 
 
 @admin_orchestration_router.post(
@@ -1009,158 +973,6 @@ async def get_proxy_onboarding_state(
         user_id=user_id,
     )
     return _as_mapping(result)
-
-
-@admin_orchestration_router.get("/proxy/meetings/{meeting_id}", response_model=ProxyPayloadResponse)
-async def get_proxy_meeting(
-    meeting_id: str,
-    request: Request,
-    tenant_id: str | None = Query(default=None),
-) -> dict[str, Any]:
-    """Read a meeting payload scoped to the authenticated caller."""
-    user = _require_authenticated_user(request)
-    try:
-        result = await _call_ctx_service(
-            request,
-            service_attrs=(
-                "meeting_proxy_service",
-                "org_brain_proxy_service",
-                "admin_orchestration_service",
-            ),
-            method_names=("get_meeting",),
-            unavailable_detail="Meeting proxy service unavailable",
-            tenant_id=_tenant_id(request, tenant_id),
-            user=user,
-            meeting_id=meeting_id,
-            id=meeting_id,
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail="Meeting not found") from exc
-    return _as_mapping(result)
-
-
-@admin_orchestration_router.post(
-    "/proxy/meetings/{meeting_id}/action-items/{action_item_id}/approve",
-    response_model=MeetingActionResponse,
-)
-async def approve_meeting_action_item(
-    meeting_id: str,
-    action_item_id: str,
-    request: Request,
-    body: MeetingActionRequest = _DEFAULT_MEETING_ACTION_BODY,
-    tenant_id: str | None = Query(default=None),
-) -> MeetingActionResponse:
-    """Approve a meeting action item and create a Linear draft through the service seam."""
-    user = _require_authenticated_user(request)
-    try:
-        result = await _call_ctx_service(
-            request,
-            service_attrs=(
-                "meeting_action_service",
-                "meeting_intelligence_service",
-                "admin_orchestration_service",
-            ),
-            method_names=("approve_action_item", "approve_meeting_action_item"),
-            unavailable_detail="Meeting action service unavailable",
-            tenant_id=_tenant_id(request, tenant_id),
-            user=user,
-            meeting_id=meeting_id,
-            action_item_id=action_item_id,
-            linear_team_id=body.linear_team_id,
-            linear_project_id=body.linear_project_id,
-            linear_label_ids=body.linear_label_ids,
-            description=body.description,
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Action item not found") from exc
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail="Meeting not found") from exc
-    except ActionItemStateConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except LinearWritebackUnavailableError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    payload = _as_mapping(result)
-    return MeetingActionResponse(
-        meeting_id=str(payload.get("meeting_id") or meeting_id),
-        action_item=dict(payload.get("action_item") or {}),
-    )
-
-
-@admin_orchestration_router.post(
-    "/proxy/meetings/{meeting_id}/action-items/{action_item_id}/discard",
-    response_model=MeetingActionResponse,
-)
-async def discard_meeting_action_item(
-    meeting_id: str,
-    action_item_id: str,
-    request: Request,
-    tenant_id: str | None = Query(default=None),
-) -> MeetingActionResponse:
-    """Discard a meeting action item without creating a Linear issue."""
-    user = _require_authenticated_user(request)
-    try:
-        result = await _call_ctx_service(
-            request,
-            service_attrs=(
-                "meeting_action_service",
-                "meeting_intelligence_service",
-                "admin_orchestration_service",
-            ),
-            method_names=("discard_action_item", "discard_meeting_action_item"),
-            unavailable_detail="Meeting action service unavailable",
-            tenant_id=_tenant_id(request, tenant_id),
-            user=user,
-            meeting_id=meeting_id,
-            action_item_id=action_item_id,
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Action item not found") from exc
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail="Meeting not found") from exc
-    except ActionItemStateConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    payload = _as_mapping(result)
-    return MeetingActionResponse(
-        meeting_id=str(payload.get("meeting_id") or meeting_id),
-        action_item=dict(payload.get("action_item") or {}),
-    )
-
-
-@admin_orchestration_router.post(
-    "/proxy/meetings/{meeting_id}/preferences/briefs",
-    response_model=MeetingBriefPreferenceResponse,
-)
-async def set_meeting_brief_preference(
-    meeting_id: str,
-    body: MeetingBriefPreferenceRequest,
-    request: Request,
-    tenant_id: str | None = Query(default=None),
-) -> MeetingBriefPreferenceResponse:
-    """Persist the caller's opt-in/out state for pre-meeting briefs."""
-    user = _require_authenticated_user(request)
-    try:
-        result = await _call_ctx_service(
-            request,
-            service_attrs=(
-                "meeting_preferences_service",
-                "meeting_intelligence_service",
-                "admin_orchestration_service",
-            ),
-            method_names=("set_brief_preference", "set_meeting_brief_preference"),
-            unavailable_detail="Meeting preference service unavailable",
-            tenant_id=_tenant_id(request, tenant_id),
-            user=user,
-            user_id=_user_value(user, "id"),
-            meeting_id=meeting_id,
-            enabled=body.enabled,
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail="Meeting not found") from exc
-    payload = _as_mapping(result)
-    return MeetingBriefPreferenceResponse(
-        meeting_id=str(payload.get("meeting_id") or meeting_id),
-        preferences=dict(payload.get("preferences") or {}),
-    )
 
 
 @admin_orchestration_router.post(

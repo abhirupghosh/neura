@@ -16,7 +16,6 @@ from neura.config import get_settings
 from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.events.normalized import NormalizedEvent
 from neura.ingest.event_processor import EventProcessor
-from neura.ingest.source_refresh_processor import SourceRefreshRequestProcessor
 from neura.queue.jobs.telemetry_rollups import (
     process_parallelism_rollup,
     process_transitions_rollup,
@@ -185,100 +184,8 @@ async def process_source_refresh_requests(
     batch_size: int = 5,
     max_retries: int = 3,
 ) -> dict[str, Any]:
-    """Process bounded manual source-refresh requests.
-
-    This is intentionally separate from :func:`process_ingest_events` because
-    manual refresh requests are control-plane envelopes, not source events ready
-    for enrichment.
-    """
-    settings = get_settings()
-    if not (settings.AUTOMATIONS_ENABLED and settings.NEURA_SLACK_SOURCE_REFRESH_ENABLED):
-        return {"status": "disabled", "reason": "source_refresh_disabled"}
-
-    repo = ctx.get("ingest_event_repo")
-    if repo is None:
-        db_pool = ctx.get("db_pool")
-        if db_pool is not None:
-            from neura.ingest.repository import IngestEventRepository
-
-            repo = IngestEventRepository(db_pool)
-            ctx["ingest_event_repo"] = repo
-    if repo is None:
-        return {"status": "unavailable", "reason": "ingest_event_repo_missing"}
-
-    source_refresh_repos = _get_source_refresh_repos(ctx)
-    if source_refresh_repos is None:
-        return {"status": "unavailable", "reason": "source_refresh_repos_missing"}
-
-    processor = SourceRefreshRequestProcessor(
-        repo,
-        tenant_id=tenant_id,
-        batch_size=batch_size,
-        max_retries=max_retries,
-        github_pr_repo=source_refresh_repos["github_pr_repo"],
-        github_comment_repo=source_refresh_repos["github_pr_comment_repo"],
-        project_integration_repo=source_refresh_repos["project_integration_repo"],
-        slack_client=_get_source_refresh_slack_client(ctx, settings),
-    )
-    result = await processor.process_once()
-    return {
-        "status": "processed",
-        "leased": result.leased,
-        "processed": result.processed,
-        "failed": result.failed,
-        "synced_repos": result.synced_repos,
-        "synced_prs": result.synced_prs,
-        "synced_comments": result.synced_comments,
-        "synced_issues": result.synced_issues,
-        "synced_pages": result.synced_pages,
-        "synced_conversations": result.synced_conversations,
-        "synced_calendar_events": result.synced_calendar_events,
-        "synced_meetings": result.synced_meetings,
-    }
-
-
-def _get_source_refresh_slack_client(ctx: dict[str, Any], settings: Any) -> Any | None:
-    slack_client = ctx.get("slack_client")
-    if slack_client is not None:
-        return slack_client
-    bot_token = str(getattr(settings, "SLACK_BOT_TOKEN", "") or "").strip()
-    if not bot_token:
-        return None
-
-    from neura.slack.client import SlackClient
-
-    slack_client = SlackClient(token=bot_token)
-    ctx["slack_client"] = slack_client
-    return slack_client
-
-
-def _get_source_refresh_repos(ctx: dict[str, Any]) -> dict[str, Any] | None:
-    repos = {
-        "github_pr_repo": ctx.get("github_pr_repo"),
-        "github_pr_comment_repo": ctx.get("github_pr_comment_repo"),
-        "project_integration_repo": ctx.get("project_integration_repo"),
-    }
-    required = ("github_pr_repo", "github_pr_comment_repo", "project_integration_repo")
-    if all(repos[key] for key in required):
-        return repos
-    db_pool = ctx.get("db_pool")
-    if db_pool is None:
-        return None
-
-    from neura.db.repositories.github_pr_comment_repo import GitHubPRCommentRepository
-    from neura.db.repositories.github_pr_repo import GitHubPRRepository
-    from neura.db.repositories.project_integration_repo import ProjectIntegrationRepository
-
-    if repos["github_pr_repo"] is None:
-        repos["github_pr_repo"] = GitHubPRRepository(db_pool)
-        ctx["github_pr_repo"] = repos["github_pr_repo"]
-    if repos["github_pr_comment_repo"] is None:
-        repos["github_pr_comment_repo"] = GitHubPRCommentRepository(db_pool)
-        ctx["github_pr_comment_repo"] = repos["github_pr_comment_repo"]
-    if repos["project_integration_repo"] is None:
-        repos["project_integration_repo"] = ProjectIntegrationRepository(db_pool)
-        ctx["project_integration_repo"] = repos["project_integration_repo"]
-    return repos
+    """Org-brain source-refresh processor removed."""
+    return {"status": "disabled", "reason": "source_refresh_removed"}
 
 
 class _LazyRedisSettings:

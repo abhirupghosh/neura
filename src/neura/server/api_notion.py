@@ -1,19 +1,8 @@
-"""Notion integration API: page/database picker, sync status, manual resync.
+"""Notion integration API: page/database picker for project bindings.
 
-These endpoints build on the multi-binding project-integration contract
-(ADR 0026): a project may hold N ``notion`` bindings, each its own
-``project_integrations`` row addressable by ``integration_id``. The
-settings UI drives this router to:
-
-- browse the pages/databases a workspace token can see (``/search``), so a
-  user can multi-select what to ingest instead of pasting raw page IDs;
-- read the ingest sync status for a binding (``/sync-status``);
-- trigger a manual resync (``/resync``) that re-enqueues the workspace's
-  pages into the org-brain ingest queue.
-
-The stored ``notion_token`` is **never** returned to the client — the
-response models expose only workspace metadata and ingest counts, and the
-token is used server-side solely to authenticate proxied Notion calls.
+Product surface for multi-binding project integrations (ADR 0026). Org-brain
+ingestion/resync has been removed; this router only browses the workspace so
+operators can select pages for project configuration.
 """
 
 from __future__ import annotations
@@ -22,17 +11,12 @@ import json
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from neura.errors import CredentialDecryptionError
 from neura.notion.client import NotionClient, NotionError
 from neura.notion.crypto import decrypt_token as decrypt_notion_token
-from neura.notion.ingestion import (
-    NotionIngestionRunner,
-    NotionRestIngestionClient,
-    ScopedNotionPageClient,
-)
 from neura.projects.integrations import NotionIntegrationConfig, parse_integration_config
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 from neura.server.dependencies import require_project_role_for_request
@@ -44,11 +28,6 @@ notion_router = APIRouter(
     tags=["notion"],
     dependencies=[Depends(rate_limit_dependency), Depends(api_auth_dependency)],
 )
-
-
-# ---------------------------------------------------------------------------
-# Response models
-# ---------------------------------------------------------------------------
 
 
 class NotionPickerItem(BaseModel):
@@ -71,36 +50,6 @@ class NotionPickerResponse(BaseModel):
     results: list[NotionPickerItem] = []
 
 
-class NotionSyncStatusResponse(BaseModel):
-    """Ingest activity summary for one Notion workspace binding."""
-
-    integration_id: str
-    workspace_id: str
-    workspace_name: str = ""
-    selected_page_ids: list[str] = []
-    total_events: int = 0
-    processed_events: int = 0
-    pending_events: int = 0
-    failed_events: int = 0
-    last_enqueued_at: str | None = None
-    last_processed_at: str | None = None
-
-
-class NotionResyncResponse(BaseModel):
-    """Acknowledgement that a resync was scheduled."""
-
-    integration_id: str
-    workspace_id: str
-    status: str = "scheduled"
-    scope: str = "all"  # "all" | "selected"
-    page_count: int = 0
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
 def _get_integration_repo(request: Request) -> Any:
     ctx = getattr(request.app.state, "ctx", None)
     repo = getattr(ctx, "project_integration_repo", None) if ctx else None
@@ -109,24 +58,12 @@ def _get_integration_repo(request: Request) -> Any:
     return repo
 
 
-def _get_ingest_repo(request: Request) -> Any:
-    ctx = getattr(request.app.state, "ctx", None)
-    repo = getattr(ctx, "ingest_event_repo", None) if ctx else None
-    if not repo:
-        raise HTTPException(503, "Ingest event repository not available")
-    return repo
-
-
 async def _load_notion_config(
     request: Request,
     project_id: str,
     integration_id: str,
 ) -> NotionIntegrationConfig:
-    """Fetch + validate one Notion binding, scoped to its project.
-
-    Raises 404 when the binding doesn't exist, belongs to a different
-    project, or isn't a Notion integration.
-    """
+    """Fetch + validate one Notion binding, scoped to its project."""
     int_repo = _get_integration_repo(request)
     row = await int_repo.get_by_id(integration_id)
     if not row or row.get("project_id") != project_id:
@@ -160,20 +97,6 @@ async def _load_notion_config(
     return parsed.model_copy(update={"notion_token": notion_token})
 
 
-def _iso(value: Any) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, str):
-        return value
-    isoformat = getattr(value, "isoformat", None)
-    return isoformat() if callable(isoformat) else str(value)
-
-
-# ---------------------------------------------------------------------------
-# Endpoints
-# ---------------------------------------------------------------------------
-
-
 @notion_router.get(
     "/{integration_id}/search",
     response_model=NotionPickerResponse,
@@ -188,12 +111,7 @@ async def search_workspace(
     ),
     page_size: int = Query(default=25, ge=1, le=50),
 ) -> NotionPickerResponse:
-    """Browse/search the pages & databases a workspace token can see.
-
-    Proxies the Notion search API with the binding's stored token (which
-    never leaves the server) so the picker can offer a multi-select list.
-    Items already in ``page_ids`` are flagged ``selected=True``.
-    """
+    """Browse/search the pages & databases a workspace token can see."""
     await require_project_role_for_request(request, project_id, "viewer", not_found_on_denied=True)
     cfg = await _load_notion_config(request, project_id, integration_id)
 
@@ -229,137 +147,3 @@ async def search_workspace(
         query=q,
         results=items,
     )
-
-
-@notion_router.get(
-    "/{integration_id}/sync-status",
-    response_model=NotionSyncStatusResponse,
-)
-async def sync_status(
-    project_id: str,
-    integration_id: str,
-    request: Request,
-    tenant_id: str = Query(default="platform"),
-) -> NotionSyncStatusResponse:
-    """Report ingest activity (counts + last sync times) for a binding."""
-    await require_project_role_for_request(request, project_id, "viewer", not_found_on_denied=True)
-    cfg = await _load_notion_config(request, project_id, integration_id)
-    ingest_repo = _get_ingest_repo(request)
-
-    summary = await ingest_repo.notion_workspace_sync_status(
-        tenant_id=tenant_id,
-        workspace_id=cfg.workspace_id,
-    )
-    return NotionSyncStatusResponse(
-        integration_id=integration_id,
-        workspace_id=cfg.workspace_id,
-        workspace_name=cfg.workspace_name,
-        selected_page_ids=cfg.page_ids,
-        total_events=int(summary.get("total_events", 0)),
-        processed_events=int(summary.get("processed_events", 0)),
-        pending_events=int(summary.get("pending_events", 0)),
-        failed_events=int(summary.get("failed_events", 0)),
-        last_enqueued_at=_iso(summary.get("last_enqueued_at")),
-        last_processed_at=_iso(summary.get("last_processed_at")),
-    )
-
-
-@notion_router.post(
-    "/{integration_id}/resync",
-    response_model=NotionResyncResponse,
-    status_code=202,
-)
-async def resync_workspace(
-    project_id: str,
-    integration_id: str,
-    request: Request,
-    background_tasks: BackgroundTasks,
-    tenant_id: str = Query(default="platform"),
-) -> NotionResyncResponse:
-    """Enqueue a Notion ingestion pass for a binding (background).
-
-    When ``page_ids`` is set on the binding, only those pages (and their
-    children) are re-ingested; otherwise every page the token can see is
-    re-discovered. Returns immediately with ``202 scheduled`` — the actual
-    enqueue runs in a background task.
-    """
-    await require_project_role_for_request(request, project_id, "editor", not_found_on_denied=True)
-    cfg = await _load_notion_config(request, project_id, integration_id)
-    ingest_repo = _get_ingest_repo(request)
-
-    scope = "selected" if cfg.page_ids else "all"
-    page_count = len(cfg.page_ids)
-
-    background_tasks.add_task(
-        _run_resync,
-        notion_token=cfg.notion_token,
-        workspace_id=cfg.workspace_id,
-        page_ids=list(cfg.page_ids),
-        ingest_repo=ingest_repo,
-        tenant_id=tenant_id,
-        project_id=project_id,
-        integration_id=integration_id,
-    )
-    logger.info(
-        "notion.resync_scheduled",
-        project_id=project_id,
-        integration_id=integration_id,
-        workspace_id=cfg.workspace_id,
-        scope=scope,
-        page_count=page_count,
-    )
-    return NotionResyncResponse(
-        integration_id=integration_id,
-        workspace_id=cfg.workspace_id,
-        status="scheduled",
-        scope=scope,
-        page_count=page_count,
-    )
-
-
-async def _run_resync(
-    *,
-    notion_token: str,
-    workspace_id: str,
-    page_ids: list[str],
-    ingest_repo: Any,
-    tenant_id: str,
-    project_id: str,
-    integration_id: str,
-) -> None:
-    """Background worker: discover pages and enqueue ingest events.
-
-    Reuses :class:`NotionRestIngestionClient` for the unscoped (all pages)
-    path and a small scoped client for the selected-pages path so a single
-    code path feeds :class:`NotionIngestionRunner`.
-    """
-    if page_ids:
-        client: Any = ScopedNotionPageClient(
-            notion_token=notion_token,
-            workspace_id=workspace_id,
-            page_ids=page_ids,
-        )
-    else:
-        client = NotionRestIngestionClient(notion_token=notion_token, workspace_id=workspace_id)
-    runner = NotionIngestionRunner(client, ingest_repo)
-    try:
-        summary = await runner.run_once(tenant_id=tenant_id)
-        logger.info(
-            "notion.resync_complete",
-            project_id=project_id,
-            integration_id=integration_id,
-            workspace_id=workspace_id,
-            pages_seen=summary.pages_seen,
-            pages_enqueued=summary.pages_enqueued,
-        )
-    except Exception:  # noqa: BLE001 — best-effort background job
-        logger.exception(
-            "notion.resync_failed",
-            project_id=project_id,
-            integration_id=integration_id,
-            workspace_id=workspace_id,
-        )
-    finally:
-        aclose = getattr(client, "aclose", None)
-        if callable(aclose):
-            await aclose()
