@@ -42,7 +42,11 @@ export function InteractiveFlower({
   }, []);
 
   const sizeClass =
-    size === "lg" ? "w-[min(18vw,140px)]" : size === "sm" ? "w-16" : "w-[min(22vw,120px)]";
+    size === "lg"
+      ? "w-[min(16vw,132px)] sm:w-[min(14vw,148px)]"
+      : size === "sm"
+        ? "w-[72px]"
+        : "w-[min(20vw,112px)]";
 
   const idleSway =
     color === "blue"
@@ -157,17 +161,17 @@ export function BrandPaperGarden({ className }: { className?: string }) {
         }}
       />
 
-      <div className="relative z-[1] flex w-full max-w-3xl flex-col items-center gap-10 px-8 py-12">
-        <FlowerGarden size="lg" />
+      <div className="relative z-[1] flex w-full max-w-4xl flex-col items-center gap-12 px-6 py-12 sm:px-10">
+        <FlowerGarden size="lg" className="min-h-[180px] items-end gap-4 sm:gap-6 md:gap-10" />
         <div className="max-w-md text-center">
           <p className="font-heading text-h4 tracking-tight text-[#2c2c2c]">
             Customer intelligence that gets work done
           </p>
-          <p className="mt-2 text-body-sm text-[#2c2c2c]/70">
+          <p className="mt-2 text-body-sm leading-relaxed text-[#2c2c2c]/70">
             Engineering cycles, pipelines, and agent proof — one place for
             Neura.
           </p>
-          <p className="mt-4 text-[11px] uppercase tracking-[0.16em] text-[#2c2c2c]/45">
+          <p className="mt-5 text-[11px] uppercase tracking-[0.16em] text-[#2c2c2c]/40">
             tap a flower
           </p>
         </div>
