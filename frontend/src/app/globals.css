@@ -1,20 +1,70 @@
 @import "tailwindcss";
 @import "tw-animate-css";
-@import "shadcn/tailwind.css";
 
-/* Generated from the canonical `design_tokens` Postgres table.
- * Today the table is empty so this file is a header-only stub; once tokens
- * are seeded, run `npm run sync-design-tokens` in frontend/ to regenerate. */
+/*
+ * Platform greyscale tokens (from neura-frontend). Brand is greyscale —
+ * not Neura clay. Optional generated design-system tokens stay as a stub.
+ */
+@import "./neura-tokens.css";
 @import "../styles/tokens.generated.css";
 
-@custom-variant dark (&:is(.dark *));
+/*
+ * Dark mode is CLASS-driven, not media-driven. Re-point Tailwind's `dark:`
+ * variant at the `.dark` class so utilities and token overrides flip together.
+ */
+@custom-variant dark (&:where(.dark, .dark *));
 
-@theme inline {
+/* ─── Ronzino (display / brand face) ────────────────────────────────────────
+   Self-hosted from the open-source Collletttivo release (SIL OFL 1.1).
+   Files + license: public/fonts/ronzino/ (OFL.txt). Display-only — body/UI
+   stays on Geist via next/font CSS variables. */
+@font-face {
+  font-family: "Ronzino";
+  src: url("/fonts/ronzino/Ronzino-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Ronzino";
+  src: url("/fonts/ronzino/Ronzino-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Ronzino";
+  src: url("/fonts/ronzino/Ronzino-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Neura src-layout: paths relative to src/app/globals.css */
+@source "../**/*.{ts,tsx}";
+@source "../components/**/*.{ts,tsx}";
+@source "../lib/**/*.{ts,tsx}";
+/* streamdown ships Tailwind classes in its dist — compile them (Tailwind v4). */
+@source "../../node_modules/streamdown/dist";
+@source inline("grid-cols-[240px_1fr_320px] grid-cols-[auto_1fr_auto] grid-rows-[auto_auto_1fr] grid-rows-[auto_1fr] min-h-screen");
+/*
+ * @theme — bridge the design system's raw CSS custom properties (in tokens.css
+ * above) into Tailwind v4's utility namespace. Without this block, classes like
+ * `.bg-button-cta-bg`, `.text-text-danger`, `.bg-bg-canvas` appear in the
+ * component markup but never get a matching CSS rule, so the UI renders
+ * unstyled. Tokens are owned in-tree here (neura-tokens.css) — edit them
+ * directly; there is no upstream to mirror.
+ */
+@theme {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-inter);
-  --font-serif: var(--font-newsreader);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-geist-sans, var(--font-sans, ui-sans-serif)), system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: var(--font-geist-mono, ui-monospace), Menlo, Monaco, Consolas, monospace;
+  /* Headings render in the display face (Ronzino), matching the h1-h6 base
+     layer — so component titles that use `font-heading` (Dialog / Drawer /
+     Sheet / Empty / AlertDialog) get the display font too, not Geist. */
+  --font-heading: var(--font-display);
+  --font-display: "Ronzino", var(--font-geist-sans, var(--font-sans, ui-sans-serif)), system-ui, sans-serif;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -23,39 +73,6 @@
   --color-sidebar-primary: var(--sidebar-primary);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar: var(--sidebar);
-  --color-surface-personal: var(--surface-personal);
-  --color-surface-success-border: var(--surface-success-border);
-  --color-surface-success-foreground: var(--surface-success-foreground);
-  --color-surface-success: var(--surface-success);
-  --color-source-manual-fg: var(--source-manual-fg);
-  --color-source-manual-bg: var(--source-manual-bg);
-  --color-source-railway-fg: var(--source-railway-fg);
-  --color-source-railway-bg: var(--source-railway-bg);
-  --color-source-figma-fg: var(--source-figma-fg);
-  --color-source-figma-bg: var(--source-figma-bg);
-  --color-source-teams-fg: var(--source-teams-fg);
-  --color-source-teams-bg: var(--source-teams-bg);
-  --color-source-outlook-fg: var(--source-outlook-fg);
-  --color-source-outlook-bg: var(--source-outlook-bg);
-  --color-source-notion-fg: var(--source-notion-fg);
-  --color-source-notion-bg: var(--source-notion-bg);
-  --color-source-linear-fg: var(--source-linear-fg);
-  --color-source-linear-bg: var(--source-linear-bg);
-  --color-source-github-fg: var(--source-github-fg);
-  --color-source-github-bg: var(--source-github-bg);
-  --color-source-slack-fg: var(--source-slack-fg);
-  --color-source-slack-bg: var(--source-slack-bg);
-  --color-source-default-fg: var(--source-default-fg);
-  --color-source-default-bg: var(--source-default-bg);
-  --color-surface-error-border: var(--surface-error-border);
-  --color-surface-error-foreground: var(--surface-error-foreground);
-  --color-surface-error: var(--surface-error);
-  --color-surface-warning-border: var(--surface-warning-border);
-  --color-surface-warning-foreground: var(--surface-warning-foreground);
-  --color-surface-warning: var(--surface-warning);
-  --color-surface-info-border: var(--surface-info-border);
-  --color-surface-info-foreground: var(--surface-info-foreground);
-  --color-surface-info: var(--surface-info);
   --color-chart-5: var(--chart-5);
   --color-chart-4: var(--chart-4);
   --color-chart-3: var(--chart-3);
@@ -73,185 +90,396 @@
   --color-secondary: var(--secondary);
   --color-primary-foreground: var(--primary-foreground);
   --color-primary: var(--primary);
-  --color-brand-accent-foreground: var(--brand-accent-foreground);
-  --color-brand-accent: var(--brand-accent);
-  --color-interactive: var(--interactive);
   --color-popover-foreground: var(--popover-foreground);
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
-  --radius-2xl: calc(var(--radius) + 8px);
-  --radius-3xl: calc(var(--radius) + 12px);
-  --radius-4xl: calc(var(--radius) + 16px);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+
+  /* Surfaces & canvas. These bridge the theme-aware raw tokens (neura-tokens.css
+     :root/.dark) so the utilities flip per theme — a literal here would pin the
+     surface to its light value even under `.dark` (F-057). Light: canvas grey /
+     surface white; dark: canvas 0.145 / surface 0.205. */
+  --color-bg-canvas: var(--bg-canvas);
+  --color-bg-surface: var(--bg-surface);
+  --color-bg-surface-hover: var(--bg-surface-hover);
+  --color-bg-surface-pressed: var(--bg-surface-pressed);
+  --color-bg-muted: var(--muted);
+  --color-bg-inverse: var(--foreground);
+
+  /* Overlay scrim — the dialog backdrop tint. Light == dark == rgb(0 0 0 / 0.1)
+     for now (matches what bg-black/10 compiled to); deepen the dark alpha when
+     the ThemeProvider lands. */
+  --color-overlay: var(--overlay);
+
+  /* Text */
+  --color-text-primary: var(--foreground);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-tertiary: var(--muted-foreground);
+  --color-text-disabled: var(--color-text-tertiary);
+  --color-text-inverse: var(--background);
+  /* Links share the ONE ratified red with danger. Point the bridge at
+     --text-danger, NOT --text-link: --text-link is ALSO a font-size token
+     (16px) declared later in neura-tokens.css :root/.dark, and last-wins
+     makes `var(--text-link)` resolve to `16px` — so `.text-text-link` would
+     emit the invalid `color: 16px` (dropped) and links lose their red in both
+     themes. --text-danger is the identical red (#c41e1e light / #ff7a7a dark)
+     with no font-size twin. See docs/gotchas.md 2026-07-09. */
+  --color-text-link: var(--text-danger);
+  --color-text-danger: var(--text-danger);
+
+  /* Borders */
+  --color-border-default: var(--border);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+  --color-border-focus: var(--border-focus);
+
+  /* Brand */
+  --color-brand-primary: var(--foreground);
+  --color-brand-primary-hover: oklch(0.18 0 0);
+  --color-brand-primary-pressed: oklch(0.26 0 0);
+
+  /* Agent accent — the ONE restrained brand-intelligence hue for the chat
+     surface. This monochrome design system ships no chromatic brand accent
+     (brand-primary === foreground grey; --text-link is a danger-adjacent red),
+     so the chat redesign introduces a single low-chroma indigo used SPARINGLY:
+     the assistant identity mark, tool-entity hover/focus affordances, and the
+     streaming caret. Raw light/dark values live in the :root/.dark block below
+     (theme-aware); these entries only bridge them into Tailwind utilities
+     (bg-agent-accent, text-agent-accent, border-agent-accent, …). Kept
+     deliberately calm — depth + hierarchy carry the design, not saturation. */
+  --color-agent-accent: var(--agent-accent);
+  --color-agent-accent-hover: var(--agent-accent-hover);
+  --color-agent-accent-contrast: var(--agent-accent-contrast);
+  --color-agent-accent-subtle: var(--agent-accent-subtle);
+  --color-agent-accent-border: var(--agent-accent-border);
+
+  /* Semantic tones — bridge the theme-aware raw tokens so the status pills flip
+     to their dark-surface twins (dark bg + AA-contrast light text) under `.dark`
+     instead of staying light (F-057). */
+  --color-tone-success-bg: var(--tone-success-bg);
+  --color-tone-success-text: var(--tone-success-text);
+  --color-tone-danger-bg: var(--tone-danger-bg);
+  --color-tone-danger-text: var(--tone-danger-text);
+  --color-tone-warning-bg: var(--tone-warning-bg);
+  --color-tone-warning-text: var(--tone-warning-text);
+  --color-tone-info-bg: var(--tone-info-bg);
+  --color-tone-info-text: var(--tone-info-text);
+
+  /* Neura surface-* bridges (StatusBadge, cards). Prefer tone-* for new UI. */
+  --color-surface-success: var(--surface-success);
+  --color-surface-success-foreground: var(--surface-success-foreground);
+  --color-surface-success-border: var(--surface-success-border);
+  --color-surface-warning: var(--surface-warning);
+  --color-surface-warning-foreground: var(--surface-warning-foreground);
+  --color-surface-warning-border: var(--surface-warning-border);
+  --color-surface-error: var(--surface-error);
+  --color-surface-error-foreground: var(--surface-error-foreground);
+  --color-surface-error-border: var(--surface-error-border);
+  --color-surface-info: var(--surface-info);
+  --color-surface-info-foreground: var(--surface-info-foreground);
+  --color-surface-info-border: var(--surface-info-border);
+  --color-surface-personal: var(--surface-personal, var(--muted));
+
+  /* Neura source-pill bridges (optional — fall back to muted greys). */
+  --color-source-default-bg: var(--source-default-bg, var(--muted));
+  --color-source-default-fg: var(--source-default-fg, var(--foreground));
+  --color-source-slack-bg: var(--source-slack-bg, var(--muted));
+  --color-source-slack-fg: var(--source-slack-fg, var(--foreground));
+  --color-source-github-bg: var(--source-github-bg, var(--muted));
+  --color-source-github-fg: var(--source-github-fg, var(--foreground));
+  --color-source-linear-bg: var(--source-linear-bg, var(--muted));
+  --color-source-linear-fg: var(--source-linear-fg, var(--foreground));
+  --color-source-notion-bg: var(--source-notion-bg, var(--foreground));
+  --color-source-notion-fg: var(--source-notion-fg, var(--background));
+  --color-source-outlook-bg: var(--source-outlook-bg, var(--muted));
+  --color-source-outlook-fg: var(--source-outlook-fg, var(--foreground));
+  --color-source-teams-bg: var(--source-teams-bg, var(--muted));
+  --color-source-teams-fg: var(--source-teams-fg, var(--foreground));
+  --color-source-figma-bg: var(--source-figma-bg, var(--muted));
+  --color-source-figma-fg: var(--source-figma-fg, var(--foreground));
+  --color-source-railway-bg: var(--source-railway-bg, var(--muted));
+  --color-source-railway-fg: var(--source-railway-fg, var(--foreground));
+  --color-source-manual-bg: var(--source-manual-bg, var(--surface-warning));
+  --color-source-manual-fg: var(--source-manual-fg, var(--surface-warning-foreground));
+
+  /* Legacy Neura aliases used by existing app code (links / accents). */
+  --color-brand-accent: var(--brand-accent, var(--foreground));
+  --color-brand-accent-foreground: var(--brand-accent-foreground, var(--background));
+  --color-interactive: var(--interactive, var(--text-danger));
+
+  /* Component-specific tokens — sourced from Pepper Master-File.
+     CTA bg + label bridge the theme-aware raw tokens in neura-tokens.css
+     (:root/.dark) rather than hardcoding a light-only literal. F-034 (decision
+     1A) darkened the CTA fill to a dark neutral, so this bridge must resolve
+     per-theme (light 0.32→0.40→0.48, dark 0.36→0.43→0.50) and the label must
+     flip to near-white. */
+  --color-button-cta-bg: var(--button-cta-bg);
+  --color-button-cta-bg-hover: var(--button-cta-bg-hover);
+  --color-button-cta-bg-active: var(--button-cta-bg-active);
+  --color-button-cta-fg: var(--button-cta-fg);
+  /* Secondary/ghost button fills bridge the raw tokens so their hover/press
+     washes track the theme (light steps 0.93→0.86→0.76, dark 0.30→0.37→0.44 /
+     ghost 0.32→0.40) instead of pinning to the light greys (F-057). */
+  --color-button-secondary-bg: var(--button-secondary-bg);
+  --color-button-secondary-bg-hover: var(--button-secondary-bg-hover);
+  --color-button-secondary-bg-active: var(--button-secondary-bg-active);
+  --color-button-ghost-bg-hover: var(--button-ghost-bg-hover);
+  --color-button-ghost-bg-active: var(--button-ghost-bg-active);
+  /* --color-button-text is the label for filled buttons ON the dark CTA fill.
+     It now tracks --button-cta-fg (near-white) so the raw `text-button-text`
+     class stays readable wherever it is paired with `bg-button-cta-bg`
+     (Button's default/cta variants and the agent message bubble in
+     ticket-conversation.tsx). Filled buttons on a LIGHT fill (secondary) use
+     text-text-primary instead. */
+  --color-button-text: var(--button-cta-fg);
+  --color-button-text-disabled: var(--button-text-disabled);
+  --color-button-border-focus: var(--button-border-focus);
+
+  /* Row chrome bridges the raw tokens (dark twins live under `.dark`) so
+     list hover and inactive bullets flip per theme (F-057). */
+  --color-list-row-hover: var(--list-row-hover);
+
+  --color-bullet-inactive: var(--bullet-inactive);
+
+  /* Pepper typography scale */
+  --text-display: 48px;
+  --text-display--line-height: 1.1;
+  --text-display--letter-spacing: -0.03em;
+  --text-display--font-weight: 500;
+
+  --text-h1: 36px;
+  --text-h1--line-height: 1.15;
+  --text-h1--letter-spacing: -0.05em;
+  --text-h1--font-weight: 500;
+
+  --text-h2: 30px;
+  --text-h2--line-height: 1.2;
+  --text-h2--letter-spacing: -0.04em;
+  --text-h2--font-weight: 500;
+
+  --text-h3: 24px;
+  --text-h3--line-height: 1.25;
+  --text-h3--letter-spacing: -0.03em;
+  --text-h3--font-weight: 500;
+
+  --text-h4: 20px;
+  --text-h4--line-height: 1.3;
+  --text-h4--letter-spacing: -0.02em;
+  --text-h4--font-weight: 500;
+
+  --text-h5: 18px;
+  --text-h5--line-height: 1.35;
+  --text-h5--font-weight: 500;
+
+  --text-h6: 16px;
+  --text-h6--line-height: 1.4;
+  --text-h6--font-weight: 400;
+
+  --text-body-lg: 18px;
+  --text-body-lg--line-height: 1.6;
+  --text-body-lg--letter-spacing: -0.025em;
+  --text-body-lg--font-weight: 400;
+
+  --text-body: 16px;
+  --text-body--line-height: 1.6;
+  --text-body--letter-spacing: 0.005em;
+  --text-body--font-weight: 400;
+
+  --text-body-sm: 14px;
+  --text-body-sm--line-height: 1.5;
+  --text-body-sm--letter-spacing: 0.015em;
+  --text-body-sm--font-weight: 400;
+
+  --text-label: 14px;
+  --text-label--line-height: 1.4;
+  --text-label--letter-spacing: 0.02em;
+  --text-label--font-weight: 400;
+
+
+  --text-caption: 12px;
+  --text-caption--line-height: 1.4;
+  --text-caption--letter-spacing: 0.015em;
+  --text-caption--font-weight: 400;
+
+  --text-overline: 11px;
+  --text-overline--line-height: 1.4;
+  --text-overline--letter-spacing: 0.02em;
+  --text-overline--font-weight: 400;
+
+
+  --text-link: 16px;
+  --text-link--line-height: 1.4;
+  --text-link--letter-spacing: 0.02em;
+  --text-link--font-weight: 400;
 }
 
+/*
+ * shimmer — animated loading sweep for in-flight chat/tool-activity
+ * indicators. Added for the base-nova `Marker` atom (`src/components/ui/marker.tsx`),
+ * which ships NO shimmer/animation of its own (only CVA layout variants:
+ * default/separator/border) — this is what an in-flight Marker
+ * ("Searching tickets…") composes with, e.g. `<MarkerContent className="shimmer">`.
+ * Also referenced (unconsumed for now) by the materialized `attachment.tsx`
+ * atom's upload/processing states
+ * (`group-data-[state=processing]/attachment:shimmer`).
+ *
+ * Declared via Tailwind v4 `@utility` (NOT a bare class nested in
+ * `@layer utilities`) so it participates in the variant engine — arbitrary
+ * variants like the `group-data-[state=processing]/attachment:` composition
+ * above only resolve for utilities registered this way.
+ *
+ * Reduced motion: callers should pair `shimmer` with the built-in
+ * `motion-reduce:animate-none` variant at the call site — the same
+ * disable-under-reduced-motion pattern already used for the streaming
+ * cursor at `chat-conversation.tsx` (`animate-pulse … motion-reduce:animate-none`).
+ * The `@media (prefers-reduced-motion: reduce)` block below is a
+ * belt-and-braces default for any call site that omits it.
+ */
+@utility shimmer {
+  background-image: linear-gradient(
+    100deg,
+    transparent 35%,
+    color-mix(in oklch, currentColor 45%, transparent) 50%,
+    transparent 65%
+  );
+  background-size: 250% 100%;
+  background-position: 200% 0;
+  animation: shimmer-sweep 1.8s ease-in-out infinite;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+    background-image: none;
+  }
+}
+
+@keyframes shimmer-sweep {
+  to {
+    background-position: -50% 0;
+  }
+}
+
+/*
+ * chat-intent-highlight — the transient ring a `ui::highlight` intent applies to
+ * a `data-agent-id` DOM node (added by the intent executor, removed after ~2s).
+ * A soft focus ring + brief pulse; the pulse is dropped under reduced motion.
+ */
+.chat-intent-highlight {
+  border-radius: var(--radius-sm);
+  outline: 2px solid var(--color-tone-info-text, #1e5ac8);
+  outline-offset: 2px;
+  animation: chat-intent-highlight-pulse 1s ease-in-out 2;
+}
+
+@keyframes chat-intent-highlight-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in oklch, var(--color-tone-info-text, #1e5ac8) 35%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in oklch, var(--color-tone-info-text, #1e5ac8) 20%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-intent-highlight {
+    animation: none;
+  }
+}
+
+/*
+ * Agent-accent raw tokens — the single hand-authored, theme-aware accent the
+ * chat/intelligence surface uses (see the --color-agent-accent bridge in
+ * @theme above). Defined here rather than in the generated neura-tokens.css
+ * (which carries a "do not edit by hand" header). Low-chroma indigo: reads as
+ * "intelligence" while staying calm in both themes.
+ */
 :root {
-  --radius: 0.625rem;
-  /* Anthropic-brand light theme — warm ivory canvas, clay primary, teal accent.
-   * Source of truth: frontend/DESIGN.md. Do not introduce raw palette colors. */
-  --background: #f0eee6;
-  --foreground: #23211c;
-  --card: #fafaf7;
-  --card-foreground: #23211c;
-  --popover: #fafaf7;
-  --popover-foreground: #23211c;
-  --primary: #cc785c;
-  --primary-foreground: #fdfbf7;
-  --secondary: #e9e5d8;
-  --secondary-foreground: #3a3830;
-  --muted: #e9e5d8;
-  --muted-foreground: #6b6a61;
-  --accent: #f3e7e0;
-  --accent-foreground: #7a3f28;
-  --destructive: #a93b33;
-  --border: #e1ddd0;
-  --input: #e1ddd0;
-  --ring: #cc785c;
-  --brand-accent: #4f7e7c;
-  --brand-accent-foreground: #fdfbf7;
-  /* Interactive text (links, inline link buttons). A darker teal than
-   * --brand-accent (#4f7e7c) so it clears WCAG AA 4.5:1 on every warm neutral
-   * surface — ivory --background (#f0eee6 → 5.73:1), cream --card (#fafaf7 →
-   * 6.36:1), and --muted (#e9e5d8 → 5.28:1). The brand teal itself only hits
-   * ~3.9–4.4:1 on these, and clay --primary (#cc785c) is ~2.8–3.1:1, so neither
-   * is usable as link text at normal weight/size. On-brand per DESIGN.md, which
-   * designates teal for links. */
-  --interactive: #3d6361;
-  --chart-1: #cc785c;
-  --chart-2: #4f7e7c;
-  --chart-3: #3f7a57;
-  --chart-4: #956415;
-  --chart-5: #8a8170;
-  --sidebar: #ebe8de;
-  --sidebar-foreground: #33312a;
-  --sidebar-primary: #cc785c;
-  --sidebar-primary-foreground: #fdfbf7;
-  --sidebar-accent: #f3e7e0;
-  --sidebar-accent-foreground: #7a3f28;
-  --sidebar-border: #e1ddd0;
-  --sidebar-ring: #cc785c;
-  --surface-info: #e1ecec;
-  --surface-info-foreground: #3e6e78;
-  --surface-info-border: #c3d7d7;
-  --surface-warning: #f4e8ce;
-  --surface-warning-foreground: #956415;
-  --surface-warning-border: #e3d2a6;
-  --surface-error: #f4dedb;
-  --surface-error-foreground: #a93b33;
-  --surface-error-border: #e4bdb7;
-  --surface-success: #e5efe7;
-  --surface-success-foreground: #3f7a57;
-  --surface-success-border: #c5ddcb;
-  --surface-personal: #efeadd;
-  --source-default-bg: oklch(0.94 0 0);
-  --source-default-fg: oklch(0.24 0 0);
-  --source-slack-bg: oklch(0.92 0.055 195);
-  --source-slack-fg: oklch(0.22 0.075 210);
-  --source-github-bg: oklch(0.94 0 0);
-  --source-github-fg: oklch(0.18 0 0);
-  --source-linear-bg: oklch(0.92 0.07 75);
-  --source-linear-fg: oklch(0.26 0.06 55);
-  --source-notion-bg: oklch(0.18 0 0);
-  --source-notion-fg: oklch(0.98 0 0);
-  --source-outlook-bg: oklch(0.91 0.06 230);
-  --source-outlook-fg: oklch(0.23 0.08 240);
-  --source-teams-bg: oklch(0.9 0.045 260);
-  --source-teams-fg: oklch(0.24 0.075 265);
-  --source-figma-bg: oklch(0.92 0.065 45);
-  --source-figma-fg: oklch(0.25 0.07 35);
-  --source-railway-bg: oklch(0.91 0 0);
-  --source-railway-fg: oklch(0.22 0 0);
-  --source-manual-bg: var(--surface-warning);
-  --source-manual-fg: var(--surface-warning-foreground);
+  --agent-accent: oklch(0.54 0.13 268);
+  --agent-accent-hover: oklch(0.47 0.14 268);
+  --agent-accent-contrast: oklch(0.99 0 0);
+  --agent-accent-subtle: oklch(0.965 0.017 268);
+  --agent-accent-border: oklch(0.9 0.035 268);
 }
 
 .dark {
-  /* Anthropic-brand dark theme — warm ink (not pure black), brighter clay. */
-  --background: #1a1916;
-  --foreground: #ece9df;
-  --card: #232220;
-  --card-foreground: #ece9df;
-  --popover: #232220;
-  --popover-foreground: #ece9df;
-  --primary: #dc8e6e;
-  --primary-foreground: #1b1714;
-  --secondary: #2c2a25;
-  --secondary-foreground: #ece9df;
-  --muted: #2c2a25;
-  --muted-foreground: #a19d92;
-  --accent: #352a24;
-  --accent-foreground: #e7a284;
-  --destructive: #e58a82;
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 13%);
-  --ring: #dc8e6e;
-  --brand-accent: #7baaa8;
-  --brand-accent-foreground: #10201f;
-  /* Interactive text (links, inline link buttons), dark theme. The brand teal
-   * is already AA-safe on dark surfaces — #7baaa8 hits 6.83:1 on --background
-   * (#1a1916), 6.18:1 on --card (#232220), 5.57:1 on --muted (#2c2a25) — so we
-   * reuse it rather than darkening (which would reduce contrast on dark). */
-  --interactive: #7baaa8;
-  --chart-1: #dc8e6e;
-  --chart-2: #7baaa8;
-  --chart-3: #7fbe95;
-  --chart-4: #d9ae63;
-  --chart-5: #b4ab97;
-  --sidebar: #201e1b;
-  --sidebar-foreground: #d8d4c8;
-  --sidebar-primary: #dc8e6e;
-  --sidebar-primary-foreground: #1b1714;
-  --sidebar-accent: #352a24;
-  --sidebar-accent-foreground: #e7a284;
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: #dc8e6e;
-  --surface-info: #1a2628;
-  --surface-info-foreground: #7fb0bb;
-  --surface-info-border: #2c3f42;
-  --surface-warning: #2d2616;
-  --surface-warning-foreground: #d9ae63;
-  --surface-warning-border: #473c20;
-  --surface-error: #2e1c1a;
-  --surface-error-foreground: #e58a82;
-  --surface-error-border: #4a2c28;
-  --surface-success: #1e2b22;
-  --surface-success-foreground: #7fbe95;
-  --surface-success-border: #33493a;
-  --surface-personal: #22201a;
-  --source-default-bg: oklch(0.3 0 0);
-  --source-default-fg: oklch(0.92 0 0);
-  --source-slack-bg: oklch(0.3 0.055 205);
-  --source-slack-fg: oklch(0.9 0.055 195);
-  --source-github-bg: oklch(0.29 0 0);
-  --source-github-fg: oklch(0.94 0 0);
-  --source-linear-bg: oklch(0.32 0.06 70);
-  --source-linear-fg: oklch(0.92 0.055 82);
-  --source-notion-bg: oklch(0.92 0 0);
-  --source-notion-fg: oklch(0.18 0 0);
-  --source-outlook-bg: oklch(0.3 0.055 235);
-  --source-outlook-fg: oklch(0.9 0.055 225);
-  --source-teams-bg: oklch(0.31 0.055 265);
-  --source-teams-fg: oklch(0.9 0.05 260);
-  --source-figma-bg: oklch(0.31 0.055 40);
-  --source-figma-fg: oklch(0.93 0.06 60);
-  --source-railway-bg: oklch(0.3 0 0);
-  --source-railway-fg: oklch(0.93 0 0);
-  --source-manual-bg: var(--surface-warning);
-  --source-manual-fg: var(--surface-warning-foreground);
+  --agent-accent: oklch(0.72 0.12 268);
+  --agent-accent-hover: oklch(0.79 0.12 268);
+  --agent-accent-contrast: oklch(0.17 0.03 268);
+  --agent-accent-subtle: oklch(0.28 0.045 268);
+  --agent-accent-border: oklch(0.42 0.06 268);
 }
+
+:root {
+  color-scheme: light;
+}
+
+/* Follow the active theme so UA-painted chrome (scrollbars, native form
+   controls, autofill, the canvas under overscroll) matches (F-057). Class-driven
+   to stay in lock-step with the token overrides above. */
+.dark {
+  color-scheme: dark;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--background, #ffffff);
+  color: var(--foreground, #111111);
+  font-family: var(--font-sans, ui-sans-serif), system-ui, -apple-system, "Segoe UI", Roboto,
+    sans-serif;
+}
+
+@layer base {
+  /* Display / brand face. Every heading (h1–h6) renders Ronzino
+     (--font-display) by default — no per-component class needed. Body and UI
+     text stay on Geist (font-sans). In @layer base so an explicit font-*
+     utility can still override a specific heading. */
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    font-family: var(--font-display);
+  }
+}
+
+/* ─── Neura app utilities (safe areas, feel polish) ─────────────────────── */
+
+@keyframes blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+/* Neura website flower (login brand panel) */
+@keyframes flower-sway {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(-6px) rotate(0.4deg); }
+}
+.brand-flower-sway {
+  animation: flower-sway 7s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .brand-flower-sway {
+    animation: none;
+  }
+}
+
 
 @layer base {
   * {
     @apply border-border outline-ring/50;
   }
-  /* Crisper text rendering on macOS (and parity on Linux Chromium).
-   * Pairs with the typography polish in board surfaces — text-balance on
-   * headers, text-pretty on body — to make the kanban feel intentional
-   * rather than just rendered. */
   html {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -260,23 +488,12 @@
     @apply bg-background text-foreground;
     text-rendering: optimizeLegibility;
   }
-  /* Use balanced wrapping on every heading so multi-line titles break
-   * cleanly without orphan words. text-wrap: balance is Chromium 114+;
-   * non-supporting browsers fall through to normal wrapping. */
   h1, h2, h3 {
     text-wrap: balance;
   }
 }
 
-@keyframes blink {
-  0%, 49% { opacity: 1; }
-  50%, 100% { opacity: 0; }
-}
-
 @layer utilities {
-  /* iOS / Android notch + home-indicator safe areas. Use these on any sticky
-   * top bar, bottom nav, or full-bleed surface that touches the device edge.
-   * Fallback `0` keeps desktop and non-iOS browsers identical to base. */
   .pb-safe {
     padding-bottom: env(safe-area-inset-bottom, 0);
   }
@@ -288,19 +505,11 @@
     padding-right: env(safe-area-inset-right, 0);
   }
 
-  /* "Make interfaces feel better" polish utilities.
-   * tabular-nums is shipped by Tailwind already; the rest are project-local. */
-
-  /* Reset width on dynamic values (counts, timestamps) so they don't
-   * jitter as digits change. */
   .feel-tabular {
     font-variant-numeric: tabular-nums;
     font-feature-settings: "tnum";
   }
 
-  /* Soft entrance for newly-mounted cards. Triggered by mount only —
-   * subsequent SWR refreshes don't restart the animation because the
-   * keyframe is finite and fill-mode keeps the resting state. */
   @keyframes feel-fade-in-up {
     from {
       opacity: 0;
@@ -315,8 +524,6 @@
     animation: feel-fade-in-up 180ms ease-out both;
   }
 
-  /* Lift on hover — 1px translate + slightly brighter shadow. Cheap on
-   * the GPU because it only touches transform + box-shadow. */
   .feel-lift {
     transition:
       transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
@@ -331,8 +538,6 @@
     transition-duration: 80ms;
   }
 
-  /* Pair with `group` on the parent: when the group hovers, the chevron
-   * slides ~2px to the right to signal navigability. */
   .group:hover .feel-chevron-glide {
     transform: translateX(2px);
   }
@@ -340,9 +545,6 @@
     transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
-  /* Sidebar active-item bar — a 2px primary-colored rail on the left
-   * edge. Combined with bg-accent on the row, it gives the kind of
-   * persistent "you are here" affordance that bare bg changes lack. */
   .feel-nav-active::before {
     content: "";
     position: absolute;
@@ -354,11 +556,6 @@
     background: var(--primary);
   }
 
-  /* Scale-on-press for interactive surfaces (rows, cards, secondary
-   * buttons that don't already use the Button component). Pairs with a
-   * specific transform transition so we never trip the "transition: all"
-   * anti-pattern. Sticks to exactly 0.96 — anything lower reads as a
-   * fault, anything higher barely registers. */
   .feel-press {
     transition: transform 120ms cubic-bezier(0.2, 0, 0, 1);
     transform-origin: center;
@@ -367,13 +564,6 @@
     transform: scale(0.96);
   }
 
-  /* Rule 16 — minimum 40x40 hit area. For controls whose *visual* box is
-   * intentionally smaller than 40px (icon buttons, small chips), extend the
-   * touch target with a centered, absolutely-positioned pseudo-element rather
-   * than inflating the painted box. The element must be `relative`; the
-   * pseudo is non-painting (transparent) so it never overlaps a neighbour's
-   * visuals — only its hit region. Keep controls >= ~8px apart so the 40px
-   * targets don't collide. */
   .feel-hit {
     position: relative;
   }
@@ -387,9 +577,6 @@
     transform: translate(-50%, -50%);
   }
 
-  /* Subtle 1px outline on raster images (avatars, thumbnails) so they
-   * read as deliberate surfaces against busy backgrounds rather than
-   * floating pixels. Uses box-shadow inset to avoid affecting layout. */
   .feel-image-outline {
     box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.1);
   }
@@ -397,18 +584,10 @@
     box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
   }
 
-  /* Body-copy wrapping helper — avoids the awkward last-line orphan
-   * without needing the heavier balance algorithm. Pairs with
-   * `text-balance` on headings (set globally on h1-h3). */
   .feel-pretty {
     text-wrap: pretty;
   }
 
-  /* Cross-fade transition for icons that swap based on state (e.g. the
-   * sync spinner toggling with the refresh icon). The twin icons share
-   * the same absolute slot; the active one fades + scales in over
-   * 300ms while the other fades out. Pair with `.feel-icon-twin` on a
-   * positioned parent. */
   .feel-icon-twin {
     position: relative;
     display: inline-flex;

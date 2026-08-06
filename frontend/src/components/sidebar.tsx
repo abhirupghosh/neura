@@ -42,10 +42,10 @@ const GLOBAL_NAV_ITEMS = [
 function NeuraWordmark() {
   return (
     <div className="flex items-center gap-2">
-      <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground text-sm font-bold">
+      <div className="flex size-8 items-center justify-center rounded-lg bg-foreground text-background text-sm font-bold">
         N
       </div>
-      <span className="text-lg font-semibold">Neura</span>
+      <span className="font-heading text-h6 text-text-primary">Neura</span>
     </div>
   );
 }
@@ -198,7 +198,7 @@ export function Sidebar() {
     <>
       <MobileTopBar />
       <aside
-        className="hidden h-dvh w-56 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground md:flex"
+        className="hidden h-dvh w-56 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground md:flex"
         data-testid="sidebar-rail"
       >
         <SidebarContent />

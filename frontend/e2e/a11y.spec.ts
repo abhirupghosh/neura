@@ -42,7 +42,15 @@ test.describe("source evidence accessibility gate", () => {
     await expectNoA11yViolations(page, "source-pill fixture");
 
     await page.getByRole("button", { name: "Open 1 more evidence sources" }).click();
-    await expect(page.getByRole("dialog", { name: "Fixture evidence" })).toBeVisible();
+    const drawer = page.getByRole("dialog", { name: "Fixture evidence" });
+    await expect(drawer).toBeVisible();
+    // Sheet enter uses opacity + transform transitions. Scanning mid-animation
+    // blends semi-transparent text over the overlay and fails color-contrast
+    // (axe reports washed greys like #9c9c9c on #f5f5f5). Wait until settled.
+    await drawer.evaluate(async (el) => {
+      const animations = el.getAnimations({ subtree: true });
+      await Promise.all(animations.map((animation) => animation.finished.catch(() => undefined)));
+    });
 
     await expectNoA11yViolations(page, "source-pill evidence drawer fixture");
   });

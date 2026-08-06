@@ -1,18 +1,49 @@
 import * as React from "react"
+import { Input as InputPrimitive } from "@base-ui/react/input"
+import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "@/lib/utils"
 
-function Input({ className, type, ...props }: React.ComponentProps<"input">) {
+const inputVariants = cva(
+  "w-full min-w-0 border border-border-default bg-bg-surface px-3 text-text-primary transition-colors outline-none file:inline-flex file:h-6 file:border-0 file:bg-transparent file:text-body-sm file:font-medium file:text-text-primary placeholder:text-text-tertiary focus-visible:ring-1 focus-visible:ring-button-border-focus disabled:pointer-events-none disabled:cursor-not-allowed disabled:bg-bg-surface-pressed disabled:text-text-disabled disabled:opacity-50 aria-invalid:border-tone-danger-text aria-invalid:ring-1 aria-invalid:ring-tone-danger-text/40",
+  {
+    variants: {
+      variant: {
+        default: "",
+        unstyled:
+          "border-0 bg-transparent shadow-none focus-visible:ring-0 disabled:bg-transparent aria-invalid:border-0 aria-invalid:ring-0",
+      },
+      size: {
+        // 16px on phones (iOS Safari zooms a focused input under 16px), 14px at
+        // desktop density (≥768px) — the textarea.tsx pattern. The default size
+        // backs EmailInput/PasswordInput, the auth screens' phone-reachable
+        // fields (CLAUDE.md Rule 6 narrow auth exception). The dense sm/xs sizes
+        // are desktop-only chrome, so they hold 14px.
+        default: "h-9 text-body md:text-body-sm",
+        sm: "h-8 text-body-sm",
+        xs: "h-7 text-body-sm",
+      },
+    },
+    defaultVariants: {
+      variant: "default",
+      size: "default",
+    },
+  }
+)
+
+function Input({
+  className,
+  type,
+  variant,
+  size,
+  ...props
+}: Omit<React.ComponentProps<"input">, "size"> &
+  VariantProps<typeof inputVariants>) {
   return (
-    <input
+    <InputPrimitive
       type={type}
       data-slot="input"
-      className={cn(
-        "file:text-foreground placeholder:text-muted-foreground selection:bg-primary selection:text-primary-foreground dark:bg-input/30 border-input h-9 w-full min-w-0 rounded-md border bg-transparent px-3 py-1 text-base shadow-xs transition-[color,box-shadow] outline-none file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-sm file:font-medium disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm",
-        "focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px]",
-        "aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 aria-invalid:border-destructive",
-        className
-      )}
+      className={cn(inputVariants({ variant, size, className }))}
       {...props}
     />
   )

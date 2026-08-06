@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Neura Control Room — Engineering Cycles</title>
+<style>
+  :root {
+    --bg: #07080a;
+    --panel: #0e1014;
+    --panel2: #13161c;
+    --line: #232833;
+    --line2: #2e3544;
+    --text: #eef0f4;
+    --mute: #8b93a7;
+    --dim: #5a6275;
+    --green: #34d399;
+    --green-bg: rgba(52,211,153,.1);
+    --amber: #fbbf24;
+    --amber-bg: rgba(251,191,36,.1);
+    --red: #f87171;
+    --red-bg: rgba(248,113,113,.12);
+    --blue: #38bdf8;
+    --blue-bg: rgba(56,189,248,.1);
+    --violet: #a78bfa;
+    --violet-bg: rgba(167,139,250,.1);
+    --pink: #f472b6;
+    --mono: "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+    --sans: "DM Sans", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.4 var(--sans); }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 0; background: none; }
+  .chrome { position: sticky; top: 0; z-index: 40; background: #12081c; border-bottom: 1px solid #3b2760; padding: 8px 14px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .chrome b { color: #c4b5fd; margin-right: 6px; }
+  .chrome button { border: 1px solid #4c3a6b; background: #1e1430; color: #ddd6fe; padding: 5px 11px; border-radius: 999px; font-size: 12px; }
+  .chrome button.on { background: #6d28d9; border-color: #a78bfa; color: #fff; }
+  .shell { display: grid; grid-template-columns: 200px 1fr; min-height: calc(100vh - 42px); }
+  .nav { border-right: 1px solid var(--line); background: var(--panel); padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; }
+  .logo { display: flex; gap: 8px; align-items: center; font-weight: 700; letter-spacing: -.03em; padding: 4px 8px 16px; font-size: 15px; }
+  .logo i { width: 24px; height: 24px; border-radius: 7px; background: linear-gradient(135deg,#34d399,#38bdf8); display: grid; place-items: center; color: #042f1a; font-style: normal; font-size: 12px; }
+  .nl { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); padding: 12px 8px 4px; }
+  .ni { display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: 8px; color: var(--mute); text-align: left; width: 100%; }
+  .ni:hover { background: var(--panel2); color: var(--text); }
+  .ni.on { background: var(--panel2); color: var(--text); box-shadow: inset 3px 0 0 var(--green); }
+  .ni .b { margin-left: auto; font: 10px var(--mono); background: var(--green-bg); color: var(--green); padding: 1px 6px; border-radius: 99px; }
+  .ni .b.r { background: var(--red-bg); color: var(--red); }
+  .main { min-width: 0; display: flex; flex-direction: column; }
+  .view { display: none; flex: 1; }
+  .view.on { display: flex; flex-direction: column; }
+  /* health ribbon */
+  .ribbon { display: grid; grid-template-columns: repeat(6, 1fr); gap: 1px; background: var(--line); border-bottom: 1px solid var(--line); }
+  .rib { background: var(--panel); padding: 10px 12px; }
+  .rib .k { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); }
+  .rib .v { font: 600 16px/1.2 var(--mono); margin-top: 4px; letter-spacing: -.03em; }
+  .rib.ok .v { color: var(--green); }
+  .rib.warn .v { color: var(--amber); }
+  .rib.bad .v { color: var(--red); }
+  .rib .s { font-size: 11px; color: var(--mute); margin-top: 2px; }
+  /* floor layout */
+  .floor { display: grid; grid-template-columns: 1fr 340px; flex: 1; min-height: 0; }
+  .floor-main { padding: 14px 16px; overflow: auto; }
+  .floor-side { border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  .hrow { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+  h1 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: -.03em; }
+  .sub { color: var(--mute); margin: 0; }
+  .lanes { display: grid; grid-template-columns: repeat(4, minmax(180px, 1fr)); gap: 10px; align-items: start; }
+  .lane { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-height: 280px; }
+  .lane-h { padding: 9px 10px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; }
+  .lane-h span { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--mute); font-weight: 600; }
+  .lane-h em { font-style: normal; font: 11px var(--mono); color: var(--dim); margin-left: auto; }
+  .card { margin: 8px; padding: 10px; border-radius: 8px; background: var(--panel2); border: 1px solid var(--line); }
+  .card:hover { border-color: var(--line2); }
+  .card .t { font-weight: 600; font-size: 12.5px; margin-bottom: 4px; }
+  .card .m { font: 10.5px var(--mono); color: var(--dim); }
+  .who { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+  .av { width: 20px; height: 20px; border-radius: 50%; background: #334155; display: grid; place-items: center; font-size: 9px; font-weight: 700; }
+  .av.agent { background: var(--violet-bg); color: var(--violet); border: 1px solid #5b21b6; }
+  .av.human { background: var(--blue-bg); color: var(--blue); }
+  .tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+  .tag { font: 10px var(--mono); padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line2); color: var(--mute); }
+  .tag.g { color: var(--green); border-color: #065f46; background: var(--green-bg); }
+  .tag.a { color: var(--amber); border-color: #92400e; background: var(--amber-bg); }
+  .tag.r { color: var(--red); border-color: #7f1d1d; background: var(--red-bg); }
+  .tag.v { color: var(--violet); border-color: #5b21b6; background: var(--violet-bg); }
+  .tag.b { color: var(--blue); border-color: #075985; background: var(--blue-bg); }
+  .pulse { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 0 rgba(52,211,153,.6); animation: pulse 1.6s infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(52,211,153,.55); } 70% { box-shadow: 0 0 0 8px rgba(52,211,153,0); } 100% { box-shadow: 0 0 0 0 rgba(52,211,153,0); } }
+  .pulse.r { background: var(--red); box-shadow: 0 0 0 0 rgba(248,113,113,.55); animation-name: pulser; }
+  @keyframes pulser { 0% { box-shadow: 0 0 0 0 rgba(248,113,113,.55); } 70% { box-shadow: 0 0 0 8px rgba(248,113,113,0); } 100% { box-shadow: 0 0 0 0 rgba(248,113,113,0); } }
+  .side-h { padding: 10px 12px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--mute); font-weight: 600; }
+  .side-h .live { margin-left: auto; text-transform: none; letter-spacing: 0; display: flex; align-items: center; gap: 6px; color: var(--green); font-family: var(--mono); font-size: 10px; }
+  .feed { flex: 1; overflow: auto; padding: 4px 0; }
+  .fe { display: grid; grid-template-columns: 10px 1fr; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  .fe:hover { background: rgba(255,255,255,.02); }
+  .fe .dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 4px; }
+  .fe .dot.g { background: var(--green); }
+  .fe .dot.a { background: var(--amber); }
+  .fe .dot.r { background: var(--red); }
+  .fe .dot.b { background: var(--blue); }
+  .fe .dot.v { background: var(--violet); }
+  .fe .tt { font-weight: 600; font-size: 12.5px; }
+  .fe .mm { font: 10.5px var(--mono); color: var(--dim); margin-top: 2px; }
+  .fe .story { color: var(--mute); margin-top: 4px; font-size: 12px; }
+  .thumb { margin-top: 8px; height: 72px; border-radius: 6px; background: linear-gradient(135deg,#1e293b,#0f172a); border: 1px solid var(--line); display: grid; place-items: center; color: var(--dim); font: 10px var(--mono); }
+  /* agents strip */
+  .agents { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }
+  .agent-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .agent-card.live { border-color: #5b21b6; box-shadow: 0 0 0 1px rgba(167,139,250,.15); }
+  .bar { height: 3px; background: var(--line); border-radius: 99px; margin-top: 8px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--violet); width: 62%; }
+  /* PR mission */
+  .mission { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 14px; }
+  .ms { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+  .ms .k { font-size: 10px; color: var(--dim); text-transform: uppercase; letter-spacing: .05em; }
+  .ms .v { font: 600 13px var(--mono); margin-top: 4px; }
+  .ms.ok { border-color: #065f46; }
+  .ms.bad { border-color: #7f1d1d; }
+  .ms.live { border-color: #5b21b6; }
+  .pr-grid { display: grid; grid-template-columns: 1fr 300px; gap: 12px; padding: 0 16px 20px; }
+  .wall { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .shot { aspect-ratio: 16/10; border-radius: 8px; border: 1px solid var(--line); background: #0b1220; position: relative; overflow: hidden; }
+  .shot::after { content: attr(data-cap); position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 8px; background: linear-gradient(transparent, rgba(0,0,0,.85)); font: 10px var(--mono); color: #cbd5e1; }
+  .shot.s1 { background: linear-gradient(145deg,#0f766e 0%, #0b1220 55%); }
+  .shot.s2 { background: linear-gradient(145deg,#1d4ed8 0%, #0b1220 55%); }
+  .shot.s3 { background: linear-gradient(145deg,#7c3aed 0%, #0b1220 55%); }
+  .shot.vid::before { content: "▶"; position: absolute; inset: 0; display: grid; place-items: center; font-size: 22px; color: #fff; text-shadow: 0 2px 12px #000; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  .ph { padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--mute); font-weight: 600; display: flex; align-items: center; }
+  .ph em { font-style: normal; margin-left: auto; font: 10px var(--mono); color: var(--dim); text-transform: none; }
+  .pb { padding: 10px 12px; }
+  .row { display: flex; gap: 8px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--line); }
+  .row:last-child { border-bottom: 0; }
+  .top { padding: 12px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .btn { border: 1px solid var(--line2); background: var(--panel2); padding: 6px 10px; border-radius: 7px; color: var(--text); }
+  .btn.p { background: var(--green); color: #042f1a; border-color: transparent; font-weight: 650; }
+  .note { margin: 0 16px 12px; padding: 10px 12px; border: 1px dashed var(--line2); border-radius: 8px; color: var(--mute); background: #0a0c10; }
+  .note strong { color: var(--text); }
+  .health-grid { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 12px; padding: 16px; }
+  .svc { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .bigfeed { padding: 12px 16px 40px; max-width: 880px; }
+  .celebrate { border-left: 3px solid var(--green); background: linear-gradient(90deg, var(--green-bg), transparent); }
+  .pain { border-left: 3px solid var(--red); background: linear-gradient(90deg, var(--red-bg), transparent); }
+  .proof { border-left: 3px solid var(--violet); background: linear-gradient(90deg, var(--violet-bg), transparent); }
+  @media (max-width: 1100px) {
+    .shell { grid-template-columns: 1fr; }
+    .nav { display: none; }
+    .ribbon { grid-template-columns: repeat(3, 1fr); }
+    .floor { grid-template-columns: 1fr; }
+    .floor-side { border-left: 0; border-top: 1px solid var(--line); max-height: 360px; }
+    .lanes { grid-template-columns: 1fr 1fr; }
+    .agents, .mission, .pr-grid, .health-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="chrome">
+  <b>Control room mockups</b>
+  <button type="button" class="on" data-v="floor">Floor · live cycles</button>
+  <button type="button" data-v="feed">Feed · company pulse</button>
+  <button type="button" data-v="pr">PR mission</button>
+  <button type="button" data-v="health">Health · immune system</button>
+  <button type="button" data-v="vision">Vision map</button>
+</div>
+
+<div class="shell">
+  <aside class="nav">
+    <div class="logo"><i>N</i> Neura</div>
+    <div class="nl">Control room</div>
+    <button class="ni on" type="button"><span class="pulse"></span> Floor</button>
+    <button class="ni" type="button">Feed <span class="b">48</span></button>
+    <button class="ni" type="button">Health <span class="b r">2</span></button>
+    <div class="nl">Work</div>
+    <button class="ni" type="button">Projects</button>
+    <button class="ni" type="button">Repos</button>
+    <button class="ni" type="button">Chat</button>
+    <button class="ni" type="button">Todos</button>
+    <div class="nl">More</div>
+    <button class="ni" type="button">Transcripts</button>
+    <button class="ni" type="button">Sales</button>
+    <button class="ni" type="button">Settings</button>
+  </aside>
+
+  <!-- ==================== FLOOR ==================== -->
+  <section class="view on" id="v-floor">
+    <div class="ribbon">
+      <div class="rib ok"><div class="k">Production</div><div class="v">All clear</div><div class="s">4 services · Railway + Vercel</div></div>
+      <div class="rib warn"><div class="k">Error budget</div><div class="v">18% used</div><div class="s">Sentry · 24h window</div></div>
+      <div class="rib bad"><div class="k">Incidents</div><div class="v">1 open</div><div class="s">Better Stack · api latency</div></div>
+      <div class="rib warn"><div class="k">Preview fleet</div><div class="v">2 red</div><div class="s">of 11 PR envs</div></div>
+      <div class="rib ok"><div class="k">Agents live</div><div class="v">3</div><div class="s">Modal · Codex</div></div>
+      <div class="rib ok"><div class="k">In review</div><div class="v">7 PRs</div><div class="s">2 need you</div></div>
+    </div>
+    <div class="floor">
+      <div class="floor-main">
+        <div class="hrow">
+          <div>
+            <h1>Engineering floor</h1>
+            <p class="sub">Live cycles across Neura — humans, agents, previews, and proof.</p>
+          </div>
+          <div style="display:flex;gap:8px">
+            <button class="btn" type="button">Filter: all projects</button>
+            <button class="btn p" type="button">Dispatch agent</button>
+          </div>
+        </div>
+
+        <div class="nl" style="padding:0 0 8px">Agents in motion</div>
+        <div class="agents">
+          <div class="agent-card live">
+            <div style="display:flex;justify-content:space-between;gap:8px">
+              <div style="display:flex;gap:8px;align-items:center"><span class="av agent">Ω</span><strong>codex-Ω</strong></div>
+              <span class="tag v">modal</span>
+            </div>
+            <div class="m" style="margin-top:6px;color:var(--mute)">Claimed #891 · frontend OOM on large diffs</div>
+            <div class="m" style="margin-top:2px">branch fix/diff-virtualize · 14m · last: ran e2e</div>
+            <div class="bar"><i style="width:71%"></i></div>
+          </div>
+          <div class="agent-card live">
+            <div style="display:flex;justify-content:space-between;gap:8px">
+              <div style="display:flex;gap:8px;align-items:center"><span class="av agent">β</span><strong>codex-β</strong></div>
+              <span class="tag v">modal</span>
+            </div>
+            <div class="m" style="margin-top:6px;color:var(--mute)">PR #320 · bind Railway suggestions</div>
+            <div class="m" style="margin-top:2px">uploading evidence · 3 screenshots</div>
+            <div class="bar"><i style="width:88%;background:var(--green)"></i></div>
+          </div>
+          <div class="agent-card">
+            <div style="display:flex;justify-content:space-between;gap:8px">
+              <div style="display:flex;gap:8px;align-items:center"><span class="av agent">γ</span><strong>codex-γ</strong></div>
+              <span class="tag">idle</span>
+            </div>
+            <div class="m" style="margin-top:6px;color:var(--mute)">Released SAI-style #870 · awaiting queue</div>
+            <div class="m" style="margin-top:2px">provider capacity free</div>
+            <div class="bar"><i style="width:0%"></i></div>
+          </div>
+        </div>
+
+        <div class="nl" style="padding:0 0 8px">Cycle board · state of motion</div>
+        <div class="lanes">
+          <div class="lane">
+            <div class="lane-h"><span class="pulse"></span><span>Agenting</span><em>3</em></div>
+            <div class="card">
+              <div class="t">#891 Frontend OOM on large diffs</div>
+              <div class="m">neura · P1</div>
+              <div class="who"><span class="av agent">Ω</span><span class="m">codex-Ω · 14m</span></div>
+              <div class="tags"><span class="tag v">sandbox</span><span class="tag">issue</span></div>
+            </div>
+            <div class="card">
+              <div class="t">#320 Railway binding UX</div>
+              <div class="m">PR open · evidence uploading</div>
+              <div class="who"><span class="av agent">β</span><span class="m">codex-β · finishing</span></div>
+              <div class="tags"><span class="tag g">preview up</span><span class="tag v">proof</span></div>
+            </div>
+          </div>
+          <div class="lane">
+            <div class="lane-h"><span style="width:7px;height:7px;border-radius:50%;background:var(--amber)"></span><span>In review</span><em>4</em></div>
+            <div class="card">
+              <div class="t">#317 adapters + intelligence</div>
+              <div class="m">stack top · CI green</div>
+              <div class="who"><span class="av human">AG</span><span class="m">needs 1 review</span></div>
+              <div class="tags"><span class="tag g">ci</span><span class="tag g">preview</span><span class="tag a">review</span></div>
+            </div>
+            <div class="card">
+              <div class="t">#316 design-system product delete</div>
+              <div class="m">MCP gone · DB frozen</div>
+              <div class="who"><span class="av human">AG</span><span class="m">approved</span></div>
+              <div class="tags"><span class="tag g">ready</span></div>
+            </div>
+          </div>
+          <div class="lane">
+            <div class="lane-h"><span class="pulse r"></span><span>Preview broken</span><em>2</em></div>
+            <div class="card">
+              <div class="t">#305 hookdeck phase 2</div>
+              <div class="m">neura-worker deploy failed</div>
+              <div class="who"><span class="av human">?</span><span class="m">unassigned</span></div>
+              <div class="tags"><span class="tag r">railway</span><span class="tag r">needs eyes</span></div>
+            </div>
+            <div class="card">
+              <div class="t">#298 sales enrich timeout</div>
+              <div class="m">vercel preview 404</div>
+              <div class="tags"><span class="tag r">vercel</span></div>
+            </div>
+          </div>
+          <div class="lane">
+            <div class="lane-h"><span style="width:7px;height:7px;border-radius:50%;background:var(--blue)"></span><span>Shipping</span><em>1</em></div>
+            <div class="card">
+              <div class="t">main @ 4252de1</div>
+              <div class="m">prod api + web rolling</div>
+              <div class="tags"><span class="tag b">deploy</span><span class="tag g">healthy</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <aside class="floor-side">
+        <div class="side-h">Company feed <span class="live"><span class="pulse"></span> live</span></div>
+        <div class="feed">
+          <div class="fe">
+            <div class="dot v"></div>
+            <div>
+              <div class="tt">Agent posted proof</div>
+              <div class="story">codex-β uploaded 3 screenshots + e2e video on PR #320</div>
+              <div class="thumb">▶ e2e-bindings.mp4 · 24s</div>
+              <div class="mm">2m · workbench MCP</div>
+            </div>
+          </div>
+          <div class="fe">
+            <div class="dot g"></div>
+            <div>
+              <div class="tt">Preview recovered</div>
+              <div class="story">neura-frontend PR #317 /health 200 after rebuild</div>
+              <div class="mm">6m · railway</div>
+            </div>
+          </div>
+          <div class="fe">
+            <div class="dot a"></div>
+            <div>
+              <div class="tt">Needs a human</div>
+              <div class="story">codex-Ω open question: “virtualize only &gt;5k lines?”</div>
+              <div class="mm">11m · claim #891</div>
+            </div>
+          </div>
+          <div class="fe">
+            <div class="dot r"></div>
+            <div>
+              <div class="tt">Uptime open</div>
+              <div class="story">api p95 &gt; 800ms · Better Stack</div>
+              <div class="mm">28m · incident #12</div>
+            </div>
+          </div>
+          <div class="fe">
+            <div class="dot b"></div>
+            <div>
+              <div class="tt">Stack advanced</div>
+              <div class="story">#316 merged to base of #317</div>
+              <div class="mm">41m · github</div>
+            </div>
+          </div>
+          <div class="fe">
+            <div class="dot g"></div>
+            <div>
+              <div class="tt">Ship</div>
+              <div class="story">Cleanup series #311–#317 landed on main 🎉</div>
+              <div class="mm">1h · celebration</div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ==================== FEED ==================== -->
+  <section class="view" id="v-feed">
+    <div class="top">
+      <div>
+        <h1>Feed</h1>
+        <p class="sub">The fun loop — proof, ships, pain, agents. Hookdeck under the hood; story on the surface.</p>
+      </div>
+      <button class="btn" type="button">Celebrations</button>
+      <button class="btn" type="button">Needs eyes</button>
+      <button class="btn" type="button">Mine</button>
+      <button class="btn p" type="button">All live</button>
+    </div>
+    <div class="note" style="margin-top:12px"><strong>Why Feed exists:</strong> Slack is chat. GitHub is work. The Feed is the shared engineering heartbeat so everyone at Neura feels the cycle without being in every channel.</div>
+    <div class="bigfeed">
+      <div class="fe celebrate" style="border-radius:10px;margin-bottom:10px;border:1px solid var(--line)">
+        <div class="dot g"></div>
+        <div>
+          <div class="tags"><span class="tag g">ship</span><span class="tag">github</span></div>
+          <div class="tt" style="margin-top:6px">Deployment plane cleanup is on main</div>
+          <div class="story">Seven PRs. Boards, harness, automations UI, intelligence, design-system MCP, adapters — gone. Control room era starts.</div>
+          <div class="mm">abhirup · 1h</div>
+        </div>
+      </div>
+      <div class="fe proof" style="border-radius:10px;margin-bottom:10px;border:1px solid var(--line)">
+        <div class="dot v"></div>
+        <div>
+          <div class="tags"><span class="tag v">proof</span><span class="tag v">agent</span><span class="tag">mcp</span></div>
+          <div class="tt" style="margin-top:6px">codex-β showed its work on PR #320</div>
+          <div class="story">Screenshots of Bindings UI + e2e video. Reviewers can judge without checking out the branch.</div>
+          <div class="wall" style="margin-top:10px">
+            <div class="shot s1" data-cap="bindings-list.png · agent"></div>
+            <div class="shot s2" data-cap="suggest-railway.png · agent"></div>
+            <div class="shot s3 vid" data-cap="e2e-bindings.mp4"></div>
+          </div>
+          <div class="mm">2m · open PR mission →</div>
+        </div>
+      </div>
+      <div class="fe pain" style="border-radius:10px;margin-bottom:10px;border:1px solid var(--line)">
+        <div class="dot r"></div>
+        <div>
+          <div class="tags"><span class="tag r">pain</span><span class="tag">betterstack</span></div>
+          <div class="tt" style="margin-top:6px">API latency incident still open</div>
+          <div class="story">p95 breached. Linked services: neura-api production. No correlated PR yet.</div>
+          <div class="mm">28m · health →</div>
+        </div>
+      </div>
+      <div class="fe" style="border-radius:10px;margin-bottom:10px;border:1px solid var(--line);background:var(--panel)">
+        <div class="dot a"></div>
+        <div>
+          <div class="tags"><span class="tag a">handoff</span><span class="tag v">agent</span></div>
+          <div class="tt" style="margin-top:6px">Agent needs a decision</div>
+          <div class="story">“Virtualize diff only above 5k lines?” — codex-Ω on #891. One click answers in orchestrator.</div>
+          <div class="mm">11m</div>
+        </div>
+      </div>
+      <div class="fe" style="border-radius:10px;margin-bottom:10px;border:1px solid var(--line);background:var(--panel)">
+        <div class="dot b"></div>
+        <div>
+          <div class="tags"><span class="tag b">motion</span><span class="tag">github</span><span class="tag">hookdeck</span></div>
+          <div class="tt" style="margin-top:6px">PR synchronized · fan-out ok</div>
+          <div class="story">Hookdeck delivered to prod + preview-pr-317 · 200 / 200</div>
+          <div class="mm">14m</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== PR MISSION ==================== -->
+  <section class="view" id="v-pr">
+    <div class="top">
+      <div style="flex:1;min-width:200px">
+        <div class="m" style="color:var(--dim)">neura / pull / 320</div>
+        <h1 style="margin-top:2px">feat: Railway binding suggest + confirm</h1>
+      </div>
+      <span class="tag g">ci green</span>
+      <span class="tag g">preview up</span>
+      <span class="tag v">agent finishing</span>
+      <button class="btn" type="button">GitHub</button>
+      <button class="btn p" type="button">Merge when ready</button>
+    </div>
+    <div class="note"><strong>PR = mission control for one change.</strong> CI, previews, live agents, MCP evidence, and health delta share one strip. Agents post screenshots/videos here via workbench MCP — same gallery humans use.</div>
+    <div class="mission" style="padding:0 16px">
+      <div class="ms ok"><div class="k">CI</div><div class="v" style="color:var(--green)">7 / 7</div></div>
+      <div class="ms ok"><div class="k">Previews</div><div class="v" style="color:var(--green)">3 up</div></div>
+      <div class="ms live"><div class="k">Agents</div><div class="v" style="color:var(--violet)">1 live</div></div>
+      <div class="ms ok"><div class="k">Evidence</div><div class="v">4 items</div></div>
+      <div class="ms ok"><div class="k">New Sentry</div><div class="v" style="color:var(--green)">0</div></div>
+    </div>
+    <div class="pr-grid">
+      <div class="stack" style="display:flex;flex-direction:column;gap:12px">
+        <div class="panel">
+          <div class="ph">Evidence wall <em>MCP + human · newest first</em></div>
+          <div class="pb">
+            <div class="wall">
+              <div class="shot s1" data-cap="agent · bindings-list.png"></div>
+              <div class="shot s2" data-cap="agent · suggest-confirm.png"></div>
+              <div class="shot s3 vid" data-cap="agent · e2e-bindings.mp4"></div>
+            </div>
+            <div class="row" style="margin-top:10px">
+              <span class="tag v">log</span>
+              <span style="flex:1" class="m">codex-β · pytest -q bindings · 42 passed</span>
+              <span class="m" style="color:var(--dim)">4m</span>
+            </div>
+            <div class="row">
+              <span class="tag">learning</span>
+              <span style="flex:1" class="m">Railway env name pr-N is stable join key</span>
+              <span class="m" style="color:var(--dim)">4m</span>
+            </div>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="ph">Diff / conversation</div>
+          <div class="pb m" style="color:var(--mute)">Existing companion islands stay: diff, checks, conversation, stack. Mission strip and evidence wall are additive density — not a second PR app.</div>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div class="panel">
+          <div class="ph">Live agent</div>
+          <div class="pb">
+            <div style="display:flex;gap:8px;align-items:center">
+              <span class="av agent">β</span>
+              <div>
+                <div style="font-weight:600">codex-β</div>
+                <div class="m" style="color:var(--dim)">Modal · heartbeat 12s ago</div>
+              </div>
+              <span class="pulse" style="margin-left:auto"></span>
+            </div>
+            <div class="m" style="margin-top:10px;color:var(--mute)">Last: upload_evidence ×3 · status in_review</div>
+            <div class="bar"><i style="width:92%;background:var(--green)"></i></div>
+            <button class="btn" style="width:100%;margin-top:10px" type="button">Open session stream</button>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="ph">Deploys</div>
+          <div class="pb">
+            <div class="row"><span class="pulse"></span><div style="flex:1"><div style="font-weight:600">neura-frontend</div><div class="m" style="color:var(--dim)">railway · pr-320 · /health 200</div></div></div>
+            <div class="row"><span style="width:8px;height:8px;border-radius:50%;background:var(--green)"></span><div style="flex:1"><div style="font-weight:600">neura-api</div><div class="m" style="color:var(--dim)">railway · ok</div></div></div>
+            <div class="row"><span style="width:8px;height:8px;border-radius:50%;background:var(--dim)"></span><div style="flex:1"><div style="font-weight:600">vercel</div><div class="m" style="color:var(--dim)">not bound for this service</div></div></div>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="ph">Linked</div>
+          <div class="pb">
+            <div class="row"><span class="tag">issue</span><span class="m">#884 Bind Vercel…</span></div>
+            <div class="row"><span class="tag">hookdeck</span><span class="m">8 deliveries · 0 fail</span></div>
+            <div class="row"><span class="tag">sentry</span><span class="m">0 new on SHA</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== HEALTH ==================== -->
+  <section class="view" id="v-health">
+    <div class="top">
+      <div>
+        <h1>Health</h1>
+        <p class="sub">Immune system of the floor — prod, previews, errors, uptime. Always one click from the ribbon.</p>
+      </div>
+      <span class="tag r">1 incident</span>
+      <button class="btn p" type="button">Acknowledge</button>
+    </div>
+    <div class="health-grid">
+      <div class="panel">
+        <div class="ph">Production services</div>
+        <div class="pb">
+          <div class="svc"><span>neura-api</span><span class="tag g">up</span></div>
+          <div class="svc"><span>neura-frontend</span><span class="tag g">up</span></div>
+          <div class="svc"><span>neura-worker</span><span class="tag g">up</span></div>
+          <div class="svc"><span>neura-share</span><span class="tag g">up</span></div>
+          <div class="svc"><span>Hookdeck github source</span><span class="tag g">delivering</span></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="ph">Sentry</div>
+        <div class="pb">
+          <div class="svc"><span>Unresolved</span><strong style="font-family:var(--mono)">12</strong></div>
+          <div class="svc"><span>Regressions 24h</span><strong style="font-family:var(--mono);color:var(--amber)">2</strong></div>
+          <div class="svc"><span>New on latest release</span><strong style="font-family:var(--mono);color:var(--green)">0</strong></div>
+          <div class="svc"><span>Crash-free sessions</span><strong style="font-family:var(--mono)">99.2%</strong></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="ph">Uptime / Better Stack</div>
+        <div class="pb">
+          <div class="svc"><span>api.neura.abhirupghosh.com</span><span class="tag r">degraded</span></div>
+          <div class="svc"><span>app.neura.abhirupghosh.com</span><span class="tag g">up</span></div>
+          <div class="svc"><span>Open incidents</span><strong style="font-family:var(--mono);color:var(--red)">1</strong></div>
+          <div class="m" style="margin-top:10px;color:var(--mute)">Incident #12 correlates to api p95 — not yet to a PR. When a SHA matches, it pins on Floor + Feed.</div>
+        </div>
+      </div>
+      <div class="panel" style="grid-column:1/-1">
+        <div class="ph">Preview fleet</div>
+        <div class="pb">
+          <div class="lanes" style="grid-template-columns:repeat(4,1fr)">
+            <div class="card"><div class="t">pr-320</div><div class="m">frontend · ok</div><div class="tags"><span class="tag g">200</span></div></div>
+            <div class="card"><div class="t">pr-317</div><div class="m">frontend · ok</div><div class="tags"><span class="tag g">200</span></div></div>
+            <div class="card"><div class="t">pr-305</div><div class="m">worker · failed</div><div class="tags"><span class="tag r">deploy</span></div></div>
+            <div class="card"><div class="t">pr-298</div><div class="m">vercel · 404</div><div class="tags"><span class="tag r">vercel</span></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== VISION ==================== -->
+  <section class="view" id="v-vision">
+    <div class="top"><h1>Vision map</h1></div>
+    <div class="bigfeed" style="max-width:720px">
+      <div class="note" style="margin:0 0 16px"><strong>Bigger than a deploy dashboard.</strong> The control room is how Neura *experiences* its engineering cycle together — agents included.</div>
+      <div class="panel" style="margin-bottom:12px">
+        <div class="ph">Three truths</div>
+        <div class="pb">
+          <div class="row"><strong style="width:88px;color:var(--red)">Health</strong><span class="m" style="color:var(--mute)">Ribbon + Health page · Sentry · uptime · preview fleet · Hookdeck</span></div>
+          <div class="row"><strong style="width:88px;color:var(--violet)">Motion</strong><span class="m" style="color:var(--mute)">Floor lanes · agent roster · PR missions · claims/sandboxes</span></div>
+          <div class="row"><strong style="width:88px;color:var(--green)">Story</strong><span class="m" style="color:var(--mute)">Feed · ships · proof (MCP media) · handoffs · celebrations</span></div>
+        </div>
+      </div>
+      <div class="panel" style="margin-bottom:12px">
+        <div class="ph">Cycle loop</div>
+        <div class="pb m" style="color:var(--mute);font-family:var(--mono);font-size:11.5px;line-height:1.7">
+          issue / chat intent<br>
+          → agent claim + sandbox provider<br>
+          → commits + PR<br>
+          → checks + Railway/Vercel previews<br>
+          → MCP evidence (shots, video, logs)<br>
+          → review + merge<br>
+          → prod deploy + health<br>
+          → Feed (story for the whole company)
+        </div>
+      </div>
+      <div class="panel" style="margin-bottom:12px">
+        <div class="ph">Build on existing Neura</div>
+        <div class="pb m" style="color:var(--mute)">
+          PR Companion · workbench MCP evidence/R2 · orchestrator claims · GitHub cache · Hookdeck fan-out · Railway deploy client · multi-repo projects · SSE patterns from 028.
+          Re-introduce sandboxes as <em style="color:var(--text)">observable workers</em>, not a buried harness menu.
+        </div>
+      </div>
+      <div class="panel">
+        <div class="ph">Phases</div>
+        <div class="pb m" style="color:var(--mute)">
+          <strong style="color:var(--text)">A Pulse</strong> — Feed + Health ribbon + attention<br>
+          <strong style="color:var(--text)">B Proof</strong> — Evidence wall on PR + live MCP events<br>
+          <strong style="color:var(--text)">C Motion</strong> — Cycle board from PR/issue/claim state<br>
+          <strong style="color:var(--text)">D Machines</strong> — Sandbox roster + session stream<br>
+          <strong style="color:var(--text)">E Fleet</strong> — Railway/Vercel auto-bind + preview health<br>
+          <strong style="color:var(--text)">F Immune</strong> — Sentry/Better Stack correlation to release/PR
+        </div>
+      </div>
+      <p class="m" style="color:var(--dim);margin-top:18px">Also see <span style="color:var(--blue)">vision-control-room.md</span> and the earlier tighter mockups in <span style="color:var(--blue)">index.html</span>.</p>
+    </div>
+  </section>
+</div>
+
+<script>
+  const btns = document.querySelectorAll('.chrome button[data-v]');
+  const views = document.querySelectorAll('.view');
+  btns.forEach((b) => b.addEventListener('click', () => {
+    btns.forEach((x) => x.classList.remove('on'));
+    b.classList.add('on');
+    const id = 'v-' + b.dataset.v;
+    views.forEach((v) => v.classList.toggle('on', v.id === id));
+    window.scrollTo(0, 0);
+  }));
+</script>
+</body>
+</html>

@@ -1,20 +1,13 @@
 import type { Metadata, Viewport } from "next";
 import Script from "next/script";
-import { Inter, Newsreader, Geist_Mono } from "next/font/google";
+import { Geist, Geist_Mono } from "next/font/google";
 import { Providers } from "@/components/providers";
 import "./globals.css";
 
-// Humanist sans — every functional surface (body, controls, tables).
-const inter = Inter({
-  variable: "--font-inter",
+// Body / UI face — platform greyscale stack.
+const geistSans = Geist({
+  variable: "--font-geist-sans",
   subsets: ["latin"],
-});
-
-// Editorial serif — display + headings only (the warm Anthropic voice).
-const newsreader = Newsreader({
-  variable: "--font-newsreader",
-  subsets: ["latin"],
-  style: ["normal", "italic"],
 });
 
 // Monospace — code, logs, IDs, terminal surfaces.
@@ -32,14 +25,14 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
+  // Platform greyscale theme colors (neura-tokens).
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f0eee6" },
-    { media: "(prefers-color-scheme: dark)", color: "#1a1916" },
+    { media: "(prefers-color-scheme: light)", color: "#f5f5f5" },
+    { media: "(prefers-color-scheme: dark)", color: "#161616" },
   ],
 };
 
-// Applies the persisted theme before first paint to avoid a flash. Default is
-// light (warm ivory); `system` follows the OS. See frontend/DESIGN.md.
+// Applies the persisted theme before first paint. Default is light greyscale.
 const themeScript = `(function(){try{var t=localStorage.getItem('neura-theme');var d=t==='dark'||(t==='system'&&window.matchMedia('(prefers-color-scheme:dark)').matches);document.documentElement.classList.toggle('dark',d);}catch(e){}})();`;
 
 export default function RootLayout({
@@ -50,7 +43,7 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <body
-        className={`${inter.variable} ${newsreader.variable} ${geistMono.variable} font-sans antialiased`}
+        className={`${geistSans.variable} ${geistMono.variable} font-sans antialiased`}
       >
         <Script id="neura-theme-init" strategy="beforeInteractive">
           {themeScript}

@@ -144,7 +144,7 @@ export function EvidenceDrawer({
                       href={source.sourceUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="visited:text-muted-foreground"
+                      className="visited:text-text-secondary"
                     >
                       Open in source system
                       <ExternalLinkIcon aria-hidden className="size-3" />

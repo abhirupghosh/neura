@@ -1,0 +1,56 @@
+/* Shared styling for a single artifact page. Each sketch fills the viewport. */
+:root {
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: #07080a;
+  overflow: hidden;
+}
+
+#art,
+.art {
+  position: fixed;
+  inset: 0;
+}
+
+#art canvas,
+.art canvas {
+  display: block;
+}
+
+.back {
+  position: fixed;
+  top: 14px;
+  left: 16px;
+  z-index: 10;
+  font: 500 13px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: rgba(255, 255, 255, 0.72);
+  text-decoration: none;
+  padding: 8px 12px;
+  border-radius: 999px;
+  background: rgba(18, 20, 26, 0.55);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.back:hover {
+  color: #fff;
+  background: rgba(30, 33, 42, 0.75);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .back {
+    transition: none;
+  }
+}

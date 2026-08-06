@@ -1,0 +1,213 @@
+/* ============================================================================
+   TOKENS — moodboard triad system (Figma Moodboard 402-2715)
+   Charcoal grain ground · warm paper bands · product triad
+   (Account = magenta, Support = green, Document = blue) · magenta action
+   Measured values from sketches/quatrefoil-wave moodboard colorways.
+   ========================================================================== */
+
+/* TK: license + self-host Ronzino (CoType Foundry). --font-display is already
+   Ronzino-first; to activate, drop the licensed files into app/fonts/ and add:
+     @font-face { font-family:'Ronzino'; src:url('./fonts/Ronzino-Regular.woff2') format('woff2'); font-weight:400; font-display:swap; }
+     @font-face { font-family:'Ronzino'; src:url('./fonts/Ronzino-Medium.woff2') format('woff2'); font-weight:500; font-display:swap; }
+   (Bun resolves url() at build time, so the files must exist before the
+   declarations do.) Until then the stack falls back to Switzer. */
+:root {
+  --c-black:        #161616;
+  --c-bg-base:      #1b1b1b;
+  --c-bg:           #232323;
+  --c-bg-2:         #262626;
+  --c-surface-1:    #2c2c2c;
+  --c-surface-2:    #323232;
+  --c-surface-3:    #3a3a3a;
+  --c-surface-hover:#404040;
+
+  --c-light:        #f1f0ea;
+  --c-light-warm:   #e9e7df;
+  --c-light-2:      #dedcd3;
+  --c-bone:         #d8d8d2;
+
+  --c-ink:          #ffffff;
+  --c-ink-muted:    #c9c9c5;
+  --c-ink-subtle:   #8f8f8b;
+  --c-ink-faint:    #6a6a66;
+  --c-ink-on-light:       #1d1d1b;
+  --c-ink-on-light-muted: #55554f;
+
+  /* Product triad — base values are the exact glyph fills from the
+     Neura-Website nav frame (glyphs 1214 / 1213 / 1215 / 1216) */
+  --c-magenta-deep: #8a2fa3;
+  --c-magenta:      #c644e8;
+  --c-magenta-soft: #cd8bdf;
+  --c-magenta-tile: #e9a9f2;
+
+  --c-green-deep:   #0d7a50;
+  --c-green:        #3ba67d;
+  --c-green-leaf:   #91df75;
+  --c-green-tile:   #8be55f;
+
+  --c-blue-deep:    #2f6aac;
+  --c-blue:         #367ac5;
+  --c-blue-sky:     #9fcdff;
+  --c-blue-tile:    #a5c9f1;
+
+  /* Playful accents (light bands) */
+  --c-coral:        #ff5757;
+  --c-orange:       #e8603c;
+  --c-amber:        #eda912;
+  --c-pink:         #f2a0dc;
+
+  --c-magenta-tint: rgba(173,59,203,0.14);
+  --c-green-tint:   rgba(18,170,111,0.14);
+  --c-blue-tint:    rgba(54,122,197,0.14);
+
+  --accent:            var(--c-magenta);
+  --accent-deep:       var(--c-magenta-deep);
+  --accent-soft:       var(--c-magenta-soft);
+
+  --c-border:         rgba(255,255,255,0.10);
+  --c-border-strong:  rgba(255,255,255,0.18);
+  --c-border-solid:   #383838;
+  --c-border-on-light:rgba(29,29,27,0.14);
+  --c-grid-line:      rgba(255,255,255,0.05);
+
+  --font-display: 'Ronzino','Switzer','Inter Tight','Helvetica Neue',Arial,sans-serif;
+  --font-body:    'Geist','General Sans','Inter',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+  --font-mono:    'Geist Mono','Chivo Mono','IBM Plex Mono',ui-monospace,'SF Mono',Menlo,monospace;
+
+  --fw-book:      400;
+  --fw-medium:    500;
+
+  --fs-hero:      clamp(3.25rem, 7.2vw, 6.25rem);
+  --fs-h1:        clamp(2.5rem, 4.6vw, 3.625rem);
+  --fs-h2:        clamp(2rem, 3.6vw, 2.875rem);
+  --fs-h3:        1.75rem;
+  --fs-h4:        1.5rem;
+  --fs-h5:        1.25rem;
+  --fs-body-lg:   1.125rem;
+  --fs-body:      1rem;
+  --fs-body-sm:   0.875rem;
+  --fs-label:     0.75rem;
+
+  --lh-solid:     1.0;
+  --lh-tight:     1.1;
+  --lh-snug:      1.28;
+  --lh-normal:    1.5;
+  --lh-loose:     1.6;
+
+  --ls-display:   -0.03em;
+  --ls-snug:      -0.02em;
+  --ls-tight:     -0.01em;
+  --ls-normal:     0;
+  --ls-label:      0.06em;
+
+  --space-3xs: 4px;
+  --space-2xs: 8px;
+  --space-xs:  12px;
+  --space-sm:  16px;
+  --space-md:  24px;
+  --space-lg:  32px;
+  --space-xl:  48px;
+  --space-2xl: 64px;
+  --space-3xl: 96px;
+  --space-4xl: 128px;
+  --space-5xl: 160px;
+
+  --gap:          24px;
+  --gap-tight:    16px;
+  /* Section rhythm: exact whole grid units so band boundaries land on rows */
+  --section-py:   calc(var(--grid-unit) * 6);
+  --band-gap:     0px;
+
+  /* Base grid — 63 columns end to end (Neura-Website Figma, frame "Grid":
+     1512 / 63 = 24px cells; fluid so the count holds at every viewport).
+     The field spans the whole page; bands reveal it via .gridfield, everything
+     else covers it. Fixed attachment keeps every reveal phase-aligned, so it
+     reads as one continuous grid surfacing through windows. */
+  --grid-cols:    63;
+  --grid-unit:    calc(100vw / var(--grid-cols));
+  --grid-half:    calc(var(--grid-unit) / 2);
+  --nav-h:        max(64px, calc(var(--grid-unit) * 5));
+
+  --radius-xs:   6px;
+  --radius-sm:   10px;
+  --radius-md:   16px;
+  --radius-lg:   24px;
+  --radius-xl:   32px;
+  --radius-2xl:  40px;
+  --radius-card: 28px;
+  --radius-tile: 56px;
+  --radius-pill: 999px;
+
+  --border:        1px solid var(--c-border);
+  --border-strong: 1px solid var(--c-border-strong);
+  --border-light:  1px solid var(--c-border-on-light);
+
+  --shadow-card:  0 24px 48px -28px rgba(0,0,0,0.7);
+  --shadow-pop:   0 32px 64px -24px rgba(0,0,0,0.8);
+  --glow-magenta: 0 0 64px -12px rgba(173,59,203,0.5);
+  --glow-tile:    0 0 96px -24px rgba(173,59,203,0.35);
+  --inset-hairline: inset 0 1px 0 rgba(255,255,255,0.05);
+
+  /* Content fields as exact column counts: default = cols 3-61 (59 cols),
+     narrow = cols 13-51 (39 cols). Containers are full-bleed with exact
+     unit padding so every edge sits on a column line. */
+  --container-pad:  calc(var(--grid-unit) * 2);
+  --container-pad-narrow: calc(var(--grid-unit) * 12);
+  --col-gap:        24px;
+
+  --ease:        cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast:    140ms;
+  --dur:         240ms;
+  --dur-slow:    420ms;
+}
+
+.band            { position: relative; padding-block: var(--section-py); }
+.band--dark      { background: var(--c-bg);      color: var(--c-ink); }
+.band--black     { background: var(--c-bg-base); color: var(--c-ink); }
+.band--light     { background: var(--c-light);   color: var(--c-ink-on-light); }
+.band--paper     { background: var(--c-light-warm); color: var(--c-ink-on-light); }
+.band + .band    { border-top: 1px solid var(--c-border); }
+.band--light + .band--light { border-top: 1px solid var(--c-border-on-light); }
+
+.container       { width: 100%; padding-inline: var(--container-pad); }
+.container--narrow { padding-inline: var(--container-pad-narrow); }
+
+.dotgrid::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background-image: radial-gradient(currentColor 1px, transparent 1.2px);
+  background-size: 32px 32px; color: rgba(255,255,255,0.06);
+  -webkit-mask-image: radial-gradient(ellipse at center, #000 55%, transparent 100%);
+          mask-image: radial-gradient(ellipse at center, #000 55%, transparent 100%);
+}
+
+/* The page grid field — atomic cell tiled edge to edge, 63 columns.
+   The pattern is part of the canvas: it scrolls with the content. Columns
+   stay registered across bands because every band paints from x=0 and all
+   section rhythm is whole units. */
+.gridfield::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background-image: url("data:image/svg+xml;utf8,\
+<svg xmlns='http://www.w3.org/2000/svg' width='56' height='56'>\
+<rect x='0.5' y='0.5' width='55' height='55' fill='none' stroke='rgba(255,255,255,0.06)'/>\
+<circle cx='28' cy='28' r='27.5' fill='none' stroke='rgba(255,255,255,0.045)'/></svg>");
+  background-size: var(--grid-unit) var(--grid-unit);
+}
+.band--light.gridfield::before, .band--paper.gridfield::before {
+  background-image: url("data:image/svg+xml;utf8,\
+<svg xmlns='http://www.w3.org/2000/svg' width='56' height='56'>\
+<rect x='0.5' y='0.5' width='55' height='55' fill='none' stroke='rgba(29,29,27,0.075)'/>\
+<circle cx='28' cy='28' r='27.5' fill='none' stroke='rgba(29,29,27,0.055)'/></svg>");
+}
+
+/* Film grain — one noise recipe, tuned per surface via --grain-alpha */
+.grain { --grain-alpha: 0.14; }
+.band--light.grain, .band--paper.grain { --grain-alpha: 0.3; }
+.grain::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  opacity: var(--grain-alpha);
+  background-image: url("data:image/svg+xml;utf8,\
+<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'>\
+<filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/>\
+<feColorMatrix type='saturate' values='0'/></filter>\
+<rect width='100%25' height='100%25' filter='url(%23n)'/></svg>");
+}
