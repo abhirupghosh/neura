@@ -53,6 +53,7 @@ from neura.agent_orchestrator.models import (
     TicketQuestion,
     TicketRepoLink,
 )
+from neura.agent_orchestrator.ticket_id import resolve_ticket_id
 
 SCHEMA = "agent_orchestrator"
 
@@ -63,23 +64,23 @@ SCHEMA = "agent_orchestrator"
 
 
 _TICKET_CLAIM_COLS = (
-    "id, tenant_id, linear_issue_id, claim_token, claimed_by_user_id, "
+    "id, tenant_id, ticket_id, claim_token, claimed_by_user_id, "
     "claimed_at, last_heartbeat_at, released_at, released_reason, "
     "claim_ttl_seconds, metadata"
 )
-_TICKET_REPOS_COLS = "id, linear_issue_id, repo_full_name, added_at, added_by_user_id"
+_TICKET_REPOS_COLS = "id, ticket_id, repo_full_name, added_at, added_by_user_id"
 _TICKET_PROGRESS_COLS = (
-    "id, claim_token, linear_issue_id, agent_user_id, summary, details, "
+    "id, claim_token, ticket_id, agent_user_id, summary, details, "
     "evidence_refs, created_at, slack_thread_ts, slack_channel, "
     "linear_comment_id, mirrored_to_linear, mirrored_to_slack"
 )
 _TICKET_QUESTION_COLS = (
-    "id, question_id, claim_token, linear_issue_id, asker_user_id, prompt, "
+    "id, question_id, claim_token, ticket_id, asker_user_id, prompt, "
     "options, slack_message_ts, answered_at, answer, answered_by_user_id, "
     "released_at, released_reason, created_at"
 )
 _TICKET_LEARNING_COLS = (
-    "id, linear_issue_id, agent_user_id, kind, severity, title, body, tags, created_at"
+    "id, ticket_id, agent_user_id, kind, severity, title, body, tags, created_at"
 )
 
 
@@ -152,14 +153,15 @@ class TicketClaimRepository:
 
     async def claim(
         self,
-        linear_issue_id: str,
-        claimed_by_user_id: str,
+        ticket_id: str | None = None,
+        claimed_by_user_id: str | None = None,
         *,
         ttl_seconds: int = 1800,
         tenant_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        linear_issue_id: str | None = None,
     ) -> TicketClaim:
-        """Atomically claim ``linear_issue_id``.
+        """Atomically claim ``ticket_id`` (legacy alias: ``linear_issue_id``).
 
         Returns the new :class:`TicketClaim` on success. Raises
         :class:`ClaimConflictError` carrying the active claim's metadata
@@ -170,20 +172,23 @@ class TicketClaimRepository:
         rows with ``released_at IS NULL`` so a released claim never
         blocks a new one.
         """
+        ticket_id = resolve_ticket_id(ticket_id, linear_issue_id)
+        if not claimed_by_user_id:
+            raise ValueError("claimed_by_user_id is required")
         insert_sql = f"""
             INSERT INTO {SCHEMA}.ticket_claim (
-                tenant_id, linear_issue_id, claimed_by_user_id,
+                tenant_id, ticket_id, claimed_by_user_id,
                 claim_ttl_seconds, metadata
             )
             VALUES ($1::uuid, $2, $3::uuid, $4, $5::jsonb)
-            ON CONFLICT (linear_issue_id) WHERE released_at IS NULL DO NOTHING
+            ON CONFLICT (ticket_id) WHERE released_at IS NULL DO NOTHING
             RETURNING {_TICKET_CLAIM_COLS}
         """
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(
                 insert_sql,
                 tenant_id,
-                linear_issue_id,
+                ticket_id,
                 claimed_by_user_id,
                 ttl_seconds,
                 metadata or {},
@@ -199,23 +204,23 @@ class TicketClaimRepository:
             existing = await conn.fetchrow(
                 f"SELECT {_TICKET_CLAIM_COLS} "
                 f"FROM {SCHEMA}.ticket_claim "
-                f"WHERE linear_issue_id = $1 AND released_at IS NULL "
+                f"WHERE ticket_id = $1 AND released_at IS NULL "
                 f"LIMIT 1",
-                linear_issue_id,
+                ticket_id,
             )
             if existing is None:
                 # Extremely unlikely race: the holder released between
                 # our INSERT and SELECT. Bubble up so the caller can
                 # retry rather than silently looping inside the repo.
                 raise ClaimConflictError(
-                    linear_issue_id=linear_issue_id,
+                    ticket_id=ticket_id,
                     claim_token="",
                     claimed_by_user_id="",
                     claimed_at=datetime.min,
                     last_heartbeat_at=datetime.min,
                 )
             raise ClaimConflictError(
-                linear_issue_id=linear_issue_id,
+                ticket_id=ticket_id,
                 claim_token=str(existing["claim_token"]),
                 claimed_by_user_id=str(existing["claimed_by_user_id"]),
                 claimed_at=existing["claimed_at"],
@@ -263,44 +268,57 @@ class TicketClaimRepository:
             row = await conn.fetchrow(sql, claim_token, reason)
         return _row_to_claim(row) if row is not None else None
 
-    async def get_active_for_issue(self, linear_issue_id: str) -> TicketClaim | None:
+    async def get_active_for_issue(
+        self,
+        ticket_id: str | None = None,
+        *,
+        linear_issue_id: str | None = None,
+    ) -> TicketClaim | None:
+        ticket_id = resolve_ticket_id(ticket_id, linear_issue_id)
         sql = f"""
             SELECT {_TICKET_CLAIM_COLS}
               FROM {SCHEMA}.ticket_claim
-             WHERE linear_issue_id = $1 AND released_at IS NULL
+             WHERE ticket_id = $1 AND released_at IS NULL
              LIMIT 1
         """
         async with self._pool.acquire() as conn:
-            row = await conn.fetchrow(sql, linear_issue_id)
+            row = await conn.fetchrow(sql, ticket_id)
         return _row_to_claim(row) if row is not None else None
 
-    async def list_active_for_issues(self, linear_issue_ids: list[str]) -> dict[str, TicketClaim]:
-        """Batch-fetch the active claim (if any) for each Linear issue id.
+    async def list_active_for_issues(
+        self,
+        ticket_ids: list[str] | None = None,
+        *,
+        linear_issue_ids: list[str] | None = None,
+    ) -> dict[str, TicketClaim]:
+        """Batch-fetch the active claim (if any) for each ticket id.
 
-        Returns a mapping ``linear_issue_id -> TicketClaim`` so the kanban
+        Returns a mapping ``ticket_id -> TicketClaim`` so the kanban
         overlay builder can hydrate many issues in one round-trip. Issue
         ids with no active claim are simply absent from the dict —
         callers should treat absence as ``status="open"``.
         """
-        if not linear_issue_ids:
+        ticket_ids = list(ticket_ids if ticket_ids is not None else linear_issue_ids or [])
+        if not ticket_ids:
             return {}
         sql = f"""
             SELECT {_TICKET_CLAIM_COLS}
               FROM {SCHEMA}.ticket_claim
-             WHERE linear_issue_id = ANY($1::text[])
+             WHERE ticket_id = ANY($1::text[])
                AND released_at IS NULL
         """
         async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql, linear_issue_ids)
-        return {row["linear_issue_id"]: _row_to_claim(row) for row in rows}
+            rows = await conn.fetch(sql, ticket_ids)
+        return {row["ticket_id"]: _row_to_claim(row) for row in rows}
 
     async def list_all_for_issue(
         self,
-        linear_issue_id: str,
+        ticket_id: str | None = None,
         *,
         limit: int = 50,
+        linear_issue_id: str | None = None,
     ) -> list[TicketClaim]:
-        """Return every claim row for ``linear_issue_id``, newest first.
+        """Return every claim row for ``ticket_id``, newest first.
 
         Unlike :meth:`list_active_for_issues`, this includes released
         claims (``released_at IS NOT NULL``). Powers the per-ticket
@@ -319,15 +337,16 @@ class TicketClaimRepository:
         re-claimed an order of magnitude more often (no real-world
         ticket today comes close).
         """
+        ticket_id = resolve_ticket_id(ticket_id, linear_issue_id)
         sql = f"""
             SELECT {_TICKET_CLAIM_COLS}
               FROM {SCHEMA}.ticket_claim
-             WHERE linear_issue_id = $1
+             WHERE ticket_id = $1
              ORDER BY claimed_at DESC
              LIMIT $2
         """
         async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql, linear_issue_id, limit)
+            rows = await conn.fetch(sql, ticket_id, limit)
         return [_row_to_claim(row) for row in rows]
 
     async def reap_stale(self, now: datetime | None = None) -> list[str]:
@@ -371,84 +390,109 @@ class TicketClaimRepository:
 
 
 class TicketRepoRepository:
-    """CRUD for the ``(linear_issue_id, repo_full_name)`` link table."""
+    """CRUD for the ``(ticket_id, repo_full_name)`` link table."""
 
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
 
     async def add_repo(
         self,
-        linear_issue_id: str,
-        repo_full_name: str,
+        ticket_id: str | None = None,
+        repo_full_name: str | None = None,
         *,
         added_by_user_id: str | None = None,
+        linear_issue_id: str | None = None,
     ) -> TicketRepoLink:
-        """Add a repo link. Idempotent on ``(linear_issue_id, repo_full_name)``.
+        """Add a repo link. Idempotent on ``(ticket_id, repo_full_name)``.
 
         ``ON CONFLICT DO UPDATE`` with a no-op SET so the row's existing
         ``added_at`` / ``added_by_user_id`` are preserved on re-link
         but the RETURNING clause still produces a row.
         """
+        ticket_id = resolve_ticket_id(ticket_id, linear_issue_id)
+        if not repo_full_name:
+            raise ValueError("repo_full_name is required")
         sql = f"""
             INSERT INTO {SCHEMA}.ticket_repos (
-                linear_issue_id, repo_full_name, added_by_user_id
+                ticket_id, repo_full_name, added_by_user_id
             )
             VALUES ($1, $2, $3::uuid)
-            ON CONFLICT (linear_issue_id, repo_full_name)
+            ON CONFLICT (ticket_id, repo_full_name)
             DO UPDATE SET repo_full_name = EXCLUDED.repo_full_name
             RETURNING {_TICKET_REPOS_COLS}
         """
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(
                 sql,
-                linear_issue_id,
+                ticket_id,
                 repo_full_name,
                 added_by_user_id,
             )
         assert row is not None  # noqa: S101 — RETURNING guarantees one row
         return _row_to_repo_link(row)
 
-    async def list_repos(self, linear_issue_id: str) -> list[TicketRepoLink]:
+    async def list_repos(
+        self,
+        ticket_id: str | None = None,
+        *,
+        linear_issue_id: str | None = None,
+    ) -> list[TicketRepoLink]:
+        ticket_id = resolve_ticket_id(ticket_id, linear_issue_id)
         sql = f"""
             SELECT {_TICKET_REPOS_COLS}
               FROM {SCHEMA}.ticket_repos
-             WHERE linear_issue_id = $1
+             WHERE ticket_id = $1
              ORDER BY added_at ASC
         """
         async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql, linear_issue_id)
+            rows = await conn.fetch(sql, ticket_id)
         return [_row_to_repo_link(r) for r in rows]
 
-    async def list_for_issues(self, linear_issue_ids: list[str]) -> dict[str, list[str]]:
-        """Return ``{linear_issue_id: [repo_full_name, ...]}`` for a batch.
+    async def list_for_issues(
+        self,
+        ticket_ids: list[str] | None = None,
+        *,
+        linear_issue_ids: list[str] | None = None,
+    ) -> dict[str, list[str]]:
+        """Return ``{ticket_id: [repo_full_name, ...]}`` for a batch.
 
         Issue ids absent from the mapping have no linked repos. Order
         within each list matches insertion order (``added_at ASC``) so
         the UI can render them deterministically.
         """
-        if not linear_issue_ids:
+        ticket_ids = list(ticket_ids if ticket_ids is not None else linear_issue_ids or [])
+        if not ticket_ids:
             return {}
         sql = f"""
             SELECT {_TICKET_REPOS_COLS}
               FROM {SCHEMA}.ticket_repos
-             WHERE linear_issue_id = ANY($1::text[])
+             WHERE ticket_id = ANY($1::text[])
              ORDER BY added_at ASC
         """
         async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql, linear_issue_ids)
+            rows = await conn.fetch(sql, ticket_ids)
         out: dict[str, list[str]] = {}
         for r in rows:
-            out.setdefault(r["linear_issue_id"], []).append(r["repo_full_name"])
+            out.setdefault(r["ticket_id"], []).append(r["repo_full_name"])
         return out
 
-    async def remove_repo(self, linear_issue_id: str, repo_full_name: str) -> bool:
+    async def remove_repo(
+        self,
+        ticket_id: str | None = None,
+        repo_full_name: str | None = None,
+        *,
+        linear_issue_id: str | None = None,
+    ) -> bool:
         """Return ``True`` iff a row was removed."""
+        ticket_id = resolve_ticket_id(ticket_id, linear_issue_id)
+        if not repo_full_name:
+            raise ValueError("repo_full_name is required")
         sql = f"""
             DELETE FROM {SCHEMA}.ticket_repos
-             WHERE linear_issue_id = $1 AND repo_full_name = $2
+             WHERE ticket_id = $1 AND repo_full_name = $2
         """
         async with self._pool.acquire() as conn:
-            result = await conn.execute(sql, linear_issue_id, repo_full_name)
+            result = await conn.execute(sql, ticket_id, repo_full_name)
         return result.endswith(" 1")
 
 
@@ -466,7 +510,7 @@ class TicketProgressRepository:
     async def append(
         self,
         *,
-        linear_issue_id: str,
+        ticket_id: str | None = None,
         agent_user_id: str,
         summary: str,
         claim_token: str | None = None,
@@ -477,6 +521,7 @@ class TicketProgressRepository:
         linear_comment_id: str | None = None,
         mirrored_to_linear: bool = False,
         mirrored_to_slack: bool = False,
+        linear_issue_id: str | None = None,
     ) -> TicketProgress:
         """Persist one progress update. ``claim_token`` may be ``None``.
 
@@ -487,9 +532,10 @@ class TicketProgressRepository:
         these blank and updates them later via
         :meth:`update_mirror_state`.
         """
+        ticket_id = resolve_ticket_id(ticket_id, linear_issue_id)
         sql = f"""
             INSERT INTO {SCHEMA}.ticket_progress (
-                claim_token, linear_issue_id, agent_user_id,
+                claim_token, ticket_id, agent_user_id,
                 summary, details, evidence_refs,
                 slack_thread_ts, slack_channel, linear_comment_id,
                 mirrored_to_linear, mirrored_to_slack
@@ -504,7 +550,7 @@ class TicketProgressRepository:
             row = await conn.fetchrow(
                 sql,
                 claim_token,
-                linear_issue_id,
+                ticket_id,
                 agent_user_id,
                 summary,
                 details,
@@ -560,93 +606,109 @@ class TicketProgressRepository:
     async def find_recent_slack_thread(
         self,
         *,
-        linear_issue_id: str,
-        claim_token: str | None,
+        ticket_id: str | None = None,
+        claim_token: str | None = None,
         within_seconds: int = 60,
+        linear_issue_id: str | None = None,
     ) -> TicketProgress | None:
         """Return the most recent progress row carrying a Slack thread ts.
 
         Used by the Slack notifier to decide whether to thread a new DM
         under an existing parent (coalescing) or start a fresh DM.
-        Matches by ``(linear_issue_id, claim_token)`` — when
+        Matches by ``(ticket_id, claim_token)`` — when
         ``claim_token`` is ``None`` we still look up rows whose
         ``claim_token IS NULL`` so free-floating progress lines coalesce
         with each other too.
         """
+        ticket_id = resolve_ticket_id(ticket_id, linear_issue_id)
         if claim_token is None:
             sql = f"""
                 SELECT {_TICKET_PROGRESS_COLS}
                   FROM {SCHEMA}.ticket_progress
-                 WHERE linear_issue_id = $1
+                 WHERE ticket_id = $1
                    AND claim_token IS NULL
                    AND slack_thread_ts IS NOT NULL
                    AND created_at > now() - ($2 * interval '1 second')
                  ORDER BY created_at DESC
                  LIMIT 1
             """
-            params: tuple[Any, ...] = (linear_issue_id, within_seconds)
+            params: tuple[Any, ...] = (ticket_id, within_seconds)
         else:
             sql = f"""
                 SELECT {_TICKET_PROGRESS_COLS}
                   FROM {SCHEMA}.ticket_progress
-                 WHERE linear_issue_id = $1
+                 WHERE ticket_id = $1
                    AND claim_token = $2::uuid
                    AND slack_thread_ts IS NOT NULL
                    AND created_at > now() - ($3 * interval '1 second')
                  ORDER BY created_at DESC
                  LIMIT 1
             """
-            params = (linear_issue_id, claim_token, within_seconds)
+            params = (ticket_id, claim_token, within_seconds)
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(sql, *params)
         return _row_to_progress(row) if row is not None else None
 
     async def list_for_issue(
         self,
-        linear_issue_id: str,
+        ticket_id: str | None = None,
         *,
         limit: int = 50,
+        linear_issue_id: str | None = None,
     ) -> list[TicketProgress]:
+        ticket_id = resolve_ticket_id(ticket_id, linear_issue_id)
         sql = f"""
             SELECT {_TICKET_PROGRESS_COLS}
               FROM {SCHEMA}.ticket_progress
-             WHERE linear_issue_id = $1
+             WHERE ticket_id = $1
              ORDER BY created_at DESC
              LIMIT $2
         """
         async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql, linear_issue_id, limit)
+            rows = await conn.fetch(sql, ticket_id, limit)
         return [_row_to_progress(r) for r in rows]
 
-    async def latest_for_issues(self, linear_issue_ids: list[str]) -> dict[str, TicketProgress]:
-        """Batch-fetch the latest progress row per Linear issue id.
+    async def latest_for_issues(
+        self,
+        ticket_ids: list[str] | None = None,
+        *,
+        linear_issue_ids: list[str] | None = None,
+    ) -> dict[str, TicketProgress]:
+        """Batch-fetch the latest progress row per ticket id.
 
         Uses ``DISTINCT ON`` so we only round-trip once. Issue ids with
         no progress rows are absent from the result; callers should
         treat absence as "no progress yet".
         """
-        if not linear_issue_ids:
+        ticket_ids = list(ticket_ids if ticket_ids is not None else linear_issue_ids or [])
+        if not ticket_ids:
             return {}
         sql = f"""
-            SELECT DISTINCT ON (linear_issue_id) {_TICKET_PROGRESS_COLS}
+            SELECT DISTINCT ON (ticket_id) {_TICKET_PROGRESS_COLS}
               FROM {SCHEMA}.ticket_progress
-             WHERE linear_issue_id = ANY($1::text[])
-             ORDER BY linear_issue_id, created_at DESC
+             WHERE ticket_id = ANY($1::text[])
+             ORDER BY ticket_id, created_at DESC
         """
         async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql, linear_issue_ids)
-        return {row["linear_issue_id"]: _row_to_progress(row) for row in rows}
+            rows = await conn.fetch(sql, ticket_ids)
+        return {row["ticket_id"]: _row_to_progress(row) for row in rows}
 
-    async def latest_for_issue(self, linear_issue_id: str) -> TicketProgress | None:
+    async def latest_for_issue(
+        self,
+        ticket_id: str | None = None,
+        *,
+        linear_issue_id: str | None = None,
+    ) -> TicketProgress | None:
+        ticket_id = resolve_ticket_id(ticket_id, linear_issue_id)
         sql = f"""
             SELECT {_TICKET_PROGRESS_COLS}
               FROM {SCHEMA}.ticket_progress
-             WHERE linear_issue_id = $1
+             WHERE ticket_id = $1
              ORDER BY created_at DESC
              LIMIT 1
         """
         async with self._pool.acquire() as conn:
-            row = await conn.fetchrow(sql, linear_issue_id)
+            row = await conn.fetchrow(sql, ticket_id)
         return _row_to_progress(row) if row is not None else None
 
 
@@ -671,15 +733,17 @@ class TicketQuestionRepository:
         self,
         *,
         question_id: str,
-        linear_issue_id: str,
+        ticket_id: str | None = None,
         asker_user_id: str,
         prompt: str,
         claim_token: str | None = None,
         options: dict[str, Any] | list[Any] | None = None,
+        linear_issue_id: str | None = None,
     ) -> TicketQuestion:
+        ticket_id = resolve_ticket_id(ticket_id, linear_issue_id)
         sql = f"""
             INSERT INTO {SCHEMA}.ticket_question (
-                question_id, claim_token, linear_issue_id,
+                question_id, claim_token, ticket_id,
                 asker_user_id, prompt, options
             )
             VALUES ($1::uuid, $2::uuid, $3, $4::uuid, $5, $6::jsonb)
@@ -690,7 +754,7 @@ class TicketQuestionRepository:
                 sql,
                 question_id,
                 claim_token,
-                linear_issue_id,
+                ticket_id,
                 asker_user_id,
                 prompt,
                 options,
@@ -760,38 +824,50 @@ class TicketQuestionRepository:
             row = await conn.fetchrow(sql, question_id)
         return _row_to_question(row) if row is not None else None
 
-    async def count_open_for_issues(self, linear_issue_ids: list[str]) -> dict[str, int]:
-        """Return ``{linear_issue_id: open_question_count}`` for a batch.
+    async def count_open_for_issues(
+        self,
+        ticket_ids: list[str] | None = None,
+        *,
+        linear_issue_ids: list[str] | None = None,
+    ) -> dict[str, int]:
+        """Return ``{ticket_id: open_question_count}`` for a batch.
 
         Open == ``answered_at IS NULL AND released_at IS NULL``. Issue
         ids with no open questions are absent from the mapping; callers
         should treat absence as zero.
         """
-        if not linear_issue_ids:
+        ticket_ids = list(ticket_ids if ticket_ids is not None else linear_issue_ids or [])
+        if not ticket_ids:
             return {}
         sql = f"""
-            SELECT linear_issue_id, COUNT(*) AS open_count
+            SELECT ticket_id, COUNT(*) AS open_count
               FROM {SCHEMA}.ticket_question
-             WHERE linear_issue_id = ANY($1::text[])
+             WHERE ticket_id = ANY($1::text[])
                AND answered_at IS NULL
                AND released_at IS NULL
-             GROUP BY linear_issue_id
+             GROUP BY ticket_id
         """
         async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql, linear_issue_ids)
-        return {row["linear_issue_id"]: int(row["open_count"]) for row in rows}
+            rows = await conn.fetch(sql, ticket_ids)
+        return {row["ticket_id"]: int(row["open_count"]) for row in rows}
 
-    async def list_open_for_issue(self, linear_issue_id: str) -> list[TicketQuestion]:
+    async def list_open_for_issue(
+        self,
+        ticket_id: str | None = None,
+        *,
+        linear_issue_id: str | None = None,
+    ) -> list[TicketQuestion]:
+        ticket_id = resolve_ticket_id(ticket_id, linear_issue_id)
         sql = f"""
             SELECT {_TICKET_QUESTION_COLS}
               FROM {SCHEMA}.ticket_question
-             WHERE linear_issue_id = $1
+             WHERE ticket_id = $1
                AND answered_at IS NULL
                AND released_at IS NULL
              ORDER BY created_at ASC
         """
         async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql, linear_issue_id)
+            rows = await conn.fetch(sql, ticket_id)
         return [_row_to_question(r) for r in rows]
 
 
@@ -814,17 +890,19 @@ class TicketLearningRepository:
     async def record(
         self,
         *,
-        linear_issue_id: str,
+        ticket_id: str | None = None,
         agent_user_id: str,
         kind: LearningKind,
         body: str,
         title: str | None = None,
         severity: LearningSeverity = "info",
         tags: list[str] | None = None,
+        linear_issue_id: str | None = None,
     ) -> TicketLearning:
+        ticket_id = resolve_ticket_id(ticket_id, linear_issue_id)
         sql = f"""
             INSERT INTO {SCHEMA}.ticket_learning (
-                linear_issue_id, agent_user_id, kind, severity,
+                ticket_id, agent_user_id, kind, severity,
                 title, body, tags
             )
             VALUES ($1, $2::uuid, $3, $4, $5, $6, $7::text[])
@@ -833,7 +911,7 @@ class TicketLearningRepository:
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(
                 sql,
-                linear_issue_id,
+                ticket_id,
                 agent_user_id,
                 kind,
                 severity,
@@ -846,57 +924,65 @@ class TicketLearningRepository:
 
     async def count_recent_for_issues(
         self,
-        linear_issue_ids: list[str],
+        ticket_ids: list[str] | None = None,
         *,
         within_days: int = 7,
+        linear_issue_ids: list[str] | None = None,
     ) -> dict[str, int]:
-        """Return ``{linear_issue_id: count}`` of learnings recorded in
+        """Return ``{ticket_id: count}`` of learnings recorded in
         the last ``within_days`` days. Used by the kanban overlay to
         surface a "fresh memory" badge per card without round-tripping
         per issue.
         """
-        if not linear_issue_ids:
+        ticket_ids = list(ticket_ids if ticket_ids is not None else linear_issue_ids or [])
+        if not ticket_ids:
             return {}
         sql = f"""
-            SELECT linear_issue_id, COUNT(*) AS recent_count
+            SELECT ticket_id, COUNT(*) AS recent_count
               FROM {SCHEMA}.ticket_learning
-             WHERE linear_issue_id = ANY($1::text[])
+             WHERE ticket_id = ANY($1::text[])
                AND created_at > now() - ($2 * interval '1 day')
-             GROUP BY linear_issue_id
+             GROUP BY ticket_id
         """
         async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql, linear_issue_ids, within_days)
-        return {row["linear_issue_id"]: int(row["recent_count"]) for row in rows}
+            rows = await conn.fetch(sql, ticket_ids, within_days)
+        return {row["ticket_id"]: int(row["recent_count"]) for row in rows}
 
     async def list_recent_for_issue(
-        self, linear_issue_id: str, *, limit: int = 10
+        self,
+        ticket_id: str | None = None,
+        *,
+        limit: int = 10,
+        linear_issue_id: str | None = None,
     ) -> list[TicketLearning]:
         """Recent learnings for one issue, ordered ``created_at DESC``.
 
         The kanban detail drawer surfaces this list; ranking by recency
         rather than ``ts_rank`` keeps the timeline view chronological.
         """
+        ticket_id = resolve_ticket_id(ticket_id, linear_issue_id)
         sql = f"""
             SELECT {_TICKET_LEARNING_COLS}
               FROM {SCHEMA}.ticket_learning
-             WHERE linear_issue_id = $1
+             WHERE ticket_id = $1
              ORDER BY created_at DESC
              LIMIT $2
         """
         async with self._pool.acquire() as conn:
-            rows = await conn.fetch(sql, linear_issue_id, limit)
+            rows = await conn.fetch(sql, ticket_id, limit)
         return [_row_to_learning(r) for r in rows]
 
     async def search(
         self,
         *,
         query: str | None = None,
-        linear_issue_id: str | None = None,
+        ticket_id: str | None = None,
         tags_any: list[str] | None = None,
         tags_all: list[str] | None = None,
         kind: LearningKind | None = None,
         limit: int = 25,
         offset: int = 0,
+        linear_issue_id: str | None = None,
     ) -> tuple[list[TicketLearning], RankedBy]:
         """Full-text or recency search over ticket learnings.
 
@@ -906,6 +992,7 @@ class TicketLearningRepository:
         """
         clauses: list[str] = []
         params: list[Any] = []
+        ticket_id = resolve_ticket_id(ticket_id, linear_issue_id, required=False)
 
         use_fts = bool(query and query.strip())
         rank_param_idx: int | None = None
@@ -914,9 +1001,9 @@ class TicketLearningRepository:
             rank_param_idx = len(params)
             clauses.append(f"tsv @@ websearch_to_tsquery('english', ${rank_param_idx})")
 
-        if linear_issue_id is not None:
-            params.append(linear_issue_id)
-            clauses.append(f"linear_issue_id = ${len(params)}")
+        if ticket_id is not None:
+            params.append(ticket_id)
+            clauses.append(f"ticket_id = ${len(params)}")
         if kind is not None:
             params.append(kind)
             clauses.append(f"kind = ${len(params)}")

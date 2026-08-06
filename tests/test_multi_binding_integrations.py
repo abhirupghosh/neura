@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -22,7 +22,6 @@ from neura.projects.context import LinearBinding, ProjectContext, load_project_c
 from neura.projects.integrations import (
     SlackIntegrationConfig,
     list_github_integrations,
-    list_linear_integrations,
     list_slack_integrations,
     parse_integration_config,
 )
@@ -94,26 +93,6 @@ class TestListHelpers:
         )
         cfgs = await list_github_integrations(repo, "p1")  # type: ignore[arg-type]
         assert [c.repo_full_name for c in cfgs] == ["o/a", "o/b"]
-
-    async def test_list_linear_returns_all_bindings(self) -> None:
-        repo = _FakeIntRepo(
-            [
-                _row(
-                    "p1",
-                    "linear",
-                    {"type": "linear", "linear_project_id": "lp1", "linear_team_id": "t1"},
-                    "l1",
-                ),
-                _row(
-                    "p1",
-                    "linear",
-                    {"type": "linear", "linear_project_id": "lp2", "linear_team_id": "t2"},
-                    "l2",
-                ),
-            ]
-        )
-        cfgs = await list_linear_integrations(repo, "p1")  # type: ignore[arg-type]
-        assert {c.linear_project_id for c in cfgs} == {"lp1", "lp2"}
 
     async def test_malformed_row_skipped_but_others_kept(self) -> None:
         repo = _FakeIntRepo(
@@ -218,11 +197,6 @@ class TestGateMultiBinding:
             github_repo_names=("o/a", "o/b"),
             github_repo_full_name="o/a",
         )
-
-    def test_linear_tool_allowed_for_second_bound_project(self) -> None:
-        gate = ProjectToolGate(self._ctx())
-        result = gate.check("save_issue", {"projectId": "lp2"})
-        assert result.allowed
 
     def test_linear_tool_denied_for_unbound_project(self) -> None:
         gate = ProjectToolGate(self._ctx())
@@ -353,226 +327,7 @@ class TestCreateWithLists:
         data = response.json()
         assert len(data["integrations_by_type"]["github"]) == 2
 
-    def test_creates_multiple_linear_and_slack(
-        self, client: TestClient, mock_ctx: _MockCtx
-    ) -> None:
-        mock_ctx.project_repo.get.return_value = _proj_row()
-        mock_ctx.project_integration_repo.get_by_project.return_value = []
-        mock_linear = AsyncMock()
-        mock_linear.get_project.return_value = {"id": "lp1", "teams": {"nodes": [{"id": "t1"}]}}
-        mock_linear.close = AsyncMock()
-        with patch("neura.server.api_projects._get_linear_client", return_value=mock_linear):
-            response = client.post(
-                "/api/projects/",
-                json={
-                    "project_slug": "multi",
-                    "linear_bindings": [
-                        {
-                            "binding_mode": "attach",
-                            "linear_project_id": "lp1",
-                            "linear_team_id": "t1",
-                        },
-                    ],
-                    "slack_channels": [
-                        {"channel_id": "C1", "channel_name": "eng"},
-                        {"channel_id": "C2", "channel_name": "ops"},
-                    ],
-                },
-            )
-        assert response.status_code == 201
-        _args, kwargs = mock_ctx.project_repo.create_with_integrations.call_args
-        integrations = kwargs["integrations"]
-        assert sum(1 for t in integrations if t[0] == "slack") == 2
-        assert sum(1 for t in integrations if t[0] == "linear") == 1
-
 
 # ---------------------------------------------------------------------------
 # Linear board aggregation across bindings
 # ---------------------------------------------------------------------------
-
-
-class TestLinearBoardAggregation:
-    @pytest.fixture()
-    def board_client(self) -> tuple[TestClient, _MockCtx]:
-        from neura.server.api_auth import api_auth_dependency
-        from neura.server.api_linear import linear_router
-
-        @dataclass
-        class _Ctx:
-            db_pool: Any = None
-            project_repo: Any = None
-            linear_issue_repo: Any = None
-            linear_workflow_state_repo: Any = None
-            linear_team_repo: Any = None
-            project_integration_repo: Any = None
-
-        ctx = _Ctx(
-            project_repo=AsyncMock(),
-            linear_issue_repo=AsyncMock(),
-            linear_workflow_state_repo=AsyncMock(),
-            linear_team_repo=AsyncMock(),
-            project_integration_repo=AsyncMock(),
-        )
-        Settings(_env_file=None, GITHUB_WEBHOOK_SECRET="test-secret", API_AUTH_TOKEN="")
-        app = FastAPI()
-        app.dependency_overrides[api_auth_dependency] = lambda: "test-token"
-        app.include_router(linear_router)
-        app.state.ctx = ctx
-
-        class _InjectUser(BaseHTTPMiddleware):
-            async def dispatch(self, request, call_next):
-                request.state.user = _MockUser()
-                return await call_next(request)
-
-        app.add_middleware(_InjectUser)
-        return TestClient(app), ctx  # type: ignore[return-value]
-
-    def test_board_merges_states_and_pools_issues(
-        self, board_client: tuple[TestClient, Any]
-    ) -> None:
-        client, ctx = board_client
-        ctx.project_repo.get.return_value = {"project_id": "p1"}
-        # Two linear bindings on different teams.
-        ctx.project_integration_repo.list_by_type.return_value = [
-            _row(
-                "p1",
-                "linear",
-                {"type": "linear", "linear_project_id": "lp1", "linear_team_id": "t1"},
-                "l1",
-            ),
-            _row(
-                "p1",
-                "linear",
-                {"type": "linear", "linear_project_id": "lp2", "linear_team_id": "t2"},
-                "l2",
-            ),
-        ]
-
-        def _states(team_id: str) -> list[dict[str, Any]]:
-            # Team t1 and t2 share state s1 (de-dup), t2 adds s2.
-            if team_id == "t1":
-                return [
-                    {"id": "s1", "name": "Todo", "type": "unstarted", "position": 0, "color": ""}
-                ]
-            return [
-                {"id": "s1", "name": "Todo", "type": "unstarted", "position": 0, "color": ""},
-                {"id": "s2", "name": "Done", "type": "completed", "position": 1, "color": ""},
-            ]
-
-        ctx.linear_workflow_state_repo.list_by_team.side_effect = _states
-
-        def _by_project(pid: str, limit: int | None = None) -> list[dict[str, Any]]:
-            if pid == "lp1":
-                return [
-                    {
-                        "id": "i1",
-                        "identifier": "A-1",
-                        "title": "one",
-                        "state_id": "s1",
-                        "priority": 0,
-                        "sort_order": 0,
-                    }
-                ]
-            return [
-                {
-                    "id": "i2",
-                    "identifier": "B-2",
-                    "title": "two",
-                    "state_id": "s2",
-                    "priority": 0,
-                    "sort_order": 0,
-                }
-            ]
-
-        ctx.linear_issue_repo.list_by_project.side_effect = _by_project
-
-        response = client.get("/api/linear/projects/p1/board")
-        assert response.status_code == 200
-        data = response.json()
-        columns = {c["state"]["id"]: c for c in data["columns"]}
-        # Merged, de-duped states from both teams.
-        assert set(columns) == {"s1", "s2"}
-        # Issues pooled from both linear projects.
-        assert [i["id"] for i in columns["s1"]["issues"]] == ["i1"]
-        assert [i["id"] for i in columns["s2"]["issues"]] == ["i2"]
-
-    def test_board_dedupes_overlapping_bindings(self, board_client: tuple[TestClient, Any]) -> None:
-        """Regression: overlapping bindings must not double-list an issue.
-
-        A project-scoped binding (lp1/t1) plus a team-scoped-only binding on
-        the SAME team (t1, no project) both surface team t1's issues. Without
-        de-dup the same issue id would appear twice in its column.
-        """
-        client, ctx = board_client
-        ctx.project_repo.get.return_value = {"project_id": "p1"}
-        # Binding 1: project lp1 on team t1. Binding 2: team t1 only.
-        ctx.project_integration_repo.list_by_type.return_value = [
-            _row(
-                "p1",
-                "linear",
-                {"type": "linear", "linear_project_id": "lp1", "linear_team_id": "t1"},
-                "l1",
-            ),
-            _row(
-                "p1",
-                "linear",
-                {"type": "linear", "linear_project_id": "", "linear_team_id": "t1"},
-                "l2",
-            ),
-        ]
-        ctx.linear_workflow_state_repo.list_by_team.return_value = [
-            {"id": "s1", "name": "Todo", "type": "unstarted", "position": 0, "color": ""}
-        ]
-        shared_issue = {
-            "id": "i1",
-            "identifier": "A-1",
-            "title": "one",
-            "state_id": "s1",
-            "priority": 0,
-            "sort_order": 0,
-        }
-        # The project-scoped binding returns i1; the team-scoped binding also
-        # returns i1 (same issue lives in that team).
-        ctx.linear_issue_repo.list_by_project.return_value = [dict(shared_issue)]
-        ctx.linear_issue_repo.list_by_team.return_value = [dict(shared_issue)]
-
-        response = client.get("/api/linear/projects/p1/board")
-        assert response.status_code == 200
-        data = response.json()
-        columns = {c["state"]["id"]: c for c in data["columns"]}
-        # i1 appears exactly once despite being returned by both bindings.
-        assert [i["id"] for i in columns["s1"]["issues"]] == ["i1"]
-
-    def test_board_dedupes_identical_bindings(self, board_client: tuple[TestClient, Any]) -> None:
-        """Two identical Linear bindings (UNIQUE dropped) query once, not twice."""
-        client, ctx = board_client
-        ctx.project_repo.get.return_value = {"project_id": "p1"}
-        same = _row(
-            "p1",
-            "linear",
-            {"type": "linear", "linear_project_id": "lp1", "linear_team_id": "t1"},
-            "l1",
-        )
-        dup = dict(same, id="l2")  # identical config, different row id
-        ctx.project_integration_repo.list_by_type.return_value = [same, dup]
-        ctx.linear_workflow_state_repo.list_by_team.return_value = [
-            {"id": "s1", "name": "Todo", "type": "unstarted", "position": 0, "color": ""}
-        ]
-        ctx.linear_issue_repo.list_by_project.return_value = [
-            {
-                "id": "i1",
-                "identifier": "A-1",
-                "title": "one",
-                "state_id": "s1",
-                "priority": 0,
-                "sort_order": 0,
-            }
-        ]
-
-        response = client.get("/api/linear/projects/p1/board")
-        assert response.status_code == 200
-        # The de-duped scope means list_by_project is called once, not twice.
-        assert ctx.linear_issue_repo.list_by_project.await_count == 1
-        data = response.json()
-        columns = {c["state"]["id"]: c for c in data["columns"]}
-        assert [i["id"] for i in columns["s1"]["issues"]] == ["i1"]

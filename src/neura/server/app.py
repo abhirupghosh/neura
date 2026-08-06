@@ -11,7 +11,6 @@ from fastapi.responses import PlainTextResponse
 from neura.events.normalized import NormalizedEvent
 from neura.ingest.models import IngestEventDraft, IngestEventRecord
 from neura.server.adapters.github import build_github_ingest_event, parse_github_event
-from neura.server.adapters.linear import build_linear_ingest_event, parse_linear_webhook
 from neura.server.adapters.outlook_calendar import (
     build_outlook_calendar_ingest_event,
     parse_outlook_calendar_notification,
@@ -91,19 +90,6 @@ async def _safe_enqueue_ingest_event(
             },
         )
         return
-
-    try:
-        from neura.server.pr_companion_linear_writeback import (
-            process_pr_companion_linear_writeback,
-        )
-
-        await process_pr_companion_linear_writeback(ctx, stored_event)
-    except Exception:
-        logger.warning(
-            "pr_companion.linear_writeback_task_failed",
-            extra={"source": event.source, "event_type": event.event_type},
-            exc_info=True,
-        )
 
     try:
         from neura.server.pr_companion_github_writeback import (
@@ -208,7 +194,6 @@ async def github_webhook(
         agent_slot=settings.AGENT_SLOT,
         fanout_enabled=settings.WEBHOOK_FANOUT_ENABLED,
         github_secret=settings.GITHUB_WEBHOOK_SECRET,
-        linear_secret=settings.LINEAR_WEBHOOK_SECRET,
     )
 
     if getattr(request.state, "hmac_verified", False):
@@ -229,21 +214,25 @@ async def github_webhook(
 
                 background_tasks.add_task(process_installation_repositories_event, payload)
 
-            # PR + comment cache update — mirrors the Linear webhook
-            # dispatch at line ~270 below. The processor resolves
+            # PR + Issues cache update. The processor resolves
             # `repository.full_name` to one or more linked projects,
-            # upserts the PR (fetching it via the GitHub client when
-            # the payload only carries an issue stub), upserts the
-            # comment, then recounts.
+            # upserts the PR/issue (fetching the PR via the GitHub client
+            # when the payload only carries an issue stub), upserts
+            # comments, then recounts. Plain Issues (Linear replacement)
+            # share this path via ``issues`` / plain ``issue_comment``.
             if x_github_event in (
                 "pull_request",
                 "issue_comment",
                 "pull_request_review",
                 "pull_request_review_comment",
+                "issues",
+                "sub_issues",
             ):
                 pr_repo = getattr(ctx, "github_pr_repo", None)
                 comment_repo = getattr(ctx, "github_pr_comment_repo", None)
                 int_repo = getattr(ctx, "project_integration_repo", None)
+                issue_repo = getattr(ctx, "github_issue_repo", None)
+                issue_comment_repo = getattr(ctx, "github_issue_comment_repo", None)
                 if pr_repo and comment_repo and int_repo:
                     from neura.github.webhook_processor import GitHubWebhookProcessor
 
@@ -252,6 +241,8 @@ async def github_webhook(
                         comment_repo=comment_repo,
                         project_integration_repo=int_repo,
                         client=_resolve_github_client_for_payload(payload),
+                        issue_repo=issue_repo,
+                        issue_comment_repo=issue_comment_repo,
                     )
                     background_tasks.add_task(processor.process, x_github_event, payload)
 
@@ -277,8 +268,74 @@ async def github_webhook(
                             slack_client=slack_client,
                         )
 
+            # Coding harness dispatch: route GitHub Issues assign/label
+            # events through EventRouter → CodingSessionFlow (replaces
+            # the Linear webhook path removed in Phase D).
+            if x_github_event == "issues":
+                background_tasks.add_task(_dispatch_github_flow, ctx, event)
+
     # TODO: enqueue event for async processing via arq job queue
     return {"status": "accepted", "event_type": event.event_type, "action": event.action}
+
+
+async def _dispatch_github_flow(ctx: Any | None, event: NormalizedEvent) -> None:
+    """Route a parsed GitHub ``NormalizedEvent`` through the flow system.
+
+    Mirrors the former Linear ``_dispatch_linear_flow``: resolve a matching
+    flow via ``event_router`` and execute it with the services the flow
+    needs. Today the only matcher for GitHub Issues is
+    ``CodingSessionFlow`` (assign/label triggers when
+    ``CODING_HARNESS_ENABLED``).
+
+    Defensive: no-ops when ctx/router/deps are missing so a misconfigured
+    deploy degrades to "did nothing" rather than failing the (already
+    accepted) webhook response path.
+    """
+    if ctx is None:
+        logger.warning("github.flow_dispatch_skipped reason=ctx_unavailable")
+        return
+    event_router = getattr(ctx, "event_router", None)
+    if event_router is None:
+        logger.warning("github.flow_dispatch_skipped reason=router_unavailable")
+        return
+
+    flow = event_router.route(event)
+    if flow is None:
+        logger.info(
+            "github.no_matching_flow event_type=%s action=%s",
+            event.event_type,
+            event.action,
+        )
+        return
+
+    code_session_repo = getattr(ctx, "code_session_repo", None)
+    queue_manager = getattr(ctx, "queue_manager", None)
+    if code_session_repo is None or queue_manager is None:
+        logger.warning(
+            "github.flow_dispatch_skipped reason=dependencies_unavailable flow=%s",
+            flow.name,
+        )
+        return
+
+    flow_context: dict[str, Any] = {
+        "code_session_repo": code_session_repo,
+        "queue_manager": queue_manager,
+        "project_repo": getattr(ctx, "project_repo", None),
+        "project_integration_repo": getattr(ctx, "project_integration_repo", None),
+    }
+
+    try:
+        result = await flow.execute(event, flow_context)
+    except Exception:
+        logger.warning("github.flow_execute_failed flow=%s", flow.name, exc_info=True)
+        return
+
+    logger.info(
+        "github.flow_executed flow=%s success=%s duration=%s",
+        flow.name,
+        result.success,
+        result.duration_seconds,
+    )
 
 
 def _resolve_github_client_for_payload(payload: dict) -> Any | None:
@@ -305,145 +362,6 @@ def _resolve_github_client_for_payload(payload: dict) -> Any | None:
             exc_info=True,
         )
         return None
-
-
-@router.post("/linear")
-async def linear_webhook(
-    request: Request,
-    background_tasks: BackgroundTasks,
-) -> dict:
-    """Receive a Linear webhook delivery.
-
-    Returns 200 immediately. Downstream processing (via job queue) is
-    handled asynchronously in a later phase. Fan-out to agent slots
-    runs as a background task after the response is sent.
-    """
-    body = await request.body()
-    payload: dict = await request.json()
-
-    event = parse_linear_webhook(payload)
-    ingest_event = build_linear_ingest_event(
-        payload,
-        normalized=event,
-        tenant_id=_get_tenant_id(request),
-    )
-    _schedule_ingest_event(request, background_tasks, ingest_event)
-
-    logger.info(
-        "Received Linear event: type=%s action=%s team=%s title=%s",
-        event.event_type,
-        event.action,
-        event.payload.get("team_key", ""),
-        event.payload.get("title", ""),
-    )
-
-    # Fan-out to agent slots (fire-and-forget background task)
-    from neura.config import get_settings
-
-    settings = get_settings()
-    linear_event_type = payload.get("type", "unknown")
-    background_tasks.add_task(
-        fanout_webhook,
-        path="/webhook/linear",
-        body=body,
-        headers={k.lower(): v for k, v in request.headers.items()},
-        source="linear",
-        event_type=linear_event_type,
-        agent_slot=settings.AGENT_SLOT,
-        fanout_enabled=settings.WEBHOOK_FANOUT_ENABLED,
-        github_secret=settings.GITHUB_WEBHOOK_SECRET,
-        linear_secret=settings.LINEAR_WEBHOOK_SECRET,
-    )
-
-    # Update local cache only when HMAC verification succeeded.
-    # HMACMiddleware sets request.state.hmac_verified = True after a successful check.
-    hmac_verified = getattr(request.state, "hmac_verified", False)
-    if hmac_verified:
-        ctx = getattr(request.app.state, "ctx", None)
-        issue_repo = getattr(ctx, "linear_issue_repo", None) if ctx else None
-        if issue_repo:
-            from neura.linear.webhook_processor import LinearWebhookProcessor
-
-            processor = LinearWebhookProcessor(issue_repo=issue_repo)
-            background_tasks.add_task(processor.process, payload)
-
-    # Route the issue event through the flow system so an assigned /
-    # labelled Linear issue can dispatch a background coding session
-    # (project 015 / NEURA-636, P1). Gated by CODING_HARNESS_ENABLED (default
-    # OFF) and by a verified HMAC signature — mirrors the cache-update
-    # gating above. The flow's own ``matches()`` re-checks the flag, the
-    # source/event_type/action, and the assignee/label trigger, so this is
-    # a no-op unless every condition lines up.
-    if settings.CODING_HARNESS_ENABLED and hmac_verified:
-        background_tasks.add_task(
-            _dispatch_linear_flow,
-            ctx=getattr(request.app.state, "ctx", None),
-            event=event,
-        )
-
-    return {"status": "accepted", "event_type": event.event_type, "action": event.action}
-
-
-async def _dispatch_linear_flow(ctx: Any | None, event: NormalizedEvent) -> None:
-    """Route a parsed Linear ``NormalizedEvent`` through the flow system.
-
-    Mirrors ``main._on_slack_event``: resolve a matching flow via the app
-    context's ``event_router`` and, if one matches, execute it with a
-    ``flow_context`` carrying the services the flow needs. The only flow that
-    matches Linear issue events today is ``CodingSessionFlow``, which requires
-    ``code_session_repo`` + ``queue_manager``.
-
-    Defensive: silently no-ops when the context, router, or required repo is
-    missing so a misconfigured deploy degrades to "did nothing" rather than a
-    500 on the (already-returned) webhook response.
-    """
-    if ctx is None:
-        logger.warning("linear.flow_dispatch_skipped reason=ctx_unavailable")
-        return
-    event_router = getattr(ctx, "event_router", None)
-    if event_router is None:
-        logger.warning("linear.flow_dispatch_skipped reason=router_unavailable")
-        return
-
-    flow = event_router.route(event)
-    if flow is None:
-        logger.info(
-            "linear.no_matching_flow event_type=%s action=%s",
-            event.event_type,
-            event.action,
-        )
-        return
-
-    code_session_repo = getattr(ctx, "code_session_repo", None)
-    queue_manager = getattr(ctx, "queue_manager", None)
-    if code_session_repo is None or queue_manager is None:
-        logger.warning(
-            "linear.flow_dispatch_skipped reason=dependencies_unavailable flow=%s",
-            flow.name,
-        )
-        return
-
-    flow_context: dict[str, Any] = {
-        "code_session_repo": code_session_repo,
-        "queue_manager": queue_manager,
-        # Optional: lets CodingSessionFlow resolve which linked repo to target
-        # for the issue's project (multi-binding, ADR 0026).
-        "project_repo": getattr(ctx, "project_repo", None),
-        "project_integration_repo": getattr(ctx, "project_integration_repo", None),
-    }
-
-    try:
-        result = await flow.execute(event, flow_context)
-    except Exception:
-        logger.warning("linear.flow_execute_failed flow=%s", flow.name, exc_info=True)
-        return
-
-    logger.info(
-        "linear.flow_executed flow=%s success=%s duration=%s",
-        flow.name,
-        result.success,
-        result.duration_seconds,
-    )
 
 
 # Notion webhook event types that trigger a page re-ingest. Matches the

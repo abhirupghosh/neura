@@ -28,7 +28,7 @@ DEFAULT_REMINDER_INTERVAL_SECONDS: int = 2 * 60 * 60
 
 
 _REMINDER_QUERY = """
-SELECT question_id, linear_issue_id, prompt, slack_message_ts, asker_user_id
+SELECT question_id, ticket_id, prompt, slack_message_ts, asker_user_id
   FROM agent_orchestrator.ticket_question
  WHERE answered_at IS NULL
    AND released_at IS NULL
@@ -40,47 +40,22 @@ SELECT question_id, linear_issue_id, prompt, slack_message_ts, asker_user_id
 async def _resolve_assignee_email_for_question(
     pool: Any,
     *,
-    linear_issue_id: str,
-    linear_issue_repo: Any,
+    ticket_id: str,
 ) -> str | None:
-    """Mirror of orchestrator_mcp._resolve_assignee_email — kept local
-    so the reminder cron can run without importing the MCP module
-    (which would create an import cycle when the cron is wired in
-    main.py before the MCP registration finishes)."""
-    if linear_issue_repo is None:
-        return None
-    try:
-        issue = await linear_issue_repo.get(linear_issue_id)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(
-            "reminder_cron.assignee_lookup_failed",
-            linear_issue_id=linear_issue_id,
-            error=f"{type(exc).__name__}: {exc}",
-        )
-        return None
-    if not issue:
-        return None
-    assignee_linear_id = issue.get("assignee_id")
-    if not assignee_linear_id:
-        return None
-    async with pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT u.email FROM users u "
-            "JOIN user_linear_tokens t ON t.user_id::text = u.id::text "
-            "WHERE t.linear_user_id = $1 AND u.is_active = TRUE LIMIT 1",
-            str(assignee_linear_id),
-        )
-    if row is None:
-        return None
-    email = row["email"]
-    return str(email) if email else None
+    """Resolve assignee email for a pending question.
+
+    Phase D removed Linear assignee lookup. Returns ``None`` so the
+    reminder cron skips until GitHub-issue identity mapping lands.
+    """
+    _ = (pool, ticket_id)
+    return None
 
 
 async def _send_one_reminder(
     *,
     slack_client: SlackClient,
     assignee_email: str,
-    linear_issue_id: str,
+    ticket_id: str,
     prompt: str,
     slack_message_ts: str | None,
 ) -> None:
@@ -92,20 +67,20 @@ async def _send_one_reminder(
         return
     body = (
         f":hourglass_flowing_sand: *Still waiting on your answer for "
-        f"`{linear_issue_id}`*\n\n>{prompt[:600]}"
+        f"`{ticket_id}`*\n\n>{prompt[:600]}"
     )
     blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": body}}]
     try:
         await slack_client.post_blocks(
             channel=channel,
-            text=f"Reminder: {linear_issue_id} still waiting on you",
+            text=f"Reminder: {ticket_id} still waiting on you",
             blocks=blocks,
             thread_ts=slack_message_ts,
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "reminder_cron.post_failed",
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             error=f"{type(exc).__name__}: {exc}",
         )
 
@@ -114,8 +89,8 @@ async def run_reminder_cron(
     pool: Any,
     *,
     slack_client: SlackClient | None,
-    linear_issue_repo: Any | None,
     interval_seconds: int = DEFAULT_REMINDER_INTERVAL_SECONDS,
+    **_deprecated: object,
 ) -> None:
     """Run the reminder sweep loop until cancelled.
 
@@ -143,18 +118,17 @@ async def run_reminder_cron(
                 )
                 rows = []
             for row in rows:
-                linear_issue_id = row["linear_issue_id"]
+                ticket_id = row["ticket_id"]
                 assignee_email = await _resolve_assignee_email_for_question(
                     pool,
-                    linear_issue_id=linear_issue_id,
-                    linear_issue_repo=linear_issue_repo,
+                    ticket_id=ticket_id,
                 )
                 if not assignee_email:
                     continue
                 await _send_one_reminder(
                     slack_client=slack_client,
                     assignee_email=assignee_email,
-                    linear_issue_id=linear_issue_id,
+                    ticket_id=ticket_id,
                     prompt=row["prompt"],
                     slack_message_ts=row["slack_message_ts"],
                 )

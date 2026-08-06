@@ -316,19 +316,17 @@ def _get_project_repo(request: Request) -> Any:
 
 
 def _get_linear_issue_repo(request: Request) -> Any:
-    ctx = getattr(request.app.state, "ctx", None)
-    repo = getattr(ctx, "linear_issue_repo", None) if ctx else None
-    if not repo:
-        raise HTTPException(503, "Linear issue repository not available")
-    return repo
+    raise HTTPException(
+        410,
+        "Linear issue board is no longer available; use GitHub Issues",
+    )
 
 
 def _get_linear_team_repo(request: Request) -> Any:
-    ctx = getattr(request.app.state, "ctx", None)
-    repo = getattr(ctx, "linear_team_repo", None) if ctx else None
-    if not repo:
-        raise HTTPException(503, "Linear team repository not available")
-    return repo
+    raise HTTPException(
+        410,
+        "Linear team repository is no longer available; use GitHub Issues",
+    )
 
 
 def _get_user_repo(request: Request) -> Any | None:
@@ -338,35 +336,10 @@ def _get_user_repo(request: Request) -> Any | None:
 
 async def _resolve_linear_scopes(
     request: Request,
-    project: dict[str, Any],
+    project: dict,
 ) -> list[tuple[str, str]]:
-    """Every (linear_project_id, linear_team_id) bound to a project.
-
-    Multi-binding (ADR 0026): reads the canonical ``project_integrations``
-    rows, falling back to the project row's legacy single-value columns.
-    """
-    ctx = getattr(request.app.state, "ctx", None)
-    int_repo = getattr(ctx, "project_integration_repo", None) if ctx else None
-    if int_repo is not None:
-        from neura.projects.integrations import list_linear_integrations
-
-        cfgs = await list_linear_integrations(int_repo, project.get("project_id", ""))
-        # De-dup identical bindings: the dropped UNIQUE constraint (ADR 0026)
-        # lets a project hold two identical Linear bindings; querying each
-        # twice would pool every issue twice.
-        seen: set[tuple[str, str]] = set()
-        scopes: list[tuple[str, str]] = []
-        for c in cfgs:
-            pair = (c.linear_project_id, c.linear_team_id)
-            if pair not in seen:
-                seen.add(pair)
-                scopes.append(pair)
-        if scopes:
-            return scopes
-    legacy_project = project.get("linear_project_id") or ""
-    legacy_team = project.get("linear_team_id") or ""
-    if legacy_project or legacy_team:
-        return [(legacy_project, legacy_team)]
+    """Linear scopes removed in Phase D — always empty."""
+    _ = (request, project)
     return []
 
 

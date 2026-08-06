@@ -20,17 +20,22 @@ class ClaimConflictError(Exception):
     def __init__(
         self,
         *,
-        linear_issue_id: str,
+        ticket_id: str | None = None,
         claim_token: str,
         claimed_by_user_id: str,
         claimed_at: datetime,
         last_heartbeat_at: datetime,
+        linear_issue_id: str | None = None,
     ) -> None:
+        tid = ticket_id if ticket_id is not None else linear_issue_id
+        if not tid:
+            raise ValueError("ticket_id is required")
         super().__init__(
-            f"ticket {linear_issue_id!r} already claimed "
+            f"ticket {tid!r} already claimed "
             f"by user {claimed_by_user_id} since {claimed_at.isoformat()}"
         )
-        self.linear_issue_id = linear_issue_id
+        self.ticket_id = tid
+        self.linear_issue_id = tid  # Phase C compat alias
         self.claim_token = claim_token
         self.claimed_by_user_id = claimed_by_user_id
         self.claimed_at = claimed_at

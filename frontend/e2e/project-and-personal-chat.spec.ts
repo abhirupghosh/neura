@@ -107,9 +107,10 @@ test("project and personal chats can be created and persist", async ({ page }, t
     .getByPlaceholder("What is this project about?")
     .fill("Created during the agent E2E chat persistence test.");
   await page.getByRole("button", { name: "Next", exact: true }).click();
-  await expect(page.getByText("This project will be created without Linear")).toBeVisible();
-  await page.getByRole("button", { name: "Next", exact: true }).click();
-  await expect(page.getByText("Connect your GitHub account in Global Settings")).toBeVisible();
+  // GitHub is the tracker binding (Linear step removed in Phase D).
+  await expect(
+    page.getByText(/Connect your GitHub account in Global Settings|GitHub repository|No repository selected/)
+  ).toBeVisible();
   await page.getByRole("button", { name: "Create project" }).click();
   await expect(page.getByText(projectName)).toBeVisible({ timeout: 30_000 });
 

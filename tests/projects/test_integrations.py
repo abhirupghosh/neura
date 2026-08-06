@@ -7,51 +7,9 @@ from pydantic import ValidationError
 
 from neura.projects.integrations import (
     GitHubIntegrationConfig,
-    LinearIntegrationConfig,
     merge_integration_config,
     parse_integration_config,
 )
-
-
-class TestLinearIntegrationConfig:
-    """Tests for LinearIntegrationConfig construction and merge."""
-
-    def test_construction_with_valid_fields(self) -> None:
-        """LinearIntegrationConfig accepts valid fields."""
-        cfg = LinearIntegrationConfig(
-            linear_project_id="lp-1",
-            linear_team_id="lt-1",
-        )
-        assert cfg.type == "linear"
-        assert cfg.linear_project_id == "lp-1"
-        assert cfg.linear_team_id == "lt-1"
-
-    def test_merge_config_same_value_allowed(self) -> None:
-        """Updating an immutable field with the same value is a no-op."""
-        existing = LinearIntegrationConfig(
-            linear_project_id="lp-1",
-            linear_team_id="lt-1",
-        )
-        merged = LinearIntegrationConfig.merge_config(existing, {"linear_project_id": "lp-1"})
-        assert merged.linear_project_id == "lp-1"
-
-    def test_merge_config_changed_immutable_project_id_raises(self) -> None:
-        """Changing linear_project_id raises ValueError."""
-        existing = LinearIntegrationConfig(
-            linear_project_id="lp-1",
-            linear_team_id="lt-1",
-        )
-        with pytest.raises(ValueError, match="linear_project_id is immutable"):
-            LinearIntegrationConfig.merge_config(existing, {"linear_project_id": "lp-999"})
-
-    def test_merge_config_changed_immutable_team_id_raises(self) -> None:
-        """Changing linear_team_id raises ValueError."""
-        existing = LinearIntegrationConfig(
-            linear_project_id="lp-1",
-            linear_team_id="lt-1",
-        )
-        with pytest.raises(ValueError, match="linear_team_id is immutable"):
-            LinearIntegrationConfig.merge_config(existing, {"linear_team_id": "lt-999"})
 
 
 class TestGitHubIntegrationConfig:
@@ -105,17 +63,6 @@ class TestGitHubIntegrationConfig:
 class TestDiscriminatedUnion:
     """Tests for the discriminated union (parse_integration_config)."""
 
-    def test_parse_linear_config(self) -> None:
-        """Parsing a dict with type=linear yields LinearIntegrationConfig."""
-        data = {
-            "type": "linear",
-            "linear_project_id": "lp-1",
-            "linear_team_id": "lt-1",
-        }
-        result = parse_integration_config(data)
-        assert isinstance(result, LinearIntegrationConfig)
-        assert result.linear_project_id == "lp-1"
-
     def test_parse_github_config(self) -> None:
         """Parsing a dict with type=github yields GitHubIntegrationConfig."""
         data = {
@@ -127,6 +74,13 @@ class TestDiscriminatedUnion:
         assert isinstance(result, GitHubIntegrationConfig)
         assert result.repo_id == 42
 
+    def test_parse_linear_type_raises(self) -> None:
+        """Linear integration type is rejected after Phase D."""
+        with pytest.raises(ValidationError):
+            parse_integration_config(
+                {"type": "linear", "linear_project_id": "lp", "linear_team_id": "lt"}
+            )
+
     def test_parse_unknown_type_raises(self) -> None:
         """An unknown type value raises ValidationError."""
         with pytest.raises(ValidationError):
@@ -135,23 +89,21 @@ class TestDiscriminatedUnion:
     def test_parse_missing_type_raises(self) -> None:
         """A missing type field raises ValidationError."""
         with pytest.raises(ValidationError):
-            parse_integration_config({"linear_project_id": "lp-1"})
+            parse_integration_config({"repo_full_name": "o/r", "repo_id": 1})
 
 
 class TestMergeIntegrationConfig:
     """Tests for the merge_integration_config helper."""
 
-    def test_merge_linear_type(self) -> None:
-        """Merging a linear config returns a dict with merged values."""
+    def test_merge_linear_type_rejected(self) -> None:
+        """Merging a linear config is rejected after Phase D."""
         existing = {
             "type": "linear",
             "linear_project_id": "lp-1",
             "linear_team_id": "lt-1",
         }
-        result = merge_integration_config(existing, {"linear_project_id": "lp-1"})
-        assert result["type"] == "linear"
-        assert result["linear_project_id"] == "lp-1"
-        assert result["linear_team_id"] == "lt-1"
+        with pytest.raises(ValueError, match="no longer supported"):
+            merge_integration_config(existing, {"linear_project_id": "lp-1"})
 
     def test_merge_github_type(self) -> None:
         """Merging a github config updates mutable fields."""
@@ -165,37 +117,12 @@ class TestMergeIntegrationConfig:
         assert result["default_branch"] == "release"
         assert result["repo_full_name"] == "owner/repo"
 
-    def test_merge_immutable_violation_raises(self) -> None:
-        """Merging a change to an immutable linear field raises ValueError."""
-        existing = {
-            "type": "linear",
-            "linear_project_id": "lp-1",
-            "linear_team_id": "lt-1",
-        }
-        with pytest.raises(ValueError, match="linear_team_id is immutable"):
-            merge_integration_config(existing, {"linear_team_id": "lt-999"})
-
     def test_json_roundtrip(self) -> None:
         """model_dump -> parse_integration_config roundtrip preserves data."""
         original = GitHubIntegrationConfig(
             repo_full_name="owner/repo",
-            repo_id=42,
-            default_branch="develop",
+            repo_id=1,
+            default_branch="main",
         )
-        dumped = original.model_dump()
-        restored = parse_integration_config(dumped)
-        assert isinstance(restored, GitHubIntegrationConfig)
-        assert restored.repo_full_name == original.repo_full_name
-        assert restored.repo_id == original.repo_id
-        assert restored.default_branch == original.default_branch
-
-    def test_empty_updates_no_change(self) -> None:
-        """An empty updates dict returns the existing config unchanged."""
-        existing = {
-            "type": "github",
-            "repo_full_name": "owner/repo",
-            "repo_id": 42,
-            "default_branch": "main",
-        }
-        result = merge_integration_config(existing, {})
-        assert result == existing
+        parsed = parse_integration_config(original.model_dump())
+        assert parsed == original

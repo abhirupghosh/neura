@@ -339,22 +339,23 @@ def _build_mcp() -> FastMCP:
                     }
                 },
             ) from exc
-        # Reuse the legacy fan-out helper -- same Linear/Slack semantics.
+        # Reuse the orchestrator fan-out helper (GitHub comment + Slack).
         legacy_orch._schedule_fanout(
             legacy_orch._fanout_claim(
-                linear_issue_id=claim.linear_issue_id,
+                ticket_id=claim.ticket_id,
                 user_id=str(ctx["user_id"]),
                 claim_token=claim.claim_token,
                 ttl_seconds=claim.claim_ttl_seconds,
             ),
             log_key="fanout_claim",
-            linear_issue_id=claim.linear_issue_id,
+            ticket_id=claim.ticket_id,
         )
         return {
             "claim_token": claim.claim_token,
             "claimed_at": claim.claimed_at.isoformat(),
             "expires_in_seconds": claim.claim_ttl_seconds,
             "linear_issue_id": claim.linear_issue_id,
+            "ticket_id": claim.ticket_id,
         }
 
     # ------------------------------------------------------------------
@@ -457,13 +458,13 @@ def _build_mcp() -> FastMCP:
             return {"released_at": None, "claim_token": claim_token, "released_reason": None}
         legacy_orch._schedule_fanout(
             legacy_orch._fanout_release(
-                linear_issue_id=released.linear_issue_id,
+                ticket_id=released.ticket_id,
                 user_id=str(ctx["user_id"]),
                 claim_token=released.claim_token,
                 reason=str(released.released_reason or reason),
             ),
             log_key="fanout_release",
-            linear_issue_id=released.linear_issue_id,
+            ticket_id=released.ticket_id,
         )
         return {
             "released_at": released.released_at.isoformat() if released.released_at else None,
@@ -505,7 +506,7 @@ def _build_mcp() -> FastMCP:
         if claim_token is not None:
             async with pool.acquire() as conn:
                 row = await conn.fetchrow(
-                    "SELECT linear_issue_id, claimed_by_user_id, released_at "
+                    "SELECT ticket_id, claimed_by_user_id, released_at "
                     "FROM agent_orchestrator.ticket_claim "
                     "WHERE claim_token = $1::uuid",
                     claim_token,
@@ -516,7 +517,7 @@ def _build_mcp() -> FastMCP:
                     code="claim:not_found",
                     message=f"No claim with token={claim_token}.",
                 )
-            if row["linear_issue_id"] != linear_issue_id:
+            if row["ticket_id"] != linear_issue_id:
                 raise MCPToolError(
                     category="client",
                     code="claim:issue_mismatch",
@@ -549,7 +550,7 @@ def _build_mcp() -> FastMCP:
         legacy_orch._schedule_fanout(
             legacy_orch._fanout_progress(
                 progress_id=progress.id,
-                linear_issue_id=linear_issue_id,
+                ticket_id=linear_issue_id,
                 user_id=str(ctx["user_id"]),
                 claim_token=claim_token,
                 summary=summary,
@@ -558,7 +559,7 @@ def _build_mcp() -> FastMCP:
             ),
             log_key="fanout_progress",
             progress_id=progress.id,
-            linear_issue_id=linear_issue_id,
+            ticket_id=linear_issue_id,
         )
         return {
             "progress_id": progress.id,
@@ -1079,7 +1080,7 @@ def _build_mcp() -> FastMCP:
                 slack_message_ts = await legacy_orch._post_question_to_slack(
                     slack_client=deps.slack_client,
                     assignee_email=recipient_email,
-                    linear_issue_id=linear_issue_id,
+                    ticket_id=linear_issue_id,
                     question_id=question_id,
                     prompt=prompt,
                     options=options,

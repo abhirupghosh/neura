@@ -36,7 +36,6 @@ from scripts.frontend_proxy_route_metadata import (  # noqa: E402
     SERIALIZED_BYTES_HEADER,
 )
 from tests import test_api_github as gh  # noqa: E402
-from tests import test_api_linear as lin  # noqa: E402
 from tests import test_api_projects as proj  # noqa: E402
 from tests import test_api_repos as repos  # noqa: E402
 from tests import test_api_telemetry as tel  # noqa: E402
@@ -254,60 +253,6 @@ def _github_repo_prs_client() -> TestClient:
     app.dependency_overrides[api_auth_dependency] = lambda: "test-token"
     app.include_router(repos_router)
     app.state.ctx = ctx
-    return TestClient(app)
-
-
-def _linear_client() -> TestClient:
-    lin._make_settings()
-    from neura.server.api_auth import api_auth_dependency
-    from neura.server.api_linear import linear_router
-    from neura.server.api_projects import project_router
-
-    ctx = lin.MockContext(
-        db_pool=AsyncMock(),
-        linear_issue_repo=AsyncMock(),
-        linear_workflow_state_repo=AsyncMock(),
-        linear_team_repo=AsyncMock(),
-        project_repo=AsyncMock(),
-    )
-    ctx.project_repo.get.return_value = {
-        "project_id": "p1",
-        "linear_team_id": "t1",
-        "linear_project_id": "lp1",
-    }
-    ctx.project_repo.get_by_slug.return_value = None
-    ctx.linear_workflow_state_repo.list_by_team.return_value = [
-        {"id": "s1", "name": "Todo", "type": "unstarted", "position": 0, "color": "#ccc"}
-    ]
-    full_row = {
-        "id": "i1",
-        "identifier": "ENG-1",
-        "title": "Auth bug",
-        "description": "Heavy auth description " * 500,
-        "state_id": "s1",
-        "sort_order": 1,
-        "priority": 0,
-    }
-    summary_row = {key: value for key, value in full_row.items() if key != "description"}
-    ctx.linear_issue_repo.list_filtered.side_effect = [[full_row], [full_row]]
-    ctx.linear_issue_repo.list_filtered_summaries.side_effect = [[summary_row], [summary_row]]
-    ctx.linear_issue_repo.list_by_project.return_value = [full_row]
-    ctx.linear_issue_repo.list_summaries_by_project.return_value = [summary_row]
-    ctx.linear_issue_repo.count_filtered.return_value = 1
-
-    app = FastAPI()
-    app.dependency_overrides[api_auth_dependency] = lambda: "test-api-token"
-    app.include_router(linear_router)
-    app.include_router(project_router)
-    app.state.ctx = ctx
-    app.state.mock_user = lin.MockUser()
-
-    class InjectUserMiddleware(BaseHTTPMiddleware):
-        async def dispatch(self, request, call_next):  # type: ignore[override]
-            request.state.user = app.state.mock_user
-            return await call_next(request)
-
-    app.add_middleware(InjectUserMiddleware)
     return TestClient(app)
 
 
@@ -544,10 +489,6 @@ def _measurements() -> list[Measurement]:
         events=telemetry_events,
     )
 
-    linear_issues_client = _linear_client()
-    linear_board_client = _linear_client()
-    agent_board_client = _agent_board_client()
-
     measurements = [
         _measure(
             name="telemetry_sessions",
@@ -593,36 +534,7 @@ def _measurements() -> list[Measurement]:
             summary_path="/api/projects/p1/prs/1/comments?kind=issue_comment&limit=50",
             notes="Full comments versus active issue-comment tab page.",
         ),
-        _measure(
-            name="linear_project_issues",
-            client=linear_issues_client,
-            full_path="/api/linear/projects/p1/issues?state_id=s1&limit=2&q=auth",
-            summary_path="/api/linear/projects/p1/issues?state_id=s1&limit=2&q=auth&view=summary",
-        ),
-        _measure(
-            name="linear_project_board",
-            client=linear_board_client,
-            full_path="/api/linear/projects/p1/board",
-            summary_path="/api/linear/projects/p1/board?view=summary&per_column_limit=50",
-        ),
-        _measure(
-            name="agent_project_board",
-            client=agent_board_client,
-            full_path="/api/projects/proj-1/board",
-            summary_path="/api/projects/proj-1/board?view=summary&limit=100",
-        ),
-        _measure(
-            name="agent_team_board",
-            client=agent_board_client,
-            full_path="/api/teams/team-1/board",
-            summary_path="/api/teams/team-1/board?view=summary&limit=100",
-        ),
-        _measure(
-            name="agent_ticket_board",
-            client=agent_board_client,
-            full_path="/api/tickets/NEU-1/board",
-            summary_path="/api/tickets/NEU-1/board?view=summary&limit=100",
-        ),
+        # Linear-backed agent boards removed in Phase D (GitHub Issues cutover).
     ]
     return measurements
 

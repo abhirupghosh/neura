@@ -1,11 +1,9 @@
-"""Linear webhook event adapter.
+"""Historical Linear webhook → ingest adapter.
 
-Parses raw Linear webhook payloads into a NormalizedEvent for
-downstream flow processing.  Follows the same pattern as the GitHub
-and Slack adapters.
-
-Linear webhook payload reference:
-  https://developers.linear.app/docs/graphql/webhooks
+Phase D removed the live Linear product surface (``POST /webhook/linear``
+and ``api_linear``). This module remains so the materializer can still
+replay historical Linear ingest events and unit tests can build drafts.
+It is not registered as a live webhook route.
 """
 
 from __future__ import annotations

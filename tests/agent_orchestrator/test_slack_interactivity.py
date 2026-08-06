@@ -99,15 +99,15 @@ async def app_client(
     question_waiter._reset_for_tests()
 
 
-async def _seed_question(pg_pool: asyncpg.Pool, *, linear_issue_id: str) -> str:
+async def _seed_question(pg_pool: asyncpg.Pool, *, ticket_id: str) -> str:
     qid = str(uuid.uuid4())
     async with pg_pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO agent_orchestrator.ticket_question "
-            "(question_id, linear_issue_id, asker_user_id, prompt) "
+            "(question_id, ticket_id, asker_user_id, prompt) "
             "VALUES ($1::uuid, $2, $3::uuid, $4)",
             qid,
-            linear_issue_id,
+            ticket_id,
             _USER,
             "Sample question",
         )
@@ -133,7 +133,7 @@ class TestButtonResolution:
     async def test_button_resolves_question(
         self, app_client: AsyncClient, pg_pool: asyncpg.Pool
     ) -> None:
-        qid = await _seed_question(pg_pool, linear_issue_id="NEU-SLACK-1")
+        qid = await _seed_question(pg_pool, ticket_id="NEU-SLACK-1")
         payload = _make_button_payload(question_id=qid, answer="yes")
         body = "payload=" + json.dumps(payload)
         ts = str(int(time.time()))
@@ -164,7 +164,7 @@ class TestModalResolution:
     async def test_modal_resolves_question(
         self, app_client: AsyncClient, pg_pool: asyncpg.Pool
     ) -> None:
-        qid = await _seed_question(pg_pool, linear_issue_id="NEU-SLACK-2")
+        qid = await _seed_question(pg_pool, ticket_id="NEU-SLACK-2")
         payload = _make_modal_payload(question_id=qid, answer="modal said yes")
         body = "payload=" + json.dumps(payload)
         ts = str(int(time.time()))

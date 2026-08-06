@@ -29,7 +29,7 @@ from typing import Any, Literal
 
 # Where a session came from. Linear assign/@mention + Slack @mention/DM +
 # cron are the v1 triggers; ``manual`` covers API/CLI-initiated runs.
-CodeSessionTriggerSource = Literal["linear", "slack", "cron", "manual"]
+CodeSessionTriggerSource = Literal["linear", "slack", "cron", "manual", "github"]
 
 # In-sandbox agent runtime. Codex CLI (ChatGPT-account OAuth) is the day-1
 # default; OpenCode + Pi + Claude are imaged and provider-selectable per
@@ -73,7 +73,7 @@ class CodeSession:
     id: str
     actor_user_id: str
     trigger_source: CodeSessionTriggerSource
-    linear_issue_id: str | None
+    ticket_id: str | None
     repo_full_name: str
     branch: str | None
     runtime: CodeSessionRuntime

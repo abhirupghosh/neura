@@ -97,7 +97,7 @@ CREATE SCHEMA IF NOT EXISTS agent_orchestrator;
 CREATE TABLE IF NOT EXISTS agent_orchestrator.ticket_claim (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id           UUID,
-    linear_issue_id     TEXT NOT NULL,
+    ticket_id     TEXT NOT NULL,
     claim_token         UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
     claimed_by_user_id  UUID NOT NULL,
     claimed_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -108,23 +108,23 @@ CREATE TABLE IF NOT EXISTS agent_orchestrator.ticket_claim (
     metadata            JSONB NOT NULL DEFAULT '{}'::jsonb
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_ticket_claim_active
-    ON agent_orchestrator.ticket_claim (linear_issue_id)
+    ON agent_orchestrator.ticket_claim (ticket_id)
     WHERE released_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS agent_orchestrator.ticket_repos (
     id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    linear_issue_id   TEXT NOT NULL,
+    ticket_id   TEXT NOT NULL,
     repo_full_name    TEXT NOT NULL,
     added_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     added_by_user_id  UUID,
-    CONSTRAINT uq_ticket_repos_issue_repo UNIQUE (linear_issue_id, repo_full_name)
+    CONSTRAINT uq_ticket_repos_issue_repo UNIQUE (ticket_id, repo_full_name)
 );
 
 CREATE TABLE IF NOT EXISTS agent_orchestrator.ticket_progress (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     claim_token         UUID REFERENCES agent_orchestrator.ticket_claim(claim_token)
                           ON DELETE SET NULL,
-    linear_issue_id     TEXT NOT NULL,
+    ticket_id     TEXT NOT NULL,
     agent_user_id       UUID NOT NULL,
     summary             TEXT NOT NULL,
     details             TEXT,
@@ -142,7 +142,7 @@ CREATE TABLE IF NOT EXISTS agent_orchestrator.ticket_question (
     question_id           UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
     claim_token           UUID REFERENCES agent_orchestrator.ticket_claim(claim_token)
                             ON DELETE SET NULL,
-    linear_issue_id       TEXT NOT NULL,
+    ticket_id       TEXT NOT NULL,
     asker_user_id         UUID NOT NULL,
     prompt                TEXT NOT NULL,
     options               JSONB,
@@ -157,7 +157,7 @@ CREATE TABLE IF NOT EXISTS agent_orchestrator.ticket_question (
 
 CREATE TABLE IF NOT EXISTS agent_orchestrator.ticket_learning (
     id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    linear_issue_id   TEXT NOT NULL,
+    ticket_id   TEXT NOT NULL,
     agent_user_id     UUID NOT NULL,
     kind              TEXT NOT NULL,
     severity          TEXT NOT NULL DEFAULT 'info',

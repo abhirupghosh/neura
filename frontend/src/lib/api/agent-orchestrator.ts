@@ -297,7 +297,8 @@ export function buildProjectAgentBoardPath(projectId: string): string {
 }
 
 export function buildTicketAgentBoardPath(linearIssueId: string): string {
-  return `/api/tickets/${linearIssueId}/board?view=summary&limit=${DEFAULT_BOARD_LIMIT}`;
+  // ticket_id may be owner/repo#number — encode so / and # stay one path segment.
+  return `/api/tickets/${encodeURIComponent(linearIssueId)}/board?view=summary&limit=${DEFAULT_BOARD_LIMIT}`;
 }
 
 export function buildTeamBoardPath(teamId: string): string {
@@ -371,7 +372,9 @@ export function useTeamBoard(teamId: string | null) {
  */
 export function useTicketTimeline(linearIssueId: string | null) {
   return useSWR<TimelineResponse>(
-    linearIssueId ? `/api/tickets/${linearIssueId}/timeline` : null,
+    linearIssueId
+      ? `/api/tickets/${encodeURIComponent(linearIssueId)}/timeline`
+      : null,
     fetchJson,
     {
       refreshInterval: FIFTEEN_SECONDS_MS,
@@ -389,7 +392,9 @@ export function useTicketTimeline(linearIssueId: string | null) {
  */
 export function useTicketClaimHistory(linearIssueId: string | null) {
   return useSWR<ClaimHistoryResponse>(
-    linearIssueId ? `/api/tickets/${linearIssueId}/claim-history` : null,
+    linearIssueId
+      ? `/api/tickets/${encodeURIComponent(linearIssueId)}/claim-history`
+      : null,
     fetchJson,
     {
       refreshInterval: FIFTEEN_SECONDS_MS,

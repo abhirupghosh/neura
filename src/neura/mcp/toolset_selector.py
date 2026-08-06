@@ -17,16 +17,6 @@ from neura.parallel import ParallelClient, build_parallel_tools
 
 log = structlog.get_logger(__name__)
 
-LINEAR_TOOLS = {
-    "linear_search",
-    "linear_get_issue",
-    "linear_list_team",
-    "list_issues",
-    "get_issue",
-    "list_comments",
-    "list_documents",
-    "get_document",
-}
 GITHUB_TOOLS = {
     "github_search",
     "github_get_file",
@@ -79,7 +69,6 @@ DESIGN_SYSTEM_TOOLS = {
 AGENT_MEMORY_TOOLS = {"search_learnings", "list_learnings_for_pr", "get_learning"}
 PR_EVIDENCE_TOOLS = {"get_pr_context", "list_evidence", "get_evidence"}
 READ_SOURCE_TOOLS_BY_SERVER = {
-    "linear": LINEAR_TOOLS,
     "github": GITHUB_TOOLS,
     "greptile": GREPTILE_TOOLS,
     "sentry": SENTRY_TOOLS,
@@ -171,8 +160,9 @@ class MCPToolsetSelector:
                 integration_types.add(str(integration_type))
             config = _config_dict(row.get("config"))
             if integration_type == "linear":
-                selected.extend(await self._select_linear_tools(config))
-            elif integration_type == "github":
+                # Phase D: Linear product surface removed — ignore historical bindings.
+                continue
+            if integration_type == "github":
                 selected.extend(await self._select_github_tools(config))
             elif integration_type == "notion":
                 selected.extend(
@@ -204,10 +194,7 @@ class MCPToolsetSelector:
             allowed = READ_SOURCE_TOOLS_BY_SERVER.get(server_name)
             if not allowed:
                 continue
-            if server_name == "linear":
-                selected.extend(await self._select_global_linear_tools())
-            else:
-                selected.extend(await self._select_passthrough_tools(server_name, allowed))
+            selected.extend(await self._select_passthrough_tools(server_name, allowed))
         return selected
 
     async def _is_healthy(self, server_name: str) -> bool:
@@ -226,53 +213,6 @@ class MCPToolsetSelector:
             log.warning("chat.toolset_discovery_failed", server=server_name, exc_info=True)
             return []
         return [tool for tool in raw_tools if tool.get("name") in allowed]
-
-    async def _select_linear_tools(self, config: dict[str, Any]) -> list[ToolDescriptor]:
-        team_key = (
-            config.get("team_key") or config.get("linear_team_id") or config.get("team_id") or ""
-        )
-        tools = await self._tools_for_server("linear", LINEAR_TOOLS)
-
-        def _invoke(tool_name: str) -> Callable[[dict[str, Any]], Any]:
-            async def _inner(args: dict[str, Any]) -> Any:
-                scoped = {**args, "team_key": team_key}
-                return await self._mcp_manager.call_tool("linear", tool_name, scoped)
-
-            return _inner
-
-        return [
-            ToolDescriptor(
-                name=tool.get("name", ""),
-                description=tool.get("description", ""),
-                parameters=tool.get("inputSchema", {}),
-                invoke=_invoke(tool.get("name", "")),
-                server_name="linear",
-            )
-            for tool in tools
-        ]
-
-    async def _select_global_linear_tools(self) -> list[ToolDescriptor]:
-        tools = await self._tools_for_server("linear", LINEAR_TOOLS)
-
-        def _tool_name(raw_name: str) -> str:
-            return raw_name if raw_name.startswith("linear_") else f"linear_{raw_name}"
-
-        def _invoke(tool_name: str) -> Callable[[dict[str, Any]], Any]:
-            async def _inner(args: dict[str, Any]) -> Any:
-                return await self._mcp_manager.call_tool("linear", tool_name, args)
-
-            return _inner
-
-        return [
-            ToolDescriptor(
-                name=_tool_name(tool.get("name", "")),
-                description=tool.get("description", ""),
-                parameters=tool.get("inputSchema", {}),
-                invoke=_invoke(tool.get("name", "")),
-                server_name="linear",
-            )
-            for tool in tools
-        ]
 
     def _resolve_notion_token(
         self,

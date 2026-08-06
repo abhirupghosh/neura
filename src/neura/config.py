@@ -185,15 +185,6 @@ class Settings(BaseSettings):
     TODO_CAPTURE_TRIGGER: str = "capture"
     TODO_CAPTURE_MODEL: str = "openai/gpt-oss-120b:nitro"
 
-    # Linear
-    LINEAR_API_KEY: str = ""
-    LINEAR_TEAM_ID: str = ""
-    LINEAR_WEBHOOK_SECRET: str = ""
-    LINEAR_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting OAuth tokens
-    LINEAR_OAUTH_REDIRECT_URI: str = ""  # OAuth callback URL
-    LINEAR_OAUTH_CLIENT_ID: str = ""
-    LINEAR_OAUTH_CLIENT_SECRET: str = ""
-
     # Slack OAuth
     SLACK_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting Slack OAuth tokens
     SLACK_OAUTH_REDIRECT_URI: str = ""  # OAuth callback URL
@@ -309,17 +300,15 @@ class Settings(BaseSettings):
 
     # CodingSessionFlow trigger gate (project 015 / NEURA-636, P1 DISPATCH).
     # CODING_HARNESS_ENABLED is the master switch for the dispatch path.
-    # A Linear Issue event triggers a coding session when it is *assigned to*
-    # the configured agent identity (CODING_AGENT_LINEAR_USER_ID — the agent's
-    # Linear user id, matched against the issue assignee) OR carries the
+    # A GitHub Issues event triggers a coding session when it is *assigned to*
+    # the configured agent identity (CODING_AGENT_GITHUB_LOGIN) OR carries the
     # explicit trigger label (CODING_AGENT_TRIGGER_LABEL). Conservative by
     # design: with neither configured the flow never matches, so a bare deploy
     # cannot spuriously fire sandboxes.
     CODING_HARNESS_ENABLED: bool = False
-    CODING_AGENT_LINEAR_USER_ID: str = ""
+    CODING_AGENT_GITHUB_LOGIN: str = ""
     CODING_AGENT_TRIGGER_LABEL: str = "neura-code"
-    # Repo coding sessions target when the Linear event carries no repo hint.
-    # P1 is single-repo on neura (spec §Phased delivery / Repo scope).
+    # Repo coding sessions target when the event carries no repo hint.
     CODING_HARNESS_DEFAULT_REPO: str = "abhirupghosh/neura"
 
     # Devin

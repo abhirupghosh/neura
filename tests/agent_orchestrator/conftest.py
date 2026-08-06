@@ -67,7 +67,7 @@ CREATE SCHEMA IF NOT EXISTS agent_orchestrator;
 CREATE TABLE IF NOT EXISTS agent_orchestrator.ticket_claim (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id           UUID,
-    linear_issue_id     TEXT NOT NULL,
+    ticket_id     TEXT NOT NULL,
     claim_token         UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
     claimed_by_user_id  UUID NOT NULL,
     claimed_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -83,30 +83,30 @@ CREATE TABLE IF NOT EXISTS agent_orchestrator.ticket_claim (
     )
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_ticket_claim_active
-    ON agent_orchestrator.ticket_claim (linear_issue_id)
+    ON agent_orchestrator.ticket_claim (ticket_id)
     WHERE released_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_ticket_claim_issue
-    ON agent_orchestrator.ticket_claim (linear_issue_id);
+    ON agent_orchestrator.ticket_claim (ticket_id);
 CREATE INDEX IF NOT EXISTS idx_ticket_claim_heartbeat
     ON agent_orchestrator.ticket_claim (last_heartbeat_at)
     WHERE released_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS agent_orchestrator.ticket_repos (
     id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    linear_issue_id   TEXT NOT NULL,
+    ticket_id   TEXT NOT NULL,
     repo_full_name    TEXT NOT NULL,
     added_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     added_by_user_id  UUID,
-    CONSTRAINT uq_ticket_repos_issue_repo UNIQUE (linear_issue_id, repo_full_name)
+    CONSTRAINT uq_ticket_repos_issue_repo UNIQUE (ticket_id, repo_full_name)
 );
 CREATE INDEX IF NOT EXISTS idx_ticket_repos_issue
-    ON agent_orchestrator.ticket_repos (linear_issue_id);
+    ON agent_orchestrator.ticket_repos (ticket_id);
 
 CREATE TABLE IF NOT EXISTS agent_orchestrator.ticket_progress (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     claim_token         UUID REFERENCES agent_orchestrator.ticket_claim(claim_token)
                           ON DELETE SET NULL,
-    linear_issue_id     TEXT NOT NULL,
+    ticket_id     TEXT NOT NULL,
     agent_user_id       UUID NOT NULL,
     summary             TEXT NOT NULL,
     details             TEXT,
@@ -120,14 +120,14 @@ CREATE TABLE IF NOT EXISTS agent_orchestrator.ticket_progress (
     mirrored_to_slack   BOOLEAN NOT NULL DEFAULT false
 );
 CREATE INDEX IF NOT EXISTS idx_ticket_progress_issue_recent
-    ON agent_orchestrator.ticket_progress (linear_issue_id, created_at DESC);
+    ON agent_orchestrator.ticket_progress (ticket_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS agent_orchestrator.ticket_question (
     id                    UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     question_id           UUID NOT NULL UNIQUE DEFAULT gen_random_uuid(),
     claim_token           UUID REFERENCES agent_orchestrator.ticket_claim(claim_token)
                             ON DELETE SET NULL,
-    linear_issue_id       TEXT NOT NULL,
+    ticket_id       TEXT NOT NULL,
     asker_user_id         UUID NOT NULL,
     prompt                TEXT NOT NULL,
     options               JSONB,
@@ -140,14 +140,14 @@ CREATE TABLE IF NOT EXISTS agent_orchestrator.ticket_question (
     created_at            TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_ticket_question_issue
-    ON agent_orchestrator.ticket_question (linear_issue_id);
+    ON agent_orchestrator.ticket_question (ticket_id);
 CREATE INDEX IF NOT EXISTS idx_ticket_question_open
     ON agent_orchestrator.ticket_question (created_at)
     WHERE answered_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS agent_orchestrator.ticket_learning (
     id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    linear_issue_id   TEXT NOT NULL,
+    ticket_id   TEXT NOT NULL,
     agent_user_id     UUID NOT NULL,
     kind              TEXT NOT NULL,
     severity          TEXT NOT NULL DEFAULT 'info',
@@ -170,9 +170,56 @@ CREATE TABLE IF NOT EXISTS agent_orchestrator.ticket_learning (
 CREATE INDEX IF NOT EXISTS idx_ticket_learning_tsv
     ON agent_orchestrator.ticket_learning USING GIN (tsv);
 CREATE INDEX IF NOT EXISTS idx_ticket_learning_issue_recent
-    ON agent_orchestrator.ticket_learning (linear_issue_id, created_at DESC);
+    ON agent_orchestrator.ticket_learning (ticket_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ticket_learning_tags
     ON agent_orchestrator.ticket_learning USING GIN (tags);
+
+# Phase C: rename linear_issue_id → ticket_id when bootstrapping against
+# a DB that still has the pre-067 column name (CREATE IF NOT EXISTS is a no-op).
+DO $upgrade$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'agent_orchestrator'
+      AND table_name = 'ticket_claim'
+      AND column_name = 'linear_issue_id'
+  ) THEN
+    ALTER TABLE agent_orchestrator.ticket_claim RENAME COLUMN linear_issue_id TO ticket_id;
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'agent_orchestrator'
+      AND table_name = 'ticket_repos'
+      AND column_name = 'linear_issue_id'
+  ) THEN
+    ALTER TABLE agent_orchestrator.ticket_repos RENAME COLUMN linear_issue_id TO ticket_id;
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'agent_orchestrator'
+      AND table_name = 'ticket_progress'
+      AND column_name = 'linear_issue_id'
+  ) THEN
+    ALTER TABLE agent_orchestrator.ticket_progress RENAME COLUMN linear_issue_id TO ticket_id;
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'agent_orchestrator'
+      AND table_name = 'ticket_question'
+      AND column_name = 'linear_issue_id'
+  ) THEN
+    ALTER TABLE agent_orchestrator.ticket_question RENAME COLUMN linear_issue_id TO ticket_id;
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'agent_orchestrator'
+      AND table_name = 'ticket_learning'
+      AND column_name = 'linear_issue_id'
+  ) THEN
+    ALTER TABLE agent_orchestrator.ticket_learning RENAME COLUMN linear_issue_id TO ticket_id;
+  END IF;
+END
+$upgrade$;
 """
 
 

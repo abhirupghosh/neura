@@ -347,11 +347,11 @@ RESOURCE_FIELDS: dict[str, tuple[FieldDefinition, ...]] = {
             default=True,
         ),
         _field(
-            "linear_issue_id",
+            "ticket_id",
             "Linear Issue",
             "code_session",
             "relation",
-            "code_sessions.linear_issue_id",
+            "code_sessions.ticket_id",
             default=True,
         ),
         _field(

@@ -6,7 +6,14 @@ import {
   listProjectSessions,
   listProjectTasks,
 } from "../../api";
-import { getPR, getPRComments, listAllPRs, listPRs } from "../github";
+import {
+  getIssue,
+  getPR,
+  getPRComments,
+  listAllPRs,
+  listIssues,
+  listPRs,
+} from "../github";
 import {
   useTelemetryEventPayload,
   useTelemetryEvents,
@@ -87,6 +94,28 @@ describe("payload-efficient API route contracts", () => {
 
     expect(lastFetchUrl()).toBe(
       "/api/proxy/projects/proj-1/prs/42?repo=abhirupghosh%2Fneura",
+    );
+  });
+
+  it("pins project GitHub issue list calls to summary filtered pages", async () => {
+    await listIssues("proj-1", {
+      state: "open",
+      cursor: "cursor-iss",
+      limit: 50,
+      q: "auth",
+      view: "summary",
+    });
+
+    expect(lastFetchUrl()).toBe(
+      "/api/proxy/projects/proj-1/issues?state=open&cursor=cursor-iss&limit=50&q=auth&view=summary",
+    );
+  });
+
+  it("pins GitHub issue details to repo-disambiguated fetches", async () => {
+    await getIssue("proj-1", 7, { repo: "abhirupghosh/neura" });
+
+    expect(lastFetchUrl()).toBe(
+      "/api/proxy/projects/proj-1/issues/7?repo=abhirupghosh%2Fneura",
     );
   });
 

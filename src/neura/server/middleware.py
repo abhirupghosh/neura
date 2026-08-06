@@ -170,26 +170,24 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
 
 class HMACMiddleware(BaseHTTPMiddleware):
-    """Verify webhook signatures for GitHub and Linear.
+    """Verify webhook signatures for GitHub.
 
     Supports:
     - GitHub: ``X-Hub-Signature-256`` header (sha256 HMAC)
-    - Linear: ``Linear-Signature`` header (sha256 HMAC)
 
     If the relevant secret is empty/None, verification is skipped for that
-    provider (dev mode).
+    provider (dev mode). Linear webhooks were removed in Phase D.
     """
 
     def __init__(
         self,
         app,  # noqa: ANN001
         secret: str | None = None,
-        linear_secret: str | None = None,
         hookdeck_secret: str = "",
+        **_deprecated: object,
     ) -> None:
         super().__init__(app)
         self.github_secret = secret
-        self.linear_secret = linear_secret
         self.hookdeck_secret = hookdeck_secret
 
     async def _resolve_hookdeck_verified(self, request: Request) -> bool:
@@ -218,13 +216,10 @@ class HMACMiddleware(BaseHTTPMiddleware):
         """Return (secret, signature_header, use_sha256_prefix) for the webhook provider.
 
         GitHub uses the ``sha256=<hex>`` format in ``X-Hub-Signature-256``.
-        Linear sends the raw hex digest in ``Linear-Signature``.
         """
         path = request.url.path
         if path.startswith("/webhook/github"):
             return self.github_secret, request.headers.get("x-hub-signature-256"), True
-        if path.startswith("/webhook/linear"):
-            return self.linear_secret, request.headers.get("linear-signature"), False
         return None, None, False
 
     async def _get_db_github_app_secret(self, request: Request) -> str | None:
@@ -261,7 +256,7 @@ class HMACMiddleware(BaseHTTPMiddleware):
         secret, signature_header, use_prefix = self._get_signature_info(request)
 
         # DB-stored GitHub App secret wins over env-var bootstrap when the manifest
-        # flow has registered it. Linear has no DB fallback — env is the only source.
+        # flow has registered it.
         path = request.url.path
         if path.startswith("/webhook/github"):
             db_secret = await self._get_db_github_app_secret(request)
@@ -288,7 +283,7 @@ class HMACMiddleware(BaseHTTPMiddleware):
             hashlib.sha256,
         ).hexdigest()
 
-        # GitHub uses "sha256=<hex>" format; Linear sends raw hex.
+        # GitHub uses "sha256=<hex>" format.
         expected = f"sha256={hex_digest}" if use_prefix else hex_digest
 
         if not hmac.compare_digest(expected, signature_header):

@@ -793,106 +793,14 @@ class MeetingIntelligenceService:
         linear_label_ids: list[str] | None,
         description: str | None,
     ) -> dict[str, Any] | None:
-        resolved_team_id = linear_team_id or self._default_linear_team_id
-        if not resolved_team_id:
-            return None
-        token = await self._linear_access_token()
-        if not token:
-            return None
-
-        client_factory = self._linear_client_factory
-        if client_factory is None:
-            from neura.linear.client import LinearGraphQLClient
-
-            client = LinearGraphQLClient(token, authorization_scheme="raw")
-        else:
-            client = client_factory(token)
-        enter = getattr(client, "__aenter__", None)
-        if callable(enter):
-            async with client as linear_client:
-                result = await self._create_linear_issue_with_client(
-                    linear_client=linear_client,
-                    team_id=resolved_team_id,
-                    meeting=meeting,
-                    action=action,
-                    linear_project_id=linear_project_id,
-                    linear_label_ids=linear_label_ids,
-                    description=description,
-                )
-        else:
-            result = await self._create_linear_issue_with_client(
-                linear_client=client,
-                team_id=resolved_team_id,
-                meeting=meeting,
-                action=action,
-                linear_project_id=linear_project_id,
-                linear_label_ids=linear_label_ids,
-                description=description,
-            )
-
-        issue = result.get("issue") if isinstance(result, dict) else {}
-        issue = issue if isinstance(issue, dict) else {}
-        labels = issue.get("labels") if isinstance(issue.get("labels"), dict) else {}
-        label_nodes = labels.get("nodes") if isinstance(labels, dict) else []
-        state = issue.get("state") if isinstance(issue.get("state"), dict) else {}
-        draft_identifier = f"NEURA-DRAFT-{action['id']}"
-        return {
-            "id": str(issue.get("id") or f"linear-draft-{action['id']}"),
-            "identifier": str(issue.get("identifier") or draft_identifier),
-            "title": str(issue.get("title") or action["title"]),
-            "url": issue.get("url"),
-            "labels": [str(label.get("name")) for label in label_nodes if isinstance(label, dict)],
-            "state": str(state.get("name") or state.get("type") or "created"),
-        }
-
-    async def _create_linear_issue_with_client(
-        self,
-        *,
-        linear_client: Any,
-        team_id: str,
-        meeting: dict[str, Any],
-        action: dict[str, Any],
-        linear_project_id: str | None,
-        linear_label_ids: list[str] | None,
-        description: str | None,
-    ) -> dict[str, Any]:
-        label_ids = list(linear_label_ids or [])
-        if not label_ids:
-            resolved_label_id = await self._default_linear_label_id(
-                linear_client=linear_client,
-                team_id=team_id,
-            )
-            if resolved_label_id:
-                label_ids.append(resolved_label_id)
-
-        input_data: dict[str, Any] = {
-            "teamId": team_id,
-            "title": str(action["title"]),
-            "description": description or self._linear_issue_description(meeting, action),
-        }
-        if linear_project_id:
-            input_data["projectId"] = linear_project_id
-        if label_ids:
-            input_data["labelIds"] = label_ids
-        return await linear_client.create_issue(input_data)
-
-    async def _default_linear_label_id(self, *, linear_client: Any, team_id: str) -> str | None:
-        label_name = self._default_linear_label_name.strip().lower()
-        if not label_name:
-            return None
-        get_labels = getattr(linear_client, "get_labels", None)
-        if not callable(get_labels):
-            return None
-        labels = await get_labels(team_id)
-        for label in labels or []:
-            if not isinstance(label, dict):
-                continue
-            if str(label.get("name") or "").strip().lower() == label_name and label.get("id"):
-                return str(label["id"])
-        return None
+        """Linear writeback removed in Phase D — always return a local draft."""
+        _ = (meeting, linear_team_id, linear_project_id, linear_label_ids, description)
+        return self._local_linear_draft(action)
 
     def _linear_writeback_required(self, linear_team_id: str | None) -> bool:
-        return bool(linear_team_id or self._default_linear_team_id)
+        # Phase D: never require Linear writeback.
+        _ = linear_team_id
+        return False
 
     def _local_linear_draft(self, action: dict[str, Any]) -> dict[str, Any]:
         draft_identifier = f"NEURA-DRAFT-{action['id']}"
@@ -906,17 +814,8 @@ class MeetingIntelligenceService:
         }
 
     async def _linear_access_token(self) -> str | None:
-        """Return the org-wide Linear API key, or ``None`` when unset.
-
-        The DB-backed ``linear_oauth_config.workspace_api_key`` fallback
-        was retired alongside the per-user OAuth surface (see migration
-        ``046_drop_linear_oauth_surfaces``). Every Linear-bound meeting
-        action now authenticates with ``settings.LINEAR_API_KEY``.
-        """
-        from neura.config import get_settings
-
-        token = get_settings().LINEAR_API_KEY
-        return str(token) if token else None
+        """Linear API access removed in Phase D."""
+        return None
 
     @staticmethod
     def _linear_issue_description(meeting: dict[str, Any], action: dict[str, Any]) -> str:

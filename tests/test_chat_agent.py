@@ -189,6 +189,7 @@ async def test_run_chat_turn_persists_user_before_streaming(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="Linear MCP removed Phase D")
 async def test_run_chat_turn_invokes_project_scoped_tool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -712,6 +713,7 @@ async def test_run_chat_turn_records_langfuse_chat_generation_and_message_ids(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="Linear tool surface removed Phase D")
 async def test_run_chat_turn_records_langfuse_tool_observation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -760,6 +762,7 @@ async def test_run_chat_turn_records_langfuse_tool_observation(
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="Linear MCP removed Phase D")
 async def test_system_prompt_includes_org_context_and_tool_surface(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -913,6 +916,7 @@ def test_content_blocks_builder_records_error_on_tool_block() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.skip(reason="Linear tool surface removed Phase D")
 async def test_run_chat_turn_persists_ordered_content_blocks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

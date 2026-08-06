@@ -25,7 +25,6 @@ from neura.outlook.calendar_backfill import (
 from neura.projects.integrations import (
     NotionIntegrationConfig,
     list_github_integrations,
-    list_linear_integrations,
     parse_integration_config,
 )
 from neura.slack.ingestion import SlackAccessDiscoveryRunner
@@ -177,6 +176,8 @@ class SourceRefreshRequestProcessor:
         circleback_runner_cls: type[Any] | None = None,
         sources: tuple[str, ...] = (
             "github",
+            # Keep leasing Linear so queued manual-refresh rows drain as
+            # skipped no-ops after Phase D (no product Linear surface).
             "linear",
             "notion",
             "slack",
@@ -188,6 +189,8 @@ class SourceRefreshRequestProcessor:
         self._github_pr_repo = github_pr_repo
         self._github_comment_repo = github_comment_repo
         self._project_integration_repo = project_integration_repo
+        # Linear repos retained as constructor kwargs for back-compat with
+        # callers; the Linear sync path is a no-op after Phase D.
         self._linear_issue_repo = linear_issue_repo
         self._linear_state_repo = linear_state_repo
         self._linear_team_repo = linear_team_repo
@@ -374,49 +377,23 @@ class SourceRefreshRequestProcessor:
         }
 
     async def _process_linear_request(self, event: IngestEventRecord) -> dict[str, Any]:
-        scope = _linear_scope_from_event(event)
-        if self._linear_issue_repo is None or self._linear_state_repo is None:
-            raise SourceRefreshRequestError("Linear refresh repositories are not configured")
-
-        cfgs = await list_linear_integrations(self._project_integration_repo, scope.project_id)
-        if not cfgs:
-            raise SourceRefreshRequestError("no matching Linear project integration")
-        if len(cfgs) > scope.max_bindings:
-            raise SourceRefreshRequestError("manual Linear refresh scope exceeds max_bindings")
-        if any(not cfg.linear_project_id.strip() for cfg in cfgs):
-            raise SourceRefreshRequestError("manual Linear refresh requires linear_project_id")
-
-        sync_cls = self._linear_sync_cls
-        if sync_cls is None:
-            from neura.linear.sync import LinearSyncService
-
-            sync_cls = LinearSyncService
-
-        client = await self._linear_client_factory()
-        try:
-            sync = sync_cls(
-                issue_repo=self._linear_issue_repo,
-                state_repo=self._linear_state_repo,
-                team_repo=self._linear_team_repo,
-            )
-            synced_issues = await sync.sync_project(
-                project={"project_id": scope.project_id},
-                client=client,
-                bindings=[(cfg.linear_project_id, cfg.linear_team_id) for cfg in cfgs],
-                include_issue_descriptions=False,
-            )
-        finally:
-            close = getattr(client, "close", None)
-            if close is not None:
-                await close()
-
+        """Linear manual refresh is a no-op after Phase D (GitHub Issues cutover)."""
+        project_id = ""
+        request = event.payload.get("request") if isinstance(event.payload, dict) else None
+        if isinstance(request, dict):
+            project_id = str(request.get("project_id") or "").strip()
+        logger.info(
+            "source_refresh.linear_noop",
+            project_id=project_id or None,
+            reason="linear_product_surface_removed",
+        )
         return {
-            "status": "processed",
+            "status": "skipped",
             "source": "linear",
             "event_type": event.event_type,
-            "project_id": scope.project_id,
-            "requested_binding_count": len(cfgs),
-            "synced_issues": int(synced_issues or 0),
+            "project_id": project_id,
+            "reason": "linear_product_surface_removed",
+            "synced_issues": 0,
             "data_classification": "metadata_only",
             "issue_descriptions_persisted": False,
         }
@@ -585,13 +562,7 @@ async def _resolve_github_client_for_repo(owner_login: str) -> Any | None:
 
 
 async def _new_linear_client() -> Any:
-    from neura.config import get_settings
-    from neura.linear.client import LinearGraphQLClient
-
-    api_key = (get_settings().LINEAR_API_KEY or "").strip()
-    if not api_key:
-        raise SourceRefreshRequestError("Linear access is not configured")
-    return LinearGraphQLClient(api_key, authorization_scheme="raw")
+    raise SourceRefreshRequestError("Linear access is no longer supported; use GitHub Issues")
 
 
 async def _new_outlook_calendar_client() -> Any:

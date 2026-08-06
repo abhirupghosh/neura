@@ -128,8 +128,6 @@ def _project_row(**overrides: Any) -> dict:
         "project_slug": "my-project",
         "name": "My Project",
         "description": "",
-        "linear_project_id": "lp-1",
-        "linear_team_id": "lt-1",
         "workspace_root": "",
         "branch_name": "",
         "created_at": "2026-01-01T00:00:00",
@@ -143,12 +141,13 @@ def _integration_row(**overrides: Any) -> dict:
     defaults: dict[str, Any] = {
         "id": "int-1",
         "project_id": "p-1",
-        "integration_type": "linear",
+        "integration_type": "github",
         "config": json.dumps(
             {
-                "type": "linear",
-                "linear_project_id": "lp-1",
-                "linear_team_id": "lt-1",
+                "type": "github",
+                "repo_full_name": "owner/repo",
+                "repo_id": 42,
+                "default_branch": "main",
             }
         ),
         "created_at": "2026-01-01T00:00:00",
@@ -215,39 +214,6 @@ def _mock_linear_client_for_create(project_id: str = "lp-new") -> AsyncMock:
 
 
 class TestCreateProject:
-    def test_valid_creation_with_both_integrations(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
-        """Creating with linear + github returns 201."""
-        mock_linear = _mock_linear_client_for_create("lp-new")
-        mock_ctx.project_repo.get.return_value = _project_row(
-            project_id="p-new", linear_project_id="lp-new"
-        )
-        mock_ctx.project_integration_repo.get_by_project.return_value = [
-            _integration_row(project_id="p-new"),
-            _github_integration_row(project_id="p-new"),
-        ]
-
-        with patch(
-            "neura.server.api_projects._get_linear_client",
-            return_value=mock_linear,
-        ):
-            response = client.post(
-                "/api/projects/",
-                json={
-                    "project_slug": "new-proj",
-                    "linear_binding_mode": "create",
-                    "linear_team_id": "lt-1",
-                    "github_repo_full_name": "owner/repo",
-                    "github_repo_id": 42,
-                },
-            )
-
-        assert response.status_code == 201
-        data = response.json()
-        assert data["project_slug"] == "my-project"  # from mock get()
-        assert len(data["integrations"]) == 2
-
     def test_valid_creation_without_integrations(
         self, client: TestClient, mock_ctx: MockContext
     ) -> None:
@@ -285,22 +251,6 @@ class TestCreateProject:
         )
         assert response.status_code == 422
 
-    def test_missing_linear_team_id_returns_400(
-        self, client: TestClient, mock_ctx: MockContext
-    ) -> None:
-        """Missing linear_team_id returns 400 when Linear integration is requested."""
-        response = client.post(
-            "/api/projects/",
-            json={
-                "project_slug": "proj",
-                "linear_binding_mode": "create",
-                "linear_team_id": "",
-                "github_repo_full_name": "owner/repo",
-                "github_repo_id": 42,
-            },
-        )
-        assert response.status_code == 400
-
     def test_duplicate_slug_returns_409(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Duplicate project_slug returns 409."""
         mock_ctx.project_repo.get_by_slug.return_value = _project_row()
@@ -308,7 +258,6 @@ class TestCreateProject:
             "/api/projects/",
             json={
                 "project_slug": "my-project",
-                "linear_team_id": "lt-1",
                 "github_repo_full_name": "owner/repo",
                 "github_repo_id": 42,
             },
@@ -448,13 +397,13 @@ class TestListIntegrations:
         mock_ctx.project_repo.get.return_value = _project_row()
         mock_ctx.project_integration_repo.get_by_project.return_value = [
             _integration_row(),
-            _github_integration_row(),
+            _github_integration_row(id="int-2"),
         ]
         response = client.get("/api/projects/p-1/integrations")
         assert response.status_code == 200
         data = response.json()
         assert len(data) == 2
-        assert data[0]["integration_type"] == "linear"
+        assert data[0]["integration_type"] == "github"
         assert data[1]["integration_type"] == "github"
 
     def test_redacts_notion_token(self, client: TestClient, mock_ctx: MockContext) -> None:
@@ -500,22 +449,25 @@ class TestAddIntegration:
     def test_second_of_same_type_returns_201(
         self, client: TestClient, mock_ctx: MockContext
     ) -> None:
-        """Multi-binding (ADR 0026): adding a 2nd linear binding now succeeds."""
+        """Multi-binding (ADR 0026): adding a 2nd github binding succeeds."""
         mock_ctx.project_repo.get.return_value = _project_row()
-        # A linear binding already exists, but a second is allowed.
         mock_ctx.project_integration_repo.get_by_type.return_value = _integration_row()
-        mock_ctx.project_integration_repo.create.return_value = _integration_row(id="int-2")
+        mock_ctx.project_integration_repo.create.return_value = _integration_row(
+            id="int-2",
+            integration_type="github",
+            config={"type": "github", "repo_full_name": "owner/other", "repo_id": 99},
+        )
 
         response = client.post(
             "/api/projects/p-1/integrations",
             json={
-                "type": "linear",
-                "linear_project_id": "lp-2",
-                "linear_team_id": "lt-2",
+                "type": "github",
+                "repo_full_name": "owner/other",
+                "repo_id": 99,
             },
         )
         assert response.status_code == 201
-        assert response.json()["integration_type"] == "linear"
+        assert response.json()["integration_type"] == "github"
 
     def test_slack_binding_returns_201(self, client: TestClient, mock_ctx: MockContext) -> None:
         """A slack channel binding is accepted (new integration type)."""
@@ -614,13 +566,28 @@ class TestUpdateIntegration:
         assert config["default_branch"] == "develop"
 
     def test_immutable_field_returns_400(self, client: TestClient, mock_ctx: MockContext) -> None:
-        """Changing an immutable Linear field returns 400."""
+        """Malformed integration config merge returns 400."""
         mock_ctx.project_repo.get.return_value = _project_row()
-        mock_ctx.project_integration_repo.get_by_id.return_value = _integration_row()
+        # Notion workspace_id is immutable after bind.
+        mock_ctx.project_integration_repo.get_by_id.return_value = {
+            "id": "int-3",
+            "project_id": "p-1",
+            "integration_type": "notion",
+            "config": json.dumps(
+                {
+                    "type": "notion",
+                    "workspace_id": "ws-1",
+                    "workspace_name": "W",
+                }
+            ),
+            "notion_token_encrypted": "cipher",
+            "created_at": "2026-01-01T00:00:00",
+            "updated_at": "2026-01-01T00:00:00",
+        }
 
         response = client.patch(
-            "/api/projects/p-1/integrations/int-1",
-            json={"linear_team_id": "lt-999"},
+            "/api/projects/p-1/integrations/int-3",
+            json={"workspace_id": "ws-999"},
         )
         assert response.status_code == 400
 
@@ -728,23 +695,20 @@ class TestDeleteIntegration:
         """Deleting when other integrations of same type exist returns 204."""
         mock_ctx.project_repo.get.return_value = _project_row()
         mock_ctx.project_integration_repo.get_by_id.return_value = _integration_row()
-        # Two linear integrations exist, so deleting one is allowed
         mock_ctx.project_integration_repo.get_by_project.return_value = [
             _integration_row(id="int-1"),
-            _integration_row(id="int-extra", integration_type="linear"),
+            _github_integration_row(id="int-extra"),
         ]
         response = client.delete("/api/projects/p-1/integrations/int-1")
         assert response.status_code == 204
         mock_ctx.project_integration_repo.delete.assert_called_once_with("int-1")
 
-    def test_last_linear_now_deletes(self, client: TestClient, mock_ctx: MockContext) -> None:
-        """Multi-binding (ADR 0026): deleting the last linear binding is allowed."""
+    def test_last_github_binding_deletes(self, client: TestClient, mock_ctx: MockContext) -> None:
+        """Multi-binding (ADR 0026): deleting the last github binding is allowed."""
         mock_ctx.project_repo.get.return_value = _project_row()
         mock_ctx.project_integration_repo.get_by_id.return_value = _integration_row()
-        # Only one linear integration — no longer guarded.
         mock_ctx.project_integration_repo.get_by_project.return_value = [
             _integration_row(id="int-1"),
-            _github_integration_row(id="int-2"),
         ]
         response = client.delete("/api/projects/p-1/integrations/int-1")
         assert response.status_code == 204
@@ -1112,22 +1076,3 @@ class TestListProjectTasks:
         mock_ctx.project_repo.get.return_value = None
         response = client.get("/api/projects/nonexistent/tasks")
         assert response.status_code == 404
-
-
-class TestProjectsLinearClientAuth:
-    async def test_client_sends_api_key_without_bearer_prefix(self) -> None:
-        """Linear binding during project creation must send the personal API key
-        raw — ``Bearer <api_key>`` is rejected with INPUT_ERROR (regression guard
-        for the create-project 500 introduced in #225).
-        """
-        from neura.server.api_projects import _get_linear_client
-
-        with patch(
-            "neura.config.get_settings",
-            return_value=_make_settings(LINEAR_API_KEY="lin_api_test"),
-        ):
-            linear_client = await _get_linear_client(request=None)  # request unused
-        try:
-            assert linear_client._client.headers["Authorization"] == "lin_api_test"
-        finally:
-            await linear_client.close()

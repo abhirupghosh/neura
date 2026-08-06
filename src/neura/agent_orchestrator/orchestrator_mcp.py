@@ -9,7 +9,7 @@ Tool surface (9 tools)
 
 Writes (per-user bearer required):
 
-- ``claim_ticket(linear_issue_id, ttl_seconds=1800)`` — atomic
+- ``claim_ticket(ticket_id, ttl_seconds=1800)`` — atomic
   ``INSERT ... ON CONFLICT DO NOTHING`` against
   ``uq_ticket_claim_active`` (ADR-0017). Conflicts surface as
   ``error.code=claim:conflict`` with the existing claim's metadata.
@@ -18,21 +18,21 @@ Writes (per-user bearer required):
   (``claim:not_owner``).
 - ``heartbeat(claim_token)`` — touch ``last_heartbeat_at``. Released
   rows return ``claim:released`` so the agent can re-claim.
-- ``post_progress(claim_token?, linear_issue_id, summary, ...)`` —
+- ``post_progress(claim_token?, ticket_id, summary, ...)`` —
   append an audit row. NO Linear/Slack fan-out yet (lands in NEU-4).
-- ``record_ticket_learning(linear_issue_id, kind, body, ...)`` —
+- ``record_ticket_learning(ticket_id, kind, body, ...)`` —
   ticket-scoped memory; mirrors ``agent_workbench.record_learning``.
-- ``link_repo(linear_issue_id, repo_full_name)`` — idempotent
-  ``(linear_issue_id, repo_full_name)`` link insert.
+- ``link_repo(ticket_id, repo_full_name)`` — idempotent
+  ``(ticket_id, repo_full_name)`` link insert.
 
 Reads (shared OR per-user bearer):
 
-- ``get_ticket_context(linear_issue_id, ...)`` — one-shot bundle:
+- ``get_ticket_context(ticket_id, ...)`` — one-shot bundle:
   active claim, linked repos, recent progress, open-question count,
   recent learnings.
 - ``search_ticket_learnings(query?, ...)`` — full-text via
   ``ts_rank_cd`` when ``query`` is set, recency fallback otherwise.
-- ``list_repos(linear_issue_id)`` — every repo linked to a ticket.
+- ``list_repos(ticket_id)`` — every repo linked to a ticket.
 
 Auth
 ----
@@ -70,7 +70,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from pydantic import Field
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
-from neura.agent_orchestrator import linear_writer, question_waiter, slack_notifier
+from neura.agent_orchestrator import question_waiter, slack_notifier, ticket_writer
 from neura.agent_orchestrator.errors import (
     ClaimConflictError,
     ClaimReleasedError,
@@ -100,6 +100,7 @@ from neura.agent_orchestrator.repositories import (
     TicketQuestionRepository,
     TicketRepoRepository,
 )
+from neura.agent_orchestrator.ticket_id import resolve_ticket_id
 from neura.server.mcp_auth import (
     BearerAuthASGIMiddleware,
     MCPToolError,
@@ -117,6 +118,15 @@ from neura.server.mcp_auth import (
 AgentWorkbenchNotConfiguredError = AgentOrchestratorNotConfiguredError
 
 logger = structlog.get_logger(__name__)
+
+
+def _tool_ticket_id(
+    ticket_id: str | None = None,
+    linear_issue_id: str | None = None,
+) -> str:
+    """Resolve MCP tool ticket id, accepting legacy linear_issue_id."""
+    return resolve_ticket_id(ticket_id, linear_issue_id)
+
 
 _MOUNT_PATH = "/mcp/agent-orchestrator"
 _LOG_EVENT = "agent_orchestrator_mcp"
@@ -193,7 +203,7 @@ while the work is in flight.
 ## Lifecycle in one paragraph
 
 1. **Claim.** Before you write a single line of code, call
-   `claim_ticket(linear_issue_id, ttl_seconds=1800)`. The server runs an
+   `claim_ticket(ticket_id, ttl_seconds=1800)`. The server runs an
    atomic insert against the `uq_ticket_claim_active` partial index;
    exactly one agent wins. On success you get a `claim_token` UUID —
    this token is your identity for the rest of the ticket's lifecycle.
@@ -209,12 +219,12 @@ while the work is in flight.
    work and re-claim before resuming.
 3. **Progress.** Every time you complete a meaningful unit of work
    (phase commit, PR opened, test suite green, deploy verified), call
-   `post_progress(claim_token, linear_issue_id, summary, details?,
+   `post_progress(claim_token, ticket_id, summary, details?,
    evidence_refs?)`. NEU-4 will fan these out to Linear comments and a
    Slack DM to the assignee; today (NEU-3) the write only lands in the
    database, but the contract is fixed.
 4. **Memory.** Tickets often span multiple PRs. Use
-   `record_ticket_learning(linear_issue_id, kind, body, ...)` to attach
+   `record_ticket_learning(ticket_id, kind, body, ...)` to attach
    a learning (root_cause / pattern / surprise / gotcha / decision /
    reference) to the ticket — it survives PR boundaries and is
    discoverable via `search_ticket_learnings` from any subsequent agent
@@ -226,14 +236,14 @@ while the work is in flight.
 
 ## Repository linkage
 
-Use `link_repo(linear_issue_id, repo_full_name)` the first time you
+Use `link_repo(ticket_id, repo_full_name)` the first time you
 discover the repo you're touching. The kanban UI uses this to render
 the right per-repo evidence + PR-status pills. `list_repos` is read-only
 and shared-token-accessible.
 
 ## Reading the ticket's existing state
 
-`get_ticket_context(linear_issue_id)` returns a one-shot bundle —
+`get_ticket_context(ticket_id)` returns a one-shot bundle —
 active claim, every linked repo, the last 20 progress events, an
 open-question count, and the 5 most recent learnings. This is the right
 SessionStart payload for a follow-on agent session on the same ticket.
@@ -257,7 +267,7 @@ REQUIRED reading for every agent that calls the tool:
 
 ## Tools
 
-- `ask_user_question(linear_issue_id, prompt, claim_token?, options?,
+- `ask_user_question(ticket_id, prompt, claim_token?, options?,
   slack_user_email?)` — synchronous, indefinite-blocking. Posts a
   Slack Block Kit prompt (buttons when `options` is short, modal
   otherwise) to the Linear assignee (or `slack_user_email` override)
@@ -355,15 +365,13 @@ class FanoutDeps:
     process, silently disabling Slack DMs from ``ask_user_question``
     and Linear fan-out from ``post_progress`` / ``claim_ticket``.
 
-    Per-user Linear OAuth was retired in favour of the org-wide
-    ``LINEAR_API_KEY``; the Linear mirror reads the key straight from
-    settings inside :mod:`neura.agent_orchestrator.linear_writer`, so
-    this container only exposes the deps the Slack mirror still needs.
+    Ticket comment writeback is GitHub-only (Phase D); this container
+    exposes the deps the Slack mirror still needs.
     """
 
     slack_client: Any = None
-    linear_issue_repo: Any = None
     user_identity_link_repo: Any = None
+    github_issue_repo: Any = None
 
 
 _FANOUT_DEPS_OVERRIDE: FanoutDeps | None = None
@@ -405,44 +413,86 @@ def _get_fanout_deps() -> FanoutDeps:
         return FanoutDeps()
     return FanoutDeps(
         slack_client=getattr(ctx, "slack_client", None),
-        linear_issue_repo=getattr(ctx, "linear_issue_repo", None),
         user_identity_link_repo=getattr(ctx, "user_identity_link_repo", None),
+        github_issue_repo=getattr(ctx, "github_issue_repo", None),
     )
 
 
-async def _resolve_assignee_email(linear_issue_id: str) -> str | None:
-    """Resolve the Linear assignee's Neura-user email for Slack DM.
+def _first_github_assignee_login(issue: dict[str, Any]) -> str | None:
+    """Extract the first assignee login from a cached github_issues row."""
+    raw = issue.get("assignees_json")
+    assignees: list[Any]
+    if isinstance(raw, str):
+        import json
 
-    The ``linear_issues`` cache exposes ``assignee_id`` (a Linear user
-    UUID) but not an email. Per-user Linear OAuth was retired in favour
-    of the org-wide ``LINEAR_API_KEY`` (see migration
-    ``046_drop_linear_oauth_surfaces``), so we no longer have the
-    ``user_linear_tokens`` join column to walk back to a Neura user.
-    We now consult ``user_identity_links`` rows tagged
-    ``provider='linear'`` — populated by the upcoming Linear identity
-    link flow (project 014, Phase 4a). Returns ``None`` (and lets the
-    caller collapse to ``mirror_status='skipped'``) when any link in
-    the chain is missing.
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        assignees = parsed if isinstance(parsed, list) else []
+    elif isinstance(raw, list):
+        assignees = raw
+    else:
+        assignees = []
+    for entry in assignees:
+        if isinstance(entry, dict):
+            login = str(entry.get("login") or "").strip()
+            if login:
+                return login
+        elif isinstance(entry, str) and entry.strip():
+            return entry.strip()
+    return None
+
+
+async def _resolve_assignee_email(ticket_id: str) -> str | None:
+    """Resolve a ticket assignee's Neura-user email for Slack DM.
+
+    GitHub path: parse ``owner/repo#number``, load the issue from the
+    ``github_issues`` cache, take the first assignee login, then join
+    ``user_identity_links`` (``provider='github'``) → ``users.email``.
+
+    Returns ``None`` (caller collapses to ``mirror_status='skipped'``)
+    when the ticket is non-GitHub shaped, cache/identity is missing, or
+    the user has not linked their GitHub identity.
     """
+    from neura.agent_orchestrator.ticket_id import parse_github_ticket_id
+
+    gh_ref = parse_github_ticket_id(ticket_id)
+    if gh_ref is None:
+        return None
+
     deps = _get_fanout_deps()
-    issue_repo = deps.linear_issue_repo
+    issue_repo = deps.github_issue_repo
     if issue_repo is None:
         return None
+
     try:
-        issue = await issue_repo.get(linear_issue_id)
+        get_by_repo = getattr(issue_repo, "get_by_repo_number", None)
+        if callable(get_by_repo):
+            issue = await get_by_repo(gh_ref.repo_full_name, gh_ref.number)
+        else:
+            issue = await issue_repo.get(
+                None,
+                gh_ref.number,
+                repo_full_name=gh_ref.repo_full_name,
+            )
     except Exception as exc:  # noqa: BLE001
         logger.warning(
             "orchestrator_mcp.assignee_lookup_failed",
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             error=f"{type(exc).__name__}: {exc}",
         )
         return None
     if not issue:
         return None
-    assignee_linear_id = issue.get("assignee_id")
-    if not assignee_linear_id:
+
+    login = _first_github_assignee_login(issue)
+    if not login:
         return None
+
     try:
+        from neura.agent_orchestrator.pool import get_pool
+
         pool = await get_pool()
     except Exception:  # noqa: BLE001
         return None
@@ -450,10 +500,10 @@ async def _resolve_assignee_email(linear_issue_id: str) -> str | None:
         row = await conn.fetchrow(
             "SELECT u.email FROM users u "
             "JOIN user_identity_links l ON l.user_id::text = u.id::text "
-            "WHERE l.provider = 'linear' AND l.external_id = $1 "
+            "WHERE l.provider = 'github' AND lower(l.external_id) = lower($1) "
             "  AND u.is_active = TRUE "
             "LIMIT 1",
-            str(assignee_linear_id),
+            login,
         )
     if row is None:
         return None
@@ -464,7 +514,7 @@ async def _resolve_assignee_email(linear_issue_id: str) -> str | None:
 async def _fanout_progress(
     *,
     progress_id: str,
-    linear_issue_id: str,
+    ticket_id: str,
     user_id: str,
     claim_token: str | None,
     summary: str,
@@ -492,21 +542,21 @@ async def _fanout_progress(
         return
     progress_repo = TicketProgressRepository(pool)
 
-    linear_body = linear_writer.format_progress_comment_body(
+    linear_body = ticket_writer.format_progress_comment_body(
         summary=summary,
         details=details,
         evidence_refs=evidence_refs,
         claim_token=claim_token,
     )
-    assignee_email = await _resolve_assignee_email(linear_issue_id)
+    assignee_email = await _resolve_assignee_email(ticket_id)
 
-    linear_coro = linear_writer.post_claim_comment(
-        linear_issue_id=linear_issue_id,
+    linear_coro = ticket_writer.post_ticket_comment(
+        ticket_id=ticket_id,
         user_id=user_id,
         body_md=linear_body,
     )
     slack_coro = slack_notifier.post_progress_dm(
-        linear_issue_id=linear_issue_id,
+        ticket_id=ticket_id,
         assignee_email=assignee_email or "",
         summary=summary,
         details=details,
@@ -523,7 +573,7 @@ async def _fanout_progress(
     # via the non-raising contract.
     linear_comment_id: str | None = None
     mirrored_to_linear = False
-    if isinstance(linear_res, linear_writer.CommentResult):
+    if isinstance(linear_res, ticket_writer.CommentResult):
         mirrored_to_linear = linear_res.status == "ok"
         linear_comment_id = linear_res.comment_id
     elif isinstance(linear_res, BaseException):
@@ -566,7 +616,7 @@ async def _fanout_progress(
 
 async def _fanout_claim(
     *,
-    linear_issue_id: str,
+    ticket_id: str,
     user_id: str,
     claim_token: str,
     ttl_seconds: int,
@@ -580,21 +630,21 @@ async def _fanout_claim(
     mirror columns (claims are short-lived and re-comment-able).
     """
     deps = _get_fanout_deps()
-    linear_body = linear_writer.format_claim_comment_body(
+    linear_body = ticket_writer.format_claim_comment_body(
         claim_token=claim_token,
         claimed_by_user=user_id,
         ttl_seconds=ttl_seconds,
         agent_label=agent_label,
     )
-    assignee_email = await _resolve_assignee_email(linear_issue_id)
+    assignee_email = await _resolve_assignee_email(ticket_id)
     await asyncio.gather(
-        linear_writer.post_claim_comment(
-            linear_issue_id=linear_issue_id,
+        ticket_writer.post_ticket_comment(
+            ticket_id=ticket_id,
             user_id=user_id,
             body_md=linear_body,
         ),
         slack_notifier.post_claim_dm(
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             assignee_email=assignee_email or "",
             ttl_seconds=ttl_seconds,
             agent_label=agent_label,
@@ -606,23 +656,23 @@ async def _fanout_claim(
 
 async def _fanout_release(
     *,
-    linear_issue_id: str,
+    ticket_id: str,
     user_id: str,
     claim_token: str,
     reason: str,
 ) -> None:
     """Background fan-out for ``release_ticket``."""
     deps = _get_fanout_deps()
-    linear_body = linear_writer.format_release_comment_body(claim_token=claim_token, reason=reason)
-    assignee_email = await _resolve_assignee_email(linear_issue_id)
+    linear_body = ticket_writer.format_release_comment_body(claim_token=claim_token, reason=reason)
+    assignee_email = await _resolve_assignee_email(ticket_id)
     await asyncio.gather(
-        linear_writer.post_claim_comment(
-            linear_issue_id=linear_issue_id,
+        ticket_writer.post_ticket_comment(
+            ticket_id=ticket_id,
             user_id=user_id,
             body_md=linear_body,
         ),
         slack_notifier.post_release_dm(
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             assignee_email=assignee_email or "",
             reason=reason,
             slack_client=deps.slack_client,
@@ -710,15 +760,17 @@ def _build_mcp() -> FastMCP:
     )
     @_tool("claim_ticket")
     async def claim_ticket(
-        linear_issue_id: str,
+        ticket_id: str | None = None,
         ttl_seconds: TTLInt = 1800,
+        linear_issue_id: str | None = None,
     ) -> dict[str, Any]:
         await _check_pool_breaker()
+        ticket_id = _tool_ticket_id(ticket_id, linear_issue_id)
         ctx = authorize_write_or_raise()
         repo = TicketClaimRepository(await get_pool())
         try:
             claim = await repo.claim(
-                linear_issue_id=linear_issue_id,
+                ticket_id=ticket_id,
                 claimed_by_user_id=str(ctx["user_id"]),
                 ttl_seconds=ttl_seconds,
             )
@@ -727,7 +779,7 @@ def _build_mcp() -> FastMCP:
                 category="client",
                 code="claim:conflict",
                 message=(
-                    f"Ticket {linear_issue_id!r} is already claimed by "
+                    f"Ticket {ticket_id!r} is already claimed by "
                     f"user {exc.claimed_by_user_id} since "
                     f"{exc.claimed_at.isoformat()}."
                 ),
@@ -740,24 +792,23 @@ def _build_mcp() -> FastMCP:
                     }
                 },
             ) from exc
-        # NEU-4: schedule Linear + Slack fan-out fire-and-forget. The
-        # background task captures its own exceptions; we never let a
-        # mirror failure block the tool response.
+        # NEU-4: schedule ticket comment + Slack fan-out fire-and-forget.
         _schedule_fanout(
             _fanout_claim(
-                linear_issue_id=claim.linear_issue_id,
+                ticket_id=claim.ticket_id,
                 user_id=str(ctx["user_id"]),
                 claim_token=claim.claim_token,
                 ttl_seconds=claim.claim_ttl_seconds,
             ),
             log_key="fanout_claim",
-            linear_issue_id=claim.linear_issue_id,
+            ticket_id=claim.ticket_id,
         )
         return {
             "claim_token": claim.claim_token,
             "claimed_at": claim.claimed_at.isoformat(),
             "expires_in_seconds": claim.claim_ttl_seconds,
-            "linear_issue_id": claim.linear_issue_id,
+            "ticket_id": claim.ticket_id,
+            "linear_issue_id": claim.ticket_id,  # Phase C compat alias
         }
 
     # ------------------------------------------------------------------
@@ -814,13 +865,13 @@ def _build_mcp() -> FastMCP:
         # mirror failures must not block the tool response.
         _schedule_fanout(
             _fanout_release(
-                linear_issue_id=released.linear_issue_id,
+                ticket_id=released.ticket_id,
                 user_id=str(ctx["user_id"]),
                 claim_token=released.claim_token,
                 reason=str(released.released_reason or reason),
             ),
             log_key="fanout_release",
-            linear_issue_id=released.linear_issue_id,
+            ticket_id=released.ticket_id,
         )
         return {
             "released_at": released.released_at.isoformat() if released.released_at else None,
@@ -902,7 +953,7 @@ def _build_mcp() -> FastMCP:
     )
     @_tool("post_progress")
     async def post_progress(
-        linear_issue_id: str,
+        ticket_id: str,
         summary: str,
         claim_token: str | None = None,
         details: str | None = None,
@@ -923,7 +974,7 @@ def _build_mcp() -> FastMCP:
         if claim_token is not None:
             async with pool.acquire() as conn:
                 row = await conn.fetchrow(
-                    "SELECT linear_issue_id, claimed_by_user_id, released_at "
+                    "SELECT ticket_id, claimed_by_user_id, released_at "
                     "FROM agent_orchestrator.ticket_claim "
                     "WHERE claim_token = $1::uuid",
                     claim_token,
@@ -934,11 +985,11 @@ def _build_mcp() -> FastMCP:
                     code="claim:not_found",
                     message=f"No claim with token={claim_token}.",
                 )
-            if row["linear_issue_id"] != linear_issue_id:
+            if row["ticket_id"] != ticket_id:
                 raise MCPToolError(
                     category="client",
                     code="claim:issue_mismatch",
-                    message=("claim_token does not match the supplied linear_issue_id."),
+                    message=("claim_token does not match the supplied ticket_id."),
                 )
             if row["released_at"] is not None:
                 raise MCPToolError(
@@ -959,21 +1010,18 @@ def _build_mcp() -> FastMCP:
 
         repo = TicketProgressRepository(pool)
         progress = await repo.append(
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             agent_user_id=str(ctx["user_id"]),
             summary=summary,
             claim_token=claim_token,
             details=details,
             evidence_refs=evidence_refs,
         )
-        # NEU-4: fan-out the new progress row to Linear + Slack. The
-        # coroutine writes back ``mirrored_to_linear`` /
-        # ``mirrored_to_slack`` / ``linear_comment_id`` / ``slack_thread_ts``
-        # once both arms settle.
+        # NEU-4: fan-out the new progress row to ticket comment + Slack.
         _schedule_fanout(
             _fanout_progress(
                 progress_id=progress.id,
-                linear_issue_id=linear_issue_id,
+                ticket_id=ticket_id,
                 user_id=str(ctx["user_id"]),
                 claim_token=claim_token,
                 summary=summary,
@@ -982,7 +1030,7 @@ def _build_mcp() -> FastMCP:
             ),
             log_key="fanout_progress",
             progress_id=progress.id,
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
         )
         return {
             "progress_id": progress.id,
@@ -1006,11 +1054,13 @@ def _build_mcp() -> FastMCP:
     )
     @_tool("get_ticket_context")
     async def get_ticket_context(
-        linear_issue_id: str,
+        ticket_id: str | None = None,
         include_progress_limit: ProgressLimitInt = _DEFAULT_PROGRESS_LIMIT,
         include_learnings: bool = True,
+        linear_issue_id: str | None = None,
     ) -> dict[str, Any]:
         await _check_pool_breaker()
+        ticket_id = _tool_ticket_id(ticket_id, linear_issue_id)
         pool = await get_pool()
         claim_repo = TicketClaimRepository(pool)
         repo_repo = TicketRepoRepository(pool)
@@ -1018,20 +1068,21 @@ def _build_mcp() -> FastMCP:
         question_repo = TicketQuestionRepository(pool)
         learning_repo = TicketLearningRepository(pool)
 
-        claim = await claim_repo.get_active_for_issue(linear_issue_id)
-        repos = await repo_repo.list_repos(linear_issue_id)
-        progress = await progress_repo.list_for_issue(linear_issue_id, limit=include_progress_limit)
-        open_questions = await question_repo.list_open_for_issue(linear_issue_id)
+        claim = await claim_repo.get_active_for_issue(ticket_id)
+        repos = await repo_repo.list_repos(ticket_id)
+        progress = await progress_repo.list_for_issue(ticket_id, limit=include_progress_limit)
+        open_questions = await question_repo.list_open_for_issue(ticket_id)
         recent_learnings: list[TicketLearning] = []
         if include_learnings:
             recent_learnings, _ = await learning_repo.search(
-                linear_issue_id=linear_issue_id,
+                ticket_id=ticket_id,
                 limit=_DEFAULT_RECENT_LEARNINGS,
                 offset=0,
             )
 
         return {
-            "linear_issue_id": linear_issue_id,
+            "ticket_id": ticket_id,
+            "linear_issue_id": ticket_id,  # Phase C compat alias
             "claim": claim.model_dump(mode="json") if claim else None,
             "repos": [_repo_dump(r) for r in repos],
             "recent_progress": [_progress_dump(p) for p in progress],
@@ -1056,14 +1107,16 @@ def _build_mcp() -> FastMCP:
     )
     @_tool("record_ticket_learning")
     async def record_ticket_learning(
-        linear_issue_id: str,
         kind: LearningKind,
         body: str,
+        ticket_id: str | None = None,
         title: str | None = None,
         severity: LearningSeverity = "info",
         tags: list[str] | None = None,
+        linear_issue_id: str | None = None,
     ) -> dict[str, Any]:
         await _check_pool_breaker()
+        ticket_id = _tool_ticket_id(ticket_id, linear_issue_id)
         ctx = authorize_write_or_raise()
         if not body.strip():
             raise MCPToolError(
@@ -1073,7 +1126,7 @@ def _build_mcp() -> FastMCP:
             )
         repo = TicketLearningRepository(await get_pool())
         learning = await repo.record(
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             agent_user_id=str(ctx["user_id"]),
             kind=kind,
             body=body,
@@ -1098,7 +1151,7 @@ def _build_mcp() -> FastMCP:
             "are ranked by Postgres ``ts_rank_cd`` and the response "
             "carries ``ranked_by='ts_rank'``. Without a query the "
             "response is a recency scan with ``ranked_by='recency'``. "
-            "Filters compose: ``linear_issue_id`` / ``tags_any`` / "
+            "Filters compose: ``ticket_id`` / ``tags_any`` / "
             "``tags_all``."
         ),
         annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
@@ -1106,16 +1159,18 @@ def _build_mcp() -> FastMCP:
     @_tool("search_ticket_learnings")
     async def search_ticket_learnings(
         query: str | None = None,
+        ticket_id: str | None = None,
         linear_issue_id: str | None = None,
         tags_any: list[str] | None = None,
         tags_all: list[str] | None = None,
         limit: SearchLimitInt = 20,
     ) -> dict[str, Any]:
         await _check_pool_breaker()
+        tid = resolve_ticket_id(ticket_id, linear_issue_id, required=False)
         repo = TicketLearningRepository(await get_pool())
         items, ranked_by = await repo.search(
             query=query,
-            linear_issue_id=linear_issue_id,
+            ticket_id=tid,
             tags_any=tags_any,
             tags_all=tags_all,
             limit=limit,
@@ -1134,7 +1189,7 @@ def _build_mcp() -> FastMCP:
         name="link_repo",
         description=(
             _deprecated("link") + "Idempotently link a repository to a Linear ticket. "
-            "Re-running with the same ``(linear_issue_id, "
+            "Re-running with the same ``(ticket_id, "
             "repo_full_name)`` is a no-op and returns the existing row's "
             "``added_at``."
         ),
@@ -1142,10 +1197,12 @@ def _build_mcp() -> FastMCP:
     )
     @_tool("link_repo")
     async def link_repo(
-        linear_issue_id: str,
         repo_full_name: str,
+        ticket_id: str | None = None,
+        linear_issue_id: str | None = None,
     ) -> dict[str, Any]:
         await _check_pool_breaker()
+        ticket_id = _tool_ticket_id(ticket_id, linear_issue_id)
         ctx = authorize_write_or_raise()
         if "/" not in repo_full_name:
             raise MCPToolError(
@@ -1155,13 +1212,14 @@ def _build_mcp() -> FastMCP:
             )
         repo = TicketRepoRepository(await get_pool())
         link = await repo.add_repo(
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             repo_full_name=repo_full_name,
             added_by_user_id=str(ctx["user_id"]),
         )
         return {
             "linked_at": link.added_at.isoformat(),
-            "linear_issue_id": link.linear_issue_id,
+            "ticket_id": link.ticket_id,
+            "linear_issue_id": link.ticket_id,
             "repo_full_name": link.repo_full_name,
         }
 
@@ -1178,10 +1236,14 @@ def _build_mcp() -> FastMCP:
         annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
     )
     @_tool("list_repos")
-    async def list_repos(linear_issue_id: str) -> dict[str, Any]:
+    async def list_repos(
+        ticket_id: str | None = None,
+        linear_issue_id: str | None = None,
+    ) -> dict[str, Any]:
         await _check_pool_breaker()
+        ticket_id = _tool_ticket_id(ticket_id, linear_issue_id)
         repo = TicketRepoRepository(await get_pool())
-        rows = await repo.list_repos(linear_issue_id)
+        rows = await repo.list_repos(ticket_id)
         return {"repos": [_repo_dump(r) for r in rows]}
 
     # ------------------------------------------------------------------
@@ -1205,14 +1267,16 @@ def _build_mcp() -> FastMCP:
     )
     @_tool("ask_user_question")
     async def ask_user_question(  # type: ignore[no-untyped-def]
-        linear_issue_id: str,
         prompt: str,
+        ticket_id: str | None = None,
         ctx: Context | None = None,
         claim_token: str | None = None,
         options: list[str] | None = None,
         slack_user_email: str | None = None,
+        linear_issue_id: str | None = None,
     ) -> dict[str, Any]:
         await _check_pool_breaker()
+        ticket_id = _tool_ticket_id(ticket_id, linear_issue_id)
         auth_ctx = authorize_write_or_raise()
         if not prompt.strip():
             raise MCPToolError(
@@ -1227,14 +1291,14 @@ def _build_mcp() -> FastMCP:
         await repo.create(
             question_id=question_id,
             claim_token=claim_token,
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             asker_user_id=str(auth_ctx["user_id"]),
             prompt=prompt,
             options=list(options) if options else None,
         )
 
         # Resolve the recipient email.
-        recipient_email = slack_user_email or await _resolve_assignee_email(linear_issue_id)
+        recipient_email = slack_user_email or await _resolve_assignee_email(ticket_id)
 
         # Post the Slack prompt (best-effort — failure does not break
         # the blocking contract; the human can still answer via the
@@ -1246,7 +1310,7 @@ def _build_mcp() -> FastMCP:
                 slack_message_ts = await _post_question_to_slack(
                     slack_client=deps.slack_client,
                     assignee_email=recipient_email,
-                    linear_issue_id=linear_issue_id,
+                    ticket_id=ticket_id,
                     question_id=question_id,
                     prompt=prompt,
                     options=options,
@@ -1266,7 +1330,7 @@ def _build_mcp() -> FastMCP:
                 "orchestrator_mcp.ask_user_question_slack_skipped",
                 reason=reason,
                 question_id=question_id,
-                linear_issue_id=linear_issue_id,
+                ticket_id=ticket_id,
                 email=recipient_email,
             )
         if slack_message_ts:
@@ -1426,7 +1490,7 @@ async def _post_question_to_slack(
     *,
     slack_client: Any,
     assignee_email: str,
-    linear_issue_id: str,
+    ticket_id: str,
     question_id: str,
     prompt: str,
     options: list[str] | None,
@@ -1444,7 +1508,7 @@ async def _post_question_to_slack(
             "orchestrator_mcp.ask_user_question_slack_skipped",
             reason="lookup_user_by_email_returned_none",
             question_id=question_id,
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             email=assignee_email,
         )
         return None
@@ -1454,7 +1518,7 @@ async def _post_question_to_slack(
             "orchestrator_mcp.ask_user_question_slack_skipped",
             reason="open_dm_returned_none",
             question_id=question_id,
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             email=assignee_email,
             slack_user_id=user_id,
         )
@@ -1462,7 +1526,7 @@ async def _post_question_to_slack(
     blocks = _question_blocks(question_id=question_id, prompt=prompt, options=options)
     resp = await slack_client.post_blocks(
         channel=channel,
-        text=f"Question on {linear_issue_id}: {prompt[:200]}",
+        text=f"Question on {ticket_id}: {prompt[:200]}",
         blocks=blocks,
         thread_ts=None,
     )
@@ -1474,7 +1538,7 @@ async def _post_question_to_slack(
             "orchestrator_mcp.ask_user_question_slack_skipped",
             reason="post_blocks_response_missing_ts",
             question_id=question_id,
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             email=assignee_email,
             slack_user_id=user_id,
             channel=channel,
@@ -1485,7 +1549,7 @@ async def _post_question_to_slack(
         "orchestrator_mcp.ask_user_question_slack_skipped",
         reason="post_blocks_returned_non_dict",
         question_id=question_id,
-        linear_issue_id=linear_issue_id,
+        ticket_id=ticket_id,
         email=assignee_email,
         slack_user_id=user_id,
         channel=channel,

@@ -5146,8 +5146,6 @@ def test_knowledge_status_reports_source_coverage_disabled_without_queue_or_poll
     for name in (
         "GITHUB_APP_ID",
         "GITHUB_APP_WEBHOOK_SECRET",
-        "LINEAR_API_KEY",
-        "LINEAR_WEBHOOK_SECRET",
         "LINEAR_OAUTH_CLIENT_ID",
         "NOTION_TOKEN",
         "SLACK_BOT_TOKEN",
@@ -5184,8 +5182,6 @@ def test_knowledge_status_does_not_mark_unconfigured_sources_ready_from_queue(
         "GITHUB_APP_ID",
         "GITHUB_APP_PRIVATE_KEY",
         "GITHUB_APP_WEBHOOK_SECRET",
-        "LINEAR_API_KEY",
-        "LINEAR_WEBHOOK_SECRET",
         "LINEAR_OAUTH_CLIENT_ID",
         "NOTION_TOKEN",
         "SLACK_BOT_TOKEN",

@@ -119,34 +119,32 @@ class TestNotionScope:
 
 
 class TestLinearScope:
-    def test_in_scope_project_allowed(self, gate: ProjectToolGate) -> None:
-        result = gate.check("list_issues", {"project": "lin-proj-456"})
-        assert result.allowed is True
+    """Phase D: Linear tools are hard-denied (GitHub Issues is the tracker)."""
 
-    def test_cross_project_denied(self, gate: ProjectToolGate) -> None:
+    def test_list_issues_denied(self, gate: ProjectToolGate) -> None:
+        result = gate.check("list_issues", {"project": "lin-proj-456"})
+        assert result.allowed is False
+        assert "Linear" in result.reason or "GitHub" in result.reason
+
+    def test_cross_project_still_denied(self, gate: ProjectToolGate) -> None:
         result = gate.check("list_issues", {"project": "lin-proj-OTHER"})
         assert result.allowed is False
-        assert "Cross-project" in result.reason
 
-    def test_no_project_id_allowed(self, gate: ProjectToolGate) -> None:
+    def test_get_issue_denied(self, gate: ProjectToolGate) -> None:
         result = gate.check("get_issue", {"id": "issue-1"})
-        assert result.allowed is True
-
-    def test_project_id_key_checked(self, gate: ProjectToolGate) -> None:
-        result = gate.check("save_issue", {"projectId": "lin-proj-456"})
-        assert result.allowed is True
-
-    def test_project_id_cross_project_denied(self, gate: ProjectToolGate) -> None:
-        result = gate.check("save_issue", {"projectId": "lin-proj-WRONG"})
         assert result.allowed is False
 
-    def test_save_project_in_scope(self, gate: ProjectToolGate) -> None:
-        result = gate.check("save_project", {"project": "lin-proj-456"})
-        assert result.allowed is True
+    def test_save_issue_denied(self, gate: ProjectToolGate) -> None:
+        result = gate.check("save_issue", {"projectId": "lin-proj-456"})
+        assert result.allowed is False
 
-    def test_create_comment_no_project(self, gate: ProjectToolGate) -> None:
+    def test_save_project_denied(self, gate: ProjectToolGate) -> None:
+        result = gate.check("save_project", {"project": "lin-proj-456"})
+        assert result.allowed is False
+
+    def test_create_comment_denied(self, gate: ProjectToolGate) -> None:
         result = gate.check("create_comment", {"body": "hello"})
-        assert result.allowed is True
+        assert result.allowed is False
 
 
 # ------------------------------------------------------------------
@@ -322,7 +320,7 @@ class TestGatedToolExecutor:
         result = await gated.execute("list_issues", {"project": "wrong-project"})
         assert result.error is not None
         assert "Scope violation" in result.error
-        assert "Cross-project" in result.error
+        assert "Linear" in result.error or "GitHub" in result.error
         mock_executor.execute.assert_not_called()
 
     @pytest.mark.asyncio

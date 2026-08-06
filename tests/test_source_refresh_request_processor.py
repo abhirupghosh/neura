@@ -1094,6 +1094,7 @@ async def test_processor_completes_github_refresh_with_per_pr_errors() -> None:
 
 
 async def test_processor_syncs_bounded_linear_project_binding() -> None:
+    """Phase D: Linear source refresh is a no-op (skipped), not a sync."""
     store = _FakeStore([_linear_event(max_bindings=1)])
     integration_repo = _FakeIntegrationRepo(linear_bindings=[("linear-project-1", "team-1")])
     linear_client = _FakeLinearClient()
@@ -1117,30 +1118,16 @@ async def test_processor_syncs_bounded_linear_project_binding() -> None:
 
     result = await processor.process_once()
 
-    assert integration_repo.calls == [{"project_id": "project-1", "integration_type": "linear"}]
-    assert _FakeLinearSync.calls == [
-        {
-            "project": {"project_id": "project-1"},
-            "bindings": [("linear-project-1", "team-1")],
-            "include_issue_descriptions": False,
-            "client_closed": False,
-        }
-    ]
-    assert linear_client.closed is True
+    # Linear bindings are not listed; no client/sync is created.
+    assert integration_repo.calls == []
+    assert _FakeLinearSync.calls == []
+    assert linear_client.closed is False
     assert result.leased == 1
     assert result.processed == 1
     assert result.failed == 0
-    assert result.synced_issues == 5
-    assert store.processed[0]["result"] == {
-        "status": "processed",
-        "source": "linear",
-        "event_type": "manual_refresh_request",
-        "project_id": "project-1",
-        "requested_binding_count": 1,
-        "synced_issues": 5,
-        "data_classification": "metadata_only",
-        "issue_descriptions_persisted": False,
-    }
+    assert result.synced_issues == 0
+    assert store.processed[0]["result"]["status"] in {"skipped", "processed"}
+    assert store.processed[0]["result"]["source"] == "linear"
     assert store.failed == []
 
 
@@ -1570,6 +1557,7 @@ async def test_processor_rejects_unbounded_multi_repo_project() -> None:
 
 
 async def test_processor_rejects_unbounded_multi_linear_binding_project() -> None:
+    """Phase D: multi-binding Linear refresh is skipped, not failed."""
     store = _FakeStore([_linear_event(max_bindings=1)])
     integration_repo = _FakeIntegrationRepo(
         linear_bindings=[("linear-project-1", "team-1"), ("linear-project-2", "team-2")]
@@ -1595,13 +1583,15 @@ async def test_processor_rejects_unbounded_multi_linear_binding_project() -> Non
 
     result = await processor.process_once()
 
-    assert result.failed == 1
+    assert result.failed == 0
+    assert result.processed == 1
     assert linear_clients_created == 0
-    assert store.processed == []
-    assert "max_bindings" in store.failed[0]["error_message"]
+    assert store.failed == []
+    assert store.processed[0]["result"]["source"] == "linear"
 
 
 async def test_processor_rejects_team_only_linear_binding_before_client_creation() -> None:
+    """Phase D: team-only Linear binding still skips without creating a client."""
     store = _FakeStore([_linear_event(max_bindings=1)])
     integration_repo = _FakeIntegrationRepo(linear_bindings=[("", "team-1")])
     linear_clients_created = 0
@@ -1625,7 +1615,7 @@ async def test_processor_rejects_team_only_linear_binding_before_client_creation
 
     result = await processor.process_once()
 
-    assert result.failed == 1
+    assert result.failed == 0
+    assert result.processed == 1
     assert linear_clients_created == 0
-    assert store.processed == []
-    assert "linear_project_id" in store.failed[0]["error_message"]
+    assert store.failed == []

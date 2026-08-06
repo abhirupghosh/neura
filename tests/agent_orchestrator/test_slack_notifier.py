@@ -57,7 +57,7 @@ def _make_progress_repo(recent: TicketProgress | None) -> Any:
 class TestProgressDM:
     async def test_no_slack_client_skips(self) -> None:
         result = await post_progress_dm(
-            linear_issue_id="NEU-1",
+            ticket_id="NEU-1",
             assignee_email="a@x.io",
             summary="hi",
             claim_token=None,
@@ -69,7 +69,7 @@ class TestProgressDM:
     async def test_empty_email_skips(self) -> None:
         client = _make_slack_client()
         result = await post_progress_dm(
-            linear_issue_id="NEU-1",
+            ticket_id="NEU-1",
             assignee_email="",
             summary="hi",
             claim_token=None,
@@ -82,7 +82,7 @@ class TestProgressDM:
     async def test_user_not_found_skips(self) -> None:
         client = _make_slack_client(lookup_user=None)
         result = await post_progress_dm(
-            linear_issue_id="NEU-1",
+            ticket_id="NEU-1",
             assignee_email="missing@x.io",
             summary="hi",
             claim_token=None,
@@ -94,7 +94,7 @@ class TestProgressDM:
     async def test_dm_open_failed_skips(self) -> None:
         client = _make_slack_client(open_dm=None)
         result = await post_progress_dm(
-            linear_issue_id="NEU-1",
+            ticket_id="NEU-1",
             assignee_email="x@y.io",
             summary="hi",
             claim_token=None,
@@ -107,7 +107,7 @@ class TestProgressDM:
         client = _make_slack_client(post_response={"ok": True, "ts": "1700000000.123456"})
         repo = _make_progress_repo(recent=None)
         result = await post_progress_dm(
-            linear_issue_id="NEU-1",
+            ticket_id="NEU-1",
             assignee_email="x@y.io",
             summary="Phase 3 wired",
             claim_token="cccccccc-aaaa-bbbb-dddd-eeeeeeeeeeee",
@@ -127,7 +127,7 @@ class TestProgressDM:
         existing = TicketProgress(
             id="11111111-1111-1111-1111-111111111111",
             claim_token="cccccccc-aaaa-bbbb-dddd-eeeeeeeeeeee",
-            linear_issue_id="NEU-1",
+            ticket_id="NEU-1",
             agent_user_id="22222222-2222-2222-2222-222222222222",
             summary="prior",
             created_at=datetime.now(UTC),
@@ -138,7 +138,7 @@ class TestProgressDM:
         client = _make_slack_client(post_response={"ok": True, "ts": "1700000000.222222"})
         repo = _make_progress_repo(recent=existing)
         result = await post_progress_dm(
-            linear_issue_id="NEU-1",
+            ticket_id="NEU-1",
             assignee_email="x@y.io",
             summary="follow-up",
             claim_token="cccccccc-aaaa-bbbb-dddd-eeeeeeeeeeee",
@@ -157,7 +157,7 @@ class TestProgressDM:
         client = _make_slack_client(post_exc=RuntimeError("slack 503"))
         repo = _make_progress_repo(recent=None)
         result = await post_progress_dm(
-            linear_issue_id="NEU-1",
+            ticket_id="NEU-1",
             assignee_email="x@y.io",
             summary="x",
             claim_token=None,
@@ -173,7 +173,7 @@ class TestProgressDM:
         repo.find_recent_slack_thread = AsyncMock(side_effect=RuntimeError("db down"))
         client = _make_slack_client(post_response={"ok": True, "ts": "1700000000.333333"})
         result = await post_progress_dm(
-            linear_issue_id="NEU-1",
+            ticket_id="NEU-1",
             assignee_email="x@y.io",
             summary="x",
             claim_token=None,
@@ -194,7 +194,7 @@ class TestClaimReleaseDM:
     async def test_claim_dm_happy(self) -> None:
         client = _make_slack_client(post_response={"ok": True, "ts": "1700000000.999"})
         result = await post_claim_dm(
-            linear_issue_id="NEU-1",
+            ticket_id="NEU-1",
             assignee_email="x@y.io",
             ttl_seconds=1800,
             agent_label="pepper",
@@ -207,7 +207,7 @@ class TestClaimReleaseDM:
 
     async def test_claim_dm_no_client_skips(self) -> None:
         result = await post_claim_dm(
-            linear_issue_id="NEU-1",
+            ticket_id="NEU-1",
             assignee_email="x@y.io",
             ttl_seconds=1800,
             slack_client=None,
@@ -217,7 +217,7 @@ class TestClaimReleaseDM:
     async def test_release_dm_happy(self) -> None:
         client = _make_slack_client(post_response={"ok": True, "ts": "1700000000.888"})
         result = await post_release_dm(
-            linear_issue_id="NEU-1",
+            ticket_id="NEU-1",
             assignee_email="x@y.io",
             reason="workflow_terminal",
             slack_client=client,
@@ -227,7 +227,7 @@ class TestClaimReleaseDM:
 
     async def test_release_dm_no_client_skips(self) -> None:
         result = await post_release_dm(
-            linear_issue_id="NEU-1",
+            ticket_id="NEU-1",
             assignee_email="x@y.io",
             reason="manual_release",
             slack_client=None,

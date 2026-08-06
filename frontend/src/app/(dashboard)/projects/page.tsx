@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { listProjects } from "@/lib/api";
 import type { Project, GitHubIntegrationConfig } from "@/lib/types";
-import { CreateProjectDialog } from "@/components/linear/create-project-dialog";
+import { CreateProjectDialog } from "@/components/projects/create-project-dialog";
 
 function getGitHubRepo(project: Project): string | null {
   const gh = project.integrations?.find(
@@ -17,14 +17,6 @@ function getGitHubRepo(project: Project): string | null {
     return (gh.config as GitHubIntegrationConfig).repo_full_name;
   }
   return null;
-}
-
-function hasLinear(project: Project): boolean {
-  return (
-    Boolean(project.linear_project_id) ||
-    project.integrations?.some((i) => i.integration_type === "linear") ||
-    false
-  );
 }
 
 export default function ProjectsPage() {
@@ -69,7 +61,7 @@ export default function ProjectsPage() {
         <EmptyState
           icon={FolderKanban}
           title="No projects yet"
-          description="Create a project to connect your Linear board and GitHub repository in one place."
+          description="Create a project and link a GitHub repository to track issues and PRs in one place."
           action={
             <CreateProjectDialog
               onCreated={(project) =>
@@ -85,7 +77,6 @@ export default function ProjectsPage() {
         >
           {projects.map((p) => {
             const repoName = getGitHubRepo(p);
-            const linearConnected = hasLinear(p);
             return (
               <Link
                 key={p.project_id}
@@ -98,14 +89,6 @@ export default function ProjectsPage() {
                     {p.name || p.project_slug}
                   </h3>
                   <div className="flex gap-1">
-                    {linearConnected && (
-                      <Badge
-                        variant="secondary"
-                        className="text-[10px] px-1.5"
-                      >
-                        Linear
-                      </Badge>
-                    )}
                     {repoName && (
                       <Badge
                         variant="secondary"
@@ -129,9 +112,7 @@ export default function ProjectsPage() {
                 )}
                 {!repoName && !p.description && (
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {linearConnected
-                      ? `Connected to Linear (${p.linear_team_id || "team pending"})`
-                      : "No integrations connected"}
+                    No GitHub repo linked
                   </p>
                 )}
                 {p.updated_at && (

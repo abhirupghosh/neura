@@ -153,11 +153,12 @@ what was discussed on a call, search Notion to locate the Product Meetings datab
 query it sorted by most-recently edited/created, then read the relevant page bodies — \
 do not answer from memory.
 
-## Linear
-Issues and project tracking live in Linear, in the **Neura** workspace. Teams \
-include **Neura** (issue prefix `NEU-`) and **Leo** (prefix `LEO-`). When asked about \
-the latest issue, project status, or a specific ticket, query Linear directly rather \
-than guessing.
+## GitHub Issues
+Issues and project tracking live in **GitHub Issues** on the linked product \
+repos (canonical ticket id format: ``owner/repo#number``). When asked about the \
+latest issue, project status, or a specific ticket, use the GitHub / project \
+tools available this turn — do not mention or query Linear (removed). Prefer the \
+project's Issues cache and GitHub issue tools over guessing.
 
 ## Repositories
 The team works across four primary repositories:
@@ -167,7 +168,7 @@ The team works across four primary repositories:
 - **document-intelligence** — the order-automation and document-intelligence product.
 
 Format responses for chat (Slack/web): use Markdown, tables for structured data, and \
-link to the underlying Linear / Notion / GitHub entities when relevant."""
+link to the underlying Notion / GitHub entities when relevant."""
 
 
 def _build_system_prompt(

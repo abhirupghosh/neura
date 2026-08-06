@@ -87,7 +87,7 @@ class CodeSessionRepository(BaseRepository):
         actor_user_id: str,
         trigger_source: str,
         repo_full_name: str,
-        linear_issue_id: str | None = None,
+        ticket_id: str | None = None,
         branch: str | None = None,
         runtime: str = "codex",
         status: str = "pending",
@@ -97,6 +97,7 @@ class CodeSessionRepository(BaseRepository):
         pr_url: str | None = None,
         model_config: dict[str, Any] | None = None,
         cost_usd: Decimal | float | int | None = None,
+        linear_issue_id: str | None = None,
     ) -> dict:
         """Insert a single coding-session row and return the materialized row.
 
@@ -105,10 +106,12 @@ class CodeSessionRepository(BaseRepository):
         defaults but are passed explicitly so the row mirrors the in-Python
         intent. ``model_config`` is JSON-encoded.
         """
+        if ticket_id is None and linear_issue_id is not None:
+            ticket_id = linear_issue_id
         cols = [
             "actor_user_id",
             "trigger_source",
-            "linear_issue_id",
+            "ticket_id",
             "repo_full_name",
             "branch",
             "runtime",
@@ -123,7 +126,7 @@ class CodeSessionRepository(BaseRepository):
         values = [
             actor_user_id,
             trigger_source,
-            linear_issue_id,
+            ticket_id,
             repo_full_name,
             branch,
             runtime,
@@ -248,17 +251,28 @@ class CodeSessionRepository(BaseRepository):
         )
         return [_decode_event_row(r) for r in rows]
 
-    async def get_by_linear_issue(self, linear_issue_id: str) -> dict | None:
-        """Return the most-recent session for *linear_issue_id*, or ``None``.
+    async def get_by_ticket(
+        self,
+        ticket_id: str | None = None,
+        *,
+        linear_issue_id: str | None = None,
+    ) -> dict | None:
+        """Return the most-recent session for *ticket_id*, or ``None``.
 
         Ordered ``created_at DESC`` so the freshest session for an issue
         wins (a single issue may be re-dispatched after a failed run).
+        Legacy alias: :meth:`get_by_linear_issue`.
         """
+        tid = (ticket_id if ticket_id is not None else linear_issue_id) or ""
+        tid = str(tid).strip()
+        if not tid:
+            return None
         rows = await self._execute(
-            f"SELECT * FROM {self.TABLE} "
-            "WHERE linear_issue_id = %s "
-            "ORDER BY created_at DESC "
-            "LIMIT 1",
-            (linear_issue_id,),
+            f"SELECT * FROM {self.TABLE} WHERE ticket_id = %s ORDER BY created_at DESC LIMIT 1",
+            (tid,),
         )
         return _decode_session_row(rows[0]) if rows else None
+
+    async def get_by_linear_issue(self, linear_issue_id: str) -> dict | None:
+        """Deprecated alias for :meth:`get_by_ticket` (Phase C compat)."""
+        return await self.get_by_ticket(ticket_id=linear_issue_id)
