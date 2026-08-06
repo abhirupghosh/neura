@@ -81,7 +81,7 @@ test.describe("mobile foundation (NEURA-503)", () => {
     const expectsRail = width >= TAILWIND_MD;
 
     await createEphemeralUser(page);
-    await page.goto("/memories");
+    await page.goto("/projects");
     await page.waitForLoadState("domcontentloaded");
 
     const rail = page.getByTestId("sidebar-rail");
@@ -112,11 +112,13 @@ test.describe("mobile foundation (NEURA-503)", () => {
       await trigger.click();
       const sheet = page.getByTestId("mobile-sidebar-content");
       await expect(sheet).toBeVisible();
+      // Deployment-plane global nav (project 029) — Chat is the primary entry.
       await expect(
-        sheet.getByRole("link", { name: /personal chat/i })
+        sheet.getByRole("link", { name: "Chat", exact: true })
       ).toBeVisible();
-      // "Global" section header proves the second nav group rendered.
-      await expect(sheet.getByText("Global", { exact: true })).toBeVisible();
+      await expect(
+        sheet.getByRole("link", { name: "Todos", exact: true })
+      ).toBeVisible();
     }
   });
 
