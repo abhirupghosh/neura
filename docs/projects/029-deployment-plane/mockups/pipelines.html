@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Neura · Project pipelines (basic)</title>
+<style>
+  :root {
+    --bg: #0b0c0f;
+    --panel: #12141a;
+    --elev: #181b22;
+    --line: #2a2f3a;
+    --line2: #3a4150;
+    --text: #e8eaee;
+    --mute: #9aa3b5;
+    --dim: #6b7386;
+    --ok: #3dd68c;
+    --ok-bg: rgba(61,214,140,.12);
+    --run: #59b8ff;
+    --run-bg: rgba(89,184,255,.12);
+    --fail: #ff6b6b;
+    --fail-bg: rgba(255,107,107,.12);
+    --idle: #6b7386;
+    --warn: #e8b339;
+    --font: "Inter", "Segoe UI", system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.45 var(--font); }
+  button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; }
+  a { color: inherit; text-decoration: none; }
+
+  /* app chrome */
+  .app { display: grid; grid-template-columns: 200px 1fr; min-height: 100vh; }
+  .rail { border-right: 1px solid var(--line); background: var(--panel); padding: 14px 10px; }
+  .brand { font-weight: 650; letter-spacing: -.02em; padding: 4px 8px 18px; display: flex; gap: 8px; align-items: center; }
+  .brand i { width: 22px; height: 22px; border-radius: 6px; background: var(--ok); color: #062816; display: grid; place-items: center; font-style: normal; font-size: 12px; font-weight: 700; }
+  .nav-sec { font-size: 10px; text-transform: uppercase; letter-spacing: .07em; color: var(--dim); padding: 10px 8px 4px; }
+  .nav a { display: block; padding: 7px 8px; border-radius: 6px; color: var(--mute); }
+  .nav a:hover { background: var(--elev); color: var(--text); }
+  .nav a.on { background: var(--elev); color: var(--text); }
+
+  .main { min-width: 0; display: flex; flex-direction: column; }
+  .project-bar { padding: 12px 18px 0; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .project-bar .top { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+  .project-bar h1 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -.02em; }
+  .project-bar .meta { color: var(--dim); font: 11px var(--mono); }
+  .tabs { display: flex; gap: 0; }
+  .tab { padding: 10px 14px; color: var(--mute); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .tab:hover { color: var(--text); }
+  .tab.on { color: var(--text); border-bottom-color: var(--ok); font-weight: 600; }
+  .tab .n { font: 10px var(--mono); color: var(--dim); margin-left: 6px; }
+  .tab.on .n { color: var(--ok); }
+
+  .body { padding: 16px 18px 48px; max-width: 1100px; }
+  .hint { background: #121018; border: 1px solid #2e2940; color: #b7b0cc; border-radius: 8px; padding: 10px 12px; margin-bottom: 16px; font-size: 12.5px; }
+  .hint strong { color: #e8e4f5; }
+
+  /* pipeline */
+  .pipe-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 14px; }
+  .pipe-head p { margin: 4px 0 0; color: var(--mute); max-width: 52ch; }
+  .btn { border: 1px solid var(--line2); background: var(--elev); padding: 6px 11px; border-radius: 6px; }
+  .btn:hover { border-color: var(--mute); }
+  .btn.primary { background: var(--ok); color: #062816; border-color: transparent; font-weight: 650; }
+  .btn:disabled { opacity: .4; cursor: not-allowed; }
+
+  .pipeline { display: flex; align-items: stretch; gap: 0; overflow-x: auto; padding-bottom: 4px; }
+  .stage { min-width: 148px; flex: 1; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; position: relative; }
+  .stage + .stage { margin-left: 28px; }
+  .stage + .stage::before {
+    content: "";
+    position: absolute;
+    left: -22px; top: 50%;
+    width: 16px; height: 2px;
+    background: var(--line2);
+  }
+  .stage.ok { border-color: #1f6b48; }
+  .stage.run { border-color: #1d5f8a; box-shadow: 0 0 0 1px rgba(89,184,255,.15); }
+  .stage.fail { border-color: #8a2e2e; }
+  .stage.idle { opacity: .85; }
+  .stage-h { padding: 10px 10px 6px; display: flex; align-items: center; gap: 8px; }
+  .stage-h .name { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--mute); font-weight: 600; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--idle); flex-shrink: 0; }
+  .stage.ok .dot { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-bg); }
+  .stage.run .dot { background: var(--run); box-shadow: 0 0 0 3px var(--run-bg); animation: pulse 1.4s infinite; }
+  .stage.fail .dot { background: var(--fail); box-shadow: 0 0 0 3px var(--fail-bg); }
+  @keyframes pulse {
+    0%, 100% { box-shadow: 0 0 0 3px var(--run-bg); }
+    50% { box-shadow: 0 0 0 6px transparent; }
+  }
+  .stage-b { padding: 0 10px 12px; }
+  .stage-b .status { font: 600 13px var(--mono); margin-bottom: 4px; }
+  .stage.ok .status { color: var(--ok); }
+  .stage.run .status { color: var(--run); }
+  .stage.fail .status { color: var(--fail); }
+  .stage.idle .status { color: var(--dim); }
+  .stage-b .detail { font: 11px var(--mono); color: var(--dim); line-height: 1.35; }
+  .stage.selected { outline: 1px solid var(--ok); outline-offset: 2px; }
+
+  .control { margin-top: 16px; display: grid; grid-template-columns: 1fr 280px; gap: 12px; }
+  @media (max-width: 900px) {
+    .app { grid-template-columns: 1fr; }
+    .rail { display: none; }
+    .control { grid-template-columns: 1fr; }
+  }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  .card h2 { margin: 0; padding: 10px 12px; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--mute); border-bottom: 1px solid var(--line); font-weight: 600; }
+  .card .c { padding: 12px; }
+  .kv { display: grid; grid-template-columns: 100px 1fr; gap: 6px 10px; font-size: 12px; }
+  .kv dt { color: var(--dim); font-family: var(--mono); font-size: 11px; }
+  .kv dd { margin: 0; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .chip { font: 10px var(--mono); padding: 2px 7px; border-radius: 4px; border: 1px solid var(--line2); color: var(--mute); display: inline-block; }
+  .chip.ok { color: var(--ok); border-color: #1f6b48; background: var(--ok-bg); }
+  .chip.fail { color: var(--fail); border-color: #8a2e2e; background: var(--fail-bg); }
+  .chip.run { color: var(--run); border-color: #1d5f8a; background: var(--run-bg); }
+
+  /* work */
+  .split { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 12px; }
+  @media (max-width: 900px) { .split { grid-template-columns: 1fr; } }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--dim); font-weight: 500; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  td { padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr { cursor: pointer; }
+  tr:hover td { background: rgba(255,255,255,.02); }
+  tr.on td { background: rgba(61,214,140,.06); }
+  .title { font-weight: 550; }
+  .mono { font-family: var(--mono); font-size: 11px; color: var(--dim); }
+  .detail-pane h3 { margin: 0 0 6px; font-size: 14px; }
+  .comment { border-left: 2px solid var(--line2); padding: 6px 0 6px 10px; margin: 8px 0; }
+  .comment .who { font-weight: 600; font-size: 12px; }
+  .comment .when { font: 10px var(--mono); color: var(--dim); }
+  .comment p { margin: 4px 0 0; color: var(--mute); }
+  .agent-chat { background: var(--elev); border-radius: 6px; padding: 8px 10px; margin-top: 10px; border: 1px solid var(--line); }
+  .agent-chat .label { font-size: 10px; text-transform: uppercase; letter-spacing: .05em; color: var(--dim); margin-bottom: 4px; }
+
+  /* errors */
+  .err-row { display: grid; grid-template-columns: 72px 1fr auto; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); align-items: start; }
+  .sev { font: 600 11px var(--mono); text-transform: uppercase; }
+  .sev.high { color: var(--fail); }
+  .sev.med { color: var(--warn); }
+  .sev.low { color: var(--dim); }
+
+  .panel-switch { display: none; }
+  .panel-switch.on { display: block; }
+
+  .mock-note {
+    position: sticky; top: 0; z-index: 5;
+    background: #1a1028; border-bottom: 1px solid #3d2a5c;
+    color: #d4c4f0; padding: 8px 14px; font-size: 12px;
+  }
+</style>
+</head>
+<body>
+<div class="mock-note">
+  <strong>Basic pipeline mock</strong> — Amazon-style stages per project · tabbed chrome · Work (issues + PRs) · unified Errors · Chat kept.
+  Not the earlier control-room / feed / multi-lane ideas.
+</div>
+
+<div class="app">
+  <aside class="rail">
+    <div class="brand"><i>N</i> Neura</div>
+    <div class="nav-sec">Workspace</div>
+    <nav class="nav">
+      <a class="on" href="#">Projects</a>
+      <a href="#">Chat</a>
+      <a href="#">Todos</a>
+      <a href="#">Sales</a>
+      <a href="#">Settings</a>
+    </nav>
+    <div class="nav-sec">Projects</div>
+    <nav class="nav">
+      <a class="on" href="#">neura</a>
+      <a href="#">agent-skills</a>
+      <a href="#">+ New</a>
+    </nav>
+  </aside>
+
+  <div class="main">
+    <div class="project-bar">
+      <div class="top">
+        <div>
+          <h1>neura</h1>
+          <div class="meta">3 repos · pipeline · last run 6m ago</div>
+        </div>
+        <div style="margin-left:auto;display:flex;gap:8px">
+          <button class="btn" type="button">Settings</button>
+        </div>
+      </div>
+      <div class="tabs" role="tablist">
+        <button class="tab on" type="button" data-panel="pipeline" role="tab">Pipeline</button>
+        <button class="tab" type="button" data-panel="work" role="tab">Work <span class="n">11</span></button>
+        <button class="tab" type="button" data-panel="errors" role="tab">Errors <span class="n">3</span></button>
+        <button class="tab" type="button" data-panel="chat" role="tab">Chat</button>
+      </div>
+    </div>
+
+    <!-- PIPELINE -->
+    <div class="body panel-switch on" id="panel-pipeline">
+      <div class="hint">
+        <strong>One path, not sources.</strong> Stages are delivery steps. GitHub / Railway / Vercel / Sentry show up as metadata under a stage or on Errors — not as separate homes.
+      </div>
+
+      <div class="pipe-head">
+        <div>
+          <div style="font-weight:650;font-size:15px">Delivery pipeline</div>
+          <p>Latest path for this project. Click a stage for detail and control.</p>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn" type="button">History</button>
+          <button class="btn primary" type="button">Run pipeline</button>
+        </div>
+      </div>
+
+      <div class="pipeline" id="pipeline">
+        <div class="stage ok selected" data-stage="source" tabindex="0">
+          <div class="stage-h"><span class="dot"></span><span class="name">Source</span></div>
+          <div class="stage-b">
+            <div class="status">Succeeded</div>
+            <div class="detail">main @ 4252de1<br>3 repos synced</div>
+          </div>
+        </div>
+        <div class="stage ok" data-stage="verify" tabindex="0">
+          <div class="stage-h"><span class="dot"></span><span class="name">Verify</span></div>
+          <div class="stage-b">
+            <div class="status">Succeeded</div>
+            <div class="detail">CI green<br>Lint · Test · Mobile</div>
+          </div>
+        </div>
+        <div class="stage run" data-stage="preview" tabindex="0">
+          <div class="stage-h"><span class="dot"></span><span class="name">Preview</span></div>
+          <div class="stage-b">
+            <div class="status">In progress</div>
+            <div class="detail">PR #320 env<br>frontend deploying</div>
+          </div>
+        </div>
+        <div class="stage idle" data-stage="canary" tabindex="0">
+          <div class="stage-h"><span class="dot"></span><span class="name">Canary</span></div>
+          <div class="stage-b">
+            <div class="status">Idle</div>
+            <div class="detail">No canary run<br>on this change</div>
+          </div>
+        </div>
+        <div class="stage ok" data-stage="prod" tabindex="0">
+          <div class="stage-h"><span class="dot"></span><span class="name">Production</span></div>
+          <div class="stage-b">
+            <div class="status">Succeeded</div>
+            <div class="detail">Stable on main<br>deployed 2h ago</div>
+          </div>
+        </div>
+        <div class="stage fail" data-stage="health" tabindex="0">
+          <div class="stage-h"><span class="dot"></span><span class="name">Health</span></div>
+          <div class="stage-b">
+            <div class="status">Degraded</div>
+            <div class="detail">p95 elevated<br>see Errors</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="control">
+        <div class="card">
+          <h2>Stage · Source <span style="font-weight:500;color:var(--dim);text-transform:none;letter-spacing:0">— control</span></h2>
+          <div class="c">
+            <dl class="kv">
+              <dt>Status</dt><dd><span class="chip ok">Succeeded</span></dd>
+              <dt>Revision</dt><dd class="mono">4252de11 · main</dd>
+              <dt>Repos</dt><dd>neura, agent-workbench-config, …</dd>
+              <dt>When</dt><dd class="mono">2h ago</dd>
+              <dt>Signals</dt><dd><span class="chip">git</span> <span class="chip">webhook</span> — not a separate “GitHub page”</dd>
+            </dl>
+            <div class="actions">
+              <button class="btn" type="button">Open commit</button>
+              <button class="btn" type="button">View Work</button>
+              <button class="btn" type="button" disabled title="Wire when provider supports">Retry stage</button>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Latest run</h2>
+          <div class="c">
+            <div class="mono" style="margin-bottom:8px">run_08f3 · triggered by merge #317</div>
+            <div style="display:flex;flex-direction:column;gap:6px">
+              <div><span class="chip ok">source</span> <span class="mono">ok</span></div>
+              <div><span class="chip ok">verify</span> <span class="mono">ok</span></div>
+              <div><span class="chip run">preview</span> <span class="mono">running</span></div>
+              <div><span class="chip">canary</span> <span class="mono">skipped</span></div>
+              <div><span class="chip ok">production</span> <span class="mono">ok (prior)</span></div>
+              <div><span class="chip fail">health</span> <span class="mono">degraded</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- WORK -->
+    <div class="body panel-switch" id="panel-work">
+      <div class="hint">
+        <strong>Issues up front, PRs with them.</strong> One Work tab. Dive into comments (and later agent chats/transcripts) in the detail pane — not a separate board product.
+      </div>
+      <div class="split">
+        <div class="card">
+          <h2>Issues <span style="font-weight:500;color:var(--dim);text-transform:none">open</span></h2>
+          <div class="c" style="padding:0">
+            <table>
+              <thead><tr><th></th><th>Issue</th><th>PR</th><th></th></tr></thead>
+              <tbody>
+                <tr class="on" data-issue="891">
+                  <td class="mono">#891</td>
+                  <td><div class="title">Frontend OOM on large diffs</div><div class="mono">bug · P1</div></td>
+                  <td class="mono">—</td>
+                  <td><span class="chip run">active</span></td>
+                </tr>
+                <tr data-issue="884">
+                  <td class="mono">#884</td>
+                  <td><div class="title">Bind Vercel in project settings</div><div class="mono">enhancement</div></td>
+                  <td class="mono">#320</td>
+                  <td><span class="chip ok">pr open</span></td>
+                </tr>
+                <tr data-issue="870">
+                  <td class="mono">#870</td>
+                  <td><div class="title">MCP workbench sole client</div><div class="mono">chore</div></td>
+                  <td class="mono">—</td>
+                  <td><span class="chip">open</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <h2 style="border-top:1px solid var(--line)">Pull requests</h2>
+          <div class="c" style="padding:0">
+            <table>
+              <thead><tr><th></th><th>PR</th><th>Pipeline</th><th></th></tr></thead>
+              <tbody>
+                <tr>
+                  <td class="mono">#320</td>
+                  <td><div class="title">Railway binding suggest + confirm</div><div class="mono">→ #884</div></td>
+                  <td><span class="chip run">preview</span></td>
+                  <td class="mono">open</td>
+                </tr>
+                <tr>
+                  <td class="mono">#317</td>
+                  <td><div class="title">adapters + intelligence product delete</div></td>
+                  <td><span class="chip ok">verify</span></td>
+                  <td class="mono">merged</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card detail-pane">
+          <h2>Detail</h2>
+          <div class="c">
+            <h3>#891 Frontend OOM on large diffs</h3>
+            <div class="mono" style="margin-bottom:10px">open · bug · P1 · no PR yet</div>
+            <div style="color:var(--mute);margin-bottom:12px">Large PR Companion diffs spike memory. Prefer virtualize only above a threshold.</div>
+
+            <div style="font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--dim);margin-bottom:6px">Comments</div>
+            <div class="comment">
+              <div class="who">abhirup <span class="when">2h</span></div>
+              <p>Can we gate virtualization on line count?</p>
+            </div>
+            <div class="comment">
+              <div class="who">neura-bot <span class="when">1h</span></div>
+              <p>Linked related discussion on PR #310 review thread.</p>
+            </div>
+
+            <div class="agent-chat">
+              <div class="label">Agent chats (when transcripts work)</div>
+              <div class="mono">No linked sessions yet · will show codex/chat threads for this issue/PR here</div>
+            </div>
+
+            <div class="actions">
+              <button class="btn primary" type="button">Open full discussion</button>
+              <button class="btn" type="button">Open in GitHub</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ERRORS -->
+    <div class="body panel-switch" id="panel-errors">
+      <div class="hint">
+        <strong>One error list.</strong> Severity and stage matter more than which vendor fired. Chips = metadata only.
+      </div>
+      <div class="card">
+        <h2>Errors</h2>
+        <div class="c">
+          <div class="err-row">
+            <div class="sev high">High</div>
+            <div>
+              <div class="title">API p95 degraded</div>
+              <div class="mono">stage: health · service neura-api · 28m</div>
+              <div style="margin-top:6px">
+                <span class="chip fail">uptime</span>
+                <span class="chip">sentry related</span>
+              </div>
+            </div>
+            <button class="btn" type="button">Open</button>
+          </div>
+          <div class="err-row">
+            <div class="sev high">High</div>
+            <div>
+              <div class="title">Preview deploy failed · PR #305</div>
+              <div class="mono">stage: preview · neura-worker · 1h</div>
+              <div style="margin-top:6px">
+                <span class="chip fail">deploy</span>
+                <span class="chip">pr #305</span>
+              </div>
+            </div>
+            <button class="btn" type="button">Open</button>
+          </div>
+          <div class="err-row">
+            <div class="sev med">Med</div>
+            <div>
+              <div class="title">Check suite flaked · Mobile E2E</div>
+              <div class="mono">stage: verify · PR #298 · recovered</div>
+              <div style="margin-top:6px">
+                <span class="chip">ci</span>
+                <span class="chip ok">resolved</span>
+              </div>
+            </div>
+            <button class="btn" type="button">Open</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- CHAT -->
+    <div class="body panel-switch" id="panel-chat">
+      <div class="hint">
+        <strong>Keep Chat.</strong> It already stores well. Project-scoped conversation sits as a tab beside Pipeline / Work / Errors — no redesign required for v1.
+      </div>
+      <div class="card" style="min-height:360px;display:flex;flex-direction:column">
+        <h2>Project chat · neura</h2>
+        <div class="c" style="flex:1;display:flex;flex-direction:column;gap:12px">
+          <div style="align-self:flex-start;max-width:80%;background:var(--elev);padding:8px 10px;border-radius:8px;border:1px solid var(--line)">
+            <div class="mono" style="margin-bottom:4px">you</div>
+            What’s the status of the neura pipeline after the cleanup merge?
+          </div>
+          <div style="align-self:flex-start;max-width:80%;background:var(--elev);padding:8px 10px;border-radius:8px;border:1px solid var(--line)">
+            <div class="mono" style="margin-bottom:4px">neura</div>
+            Production is on main @ 4252de1. Verify is green. Preview stage is running for PR #320. Health stage shows API p95 degraded — listed under Errors.
+          </div>
+          <div style="margin-top:auto;display:flex;gap:8px;border-top:1px solid var(--line);padding-top:12px">
+            <input style="flex:1;background:var(--bg);border:1px solid var(--line2);border-radius:6px;padding:8px 10px;color:var(--text)" placeholder="Message project chat…" />
+            <button class="btn primary" type="button">Send</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  // tabs
+  const tabs = document.querySelectorAll(".tab");
+  const panels = document.querySelectorAll(".panel-switch");
+  tabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      tabs.forEach((t) => t.classList.remove("on"));
+      tab.classList.add("on");
+      const id = "panel-" + tab.dataset.panel;
+      panels.forEach((p) => p.classList.toggle("on", p.id === id));
+    });
+  });
+
+  // stage selection copy
+  const stages = {
+    source: {
+      title: "Source",
+      status: "Succeeded",
+      statusClass: "ok",
+      rev: "4252de11 · main",
+      detail: "3 repos synced",
+      when: "2h ago",
+      signals: "git · webhook",
+    },
+    verify: {
+      title: "Verify",
+      status: "Succeeded",
+      statusClass: "ok",
+      rev: "CI suite",
+      detail: "Lint · Test · Mobile E2E",
+      when: "2h ago",
+      signals: "checks (unified)",
+    },
+    preview: {
+      title: "Preview",
+      status: "In progress",
+      statusClass: "run",
+      rev: "PR #320",
+      detail: "frontend deploying",
+      when: "now",
+      signals: "preview env",
+    },
+    canary: {
+      title: "Canary",
+      status: "Idle",
+      statusClass: "idle",
+      rev: "—",
+      detail: "No canary for this change",
+      when: "—",
+      signals: "optional stage",
+    },
+    prod: {
+      title: "Production",
+      status: "Succeeded",
+      statusClass: "ok",
+      rev: "main",
+      detail: "Stable · 2h ago",
+      when: "2h ago",
+      signals: "prod deploy",
+    },
+    health: {
+      title: "Health",
+      status: "Degraded",
+      statusClass: "fail",
+      rev: "neura-api",
+      detail: "p95 elevated",
+      when: "28m",
+      signals: "errors · uptime",
+    },
+  };
+
+  const stageEls = document.querySelectorAll(".stage");
+  const control = document.querySelector(".control .card .c");
+  function renderControl(key) {
+    const s = stages[key];
+    if (!s || !control) return;
+    control.innerHTML = `
+      <dl class="kv">
+        <dt>Status</dt><dd><span class="chip ${s.statusClass === "ok" ? "ok" : s.statusClass === "fail" ? "fail" : s.statusClass === "run" ? "run" : ""}">${s.status}</span></dd>
+        <dt>Focus</dt><dd class="mono">${s.rev}</dd>
+        <dt>Detail</dt><dd>${s.detail}</dd>
+        <dt>When</dt><dd class="mono">${s.when}</dd>
+        <dt>Signals</dt><dd>${s.signals} <span class="mono">— metadata, not nav</span></dd>
+      </dl>
+      <div class="actions">
+        <button class="btn" type="button">Open related Work</button>
+        <button class="btn" type="button">View Errors</button>
+        <button class="btn" type="button" ${s.statusClass === "fail" || s.statusClass === "run" ? "" : "disabled"}>Retry stage</button>
+      </div>`;
+    const h2 = document.querySelector(".control .card h2");
+    if (h2) h2.innerHTML = `Stage · ${s.title} <span style="font-weight:500;color:var(--dim);text-transform:none;letter-spacing:0">— control</span>`;
+  }
+  stageEls.forEach((el) => {
+    el.addEventListener("click", () => {
+      stageEls.forEach((s) => s.classList.remove("selected"));
+      el.classList.add("selected");
+      renderControl(el.dataset.stage);
+    });
+  });
+</script>
+</body>
+</html>
