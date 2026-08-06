@@ -1,29 +1,124 @@
-"use client";
+"use client"
 
-import * as React from "react";
+import * as React from "react"
 
-import { cn } from "@/lib/utils";
+import { cn } from "@/lib/utils"
 
-function Table({ className, ...props }: React.ComponentProps<"table">) {
+export type TableAlign = "left" | "right" | "center"
+
+export type ColumnDef<TRow = Record<string, unknown>> = {
+  /** Unique column key; defaults to the row-object accessor when `cell` is omitted. */
+  key: string
+  header: React.ReactNode
+  align?: TableAlign
+  headerClassName?: string
+  cellClassName?: string
+  /** Custom cell renderer. Receives the full row and its zero-based index. */
+  cell?: (row: TRow, index: number) => React.ReactNode
+}
+
+export type RowDef = Record<string, unknown> & { id?: string | number }
+
+const ALIGN_CLASS: Record<TableAlign, string> = {
+  left: "text-left",
+  right: "text-right",
+  center: "text-center",
+}
+
+type TableProps<TRow extends RowDef = RowDef> = React.ComponentProps<"table"> & {
+  /** Data-driven column definitions. When provided alongside `rows`, the
+   *  Table auto-renders TableHeader + TableBody. Falls back to children if
+   *  either prop is missing.
+   */
+  columns?: ReadonlyArray<ColumnDef<TRow>>
+  rows?: ReadonlyArray<TRow>
+  caption?: React.ReactNode
+  /** Rendered inside the body when `rows` is provided but empty. */
+  emptyState?: React.ReactNode
+}
+
+function Table<TRow extends RowDef = RowDef>({
+  className,
+  columns,
+  rows,
+  caption,
+  emptyState,
+  children,
+  ...props
+}: TableProps<TRow>) {
+  const useDataMode = columns != null && rows != null
   return (
-    <div data-slot="table-container" className="relative w-full overflow-auto">
+    <div
+      data-slot="table-container"
+      className="relative w-full overflow-x-auto"
+    >
       <table
         data-slot="table"
-        className={cn("w-full caption-bottom text-sm", className)}
+        className={cn("w-full caption-bottom text-body-sm", className)}
         {...props}
-      />
+      >
+        {useDataMode ? (
+          <>
+            {caption != null && <TableCaption>{caption}</TableCaption>}
+            <TableHeader>
+              <TableRow>
+                {columns!.map((col) => (
+                  <TableHead
+                    key={col.key}
+                    className={cn(
+                      col.align != null && ALIGN_CLASS[col.align],
+                      col.headerClassName,
+                    )}
+                  >
+                    {col.header}
+                  </TableHead>
+                ))}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows!.length === 0 && emptyState != null ? (
+                <TableRow>
+                  <TableCell colSpan={columns!.length} className="text-center text-muted-foreground">
+                    {emptyState}
+                  </TableCell>
+                </TableRow>
+              ) : (
+                rows!.map((row, rowIndex) => (
+                  <TableRow key={row.id ?? rowIndex}>
+                    {columns!.map((col) => (
+                      <TableCell
+                        key={col.key}
+                        className={cn(
+                          col.align != null && ALIGN_CLASS[col.align],
+                          col.cellClassName,
+                        )}
+                      >
+                        {col.cell != null
+                          ? col.cell(row, rowIndex)
+                          : (row[col.key] as React.ReactNode)}
+                      </TableCell>
+                    ))}
+                  </TableRow>
+                ))
+              )}
+            </TableBody>
+          </>
+        ) : (
+          children
+        )}
+      </table>
     </div>
-  );
+  )
 }
 
 function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
   return (
     <thead
       data-slot="table-header"
-      className={cn("[&_tr]:border-b sticky top-0 z-10 bg-background", className)}
+      className={cn("[&_tr]:border-b", className)}
       {...props}
     />
-  );
+  )
 }
 
 function TableBody({ className, ...props }: React.ComponentProps<"tbody">) {
@@ -33,7 +128,7 @@ function TableBody({ className, ...props }: React.ComponentProps<"tbody">) {
       className={cn("[&_tr:last-child]:border-0", className)}
       {...props}
     />
-  );
+  )
 }
 
 function TableFooter({ className, ...props }: React.ComponentProps<"tfoot">) {
@@ -46,7 +141,7 @@ function TableFooter({ className, ...props }: React.ComponentProps<"tfoot">) {
       )}
       {...props}
     />
-  );
+  )
 }
 
 function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
@@ -54,12 +149,12 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
     <tr
       data-slot="table-row"
       className={cn(
-        "border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted",
+        "border-b transition-colors hover:bg-muted/50 has-aria-expanded:bg-muted/50 data-[state=selected]:bg-muted",
         className
       )}
       {...props}
     />
-  );
+  )
 }
 
 function TableHead({ className, ...props }: React.ComponentProps<"th">) {
@@ -67,12 +162,12 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
     <th
       data-slot="table-head"
       className={cn(
-        "h-9 px-3 text-left align-middle font-medium text-muted-foreground whitespace-nowrap [&:has([role=checkbox])]:pr-0",
+        "h-10 px-2 text-left align-middle font-medium whitespace-nowrap text-foreground [&:has([role=checkbox])]:pr-0",
         className
       )}
       {...props}
     />
-  );
+  )
 }
 
 function TableCell({ className, ...props }: React.ComponentProps<"td">) {
@@ -80,12 +175,12 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
     <td
       data-slot="table-cell"
       className={cn(
-        "p-3 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
+        "p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0",
         className
       )}
       {...props}
     />
-  );
+  )
 }
 
 function TableCaption({
@@ -95,10 +190,10 @@ function TableCaption({
   return (
     <caption
       data-slot="table-caption"
-      className={cn("mt-4 text-sm text-muted-foreground", className)}
+      className={cn("mt-4 text-body-sm text-muted-foreground", className)}
       {...props}
     />
-  );
+  )
 }
 
 export {
@@ -106,8 +201,8 @@ export {
   TableHeader,
   TableBody,
   TableFooter,
-  TableRow,
   TableHead,
+  TableRow,
   TableCell,
   TableCaption,
-};
+}

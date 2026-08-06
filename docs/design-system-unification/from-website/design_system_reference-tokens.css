@@ -1,0 +1,218 @@
+/* ============================================================================
+   NEURA WEB DESIGN TOKENS
+   Extracted from Figma "Feedback — Lp explorations" (governing page 1089:1107),
+   flagship composition "Landing page | V2" (1126:547), plus the Typography,
+   Color, Glyph and Texture library pages. Hex values are read directly from
+   Figma fills (the file uses raw fills, not bound variables).
+
+   DIRECTION IN ONE LINE: a near-black, high-contrast canvas; oversized clean
+   grotesque type; one dominant accent per page; a signature "synapse" dot-grid
+   glyph system; pill-shaped controls; quiet grain/dot textures. Editorial, not
+   "SaaS-template".
+   ========================================================================== */
+
+:root {
+  /* ---------------------------------------------------------------------------
+     1. COLOR — BACKGROUND / CANVAS TIERS (dark is the governing canvas)
+     --------------------------------------------------------------------------- */
+  --c-black:        #000000;   /* true black — hero base wells, max-dark moments */
+  --c-bg-base:      #0c0c0d;   /* deepest near-black (behind dot-grid textures)  */
+  --c-bg:           #151516;   /* PRIMARY page/section canvas (V2 section bg)     */
+  --c-bg-2:         #151617;   /* footer / alternate canvas (near-identical)      */
+  --c-surface-1:    #1f1f21;   /* subtle raised block                            */
+  --c-surface-2:    #262626;   /* default card / panel on dark                   */
+  --c-surface-3:    #29292a;   /* raised card, inputs, nav pills                 */
+  --c-surface-hover:#323234;   /* hover state for dark surfaces                  */
+
+  /* LIGHT BANDS (used sparingly for contrast — see band rhythm) */
+  --c-light:        #ffffff;   /* white light-section canvas                     */
+  --c-light-warm:   #f4f4f1;   /* warm off-white / "paper" band                 */
+  --c-light-2:      #e6e6e2;   /* light card surface / light glyph tile         */
+
+  /* ---------------------------------------------------------------------------
+     2. COLOR — INK / TEXT TIERS
+     --------------------------------------------------------------------------- */
+  --c-ink:          #ffffff;   /* primary text on dark                           */
+  --c-ink-muted:    #c5c5c5;   /* secondary text on dark                         */
+  --c-ink-subtle:   #8b8b8b;   /* tertiary / captions on dark                    */
+  --c-ink-faint:    #636363;   /* disabled / hairline labels on dark            */
+  --c-ink-on-light:       #0c0c0d;  /* primary text on light bands              */
+  --c-ink-on-light-muted: #4a4a4a;  /* secondary text on light bands           */
+
+  /* ---------------------------------------------------------------------------
+     3. COLOR — ACCENTS
+     LIME  = signature "pop" (primary CTA option, ONE featured element/page).
+     VIOLET= atmosphere accent (glyphs, tags, secondary fills; dominates V2).
+     Pick ONE accent to dominate a given page; use the other as punctuation.
+     --------------------------------------------------------------------------- */
+  --c-lime:         #d0ff00;   /* PRIMARY signature accent                       */
+  --c-lime-2:       #c6ee12;   /* alt lime (slightly softer)                     */
+  --c-lime-deep:    #5c7100;   /* dark olive — glyph/dots & text ON lime tiles   */
+
+  --c-violet:       #9d8cff;   /* SECONDARY accent — V2 dominant periwinkle      */
+  --c-violet-soft:  #ae91ff;   /* lavender variant (hero-sheet glyphs)           */
+  --c-violet-bright:#ad00fd;   /* saturated violet-magenta (glyph pops)          */
+  --c-violet-deep:  #4b007c;   /* deep violet (duotone shadow / dark tiles)      */
+
+  --c-blue:         #1f9cff;   /* TERTIARY — bright blue (per-product / glyphs)  */
+  --c-blue-deep:    #105cd4;   /* medium blue                                    */
+  --c-amber:        #ffce02;   /* micro-accent: rating stars, tiny highlights    */
+
+  /* Accent tints for glyph wells / hover halos on dark */
+  --c-violet-tint:  rgba(157,140,255,0.14);
+  --c-lime-tint:    rgba(208,255,0,0.12);
+  --c-blue-tint:    rgba(31,156,255,0.12);
+
+  /* Semantic aliases (what engineers should reach for) */
+  --accent:            var(--c-lime);      /* signature / primary action  */
+  --accent-on:         var(--c-lime-deep); /* text/icon on the accent     */
+  --accent-atmos:      var(--c-violet);    /* glyphs, tags, ambient       */
+  --accent-atmos-2:    var(--c-blue);      /* tertiary variety            */
+
+  /* ---------------------------------------------------------------------------
+     4. COLOR — BORDERS / DIVIDERS (mostly hairlines; UI is flat)
+     --------------------------------------------------------------------------- */
+  --c-border:         rgba(255,255,255,0.10);  /* default hairline on dark     */
+  --c-border-strong:  rgba(255,255,255,0.18);  /* emphasised divider           */
+  --c-border-solid:   #2e2e2e;                 /* opaque dark divider          */
+  --c-border-on-light:rgba(12,12,13,0.12);     /* hairline on light bands      */
+  --c-grid-line:      rgba(255,255,255,0.05);  /* dot/box grid overlay lines   */
+
+  /* ---------------------------------------------------------------------------
+     5. TYPOGRAPHY
+     Display  : PP Neue Montreal (Book 400 / Medium 500) — Fontshare (free).
+     Body/UI  : General Sans (Regular 400 / Medium 500) — Fontshare (free).
+     Mono/Data: Chivo Mono — Google Fonts (free). Ronzino = brand/doc face.
+     --------------------------------------------------------------------------- */
+  --font-display: 'PP Neue Montreal','Neue Montreal','Space Grotesk','Inter Tight','Helvetica Neue',Arial,sans-serif;
+  --font-body:    'General Sans','Inter',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;
+  --font-mono:    'Chivo Mono','IBM Plex Mono',ui-monospace,'SF Mono',Menlo,monospace;
+
+  --fw-book:      400;   /* PP Neue Montreal "Book" / General Sans Regular */
+  --fw-medium:    500;
+
+  /* Type ramp (rem @ 16px base). Hero/section titles are PP Neue Montreal Book. */
+  --fs-hero:      clamp(3rem, 6.2vw, 5rem);      /* 48 -> 80px  hero H1        */
+  --fs-h1:        clamp(2.5rem, 4.6vw, 3.625rem);/* 40 -> 58px                 */
+  --fs-h2:        clamp(1.875rem, 3.2vw, 2.5rem);/* 30 -> 40px  section title  */
+  --fs-h3:        1.75rem;    /* 28px  card / block heading                    */
+  --fs-h4:        1.5rem;     /* 24px                                          */
+  --fs-h5:        1.25rem;    /* 20px                                          */
+  --fs-body-lg:   1.125rem;   /* 18px  lead / intro body                       */
+  --fs-body:      1rem;       /* 16px  body                                    */
+  --fs-body-sm:   0.875rem;   /* 14px  UI / meta                               */
+  --fs-label:     0.75rem;    /* 12px  eyebrow / tag / mono label              */
+
+  /* Line-heights */
+  --lh-solid:     1.0;    /* hero display                                     */
+  --lh-tight:     1.1;    /* headings                                         */
+  --lh-snug:      1.28;   /* short body / card copy                           */
+  --lh-normal:    1.5;    /* body                                             */
+  --lh-loose:     1.6;    /* long-form body                                   */
+
+  /* Letter-spacing (grotesque set TIGHT; labels tracked open) */
+  --ls-display:   -0.03em;  /* hero + big headings (matches Figma -3%)        */
+  --ls-snug:      -0.02em;  /* subheads / lead                                */
+  --ls-tight:     -0.01em;  /* body on large sizes                            */
+  --ls-normal:     0;
+  --ls-label:      0.06em;  /* uppercase eyebrows / mono labels               */
+
+  /* ---------------------------------------------------------------------------
+     6. SPACING SCALE (8px base)
+     --------------------------------------------------------------------------- */
+  --space-3xs: 4px;
+  --space-2xs: 8px;
+  --space-xs:  12px;
+  --space-sm:  16px;
+  --space-md:  24px;
+  --space-lg:  32px;
+  --space-xl:  48px;
+  --space-2xl: 64px;
+  --space-3xl: 96px;
+  --space-4xl: 128px;
+  --space-5xl: 160px;
+
+  --gap:          24px;   /* default grid/flex gap                            */
+  --gap-tight:    16px;
+  --section-py:   clamp(72px, 9vw, 140px);  /* vertical rhythm per band        */
+  --band-gap:     0px;    /* bands butt directly (a thin divider line marks the seam) */
+
+  /* ---------------------------------------------------------------------------
+     7. RADII  (large, soft — rounded-square glyph tiles + full pills)
+     --------------------------------------------------------------------------- */
+  --radius-xs:   6px;
+  --radius-sm:   10px;
+  --radius-md:   16px;
+  --radius-lg:   24px;
+  --radius-xl:   32px;   /* glyph tiles / large cards                          */
+  --radius-2xl:  40px;   /* hero feature cards                                 */
+  --radius-card: 28px;   /* default card                                       */
+  --radius-pill: 999px;  /* buttons, nav, tags                                 */
+
+  /* ---------------------------------------------------------------------------
+     8. BORDERS / STROKES
+     --------------------------------------------------------------------------- */
+  --border:        1px solid var(--c-border);
+  --border-strong: 1px solid var(--c-border-strong);
+  --border-light:  1px solid var(--c-border-on-light);
+
+  /* ---------------------------------------------------------------------------
+     9. SHADOWS / GLOWS (UI is largely flat; glows are the accent's job)
+     --------------------------------------------------------------------------- */
+  --shadow-card:  0 24px 48px -28px rgba(0,0,0,0.7);
+  --shadow-pop:   0 32px 64px -24px rgba(0,0,0,0.8);
+  --glow-lime:    0 0 56px -12px rgba(208,255,0,0.45);
+  --glow-violet:  0 0 64px -12px rgba(157,140,255,0.5);
+  --inset-hairline: inset 0 1px 0 rgba(255,255,255,0.05);
+
+  /* ---------------------------------------------------------------------------
+     10. LAYOUT / CONTAINER (Figma artboard 1440, content 1360, gutter ~40)
+     --------------------------------------------------------------------------- */
+  --container:      1360px;
+  --container-narrow: 960px;   /* long-form / FAQ column                       */
+  --container-pad:  clamp(20px, 5vw, 40px);
+  --col-gap:        24px;
+
+  /* ---------------------------------------------------------------------------
+     11. MOTION
+     --------------------------------------------------------------------------- */
+  --ease:        cubic-bezier(0.22, 1, 0.36, 1);   /* soft "out-expo" feel     */
+  --dur-fast:    140ms;
+  --dur:         240ms;
+  --dur-slow:    420ms;
+}
+
+/* ============================================================================
+   BAND HELPERS — every section is a full-bleed band; content sits in .container
+   ========================================================================== */
+.band            { position: relative; padding-block: var(--section-py); }
+.band--dark      { background: var(--c-bg);      color: var(--c-ink); }
+.band--black     { background: var(--c-bg-base); color: var(--c-ink); }
+.band--light     { background: var(--c-light);   color: var(--c-ink-on-light); }
+.band--paper     { background: var(--c-light-warm); color: var(--c-ink-on-light); }
+/* Seam between two bands of the same family: a single hairline, not a gap */
+.band + .band    { border-top: 1px solid var(--c-border); }
+.band--light + .band--light { border-top: 1px solid var(--c-border-on-light); }
+
+.container       { width: 100%; max-width: var(--container);
+                   margin-inline: auto; padding-inline: var(--container-pad); }
+.container--narrow { max-width: var(--container-narrow); }
+
+/* Signature dot-grid overlay (apply to a dark band's ::before) */
+.dotgrid::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background-image: radial-gradient(currentColor 1px, transparent 1.2px);
+  background-size: 32px 32px; color: rgba(255,255,255,0.06);
+  -webkit-mask-image: radial-gradient(ellipse at center, #000 55%, transparent 100%);
+          mask-image: radial-gradient(ellipse at center, #000 55%, transparent 100%);
+}
+
+/* Fine film grain (see DESIGN_SPEC for the SVG turbulence version) */
+.grain::after {
+  content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0.15;
+  background-image: url("data:image/svg+xml;utf8,\
+<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'>\
+<filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/>\
+<feColorMatrix type='saturate' values='0'/></filter>\
+<rect width='100%25' height='100%25' filter='url(%23n)'/></svg>");
+}

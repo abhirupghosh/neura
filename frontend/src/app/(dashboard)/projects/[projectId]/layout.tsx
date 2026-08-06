@@ -4,14 +4,17 @@ import Link from "next/link";
 import { usePathname, useParams } from "next/navigation";
 import { cn } from "@/lib/utils";
 
-/** Deployment-plane project tabs (project 029). Board/Tasks/Sessions/Memories stay routable until later cleanup PRs. */
+/**
+ * Deployment-plane project tabs (project 029 / design unification wave 1).
+ * Issues/PRs/Docs/Members stay routable for deep links; primary IA is
+ * Pipeline | Work | Errors | Chat | Library | Settings.
+ */
 const TABS = [
-  { label: "Issues", href: "issues" },
-  { label: "PRs", href: "prs" },
+  { label: "Pipeline", href: "pipeline" },
+  { label: "Work", href: "work" },
+  { label: "Errors", href: "errors" },
   { label: "Chat", href: "chat" },
   { label: "Library", href: "library" },
-  { label: "Docs", href: "documents" },
-  { label: "Members", href: "members" },
   { label: "Settings", href: "settings" },
 ];
 
@@ -27,8 +30,17 @@ export default function ProjectLayout({
   const isFullBleed = pathname?.endsWith("/chat") ?? false;
 
   return (
-    <div className={cn(isFullBleed ? "flex h-full min-h-0 flex-col" : "space-y-4")}>
-      <nav className={cn("flex gap-1 border-b", isFullBleed && "shrink-0")}>
+    <div
+      className={cn(
+        isFullBleed ? "flex h-full min-h-0 flex-col" : "space-y-4",
+      )}
+    >
+      <nav
+        className={cn(
+          "flex gap-1 overflow-x-auto border-b border-border-default bg-bg-surface",
+          isFullBleed && "shrink-0",
+        )}
+      >
         {TABS.map((tab) => {
           const href = `${base}/${tab.href}`;
           const isActive =
@@ -38,10 +50,10 @@ export default function ProjectLayout({
               key={tab.href}
               href={href}
               className={cn(
-                "border-b-2 px-4 py-2 text-sm font-medium transition-colors",
+                "border-b-2 px-4 py-2 text-body-sm font-medium whitespace-nowrap transition-colors",
                 isActive
-                  ? "border-primary text-foreground"
-                  : "border-transparent text-muted-foreground hover:text-foreground"
+                  ? "border-foreground text-text-primary"
+                  : "border-transparent text-text-secondary hover:text-text-primary",
               )}
             >
               {tab.label}

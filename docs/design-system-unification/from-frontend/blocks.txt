@@ -1,0 +1,12 @@
+neura-approvals
+neura-chat
+neura-connectors
+neura-files
+neura-import-export
+neura-intelligence
+neura-knowledge
+neura-onboarding
+neura-org-admin
+neura-platform
+neura-tickets
+neura-views
