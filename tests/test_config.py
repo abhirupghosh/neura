@@ -76,7 +76,7 @@ class TestSettings:
             "REPO_NAME",
             "POSTGRES_HOST",
             "DATABASE_DIALECT",
-                        "SENTRY_DSN",
+            "SENTRY_DSN",
         ]:
             assert field in env_example
 

@@ -22,7 +22,7 @@ _USER = str(uuid.UUID("33333333-3333-3333-3333-333333333333"))
 
 
 async def _seed_claim(
-    pool: asyncpg.Pool, *, linear_issue_id: str, heartbeat_age_seconds: int, ttl_seconds: int
+    pool: asyncpg.Pool, *, ticket_id: str, heartbeat_age_seconds: int, ttl_seconds: int
 ) -> str:
     """Insert a claim with a backdated ``last_heartbeat_at``."""
     aged = datetime.now(UTC) - timedelta(seconds=heartbeat_age_seconds)

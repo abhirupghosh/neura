@@ -226,7 +226,6 @@ class ProjectToolGate:
             tool_name=tool_name,
         )
 
-
     def _check_github_scope(self, tool_name: str, tool_args: dict[str, Any]) -> GateResult:
         """Check GitHub tool arguments target the project's bound repo."""
         owner = tool_args.get("owner", "")

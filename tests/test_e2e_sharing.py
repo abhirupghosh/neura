@@ -1,7 +1,6 @@
-from __future__ import annotations
-import pytest
 """End-to-end sharing tests across project, member, and chat routers."""
 
+from __future__ import annotations
 
 import json
 from collections.abc import Callable
@@ -9,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -290,7 +290,7 @@ def _client() -> TestClient:
 
 
 @pytest.mark.skip(reason="Linear client removed Phase D")
-async def test_e2e_user_added_as_editor_sees_same_project_chat() -> None:
+def test_e2e_user_added_as_editor_sees_same_project_chat() -> None:
     client = _client()
     linear_client = AsyncMock()
     linear_client.create_project.return_value = {

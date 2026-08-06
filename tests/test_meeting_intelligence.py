@@ -13,7 +13,6 @@ from neura.config import get_settings
 from neura.meetings import MeetingIntelligenceService
 from neura.meetings.intelligence import (
     ActionItemStateConflictError,
-    LinearWritebackUnavailableError,
     MeetingNotFoundError,
 )
 from neura.meetings.slack_templates import (
@@ -1194,12 +1193,6 @@ async def test_repository_backed_meeting_missing_or_hidden_fails_closed() -> Non
     assert visible["id"] == "private-meeting"
 
 
-
-
-
-
-
-
 @pytest.mark.asyncio
 async def test_action_item_approval_uses_local_draft_when_linear_repo_has_no_team_or_token(
     monkeypatch: pytest.MonkeyPatch,
@@ -1226,10 +1219,6 @@ async def test_action_item_approval_uses_local_draft_when_linear_repo_has_no_tea
     )
     assert RecordingLinearClient.calls == []
     get_settings.cache_clear()
-
-
-
-
 
 
 def test_pre_meeting_brief_template_snapshot() -> None:

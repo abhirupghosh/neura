@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import FastAPI
@@ -93,7 +93,6 @@ class TestListHelpers:
         )
         cfgs = await list_github_integrations(repo, "p1")  # type: ignore[arg-type]
         assert [c.repo_full_name for c in cfgs] == ["o/a", "o/b"]
-
 
     async def test_malformed_row_skipped_but_others_kept(self) -> None:
         repo = _FakeIntRepo(
@@ -198,7 +197,6 @@ class TestGateMultiBinding:
             github_repo_names=("o/a", "o/b"),
             github_repo_full_name="o/a",
         )
-
 
     def test_linear_tool_denied_for_unbound_project(self) -> None:
         gate = ProjectToolGate(self._ctx())
@@ -330,9 +328,6 @@ class TestCreateWithLists:
         assert len(data["integrations_by_type"]["github"]) == 2
 
 
-
 # ---------------------------------------------------------------------------
 # Linear board aggregation across bindings
 # ---------------------------------------------------------------------------
-
-

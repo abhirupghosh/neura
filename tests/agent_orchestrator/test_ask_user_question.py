@@ -274,8 +274,7 @@ class TestWaitForAnswer:
         pool = await orchestrator_mcp.get_pool()
         async with pool.acquire() as conn:
             row = await conn.fetchrow(
-                "SELECT question_id FROM agent_orchestrator.ticket_question "
-                "WHERE ticket_id = $1",
+                "SELECT question_id FROM agent_orchestrator.ticket_question WHERE ticket_id = $1",
                 "NEU-WFA-1",
             )
         qid = str(row["question_id"])

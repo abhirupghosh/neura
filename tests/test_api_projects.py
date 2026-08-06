@@ -128,7 +128,7 @@ def _project_row(**overrides: Any) -> dict:
         "project_slug": "my-project",
         "name": "My Project",
         "description": "",
-                        "workspace_root": "",
+        "workspace_root": "",
         "branch_name": "",
         "created_at": "2026-01-01T00:00:00",
         "updated_at": "2026-01-01T00:00:00",
@@ -214,7 +214,6 @@ def _mock_linear_client_for_create(project_id: str = "lp-new") -> AsyncMock:
 
 
 class TestCreateProject:
-
     def test_valid_creation_without_integrations(
         self, client: TestClient, mock_ctx: MockContext
     ) -> None:
@@ -251,7 +250,6 @@ class TestCreateProject:
             },
         )
         assert response.status_code == 422
-
 
     def test_duplicate_slug_returns_409(self, client: TestClient, mock_ctx: MockContext) -> None:
         """Duplicate project_slug returns 409."""
@@ -1078,5 +1076,3 @@ class TestListProjectTasks:
         mock_ctx.project_repo.get.return_value = None
         response = client.get("/api/projects/nonexistent/tasks")
         assert response.status_code == 404
-
-

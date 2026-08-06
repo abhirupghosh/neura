@@ -99,7 +99,7 @@ async def app_client(
     question_waiter._reset_for_tests()
 
 
-async def _seed_question(pg_pool: asyncpg.Pool, *, linear_issue_id: str) -> str:
+async def _seed_question(pg_pool: asyncpg.Pool, *, ticket_id: str) -> str:
     qid = str(uuid.uuid4())
     async with pg_pool.acquire() as conn:
         await conn.execute(

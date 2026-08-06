@@ -376,8 +376,8 @@ class TestPostProgressFanout:
     ) -> None:
         import asyncio as _asyncio
 
-        from neura.agent_orchestrator import ticket_writer as _tw
         from neura.agent_orchestrator import slack_notifier as _sn
+        from neura.agent_orchestrator import ticket_writer as _tw
 
         # Stub the Linear mirror with a passing result.
         async def _ok_linear(**_kwargs: Any) -> Any:
@@ -446,8 +446,8 @@ class TestPostProgressFanout:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """A mirror failure must not propagate into the tool response."""
-        from neura.agent_orchestrator import ticket_writer as _tw
         from neura.agent_orchestrator import slack_notifier as _sn
+        from neura.agent_orchestrator import ticket_writer as _tw
 
         async def _fail_linear(**_kwargs: Any) -> Any:
             return _tw.CommentResult(status="failed", reason="api_error")

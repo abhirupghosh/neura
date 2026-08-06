@@ -38,6 +38,11 @@ from neura.db.models.user import User
 from neura.server.api_agent_orchestrator import agent_orchestrator_router
 from neura.server.api_auth import api_auth_dependency
 
+
+def _row_ticket_id(row: dict) -> str | None:
+    return row.get("ticket_id") or row.get("linear_issue_id")
+
+
 # ---------------------------------------------------------------------------
 # Settings fixture
 # ---------------------------------------------------------------------------
@@ -96,7 +101,7 @@ class _FakeConn:
             return [
                 c
                 for c in self._t.claims
-                if c.get("ticket_id") or c.get("linear_issue_id") in ids and c.get("released_at") is None
+                if _row_ticket_id(c) in ids and c.get("released_at") is None
             ]
         # list_all_for_issue (claim history) — single id, ORDER BY claimed_at DESC
         if (
@@ -107,7 +112,7 @@ class _FakeConn:
             issue_id = params[0]
             limit = params[1] if len(params) > 1 else 50
             return sorted(
-                [c for c in self._t.claims if c.get("ticket_id") or c.get("linear_issue_id") == issue_id],
+                [c for c in self._t.claims if _row_ticket_id(c) == issue_id],
                 key=lambda c: c["claimed_at"],
                 reverse=True,
             )[:limit]
@@ -116,10 +121,10 @@ class _FakeConn:
             ids = set(params[0])
             by_issue: dict[str, dict] = {}
             for p in self._t.progress:
-                if p.get("ticket_id") or p.get("linear_issue_id") in ids:
-                    existing = by_issue.get(p.get("ticket_id") or p.get("linear_issue_id"))
+                if _row_ticket_id(p) in ids:
+                    existing = by_issue.get_row_ticket_id(p)
                     if existing is None or p["created_at"] > existing["created_at"]:
-                        by_issue[p.get("ticket_id") or p.get("linear_issue_id")] = p
+                        by_issue[_row_ticket_id(p)] = p
             return list(by_issue.values())
         # count_open_for_issues
         if "ticket_question" in norm and "GROUP BY ticket_id" in norm:
@@ -127,17 +132,18 @@ class _FakeConn:
             counts: dict[str, int] = {}
             for q in self._t.questions:
                 if (
-                    q.get("ticket_id") or q.get("linear_issue_id") in ids
+                    _row_ticket_id(q) in ids
                     and q.get("answered_at") is None
                     and q.get("released_at") is None
                 ):
-                    counts[q.get("ticket_id") or q.get("linear_issue_id")] = counts.get(q.get("ticket_id") or q.get("linear_issue_id"), 0) + 1
+                    tid = _row_ticket_id(q)
+                    counts[tid] = counts.get(tid, 0) + 1
             return [{"ticket_id": k, "open_count": v} for k, v in counts.items()]
         # list_for_issues (repos)
         if "ticket_repos" in norm and "ORDER BY added_at ASC" in norm:
             ids = set(params[0])
             return sorted(
-                [r for r in self._t.repos if r.get("ticket_id") or r.get("linear_issue_id") in ids],
+                [r for r in self._t.repos if _row_ticket_id(r) in ids],
                 key=lambda r: r["added_at"],
             )
         # count_recent_for_issues (learnings)
@@ -145,14 +151,15 @@ class _FakeConn:
             ids = set(params[0])
             counts2: dict[str, int] = {}
             for lr in self._t.learnings:
-                if lr.get("ticket_id") or r.get("linear_issue_id") in ids:
-                    counts2[lr.get("ticket_id") or r.get("linear_issue_id")] = counts2.get(lr.get("ticket_id") or r.get("linear_issue_id"), 0) + 1
+                if _row_ticket_id(lr) in ids:
+                    tid = _row_ticket_id(lr)
+                    counts2[tid] = counts2.get(tid, 0) + 1
             return [{"ticket_id": k, "recent_count": v} for k, v in counts2.items()]
         # list_for_issue progress (timeline)
         if "ticket_progress" in norm and "ORDER BY created_at DESC" in norm:
             issue_id = params[0]
             return sorted(
-                [p for p in self._t.progress if p.get("ticket_id") or p.get("linear_issue_id") == issue_id],
+                [p for p in self._t.progress if _row_ticket_id(p) == issue_id],
                 key=lambda p: p["created_at"],
                 reverse=True,
             )[: params[1] if len(params) > 1 else 50]
@@ -162,7 +169,7 @@ class _FakeConn:
             return [
                 q
                 for q in self._t.questions
-                if q.get("ticket_id") or q.get("linear_issue_id") == issue_id
+                if _row_ticket_id(q) == issue_id
                 and q.get("answered_at") is None
                 and q.get("released_at") is None
             ]
@@ -170,7 +177,7 @@ class _FakeConn:
         if "ticket_learning" in norm and "ORDER BY created_at DESC" in norm:
             issue_id = params[0]
             return sorted(
-                [lr for lr in self._t.learnings if lr.get("ticket_id") or r.get("linear_issue_id") == issue_id],
+                [lr for lr in self._t.learnings if _row_ticket_id(lr) == issue_id],
                 key=lambda lr: lr["created_at"],
                 reverse=True,
             )[: params[1] if len(params) > 1 else 10]

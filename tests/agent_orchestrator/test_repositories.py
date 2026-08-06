@@ -552,7 +552,5 @@ class TestTicketLearningRepository:
         any_rows, _ = await learnings.search(ticket_id="NEURA-502", tags_any=["redis"])
         assert {r.body for r in any_rows} == {"A", "C"}
         # tags_all → only row 3 has both postgres AND redis.
-        all_rows, _ = await learnings.search(
-            ticket_id="NEURA-502", tags_all=["postgres", "redis"]
-        )
+        all_rows, _ = await learnings.search(ticket_id="NEURA-502", tags_all=["postgres", "redis"])
         assert {r.body for r in all_rows} == {"C"}
