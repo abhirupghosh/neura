@@ -3,11 +3,7 @@
 import { useReducer } from "react";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth/client";
-import {
-  BrandFlower,
-  BrandFlowerStage,
-  BrandPaperPanel,
-} from "@/components/brand/brand-flower";
+import { BrandPaperGarden, FlowerGarden } from "@/components/brand/brand-flower";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -113,25 +109,9 @@ export default function LoginClient() {
   }
 
   return (
-    <div className="flex min-h-dvh w-full flex-col bg-bg-canvas text-text-primary sm:h-dvh sm:flex-row">
-      {/* Brand panel — website lattice flowers on paper */}
-      <div className="hidden min-w-0 flex-1 sm:flex">
-        <BrandPaperPanel>
-          <BrandFlowerStage />
-          <div className="max-w-sm text-center">
-            <p className="font-heading text-h4 tracking-tight text-[#2c2c2c]">
-              Customer intelligence that gets work done
-            </p>
-            <p className="mt-2 text-body-sm text-[#2c2c2c]/70">
-              Engineering cycles, pipelines, and agent proof — one place for
-              Neura.
-            </p>
-          </div>
-        </BrandPaperPanel>
-      </div>
-
-      {/* Auth form — platform greyscale */}
-      <aside className="relative flex w-full shrink-0 flex-col border-border-default bg-bg-surface sm:max-w-[440px] sm:border-l">
+    <div className="flex min-h-dvh w-full flex-col bg-bg-surface text-text-primary sm:h-dvh sm:flex-row">
+      {/* LEFT — plain auth form (no brand decoration) */}
+      <aside className="relative flex w-full shrink-0 flex-col border-border-default bg-bg-surface sm:max-w-[440px] sm:border-r">
         <header className="flex items-center justify-between px-6 pt-6">
           <span className="flex items-center gap-2 text-caption uppercase tracking-[0.14em] text-text-tertiary">
             <span className="inline-block size-1.5 animate-pulse rounded-full bg-tone-success-text" />
@@ -140,18 +120,8 @@ export default function LoginClient() {
           <span className="text-caption text-text-tertiary">v0.4</span>
         </header>
 
-        {/* Mobile: full fun strip (desktop brand panel is hidden) */}
-        <div className="flex flex-col items-center gap-2 border-b border-border-default bg-[#f5f5f5] px-6 py-7 sm:hidden">
-          <BrandFlower size="md" variant="pink" />
-          <BrandFlower size="sm" variant="all" className="max-w-[280px]" />
-        </div>
-
         <div className="flex flex-1 flex-col justify-center px-8 sm:px-10">
           <div className="mb-8">
-            {/* Desktop form accent — little pink bloom next to the wordmark */}
-            <div className="mb-4 hidden sm:block">
-              <BrandFlower size="md" variant="pink" className="w-[112px]" />
-            </div>
             <div className="font-heading text-display tracking-tight text-text-primary">
               neura
             </div>
@@ -252,6 +222,19 @@ export default function LoginClient() {
           </div>
         </footer>
       </aside>
+
+      {/* RIGHT — abhirupghosh.com paper canvas + 4 interactive lattice flowers */}
+      <div className="hidden min-w-0 flex-1 sm:flex">
+        <BrandPaperGarden />
+      </div>
+
+      {/* Mobile: compact interactive strip under the form chrome */}
+      <div className="border-t border-border-default bg-[#f5f5f5] px-4 py-8 sm:hidden">
+        <FlowerGarden size="sm" className="gap-2" />
+        <p className="mt-4 text-center text-[11px] uppercase tracking-[0.14em] text-[#2c2c2c]/45">
+          tap a flower
+        </p>
+      </div>
     </div>
   );
 }

@@ -1,131 +1,224 @@
 "use client";
 
+import { useCallback, useState } from "react";
+
 import { cn } from "@/lib/utils";
 
-const FLOWERS_SRC = "/brand/flowers-frame.svg";
+export type FlowerColor = "red" | "pink" | "blue" | "yellow";
+
+const FLOWER_SRC: Record<FlowerColor, string> = {
+  red: "/brand/flowers/red.svg",
+  pink: "/brand/flowers/pink.svg",
+  blue: "/brand/flowers/blue.svg",
+  yellow: "/brand/flowers/yellow.svg",
+};
+
+const FLOWER_LABEL: Record<FlowerColor, string> = {
+  red: "Red lattice flower",
+  pink: "Pink lattice flower",
+  blue: "Blue lattice flower",
+  yellow: "Yellow lattice flower",
+};
+
+const FLOWERS: FlowerColor[] = ["red", "pink", "blue", "yellow"];
 
 /**
- * Decorative Neura lattice flowers from the marketing site root
- * (Moodboard frame → `tools/flowers/frame.svg` on neura-website).
- *
- * Four flowers (red / pink / blue / yellow) on paper. Used on login and
- * light empty states — not dashboard chrome.
- *
- * Crops use CSS object-position on a plain <img> (not SVG <image href>) so
- * the asset always loads as a normal static file.
+ * Single lattice flower (from neura-website moodboard frame).
+ * Interactive: hover lift + click bounce.
  */
-export function BrandFlower({
+export function InteractiveFlower({
+  color,
   className,
-  size = "lg",
-  /** Which crop of the four-flower strip to show */
-  variant = "all",
-  /** Optional motion class applied to the graphic (defaults to brand-flower-sway) */
-  motionClass = "brand-flower-sway",
+  size = "md",
 }: {
+  color: FlowerColor;
   className?: string;
-  /** sm: compact; md: form accent; lg: full brand panel strip; hero: one big flower */
-  size?: "sm" | "md" | "lg" | "hero";
-  variant?: "all" | "red" | "pink" | "blue" | "yellow";
-  motionClass?: string | false;
+  size?: "sm" | "md" | "lg";
 }) {
-  // Strip is 371×131 (~4 flowers). object-position picks one column.
-  const objectPosition: Record<Exclude<typeof variant, "all">, string> = {
-    red: "0% 50%",
-    pink: "33% 50%",
-    blue: "66% 50%",
-    yellow: "100% 50%",
-  };
+  const [bouncing, setBouncing] = useState(false);
+
+  const onActivate = useCallback(() => {
+    setBouncing(true);
+  }, []);
 
   const sizeClass =
-    size === "hero"
-      ? "w-[min(48vw,220px)]"
-      : size === "lg"
-        ? "w-full max-w-[720px]"
-        : size === "md"
-          ? "w-[120px]"
-          : "w-[200px]";
+    size === "lg" ? "w-[min(18vw,140px)]" : size === "sm" ? "w-16" : "w-[min(22vw,120px)]";
 
-  // Single-flower crops: tall-ish frame so one bloom fills the box.
-  // Full strip: natural wide aspect from the SVG itself.
-  const frameClass =
-    variant === "all"
-      ? "aspect-[371/131] w-full"
-      : size === "hero"
-        ? "aspect-[3/4] w-full"
-        : "aspect-square w-full";
-
-  const graphicClass = cn(
-    "relative z-[1] h-full w-full drop-shadow-sm",
-    variant === "all" ? "object-contain" : "object-cover",
-    motionClass || undefined,
-  );
+  const idleSway =
+    color === "blue"
+      ? "brand-flower-sway-slow"
+      : color === "pink" || color === "yellow"
+        ? "brand-flower-sway-delayed"
+        : "brand-flower-sway";
 
   return (
-    <div
-      className={cn("relative select-none", sizeClass, className)}
-      aria-hidden
+    <button
+      type="button"
+      aria-label={FLOWER_LABEL[color]}
+      onClick={onActivate}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onActivate();
+        }
+      }}
+      className={cn(
+        "group relative inline-flex cursor-pointer appearance-none border-0 bg-transparent p-1",
+        "outline-none transition-transform duration-300 ease-out",
+        "hover:-translate-y-2 hover:scale-105",
+        "focus-visible:ring-2 focus-visible:ring-[#2c2c2c]/35 focus-visible:ring-offset-2 focus-visible:ring-offset-[#f5f5f5]",
+        "active:scale-95",
+        sizeClass,
+        className,
+      )}
     >
-      {/* Soft grain texture (website brand) */}
-      <div
-        className="pointer-events-none absolute inset-[-10%] opacity-[0.2] mix-blend-multiply"
-        style={{
-          backgroundImage: "url(/brand/grain.png)",
-          backgroundSize: "180px 180px",
+      {/* eslint-disable-next-line @next/next/no-img-element -- static brand SVG */}
+      <img
+        src={FLOWER_SRC[color]}
+        alt=""
+        draggable={false}
+        onAnimationEnd={() => {
+          if (bouncing) setBouncing(false);
         }}
+        className={cn(
+          "h-auto w-full select-none drop-shadow-sm",
+          bouncing ? "brand-flower-bounce" : idleSway,
+        )}
+        style={
+          bouncing
+            ? undefined
+            : {
+                animationDelay:
+                  color === "red"
+                    ? "0s"
+                    : color === "pink"
+                      ? "0.4s"
+                      : color === "blue"
+                        ? "0.8s"
+                        : "1.2s",
+              }
+        }
       />
-      <div className={cn("relative z-[1]", frameClass)}>
-        {/* eslint-disable-next-line @next/next/no-img-element -- static brand SVG from public/ */}
-        <img
-          src={FLOWERS_SRC}
-          alt=""
-          draggable={false}
-          className={graphicClass}
-          style={
-            variant === "all"
-              ? undefined
-              : { objectPosition: objectPosition[variant] }
-          }
-        />
-      </div>
-    </div>
+    </button>
   );
 }
 
-/** Stacked hero: one big flower + the full strip underneath. */
-export function BrandFlowerStage({ className }: { className?: string }) {
+/**
+ * Four interactive flowers on website paper + lattice (abhirupghosh.com home canvas).
+ */
+export function FlowerGarden({
+  className,
+  size = "md",
+}: {
+  className?: string;
+  size?: "sm" | "md" | "lg";
+}) {
   return (
     <div
       className={cn(
-        "relative flex w-full max-w-[720px] flex-col items-center gap-6",
+        "relative flex flex-wrap items-end justify-center gap-3 sm:gap-5 md:gap-8",
         className,
       )}
-      aria-hidden
     >
-      {/* Floating accent blooms with staggered sway */}
-      <div className="pointer-events-none absolute -left-2 top-[18%] hidden opacity-90 sm:block lg:-left-6">
-        <BrandFlower
-          size="sm"
-          variant="red"
-          className="w-[88px]"
-          motionClass="brand-flower-sway-slow"
-        />
-      </div>
-      <div className="pointer-events-none absolute -right-1 top-[8%] hidden opacity-90 sm:block lg:-right-4">
-        <BrandFlower
-          size="sm"
-          variant="yellow"
-          className="w-[76px]"
-          motionClass="brand-flower-sway-delayed"
-        />
-      </div>
-
-      <BrandFlower size="hero" variant="pink" />
-      <BrandFlower size="lg" variant="all" className="opacity-95" />
+      {FLOWERS.map((color) => (
+        <InteractiveFlower key={color} color={color} size={size} />
+      ))}
     </div>
   );
 }
 
-/** Paper-band backdrop matching website v2 canvas (#f5f5f5). */
+/**
+ * Full right-panel stage matching abhirupghosh.com paper canvas:
+ * #f5f5f5 + grain + lattice dots + interactive flowers + tagline.
+ */
+export function BrandPaperGarden({ className }: { className?: string }) {
+  return (
+    <div
+      className={cn(
+        "relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden",
+        "bg-[#f5f5f5] text-[#2c2c2c]",
+        className,
+      )}
+    >
+      <div
+        className="pointer-events-none absolute inset-0 opacity-[0.14]"
+        style={{
+          backgroundImage: "url(/brand/grain.png)",
+          backgroundSize: "220px 220px",
+        }}
+      />
+      {/* Lattice dots — same spirit as website page grid */}
+      <div
+        className="pointer-events-none absolute inset-0 opacity-[0.4]"
+        style={{
+          backgroundImage:
+            "radial-gradient(circle, rgba(44,44,44,0.14) 1px, transparent 1px)",
+          backgroundSize: "24px 24px",
+        }}
+      />
+
+      <div className="relative z-[1] flex w-full max-w-3xl flex-col items-center gap-10 px-8 py-12">
+        <FlowerGarden size="lg" />
+        <div className="max-w-md text-center">
+          <p className="font-heading text-h4 tracking-tight text-[#2c2c2c]">
+            Customer intelligence that gets work done
+          </p>
+          <p className="mt-2 text-body-sm text-[#2c2c2c]/70">
+            Engineering cycles, pipelines, and agent proof — one place for
+            Neura.
+          </p>
+          <p className="mt-4 text-[11px] uppercase tracking-[0.16em] text-[#2c2c2c]/45">
+            tap a flower
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** @deprecated Prefer FlowerGarden / BrandPaperGarden */
+export function BrandFlower({
+  className,
+  size = "lg",
+  variant = "all",
+}: {
+  className?: string;
+  size?: "sm" | "md" | "lg" | "hero";
+  variant?: "all" | FlowerColor;
+  motionClass?: string | false;
+}) {
+  if (variant === "all") {
+    return (
+      <div className={cn("w-full max-w-[560px]", className)} aria-hidden>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src="/brand/flowers-frame.svg"
+          alt=""
+          className="brand-flower-sway h-auto w-full"
+          draggable={false}
+        />
+      </div>
+    );
+  }
+  return (
+    <InteractiveFlower
+      color={variant}
+      size={size === "hero" || size === "lg" ? "lg" : size === "sm" ? "sm" : "md"}
+      className={className}
+    />
+  );
+}
+
+/** @deprecated Prefer BrandPaperGarden */
+export function BrandFlowerStage({ className }: { className?: string }) {
+  return (
+    <div className={cn("w-full", className)}>
+      <FlowerGarden size="lg" />
+    </div>
+  );
+}
+
+/** @deprecated Prefer BrandPaperGarden */
 export function BrandPaperPanel({
   children,
   className,
@@ -148,7 +241,6 @@ export function BrandPaperPanel({
           backgroundSize: "220px 220px",
         }}
       />
-      {/* faint lattice dots */}
       <div
         className="pointer-events-none absolute inset-0 opacity-[0.35]"
         style={{
