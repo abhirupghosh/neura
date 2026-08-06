@@ -108,6 +108,26 @@ class GitHubIssueRepository(BaseRepository):
         )
         return rows[0] if rows else None
 
+    async def get_by_repo_number(
+        self,
+        repo_full_name: str,
+        issue_number: int,
+    ) -> dict | None:
+        """Fetch any cached row for ``repo_full_name`` + ``issue_number``.
+
+        Prefer linked (project_id IS NOT NULL) rows when duplicates exist
+        (same natural key across multiple projects is rare; first match wins).
+        Used by orchestrator assignee fan-out which only has ``owner/repo#n``.
+        """
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE} "
+            "WHERE repo_full_name = %s AND issue_number = %s "
+            "ORDER BY CASE WHEN project_id IS NULL THEN 1 ELSE 0 END, synced_at DESC NULLS LAST "
+            "LIMIT 1",
+            (repo_full_name, issue_number),
+        )
+        return rows[0] if rows else None
+
     async def list_by_project(
         self,
         project_id: str,

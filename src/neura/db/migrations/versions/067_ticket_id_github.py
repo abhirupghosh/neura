@@ -116,8 +116,9 @@ def downgrade() -> None:
     if not _is_postgres():
         return
 
-    # Narrow trigger_source back (rows with 'github' will fail the CHECK
-    # unless purged first — acceptable for a short-lived dual-path).
+    # Drop github-triggered sessions before re-adding the narrower CHECK
+    # so a production rollback after GitHub dispatches does not fail.
+    op.execute(sa.text("DELETE FROM code_sessions WHERE trigger_source = 'github'"))
     op.execute(
         sa.text(
             "ALTER TABLE code_sessions DROP CONSTRAINT IF EXISTS ck_code_sessions_trigger_source"

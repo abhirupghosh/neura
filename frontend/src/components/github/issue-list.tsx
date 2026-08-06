@@ -160,7 +160,11 @@ export function GitHubIssueList({ projectId }: IssueListProps) {
     try {
       const res = await syncRepo(projectId);
       setSyncStatus(`Sync ${res.status}`);
+      // Background sync is async: poll the cache a few times so the UI
+      // reflects newly written issues instead of reloading before work starts.
       void fetchIssues();
+      window.setTimeout(() => void fetchIssues(), 2500);
+      window.setTimeout(() => void fetchIssues(), 6000);
     } catch (err) {
       setSyncStatus(
         err instanceof Error ? `Sync failed: ${err.message}` : "Sync failed"

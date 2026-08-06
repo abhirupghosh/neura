@@ -690,11 +690,14 @@ async def add_integration(
 def _schedule_github_backfill(
     request: Request, background_tasks: BackgroundTasks, project_id: str
 ) -> None:
-    """Best-effort schedule of an initial GitHub backfill.
+    """Best-effort schedule of an initial GitHub backfill (PRs + Issues).
 
     Resolves the cache repos + a GitHub client lazily from ``app.state.ctx``;
     silently no-ops in setups (tests, preview envs) where the required
     pieces aren't wired so the integration POST still returns 201.
+
+    Issues backfill mirrors ``POST /api/github/sync`` so the Issues tab is
+    populated on first open after linking a repo (Phase A/B cutover).
     """
     ctx = getattr(request.app.state, "ctx", None)
     if ctx is None:
@@ -704,6 +707,8 @@ def _schedule_github_backfill(
     int_repo = getattr(ctx, "project_integration_repo", None)
     if not pr_repo or not comment_repo or not int_repo:
         return
+    issue_repo = getattr(ctx, "github_issue_repo", None)
+    issue_comment_repo = getattr(ctx, "github_issue_comment_repo", None)
 
     async def _run() -> None:
         # Resolve a GitHub client via the App-installation lookup the
@@ -715,6 +720,7 @@ def _schedule_github_backfill(
         # ALL of them, but each repo's owner may sit behind a different App
         # installation — so we resolve + sync per repo here rather than once.
         from neura.github.app_auth import resolve_github_client_for_repo
+        from neura.github.issue_sync import GitHubIssueSync
         from neura.github.sync import GitHubRepoSync
         from neura.projects.integrations import list_github_integrations
 
@@ -739,8 +745,21 @@ def _schedule_github_backfill(
                 comment_repo=comment_repo,
                 project_integration_repo=int_repo,
             )
+            issue_stats_prs = 0
+            issue_stats_errors = 0
             try:
                 stats = await sync.sync_repo(project_id, cfg.repo_full_name)
+                if issue_repo is not None:
+                    issue_sync = GitHubIssueSync(
+                        client=client,
+                        issue_repo=issue_repo,
+                        comment_repo=issue_comment_repo,
+                        project_integration_repo=int_repo,
+                        sync_comments=False,
+                    )
+                    issue_stats = await issue_sync.sync_repo(project_id, cfg.repo_full_name)
+                    issue_stats_prs = getattr(issue_stats, "issues", 0) or 0
+                    issue_stats_errors = len(getattr(issue_stats, "errors", []) or [])
             finally:
                 await client.close()
             logger.info(
@@ -749,7 +768,8 @@ def _schedule_github_backfill(
                 repo=cfg.repo_full_name,
                 prs=stats.prs,
                 comments=stats.comments,
-                errors=len(stats.errors),
+                issues=issue_stats_prs,
+                errors=len(stats.errors) + issue_stats_errors,
             )
 
     background_tasks.add_task(_run)

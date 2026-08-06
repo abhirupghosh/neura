@@ -371,6 +371,7 @@ class FanoutDeps:
 
     slack_client: Any = None
     user_identity_link_repo: Any = None
+    github_issue_repo: Any = None
 
 
 _FANOUT_DEPS_OVERRIDE: FanoutDeps | None = None
@@ -413,19 +414,101 @@ def _get_fanout_deps() -> FanoutDeps:
     return FanoutDeps(
         slack_client=getattr(ctx, "slack_client", None),
         user_identity_link_repo=getattr(ctx, "user_identity_link_repo", None),
+        github_issue_repo=getattr(ctx, "github_issue_repo", None),
     )
+
+
+def _first_github_assignee_login(issue: dict[str, Any]) -> str | None:
+    """Extract the first assignee login from a cached github_issues row."""
+    raw = issue.get("assignees_json")
+    assignees: list[Any]
+    if isinstance(raw, str):
+        import json
+
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        assignees = parsed if isinstance(parsed, list) else []
+    elif isinstance(raw, list):
+        assignees = raw
+    else:
+        assignees = []
+    for entry in assignees:
+        if isinstance(entry, dict):
+            login = str(entry.get("login") or "").strip()
+            if login:
+                return login
+        elif isinstance(entry, str) and entry.strip():
+            return entry.strip()
+    return None
 
 
 async def _resolve_assignee_email(ticket_id: str) -> str | None:
     """Resolve a ticket assignee's Neura-user email for Slack DM.
 
-    Phase D: Linear assignee lookup was removed. Slack DMs for fan-out
-    currently skip when no email can be resolved; GitHub assignee →
-    identity mapping is a follow-up. Returns ``None`` so callers collapse
-    to ``mirror_status='skipped'``.
+    GitHub path: parse ``owner/repo#number``, load the issue from the
+    ``github_issues`` cache, take the first assignee login, then join
+    ``user_identity_links`` (``provider='github'``) → ``users.email``.
+
+    Returns ``None`` (caller collapses to ``mirror_status='skipped'``)
+    when the ticket is non-GitHub shaped, cache/identity is missing, or
+    the user has not linked their GitHub identity.
     """
-    _ = ticket_id
-    return None
+    from neura.agent_orchestrator.ticket_id import parse_github_ticket_id
+
+    gh_ref = parse_github_ticket_id(ticket_id)
+    if gh_ref is None:
+        return None
+
+    deps = _get_fanout_deps()
+    issue_repo = deps.github_issue_repo
+    if issue_repo is None:
+        return None
+
+    try:
+        get_by_repo = getattr(issue_repo, "get_by_repo_number", None)
+        if callable(get_by_repo):
+            issue = await get_by_repo(gh_ref.repo_full_name, gh_ref.number)
+        else:
+            issue = await issue_repo.get(
+                None,
+                gh_ref.number,
+                repo_full_name=gh_ref.repo_full_name,
+            )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "orchestrator_mcp.assignee_lookup_failed",
+            ticket_id=ticket_id,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        return None
+    if not issue:
+        return None
+
+    login = _first_github_assignee_login(issue)
+    if not login:
+        return None
+
+    try:
+        from neura.agent_orchestrator.pool import get_pool
+
+        pool = await get_pool()
+    except Exception:  # noqa: BLE001
+        return None
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT u.email FROM users u "
+            "JOIN user_identity_links l ON l.user_id::text = u.id::text "
+            "WHERE l.provider = 'github' AND lower(l.external_id) = lower($1) "
+            "  AND u.is_active = TRUE "
+            "LIMIT 1",
+            login,
+        )
+    if row is None:
+        return None
+    email = row["email"]
+    return str(email) if email else None
 
 
 async def _fanout_progress(
