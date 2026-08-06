@@ -247,63 +247,6 @@ export interface AgentDelegateEvent {
   prompt: string;
 }
 
-// Browser testing
-export interface BrowserTest {
-  id: string;
-  name: string;
-  description: string;
-  target_url: string;
-  instructions: string;
-  assertions: string[];
-  credential_id: string | null;
-  timeout_seconds: number;
-  viewport_width: number;
-  viewport_height: number;
-  tags: string[];
-  created_by: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface BrowserTestRun {
-  id: string;
-  test_id: string;
-  status: "pending" | "running" | "passed" | "failed" | "errored" | "cancelled";
-  trigger: "manual" | "webhook" | "api";
-  trigger_source: string;
-  video_path: string;
-  screenshots: string[];
-  report: BrowserTestReport;
-  error_message: string;
-  duration_ms: number | null;
-  session_id: string;
-  started_at: string | null;
-  completed_at: string | null;
-  created_at: string;
-}
-
-export interface BrowserTestReport {
-  target_url?: string;
-  started_at?: string;
-  completed_at?: string;
-  result?: "passed" | "failed";
-  steps?: { index: number; instruction: string; status: string }[];
-  assertions?: AssertionResult[];
-}
-
-export interface AssertionResult {
-  assertion: string;
-  passed: boolean;
-}
-
-export interface BrowserTestCredential {
-  id: string;
-  name: string;
-  domain: string;
-  created_by: string;
-  created_at: string;
-}
-
 // ---------- Meeting Intelligence ----------
 
 export interface MeetingAttendee {
@@ -379,43 +322,7 @@ export interface PlaygroundMessage {
   isStreaming?: boolean;
 }
 
-// CLI Session types (NEURA-361, NEURA-363)
-export type CLISessionTool = "claude" | "codex";
-export type CLISessionStatus =
-  | "initializing"
-  | "running"
-  | "waiting"
-  | "completed"
-  | "error"
-  | "stopped";
 
-export interface CLISessionResponse {
-  session_id: string;
-  tool: CLISessionTool;
-  name: string;
-  status: CLISessionStatus;
-  branch: string;
-  base_branch: string;
-  base_commit: string;
-  worktree_path: string;
-  agent_session_id: string | null;
-  exit_code: number | null;
-  total_cost_usd: number | null;
-  duration_ms: number | null;
-  created_at: number; // Unix timestamp — render with new Date(created_at * 1000)
-}
-
-export interface CLISessionListResponse {
-  sessions: CLISessionResponse[];
-  count: number;
-}
-
-// CLI SSE output event (maps to backend OutputEvent)
-export interface CLIOutputEvent {
-  type: "json" | "stdout" | "stderr" | "exit";
-  data: Record<string, unknown> | string | number;
-  timestamp: number;
-}
 
 // ---------- Project Integrations ----------
 //

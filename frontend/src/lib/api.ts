@@ -35,14 +35,6 @@ import type {
   MemoryEntry,
   ChatMessage,
   Workspace,
-  CLISessionResponse,
-  CLISessionListResponse,
-  CLIOutputEvent,
-  CLISessionTool,
-  CLISessionStatus,
-  BrowserTest,
-  BrowserTestRun,
-  BrowserTestCredential,
   Project,
   ProjectIntegration,
   Artifact,
@@ -564,199 +556,6 @@ export async function deleteFile(id: number): Promise<void> {
   }
 }
 
-// ---------- Browser Tests ----------
-
-export async function listBrowserTests(tag?: string): Promise<BrowserTest[]> {
-  const qs = tag ? `?tag=${tag}` : "";
-  return apiFetch<BrowserTest[]>(`/api/browser-tests${qs}`);
-}
-
-export async function createBrowserTest(data: {
-  name: string;
-  target_url: string;
-  instructions: string;
-  description?: string;
-  assertions?: string[];
-  credential_id?: string | null;
-  timeout_seconds?: number;
-  viewport_width?: number;
-  viewport_height?: number;
-  tags?: string[];
-}): Promise<BrowserTest> {
-  return apiFetch<BrowserTest>("/api/browser-tests", {
-    method: "POST",
-    body: JSON.stringify(data),
-  });
-}
-
-export async function deleteBrowserTest(testId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}${proxyPath(`/api/browser-tests/${testId}`)}`, {
-    method: "DELETE",
-    headers: { "Content-Type": "application/json" },
-  });
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => "");
-    throw new Error(errBody || `API error ${res.status}`);
-  }
-}
-
-export async function triggerBrowserTestRun(
-  testId: string
-): Promise<BrowserTestRun> {
-  return apiFetch<BrowserTestRun>(`/api/browser-tests/${testId}/run`, {
-    method: "POST",
-  });
-}
-
-export async function listBrowserTestRuns(
-  testId: string
-): Promise<BrowserTestRun[]> {
-  const res = await apiFetch<{ runs: BrowserTestRun[]; count: number }>(
-    `/api/browser-tests/${testId}/runs`
-  );
-  return res.runs;
-}
-
-export function getBrowserTestVideoUrl(runId: string): string {
-  return `${API_BASE}${proxyPath(`/api/browser-tests/runs/${runId}/video`)}`;
-}
-
-export function getBrowserTestScreenshotUrl(
-  runId: string,
-  index: number
-): string {
-  return `${API_BASE}${proxyPath(`/api/browser-tests/runs/${runId}/screenshots/${index}`)}`;
-}
-
-export async function listCredentials(): Promise<BrowserTestCredential[]> {
-  const res = await apiFetch<{
-    credentials: BrowserTestCredential[];
-    count: number;
-  }>("/api/browser-tests/credentials");
-  return res.credentials;
-}
-
-export async function createCredential(data: {
-  name: string;
-  domain: string;
-  username: string;
-  password: string;
-  extra_fields?: Record<string, string>;
-}): Promise<BrowserTestCredential> {
-  return apiFetch<BrowserTestCredential>("/api/browser-tests/credentials", {
-    method: "POST",
-    body: JSON.stringify(data),
-  });
-}
-
-export async function deleteCredential(credId: string): Promise<void> {
-  const res = await fetch(
-    `${API_BASE}${proxyPath(`/api/browser-tests/credentials/${credId}`)}`,
-    { method: "DELETE", headers: { "Content-Type": "application/json" } }
-  );
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => "");
-    throw new Error(errBody || `API error ${res.status}`);
-  }
-}
-
-// ---------- CLI Sessions ----------
-
-export async function listCLISessions(
-  tool?: CLISessionTool,
-  status?: CLISessionStatus
-): Promise<CLISessionResponse[]> {
-  const qs = new URLSearchParams();
-  if (tool) qs.set("tool", tool);
-  if (status) qs.set("status", status);
-  const query = qs.toString() ? `?${qs}` : "";
-  const res = await apiFetch<CLISessionListResponse>(
-    `/api/v1/cli-sessions/${query}`
-  );
-  return res.sessions;
-}
-
-export async function getCLISession(id: string): Promise<CLISessionResponse> {
-  return apiFetch<CLISessionResponse>(`/api/v1/cli-sessions/${id}`);
-}
-
-export async function createCLISession(data: {
-  prompt: string;
-  tool?: string;
-  name?: string;
-  base_branch?: string;
-}): Promise<CLISessionResponse> {
-  return apiFetch<CLISessionResponse>("/api/v1/cli-sessions/", {
-    method: "POST",
-    body: JSON.stringify(data),
-  });
-}
-
-export async function resumeCLISession(
-  id: string,
-  data: { prompt: string }
-): Promise<CLISessionResponse> {
-  return apiFetch<CLISessionResponse>(`/api/v1/cli-sessions/${id}/resume`, {
-    method: "POST",
-    body: JSON.stringify(data),
-  });
-}
-
-export async function stopCLISession(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/proxy/v1/cli-sessions/${id}/stop`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-  });
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => "");
-    throw new Error(errBody || `API error ${res.status}`);
-  }
-}
-
-export async function destroyCLISession(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/proxy/v1/cli-sessions/${id}`, {
-    method: "DELETE",
-    headers: { "Content-Type": "application/json" },
-  });
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => "");
-    throw new Error(errBody || `API error ${res.status}`);
-  }
-}
-
-export function connectCLISSE(
-  sessionId: string,
-  onEvent: (event: CLIOutputEvent) => void,
-  onError?: (err: Event) => void
-): EventSource {
-  const url = `${API_BASE}/api/proxy/v1/cli-sessions/${sessionId}/stream`;
-  const es = new EventSource(url);
-
-  for (const type of ["json", "stdout", "stderr", "exit"] as const) {
-    es.addEventListener(type, (e: MessageEvent) => {
-      let data: CLIOutputEvent["data"];
-      if (type === "json") {
-        try {
-          data = JSON.parse(e.data);
-        } catch {
-          data = e.data;
-        }
-      } else if (type === "exit") {
-        data = Number(e.data) || 0;
-      } else {
-        data = e.data;
-      }
-      onEvent({ type, data, timestamp: Date.now() / 1000 });
-    });
-  }
-
-  if (onError) {
-    es.onerror = onError;
-  }
-
-  return es;
-}
-
 // ---------- Projects ----------
 
 export async function listProjects(): Promise<Project[]> {
@@ -1059,11 +858,6 @@ export interface ProjectPageResponse<T> {
   next_cursor?: string | null;
 }
 
-export type ProjectSessionSummary = Pick<
-  CLISessionResponse,
-  "session_id" | "tool" | "name" | "status" | "branch" | "created_at"
->;
-
 export interface ProjectTaskSummary {
   id: string;
   title: string;
@@ -1071,48 +865,6 @@ export interface ProjectTaskSummary {
   status: string;
   assignee: string | null;
   updated_at: string | null;
-}
-
-export async function listProjectSessions(
-  projectId: string,
-  params: {
-    page?: number;
-    per_page?: number;
-    cursor?: string;
-    status?: string;
-    view: "summary";
-  }
-): Promise<ProjectPageResponse<ProjectSessionSummary>>;
-export async function listProjectSessions(
-  projectId: string,
-  params?: {
-    page?: number;
-    per_page?: number;
-    cursor?: string;
-    status?: string;
-    view?: undefined;
-  }
-): Promise<ProjectPageResponse<CLISessionResponse>>;
-export async function listProjectSessions(
-  projectId: string,
-  params?: {
-    page?: number;
-    per_page?: number;
-    cursor?: string;
-    status?: string;
-    view?: "summary";
-  }
-): Promise<ProjectPageResponse<CLISessionResponse | ProjectSessionSummary>> {
-  const searchParams = new URLSearchParams();
-  if (params?.page) searchParams.set("page", String(params.page));
-  if (params?.per_page) searchParams.set("per_page", String(params.per_page));
-  if (params?.cursor) searchParams.set("cursor", params.cursor);
-  if (params?.status) searchParams.set("status", params.status);
-  if (params?.view) searchParams.set("view", params.view);
-  const qs = searchParams.toString();
-  return apiFetch<ProjectPageResponse<CLISessionResponse | ProjectSessionSummary>>(
-    `/api/projects/${projectId}/sessions${qs ? `?${qs}` : ""}`
-  );
 }
 
 export async function listProjectTasks(

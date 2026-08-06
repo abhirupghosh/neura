@@ -268,74 +268,8 @@ async def github_webhook(
                             slack_client=slack_client,
                         )
 
-            # Coding harness dispatch: route GitHub Issues assign/label
-            # events through EventRouter → CodingSessionFlow (replaces
-            # the Linear webhook path removed in Phase D).
-            if x_github_event == "issues":
-                background_tasks.add_task(_dispatch_github_flow, ctx, event)
-
     # TODO: enqueue event for async processing via arq job queue
     return {"status": "accepted", "event_type": event.event_type, "action": event.action}
-
-
-async def _dispatch_github_flow(ctx: Any | None, event: NormalizedEvent) -> None:
-    """Route a parsed GitHub ``NormalizedEvent`` through the flow system.
-
-    Mirrors the former Linear ``_dispatch_linear_flow``: resolve a matching
-    flow via ``event_router`` and execute it with the services the flow
-    needs. Today the only matcher for GitHub Issues is
-    ``CodingSessionFlow`` (assign/label triggers when
-    ``CODING_HARNESS_ENABLED``).
-
-    Defensive: no-ops when ctx/router/deps are missing so a misconfigured
-    deploy degrades to "did nothing" rather than failing the (already
-    accepted) webhook response path.
-    """
-    if ctx is None:
-        logger.warning("github.flow_dispatch_skipped reason=ctx_unavailable")
-        return
-    event_router = getattr(ctx, "event_router", None)
-    if event_router is None:
-        logger.warning("github.flow_dispatch_skipped reason=router_unavailable")
-        return
-
-    flow = event_router.route(event)
-    if flow is None:
-        logger.info(
-            "github.no_matching_flow event_type=%s action=%s",
-            event.event_type,
-            event.action,
-        )
-        return
-
-    code_session_repo = getattr(ctx, "code_session_repo", None)
-    queue_manager = getattr(ctx, "queue_manager", None)
-    if code_session_repo is None or queue_manager is None:
-        logger.warning(
-            "github.flow_dispatch_skipped reason=dependencies_unavailable flow=%s",
-            flow.name,
-        )
-        return
-
-    flow_context: dict[str, Any] = {
-        "code_session_repo": code_session_repo,
-        "queue_manager": queue_manager,
-        "project_repo": getattr(ctx, "project_repo", None),
-        "project_integration_repo": getattr(ctx, "project_integration_repo", None),
-    }
-
-    try:
-        result = await flow.execute(event, flow_context)
-    except Exception:
-        logger.warning("github.flow_execute_failed flow=%s", flow.name, exc_info=True)
-        return
-
-    logger.info(
-        "github.flow_executed flow=%s success=%s duration=%s",
-        flow.name,
-        result.success,
-        result.duration_seconds,
-    )
 
 
 def _resolve_github_client_for_payload(payload: dict) -> Any | None:

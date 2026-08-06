@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  listProjectSessions,
   listProjectTasks,
 } from "../../api";
 import {
@@ -130,17 +129,6 @@ describe("payload-efficient API route contracts", () => {
     );
   });
 
-  it("pins project sessions to cursor summary pages", async () => {
-    await listProjectSessions("proj-1", {
-      per_page: 25,
-      cursor: "25",
-      view: "summary",
-    });
-
-    expect(lastFetchUrl()).toBe(
-      "/api/proxy/projects/proj-1/sessions?per_page=25&cursor=25&view=summary",
-    );
-  });
 
   it("pins telemetry sessions to summary list pages", () => {
     useTelemetrySessions({

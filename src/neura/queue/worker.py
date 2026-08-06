@@ -12,13 +12,11 @@ from typing import Any
 from arq.connections import RedisSettings
 from arq.cron import cron
 
-from neura.browser.executor import execute_browser_test
 from neura.config import get_settings
 from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.events.normalized import NormalizedEvent
 from neura.ingest.event_processor import EventProcessor
 from neura.ingest.source_refresh_processor import SourceRefreshRequestProcessor
-from neura.queue.jobs.coding_session import process_coding_session
 from neura.queue.jobs.telemetry_rollups import (
     process_parallelism_rollup,
     process_transitions_rollup,
@@ -297,10 +295,6 @@ async def _on_startup(ctx: dict[str, Any]) -> None:
     if db_configured:
         try:
             from neura.db.connection import DatabasePool
-            from neura.db.repositories.browser_test_credentials import (
-                BrowserTestCredentialRepository,
-            )
-            from neura.db.repositories.browser_test_runs import BrowserTestRunRepository
             from neura.db.repositories.github_app_config_repo import GitHubAppConfigRepo
             from neura.db.repositories.github_app_installations_repo import (
                 GitHubAppInstallationsRepo,
@@ -318,8 +312,6 @@ async def _on_startup(ctx: dict[str, Any]) -> None:
             )
             await db_pool.connect()
             ctx["db_pool"] = db_pool
-            ctx["browser_test_run_repo"] = BrowserTestRunRepository(db_pool)
-            ctx["browser_test_credential_repo"] = BrowserTestCredentialRepository(db_pool)
             ctx["ingest_event_repo"] = IngestEventRepository(db_pool)
             github_app_config_repo = GitHubAppConfigRepo(db_pool)
             github_app_installations_repo = GitHubAppInstallationsRepo(db_pool)
@@ -371,9 +363,7 @@ class WorkerSettings:
         process_webhook_event,
         process_ingest_events,
         process_source_refresh_requests,
-        execute_browser_test,
         process_automation_run,
-        process_coding_session,
         process_todo_suggestion_sweep,
         process_parallelism_rollup,
         process_transitions_rollup,

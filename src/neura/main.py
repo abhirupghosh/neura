@@ -38,7 +38,6 @@ from neura.server.api_auth import (
     read_rate_limit_dependency,
 )
 from neura.server.api_automations import automations_router, automations_tick_router
-from neura.server.api_browser_tests import browser_test_router
 from neura.server.api_chats import chat_router
 from neura.server.api_codex_credentials import codex_credentials_router
 from neura.server.api_database_views import database_view_router
@@ -372,7 +371,6 @@ def create_app() -> FastAPI:
     application.include_router(chat_router)
     application.include_router(codex_credentials_router)
     application.include_router(database_view_router)
-    application.include_router(browser_test_router)
     application.include_router(auth_router)
     application.include_router(knowledge_router)
     application.include_router(slack_router)

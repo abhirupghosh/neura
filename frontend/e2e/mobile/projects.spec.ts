@@ -195,53 +195,6 @@ test.describe("mobile project surfaces (NEURA-508)", () => {
     }
   });
 
-  test("CLI session detail is read-only on phone", async ({
-    page,
-    viewport,
-  }, testInfo) => {
-    expect(viewport).not.toBeNull();
-    test.skip(
-      !HAS_AUTH,
-      `[${testInfo.project.name}] cli sessions needs prod auth - set E2E_AUTH_AVAILABLE=1`
-    );
-    const width = viewport!.width;
-
-    await createEphemeralUser(page);
-    await page.goto("/cli-sessions");
-    await page.waitForLoadState("domcontentloaded");
-
-    if (width < TAILWIND_MD) {
-      // "New Session" CTA is hidden on phone.
-      await expect(page.getByTestId("cli-session-new")).toHaveCount(0);
-    } else {
-      await expect(page.getByTestId("cli-session-new")).toBeVisible();
-    }
-
-    const row = page.getByTestId("cli-session-row").first();
-    if (!(await row.count())) {
-      // Without a fixture row we still assert the list page itself has no
-      // horizontal overflow, then early-exit.
-      const widths = await page.evaluate(() => ({
-        scrollWidth: document.body.scrollWidth,
-        clientWidth: document.documentElement.clientWidth,
-      }));
-      expect(widths.scrollWidth).toBeLessThanOrEqual(widths.clientWidth + 1);
-      return;
-    }
-
-    await row.click();
-    await page.waitForLoadState("domcontentloaded");
-
-    await expect(page.getByTestId("cli-session-output")).toBeVisible();
-
-    if (width < TAILWIND_MD) {
-      // Edit / lifecycle actions hidden.
-      await expect(page.getByTestId("cli-session-actions")).toHaveCount(0);
-      await expect(page.getByTestId("cli-session-readonly-notice")).toBeVisible();
-    } else {
-      await expect(page.getByTestId("cli-session-readonly-notice")).toHaveCount(0);
-    }
-  });
 
   test("people profile stacks sections on phone", async ({
     page,

@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 from neura.agents.providers.base import CodingTask
-from neura.agents.providers.browser_test_provider import BrowserTestProvider
 from neura.agents.providers.cursor_provider import CursorProvider
 from neura.agents.providers.registry import (
     DEFAULT_PROVIDER,
@@ -19,11 +18,11 @@ class TestProviderClasses:
     def test_has_cursor(self) -> None:
         assert "cursor" in PROVIDER_CLASSES
 
-    def test_has_browser_test(self) -> None:
-        assert "browser-test" in PROVIDER_CLASSES
+    def test_no_browser_test(self) -> None:
+        assert "browser-test" not in PROVIDER_CLASSES
 
-    def test_default_is_browser_test(self) -> None:
-        assert DEFAULT_PROVIDER == "browser-test"
+    def test_default_is_cursor(self) -> None:
+        assert DEFAULT_PROVIDER == "cursor"
 
 
 class TestGetProvider:
@@ -31,9 +30,9 @@ class TestGetProvider:
         provider = get_provider("cursor")
         assert isinstance(provider, CursorProvider)
 
-    def test_default_returns_browser_test(self) -> None:
+    def test_default_returns_cursor(self) -> None:
         provider = get_provider()
-        assert isinstance(provider, BrowserTestProvider)
+        assert isinstance(provider, CursorProvider)
 
     def test_raises_for_unknown(self) -> None:
         with pytest.raises(ValueError, match="Unknown provider"):
@@ -45,8 +44,8 @@ class TestSelectProviderForTask:
         task = CodingTask(task_id="t-1", title="Test", provider_hint="cursor")
         result = select_provider_for_task(
             task,
-            repo_default="browser-test",
-            global_default="browser-test",
+            repo_default="cursor",
+            global_default="cursor",
         )
         assert result == "cursor"
 

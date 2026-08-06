@@ -10,7 +10,6 @@ import structlog
 
 from neura.brainstorm import DeterministicGraphGroundingService
 from neura.config import Settings
-from neura.flows.coding_session import CodingSessionFlow
 from neura.flows.merge_cleanup import MergeCleanupFlow
 from neura.flows.slack_control import SlackControlFlow
 from neura.flows.slack_mention import SlackMentionFlow
@@ -83,11 +82,6 @@ class AppContext:
     # Queue
     queue_manager: Any | None = None
 
-    # Browser Testing
-    browser_test_repo: Any | None = None
-    browser_test_run_repo: Any | None = None
-    browser_test_credential_repo: Any | None = None
-
     project_repo: Any | None = None
     project_integration_repo: Any | None = None
     project_member_repo: Any | None = None
@@ -113,9 +107,7 @@ class AppContext:
     automation_repo: Any | None = None
     automation_run_repo: Any | None = None
 
-    # Background coding harness (project 015 / NEURA-636, P1)
-    code_session_repo: Any | None = None
-    # Per-user Codex credential store (project 015 / NEURA-639, P2)
+    # Per-user Codex credential store (kept for `neura codex connect`)
     user_codex_auth_repo: Any | None = None
 
     # To-do layer (project 016) — Slack @mention capture + brief
@@ -200,10 +192,6 @@ def create_app_context(settings: Settings) -> AppContext:
             slack_client=slack_client,
         ),
     )
-    # Background coding harness dispatch (project 015 / NEURA-636, P1).
-    # Gated at match time by ``settings.CODING_HARNESS_ENABLED`` (default OFF),
-    # so registering it unconditionally is safe — a bare deploy never matches.
-    flow_registry.register(CodingSessionFlow(settings=settings))
     logger.info(
         "bootstrap.flows_registered",
         count=len(flow_registry.list_flows()),
@@ -225,19 +213,7 @@ def create_app_context(settings: Settings) -> AppContext:
         mcp_manager=mcp_manager,
     )
 
-    # 10. Validate browser test encryption key at startup
-    if settings.BROWSER_TEST_ENCRYPTION_KEY:
-        from neura.browser.crypto import validate_encryption_key
-
-        if not validate_encryption_key(settings.BROWSER_TEST_ENCRYPTION_KEY):
-            raise ValueError(
-                "BROWSER_TEST_ENCRYPTION_KEY is configured but invalid. "
-                "Generate a valid Fernet key with: python -c "
-                "'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'"
-            )
-        logger.info("bootstrap.browser_test_encryption_key_valid")
-
-    # 10b. Validate Codex token encryption key at startup
+    # 10. Validate Codex token encryption key at startup
     if settings.CODEX_TOKEN_ENCRYPTION_KEY:
         from neura.codex.crypto import validate_encryption_key as validate_codex_key
 
@@ -264,9 +240,6 @@ def create_app_context(settings: Settings) -> AppContext:
         logger.info("bootstrap.memory_credential_encryption_key_valid")
 
     # 11. Browser test DB repositories (when Postgres is configured)
-    browser_test_repo = None
-    browser_test_run_repo = None
-    browser_test_credential_repo = None
     user_repo = None
     db_pool = None
     project_repo = None
@@ -285,7 +258,6 @@ def create_app_context(settings: Settings) -> AppContext:
     user_github_installations_repo = None
     automation_repo = None
     automation_run_repo = None
-    code_session_repo = None
     telemetry_device_repo = None
     telemetry_event_repo = None
     telemetry_session_repo = None
@@ -309,11 +281,6 @@ def create_app_context(settings: Settings) -> AppContext:
         try:
             from neura.db.connection import DatabasePool
             from neura.db.repositories.artifact_repo import ArtifactRepository
-            from neura.db.repositories.browser_test_credentials import (
-                BrowserTestCredentialRepository,
-            )
-            from neura.db.repositories.browser_test_runs import BrowserTestRunRepository
-            from neura.db.repositories.browser_tests import BrowserTestRepository
             from neura.db.repositories.conversation_repo import ConversationRepository
             from neura.db.repositories.database_views import DatabaseViewRepository
             from neura.db.repositories.file_repo import FileRepository
@@ -350,9 +317,6 @@ def create_app_context(settings: Settings) -> AppContext:
                 connect_max_attempts=settings.DB_CONNECT_MAX_ATTEMPTS,
                 connect_retry_delay=settings.DB_CONNECT_RETRY_DELAY_SECONDS,
             )
-            browser_test_repo = BrowserTestRepository(db_pool)
-            browser_test_run_repo = BrowserTestRunRepository(db_pool)
-            browser_test_credential_repo = BrowserTestCredentialRepository(db_pool)
             user_repo = UserRepository(db_pool)
 
             project_repo = ProjectRepository(db_pool)
@@ -383,17 +347,7 @@ def create_app_context(settings: Settings) -> AppContext:
             automation_repo = AutomationRepository(db_pool)
             automation_run_repo = AutomationRunRepository(db_pool)
 
-            # Background coding harness (project 015 / NEURA-636, P1) —
-            # wired unconditionally so the Linear dispatch path can reach
-            # it; the CodingSessionFlow gate (CODING_HARNESS_ENABLED)
-            # decides whether anything is ever created.
-            from neura.db.repositories.code_session_repo import CodeSessionRepository
-
-            code_session_repo = CodeSessionRepository(db_pool)
-
-            # Per-user Codex credential store (project 015 / NEURA-639, P2).
-            # Backs `neura codex connect` + actor→token resolution on the
-            # coding-session dispatch path.
+            # Per-user Codex credential store — backs `neura codex connect`.
             from neura.db.repositories.user_codex_auth_repo import (
                 UserCodexAuthRepository,
             )
@@ -542,9 +496,6 @@ def create_app_context(settings: Settings) -> AppContext:
         memory_query_service=memory_query_service,
         queue_manager=queue_manager,
         db_pool=db_pool,
-        browser_test_repo=browser_test_repo,
-        browser_test_run_repo=browser_test_run_repo,
-        browser_test_credential_repo=browser_test_credential_repo,
         user_repo=user_repo,
         project_repo=project_repo,
         task_repo=task_repo,
@@ -568,7 +519,6 @@ def create_app_context(settings: Settings) -> AppContext:
         user_github_installations_repo=user_github_installations_repo,
         automation_repo=automation_repo,
         automation_run_repo=automation_run_repo,
-        code_session_repo=code_session_repo,
         telemetry_device_repo=telemetry_device_repo,
         telemetry_event_repo=telemetry_event_repo,
         telemetry_session_repo=telemetry_session_repo,
