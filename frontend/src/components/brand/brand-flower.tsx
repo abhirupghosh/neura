@@ -2,12 +2,17 @@
 
 import { cn } from "@/lib/utils";
 
+const FLOWERS_SRC = "/brand/flowers-frame.svg";
+
 /**
  * Decorative Neura lattice flowers from the marketing site root
  * (Moodboard frame → `tools/flowers/frame.svg` on neura-website).
  *
  * Four flowers (red / pink / blue / yellow) on paper. Used on login and
  * light empty states — not dashboard chrome.
+ *
+ * Crops use CSS object-position on a plain <img> (not SVG <image href>) so
+ * the asset always loads as a normal static file.
  */
 export function BrandFlower({
   className,
@@ -23,25 +28,35 @@ export function BrandFlower({
   variant?: "all" | "red" | "pink" | "blue" | "yellow";
   motionClass?: string | false;
 }) {
-  // Strip is 371×131. Flowers sit at x≈0 / 101 / 201 / 306 (≈93-wide each).
-  const crop: Record<Exclude<typeof variant, "all">, string> = {
-    red: "0 0 93 131",
-    pink: "93 0 93 131",
-    blue: "186 0 93 131",
-    yellow: "278 0 93 131",
+  // Strip is 371×131 (~4 flowers). object-position picks one column.
+  const objectPosition: Record<Exclude<typeof variant, "all">, string> = {
+    red: "0% 50%",
+    pink: "33% 50%",
+    blue: "66% 50%",
+    yellow: "100% 50%",
   };
 
   const sizeClass =
     size === "hero"
-      ? "w-[min(72vw,340px)]"
+      ? "w-[min(48vw,220px)]"
       : size === "lg"
         ? "w-full max-w-[720px]"
         : size === "md"
-          ? "w-[148px]"
+          ? "w-[120px]"
           : "w-[200px]";
 
+  // Single-flower crops: tall-ish frame so one bloom fills the box.
+  // Full strip: natural wide aspect from the SVG itself.
+  const frameClass =
+    variant === "all"
+      ? "aspect-[371/131] w-full"
+      : size === "hero"
+        ? "aspect-[3/4] w-full"
+        : "aspect-square w-full";
+
   const graphicClass = cn(
-    "relative z-[1] h-auto w-full drop-shadow-sm",
+    "relative z-[1] h-full w-full drop-shadow-sm",
+    variant === "all" ? "object-contain" : "object-cover",
     motionClass || undefined,
   );
 
@@ -58,30 +73,20 @@ export function BrandFlower({
           backgroundSize: "180px 180px",
         }}
       />
-      {variant === "all" ? (
-        // eslint-disable-next-line @next/next/no-img-element -- static brand SVG from public/
+      <div className={cn("relative z-[1]", frameClass)}>
+        {/* eslint-disable-next-line @next/next/no-img-element -- static brand SVG from public/ */}
         <img
-          src="/brand/flowers-frame.svg"
+          src={FLOWERS_SRC}
           alt=""
           draggable={false}
           className={graphicClass}
+          style={
+            variant === "all"
+              ? undefined
+              : { objectPosition: objectPosition[variant] }
+          }
         />
-      ) : (
-        <svg
-          viewBox={crop[variant]}
-          className={graphicClass}
-          role="presentation"
-          focusable="false"
-        >
-          <image
-            href="/brand/flowers-frame.svg"
-            width={371}
-            height={131}
-            x={0}
-            y={0}
-          />
-        </svg>
-      )}
+      </div>
     </div>
   );
 }
