@@ -4,17 +4,14 @@ import Link from "next/link";
 import { usePathname, useParams } from "next/navigation";
 import { cn } from "@/lib/utils";
 
+/** Deployment-plane project tabs (project 029). Board/Tasks/Sessions/Memories stay routable until later cleanup PRs. */
 const TABS = [
-  { label: "Board", href: "board" },
   { label: "Issues", href: "issues" },
   { label: "PRs", href: "prs" },
-  { label: "Tasks", href: "tasks" },
-  { label: "Sessions", href: "sessions" },
   { label: "Chat", href: "chat" },
   { label: "Library", href: "library" },
   { label: "Docs", href: "documents" },
   { label: "Members", href: "members" },
-  { label: "Memories", href: "memories" },
   { label: "Settings", href: "settings" },
 ];
 

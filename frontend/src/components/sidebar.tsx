@@ -4,18 +4,13 @@ import { useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  Bot,
   BookOpen,
-  BrainCircuit,
-  CalendarDays,
   FolderGit2,
-  Kanban,
   ListChecks,
   LogOut,
   Menu,
   MessageSquare,
   MessageSquareText,
-  Palette,
   Settings,
   Target,
 } from "lucide-react";
@@ -33,19 +28,15 @@ import { ProjectPicker } from "@/components/project-picker";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { cn } from "@/lib/utils";
 
+/** Deployment-plane global nav (project 029). Legacy surfaces stay routable until later PRs. */
 const GLOBAL_NAV_ITEMS = [
-  { href: "/chat", label: "Personal Chat", icon: MessageSquare },
-  { href: "/intelligence", label: "Intelligence", icon: BrainCircuit },
-  { href: "/todos", label: "To-dos", icon: ListChecks },
-  { href: "/board", label: "Boards", icon: Kanban },
+  { href: "/chat", label: "Chat", icon: MessageSquare },
+  { href: "/todos", label: "Todos", icon: ListChecks },
   { href: "/repos", label: "Repositories", icon: FolderGit2 },
   { href: "/sales", label: "Sales", icon: Target },
-  { href: "/meetings/phase3-identity-resolver", label: "Meetings", icon: CalendarDays },
   { href: "/transcripts", label: "Transcripts", icon: MessageSquareText },
-  { href: "/automations", label: "Automations", icon: Bot },
   { href: "/library", label: "Library", icon: BookOpen },
-  { href: "/design-system", label: "Design System", icon: Palette },
-  { href: "/settings", label: "Global Settings", icon: Settings },
+  { href: "/settings", label: "Settings", icon: Settings },
 ];
 
 function NeuraWordmark() {

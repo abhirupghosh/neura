@@ -27,7 +27,7 @@ export function proxy(request: NextRequest) {
   }
 
   if (isLoggedIn && isLoginPage) {
-    return NextResponse.redirect(new URL("/memories", request.url));
+    return NextResponse.redirect(new URL("/projects", request.url));
   }
 
   return NextResponse.next();

@@ -141,7 +141,7 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
       const subRoute = pathname.replace(`/projects/${currentProjectId}`, "");
       router.push(`/projects/${projectId}${subRoute}`);
     } else {
-      router.push(`/projects/${projectId}/board`);
+      router.push(`/projects/${projectId}/issues`);
     }
   }
 

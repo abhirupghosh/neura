@@ -119,7 +119,7 @@ test("project and personal chats can be created and persist", async ({ page }, t
   expect(projectHref).toBeTruthy();
   const projectId = projectHref!.split("/")[2];
   await projectCard.click();
-  await page.waitForURL(new RegExp(`/projects/${projectId}/board`));
+  await page.waitForURL(new RegExp(`/projects/${projectId}/issues`));
   await page.locator("main nav").getByRole("link", { name: "Chat" }).click();
   await page.waitForURL(new RegExp(`/projects/${projectId}/chat`));
   await expect(page.getByText("Project chat").first()).toBeVisible();
@@ -139,7 +139,7 @@ test("project and personal chats can be created and persist", async ({ page }, t
   const projectConversation = await newestConversationForScope(page, projectId);
   await persistedAssistantMessage(page, projectConversation.id, "BETA");
 
-  await page.getByRole("link", { name: "Personal Chat" }).click();
+  await page.getByTestId("sidebar-rail").getByRole("link", { name: "Chat", exact: true }).click();
   await expect(page.getByText("Personal chat").first()).toBeVisible();
   await expect(
     page.getByText("This conversation is private to your personal workspace.")
