@@ -50,15 +50,11 @@ import type {
   ProjectRole,
   GitHubRepo,
   GitHubAppInstallation,
-  OrgBrainEntity,
   PrCompanion,
   AdminPurgeExecuteResponse,
   AdminPurgeLegalBasis,
   AdminPurgeMode,
   AdminPurgePreviewResponse,
-  MeetingActionMutationResponse,
-  MeetingBriefPreferenceMutationResponse,
-  MeetingPayload,
   SlackChannel,
   Todo,
   TodoCreatePayload,
@@ -128,16 +124,6 @@ export async function getWorkspace(id: string): Promise<Workspace> {
   return apiFetch<Workspace>(`/api/workspaces/${id}`);
 }
 
-// ---------- Org Brain ----------
-
-export async function getOrgBrainEntity(
-  entityId: string,
-  tenantId?: string
-): Promise<OrgBrainEntity> {
-  const qs = tenantId ? `?${new URLSearchParams({ tenant_id: tenantId })}` : "";
-  return apiFetch<OrgBrainEntity>(`/api/entities/${entityId}${qs}`);
-}
-
 export async function getPrCompanion(
   prNumber: number | string,
   options: { owner?: string | null; repo?: string | null } = {}
@@ -154,40 +140,6 @@ export async function getPrCompanion(
     );
   }
   return apiFetch<PrCompanion>(`/api/prs/${prNumber}`);
-}
-
-export async function getMeeting(meetingId: string): Promise<MeetingPayload> {
-  return apiFetch<MeetingPayload>(`/api/meetings/${meetingId}`);
-}
-
-export async function approveMeetingActionItem(
-  meetingId: string,
-  actionItemId: string
-): Promise<MeetingActionMutationResponse> {
-  return apiFetch<MeetingActionMutationResponse>(
-    `/api/meetings/${meetingId}/action-items/${actionItemId}/approve`,
-    { method: "POST", body: JSON.stringify({}) }
-  );
-}
-
-export async function discardMeetingActionItem(
-  meetingId: string,
-  actionItemId: string
-): Promise<MeetingActionMutationResponse> {
-  return apiFetch<MeetingActionMutationResponse>(
-    `/api/meetings/${meetingId}/action-items/${actionItemId}/discard`,
-    { method: "POST", body: JSON.stringify({}) }
-  );
-}
-
-export async function setMeetingBriefPreference(
-  meetingId: string,
-  enabled: boolean
-): Promise<MeetingBriefPreferenceMutationResponse> {
-  return apiFetch<MeetingBriefPreferenceMutationResponse>(
-    `/api/meetings/${meetingId}/preferences/briefs`,
-    { method: "POST", body: JSON.stringify({ enabled }) }
-  );
 }
 
 // ---------- Admin Purge ----------

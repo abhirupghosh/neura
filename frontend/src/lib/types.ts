@@ -57,20 +57,6 @@ export interface Workspace {
   created_at: string;
 }
 
-export interface OrgBrainEntity {
-  id: string;
-  tenant_id: string;
-  entity_type: string;
-  slug: string;
-  display_name: string;
-  aliases: string[];
-  properties: Record<string, unknown>;
-  compiled_truth_dirty: boolean;
-  last_refresh_at: string | null;
-  created_at: string | null;
-  updated_at: string | null;
-}
-
 export type PrCompanionReadinessStatus =
   | "ready"
   | "approved_with_comments"
@@ -245,69 +231,6 @@ export interface ToolResultEvent {
 export interface AgentDelegateEvent {
   agent_type: string;
   prompt: string;
-}
-
-// ---------- Meeting Intelligence ----------
-
-export interface MeetingAttendee {
-  id: string;
-  name: string;
-  role?: string;
-}
-
-export interface MeetingDecision {
-  id: string;
-  title: string;
-  status?: string;
-}
-
-export interface MeetingSourceLink {
-  label: string;
-  url?: string;
-  source_system?: string;
-}
-
-export interface MeetingLinearIssue {
-  id: string;
-  identifier: string;
-  title: string;
-  url?: string;
-  labels?: string[];
-  state?: string;
-}
-
-export interface MeetingActionItem {
-  id: string;
-  title: string;
-  assignee?: string;
-  due?: string;
-  status: "draft" | "approved" | "discarded";
-  source?: string;
-  linear_issue?: MeetingLinearIssue | null;
-}
-
-export interface MeetingPayload {
-  id: string;
-  title: string;
-  starts_at?: string;
-  duration_minutes?: number;
-  location?: string;
-  attendees?: MeetingAttendee[];
-  minutes?: string;
-  decisions?: MeetingDecision[];
-  action_items?: MeetingActionItem[];
-  source_links?: MeetingSourceLink[];
-  preferences?: { briefs_enabled?: boolean };
-}
-
-export interface MeetingActionMutationResponse {
-  meeting_id: string;
-  action_item: MeetingActionItem;
-}
-
-export interface MeetingBriefPreferenceMutationResponse {
-  meeting_id: string;
-  preferences: { briefs_enabled?: boolean };
 }
 
 // Chat playground message with intermediate outputs

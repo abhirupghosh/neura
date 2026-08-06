@@ -1,8 +1,9 @@
 import { expect, test } from "@playwright/test";
 
 /**
- * Mobile coverage for Phase 6 (NEURA-508): project lists, people profile,
- * meetings. Linear kanban / CLI sessions removed in deployment-plane PR1–PR2.
+ * Mobile coverage for Phase 6 (NEURA-508): project lists.
+ * People profile / meetings surfaces removed in deployment-plane PR4a.
+ * Linear kanban / CLI sessions removed in deployment-plane PR1–PR2.
  *
  * Runs against the device matrix defined in `playwright.mobile.config.ts`.
  */
@@ -68,50 +69,6 @@ test.describe("mobile project surfaces (NEURA-508)", () => {
     const grid = page.getByTestId("projects-grid");
     const empty = page.getByText(/No projects yet/);
     await expect(grid.or(empty).first()).toBeVisible();
-  });
-
-
-
-  test("people profile stacks sections on phone", async ({
-    page,
-    viewport,
-  }, testInfo) => {
-    expect(viewport).not.toBeNull();
-    test.skip(
-      !HAS_AUTH,
-      `[${testInfo.project.name}] people profile needs prod auth - set E2E_AUTH_AVAILABLE=1`
-    );
-
-    await createEphemeralUser(page);
-    await page.goto("/people");
-    await page.waitForLoadState("domcontentloaded");
-
-    const widths = await page.evaluate(() => ({
-      scrollWidth: document.body.scrollWidth,
-      clientWidth: document.documentElement.clientWidth,
-    }));
-    expect(widths.scrollWidth).toBeLessThanOrEqual(widths.clientWidth + 1);
-  });
-
-  test("meeting page stacks columns on phone", async ({
-    page,
-    viewport,
-  }, testInfo) => {
-    expect(viewport).not.toBeNull();
-    test.skip(
-      !HAS_AUTH,
-      `[${testInfo.project.name}] meetings needs prod auth - set E2E_AUTH_AVAILABLE=1`
-    );
-
-    await createEphemeralUser(page);
-    await page.goto("/meetings");
-    await page.waitForLoadState("domcontentloaded");
-
-    const widths = await page.evaluate(() => ({
-      scrollWidth: document.body.scrollWidth,
-      clientWidth: document.documentElement.clientWidth,
-    }));
-    expect(widths.scrollWidth).toBeLessThanOrEqual(widths.clientWidth + 1);
   });
 });
 
