@@ -1,8 +1,7 @@
 // API client for the project-scoped GitHub PR + Issues cache.
 //
-// Mirrors `listLinearIssues` and friends in `src/lib/api.ts`: every call goes
-// through the Next.js server-side proxy at /api/proxy/* which injects the
-// API_AUTH_TOKEN header. The browser never sees the secret.
+// Every call goes through the Next.js server-side proxy at /api/proxy/*
+// which injects the API_AUTH_TOKEN header. The browser never sees the secret.
 //
 // Backend contract:
 //   GET  /api/projects/{project_id}/prs?state=...&limit=...&cursor=...

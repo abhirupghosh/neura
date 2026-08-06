@@ -1,45 +1,9 @@
 "use client";
 
 import useSWR from "swr";
-import { getLinearTeams, getSlackChannels } from "@/lib/api";
+import { getSlackChannels } from "@/lib/api";
 
 export { GitHubReposList } from "@/components/settings/github-repos-list";
-
-export function LinearTeamsList() {
-  const { data: teams, isLoading } = useSWR("linear-teams", getLinearTeams);
-
-  if (isLoading) {
-    return (
-      <div className="text-sm text-muted-foreground">Loading teams</div>
-    );
-  }
-  if (!teams?.length) {
-    return <p className="text-sm text-muted-foreground">No teams found</p>;
-  }
-
-  return (
-    <div className="rounded-md border">
-      <div className="px-3 py-2 border-b bg-muted/50">
-        <p className="text-xs font-medium text-muted-foreground">
-          {teams.length} team{teams.length !== 1 ? "s" : ""} available
-        </p>
-      </div>
-      <div className="divide-y max-h-48 overflow-y-auto">
-        {teams.map((team) => (
-          <div
-            key={team.id}
-            className="px-3 py-2 flex items-center gap-2 text-sm"
-          >
-            <span className="font-mono text-xs text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
-              {team.key}
-            </span>
-            <span>{team.name}</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
 
 export function SlackChannelsList() {
   const { data: channels, isLoading } = useSWR(

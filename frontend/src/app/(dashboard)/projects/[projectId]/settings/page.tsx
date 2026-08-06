@@ -1,7 +1,7 @@
 "use client";
 
 import { useParams } from "next/navigation";
-import { ProjectSettings } from "@/components/linear/project-settings";
+import { ProjectSettings } from "@/components/projects/project-settings";
 
 export default function ProjectSettingsPage() {
   const params = useParams();

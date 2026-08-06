@@ -70,7 +70,7 @@ export function ProjectSettings({ projectId }: ProjectSettingsProps) {
         <h2 className="font-serif text-xl font-medium">Project settings</h2>
         <p className="text-sm text-muted-foreground">
           Manage the integrations bound to this project. GitHub repos power
-          Issues, Board, and PRs.
+          Issues and PRs.
         </p>
       </div>
 

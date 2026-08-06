@@ -136,7 +136,7 @@ export function ProjectPicker({ onNewProject }: ProjectPickerProps) {
 
   function selectProject(projectId: string) {
     dispatch({ type: "CLOSE" });
-    // Navigate to the project board (or keep current sub-route if already within a project)
+    // Navigate to project issues (or keep current sub-route if already within a project)
     if (currentProjectId && pathname.startsWith(`/projects/${currentProjectId}/`)) {
       const subRoute = pathname.replace(`/projects/${currentProjectId}`, "");
       router.push(`/projects/${projectId}${subRoute}`);
