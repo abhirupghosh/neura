@@ -71,7 +71,7 @@ class TestClaim:
         body = _last_call_body(route)
         assert body["method"] == "tools/call"
         assert body["params"]["name"] == "claim_ticket"
-        assert body["params"]["arguments"] == {"linear_issue_id": "NEU-1", "ttl_seconds": 900}
+        assert body["params"]["arguments"] == {"ticket_id": "NEU-1", "ttl_seconds": 900}
         # Bearer token forwarded.
         assert route.calls.last.request.headers["authorization"] == "Bearer tok-abc"
 
@@ -132,7 +132,7 @@ class TestRecordProgress:
         assert body["params"]["name"] == "post_progress"
         args = body["params"]["arguments"]
         assert args["claim_token"] == "ct-1"
-        assert args["linear_issue_id"] == "NEU-1"
+        assert args["ticket_id"] == "NEU-1"
         assert args["summary"] == "PR opened"
         assert args["details"] == "diff stat"
         assert args["evidence_refs"] == [{"type": "pr", "url": "https://pr"}]

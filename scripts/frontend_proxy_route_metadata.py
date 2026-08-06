@@ -88,36 +88,7 @@ ROUTES: tuple[RoutePair, ...] = (
         required_ids=("PROJECT_ID", "PR_NUMBER"),
         notes="Full comments versus active issue-comment tab page.",
     ),
-    RoutePair(
-        name="linear_project_issues",
-        full_path="/api/proxy/linear/projects/{PROJECT_ID}/issues?limit=50",
-        summary_path="/api/proxy/linear/projects/{PROJECT_ID}/issues?view=summary&limit=50",
-        required_ids=("PROJECT_ID",),
-    ),
-    RoutePair(
-        name="linear_project_board",
-        full_path="/api/proxy/linear/projects/{PROJECT_ID}/board",
-        summary_path="/api/proxy/linear/projects/{PROJECT_ID}/board?view=summary&per_column_limit=50",
-        required_ids=("PROJECT_ID",),
-    ),
-    RoutePair(
-        name="agent_project_board",
-        full_path="/api/proxy/projects/{PROJECT_ID}/board",
-        summary_path="/api/proxy/projects/{PROJECT_ID}/board?view=summary&limit=100",
-        required_ids=("PROJECT_ID",),
-    ),
-    RoutePair(
-        name="agent_team_board",
-        full_path="/api/proxy/teams/{TEAM_ID}/board",
-        summary_path="/api/proxy/teams/{TEAM_ID}/board?view=summary&limit=100",
-        required_ids=("TEAM_ID",),
-    ),
-    RoutePair(
-        name="agent_ticket_board",
-        full_path="/api/proxy/tickets/{LINEAR_ISSUE_ID}/board",
-        summary_path="/api/proxy/tickets/{LINEAR_ISSUE_ID}/board?view=summary&limit=100",
-        required_ids=("LINEAR_ISSUE_ID",),
-    ),
+    # Linear board/issue routes removed in Phase D (GitHub Issues cutover).
 )
 
 EXPECTED_ROUTE_NAMES: tuple[str, ...] = tuple(route.name for route in ROUTES)

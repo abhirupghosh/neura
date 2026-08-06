@@ -861,8 +861,6 @@ def test_flow_matches_strict_command_when_enabled() -> None:
             NEURA_SLACK_CONTROL_ENABLED=True,
             GITHUB_APP_ID="",
             GITHUB_APP_PRIVATE_KEY="",
-            LINEAR_API_KEY="",
-            LINEAR_WEBHOOK_SECRET="",
             LINEAR_OAUTH_CLIENT_ID="",
             NOTION_TOKEN="",
         )
@@ -883,8 +881,6 @@ def test_router_preserves_chat_fallback_for_non_commands() -> None:
             NEURA_SLACK_CONTROL_ENABLED=True,
             GITHUB_APP_ID="",
             GITHUB_APP_PRIVATE_KEY="",
-            LINEAR_API_KEY="",
-            LINEAR_WEBHOOK_SECRET="",
             LINEAR_OAUTH_CLIENT_ID="",
             NOTION_TOKEN="",
         )
@@ -1634,8 +1630,6 @@ async def test_execute_rejects_unmapped_user(monkeypatch: pytest.MonkeyPatch) ->
             NEURA_SLACK_CONTROL_ENABLED=True,
             GITHUB_APP_ID="",
             GITHUB_APP_PRIVATE_KEY="",
-            LINEAR_API_KEY="",
-            LINEAR_WEBHOOK_SECRET="",
             LINEAR_OAUTH_CLIENT_ID="",
             NOTION_TOKEN="",
         )
@@ -1661,8 +1655,6 @@ async def test_execute_rejects_missing_neura_user(monkeypatch: pytest.MonkeyPatc
             NEURA_SLACK_CONTROL_ENABLED=True,
             GITHUB_APP_ID="",
             GITHUB_APP_PRIVATE_KEY="",
-            LINEAR_API_KEY="",
-            LINEAR_WEBHOOK_SECRET="",
             LINEAR_OAUTH_CLIENT_ID="",
             NOTION_TOKEN="",
         )
@@ -1795,8 +1787,6 @@ async def test_execute_renders_source_coverage(
             NEURA_MANAGED_AUTOMATIONS_MANIFEST_PATH=str(manifest_path),
             GITHUB_APP_ID="",
             GITHUB_APP_PRIVATE_KEY="",
-            LINEAR_API_KEY="",
-            LINEAR_WEBHOOK_SECRET="",
             LINEAR_OAUTH_CLIENT_ID="",
             NOTION_TOKEN="",
         )

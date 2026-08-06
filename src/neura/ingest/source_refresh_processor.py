@@ -176,6 +176,9 @@ class SourceRefreshRequestProcessor:
         circleback_runner_cls: type[Any] | None = None,
         sources: tuple[str, ...] = (
             "github",
+            # Keep leasing Linear so queued manual-refresh rows drain as
+            # skipped no-ops after Phase D (no product Linear surface).
+            "linear",
             "notion",
             "slack",
             "calendar",

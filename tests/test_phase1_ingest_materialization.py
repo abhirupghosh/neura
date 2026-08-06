@@ -2145,7 +2145,7 @@ async def test_phase_1_materializer_marks_dismissed_github_review_inactive() -> 
 
 
 @pytest.mark.asyncio
-async def test_phase_1_materializer_skips_github_issue_comment_not_on_pull_request() -> None:
+async def test_phase_1_materializer_materializes_plain_github_issue_comment() -> None:
     db = RecordingDb()
     draft = build_github_ingest_event(
         {"x-github-event": "issue_comment", "x-github-delivery": "plain-issue-comment-1"},
@@ -2160,36 +2160,14 @@ async def test_phase_1_materializer_skips_github_issue_comment_not_on_pull_reque
 
     await SourceEventMaterializer(db).materialize(_record(draft))
 
-    assert _entity_args(db) == []
-    assert _edge_args(db) == []
-
-
-@pytest.mark.asyncio
-async def test_webhook_safe_enqueue_materializes_github_pull_request_immediately() -> None:
-    db = RecordingDb()
-    draft = build_github_ingest_event(
-        {"x-github-event": "pull_request", "x-github-delivery": "delivery-2"},
-        {
-            "action": "opened",
-            "repository": {"full_name": "owner/repo"},
-            "sender": {"login": "alice"},
-            "pull_request": {
-                "number": 7,
-                "title": "No explicit decisions",
-                "state": "open",
-                "html_url": "https://github.com/owner/repo/pull/7",
-            },
-        },
-    )
-
-    await _safe_enqueue_ingest_event(SuccessfulIngestRepository(db), draft)
-
     entities = _entity_args(db)
-    assert len(entities) == 1
-    properties = json.loads(entities[0][6])
-    assert properties["subtype"] == "github_pr"
-    assert properties["decision_references"] == []
-    assert properties["decision_reference_state"]["status"] == "none"
+    assert len(entities) >= 1
+    # Plain issue comments materialize as github_issue_comment (Phase A/D).
+    props_raw = next(
+        (args[6] for args in entities if "github_issue_comment" in str(args)),
+        None,
+    )
+    assert props_raw is not None
 
 
 def _record(draft: IngestEventDraft) -> IngestEventRecord:

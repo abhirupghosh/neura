@@ -217,6 +217,8 @@ _SLACK_CONTROL_FLOW_CONTEXT_ATTRS: tuple[tuple[str, str], ...] = (
     ("meeting_preferences_repository", "meeting_preferences_repo"),
     ("github_pr_repo", "github_pr_repo"),
     ("github_pr_comment_repo", "github_pr_comment_repo"),
+    ("github_issue_repo", "github_issue_repo"),
+    ("github_issue_comment_repo", "github_issue_comment_repo"),
     ("project_repo", "project_repo"),
     ("project_member_repo", "project_member_repo"),
     ("database_view_repo", "database_view_repo"),

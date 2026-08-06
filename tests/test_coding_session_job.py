@@ -78,7 +78,7 @@ def _session_row(**overrides: Any) -> dict[str, Any]:
         "id": "cs-abcdef12",
         "actor_user_id": "user-1",
         "trigger_source": "linear",
-        "linear_issue_id": "NEU-1",
+        "ticket_id": "NEU-1",
         "repo_full_name": "abhirupghosh/neura",
         "branch": None,
         "runtime": "codex",
@@ -292,7 +292,7 @@ class TestNoOps:
         assert out["status"] == "not_found"
 
     async def test_no_linear_issue_skips_claim(self) -> None:
-        repo = FakeCodeSessionRepo(_session_row(linear_issue_id=None))
+        repo = FakeCodeSessionRepo(_session_row(ticket_id=None))
         orch = _orchestrator()
         provider = _provider(SandboxRunResult(ok=True, branch="b", pr_url="https://pr", events=[]))
 

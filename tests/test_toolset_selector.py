@@ -67,8 +67,10 @@ async def test_personal_chat_returns_empty_tool_list() -> None:
 
 
 @pytest.mark.asyncio
-async def test_linear_args_are_forced_to_project_team() -> None:
+async def test_linear_bindings_yield_no_linear_tools() -> None:
+    """Phase D: Linear MCP is not surfaced even if a legacy binding remains."""
     manager = FakeMCPManager()
+    manager.servers = ["linear"]
     selector = MCPToolsetSelector(
         project_integration_repo=FakeIntegrationRepo(
             [
@@ -83,10 +85,9 @@ async def test_linear_args_are_forced_to_project_team() -> None:
     )
 
     tools = await selector.select_for_project("p1", "u1")
-    await tools[0].invoke({"query": "bug", "team_key": "OTHER"})
-
-    assert tools[0].name == "linear_search"
-    assert manager.calls == [("linear", "linear_search", {"query": "bug", "team_key": "SAI"})]
+    names = [tool.name for tool in tools]
+    assert not any(n.startswith("linear_") for n in names)
+    assert manager.calls == []
 
 
 @pytest.mark.asyncio
@@ -337,11 +338,10 @@ async def test_personal_chat_gets_connected_read_only_source_tools() -> None:
 
 
 @pytest.mark.asyncio
-async def test_personal_chat_gets_org_wide_linear_mcp_and_native_notion_tools(
+async def test_personal_chat_gets_native_notion_tools_without_linear(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Personal chat gets org-wide Linear via MCP and Notion via the native
-    # client (no MCP subprocess required for Notion).
+    # Phase D: Linear MCP is gone; personal chat still gets native Notion.
     monkeypatch.setattr(
         "neura.mcp.toolset_selector.get_settings",
         lambda: Settings(_env_file=None, NOTION_TOKEN="org-wide-token"),
@@ -355,20 +355,16 @@ async def test_personal_chat_gets_org_wide_linear_mcp_and_native_notion_tools(
 
     tools = await selector.select_for_project(None, "u1")
     names = [tool.name for tool in tools]
-    await tools[names.index("linear_list_issues")].invoke({"query": "bug"})
 
     with respx.mock(base_url="https://api.notion.com/v1") as router:
         router.post("/search").mock(return_value=httpx.Response(200, json={"results": []}))
         await tools[names.index("notion_query")].invoke({"query": "meeting"})
 
-    assert "linear_search" in names
-    assert "linear_list_issues" in names
+    assert not any(n.startswith("linear_") for n in names)
     assert "notion_query" in names
     assert "notion_get_page" in names
     assert "notion_query_database" in names
-    # Linear still goes through the MCP manager…
-    assert ("linear", "list_issues", {"query": "bug"}) in manager.calls
-    # …Notion does not — the native client bypasses it entirely.
+    assert not any(call[0] == "linear" for call in manager.calls)
     assert not any(call[0] == "notion" for call in manager.calls)
 
 

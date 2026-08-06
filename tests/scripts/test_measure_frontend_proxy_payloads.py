@@ -949,10 +949,10 @@ def test_readiness_template_lists_missing_inputs_without_secrets(monkeypatch) ->
     markdown = measure._readiness_markdown(readiness)
 
     assert readiness.input_template == {
-        "LINEAR_ISSUE_ID": "<LINEAR_ISSUE_ID>",
+        
         "PR_NUMBER": "<PR_NUMBER>",
         "SESSION_ID": "<SESSION_ID>",
-        "TEAM_ID": "<TEAM_ID>",
+        
         "BETTER_AUTH_COOKIE": "<Better Auth Cookie header>",
         "BETTER_AUTH_COOKIE_FILE": "/path/to/better-auth.cookie",
         "BACKEND_URL_READBACK": "https://api.neura.abhirupghosh.com",
