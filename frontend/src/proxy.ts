@@ -7,6 +7,16 @@ export function proxy(request: NextRequest) {
   const isLoginPage = pathname === "/login";
   const isAuthApi = pathname.startsWith("/api/auth");
 
+  // Public static assets under /public (brand flowers, fonts, etc.). Matcher
+  // also excludes these; keep an explicit allow so login can load images.
+  if (
+    pathname.startsWith("/brand/") ||
+    pathname.startsWith("/fonts/") ||
+    /\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff2?)$/i.test(pathname)
+  ) {
+    return NextResponse.next();
+  }
+
   // Allow external-facing routes through without auth (webhooks, Slack events, health).
   if (
     isAuthApi ||
@@ -34,5 +44,10 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  // Skip Next internals, favicon, and public static brand/font assets.
+  // Without this, unauthenticated /login loads HTML but /brand/*.svg redirects
+  // to /login (307) → broken-image placeholders on the auth page.
+  matcher: [
+    "/((?!_next/static|_next/image|favicon.ico|brand/|fonts/|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff2?)$).*)",
+  ],
 };
