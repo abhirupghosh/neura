@@ -238,9 +238,11 @@ class Settings(BaseSettings):
     MICROSOFT_GRAPH_WEBHOOK_CLIENT_STATE: str = ""
 
     # Automations primitive (project 014)
-    # AUTOMATIONS_ENABLED gates the entire surface: route registration in
-    # main.py, tick endpoint dispatch, worker job execution. Default off so
-    # the bits ship dormant; flip to True in Infisical prod to activate.
+    # AUTOMATIONS_ENABLED gates tick dispatch, worker job execution, and
+    # intelligence/slack control paths. Default off so the bits ship
+    # dormant. Management ``/api/automations`` is product-unmounted
+    # (deployment-plane PR3); the package stays for hard deps
+    # (todo_daily_brief, source_refresh, schedule_adoption).
     # AUTOMATIONS_TICK_SECRET is the HMAC shared secret between Railway
     # cron and the /automations/tick endpoint. Empty disables the endpoint
     # (returns 503) — every tick must carry a valid signature.

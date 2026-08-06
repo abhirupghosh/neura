@@ -37,7 +37,7 @@ from neura.server.api_auth import (
     rate_limit_dependency,
     read_rate_limit_dependency,
 )
-from neura.server.api_automations import automations_router, automations_tick_router
+from neura.server.api_automations import automations_tick_router
 from neura.server.api_chats import chat_router
 from neura.server.api_codex_credentials import codex_credentials_router
 from neura.server.api_database_views import database_view_router
@@ -376,12 +376,11 @@ def create_app() -> FastAPI:
     application.include_router(slack_router)
     application.include_router(github_app_router)
     application.include_router(github_app_public_router)
-    # Automations primitive (project 014) — routers always registered
-    # so the surface is reachable when the feature flag flips at
-    # runtime, but each route guards itself with ``_ensure_enabled()``
-    # so a 503 surfaces when AUTOMATIONS_ENABLED is False.
+    # Automations tick only (project 014). Management ``/api/automations``
+    # is product-unmounted (deployment-plane PR3); package + worker stay
+    # flag-off for intelligence / todo_daily_brief hard deps. Re-mount
+    # automations_router from api_automations if the product UI returns.
     application.include_router(automations_tick_router)
-    application.include_router(automations_router)
     # Laptop-telemetry ingestion (NEURA-644). Bearer-auth surface that
     # backs the code-telemetry daemon's POST batches and the
     # /transcripts UI's read paths. NEURA-654 splits the surface into two
