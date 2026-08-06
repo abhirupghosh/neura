@@ -3,7 +3,11 @@
 import { useReducer } from "react";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth/client";
-import { BrandFlower, BrandPaperPanel } from "@/components/brand/brand-flower";
+import {
+  BrandFlower,
+  BrandFlowerStage,
+  BrandPaperPanel,
+} from "@/components/brand/brand-flower";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -110,10 +114,10 @@ export default function LoginClient() {
 
   return (
     <div className="flex min-h-dvh w-full flex-col bg-bg-canvas text-text-primary sm:h-dvh sm:flex-row">
-      {/* Brand panel — website root flowers on paper */}
+      {/* Brand panel — website lattice flowers on paper */}
       <div className="hidden min-w-0 flex-1 sm:flex">
         <BrandPaperPanel>
-          <BrandFlower size="lg" />
+          <BrandFlowerStage />
           <div className="max-w-sm text-center">
             <p className="font-heading text-h4 tracking-tight text-[#2c2c2c]">
               Customer intelligence that gets work done
@@ -136,13 +140,18 @@ export default function LoginClient() {
           <span className="text-caption text-text-tertiary">v0.4</span>
         </header>
 
-        {/* Mobile: compact flower strip */}
-        <div className="flex justify-center border-b border-border-default bg-[#f5f5f5] px-6 py-6 sm:hidden">
-          <BrandFlower size="sm" />
+        {/* Mobile: full fun strip (desktop brand panel is hidden) */}
+        <div className="flex flex-col items-center gap-2 border-b border-border-default bg-[#f5f5f5] px-6 py-7 sm:hidden">
+          <BrandFlower size="md" variant="pink" />
+          <BrandFlower size="sm" variant="all" className="max-w-[280px]" />
         </div>
 
         <div className="flex flex-1 flex-col justify-center px-8 sm:px-10">
           <div className="mb-8">
+            {/* Desktop form accent — little pink bloom next to the wordmark */}
+            <div className="mb-4 hidden sm:block">
+              <BrandFlower size="md" variant="pink" className="w-[112px]" />
+            </div>
             <div className="font-heading text-display tracking-tight text-text-primary">
               neura
             </div>
