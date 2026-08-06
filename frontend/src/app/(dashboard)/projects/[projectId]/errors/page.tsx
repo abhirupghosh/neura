@@ -43,7 +43,7 @@ export default function ErrorsPage() {
         <EmptyState
           icon={AlertTriangle}
           title="No errors right now"
-          description="When CI, canary, or production surfaces failures, they will land here with severity and metadata chips."
+          description="CI failures, preview/canary/prod deploy fails, and uptime/Sentry incidents land here in one list — severity first, vendor as metadata chips only."
         />
       ) : (
         <ul className="divide-y divide-border-default rounded-xl border border-border-default bg-bg-surface">

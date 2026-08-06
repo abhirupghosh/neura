@@ -461,6 +461,21 @@ body {
   50%, 100% { opacity: 0; }
 }
 
+/* Neura website flower (login brand panel) */
+@keyframes flower-sway {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  50% { transform: translateY(-6px) rotate(0.4deg); }
+}
+.brand-flower-sway {
+  animation: flower-sway 7s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .brand-flower-sway {
+    animation: none;
+  }
+}
+
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
