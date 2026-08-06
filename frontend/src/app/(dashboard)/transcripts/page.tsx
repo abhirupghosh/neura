@@ -31,7 +31,7 @@ import {
   type TelemetryRepo,
   type TelemetryTool,
 } from "@/lib/api/telemetry";
-import { formatRelative } from "@/components/automations/utils";
+import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
 import { TranscriptsTabs } from "./_components/transcripts-tabs";

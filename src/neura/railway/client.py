@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
 import httpx
-
-from neura.railway.polling import RailwayPollingPartition
 
 _RAILWAY_GRAPHQL_URL = "https://backboard.railway.app/graphql/v2"
 
@@ -64,6 +63,19 @@ query NeuraRailwayDeployments(
   }
 }
 """
+
+
+@dataclass(frozen=True)
+class RailwayPollingPartition:
+    """Scope for Railway deploy listing (kept for future deploy-status use)."""
+
+    project_id: str
+    environment_id: str = ""
+    service_id: str = ""
+
+    def validate(self) -> None:
+        if not self.project_id.strip():
+            raise ValueError("project_id is required")
 
 
 class RailwayDeployClient(Protocol):

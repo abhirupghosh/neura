@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  getLinearBoard,
-  listLinearIssues,
-  listProjectSessions,
   listProjectTasks,
 } from "../../api";
 import {
@@ -119,31 +116,6 @@ describe("payload-efficient API route contracts", () => {
     );
   });
 
-  it("pins Linear issue lists to summary filtered pages", async () => {
-    await listLinearIssues("proj-1", {
-      stateId: "state-1",
-      limit: 50,
-      cursor: "50",
-      q: "auth",
-      view: "summary",
-    });
-
-    expect(lastFetchUrl()).toBe(
-      "/api/proxy/linear/projects/proj-1/issues?state_id=state-1&limit=50&cursor=50&q=auth&view=summary",
-    );
-  });
-
-  it("pins Linear boards to summary per-column limits", async () => {
-    await getLinearBoard("proj-1", {
-      view: "summary",
-      perColumnLimit: 50,
-    });
-
-    expect(lastFetchUrl()).toBe(
-      "/api/proxy/linear/projects/proj-1/board?view=summary&per_column_limit=50",
-    );
-  });
-
   it("pins project tasks to status-scoped cursor summary pages", async () => {
     await listProjectTasks("proj-1", {
       per_page: 25,
@@ -157,17 +129,6 @@ describe("payload-efficient API route contracts", () => {
     );
   });
 
-  it("pins project sessions to cursor summary pages", async () => {
-    await listProjectSessions("proj-1", {
-      per_page: 25,
-      cursor: "25",
-      view: "summary",
-    });
-
-    expect(lastFetchUrl()).toBe(
-      "/api/proxy/projects/proj-1/sessions?per_page=25&cursor=25&view=summary",
-    );
-  });
 
   it("pins telemetry sessions to summary list pages", () => {
     useTelemetrySessions({

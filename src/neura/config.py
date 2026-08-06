@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
 from urllib.parse import quote, urlparse
 
 from pydantic import Field, model_validator
@@ -238,9 +237,11 @@ class Settings(BaseSettings):
     MICROSOFT_GRAPH_WEBHOOK_CLIENT_STATE: str = ""
 
     # Automations primitive (project 014)
-    # AUTOMATIONS_ENABLED gates the entire surface: route registration in
-    # main.py, tick endpoint dispatch, worker job execution. Default off so
-    # the bits ship dormant; flip to True in Infisical prod to activate.
+    # AUTOMATIONS_ENABLED gates tick dispatch, worker job execution, and
+    # intelligence/slack control paths. Default off so the bits ship
+    # dormant. Management ``/api/automations`` is product-unmounted
+    # (deployment-plane PR3); the package stays for hard deps
+    # (todo_daily_brief, source_refresh, schedule_adoption).
     # AUTOMATIONS_TICK_SECRET is the HMAC shared secret between Railway
     # cron and the /automations/tick endpoint. Empty disables the endpoint
     # (returns 503) — every tick must carry a valid signature.
@@ -255,7 +256,7 @@ class Settings(BaseSettings):
     RAILWAY_SERVICE_IDS: str = ""
 
     # NEURA-562: Skip the FastAPI lifespan handlers that connect to Postgres
-    # (the main ``db_pool`` plus the design-system + agent-workbench pools).
+    # (the main ``db_pool`` plus agent-workbench / orchestrator pools).
     # Used by Railway PR-preview envs, which are duplicated from production
     # but do NOT spin up their own Postgres service. With this flag set, the
     # app boots, ``/health`` answers 200, and any route that hits the DB
@@ -271,45 +272,9 @@ class Settings(BaseSettings):
     DB_CONNECT_MAX_ATTEMPTS: int = 10
     DB_CONNECT_RETRY_DELAY_SECONDS: float = 3.0
 
-    # Codex / ChatGPT subscription
+    # Codex / ChatGPT subscription (per-user credentials via `neura codex connect`)
     CODEX_API_KEY: str = ""
     CODEX_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting ChatGPT JWTs
-
-    # Background coding harness — Modal sandbox (project 015 / NEURA-636).
-    # MODAL_TOKEN_ID / MODAL_TOKEN_SECRET authenticate the Modal client; the
-    # ModalSandboxProvider reads them lazily so this package imports without
-    # Modal creds present (tests import it freely).
-    MODAL_TOKEN_ID: str = ""
-    MODAL_TOKEN_SECRET: str = ""
-    MODAL_SANDBOX_APP_NAME: str = "neura-coding-harness"
-    CODEX_CLI_VERSION: str = "0.135.0"  # codex CLI npm version baked into the image
-    SANDBOX_RUN_TIMEOUT_SECONDS: int = 900
-
-    # Sandbox → orchestrator MCP client (a NEW client of the unchanged
-    # agent-orchestrator MCP). Base URL of the Neura host that mounts the MCP
-    # ASGI sub-app; the OrchestratorClient appends the canonical mount path.
-    # Bearer falls back to API_AUTH_TOKEN (shared read token); per-user tokens
-    # are required for the write tools (claim/heartbeat/progress/release).
-    ORCHESTRATOR_MCP_BASE_URL: str = "https://api.neura.abhirupghosh.com"
-    ORCHESTRATOR_MCP_TOKEN: str = ""
-
-    @property
-    def orchestrator_mcp_token(self) -> str:
-        """Bearer for the orchestrator MCP, falling back to the shared API token."""
-        return self.ORCHESTRATOR_MCP_TOKEN or self.API_AUTH_TOKEN
-
-    # CodingSessionFlow trigger gate (project 015 / NEURA-636, P1 DISPATCH).
-    # CODING_HARNESS_ENABLED is the master switch for the dispatch path.
-    # A GitHub Issues event triggers a coding session when it is *assigned to*
-    # the configured agent identity (CODING_AGENT_GITHUB_LOGIN) OR carries the
-    # explicit trigger label (CODING_AGENT_TRIGGER_LABEL). Conservative by
-    # design: with neither configured the flow never matches, so a bare deploy
-    # cannot spuriously fire sandboxes.
-    CODING_HARNESS_ENABLED: bool = False
-    CODING_AGENT_GITHUB_LOGIN: str = ""
-    CODING_AGENT_TRIGGER_LABEL: str = "neura-code"
-    # Repo coding sessions target when the event carries no repo hint.
-    CODING_HARNESS_DEFAULT_REPO: str = "abhirupghosh/neura"
 
     # Devin
     DEVIN_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting Devin API keys
@@ -365,11 +330,6 @@ class Settings(BaseSettings):
     WORKER_PORT: int = 8001
     WORKTREE_ID: str = ""  # Set by agent runtime, used in PM2 process names
 
-    # Browser Testing
-    BROWSER_TEST_ENCRYPTION_KEY: str = ""  # Fernet key for credential encryption
-    BROWSER_TEST_ARTIFACTS_DIR: Path = Path("/tmp/neura-work/browser-artifacts")
-    AGENT_BROWSER_PATH: str = "agent-browser"  # CLI binary path
-
     # S3 / MinIO blob storage
     S3_ENDPOINT_URL: str = ""  # e.g. https://minio-production-xxx.up.railway.app
     S3_ACCESS_KEY: str = ""  # MINIO_ROOT_USER on MinIO
@@ -423,28 +383,6 @@ class Settings(BaseSettings):
         "neura-api.up.railway.app,"
         "127.0.0.1:*,localhost:*,[::1]:*"
     )
-
-    # Prototype Shotgun (design-system image generation)
-    # ``openai_api_key`` mirrors ``OPENAI_API_KEY`` for lowercase access from
-    # the shotgun engine; required only when the shotgun is invoked.
-    openai_api_key: str | None = None
-    prototype_asset_dir: Path = Path("./var/prototype-assets")
-    prototype_asset_url_prefix: str = "/static/prototypes"
-    shotgun_default_image_size: Literal["1024x1024", "1024x1536", "1536x1024"] = "1024x1024"
-    # Cap on parallel variant generations within a single run; image API is
-    # rate-limited so the fan-out stays small.
-    shotgun_max_concurrent_variants: int = 4
-
-    @model_validator(mode="after")
-    def _sync_openai_keys(self) -> Settings:
-        """Fall back to ``OPENAI_API_KEY`` when ``openai_api_key`` isn't set.
-
-        Lets callers reach either casing; the env loader populates the
-        uppercase variant by default, so the lowercase property mirrors it.
-        """
-        if self.openai_api_key is None and self.OPENAI_API_KEY:
-            object.__setattr__(self, "openai_api_key", self.OPENAI_API_KEY)
-        return self
 
 
 @lru_cache

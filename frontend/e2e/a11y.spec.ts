@@ -22,7 +22,7 @@ async function expectNoA11yViolations(page: Page, label: string) {
   ).toEqual([]);
 }
 
-test.describe("org-brain accessibility gate", () => {
+test.describe("source evidence accessibility gate", () => {
   test.beforeEach(async ({ page }) => {
     await page.context().addCookies([
       {
@@ -33,12 +33,7 @@ test.describe("org-brain accessibility gate", () => {
     ]);
   });
 
-  test("compiled-truth stale banner passes WCAG A/AA scan", async ({ page }) => {
-    await page.goto("/compiled-truth-stale-fixture");
-    await expect(page.getByRole("status")).toContainText("Updating from new signals");
-
-    await expectNoA11yViolations(page, "compiled-truth stale banner fixture");
-  });
+  // compiled-truth stale banner (org-brain people UI) removed in PR4a.
 
   test("source pills and evidence drawer pass WCAG A/AA scans", async ({ page }) => {
     await page.goto("/source-pill-fixture");

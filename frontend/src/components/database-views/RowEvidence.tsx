@@ -12,23 +12,17 @@
  */
 
 import * as React from "react";
-import Image from "next/image";
 import {
   AlertTriangle,
-  ChevronLeft,
-  ChevronRight,
   Clock,
   DollarSign,
   ExternalLink,
   GitPullRequest,
   Image as ImageIcon,
   ListTree,
-  X,
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { getBrowserTestScreenshotUrl, getBrowserTestVideoUrl } from "@/lib/api";
 import type { DatabaseRowEvidence } from "@/lib/api/database-views";
 import { cn } from "@/lib/utils";
 import { formatCurrency, formatDuration } from "./format";
@@ -112,159 +106,31 @@ function BrowserRunEvidence({ evidence }: { evidence: DatabaseRowEvidence }) {
 
       {row.video_path ? (
         <EvidenceBlock title="Recording">
-          <video
-            controls
-            preload="metadata"
-            className="feel-image-outline w-full rounded-md bg-black"
-            src={getBrowserTestVideoUrl(evidence.resource_id)}
-          >
-            {/* No authored captions exist for a recorded run; the empty track
-                satisfies the media-has-caption contract without a fake file. */}
-            <track kind="captions" label="No captions" />
-          </video>
+          <p className="text-xs text-muted-foreground">
+            Recording path on disk (media API retired): {String(row.video_path)}
+          </p>
         </EvidenceBlock>
       ) : null}
 
       {screenshots.length > 0 ? (
-        <ScreenshotGallery runId={evidence.resource_id} count={screenshots.length} />
+        <EvidenceBlock title="Screenshots" icon={<ImageIcon className="size-3.5" />} count={screenshots.length}>
+          <p className="text-xs text-muted-foreground">
+            {screenshots.length} screenshot path(s) recorded; inline media delivery retired.
+          </p>
+          <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
+            {screenshots.slice(0, 8).map((path, index) => (
+              <li key={`shot-path-${index}`} className="truncate font-mono">
+                {path}
+              </li>
+            ))}
+          </ul>
+        </EvidenceBlock>
       ) : null}
 
       {report ? <BrowserReportSummary report={report} /> : null}
 
       {error ? <ErrorBlock message={error} /> : null}
     </div>
-  );
-}
-
-function ScreenshotGallery({ runId, count }: { runId: string; count: number }) {
-  const [active, setActive] = React.useState<number | null>(null);
-  const indexes = React.useMemo(() => Array.from({ length: count }, (_, i) => i), [count]);
-
-  return (
-    <EvidenceBlock title="Screenshots" icon={<ImageIcon className="size-3.5" />} count={count}>
-      <div className="grid grid-cols-3 gap-2">
-        {indexes.map((index) => (
-          <button
-            key={`shot-${runId}-${index}`}
-            type="button"
-            aria-label={`Expand screenshot ${index + 1}`}
-            className="group/shot relative aspect-video overflow-hidden rounded-md outline-none transition-transform focus-visible:ring-ring/50 focus-visible:ring-[3px] active:scale-[0.97] motion-reduce:transition-none"
-            onClick={() => setActive(index)}
-          >
-            <Image
-              src={getBrowserTestScreenshotUrl(runId, index)}
-              alt={`Screenshot ${index + 1}`}
-              fill
-              unoptimized
-              sizes="(max-width: 640px) 33vw, 160px"
-              className="feel-image-outline rounded-md object-cover"
-            />
-          </button>
-        ))}
-      </div>
-      {active != null ? (
-        <ScreenshotLightbox
-          runId={runId}
-          index={active}
-          count={count}
-          onClose={() => setActive(null)}
-          onNavigate={setActive}
-        />
-      ) : null}
-    </EvidenceBlock>
-  );
-}
-
-/**
- * Native `<dialog>` lightbox: the platform element supplies the modal backdrop,
- * focus trap, scroll-lock, and Escape-to-close, so we only layer arrow-key
- * navigation and an explicit close button on top. Guarded so it tolerates the
- * jsdom/happy-dom test environment where `showModal` may be unavailable.
- */
-function ScreenshotLightbox({
-  runId,
-  index,
-  count,
-  onClose,
-  onNavigate,
-}: {
-  runId: string;
-  index: number;
-  count: number;
-  onClose: () => void;
-  onNavigate: (index: number) => void;
-}) {
-  const ref = React.useRef<HTMLDialogElement>(null);
-
-  React.useEffect(() => {
-    const dialog = ref.current;
-    if (dialog && typeof dialog.showModal === "function" && !dialog.open) {
-      dialog.showModal();
-    }
-  }, []);
-
-  const canPrev = index > 0;
-  const canNext = index < count - 1;
-
-  return (
-    <dialog
-      ref={ref}
-      aria-label={`Screenshot ${index + 1} of ${count}`}
-      className="fixed inset-0 z-[60] m-0 size-full max-h-none max-w-none items-center justify-center bg-black/80 p-6 backdrop:bg-transparent open:flex motion-safe:animate-in motion-safe:fade-in-0 motion-reduce:animate-none"
-      onClose={onClose}
-    >
-      {/* Click-outside-to-close backdrop as a real button so keyboard + screen
-          reader users have an explicit affordance; native <dialog> Escape also
-          closes. */}
-      <button
-        type="button"
-        aria-label="Close screenshot"
-        className="absolute inset-0 cursor-default"
-        onClick={onClose}
-      />
-      <Image
-        src={getBrowserTestScreenshotUrl(runId, index)}
-        alt={`Screenshot ${index + 1}`}
-        width={1280}
-        height={720}
-        unoptimized
-        className="feel-image-outline relative h-auto max-h-full w-auto max-w-full rounded-md object-contain"
-      />
-      {canPrev ? (
-        <Button
-          variant="secondary"
-          size="icon-sm"
-          aria-label="Previous screenshot"
-          className="absolute left-4 top-1/2 -translate-y-1/2"
-          onClick={() => onNavigate(index - 1)}
-        >
-          <ChevronLeft className="size-4" />
-        </Button>
-      ) : null}
-      {canNext ? (
-        <Button
-          variant="secondary"
-          size="icon-sm"
-          aria-label="Next screenshot"
-          className="absolute right-4 top-1/2 -translate-y-1/2"
-          onClick={() => onNavigate(index + 1)}
-        >
-          <ChevronRight className="size-4" />
-        </Button>
-      ) : null}
-      <Button
-        variant="secondary"
-        size="icon-sm"
-        aria-label="Close screenshot"
-        className="absolute right-4 top-4"
-        onClick={onClose}
-      >
-        <X className="size-4" />
-      </Button>
-      <span className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-background/80 px-2.5 py-1 text-xs tabular-nums text-foreground">
-        {index + 1} / {count}
-      </span>
-    </dialog>
   );
 }
 

@@ -37,3 +37,5 @@ const nextConfig: NextConfig = {
 };
 
 export default nextConfig;
+
+// railway-redeploy-stamp: force preview rebuild after CLI orphan fix

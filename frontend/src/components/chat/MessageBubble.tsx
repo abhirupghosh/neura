@@ -10,36 +10,19 @@ import type {
 } from "@/lib/api";
 import { SourcePillGroup } from "@/components/ui/source-pill-group";
 import { cn } from "@/lib/utils";
-import { Brief } from "@/components/brief/registry";
-// Side-effect import: registers every shipped block kind with the
-// brief registry. Pulled in by the chat renderer (the entry point
-// for any structured-brief message) so the dispatch table is hot
-// before ``<Brief>`` renders. Keeping this here — rather than inside
-// ``registry.tsx`` — avoids a circular-init crash where the kind
-// modules try to call ``registerBlock`` before the module-scope
-// ``REGISTRY`` Map has been initialized.
-import "@/components/brief/kinds";
-import {
-  extractStructuredBriefEnvelope,
-  isStructuredBriefMessage,
-} from "@/components/brief/message-routing";
-import { STRUCTURED_BRIEF_KIND } from "@/types/automations";
 import { extractMessageGrounding, isGraphGroundingToolCall, sourcePillToEvidence } from "./grounding";
 import { ToolCallBlock } from "./ToolCallBlock";
+
+/** Structured-brief envelope sentinel formerly rendered by the brief registry. */
+const STRUCTURED_BRIEF_KIND = "structured_brief";
 
 /**
  * Render one chat message.
  *
- * Phase 2 of project 014 adds two branches:
- *
- *   - ``isStructuredBriefMessage`` → route to ``<Brief>`` instead of
- *     the markdown ``message.content`` block. The original markdown
- *     fallback is still rendered underneath as a thin "show the agent's
- *     final text" affordance for the strike-2 fallback path where the
- *     brief was coerced.
- *   - ``isAutomationChat`` (passed by the caller) → tool calls open
- *     by default so the user sees the agent's evidence trail without
- *     a click. Per ADR-0019 §2.
+ * ``isAutomationChat`` (passed by the caller) expands tool-call blocks by
+ * default so evidence trails are visible without a click. Structured-brief
+ * product rendering was removed (deployment-plane PR3); those envelopes are
+ * filtered from the tool-call list so normal markdown chat still works.
  */
 export function MessageBubble({
   message,
@@ -52,18 +35,13 @@ export function MessageBubble({
   feedbackValue?: ConversationMessageFeedbackValue;
   onFeedback?: (message: ConversationMessage, value: ConversationMessageFeedbackValue) => void;
   onFollowupSelect?: (text: string) => void;
-  // When ``true`` the parent thread is backed by an automation run;
-  // tool-call blocks expand by default and the structured-brief
-  // dispatch resolves ``automation_kind`` / ``automation_kind_version``
-  // from the message before falling back to chat-level context.
+  // When ``true`` the parent thread is backed by an automation run and
+  // tool-call blocks expand by default.
   isAutomationChat?: boolean;
 }) {
   const isUser = message.role === "user";
   const grounding = extractMessageGrounding(message);
   const sources = grounding.source_pills.map(sourcePillToEvidence);
-
-  const isBrief = isStructuredBriefMessage(message);
-  const briefEnvelope = isBrief ? extractStructuredBriefEnvelope(message) : null;
 
   // Ordered, interleaved body (project: chat markdown + tool ordering).
   // When present, text runs render through Streamdown and tool calls
@@ -73,8 +51,8 @@ export function MessageBubble({
   const hasContentBlocks = !isUser && contentBlocks.length > 0;
   const isStreaming = message.status === "streaming";
 
-  // Filter tool calls: drop the graph-grounding internal call and the
-  // structured-brief envelope (which is the brief, not a tool call).
+  // Filter tool calls: drop the graph-grounding internal call and any
+  // leftover structured-brief envelope (not a real tool call).
   const visibleToolCalls = (message.tool_calls || []).filter(
     (call) =>
       !isGraphGroundingToolCall(call) &&
@@ -90,42 +68,6 @@ export function MessageBubble({
   const followupKey = createStableListKey((followup: string) =>
     `message-${message.id}-followup-${stableHash(followup)}`
   );
-
-  // Brief messages take the full width — no user/assistant bubble
-  // chrome — so the cards can breathe.
-  if (isBrief && briefEnvelope) {
-    return (
-      <div data-testid="message-brief" className="flex justify-start">
-        <div className="w-full max-w-3xl">
-          {message.model && (
-            <div className="mb-1 text-xs text-muted-foreground">{message.model}</div>
-          )}
-          <Brief
-            envelope={briefEnvelope}
-            kind={message.automation_kind}
-            kindVersion={message.automation_kind_version}
-          />
-          {visibleToolCalls.length > 0 && (
-            <div className="mt-3 space-y-2">
-              {visibleToolCalls.map((call) => (
-                <ToolCallBlock
-                  key={visibleToolCallKey(call)}
-                  call={call}
-                  defaultOpen={isAutomationChat}
-                />
-              ))}
-            </div>
-          )}
-          {message.status === "complete" && (
-            <FeedbackRow
-              feedbackValue={feedbackValue}
-              onFeedback={(value) => onFeedback?.(message, value)}
-            />
-          )}
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className={isUser ? "flex justify-end" : "flex justify-start"}>

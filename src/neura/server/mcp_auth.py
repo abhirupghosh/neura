@@ -1,9 +1,8 @@
 """Shared bearer-auth + instrumentation primitives for hosted MCP servers.
 
-Promoted out of :mod:`neura.design_system.mcp_server` so the design-system
-MCP server, the agent-workbench evidence/memory MCP servers, and any
-future hosted MCP surface can share one auth gate, one structured-error
-shape, and one tool-call observability layer.
+Shared by the agent-workbench evidence/memory MCP servers, agent-orchestrator,
+todo, docs, and any future hosted MCP surface so they share one auth gate,
+one structured-error shape, and one tool-call observability layer.
 
 Symbols
 -------
@@ -40,7 +39,7 @@ the gate is a small, stable contract:
 
 The instrumentation decorator's log-event name is parameterised by the
 ``log_event`` argument so each MCP server emits under its own namespace
-(``design_system_mcp.tool``, ``pr_evidence_mcp.tool``, …).
+(``pr_evidence_mcp.tool``, ``agent_memory_mcp.tool``, …).
 """
 
 from __future__ import annotations

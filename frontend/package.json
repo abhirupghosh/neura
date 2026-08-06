@@ -3,7 +3,6 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "build:schema-docs": "tsx scripts/parse-schema-docs.ts",
     "sync-design-tokens": "tsx scripts/sync-design-tokens.ts",
     "test:scripts": "node --test scripts/__tests__/**/*.test.mjs",
     "test": "vitest run",
@@ -18,7 +17,6 @@
     "e2e:mobile": "playwright test --config playwright.mobile.config.ts",
     "e2e:pr": "playwright test e2e/project-and-personal-chat.spec.ts",
     "e2e:source-pill": "playwright test e2e/source-pill.spec.ts",
-    "e2e:design-system": "playwright test e2e/design-system-workbench",
     "e2e:install": "playwright install chromium"
   },
   "dependencies": {

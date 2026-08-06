@@ -163,7 +163,7 @@ export default function LoginClient() {
 
     const { error: err } = await authClient.signIn.magicLink({
       email,
-      callbackURL: new URL("/memories", window.location.origin).toString(),
+      callbackURL: new URL("/projects", window.location.origin).toString(),
     });
 
     if (err) {
@@ -189,7 +189,7 @@ export default function LoginClient() {
       dispatchForm({ type: "submit-error", message: "Invalid email or password" });
     } else {
       dispatchForm({ type: "submit-success" });
-      router.push("/memories");
+      router.push("/projects");
       router.refresh();
     }
   }

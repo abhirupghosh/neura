@@ -80,7 +80,7 @@ export default function ProjectsPage() {
             return (
               <Link
                 key={p.project_id}
-                href={`/projects/${p.project_id}/board`}
+                href={`/projects/${p.project_id}/issues`}
                 data-testid="project-card"
                 className="group block min-h-[44px] rounded-lg border p-4 transition-colors hover:bg-accent active:bg-accent/70"
               >

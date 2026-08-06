@@ -25,8 +25,6 @@ const SRC = join(ROOT, "src");
 // the intentionally-bespoke login terminal). Keep this list short and reasoned.
 const EXCEPTIONS = [
   "src/app/login/login-client.tsx", // bespoke terminal theme (DESIGN.md D4)
-  "src/components/design-system/tokens/", // token editors literally edit hex
-  "src/components/design-system/graph/", // SVG canvas stroke/fill literals
 ];
 
 const PALETTES =

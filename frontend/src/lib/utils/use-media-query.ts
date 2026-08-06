@@ -4,7 +4,7 @@
  * Minimal media-query hook (Phase 17 / NEURA-530).
  *
  * Returns ``true`` when the supplied CSS media query matches the current
- * viewport. Used by the design-system surfaces to swap between desktop
+ * viewport. Used by responsive surfaces to swap between desktop
  * popovers and mobile bottom sheets without pulling in an additional dep.
  *
  * SSR-safe: returns ``false`` on the server (no ``window``) so the first
@@ -48,9 +48,9 @@ function useMediaQuery(query: string): boolean {
 }
 
 /**
- * Convenience helper for the Tailwind ``md`` breakpoint (768px). The
- * design-system mobile sweep treats ``<md`` as the phone/narrow-tablet
- * threshold where popovers become bottom sheets and grid rows stack.
+ * Convenience helper for the Tailwind ``md`` breakpoint (768px).
+ * Treats ``<md`` as the phone/narrow-tablet threshold where popovers
+ * become bottom sheets and grid rows stack.
  */
 export function useIsMobile(): boolean {
   return !useMediaQuery("(min-width: 768px)");

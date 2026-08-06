@@ -11,7 +11,6 @@ from typing import Any
 import dotenv
 import structlog
 from fastapi import Depends, FastAPI
-from fastapi.staticfiles import StaticFiles
 
 from neura.agent_orchestrator.orchestrator_mcp import register_agent_orchestrator_mcp
 from neura.agent_orchestrator.pool import close_pool as close_agent_orchestrator_pool
@@ -26,9 +25,6 @@ from neura.db.telemetry_pool import (
 from neura.db.telemetry_pool import (
     is_configured as telemetry_is_configured,
 )
-from neura.design_system import router as design_system_router
-from neura.design_system.mcp_server import register_design_system_mcp
-from neura.design_system.pool import close_pool as close_design_system_pool
 from neura.documents.mcp import register_docs_mcp
 from neura.server.api import api_router
 from neura.server.api_agent_orchestrator import agent_orchestrator_router
@@ -37,8 +33,7 @@ from neura.server.api_auth import (
     rate_limit_dependency,
     read_rate_limit_dependency,
 )
-from neura.server.api_automations import automations_router, automations_tick_router
-from neura.server.api_browser_tests import browser_test_router
+from neura.server.api_automations import automations_tick_router
 from neura.server.api_chats import chat_router
 from neura.server.api_codex_credentials import codex_credentials_router
 from neura.server.api_database_views import database_view_router
@@ -47,7 +42,6 @@ from neura.server.api_files import file_router
 from neura.server.api_github import github_project_router, github_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
 from neura.server.api_identities import identities_router
-from neura.server.api_knowledge import knowledge_router
 from neura.server.api_me import register_api_me
 from neura.server.api_notion import notion_router
 from neura.server.api_projects import project_router
@@ -75,120 +69,6 @@ dotenv.load_dotenv()
 
 logger = structlog.get_logger(__name__)
 
-_MEMORY_MCP_CREDENTIAL_OVERRIDE_KEYS = (
-    "NEURA_MEMORY_MCP_TOKEN_URL",
-    "NEURA_MEMORY_MCP_CLIENT_ID",
-    "NEURA_MEMORY_MCP_CLIENT_SECRET",
-    "NEURA_MEMORY_MCP_SCOPE",
-)
-
-
-def _clear_memory_mcp_credential_overrides() -> None:
-    """Clear only DB-backed memory MCP credential overrides."""
-
-    from neura.mcp.server_config import clear_mcp_env_overrides
-
-    clear_mcp_env_overrides(_MEMORY_MCP_CREDENTIAL_OVERRIDE_KEYS)
-
-
-def _memory_mcp_db_credentials_enabled(settings: object) -> bool:
-    """Return whether startup should load DB-stored memory MCP credentials."""
-
-    return bool(
-        getattr(settings, "NEURA_INTELLIGENCE_ENABLED", False)
-        and getattr(settings, "NEURA_MEMORY_QUERY_ENABLED", False)
-        and getattr(settings, "NEURA_MEMORY_CREDENTIALS_ENABLED", False)
-    )
-
-
-def _set_memory_runtime_status(ctx: Any, reason: str) -> None:
-    """Attach secrets-free memory runtime readiness to the app context."""
-
-    from neura.intelligence.memory_runtime import memory_runtime_status
-
-    ctx.memory_runtime_status = memory_runtime_status(reason)
-
-
-def _set_memory_runtime_skip_status(ctx: Any, reason: str) -> None:
-    """Record a DB-credential skip unless an env/Infisical runtime is already ready."""
-
-    if getattr(ctx, "memory_query_service", None) is not None:
-        _set_memory_runtime_status(ctx, "runtime_ready")
-        return
-    _set_memory_runtime_status(ctx, reason)
-
-
-async def _configure_memory_mcp_from_db(ctx: Any, settings: object) -> bool:
-    """Load encrypted memory MCP credentials and rebuild the MCP runtime."""
-
-    _clear_memory_mcp_credential_overrides()
-    if not getattr(settings, "NEURA_MEMORY_QUERY_ENABLED", False):
-        _set_memory_runtime_status(ctx, "disabled")
-        return False
-    if not _memory_mcp_db_credentials_enabled(settings):
-        return False
-
-    repo = getattr(ctx, "memory_mcp_credentials_repo", None)
-    if repo is None:
-        _set_memory_runtime_skip_status(ctx, "credential_store_unavailable")
-        logger.info("memory_mcp.credentials_skipped", reason="credential_store_unavailable")
-        return False
-
-    try:
-        from neura.intelligence.memory_credentials import resolve_active_memory_credential
-
-        credential = await resolve_active_memory_credential(repo)
-    except Exception as exc:  # noqa: BLE001 - memory bridge must degrade at startup
-        logger.warning(
-            "memory_mcp.credentials_skipped",
-            reason="credential_resolution_failed",
-            error_type=type(exc).__name__,
-        )
-        _set_memory_runtime_skip_status(ctx, "credential_resolution_failed")
-        return False
-
-    if not credential:
-        _set_memory_runtime_skip_status(ctx, "credential_not_configured")
-        logger.info("memory_mcp.credentials_skipped", reason="credential_not_configured")
-        return False
-
-    token_url = str(credential.get("token_url") or "").strip()
-    client_id = str(credential.get("client_id") or "").strip()
-    client_secret = str(credential.get("client_secret") or "").strip()
-    scope = str(credential.get("scope") or "read").strip() or "read"
-    if not (token_url and client_id and client_secret):
-        _set_memory_runtime_skip_status(ctx, "credential_incomplete")
-        logger.warning("memory_mcp.credentials_skipped", reason="credential_incomplete")
-        return False
-
-    from neura.bootstrap import build_mcp_runtime
-    from neura.mcp.server_config import set_mcp_env_overrides
-
-    set_mcp_env_overrides(
-        {
-            "NEURA_MEMORY_MCP_TOKEN_URL": token_url,
-            "NEURA_MEMORY_MCP_CLIENT_ID": client_id,
-            "NEURA_MEMORY_MCP_CLIENT_SECRET": client_secret,
-            "NEURA_MEMORY_MCP_SCOPE": scope,
-        }
-    )
-    mcp_manager, mcp_configs, memory_query_service = build_mcp_runtime(settings)
-    ctx.mcp_manager = mcp_manager
-    ctx.mcp_configs = mcp_configs
-    ctx.memory_query_service = memory_query_service
-    _set_memory_runtime_status(
-        ctx,
-        "stored_credential_ready"
-        if memory_query_service is not None
-        else "stored_credential_not_ready",
-    )
-    logger.info(
-        "memory_mcp.credentials_loaded_from_store",
-        runtime_ready=memory_query_service is not None,
-    )
-    return True
-
-
 _BASE_SLACK_FLOW_CONTEXT_ATTRS: tuple[tuple[str, str], ...] = (
     ("slack_client", "slack_client"),
     ("conversation_repo", "conversation_repo"),
@@ -206,43 +86,11 @@ _BASE_SLACK_FLOW_CONTEXT_ATTRS: tuple[tuple[str, str], ...] = (
     ("user_identity_link_repo", "user_identity_link_repo"),
 )
 
-_SLACK_CONTROL_FLOW_CONTEXT_ATTRS: tuple[tuple[str, str], ...] = (
-    ("mcp_configs", "mcp_configs"),
-    ("memory_query_service", "memory_query_service"),
-    ("memory_runtime_status", "memory_runtime_status"),
-    ("memory_mcp_credentials_repo", "memory_mcp_credentials_repo"),
-    ("slack_control_event_repo", "slack_control_event_repo"),
-    ("db_pool", "db_pool"),
-    ("meeting_preferences_repo", "meeting_preferences_repo"),
-    ("meeting_preferences_repository", "meeting_preferences_repo"),
-    ("github_pr_repo", "github_pr_repo"),
-    ("github_pr_comment_repo", "github_pr_comment_repo"),
-    ("github_issue_repo", "github_issue_repo"),
-    ("github_issue_comment_repo", "github_issue_comment_repo"),
-    ("project_repo", "project_repo"),
-    ("project_member_repo", "project_member_repo"),
-    ("database_view_repo", "database_view_repo"),
-)
 
-
-def _slack_flow_context(
-    ctx: Any,
-    *,
-    include_control_plane: bool = False,
-    slack_context: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+def _slack_flow_context(ctx: Any) -> dict[str, Any]:
     """Return the live app dependencies available to Slack-routed flows."""
 
-    attrs = _BASE_SLACK_FLOW_CONTEXT_ATTRS
-    if include_control_plane:
-        attrs = attrs + _SLACK_CONTROL_FLOW_CONTEXT_ATTRS
-
-    flow_context = {key: getattr(ctx, attr, None) for key, attr in attrs}
-    if include_control_plane and slack_context:
-        respond = slack_context.get("respond")
-        if callable(respond):
-            flow_context["slack_respond"] = respond
-    return flow_context
+    return {key: getattr(ctx, attr, None) for key, attr in _BASE_SLACK_FLOW_CONTEXT_ATTRS}
 
 
 async def _execute_slack_event(
@@ -269,21 +117,6 @@ async def _execute_slack_event(
             return
         _schedule_slack_ingest_event(ctx, event)
         logger.info("slack.no_matching_flow", event_type=event.event_type)
-        return
-
-    if flow.name == "slack-control":
-        flow_context = _slack_flow_context(
-            ctx,
-            include_control_plane=True,
-            slack_context=slack_context,
-        )
-        result = await flow.execute(event, flow_context)
-        logger.info(
-            "slack.flow_executed",
-            flow=flow.name,
-            success=result.success,
-            duration=result.duration_seconds,
-        )
         return
 
     _schedule_slack_ingest_event(ctx, event)
@@ -336,7 +169,6 @@ def create_app() -> FastAPI:
 
     settings = get_settings()
     setup_logging(settings.LOG_LEVEL)
-    _clear_memory_mcp_credential_overrides()
 
     # Lifespan is constructed AFTER the rest of create_app() finishes
     # registering routers and on_event handlers, then attached to the
@@ -372,18 +204,15 @@ def create_app() -> FastAPI:
     application.include_router(chat_router)
     application.include_router(codex_credentials_router)
     application.include_router(database_view_router)
-    application.include_router(browser_test_router)
     application.include_router(auth_router)
-    application.include_router(knowledge_router)
     application.include_router(slack_router)
     application.include_router(github_app_router)
     application.include_router(github_app_public_router)
-    # Automations primitive (project 014) — routers always registered
-    # so the surface is reachable when the feature flag flips at
-    # runtime, but each route guards itself with ``_ensure_enabled()``
-    # so a 503 surfaces when AUTOMATIONS_ENABLED is False.
+    # Automations tick only (project 014). Management ``/api/automations``
+    # is product-unmounted (deployment-plane PR3); package + worker stay
+    # flag-off for intelligence / todo_daily_brief hard deps. Re-mount
+    # automations_router from api_automations if the product UI returns.
     application.include_router(automations_tick_router)
-    application.include_router(automations_router)
     # Laptop-telemetry ingestion (NEURA-644). Bearer-auth surface that
     # backs the code-telemetry daemon's POST batches and the
     # /transcripts UI's read paths. NEURA-654 splits the surface into two
@@ -405,7 +234,6 @@ def create_app() -> FastAPI:
     application.include_router(notion_router)
     application.include_router(project_members_router)
     application.include_router(agent_orchestrator_router)
-    application.include_router(design_system_router)
     # Gate the sales surface behind the API auth token (injected by the Next
     # proxy) + rate limiting. Both limiter deps transitively require
     # api_auth_dependency, so auth is enforced on every route. Reads (roster +
@@ -423,45 +251,6 @@ def create_app() -> FastAPI:
     register_api_me(application)
     register_todos_api(application)
 
-    # Static mount for prototype-shotgun assets. Wrapped in try/except so
-    # a missing directory at startup (clean CI checkout, fresh deploy
-    # before the first run) doesn't crash the server — the directory is
-    # created lazily by the storage backend when the first variant
-    # lands.
-    #
-    # NEURA-532: on ephemeral container filesystems (Railway without a
-    # mounted Volume) every redeploy wipes the directory but the
-    # ``prototypes`` table rows survive, so old variant URLs 404. The
-    # frontend renders a graceful "image unavailable" placeholder; the
-    # durable fix is documented in
-    # ``src/neura/design_system/docs/shotgun_storage_durability.md``.
-    try:
-        settings.prototype_asset_dir.mkdir(parents=True, exist_ok=True)
-        application.mount(
-            settings.prototype_asset_url_prefix,
-            StaticFiles(directory=settings.prototype_asset_dir, check_dir=False),
-            name="prototype_assets",
-        )
-        # Heuristic durability check: a fresh container starts with zero
-        # subdirectories. If the DB has prototype rows for past runs
-        # (counted elsewhere) but the directory is empty, the operator
-        # likely hasn't attached a persistent volume. We log the on-disk
-        # snapshot here so the missing-bytes case is greppable.
-        existing_runs = sum(1 for _ in settings.prototype_asset_dir.iterdir())
-        logger.info(
-            "prototype_assets.mounted",
-            directory=str(settings.prototype_asset_dir),
-            url_prefix=settings.prototype_asset_url_prefix,
-            existing_run_subdirs=existing_runs,
-        )
-    except Exception:  # noqa: BLE001 — startup-resilience
-        logger.warning(
-            "prototype_assets.mount_failed",
-            directory=str(settings.prototype_asset_dir),
-            url_prefix=settings.prototype_asset_url_prefix,
-            exc_info=True,
-        )
-
     # Bootstrap all services
     ctx = create_app_context(settings)
     application.state.ctx = ctx
@@ -478,13 +267,8 @@ def create_app() -> FastAPI:
     # null deps for the life of the process" footgun from coming back
     # if anyone ever switches the resolution back to eager.
 
-    # Hosted MCP server exposing the design-system DB to remote agents.
-    # Mounted at /mcp/design-system with bearer-auth middleware.
-    register_design_system_mcp(application)
-
     # Agent-workbench MCP servers — PR linkage + evidence uploads, and
-    # per-PR/per-repo learnings. Both mounted alongside /mcp/design-system
-    # with the same shared bearer-auth gate.
+    # per-PR/per-repo learnings. Mounted with the shared bearer-auth gate.
     register_pr_evidence_mcp(application)
     register_agent_memory_mcp(application)
 
@@ -593,16 +377,8 @@ def create_app() -> FastAPI:
 
     @application.on_event("startup")
     async def _start_chat_mcp_servers() -> None:
-        await _configure_memory_mcp_from_db(ctx, settings)
         if ctx.mcp_manager and ctx.mcp_configs:
             await ctx.mcp_manager.start_all(ctx.mcp_configs)
-
-    @application.on_event("startup")
-    async def _start_phase1_pollers() -> None:
-        """Wire Figma and Railway Phase 1 pollers into the live app lifecycle."""
-        from neura.ingest.phase1_polling import start_phase1_polling_tasks
-
-        application.state.phase1_polling_tasks = start_phase1_polling_tasks(ctx, settings)
 
     @application.on_event("startup")
     async def _init_slack_bolt() -> None:
@@ -718,13 +494,6 @@ def create_app() -> FastAPI:
         await stop_socket_mode()
 
     @application.on_event("shutdown")
-    async def _stop_phase1_pollers() -> None:
-        from neura.ingest.phase1_polling import stop_phase1_polling_tasks
-
-        tasks = getattr(application.state, "phase1_polling_tasks", [])
-        await stop_phase1_polling_tasks(tasks)
-
-    @application.on_event("shutdown")
     async def _stop_orchestrator_background_tasks() -> None:
         """Cancel the NEU-5 reaper and reminder cron."""
         import contextlib
@@ -752,10 +521,6 @@ def create_app() -> FastAPI:
     async def _stop_chat_mcp_servers() -> None:
         if ctx.mcp_manager:
             await ctx.mcp_manager.stop_all()
-
-    @application.on_event("shutdown")
-    async def _close_design_system_pool() -> None:
-        await close_design_system_pool()
 
     @application.on_event("shutdown")
     async def _close_telemetry_pool_handler() -> None:

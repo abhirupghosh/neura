@@ -20,7 +20,7 @@ import {
   type TelemetrySessionListRow,
   type TelemetryTool,
 } from "@/lib/api/telemetry";
-import { formatRelative } from "@/components/automations/utils";
+import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
 const TOOL_FILTERS: Array<{ label: string; value: TelemetryTool | "" }> = [

@@ -1,8 +1,7 @@
 """Settings for the agent-workbench module.
 
-Mirrors :mod:`neura.design_system.config` shape: a module-local
-:class:`BaseSettings` that reads its env vars at import time and exposes
-a cached singleton via :func:`get_agent_workbench_settings`.
+Module-local :class:`BaseSettings` that reads its env vars at import time
+and exposes a cached singleton via :func:`get_agent_workbench_settings`.
 
 Env vars
 --------
@@ -22,7 +21,6 @@ Env vars
 
 ``AGENT_WORKBENCH_MCP_ALLOWED_HOSTS``
     Comma-separated DNS-rebinding allowlist for the FastMCP transport.
-    Defaults match the design-system server.
 """
 
 from __future__ import annotations

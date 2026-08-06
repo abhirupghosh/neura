@@ -3,8 +3,8 @@ name: CI
 on:
   push:
     branches: [main, develop]
+  # All PR bases — includes Graphite-style stacked PRs whose base is not main/develop.
   pull_request:
-    branches: [main, develop]
   schedule:
     - cron: "17 10 * * *"
 concurrency:

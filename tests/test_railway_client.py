@@ -9,8 +9,7 @@ from typing import Any
 import httpx
 import pytest
 
-from neura.railway.client import RailwayGraphQLDeployClient
-from neura.railway.polling import RailwayPollingPartition
+from neura.railway.client import RailwayGraphQLDeployClient, RailwayPollingPartition
 
 
 def _deployment(deployment_id: str, updated_at: str) -> dict[str, Any]:

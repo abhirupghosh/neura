@@ -35,14 +35,6 @@ import type {
   MemoryEntry,
   ChatMessage,
   Workspace,
-  CLISessionResponse,
-  CLISessionListResponse,
-  CLIOutputEvent,
-  CLISessionTool,
-  CLISessionStatus,
-  BrowserTest,
-  BrowserTestRun,
-  BrowserTestCredential,
   Project,
   ProjectIntegration,
   Artifact,
@@ -57,26 +49,12 @@ import type {
   ProjectMemberCandidate,
   ProjectRole,
   GitHubRepo,
-  LinearTeam,
-  LinearProject,
-  LinearUser,
-  LinearLabel,
-  LinearWorkflowState,
-  LinearIssue,
-  LinearIssueListResponse,
-  LinearIssueSummaryListResponse,
-  LinearBoardResponse,
-  LinearBoardSummaryResponse,
   GitHubAppInstallation,
-  OrgBrainEntity,
   PrCompanion,
   AdminPurgeExecuteResponse,
   AdminPurgeLegalBasis,
   AdminPurgeMode,
   AdminPurgePreviewResponse,
-  MeetingActionMutationResponse,
-  MeetingBriefPreferenceMutationResponse,
-  MeetingPayload,
   SlackChannel,
   Todo,
   TodoCreatePayload,
@@ -146,16 +124,6 @@ export async function getWorkspace(id: string): Promise<Workspace> {
   return apiFetch<Workspace>(`/api/workspaces/${id}`);
 }
 
-// ---------- Org Brain ----------
-
-export async function getOrgBrainEntity(
-  entityId: string,
-  tenantId?: string
-): Promise<OrgBrainEntity> {
-  const qs = tenantId ? `?${new URLSearchParams({ tenant_id: tenantId })}` : "";
-  return apiFetch<OrgBrainEntity>(`/api/entities/${entityId}${qs}`);
-}
-
 export async function getPrCompanion(
   prNumber: number | string,
   options: { owner?: string | null; repo?: string | null } = {}
@@ -172,40 +140,6 @@ export async function getPrCompanion(
     );
   }
   return apiFetch<PrCompanion>(`/api/prs/${prNumber}`);
-}
-
-export async function getMeeting(meetingId: string): Promise<MeetingPayload> {
-  return apiFetch<MeetingPayload>(`/api/meetings/${meetingId}`);
-}
-
-export async function approveMeetingActionItem(
-  meetingId: string,
-  actionItemId: string
-): Promise<MeetingActionMutationResponse> {
-  return apiFetch<MeetingActionMutationResponse>(
-    `/api/meetings/${meetingId}/action-items/${actionItemId}/approve`,
-    { method: "POST", body: JSON.stringify({}) }
-  );
-}
-
-export async function discardMeetingActionItem(
-  meetingId: string,
-  actionItemId: string
-): Promise<MeetingActionMutationResponse> {
-  return apiFetch<MeetingActionMutationResponse>(
-    `/api/meetings/${meetingId}/action-items/${actionItemId}/discard`,
-    { method: "POST", body: JSON.stringify({}) }
-  );
-}
-
-export async function setMeetingBriefPreference(
-  meetingId: string,
-  enabled: boolean
-): Promise<MeetingBriefPreferenceMutationResponse> {
-  return apiFetch<MeetingBriefPreferenceMutationResponse>(
-    `/api/meetings/${meetingId}/preferences/briefs`,
-    { method: "POST", body: JSON.stringify({ enabled }) }
-  );
 }
 
 // ---------- Admin Purge ----------
@@ -574,199 +508,6 @@ export async function deleteFile(id: number): Promise<void> {
   }
 }
 
-// ---------- Browser Tests ----------
-
-export async function listBrowserTests(tag?: string): Promise<BrowserTest[]> {
-  const qs = tag ? `?tag=${tag}` : "";
-  return apiFetch<BrowserTest[]>(`/api/browser-tests${qs}`);
-}
-
-export async function createBrowserTest(data: {
-  name: string;
-  target_url: string;
-  instructions: string;
-  description?: string;
-  assertions?: string[];
-  credential_id?: string | null;
-  timeout_seconds?: number;
-  viewport_width?: number;
-  viewport_height?: number;
-  tags?: string[];
-}): Promise<BrowserTest> {
-  return apiFetch<BrowserTest>("/api/browser-tests", {
-    method: "POST",
-    body: JSON.stringify(data),
-  });
-}
-
-export async function deleteBrowserTest(testId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}${proxyPath(`/api/browser-tests/${testId}`)}`, {
-    method: "DELETE",
-    headers: { "Content-Type": "application/json" },
-  });
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => "");
-    throw new Error(errBody || `API error ${res.status}`);
-  }
-}
-
-export async function triggerBrowserTestRun(
-  testId: string
-): Promise<BrowserTestRun> {
-  return apiFetch<BrowserTestRun>(`/api/browser-tests/${testId}/run`, {
-    method: "POST",
-  });
-}
-
-export async function listBrowserTestRuns(
-  testId: string
-): Promise<BrowserTestRun[]> {
-  const res = await apiFetch<{ runs: BrowserTestRun[]; count: number }>(
-    `/api/browser-tests/${testId}/runs`
-  );
-  return res.runs;
-}
-
-export function getBrowserTestVideoUrl(runId: string): string {
-  return `${API_BASE}${proxyPath(`/api/browser-tests/runs/${runId}/video`)}`;
-}
-
-export function getBrowserTestScreenshotUrl(
-  runId: string,
-  index: number
-): string {
-  return `${API_BASE}${proxyPath(`/api/browser-tests/runs/${runId}/screenshots/${index}`)}`;
-}
-
-export async function listCredentials(): Promise<BrowserTestCredential[]> {
-  const res = await apiFetch<{
-    credentials: BrowserTestCredential[];
-    count: number;
-  }>("/api/browser-tests/credentials");
-  return res.credentials;
-}
-
-export async function createCredential(data: {
-  name: string;
-  domain: string;
-  username: string;
-  password: string;
-  extra_fields?: Record<string, string>;
-}): Promise<BrowserTestCredential> {
-  return apiFetch<BrowserTestCredential>("/api/browser-tests/credentials", {
-    method: "POST",
-    body: JSON.stringify(data),
-  });
-}
-
-export async function deleteCredential(credId: string): Promise<void> {
-  const res = await fetch(
-    `${API_BASE}${proxyPath(`/api/browser-tests/credentials/${credId}`)}`,
-    { method: "DELETE", headers: { "Content-Type": "application/json" } }
-  );
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => "");
-    throw new Error(errBody || `API error ${res.status}`);
-  }
-}
-
-// ---------- CLI Sessions ----------
-
-export async function listCLISessions(
-  tool?: CLISessionTool,
-  status?: CLISessionStatus
-): Promise<CLISessionResponse[]> {
-  const qs = new URLSearchParams();
-  if (tool) qs.set("tool", tool);
-  if (status) qs.set("status", status);
-  const query = qs.toString() ? `?${qs}` : "";
-  const res = await apiFetch<CLISessionListResponse>(
-    `/api/v1/cli-sessions/${query}`
-  );
-  return res.sessions;
-}
-
-export async function getCLISession(id: string): Promise<CLISessionResponse> {
-  return apiFetch<CLISessionResponse>(`/api/v1/cli-sessions/${id}`);
-}
-
-export async function createCLISession(data: {
-  prompt: string;
-  tool?: string;
-  name?: string;
-  base_branch?: string;
-}): Promise<CLISessionResponse> {
-  return apiFetch<CLISessionResponse>("/api/v1/cli-sessions/", {
-    method: "POST",
-    body: JSON.stringify(data),
-  });
-}
-
-export async function resumeCLISession(
-  id: string,
-  data: { prompt: string }
-): Promise<CLISessionResponse> {
-  return apiFetch<CLISessionResponse>(`/api/v1/cli-sessions/${id}/resume`, {
-    method: "POST",
-    body: JSON.stringify(data),
-  });
-}
-
-export async function stopCLISession(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/proxy/v1/cli-sessions/${id}/stop`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-  });
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => "");
-    throw new Error(errBody || `API error ${res.status}`);
-  }
-}
-
-export async function destroyCLISession(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/proxy/v1/cli-sessions/${id}`, {
-    method: "DELETE",
-    headers: { "Content-Type": "application/json" },
-  });
-  if (!res.ok) {
-    const errBody = await res.text().catch(() => "");
-    throw new Error(errBody || `API error ${res.status}`);
-  }
-}
-
-export function connectCLISSE(
-  sessionId: string,
-  onEvent: (event: CLIOutputEvent) => void,
-  onError?: (err: Event) => void
-): EventSource {
-  const url = `${API_BASE}/api/proxy/v1/cli-sessions/${sessionId}/stream`;
-  const es = new EventSource(url);
-
-  for (const type of ["json", "stdout", "stderr", "exit"] as const) {
-    es.addEventListener(type, (e: MessageEvent) => {
-      let data: CLIOutputEvent["data"];
-      if (type === "json") {
-        try {
-          data = JSON.parse(e.data);
-        } catch {
-          data = e.data;
-        }
-      } else if (type === "exit") {
-        data = Number(e.data) || 0;
-      } else {
-        data = e.data;
-      }
-      onEvent({ type, data, timestamp: Date.now() / 1000 });
-    });
-  }
-
-  if (onError) {
-    es.onerror = onError;
-  }
-
-  return es;
-}
-
 // ---------- Projects ----------
 
 export async function listProjects(): Promise<Project[]> {
@@ -1069,11 +810,6 @@ export interface ProjectPageResponse<T> {
   next_cursor?: string | null;
 }
 
-export type ProjectSessionSummary = Pick<
-  CLISessionResponse,
-  "session_id" | "tool" | "name" | "status" | "branch" | "created_at"
->;
-
 export interface ProjectTaskSummary {
   id: string;
   title: string;
@@ -1081,48 +817,6 @@ export interface ProjectTaskSummary {
   status: string;
   assignee: string | null;
   updated_at: string | null;
-}
-
-export async function listProjectSessions(
-  projectId: string,
-  params: {
-    page?: number;
-    per_page?: number;
-    cursor?: string;
-    status?: string;
-    view: "summary";
-  }
-): Promise<ProjectPageResponse<ProjectSessionSummary>>;
-export async function listProjectSessions(
-  projectId: string,
-  params?: {
-    page?: number;
-    per_page?: number;
-    cursor?: string;
-    status?: string;
-    view?: undefined;
-  }
-): Promise<ProjectPageResponse<CLISessionResponse>>;
-export async function listProjectSessions(
-  projectId: string,
-  params?: {
-    page?: number;
-    per_page?: number;
-    cursor?: string;
-    status?: string;
-    view?: "summary";
-  }
-): Promise<ProjectPageResponse<CLISessionResponse | ProjectSessionSummary>> {
-  const searchParams = new URLSearchParams();
-  if (params?.page) searchParams.set("page", String(params.page));
-  if (params?.per_page) searchParams.set("per_page", String(params.per_page));
-  if (params?.cursor) searchParams.set("cursor", params.cursor);
-  if (params?.status) searchParams.set("status", params.status);
-  if (params?.view) searchParams.set("view", params.view);
-  const qs = searchParams.toString();
-  return apiFetch<ProjectPageResponse<CLISessionResponse | ProjectSessionSummary>>(
-    `/api/projects/${projectId}/sessions${qs ? `?${qs}` : ""}`
-  );
 }
 
 export async function listProjectTasks(
@@ -1188,163 +882,6 @@ export async function listGitHubRepos(opts?: {
   return apiFetch<GitHubRepo[]>(
     `/api/github-app/repos${qs ? `?${qs}` : ""}`
   );
-}
-
-// ---------- Linear ----------
-
-export async function getLinearTeams(): Promise<LinearTeam[]> {
-  return apiFetch<LinearTeam[]>("/api/linear/teams");
-}
-
-export async function getLinearProjects(
-  teamId?: string
-): Promise<LinearProject[]> {
-  const qs = teamId ? `?team_id=${encodeURIComponent(teamId)}` : "";
-  return apiFetch<LinearProject[]>(`/api/linear/projects${qs}`);
-}
-
-export async function getLinearProject(
-  linearProjectId: string
-): Promise<LinearProject> {
-  return apiFetch<LinearProject>(`/api/linear/projects/${linearProjectId}`);
-}
-
-export async function getLinearUsers(teamId?: string): Promise<LinearUser[]> {
-  const qs = teamId ? `?team_id=${encodeURIComponent(teamId)}` : "";
-  return apiFetch<LinearUser[]>(`/api/linear/users${qs}`);
-}
-
-export async function getLinearLabels(teamId: string): Promise<LinearLabel[]> {
-  return apiFetch<LinearLabel[]>(`/api/linear/labels/${teamId}`);
-}
-
-export async function getLinearWorkflowStates(
-  teamId: string
-): Promise<LinearWorkflowState[]> {
-  return apiFetch<LinearWorkflowState[]>(
-    `/api/linear/workflow-states/${teamId}`
-  );
-}
-
-interface LinearSummaryViewOptions {
-  view: "summary";
-  perColumnLimit?: number;
-}
-
-export async function getLinearBoard(projectId: string): Promise<LinearBoardResponse>;
-export async function getLinearBoard(
-  projectId: string,
-  options: LinearSummaryViewOptions
-): Promise<LinearBoardSummaryResponse>;
-export async function getLinearBoard(
-  projectId: string,
-  options?: LinearSummaryViewOptions
-): Promise<LinearBoardResponse | LinearBoardSummaryResponse> {
-  const params = new URLSearchParams();
-  if (options?.view) params.set("view", options.view);
-  if (options?.perColumnLimit) {
-    params.set("per_column_limit", String(options.perColumnLimit));
-  }
-  const qs = params.toString() ? `?${params.toString()}` : "";
-  return apiFetch<LinearBoardResponse | LinearBoardSummaryResponse>(
-    `/api/linear/projects/${projectId}/board${qs}`
-  );
-}
-
-interface ListLinearIssuesOptions {
-  stateId?: string;
-  limit?: number;
-  cursor?: string | null;
-  page?: number;
-  q?: string;
-  view?: "summary";
-}
-
-export async function listLinearIssues(
-  projectId: string,
-  stateId?: string
-): Promise<LinearIssue[]>;
-export async function listLinearIssues(
-  projectId: string,
-  options: ListLinearIssuesOptions & { view: "summary" }
-): Promise<LinearIssueSummaryListResponse>;
-export async function listLinearIssues(
-  projectId: string,
-  options: ListLinearIssuesOptions & { view?: undefined }
-): Promise<LinearIssueListResponse>;
-export async function listLinearIssues(
-  projectId: string,
-  stateOrOptions?: string | ListLinearIssuesOptions
-): Promise<LinearIssue[] | LinearIssueListResponse | LinearIssueSummaryListResponse> {
-  const params = new URLSearchParams();
-  if (stateOrOptions === undefined || typeof stateOrOptions === "string") {
-    if (typeof stateOrOptions === "string") {
-      params.set("state_id", stateOrOptions);
-    }
-    const qs = params.toString();
-    return apiFetch<LinearIssue[]>(
-      `/api/linear/projects/${projectId}/issues${qs ? `?${qs}` : ""}`
-    );
-  }
-
-  if (stateOrOptions?.stateId) params.set("state_id", stateOrOptions.stateId);
-  if (stateOrOptions?.limit !== undefined) params.set("limit", String(stateOrOptions.limit));
-  if (stateOrOptions?.cursor) params.set("cursor", stateOrOptions.cursor);
-  if (stateOrOptions?.page !== undefined) params.set("page", String(stateOrOptions.page));
-  if (stateOrOptions?.q) params.set("q", stateOrOptions.q);
-  if (stateOrOptions?.view) params.set("view", stateOrOptions.view);
-  const qs = params.toString();
-  return apiFetch<LinearIssueListResponse | LinearIssueSummaryListResponse>(
-    `/api/linear/projects/${projectId}/issues${qs ? `?${qs}` : ""}`
-  );
-}
-
-export async function getLinearIssue(issueId: string): Promise<LinearIssue> {
-  return apiFetch<LinearIssue>(`/api/linear/issues/${issueId}`);
-}
-
-export async function createLinearIssue(data: {
-  title: string;
-  description?: string;
-  team_id: string;
-  state_id?: string;
-  assignee_id?: string;
-  priority?: number;
-  project_id?: string;
-  label_ids?: string[];
-}): Promise<LinearIssue> {
-  return apiFetch<LinearIssue>("/api/linear/issues", {
-    method: "POST",
-    body: JSON.stringify(data),
-  });
-}
-
-export async function updateLinearIssue(
-  issueId: string,
-  data: Partial<LinearIssue>
-): Promise<LinearIssue> {
-  return apiFetch<LinearIssue>(`/api/linear/issues/${issueId}`, {
-    method: "PATCH",
-    body: JSON.stringify(data),
-  });
-}
-
-export async function moveLinearIssue(
-  issueId: string,
-  data: { state_id: string; sort_order?: number }
-): Promise<LinearIssue> {
-  return apiFetch<LinearIssue>(`/api/linear/issues/${issueId}/state`, {
-    method: "PATCH",
-    body: JSON.stringify(data),
-  });
-}
-
-export async function syncLinearProject(
-  projectId: string
-): Promise<{ status: string }> {
-  return apiFetch<{ status: string }>(`/api/linear/sync/${projectId}`, {
-    method: "POST",
-  });
 }
 
 // ---------- Slack ----------

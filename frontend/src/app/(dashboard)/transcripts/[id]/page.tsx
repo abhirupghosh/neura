@@ -43,7 +43,7 @@ import {
   type TelemetryTool,
   type TelemetryToolClass,
 } from "@/lib/api/telemetry";
-import { formatRelative } from "@/components/automations/utils";
+import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
 import { GanttChart, type GanttEventInput } from "../_components/charts/gantt";

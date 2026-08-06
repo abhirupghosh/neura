@@ -21,7 +21,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from neura.server.api_admin_orchestration import admin_orchestration_router
 from neura.server.api_admin_purge import admin_purge_router
 from neura.server.api_auth import rate_limit_dependency
-from neura.server.api_entities import entity_router
 
 # Re-export the canonical task models so callers that still import them from
 # ``neura.server.api`` (the pre-split path) keep working. The canonical home
@@ -627,6 +626,5 @@ async def list_mcp_servers() -> MCPServerListResponse:
     return MCPServerListResponse(servers=servers, count=len(servers))
 
 
-api_router.include_router(entity_router)
 api_router.include_router(admin_orchestration_router)
 api_router.include_router(admin_purge_router)

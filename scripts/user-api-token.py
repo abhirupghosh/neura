@@ -3,8 +3,9 @@
 
 Operator-driven token management for users in the ``users`` table —
 the same tokens that authenticate against ``/api/*`` (via
-``api_auth_dependency``) and ``/mcp/design-system`` (via the MCP
-server's bearer middleware). Reuses the connection pattern in
+``api_auth_dependency``) and hosted MCP servers such as
+``/mcp/agent-workbench``, ``/mcp/docs``, and ``/mcp/todo`` (via the
+shared MCP bearer middleware). Reuses the connection pattern in
 ``scripts/seed_users.py`` (``DATABASE_URL`` or ``POSTGRES_*`` env vars).
 
 Usage:

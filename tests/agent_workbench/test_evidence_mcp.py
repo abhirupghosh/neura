@@ -8,7 +8,7 @@ with controlled fixtures:
 - ``patched_storage`` — replace R2 with :class:`FakeS3Storage`
 - ``user_scope`` / ``shared_scope`` / ``no_scope`` — auth context shims
 
-Mirrors the layered approach in ``tests/design_system/test_mcp_server.py``:
+Layered approach for MCP registration / auth / tool smoke tests:
 no HTTP transport, no MCP client — just the tool body running against the
 real DB + a fake storage.
 """

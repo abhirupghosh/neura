@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 from neura.agents.providers.base import CodingAgentProvider, CodingTask
-from neura.agents.providers.browser_test_provider import BrowserTestProvider
 from neura.agents.providers.cursor_provider import CursorProvider
 
-# Provider class mapping
+# Provider class mapping (browser-test provider removed with the product surface)
 PROVIDER_CLASSES: dict[str, type[CodingAgentProvider]] = {
     "cursor": CursorProvider,
-    "browser-test": BrowserTestProvider,
 }
 
 # Default provider if none specified
-DEFAULT_PROVIDER = "browser-test"
+DEFAULT_PROVIDER = "cursor"
 
 
 def get_provider(name: str | None = None, **kwargs: object) -> CodingAgentProvider:

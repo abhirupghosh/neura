@@ -3,9 +3,9 @@ import { redirect } from "next/navigation";
 
 export const metadata: Metadata = {
   title: "Neura",
-  description: "Neura workspace intelligence dashboard.",
+  description: "Neura deployment plane — projects, PRs, issues, and agent chat.",
 };
 
 export default function Home() {
-  redirect("/memories");
+  redirect("/projects");
 }
