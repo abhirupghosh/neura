@@ -53,13 +53,13 @@
   --destructive: var(--tone-danger-text);
   /* Darkest text = dark grey (#343434 ≈ oklch 0.325), NOT near-black. The 3
      platform text levels are: this (primary) · text-secondary (0.40) ·
-     text-tertiary/muted-foreground (0.556). The other dark *-foreground text
-     tokens below all point at this so nothing is darker than the dark grey. */
+     text-tertiary/muted-foreground (0.45). 0.556 failed WCAG AA on muted/canvas
+     greys (#f5f5f5 → ~4.35:1); 0.45 clears 4.5:1 on white and #f5f5f5. */
   --foreground: #343434;
   --input: oklch(0.922 0 0);
   --list-row-hover: oklch(0.86 0 0);
   --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
+  --muted-foreground: oklch(0.45 0 0);
   --overlay: rgb(0 0 0 / 0.1);
   --popover: oklch(1 0 0);
   --popover-foreground: var(--foreground);
@@ -113,7 +113,7 @@
   --text-disabled: oklch(0.72 0 0);
   --text-link: #c41e1e;
   --text-secondary: oklch(0.40 0 0);
-  --text-tertiary: oklch(0.56 0 0);
+  --text-tertiary: oklch(0.45 0 0);
   --tone-danger-bg: #fde8e8;
   --tone-danger-text: #c41e1e;
   --tone-info-bg: #e4efff;
