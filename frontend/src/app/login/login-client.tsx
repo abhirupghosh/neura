@@ -3,7 +3,10 @@
 import { useReducer } from "react";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth/client";
-import { BrandPaperGarden, FlowerGarden } from "@/components/brand/brand-flower";
+import {
+  BrandPaperGarden,
+  BrandPaperGardenMobile,
+} from "@/components/brand/brand-flower";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -110,7 +113,7 @@ export default function LoginClient() {
 
   return (
     <div className="flex min-h-dvh w-full flex-col bg-bg-surface text-text-primary sm:h-dvh sm:flex-row">
-      {/* LEFT — plain auth form (no brand decoration) */}
+      {/* LEFT — plain auth form */}
       <aside className="relative flex w-full shrink-0 flex-col border-border-default bg-bg-surface sm:max-w-[440px] sm:border-r">
         <header className="flex items-center justify-between px-6 pt-6">
           <span className="flex items-center gap-2 text-caption uppercase tracking-[0.14em] text-text-tertiary">
@@ -223,17 +226,13 @@ export default function LoginClient() {
         </footer>
       </aside>
 
-      {/* RIGHT — abhirupghosh.com paper canvas + 4 interactive lattice flowers */}
-      <div className="hidden min-w-0 flex-1 sm:flex">
+      {/* RIGHT — live hub flowers fill the remaining viewport */}
+      <div className="relative hidden min-h-0 min-w-0 flex-1 sm:flex">
         <BrandPaperGarden />
       </div>
 
-      {/* Mobile: compact interactive strip under the form chrome */}
-      <div className="border-t border-border-default bg-[#f5f5f5] px-4 py-8 sm:hidden">
-        <FlowerGarden size="sm" className="gap-2" />
-        <p className="mt-4 text-center text-[11px] uppercase tracking-[0.14em] text-[#2c2c2c]/45">
-          tap a flower
-        </p>
+      <div className="min-h-0 sm:hidden">
+        <BrandPaperGardenMobile />
       </div>
     </div>
   );
