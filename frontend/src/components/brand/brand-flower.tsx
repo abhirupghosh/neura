@@ -13,21 +13,20 @@ function GardenCopy({ className }: { className?: string }) {
         Engineering cycles, pipelines, and agent proof — one place for Neura.
       </p>
       <p className="mt-3 text-[11px] uppercase tracking-[0.16em] text-[#2c2c2c]/40">
-        drag a flower head · hover for ripples
+        drag a flower anywhere · drop it on the form
       </p>
     </div>
   );
 }
 
 /**
- * Full right-panel stage matching abhirupghosh.com paper canvas.
- * Copy at the top; live flowers fill the remaining viewport.
+ * Paper canvas (right panel) — copy only.
+ * Live flowers live in {@link LoginFlowerStage} so they can free-roam the viewport.
  */
 export function BrandPaperGarden({ className }: { className?: string }) {
   return (
     <div
       className={cn(
-        // h-full + flex-1: parent must be a flex column with min-h-0
         "relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden",
         "bg-[#f5f5f5] text-[#2c2c2c]",
         className,
@@ -49,35 +48,47 @@ export function BrandPaperGarden({ className }: { className?: string }) {
         }}
       />
 
-      {/* Copy sits above the playfield so stems can reach the bottom */}
       <div className="relative z-[2] flex shrink-0 justify-center px-6 pb-2 pt-8 sm:px-10 sm:pt-10">
         <GardenCopy />
       </div>
 
-      {/* Flowers fill the rest of the right viewport — needs non-zero flex height */}
-      <div className="relative z-[1] min-h-0 w-full flex-1 basis-0">
-        <LatticeFlowerGarden />
-      </div>
+      {/* Empty flex space — flowers paint in the free-roam stage above */}
+      <div className="relative z-[1] min-h-0 w-full flex-1 basis-0" />
     </div>
   );
 }
 
-/** Mobile: same paper garden — copy top, tall overlapping flowers below. */
+/** Mobile paper strip under the form (copy only; flowers free-roam). */
 export function BrandPaperGardenMobile({ className }: { className?: string }) {
   return (
     <div
       className={cn(
-        "flex min-h-[70dvh] w-full flex-col border-t border-border-default bg-[#f5f5f5]",
+        "flex min-h-[42dvh] w-full flex-col border-t border-border-default bg-[#f5f5f5]",
         className,
       )}
     >
       <div className="relative z-[2] flex shrink-0 justify-center px-4 pb-2 pt-6">
         <GardenCopy />
       </div>
-      {/* Explicit min-height so absolute seats are never 0×0 on mobile */}
-      <div className="relative z-[1] min-h-[52dvh] w-full flex-1 basis-0">
-        <LatticeFlowerGarden />
-      </div>
+      <div className="relative z-[1] min-h-[28dvh] w-full flex-1 basis-0" />
+    </div>
+  );
+}
+
+/**
+ * Full-viewport free-roam stage. Canvas covers the whole screen; only head
+ * handles capture pointer events so the form stays clickable underneath.
+ */
+export function LoginFlowerStage({ className }: { className?: string }) {
+  return (
+    <div
+      className={cn(
+        "login-flower-stage pointer-events-none fixed inset-0 z-40 overflow-visible",
+        className,
+      )}
+      aria-hidden={false}
+    >
+      <LatticeFlowerGarden freeRoam className="h-full w-full" />
     </div>
   );
 }

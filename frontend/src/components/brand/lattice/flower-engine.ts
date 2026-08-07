@@ -41,6 +41,12 @@ export type LatticeFlowerOptions = {
   columnIndex?: number;
   /** Total flowers in the garden (default 4). */
   columnCount?: number;
+  /**
+   * When true, playfield is the full seat (usually the whole viewport).
+   * Home columns sit in the right band; drag is free across the full stage
+   * so blooms can roam over the login form.
+   */
+  freeRoam?: boolean;
 };
 
 export function mountLatticeFlower(
@@ -50,6 +56,7 @@ export function mountLatticeFlower(
 ): () => void {
   const columnIndex = opts.columnIndex ?? 0;
   const columnCount = Math.max(1, opts.columnCount ?? 4);
+  const freeRoam = opts.freeRoam ?? false;
 
 type Vec = { x: number; y: number };
 
@@ -359,16 +366,20 @@ if (true) {
     hidden = tr.width < 2 || tr.height < 2;
     canvas.style.display = hidden ? "none" : "";
     handle.style.display = hidden ? "none" : "";
-    // Full playfield = this seat (usually the entire right panel). Place the
-    // flower column by index so all four share one canvas and can overlap;
-    // stems pin to the bottom; each column gets a different stem length so
-    // heads rest at different heights (garden silhouette).
+    // Playfield = this seat. Free-roam seats cover the full viewport; home
+    // columns sit in the right paper band so blooms start in the garden and
+    // can be dragged over the form / white space.
     const headDesignW = 168;
-    // Head scale: ~18–22% of panel width so four heads can sit with overlap
-    const targetHeadPx = Math.min(heroW * 0.22, heroH * 0.28, 168);
+    // Home band: right portion of the stage (desktop ≈ form width; mobile full)
+    const homeStart = freeRoam
+      ? (heroW >= 640 ? Math.min(440, heroW * 0.36) : 0)
+      : 0;
+    const homeWidth = Math.max(120, heroW - homeStart);
+    // Head scale from the home band so four heads still read well
+    const targetHeadPx = Math.min(homeWidth * 0.22, heroH * 0.28, 168);
     scale = Math.max(0.55, Math.min(1.45, targetHeadPx / headDesignW));
     u = scale * D;
-    const topPad = 12;
+    const topPad = freeRoam ? Math.max(12, heroH * 0.12) : 12;
     const bottomPad = 4;
     const headPx = HEAD_H * scale;
     const stemBudgetPx = Math.max(u * 4, heroH - topPad - bottomPad - headPx);
@@ -387,9 +398,8 @@ if (true) {
     }
     stemN = rows;
     neuronHD = HEAD_H + stemN * D;
-    // Horizontal column centers evenly across the panel; each flower can
-    // drag across nearly the full width (clamp uses full heroW below).
-    const centerX = ((columnIndex + 0.5) / columnCount) * heroW;
+    // Home column centers in the right band; drag clamp still uses full heroW
+    const centerX = homeStart + ((columnIndex + 0.5) / columnCount) * homeWidth;
     originX = centerX - (headDesignW * scale) / 2;
 
     // Leaf count (HEIGHT_PROFILE: red 0.78, pink 1.0, blue 0.68, yellow 0.9):
@@ -862,6 +872,9 @@ if (true) {
     activePointer = e.pointerId;
     handle.setPointerCapture(e.pointerId);
     handle.classList.add("is-dragging");
+    // Lift this flower above siblings while dragging over the form
+    root.classList.add("is-dragging-flower");
+    root.style.zIndex = "50";
     dragging = true;
     const p = toDesign(e);
     pointerD.x = p.x; pointerD.y = p.y;
@@ -873,9 +886,9 @@ if (true) {
   handle.addEventListener("pointermove", (e) => {
     if (!dragging || e.pointerId !== activePointer) return;
     const p = toDesign(e);
-    // Clamp to the full playfield (right panel). Generous side margins so
-    // heads can roam almost edge-to-edge and cross neighboring flowers.
-    const margin = D; // one design cell
+    // Free-roam: tiny margin so heads can sit on the form and near edges.
+    // Non-free-roam keeps a slightly larger pad.
+    const margin = freeRoam ? 4 : D;
     const minX = (-originX + margin) / scale + grabD.x;
     const maxX = (heroW - originX - HEAD_H * scale - margin) / scale + grabD.x;
     const minY = (-originY + margin) / scale + grabD.y;
@@ -889,6 +902,8 @@ if (true) {
     activePointer = -1;
     dragging = false;
     handle.classList.remove("is-dragging");
+    root.classList.remove("is-dragging-flower");
+    root.style.zIndex = "";
     if (releasedPointer >= 0 && handle.hasPointerCapture(releasedPointer)) {
       handle.releasePointerCapture(releasedPointer);
     }

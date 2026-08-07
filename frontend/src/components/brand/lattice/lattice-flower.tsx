@@ -17,26 +17,28 @@ export const HUB_FLOWERS: FlowerFigureName[] = [
 ];
 
 const FLOWER_LABEL: Record<FlowerFigureName, string> = {
-  red: "Red lattice flower — drag the head",
-  pink: "Pink lattice flower — drag the head",
-  blue: "Blue lattice flower — drag the head",
-  yellow: "Yellow lattice flower — drag the head",
+  red: "Red lattice flower — drag anywhere",
+  pink: "Pink lattice flower — drag anywhere",
+  blue: "Blue lattice flower — drag anywhere",
+  yellow: "Yellow lattice flower — drag anywhere",
 };
 
 /**
- * One live lattice flower: port of neura-website hub totem engine.
- * Seat is typically the full garden playfield; columnIndex places the stem.
+ * One live lattice flower. When freeRoam is true, seats cover the full stage
+ * so heads can be dragged over the login form and white space.
  */
 export function LatticeFlower({
   figure,
   className,
   columnIndex = 0,
   columnCount = 4,
+  freeRoam = false,
 }: {
   figure: FlowerFigureName;
   className?: string;
   columnIndex?: number;
   columnCount?: number;
+  freeRoam?: boolean;
 }) {
   const seatRef = useRef<HTMLDivElement>(null);
 
@@ -46,9 +48,10 @@ export function LatticeFlower({
     const destroy = mountLatticeFlower(el, figure, {
       columnIndex,
       columnCount,
+      freeRoam,
     });
     return destroy;
-  }, [figure, columnIndex, columnCount]);
+  }, [figure, columnIndex, columnCount, freeRoam]);
 
   return (
     <div
@@ -56,21 +59,28 @@ export function LatticeFlower({
       className={cn("lattice-flower-seat relative", className)}
       role="img"
       aria-label={FLOWER_LABEL[figure]}
+      data-column={columnIndex}
       style={{ zIndex: columnIndex + 1 }}
     />
   );
 }
 
 /**
- * All four hub flowers sharing one full-size playfield so they can overlap
- * and drag across the whole right panel.
+ * All four hub flowers. With freeRoam, each seat is full-bleed over the stage
+ * so blooms can cross the form and each other.
  */
-export function LatticeFlowerGarden({ className }: { className?: string }) {
+export function LatticeFlowerGarden({
+  className,
+  freeRoam = false,
+}: {
+  className?: string;
+  freeRoam?: boolean;
+}) {
   return (
     <div
       className={cn(
-        // absolute seats need a sized containing block — h-full from flex parent
         "lattice-flower-garden relative h-full min-h-[200px] w-full",
+        freeRoam && "lattice-flower-garden--free-roam",
         className,
       )}
     >
@@ -80,7 +90,7 @@ export function LatticeFlowerGarden({ className }: { className?: string }) {
           figure={figure}
           columnIndex={i}
           columnCount={HUB_FLOWERS.length}
-          // Full-bleed seat: every engine shares the garden bounds
+          freeRoam={freeRoam}
           className="absolute inset-0"
         />
       ))}

@@ -6,6 +6,7 @@ import { authClient } from "@/lib/auth/client";
 import {
   BrandPaperGarden,
   BrandPaperGardenMobile,
+  LoginFlowerStage,
 } from "@/components/brand/brand-flower";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -129,9 +130,12 @@ export default function LoginClient() {
   }
 
   return (
-    <div className="flex min-h-dvh w-full flex-col bg-bg-surface text-text-primary sm:h-dvh sm:flex-row">
-      {/* LEFT — plain auth form */}
-      <aside className="relative flex w-full shrink-0 flex-col border-border-default bg-bg-surface sm:max-w-[440px] sm:border-r">
+    <div className="relative flex min-h-dvh w-full flex-col bg-bg-surface text-text-primary sm:h-dvh sm:flex-row">
+      {/* Free-roam flowers — full viewport canvas, handles only take input */}
+      <LoginFlowerStage />
+
+      {/* LEFT — plain auth form (under flowers; still clickable) */}
+      <aside className="relative z-10 flex w-full shrink-0 flex-col border-border-default bg-bg-surface sm:max-w-[440px] sm:border-r">
         <header className="flex items-center justify-between px-6 pt-6">
           <span className="flex items-center gap-2 text-caption uppercase tracking-[0.14em] text-text-tertiary">
             <span className="inline-block size-1.5 animate-pulse rounded-full bg-tone-success-text" />
@@ -243,14 +247,13 @@ export default function LoginClient() {
         </footer>
       </aside>
 
-      {/* One garden only — must be a flex child with real height so
-          absolute flower seats are not 0×0 (blank paper / blank screen). */}
+      {/* Paper panel + copy (flowers paint in LoginFlowerStage above) */}
       {isDesktop ? (
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="relative z-0 flex min-h-0 min-w-0 flex-1 flex-col">
           <BrandPaperGarden />
         </div>
       ) : (
-        <div className="flex min-h-0 flex-col">
+        <div className="relative z-0 flex min-h-0 flex-col">
           <BrandPaperGardenMobile />
         </div>
       )}
