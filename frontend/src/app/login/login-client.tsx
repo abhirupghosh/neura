@@ -1,6 +1,6 @@
 "use client";
 
-import { useReducer } from "react";
+import { useReducer, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth/client";
 import {
@@ -11,6 +11,22 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
+
+/** Tailwind `sm` (640px) — only one garden mounts so engines get real layout. */
+const SM_QUERY = "(min-width: 640px)";
+function subscribeSm(cb: () => void) {
+  if (typeof window === "undefined" || !window.matchMedia) return () => {};
+  const mql = window.matchMedia(SM_QUERY);
+  mql.addEventListener("change", cb);
+  return () => mql.removeEventListener("change", cb);
+}
+function useIsDesktopSm(): boolean {
+  return useSyncExternalStore(
+    subscribeSm,
+    () => window.matchMedia(SM_QUERY).matches,
+    () => true, // SSR: prefer desktop garden to avoid empty mobile flash
+  );
+}
 
 type AuthMode = "magic-link" | "password";
 
@@ -68,6 +84,7 @@ function loginFormReducer(
 
 export default function LoginClient() {
   const router = useRouter();
+  const isDesktop = useIsDesktopSm();
   const [form, dispatchForm] = useReducer(
     loginFormReducer,
     INITIAL_LOGIN_FORM_STATE,
