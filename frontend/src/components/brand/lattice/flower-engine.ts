@@ -406,7 +406,7 @@ if (true) {
     // Evenly space leaves down the stem (skip the neck-adjacent first cell)
     const span = Math.max(1, maxLeafRow - 1);
     for (let n = 0; n < leavesPerSide; n++) {
-      const t = leavesPerSide === 1 ? 0.5 : n / (leavesPerSide - 1);
+      const t = n / (leavesPerSide - 1);
       // Left leaves: rows from near-head toward base
       const rowL = Math.min(
         maxLeafRow,
