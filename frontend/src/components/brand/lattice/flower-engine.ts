@@ -392,9 +392,9 @@ if (true) {
     const centerX = ((columnIndex + 0.5) / columnCount) * heroW;
     originX = centerX - (headDesignW * scale) / 2;
 
-    // Leaf count by height: shorter flowers get 2 per side, taller get 4 per side
-    // (HEIGHT_PROFILE: red 0.78, pink 1.0, blue 0.68, yellow 0.9).
-    // Taller pair (pink + yellow) → 4/side; shorter pair (red + blue) → 2/side.
+    // Leaf count (HEIGHT_PROFILE: red 0.78, pink 1.0, blue 0.68, yellow 0.9):
+    //   red + blue (shorter)  → 2 leaves on each side
+    //   pink + yellow (taller) → 4 leaves on each side
     const leavesPerSide =
       columnIndex === 1 || columnIndex === 3 ? 4 : 2;
     const leafSpecs: Array<{ k: string; x: number; row: number; i: number }> = [];
