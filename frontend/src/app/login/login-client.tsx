@@ -243,14 +243,16 @@ export default function LoginClient() {
         </footer>
       </aside>
 
-      {/* RIGHT — live hub flowers fill the remaining viewport */}
-      <div className="relative hidden min-h-0 min-w-0 flex-1 sm:flex">
-        <BrandPaperGarden />
-      </div>
-
-      <div className="min-h-0 sm:hidden">
-        <BrandPaperGardenMobile />
-      </div>
+      {/* One garden only — CSS-hidden seats get 0×0 and engines idle forever. */}
+      {isDesktop ? (
+        <div className="relative min-h-0 min-w-0 flex-1">
+          <BrandPaperGarden />
+        </div>
+      ) : (
+        <div className="min-h-0">
+          <BrandPaperGardenMobile />
+        </div>
+      )}
     </div>
   );
 }
