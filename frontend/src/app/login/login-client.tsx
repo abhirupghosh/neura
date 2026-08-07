@@ -151,7 +151,7 @@ export default function LoginClient() {
           ) : mode === "magic-link" ? (
             <form onSubmit={handleMagicLink} className="flex flex-col gap-4">
               <div className="space-y-2">
-                <Label htmlFor="email">Work email</Label>
+                <Label htmlFor="email">email</Label>
                 <Input
                   id="email"
                   type="email"
@@ -180,7 +180,7 @@ export default function LoginClient() {
           ) : (
             <form onSubmit={handlePassword} className="flex flex-col gap-4">
               <div className="space-y-2">
-                <Label htmlFor="email-pw">Work email</Label>
+                <Label htmlFor="email-pw">email</Label>
                 <Input
                   id="email-pw"
                   type="email"
