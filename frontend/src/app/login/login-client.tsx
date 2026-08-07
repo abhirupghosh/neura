@@ -136,21 +136,10 @@ export default function LoginClient() {
 
       {/* LEFT — plain auth form (under flowers; still clickable) */}
       <aside className="relative z-10 flex w-full shrink-0 flex-col border-border-default bg-bg-surface sm:max-w-[440px] sm:border-r">
-        <header className="flex items-center justify-between px-6 pt-6">
-          <span className="flex items-center gap-2 text-caption uppercase tracking-[0.14em] text-text-tertiary">
-            <span className="inline-block size-1.5 animate-pulse rounded-full bg-tone-success-text" />
-            neura · auth
-          </span>
-          <span className="text-caption text-text-tertiary">v0.4</span>
-        </header>
-
-        <div className="flex flex-1 flex-col justify-center px-8 sm:px-10">
+        <div className="flex flex-1 flex-col justify-center px-8 py-10 sm:px-10">
           <div className="mb-8">
             <div className="font-heading text-display tracking-tight text-text-primary">
               neura
-            </div>
-            <div className="mt-2 text-caption uppercase tracking-[0.18em] text-text-tertiary">
-              deployment plane
             </div>
           </div>
 
@@ -235,16 +224,6 @@ export default function LoginClient() {
             </form>
           )}
         </div>
-
-        <footer className="border-t border-border-default px-6 py-4 text-caption uppercase tracking-[0.14em] text-text-tertiary">
-          <div className="flex items-center justify-between">
-            <span>@abhirupghosh.com only</span>
-            <span className="flex items-center gap-1.5">
-              <span className="inline-block size-1 rounded-full bg-tone-success-text/70" />
-              tls 1.3
-            </span>
-          </div>
-        </footer>
       </aside>
 
       {/* Paper panel + copy (flowers paint in LoginFlowerStage above) */}
