@@ -392,38 +392,35 @@ if (true) {
     const centerX = ((columnIndex + 0.5) / columnCount) * heroW;
     originX = centerX - (headDesignW * scale) / 2;
 
-    // Dense leaf schedule: reuse figure leafL/leafR kinds along the stem.
-    // Original FIG.leaves only place ~2; we fan more pairs down the branch.
+    // Leaf count by height: shorter flowers get 2 per side, taller get 4 per side
+    // (HEIGHT_PROFILE: red 0.78, pink 1.0, blue 0.68, yellow 0.9).
+    // Taller pair (pink + yellow) → 4/side; shorter pair (red + blue) → 2/side.
+    const leavesPerSide =
+      columnIndex === 1 || columnIndex === 3 ? 4 : 2;
     const leafSpecs: Array<{ k: string; x: number; row: number; i: number }> = [];
     const hasLeafL = "leafL" in KINDS;
     const hasLeafR = "leafR" in KINDS;
-    const pushLeaf = (k: string, x: number, row: number, i: number) => {
-      const maxRow = Math.max(0, stemN - 2);
-      const r = Math.min(Math.max(0, row), maxRow);
-      const attach = Math.min(Math.max(0, i), Math.max(0, stemN - 2));
-      leafSpecs.push({ k, x, row: r, i: attach });
-    };
-    // Keep authored leaves first (canonical placement)
-    for (const lf of FIG.leaves) {
-      if (lf.k in KINDS) pushLeaf(lf.k, lf.x, lf.row, lf.i);
-    }
-    // Extra pairs every ~2 stem rows, alternating sides and slight x jitter
     const xL = FIG.leaves.find((l) => l.k === "leafL")?.x ?? 0;
     const xR = FIG.leaves.find((l) => l.k === "leafR")?.x ?? 96;
-    for (let row = 1; row <= stemN - 2; row += 2) {
-      if (hasLeafL) pushLeaf("leafL", xL, row, Math.min(row + 1, stemN - 2));
-      if (hasLeafR) {
-        pushLeaf("leafR", xR, Math.min(row + 1, stemN - 2), Math.min(row + 2, stemN - 2));
-      }
-    }
-    // One more near the ground on alternate columns for variety
-    if (stemN > 4) {
-      if (hasLeafL && columnIndex % 2 === 0) {
-        pushLeaf("leafL", xL, stemN - 3, stemN - 2);
-      }
-      if (hasLeafR && columnIndex % 2 === 1) {
-        pushLeaf("leafR", xR, stemN - 2, stemN - 2);
-      }
+    const maxLeafRow = Math.max(1, stemN - 2);
+    // Evenly space leaves down the stem (skip the neck-adjacent first cell)
+    const span = Math.max(1, maxLeafRow - 1);
+    for (let n = 0; n < leavesPerSide; n++) {
+      const t = leavesPerSide === 1 ? 0.5 : n / (leavesPerSide - 1);
+      // Left leaves: rows from near-head toward base
+      const rowL = Math.min(
+        maxLeafRow,
+        Math.max(1, Math.round(1 + t * span)),
+      );
+      // Right leaves: offset half a step so pairs don't stack on the same cell
+      const rowR = Math.min(
+        maxLeafRow,
+        Math.max(1, Math.round(1 + ((n + 0.45) / leavesPerSide) * span)),
+      );
+      const attachL = Math.min(rowL + 1, Math.max(0, stemN - 2));
+      const attachR = Math.min(rowR + 1, Math.max(0, stemN - 2));
+      if (hasLeafL) leafSpecs.push({ k: "leafL", x: xL, row: rowL, i: attachL });
+      if (hasLeafR) leafSpecs.push({ k: "leafR", x: xR, row: rowR, i: attachR });
     }
 
     const old = solids;
