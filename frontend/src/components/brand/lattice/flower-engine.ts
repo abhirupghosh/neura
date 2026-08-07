@@ -361,18 +361,23 @@ if (true) {
     handle.style.display = hidden ? "none" : "";
     // Full playfield = this seat (usually the entire right panel). Place the
     // flower column by index so all four share one canvas and can overlap;
-    // stems grow long enough to reach the bottom edge.
+    // stems pin to the bottom; each column gets a different stem length so
+    // heads rest at different heights (garden silhouette).
     const headDesignW = 168;
     // Head scale: ~18–22% of panel width so four heads can sit with overlap
     const targetHeadPx = Math.min(heroW * 0.22, heroH * 0.28, 168);
     scale = Math.max(0.55, Math.min(1.45, targetHeadPx / headDesignW));
     u = scale * D;
-    // Stem rows: fill from under the head to the panel bottom
     const topPad = 12;
     const bottomPad = 4;
     const headPx = HEAD_H * scale;
     const stemBudgetPx = Math.max(u * 4, heroH - topPad - bottomPad - headPx);
-    let rows = Math.max(5, Math.round(stemBudgetPx / u));
+    const maxRows = Math.max(5, Math.round(stemBudgetPx / u));
+    // Relative stem lengths per column — taller stem ⇒ higher head (pinned at bottom)
+    const HEIGHT_PROFILE = [0.78, 1.0, 0.68, 0.9];
+    const heightMul = HEIGHT_PROFILE[columnIndex % HEIGHT_PROFILE.length] ?? 1;
+    let rows = Math.max(5, Math.round(maxRows * heightMul));
+    rows = Math.min(rows, maxRows);
     // Pin stem bottom to the panel bottom
     originY = Math.max(0, heroH - bottomPad - (HEAD_H + rows * D) * scale);
     // If we overflow the top, reduce rows
@@ -387,6 +392,40 @@ if (true) {
     const centerX = ((columnIndex + 0.5) / columnCount) * heroW;
     originX = centerX - (headDesignW * scale) / 2;
 
+    // Dense leaf schedule: reuse figure leafL/leafR kinds along the stem.
+    // Original FIG.leaves only place ~2; we fan more pairs down the branch.
+    const leafSpecs: Array<{ k: string; x: number; row: number; i: number }> = [];
+    const hasLeafL = "leafL" in KINDS;
+    const hasLeafR = "leafR" in KINDS;
+    const pushLeaf = (k: string, x: number, row: number, i: number) => {
+      const maxRow = Math.max(0, stemN - 2);
+      const r = Math.min(Math.max(0, row), maxRow);
+      const attach = Math.min(Math.max(0, i), Math.max(0, stemN - 2));
+      leafSpecs.push({ k, x, row: r, i: attach });
+    };
+    // Keep authored leaves first (canonical placement)
+    for (const lf of FIG.leaves) {
+      if (lf.k in KINDS) pushLeaf(lf.k, lf.x, lf.row, lf.i);
+    }
+    // Extra pairs every ~2 stem rows, alternating sides and slight x jitter
+    const xL = FIG.leaves.find((l) => l.k === "leafL")?.x ?? 0;
+    const xR = FIG.leaves.find((l) => l.k === "leafR")?.x ?? 96;
+    for (let row = 1; row <= stemN - 2; row += 2) {
+      if (hasLeafL) pushLeaf("leafL", xL, row, Math.min(row + 1, stemN - 2));
+      if (hasLeafR) {
+        pushLeaf("leafR", xR, Math.min(row + 1, stemN - 2), Math.min(row + 2, stemN - 2));
+      }
+    }
+    // One more near the ground on alternate columns for variety
+    if (stemN > 4) {
+      if (hasLeafL && columnIndex % 2 === 0) {
+        pushLeaf("leafL", xL, stemN - 3, stemN - 2);
+      }
+      if (hasLeafR && columnIndex % 2 === 1) {
+        pushLeaf("leafR", xR, stemN - 2, stemN - 2);
+      }
+    }
+
     const old = solids;
     solids = [
       ...FIG.head.map((s) => ({
@@ -396,9 +435,9 @@ if (true) {
         k: stemKindOf(i), rx: COL_X, ry: HEAD_H + i * D, head: false, leaf: false, i, nk: 0,
       })),
       // leaves ride their attach stem row (clamped into the live stem)
-      ...FIG.leaves.map((lf) => ({
-        k: lf.k, rx: lf.x, ry: HEAD_H + Math.min(lf.row, Math.max(0, stemN - 3)) * D,
-        head: false, leaf: true, i: Math.min(lf.i, Math.max(0, stemN - 2)), nk: 0,
+      ...leafSpecs.map((lf) => ({
+        k: lf.k, rx: lf.x, ry: HEAD_H + lf.row * D,
+        head: false, leaf: true, i: lf.i, nk: 0,
       })),
     ].map((s, idx) => {
       const kd = KINDS[s.k]!;
