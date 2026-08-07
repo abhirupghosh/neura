@@ -24,25 +24,31 @@ const FLOWER_LABEL: Record<FlowerFigureName, string> = {
 };
 
 /**
- * One live lattice flower: port of neura-website hub totem engine
- * (v2-neuron.ts + figure data). Drag the head, hover for attraction/ripples,
- * release for action-potential pulse lighting.
+ * One live lattice flower: port of neura-website hub totem engine.
+ * Seat is typically the full garden playfield; columnIndex places the stem.
  */
 export function LatticeFlower({
   figure,
   className,
+  columnIndex = 0,
+  columnCount = 4,
 }: {
   figure: FlowerFigureName;
   className?: string;
+  columnIndex?: number;
+  columnCount?: number;
 }) {
   const seatRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const el = seatRef.current;
     if (!el) return;
-    const destroy = mountLatticeFlower(el, figure);
+    const destroy = mountLatticeFlower(el, figure, {
+      columnIndex,
+      columnCount,
+    });
     return destroy;
-  }, [figure]);
+  }, [figure, columnIndex, columnCount]);
 
   return (
     <div
@@ -50,27 +56,31 @@ export function LatticeFlower({
       className={cn("lattice-flower-seat relative", className)}
       role="img"
       aria-label={FLOWER_LABEL[figure]}
+      style={{ zIndex: columnIndex + 1 }}
     />
   );
 }
 
 /**
- * All four hub flowers from abhirupghosh.com (products/solutions/customers/pricing
- * figures: pink/red/blue/yellow — we show the full set as red·pink·blue·yellow).
+ * All four hub flowers sharing one full-size playfield so they can overlap
+ * and drag across the whole right panel.
  */
 export function LatticeFlowerGarden({ className }: { className?: string }) {
   return (
     <div
       className={cn(
-        "relative flex w-full max-w-5xl flex-wrap items-end justify-center gap-2 sm:gap-4 md:gap-6",
+        "lattice-flower-garden relative h-full min-h-0 w-full flex-1",
         className,
       )}
     >
-      {HUB_FLOWERS.map((figure) => (
+      {HUB_FLOWERS.map((figure, i) => (
         <LatticeFlower
           key={figure}
           figure={figure}
-          className="h-[min(52vh,420px)] w-[min(22vw,160px)] min-w-[100px] flex-1 basis-[100px] sm:min-w-[120px]"
+          columnIndex={i}
+          columnCount={HUB_FLOWERS.length}
+          // Full-bleed seat: every engine shares the garden bounds
+          className="absolute inset-0"
         />
       ))}
     </div>

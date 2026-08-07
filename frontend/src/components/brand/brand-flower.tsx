@@ -3,15 +3,31 @@
 import { LatticeFlowerGarden } from "@/components/brand/lattice/lattice-flower";
 import { cn } from "@/lib/utils";
 
+function GardenCopy({ className }: { className?: string }) {
+  return (
+    <div className={cn("max-w-lg text-center", className)}>
+      <p className="font-heading text-h4 tracking-tight text-[#2c2c2c] sm:text-h3">
+        Customer intelligence that gets work done
+      </p>
+      <p className="mt-2 text-body-sm leading-relaxed text-[#2c2c2c]/70">
+        Engineering cycles, pipelines, and agent proof — one place for Neura.
+      </p>
+      <p className="mt-3 text-[11px] uppercase tracking-[0.16em] text-[#2c2c2c]/40">
+        drag a flower head · hover for ripples
+      </p>
+    </div>
+  );
+}
+
 /**
- * Full right-panel stage matching abhirupghosh.com paper canvas:
- * #f5f5f5 + grain + lattice dots + live hub flowers (v2-neuron engine).
+ * Full right-panel stage matching abhirupghosh.com paper canvas.
+ * Copy at the top; live flowers fill the remaining viewport.
  */
 export function BrandPaperGarden({ className }: { className?: string }) {
   return (
     <div
       className={cn(
-        "relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden",
+        "relative flex min-h-0 flex-1 flex-col overflow-hidden",
         "bg-[#f5f5f5] text-[#2c2c2c]",
         className,
       )}
@@ -32,38 +48,34 @@ export function BrandPaperGarden({ className }: { className?: string }) {
         }}
       />
 
-      <div className="relative z-[1] flex w-full max-w-5xl flex-col items-center gap-8 px-4 py-10 sm:gap-10 sm:px-8">
+      {/* Copy sits above the playfield so stems can reach the bottom */}
+      <div className="relative z-[2] flex shrink-0 justify-center px-6 pb-2 pt-8 sm:px-10 sm:pt-10">
+        <GardenCopy />
+      </div>
+
+      {/* Flowers fill the rest of the right viewport */}
+      <div className="relative z-[1] min-h-0 w-full flex-1">
         <LatticeFlowerGarden />
-        <div className="max-w-md text-center">
-          <p className="font-heading text-h4 tracking-tight text-[#2c2c2c]">
-            Customer intelligence that gets work done
-          </p>
-          <p className="mt-2 text-body-sm leading-relaxed text-[#2c2c2c]/70">
-            Engineering cycles, pipelines, and agent proof — one place for
-            Neura.
-          </p>
-          <p className="mt-5 text-[11px] uppercase tracking-[0.16em] text-[#2c2c2c]/40">
-            drag a flower head · hover for ripples
-          </p>
-        </div>
       </div>
     </div>
   );
 }
 
-/** Mobile compact garden (same live engine, shorter seats). */
+/** Mobile: same paper garden — copy top, tall overlapping flowers below. */
 export function BrandPaperGardenMobile({ className }: { className?: string }) {
   return (
     <div
       className={cn(
-        "border-t border-border-default bg-[#f5f5f5] px-3 py-6",
+        "flex min-h-[70dvh] flex-col border-t border-border-default bg-[#f5f5f5]",
         className,
       )}
     >
-      <LatticeFlowerGarden className="max-w-none" />
-      <p className="mt-3 text-center text-[11px] uppercase tracking-[0.14em] text-[#2c2c2c]/45">
-        drag a flower head
-      </p>
+      <div className="relative z-[2] flex shrink-0 justify-center px-4 pb-2 pt-6">
+        <GardenCopy />
+      </div>
+      <div className="relative z-[1] min-h-[52dvh] w-full flex-1">
+        <LatticeFlowerGarden />
+      </div>
     </div>
   );
 }

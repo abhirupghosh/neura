@@ -36,10 +36,20 @@ import { FIGURES, type Figure } from "./figures";
 
 export type FlowerFigureName = "red" | "pink" | "blue" | "yellow";
 
+export type LatticeFlowerOptions = {
+  /** 0-based column among the garden (for horizontal placement). */
+  columnIndex?: number;
+  /** Total flowers in the garden (default 4). */
+  columnCount?: number;
+};
+
 export function mountLatticeFlower(
   root: HTMLElement,
   figureName: FlowerFigureName,
+  opts: LatticeFlowerOptions = {},
 ): () => void {
+  const columnIndex = opts.columnIndex ?? 0;
+  const columnCount = Math.max(1, opts.columnCount ?? 4);
 
 type Vec = { x: number; y: number };
 
@@ -349,29 +359,33 @@ if (true) {
     hidden = tr.width < 2 || tr.height < 2;
     canvas.style.display = hidden ? "none" : "";
     handle.style.display = hidden ? "none" : "";
-    // Fit figure into this seat (not the 63-col marketing page grid).
-    // Head is 7 cells (168 design px) wide; keep a short stem under it.
-    const pad = 6;
-    const availW = Math.max(24, heroW - pad * 2);
-    const availH = Math.max(48, heroH - pad * 2);
+    // Full playfield = this seat (usually the entire right panel). Place the
+    // flower column by index so all four share one canvas and can overlap;
+    // stems grow long enough to reach the bottom edge.
     const headDesignW = 168;
-    const minStemRows = 3;
-    const maxStemRows = 6;
-    // first pass scale from width; then clamp stem rows to height
-    scale = Math.min(1.35, availW / headDesignW);
+    // Head scale: ~18–22% of panel width so four heads can sit with overlap
+    const targetHeadPx = Math.min(heroW * 0.22, heroH * 0.28, 168);
+    scale = Math.max(0.55, Math.min(1.45, targetHeadPx / headDesignW));
     u = scale * D;
-    let rows = Math.round(availH / u) - 7;
-    rows = Math.max(minStemRows, Math.min(maxStemRows, rows));
-    // if height is tight, shrink scale further so head+stem fit
-    const needH = (HEAD_H + rows * D) * scale;
-    if (needH > availH) {
-      scale = availH / (HEAD_H + rows * D);
-      u = scale * D;
+    // Stem rows: fill from under the head to the panel bottom
+    const topPad = 12;
+    const bottomPad = 4;
+    const headPx = HEAD_H * scale;
+    const stemBudgetPx = Math.max(u * 4, heroH - topPad - bottomPad - headPx);
+    let rows = Math.max(5, Math.round(stemBudgetPx / u));
+    // Pin stem bottom to the panel bottom
+    originY = Math.max(0, heroH - bottomPad - (HEAD_H + rows * D) * scale);
+    // If we overflow the top, reduce rows
+    if (originY < topPad) {
+      rows = Math.max(5, Math.floor((heroH - topPad - bottomPad) / u - 7));
+      originY = Math.max(0, heroH - bottomPad - (HEAD_H + rows * D) * scale);
     }
-    originX = (heroW - headDesignW * scale) / 2;
-    originY = Math.max(pad, (heroH - (HEAD_H + rows * D) * scale) / 2);
     stemN = rows;
     neuronHD = HEAD_H + stemN * D;
+    // Horizontal column centers evenly across the panel; each flower can
+    // drag across nearly the full width (clamp uses full heroW below).
+    const centerX = ((columnIndex + 0.5) / columnCount) * heroW;
+    originX = centerX - (headDesignW * scale) / 2;
 
     const old = solids;
     solids = [
@@ -823,11 +837,13 @@ if (true) {
   handle.addEventListener("pointermove", (e) => {
     if (!dragging || e.pointerId !== activePointer) return;
     const p = toDesign(e);
-    // clamp so the head frame stays inside the hero canvas (one cell above the band)
-    const minX = -originX / scale + grabD.x;
-    const maxX = (heroW - originX) / scale - HEAD_H + grabD.x;
-    const minY = -originY / scale + grabD.y;
-    const maxY = (heroH - originY) / scale - HEAD_H - D + grabD.y;
+    // Clamp to the full playfield (right panel). Generous side margins so
+    // heads can roam almost edge-to-edge and cross neighboring flowers.
+    const margin = D; // one design cell
+    const minX = (-originX + margin) / scale + grabD.x;
+    const maxX = (heroW - originX - HEAD_H * scale - margin) / scale + grabD.x;
+    const minY = (-originY + margin) / scale + grabD.y;
+    const maxY = (heroH - originY - HEAD_H * scale - margin) / scale + grabD.y;
     pointerD.x = Math.min(maxX, Math.max(minX, p.x));
     pointerD.y = Math.min(maxY, Math.max(minY, p.y));
   });
@@ -867,14 +883,17 @@ if (true) {
   window.addEventListener("blur", onWinBlur);
   window.addEventListener("pagehide", onWinPageHideDrag);
 
-  // hover surface: the whole hero is the play field (the canvas itself is
-  // pointer-events: none). Mirrors quatrefoil-wave's pointerAt: EMA'd pointer
-  // speed -> ripple amplitude, signed by the last horizontal motion; spawns
-  // throttled by min gap AND min travel; leaving ramps the pull out via the
-  // engage low-pass instead of popping.
-  hero.addEventListener("pointerleave", () => { hover.goal = 0; });
-  hero.addEventListener("pointermove", (e) => {
+  // Hover playfield: window-level (seats are full-panel + pointer-events:none
+  // so stacked gardens still receive hover for every flower). Only engage when
+  // the pointer is inside this seat's rect.
+  const onHoverMove = (e: PointerEvent) => {
     if (reduceN.matches) return;
+    // refresh cached origin cheaply if layout drifted
+    if (e.clientX < heroLeft || e.clientX > heroLeft + heroW ||
+        e.clientY < heroTop || e.clientY > heroTop + heroH) {
+      hover.goal = 0;
+      return;
+    }
     const p = toDesign(e);
     const now = e.timeStamp;
     const dtEv = (now - hover.lastMs) / 1000;
@@ -891,10 +910,9 @@ if (true) {
     hover.lastMs = now;
     hover.has = true;
     hover.goal = 1;
+    settled = false;
+    maybeRun();
     if (now - hover.lastSpawnMs >= INTERACT.rippleMinMs && hover.travel >= INTERACT.rippleMinTravel) {
-      // ripples only spawn NEAR the chain (distance to the x=84 column
-      // segment), fading linearly to zero at reachY — a flick across the far
-      // side of the hero should not shake the neuron
       const dxC = Math.abs(p.x - (COL_X + 12));
       const dyC = p.y < 0 ? -p.y : p.y > neuronHD ? p.y - neuronHD : 0;
       const prox = Math.max(0, 1 - Math.hypot(dxC, dyC) / INTERACT.reachY);
@@ -906,7 +924,8 @@ if (true) {
       hover.lastSpawnMs = now;
       hover.travel = 0;
     }
-  }, { passive: true });
+  };
+  window.addEventListener("pointermove", onHoverMove, { passive: true });
 
   // ---- mount ---------------------------------------------------------------
   buildLayout();
@@ -959,6 +978,7 @@ if (true) {
     window.removeEventListener("pointermove", onWinPointerMove, true);
     window.removeEventListener("blur", onWinBlur);
     window.removeEventListener("pagehide", onWinPageHideDrag);
+    window.removeEventListener("pointermove", onHoverMove);
     reduceN.removeEventListener("change", onReduce);
     desktopN.removeEventListener("change", onDesktop);
   };

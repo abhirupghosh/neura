@@ -226,12 +226,12 @@ export default function LoginClient() {
         </footer>
       </aside>
 
-      {/* RIGHT — live hub flowers (neura-website v2-neuron engine) */}
-      <div className="hidden min-w-0 flex-1 sm:flex">
+      {/* RIGHT — live hub flowers fill the remaining viewport */}
+      <div className="relative hidden min-h-0 min-w-0 flex-1 sm:flex">
         <BrandPaperGarden />
       </div>
 
-      <div className="sm:hidden">
+      <div className="min-h-0 sm:hidden">
         <BrandPaperGardenMobile />
       </div>
     </div>
