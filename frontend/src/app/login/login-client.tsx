@@ -1,16 +1,33 @@
 "use client";
 
-import { useReducer } from "react";
+import { useReducer, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth/client";
 import {
   BrandPaperGarden,
   BrandPaperGardenMobile,
+  LoginFlowerStage,
 } from "@/components/brand/brand-flower";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
+
+/** Tailwind `sm` (640px) — only one garden mounts so engines get real layout. */
+const SM_QUERY = "(min-width: 640px)";
+function subscribeSm(cb: () => void) {
+  if (typeof window === "undefined" || !window.matchMedia) return () => {};
+  const mql = window.matchMedia(SM_QUERY);
+  mql.addEventListener("change", cb);
+  return () => mql.removeEventListener("change", cb);
+}
+function useIsDesktopSm(): boolean {
+  return useSyncExternalStore(
+    subscribeSm,
+    () => window.matchMedia(SM_QUERY).matches,
+    () => true, // SSR: prefer desktop garden to avoid empty mobile flash
+  );
+}
 
 type AuthMode = "magic-link" | "password";
 
@@ -68,6 +85,7 @@ function loginFormReducer(
 
 export default function LoginClient() {
   const router = useRouter();
+  const isDesktop = useIsDesktopSm();
   const [form, dispatchForm] = useReducer(
     loginFormReducer,
     INITIAL_LOGIN_FORM_STATE,
@@ -112,24 +130,16 @@ export default function LoginClient() {
   }
 
   return (
-    <div className="flex min-h-dvh w-full flex-col bg-bg-surface text-text-primary sm:h-dvh sm:flex-row">
-      {/* LEFT — plain auth form */}
-      <aside className="relative flex w-full shrink-0 flex-col border-border-default bg-bg-surface sm:max-w-[440px] sm:border-r">
-        <header className="flex items-center justify-between px-6 pt-6">
-          <span className="flex items-center gap-2 text-caption uppercase tracking-[0.14em] text-text-tertiary">
-            <span className="inline-block size-1.5 animate-pulse rounded-full bg-tone-success-text" />
-            neura · auth
-          </span>
-          <span className="text-caption text-text-tertiary">v0.4</span>
-        </header>
+    <div className="relative flex min-h-dvh w-full flex-col bg-bg-surface text-text-primary sm:h-dvh sm:flex-row">
+      {/* Free-roam flowers — full viewport canvas, handles only take input */}
+      <LoginFlowerStage />
 
-        <div className="flex flex-1 flex-col justify-center px-8 sm:px-10">
+      {/* LEFT — plain auth form (under flowers; still clickable) */}
+      <aside className="relative z-10 flex w-full shrink-0 flex-col border-border-default bg-bg-surface sm:max-w-[440px] sm:border-r">
+        <div className="flex flex-1 flex-col justify-center px-8 py-10 sm:px-10">
           <div className="mb-8">
             <div className="font-heading text-display tracking-tight text-text-primary">
               neura
-            </div>
-            <div className="mt-2 text-caption uppercase tracking-[0.18em] text-text-tertiary">
-              deployment plane
             </div>
           </div>
 
@@ -141,7 +151,7 @@ export default function LoginClient() {
           ) : mode === "magic-link" ? (
             <form onSubmit={handleMagicLink} className="flex flex-col gap-4">
               <div className="space-y-2">
-                <Label htmlFor="email">Work email</Label>
+                <Label htmlFor="email">email</Label>
                 <Input
                   id="email"
                   type="email"
@@ -170,7 +180,7 @@ export default function LoginClient() {
           ) : (
             <form onSubmit={handlePassword} className="flex flex-col gap-4">
               <div className="space-y-2">
-                <Label htmlFor="email-pw">Work email</Label>
+                <Label htmlFor="email-pw">email</Label>
                 <Input
                   id="email-pw"
                   type="email"
@@ -214,26 +224,18 @@ export default function LoginClient() {
             </form>
           )}
         </div>
-
-        <footer className="border-t border-border-default px-6 py-4 text-caption uppercase tracking-[0.14em] text-text-tertiary">
-          <div className="flex items-center justify-between">
-            <span>@abhirupghosh.com only</span>
-            <span className="flex items-center gap-1.5">
-              <span className="inline-block size-1 rounded-full bg-tone-success-text/70" />
-              tls 1.3
-            </span>
-          </div>
-        </footer>
       </aside>
 
-      {/* RIGHT — live hub flowers fill the remaining viewport */}
-      <div className="relative hidden min-h-0 min-w-0 flex-1 sm:flex">
-        <BrandPaperGarden />
-      </div>
-
-      <div className="min-h-0 sm:hidden">
-        <BrandPaperGardenMobile />
-      </div>
+      {/* Paper panel + copy (flowers paint in LoginFlowerStage above) */}
+      {isDesktop ? (
+        <div className="relative z-0 flex min-h-0 min-w-0 flex-1 flex-col">
+          <BrandPaperGarden />
+        </div>
+      ) : (
+        <div className="relative z-0 flex min-h-0 flex-col">
+          <BrandPaperGardenMobile />
+        </div>
+      )}
     </div>
   );
 }

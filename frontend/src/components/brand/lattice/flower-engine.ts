@@ -41,6 +41,12 @@ export type LatticeFlowerOptions = {
   columnIndex?: number;
   /** Total flowers in the garden (default 4). */
   columnCount?: number;
+  /**
+   * When true, playfield is the full seat (usually the whole viewport).
+   * Home columns sit in the right band; drag is free across the full stage
+   * so blooms can roam over the login form.
+   */
+  freeRoam?: boolean;
 };
 
 export function mountLatticeFlower(
@@ -50,6 +56,7 @@ export function mountLatticeFlower(
 ): () => void {
   const columnIndex = opts.columnIndex ?? 0;
   const columnCount = Math.max(1, opts.columnCount ?? 4);
+  const freeRoam = opts.freeRoam ?? false;
 
 type Vec = { x: number; y: number };
 
@@ -359,20 +366,29 @@ if (true) {
     hidden = tr.width < 2 || tr.height < 2;
     canvas.style.display = hidden ? "none" : "";
     handle.style.display = hidden ? "none" : "";
-    // Full playfield = this seat (usually the entire right panel). Place the
-    // flower column by index so all four share one canvas and can overlap;
-    // stems grow long enough to reach the bottom edge.
+    // Playfield = this seat. Free-roam seats cover the full viewport; home
+    // columns sit in the right paper band so blooms start in the garden and
+    // can be dragged over the form / white space.
     const headDesignW = 168;
-    // Head scale: ~18–22% of panel width so four heads can sit with overlap
-    const targetHeadPx = Math.min(heroW * 0.22, heroH * 0.28, 168);
+    // Home band: right portion of the stage (desktop ≈ form width; mobile full)
+    const homeStart = freeRoam
+      ? (heroW >= 640 ? Math.min(440, heroW * 0.36) : 0)
+      : 0;
+    const homeWidth = Math.max(120, heroW - homeStart);
+    // Head scale from the home band so four heads still read well
+    const targetHeadPx = Math.min(homeWidth * 0.22, heroH * 0.28, 168);
     scale = Math.max(0.55, Math.min(1.45, targetHeadPx / headDesignW));
     u = scale * D;
-    // Stem rows: fill from under the head to the panel bottom
-    const topPad = 12;
+    const topPad = freeRoam ? Math.max(12, heroH * 0.12) : 12;
     const bottomPad = 4;
     const headPx = HEAD_H * scale;
     const stemBudgetPx = Math.max(u * 4, heroH - topPad - bottomPad - headPx);
-    let rows = Math.max(5, Math.round(stemBudgetPx / u));
+    const maxRows = Math.max(5, Math.round(stemBudgetPx / u));
+    // Relative stem lengths per column — taller stem ⇒ higher head (pinned at bottom)
+    const HEIGHT_PROFILE = [0.78, 1.0, 0.68, 0.9];
+    const heightMul = HEIGHT_PROFILE[columnIndex % HEIGHT_PROFILE.length] ?? 1;
+    let rows = Math.max(5, Math.round(maxRows * heightMul));
+    rows = Math.min(rows, maxRows);
     // Pin stem bottom to the panel bottom
     originY = Math.max(0, heroH - bottomPad - (HEAD_H + rows * D) * scale);
     // If we overflow the top, reduce rows
@@ -382,10 +398,40 @@ if (true) {
     }
     stemN = rows;
     neuronHD = HEAD_H + stemN * D;
-    // Horizontal column centers evenly across the panel; each flower can
-    // drag across nearly the full width (clamp uses full heroW below).
-    const centerX = ((columnIndex + 0.5) / columnCount) * heroW;
+    // Home column centers in the right band; drag clamp still uses full heroW
+    const centerX = homeStart + ((columnIndex + 0.5) / columnCount) * homeWidth;
     originX = centerX - (headDesignW * scale) / 2;
+
+    // Leaf count (HEIGHT_PROFILE: red 0.78, pink 1.0, blue 0.68, yellow 0.9):
+    //   red + blue (shorter)  → 2 leaves on each side
+    //   pink + yellow (taller) → 4 leaves on each side
+    const leavesPerSide =
+      columnIndex === 1 || columnIndex === 3 ? 4 : 2;
+    const leafSpecs: Array<{ k: string; x: number; row: number; i: number }> = [];
+    const hasLeafL = "leafL" in KINDS;
+    const hasLeafR = "leafR" in KINDS;
+    const xL = FIG.leaves.find((l) => l.k === "leafL")?.x ?? 0;
+    const xR = FIG.leaves.find((l) => l.k === "leafR")?.x ?? 96;
+    const maxLeafRow = Math.max(1, stemN - 2);
+    // Evenly space leaves down the stem (skip the neck-adjacent first cell)
+    const span = Math.max(1, maxLeafRow - 1);
+    for (let n = 0; n < leavesPerSide; n++) {
+      const t = n / (leavesPerSide - 1);
+      // Left leaves: rows from near-head toward base
+      const rowL = Math.min(
+        maxLeafRow,
+        Math.max(1, Math.round(1 + t * span)),
+      );
+      // Right leaves: offset half a step so pairs don't stack on the same cell
+      const rowR = Math.min(
+        maxLeafRow,
+        Math.max(1, Math.round(1 + ((n + 0.45) / leavesPerSide) * span)),
+      );
+      const attachL = Math.min(rowL + 1, Math.max(0, stemN - 2));
+      const attachR = Math.min(rowR + 1, Math.max(0, stemN - 2));
+      if (hasLeafL) leafSpecs.push({ k: "leafL", x: xL, row: rowL, i: attachL });
+      if (hasLeafR) leafSpecs.push({ k: "leafR", x: xR, row: rowR, i: attachR });
+    }
 
     const old = solids;
     solids = [
@@ -396,9 +442,9 @@ if (true) {
         k: stemKindOf(i), rx: COL_X, ry: HEAD_H + i * D, head: false, leaf: false, i, nk: 0,
       })),
       // leaves ride their attach stem row (clamped into the live stem)
-      ...FIG.leaves.map((lf) => ({
-        k: lf.k, rx: lf.x, ry: HEAD_H + Math.min(lf.row, Math.max(0, stemN - 3)) * D,
-        head: false, leaf: true, i: Math.min(lf.i, Math.max(0, stemN - 2)), nk: 0,
+      ...leafSpecs.map((lf) => ({
+        k: lf.k, rx: lf.x, ry: HEAD_H + lf.row * D,
+        head: false, leaf: true, i: lf.i, nk: 0,
       })),
     ].map((s, idx) => {
       const kd = KINDS[s.k]!;
@@ -826,6 +872,9 @@ if (true) {
     activePointer = e.pointerId;
     handle.setPointerCapture(e.pointerId);
     handle.classList.add("is-dragging");
+    // Lift this flower above siblings while dragging over the form
+    root.classList.add("is-dragging-flower");
+    root.style.zIndex = "50";
     dragging = true;
     const p = toDesign(e);
     pointerD.x = p.x; pointerD.y = p.y;
@@ -837,9 +886,9 @@ if (true) {
   handle.addEventListener("pointermove", (e) => {
     if (!dragging || e.pointerId !== activePointer) return;
     const p = toDesign(e);
-    // Clamp to the full playfield (right panel). Generous side margins so
-    // heads can roam almost edge-to-edge and cross neighboring flowers.
-    const margin = D; // one design cell
+    // Free-roam: tiny margin so heads can sit on the form and near edges.
+    // Non-free-roam keeps a slightly larger pad.
+    const margin = freeRoam ? 4 : D;
     const minX = (-originX + margin) / scale + grabD.x;
     const maxX = (heroW - originX - HEAD_H * scale - margin) / scale + grabD.x;
     const minY = (-originY + margin) / scale + grabD.y;
@@ -853,6 +902,8 @@ if (true) {
     activePointer = -1;
     dragging = false;
     handle.classList.remove("is-dragging");
+    root.classList.remove("is-dragging-flower");
+    root.style.zIndex = "";
     if (releasedPointer >= 0 && handle.hasPointerCapture(releasedPointer)) {
       handle.releasePointerCapture(releasedPointer);
     }

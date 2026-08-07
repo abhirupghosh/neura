@@ -461,20 +461,32 @@ body {
   50%, 100% { opacity: 0; }
 }
 
-/* Neura website lattice flowers (login paper garden)
+/* Neura website lattice flowers (login free-roam stage)
    Engine: frontend/src/components/brand/lattice/flower-engine.ts
    (port of neura-website v2-neuron.ts). */
+.login-flower-stage {
+  /* Stage is fixed over the whole login page; form stays clickable underneath */
+  pointer-events: none;
+}
 .lattice-flower-garden {
-  /* No clipping — heads may drag past neighbors */
   overflow: visible;
+}
+.lattice-flower-garden--free-roam {
+  /* Full viewport seats so canvases don't clip when dragged over the form */
+  position: absolute;
+  inset: 0;
+  min-height: 100%;
 }
 .lattice-flower-seat {
   /* Seats stack full-bleed; only the head handle captures input so flowers
-     can overlap without fighting for the pointer. Hover is window-scoped. */
+     can overlap and cross the form without stealing clicks. */
   pointer-events: none;
   touch-action: none;
   user-select: none;
   overflow: visible;
+}
+.lattice-flower-seat.is-dragging-flower {
+  z-index: 60 !important;
 }
 .lattice-flower-seat .v2-neuron-canvas {
   position: absolute;
