@@ -27,7 +27,8 @@ export function BrandPaperGarden({ className }: { className?: string }) {
   return (
     <div
       className={cn(
-        "relative flex min-h-0 flex-1 flex-col overflow-hidden",
+        // h-full + flex-1: parent must be a flex column with min-h-0
+        "relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden",
         "bg-[#f5f5f5] text-[#2c2c2c]",
         className,
       )}
@@ -53,8 +54,8 @@ export function BrandPaperGarden({ className }: { className?: string }) {
         <GardenCopy />
       </div>
 
-      {/* Flowers fill the rest of the right viewport */}
-      <div className="relative z-[1] min-h-0 w-full flex-1">
+      {/* Flowers fill the rest of the right viewport — needs non-zero flex height */}
+      <div className="relative z-[1] min-h-0 w-full flex-1 basis-0">
         <LatticeFlowerGarden />
       </div>
     </div>
@@ -66,14 +67,15 @@ export function BrandPaperGardenMobile({ className }: { className?: string }) {
   return (
     <div
       className={cn(
-        "flex min-h-[70dvh] flex-col border-t border-border-default bg-[#f5f5f5]",
+        "flex min-h-[70dvh] w-full flex-col border-t border-border-default bg-[#f5f5f5]",
         className,
       )}
     >
       <div className="relative z-[2] flex shrink-0 justify-center px-4 pb-2 pt-6">
         <GardenCopy />
       </div>
-      <div className="relative z-[1] min-h-[52dvh] w-full flex-1">
+      {/* Explicit min-height so absolute seats are never 0×0 on mobile */}
+      <div className="relative z-[1] min-h-[52dvh] w-full flex-1 basis-0">
         <LatticeFlowerGarden />
       </div>
     </div>

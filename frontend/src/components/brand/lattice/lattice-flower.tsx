@@ -69,7 +69,8 @@ export function LatticeFlowerGarden({ className }: { className?: string }) {
   return (
     <div
       className={cn(
-        "lattice-flower-garden relative h-full min-h-0 w-full flex-1",
+        // absolute seats need a sized containing block — h-full from flex parent
+        "lattice-flower-garden relative h-full min-h-[200px] w-full",
         className,
       )}
     >

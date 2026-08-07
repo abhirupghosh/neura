@@ -243,13 +243,14 @@ export default function LoginClient() {
         </footer>
       </aside>
 
-      {/* One garden only — CSS-hidden seats get 0×0 and engines idle forever. */}
+      {/* One garden only — must be a flex child with real height so
+          absolute flower seats are not 0×0 (blank paper / blank screen). */}
       {isDesktop ? (
-        <div className="relative min-h-0 min-w-0 flex-1">
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <BrandPaperGarden />
         </div>
       ) : (
-        <div className="min-h-0">
+        <div className="flex min-h-0 flex-col">
           <BrandPaperGardenMobile />
         </div>
       )}
