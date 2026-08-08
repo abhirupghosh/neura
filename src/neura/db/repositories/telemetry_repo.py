@@ -257,15 +257,27 @@ def _sanitize_for_jsonb(value: Any) -> Any:
     return value
 
 
-def _payload_for_jsonb(payload: dict[str, Any]) -> dict[str, Any]:
-    """Sanitize ``payload`` for the ``payload jsonb`` column.
+def _payload_for_jsonb(payload: dict[str, Any]) -> str:
+    """Render ``payload`` for the ``payload jsonb`` column.
 
-    Asyncpg's registered JSONB codec owns the final ``json.dumps``. Returning
-    a dict keeps Postgres JSON operators usable for SQL-side filters such as
-    ``tool_class`` while still stripping values that JSONB rejects.
+    Pre-encode sanitization via :func:`_sanitize_for_jsonb` (NUL + lone
+    surrogates). Returns a JSON **string** because the telemetry
+    :class:`~neura.db.connection.DatabasePool` does **not** register an
+    asyncpg JSONB codec (unlike design_system / agent_workbench /
+    agent_orchestrator). Default asyncpg ``jsonb_encode`` requires ``str``;
+    passing a bare ``dict`` raises
+    ``DataError: invalid input for query argument $N: ... (expected str, got dict)``
+    and 500s every ``POST /api/telemetry/events`` batch (regression from
+    282b4d0f, which assumed a registered codec that was never wired on
+    this pool).
+
+    SQL operators such as ``payload->>'name'`` still work — they operate
+    on the stored JSONB column after Postgres parses the bound string.
     """
     sanitized = _sanitize_for_jsonb(payload)
-    return sanitized if isinstance(sanitized, dict) else {}
+    if not isinstance(sanitized, dict):
+        sanitized = {}
+    return json.dumps(sanitized)
 
 
 # ---------------------------------------------------------------------------

@@ -16,36 +16,51 @@ from neura.db.repositories.telemetry_repo import (
 )
 
 
+def _decoded(rendered: str) -> dict:
+    """Assert asyncpg-ready JSON string and return the decoded dict."""
+    assert isinstance(rendered, str), f"expected str for jsonb bind, got {type(rendered)}"
+    out = json.loads(rendered)
+    assert isinstance(out, dict)
+    return out
+
+
 class TestPayloadForJSONBNULBytes:
     """NEURA-653: Postgres ``jsonb`` rejects U+0000."""
 
     def test_strips_nul_byte_at_top_level(self) -> None:
         payload = {"stdout": "before\x00after"}
         rendered = _payload_for_jsonb(payload)
-        assert "\\u0000" not in json.dumps(rendered)
-        assert rendered == {"stdout": "beforeafter"}
+        assert "\\u0000" not in rendered
+        assert _decoded(rendered) == {"stdout": "beforeafter"}
 
     def test_strips_nul_byte_nested(self) -> None:
         payload = {"attachment": {"stderr": "noise\x00more", "exitCode": 1}}
         rendered = _payload_for_jsonb(payload)
-        assert "\\u0000" not in json.dumps(rendered)
-        assert rendered == {"attachment": {"stderr": "noisemore", "exitCode": 1}}
+        assert "\\u0000" not in rendered
+        assert _decoded(rendered) == {"attachment": {"stderr": "noisemore", "exitCode": 1}}
 
     def test_passes_clean_payload_through(self) -> None:
         payload = {"role": "user", "content": "hello"}
         rendered = _payload_for_jsonb(payload)
-        assert rendered == payload
+        assert _decoded(rendered) == payload
 
     def test_preserves_non_nul_unicode(self) -> None:
         payload = {"text": "café é 中"}
         rendered = _payload_for_jsonb(payload)
-        assert rendered == payload
+        assert _decoded(rendered) == payload
 
     def test_strips_multiple_nuls_in_same_string(self) -> None:
         payload = {"output": "a\x00b\x00c\x00"}
         rendered = _payload_for_jsonb(payload)
-        assert "\\u0000" not in json.dumps(rendered)
-        assert rendered == {"output": "abc"}
+        assert "\\u0000" not in rendered
+        assert _decoded(rendered) == {"output": "abc"}
+
+    def test_returns_json_string_not_dict(self) -> None:
+        """Regression lock: bare dict breaks asyncpg jsonb_encode on the
+        telemetry pool (no set_type_codec), 500ing every events batch."""
+        rendered = _payload_for_jsonb({"k": "v"})
+        assert isinstance(rendered, str)
+        assert rendered == '{"k": "v"}'
 
 
 class TestPayloadForJSONBLoneSurrogates:
@@ -60,12 +75,12 @@ class TestPayloadForJSONBLoneSurrogates:
     def test_strips_lone_high_surrogate(self) -> None:
         payload = {"text": "before" + chr(0xD800) + "after"}
         rendered = _payload_for_jsonb(payload)
-        assert rendered == {"text": "beforeafter"}
+        assert _decoded(rendered) == {"text": "beforeafter"}
 
     def test_strips_lone_low_surrogate(self) -> None:
         payload = {"text": "before" + chr(0xDC00) + "after"}
         rendered = _payload_for_jsonb(payload)
-        assert rendered == {"text": "beforeafter"}
+        assert _decoded(rendered) == {"text": "beforeafter"}
 
     def test_preserves_valid_surrogate_pair(self) -> None:
         # 😀 = U+1F600 = paired (\uD83D, \uDE00) when round-tripped
@@ -73,17 +88,17 @@ class TestPayloadForJSONBLoneSurrogates:
         # which is the format the sanitizer receives.
         payload = {"text": "smile 😀 here"}
         rendered = _payload_for_jsonb(payload)
-        assert rendered == payload
+        assert _decoded(rendered) == payload
 
     def test_strips_lone_high_then_preserves_pair_in_same_string(self) -> None:
         payload = {"text": "broken " + chr(0xD83D) + " done 😀 done"}
         rendered = _payload_for_jsonb(payload)
-        assert rendered == {"text": "broken  done 😀 done"}
+        assert _decoded(rendered) == {"text": "broken  done 😀 done"}
 
     def test_combined_nul_and_lone_surrogate(self) -> None:
         payload = {"a": "x\x00y" + chr(0xD800) + "z"}
         rendered = _payload_for_jsonb(payload)
-        assert rendered == {"a": "xyz"}
+        assert _decoded(rendered) == {"a": "xyz"}
 
 
 class TestPayloadForJSONBLiteralEscapeSurvives:
@@ -107,7 +122,7 @@ class TestPayloadForJSONBLiteralEscapeSurvives:
         # they mean the literal escape sequence.
         payload = {"role": "assistant", "text": r"the literal \u0000 escape"}
         rendered = _payload_for_jsonb(payload)
-        decoded = rendered
+        decoded = _decoded(rendered)
         assert decoded == payload
         # No NUL char snuck in either.
         assert "\x00" not in decoded["text"]
@@ -115,7 +130,7 @@ class TestPayloadForJSONBLiteralEscapeSurvives:
     def test_assistant_text_containing_surrogate_escape_literal_survives(self) -> None:
         payload = {"role": "assistant", "text": r"the literal \uD800 escape"}
         rendered = _payload_for_jsonb(payload)
-        assert rendered == payload
+        assert _decoded(rendered) == payload
 
     def test_mixed_real_and_literal_nul(self) -> None:
         # One field has a REAL NUL char (must be stripped); another has
@@ -125,7 +140,7 @@ class TestPayloadForJSONBLiteralEscapeSurvives:
             "doc": r"the literal escape \u0000 is six chars",
         }
         rendered = _payload_for_jsonb(payload)
-        decoded = rendered
+        decoded = _decoded(rendered)
         assert decoded == {
             "stdout": "beforeafter",
             "doc": r"the literal escape \u0000 is six chars",
