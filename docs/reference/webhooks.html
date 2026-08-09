@@ -9,13 +9,13 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-08-09'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
 human_summary: Webhook adapters and HMAC verification — GitHub, Linear, Microsoft
-  Graph (Teams + Outlook). Verified deliveries fan out to flows and downstream agent
-  instances.
+  Graph (Teams + Outlook), website inquiries. Verified deliveries fan out to flows
+  and downstream agent instances.
 machine_summary: Webhook router in src/neura/server/app.py mounted at /webhook; HMACMiddleware
   in src/neura/server/middleware.py verifies x-hub-signature-256 (GitHub) and linear-signature
   (Linear); webhook_fanout dispatches to flows + downstream agents.
@@ -39,6 +39,8 @@ related_docs:
   related_to:
   - api.webhook-github
   - api.webhook-linear
+  - api.webhook-website-inquiry
+  - decisions.0028-website-inquiry-ingest
   - reference.flows.pr-comment-reviewer
   - reference.flows.merge-cleanup
 disclosure_group: reference
@@ -50,6 +52,14 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-08-09'
+  author: website-inquiry-ingest
+  change_type: updated
+  summary: Added the /webhook/website-inquiry route row (project 030, ADR-0028) and
+    documented the per-IP rate limit that applies to every /webhook/* path.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-reference-author
   change_type: updated

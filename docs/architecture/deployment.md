@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-06-19'
+last_updated: '2026-08-09'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -40,6 +40,8 @@ related_docs:
   related_to:
   - architecture.security
   - architecture.connector-readiness
+  - decisions.0028-website-inquiry-ingest
+  - api.webhook-website-inquiry
 recommended_next_docs:
 - architecture.security
 - architecture.postgres-cutover
@@ -52,6 +54,15 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-08-09'
+  author: website-inquiry-ingest
+  change_type: updated
+  summary: Cited ADR-0028 (website inquiry ingest) — neura-api now carries the marketing
+    site's store of record, with WEBSITE_INQUIRIES_ENABLED / WEBSITE_INQUIRY_INGEST_SECRET
+    / POSTHOG_* as new Infisical-managed settings.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-architecture-author
   change_type: updated
@@ -264,6 +275,9 @@ Service marked healthy; traffic routed.
 | `WORK_DIR` | env | `/tmp/neura-work` | Per-flow scratch dir. |
 | `LANGFUSE_*` | Infisical → env | optional | Observability. |
 | `prototype_asset_dir` | env | `/app/var/prototype-assets` | Railway volume mount path. |
+| `WEBSITE_INQUIRIES_ENABLED` | Infisical → env | `false` | Gates `POST /webhook/website-inquiry`; off ⇒ 503. |
+| `WEBSITE_INQUIRY_INGEST_SECRET` | Infisical → env | `""` | HMAC secret shared with `neura-website`; empty ⇒ 503 (never fail open). |
+| `POSTHOG_PERSONAL_API_KEY` | Infisical → env | `""` | Empty ⇒ the inquiry snapshot cron is a quiet no-op. |
 
 ## Public document share service (`neura-share`)
 
@@ -376,6 +390,7 @@ reach this poller.
 - [ADR-0013 — Postgres cutover][adr13]
 - [ADR-0014 — Infisical secrets management][adr14]
 - [ADR-0025 — Hosted documents with an origin-isolated public share service][adr25]
+- [ADR-0028 — Website inquiry ingest][adr28] — `neura-api` now carries the marketing site's store of record, so its uptime is a marketing-form dependency.
 
 ## References
 
@@ -385,6 +400,7 @@ reach this poller.
 - Railway config-as-code reference: <https://docs.railway.com/config-as-code/reference>
 - Railway build watch paths reference: <https://docs.railway.com/builds/build-configuration>
 
+[adr28]: ../decisions/0028-website-inquiry-ingest.md
 [railway]: ../../railway.toml
 [sharecfg]: ../../railway.share.toml
 [workercfg]: ../../railway.worker.toml

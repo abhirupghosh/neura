@@ -248,6 +248,22 @@ class Settings(BaseSettings):
     AUTOMATIONS_ENABLED: bool = False
     AUTOMATIONS_TICK_SECRET: str = ""
 
+    # Website inquiries (project 030)
+    # WEBSITE_INQUIRIES_ENABLED gates POST /webhook/website-inquiry. Default
+    # off so the endpoint ships dormant; it is checked BEFORE signature
+    # verification (same order as the automations tick) so a disabled
+    # deployment never does crypto work on unauthenticated input.
+    # WEBSITE_INQUIRY_INGEST_SECRET is the HMAC shared secret with the
+    # neura-website repo. Empty ⇒ the endpoint 503s — never fail open,
+    # because a 2xx from this route is the website's durability signal.
+    # POSTHOG_* back the deferred interaction-set pull. An empty
+    # POSTHOG_PERSONAL_API_KEY makes the snapshot job a quiet no-op.
+    WEBSITE_INQUIRIES_ENABLED: bool = False
+    WEBSITE_INQUIRY_INGEST_SECRET: str = ""
+    POSTHOG_PERSONAL_API_KEY: str = ""
+    POSTHOG_PROJECT_ID: str = "12345"
+    POSTHOG_API_HOST: str = "https://us.posthog.com"
+
     # Phase 1 ingest polling
     PHASE1_POLLING_ENABLED: bool = True
     RAILWAY_API_TOKEN: str = ""

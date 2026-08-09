@@ -133,6 +133,9 @@ class AppContext:
     # Neura database views (project 019)
     database_view_repo: Any | None = None
 
+    # Website inquiries (project 030) — marketing-form lead ingest
+    website_inquiry_repo: Any | None = None
+
     # File storage (S3 / MinIO)
     s3_storage: Any | None = None
 
@@ -251,6 +254,7 @@ def create_app_context(settings: Settings) -> AppContext:
     github_issue_repo = None
     github_issue_comment_repo = None
     database_view_repo = None
+    website_inquiry_repo = None
     s3_storage = None
 
     # Boot the Postgres DB pool when connection settings are configured.
@@ -418,6 +422,18 @@ def create_app_context(settings: Settings) -> AppContext:
             # personal overrides, project link materialization, and annotation
             # sidecars over telemetry/harness execution records.
             database_view_repo = DatabaseViewRepository(db_pool)
+
+            # Website inquiries (project 030, ADR-0028) — marketing-form
+            # leads. Main app DB, NOT the telemetry pool: this is the
+            # store of record for a lead, so it lives with the rest of
+            # the OLTP state. Wired unconditionally so the route can
+            # answer 503 when the feature is off rather than crashing on
+            # a missing ctx attribute.
+            from neura.db.repositories.website_inquiry_repo import (
+                WebsiteInquiryRepository,
+            )
+
+            website_inquiry_repo = WebsiteInquiryRepository(db_pool)
             logger.info("bootstrap.repos_created")
         except Exception:
             logger.warning("bootstrap.repos_failed", exc_info=True)
@@ -504,6 +520,7 @@ def create_app_context(settings: Settings) -> AppContext:
         github_issue_repo=github_issue_repo,
         github_issue_comment_repo=github_issue_comment_repo,
         database_view_repo=database_view_repo,
+        website_inquiry_repo=website_inquiry_repo,
         s3_storage=s3_storage,
     )
 

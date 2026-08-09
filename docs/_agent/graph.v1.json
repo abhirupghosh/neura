@@ -559,6 +559,36 @@
       "type": "related_to"
     },
     {
+      "from": "api.webhook-website-inquiry",
+      "target_state": "known",
+      "to": "decisions.0028-website-inquiry-ingest",
+      "type": "governed_by"
+    },
+    {
+      "from": "api.webhook-website-inquiry",
+      "target_state": "known",
+      "to": "api.webhook-github",
+      "type": "related_to"
+    },
+    {
+      "from": "api.webhook-website-inquiry",
+      "target_state": "known",
+      "to": "decisions.0028-website-inquiry-ingest",
+      "type": "related_to"
+    },
+    {
+      "from": "api.webhook-website-inquiry",
+      "target_state": "known",
+      "to": "projects.030-website-inquiries",
+      "type": "related_to"
+    },
+    {
+      "from": "api.webhook-website-inquiry",
+      "target_state": "known",
+      "to": "reference.webhooks",
+      "type": "related_to"
+    },
+    {
       "from": "architecture.agent-backends",
       "target_state": "known",
       "to": "architecture.overview",
@@ -717,6 +747,12 @@
     {
       "from": "architecture.deployment",
       "target_state": "known",
+      "to": "api.webhook-website-inquiry",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.deployment",
+      "target_state": "known",
       "to": "architecture.connector-readiness",
       "type": "related_to"
     },
@@ -724,6 +760,12 @@
       "from": "architecture.deployment",
       "target_state": "known",
       "to": "architecture.security",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.deployment",
+      "target_state": "known",
+      "to": "decisions.0028-website-inquiry-ingest",
       "type": "related_to"
     },
     {
@@ -1378,6 +1420,36 @@
       "from": "decisions.0020-hybrid-automation-recipe-storage",
       "target_state": "known",
       "to": "projects.014-automations",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0028-website-inquiry-ingest",
+      "target_state": "external_or_missing",
+      "to": "decisions.0027-unify-postgres-databases",
+      "type": "depends_on"
+    },
+    {
+      "from": "decisions.0028-website-inquiry-ingest",
+      "target_state": "known",
+      "to": "api.webhook-website-inquiry",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0028-website-inquiry-ingest",
+      "target_state": "known",
+      "to": "architecture.deployment",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0028-website-inquiry-ingest",
+      "target_state": "known",
+      "to": "projects.030-website-inquiries",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0028-website-inquiry-ingest",
+      "target_state": "known",
+      "to": "reference.webhooks",
       "type": "related_to"
     },
     {
@@ -2887,6 +2959,48 @@
       "type": "related_to"
     },
     {
+      "from": "projects.030-website-inquiries",
+      "target_state": "known",
+      "to": "decisions.0028-website-inquiry-ingest",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.030-website-inquiries",
+      "target_state": "external_or_missing",
+      "to": "decisions.0027-unify-postgres-databases",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.030-website-inquiries",
+      "target_state": "known",
+      "to": "api.webhook-website-inquiry",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.030-website-inquiries",
+      "target_state": "known",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.030-website-inquiries",
+      "target_state": "known",
+      "to": "decisions.0028-website-inquiry-ingest",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.030-website-inquiries",
+      "target_state": "external_or_missing",
+      "to": "projects.028-hookdeck-gateway-and-dev-console",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.030-website-inquiries",
+      "target_state": "known",
+      "to": "reference.webhooks",
+      "type": "related_to"
+    },
+    {
       "from": "projects.router",
       "target_state": "known",
       "to": "decisions.0006-paired-md-html-docs",
@@ -3609,6 +3723,18 @@
     {
       "from": "reference.webhooks",
       "target_state": "known",
+      "to": "api.webhook-website-inquiry",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.webhooks",
+      "target_state": "known",
+      "to": "decisions.0028-website-inquiry-ingest",
+      "type": "related_to"
+    },
+    {
+      "from": "reference.webhooks",
+      "target_state": "known",
       "to": "reference.flows.merge-cleanup",
       "type": "related_to"
     },
@@ -4176,6 +4302,15 @@
       "title": "Linear Webhook \u2014 /webhook/linear"
     },
     {
+      "doc_id": "api.webhook-website-inquiry",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/webhook-website-inquiry.html",
+        "md": "docs/api/webhook-website-inquiry.md"
+      },
+      "title": "Website Inquiry Webhook \u2014 /webhook/website-inquiry"
+    },
+    {
       "doc_id": "architecture.agent-backends",
       "section": "architecture",
       "source_paths": {
@@ -4516,6 +4651,15 @@
         "md": "docs/decisions/0020-hybrid-automation-recipe-storage.md"
       },
       "title": "0020. Hybrid Automation Recipe Storage"
+    },
+    {
+      "doc_id": "decisions.0028-website-inquiry-ingest",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0028-website-inquiry-ingest.html",
+        "md": "docs/decisions/0028-website-inquiry-ingest.md"
+      },
+      "title": "0028. Website Inquiry Ingest \u2014 Neura Is the Store of Record"
     },
     {
       "doc_id": "decisions.router",
@@ -5299,6 +5443,15 @@
         "md": "docs/projects/017-react-score-and-page-efficiency/orchestration-plan.md"
       },
       "title": "017 - Orchestration Plan"
+    },
+    {
+      "doc_id": "projects.030-website-inquiries",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/030-website-inquiries/spec.html",
+        "md": "docs/projects/030-website-inquiries/spec.md"
+      },
+      "title": "030 \u2014 Website Inquiries"
     },
     {
       "doc_id": "projects.router",

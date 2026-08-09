@@ -51,6 +51,7 @@ from neura.server.api_sales import build_sales_router
 from neura.server.api_slack import slack_router
 from neura.server.api_telemetry import telemetry_read_router, telemetry_router
 from neura.server.api_todos import register_todos_api
+from neura.server.api_website_inquiries import website_inquiry_router
 from neura.server.app import router as webhook_router
 from neura.server.auth_routes import auth_router
 from neura.server.middleware import (
@@ -213,6 +214,13 @@ def create_app() -> FastAPI:
     # flag-off for intelligence / todo_daily_brief hard deps. Re-mount
     # automations_router from api_automations if the product UI returns.
     application.include_router(automations_tick_router)
+    # Website inquiry ingest (project 030, ADR-0028). HMAC-auth sink for
+    # the marketing site's demo / contact forms, mounted on /webhook/*
+    # so it inherits the IP-agnostic, rate-limited webhook plane.
+    # HMACMiddleware only resolves a secret for /webhook/github, so this
+    # path passes through to the router untouched — asserted in
+    # tests/test_website_inquiries_ingest.py against the assembled app.
+    application.include_router(website_inquiry_router)
     # Laptop-telemetry ingestion (NEURA-644). Bearer-auth surface that
     # backs the code-telemetry daemon's POST batches and the
     # /transcripts UI's read paths. NEURA-654 splits the surface into two
