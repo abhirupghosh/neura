@@ -16,8 +16,10 @@ review_cadence: 90d
 human_summary: 'Reference for /api/website-inquiries: the bearer-auth read surface
   behind the dashboard''s inquiries table. Offset-paginated, newest first, with
   optional processing_status and form_type filters, and PostHog replay/person links
-  derived server-side from the stored context.'
-machine_summary: "FastAPI router at /api/website-inquiries in src/neura/server/api_website_inquiries.py (website_inquiries_router); router-level dependencies rate_limit_dependency + api_auth_dependency, so shared API_AUTH_TOKEN or a per-user bearer is required on every route. GET / -> {inquiries, total, limit, offset, next_offset}; query params limit (default 50, max 200), offset (0..1_000_000; the cap is an int8-overflow crash guard), status (processing_status, 422 on unknown), form_type (demo|contact). Ordered received_at DESC, id DESC via ix_website_inquiries_received_at (migration 069_inquiries_received_at). The list query selects an explicit column set including (posthog_snapshot IS NOT NULL) AS has_snapshot and never the blob itself. GET /{id} -> full row incl. context + posthog_snapshot; malformed uuid and unknown id both 404. posthog_replay_url prefers context.posthogReplayUrl when it parses as http(s) on the POSTHOG_API_HOST origin, else constructs {POSTHOG_API_HOST}/project/{POSTHOG_PROJECT_ID}/replay/{urlencoded session id}; posthog_person_url is .../person/{urlencoded distinct id}; both null when the ids are absent. Repository: WebsiteInquiryRepository.list_inquiries returns (rows, total)."
+  derived server-side from the stored context. Carries the tri-state
+  has_session_recording so the UI can tell a replay link that resolves from one
+  pointing at a session PostHog never recorded.'
+machine_summary: "FastAPI router at /api/website-inquiries in src/neura/server/api_website_inquiries.py (website_inquiries_router); router-level dependencies rate_limit_dependency + api_auth_dependency, so shared API_AUTH_TOKEN or a per-user bearer is required on every route. GET / -> {inquiries, total, limit, offset, next_offset}; query params limit (default 50, max 200), offset (0..1_000_000; the cap is an int8-overflow crash guard), status (processing_status, 422 on unknown), form_type (demo|contact). Ordered received_at DESC, id DESC via ix_website_inquiries_received_at (migration 069_inquiries_received_at). The list query selects an explicit column set including (posthog_snapshot IS NOT NULL) AS has_snapshot plus CASE jsonb_typeof(posthog_snapshot -> 'hasSessionRecording') WHEN 'boolean' THEN (posthog_snapshot ->> 'hasSessionRecording')::boolean END AS has_session_recording, and never the blob itself. GET /{id} -> full row incl. context + posthog_snapshot; malformed uuid and unknown id both 404. posthog_replay_url always constructs {POSTHOG_API_HOST}/project/{POSTHOG_PROJECT_ID}/replay/{urlencoded session id} and ignores context.posthogReplayUrl outright (posthog-js writes the phc_ write key where the UI wants the numeric project id); posthog_person_url is .../person/{urlencoded distinct id}; both null when the ids are absent. has_session_recording: bool | None on both WebsiteInquiryListItem and WebsiteInquiryDetail, derived from posthog_snapshot.hasSessionRecording — true/false = the snapshot job asked PostHog, null = not determined yet (30-minute settle window, or a snapshot predating the flag, or a non-boolean value). posthog_replay_url is NOT suppressed when the flag is false and posthog_person_url is unconditional. Repository: WebsiteInquiryRepository.list_inquiries returns (rows, total)."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -46,6 +48,17 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-08-10'
+  author: website-inquiries-ui
+  change_type: updated
+  summary: Adds has_session_recording (tri-state) and the "Why a replay link can be
+    missing" note — PostHog mints a session id for every visitor whether or not it
+    records one. Also corrects the posthog_replay_url rule, which still described the
+    pre-2026-08-10 "honour the stored URL on the configured origin" behaviour after
+    that value stopped being read at all.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-08-10'
   author: website-inquiries-ui
   change_type: created
@@ -127,7 +140,8 @@ Newest-first page of inquiries.
       "attribution": { "utm_source": "linkedin" },
       "posthog_replay_url": "https://us.posthog.com/project/12345/replay/0198c0de-…",
       "posthog_person_url": "https://us.posthog.com/project/12345/person/0198c0de-…",
-      "has_snapshot": true
+      "has_snapshot": true,
+      "has_session_recording": true
     }
   ],
   "total": 137,
@@ -146,11 +160,13 @@ declared on exactly that key pair. The `id` tiebreak is load-bearing: two
 inquiries can share a `received_at` under a burst, and without a total ordering
 an offset page can repeat or skip one of them.
 
-**The list does not return `posthog_snapshot`.** It carries `has_snapshot`, a
-boolean the database computes as `(posthog_snapshot IS NOT NULL)`. The snapshot
-runs to hundreds of events (~150-250 KB per row is ordinary), so selecting it
-for a table view would move tens of megabytes at `limit=200` and decode every
-one to answer a yes/no question. Fetch the detail route for the real thing.
+**The list does not return `posthog_snapshot`.** It carries two scalars the
+database computes from it instead: `has_snapshot`
+(`(posthog_snapshot IS NOT NULL)`) and the tri-state `has_session_recording`
+(see below). The snapshot runs to hundreds of events (~150-250 KB per row is
+ordinary), so selecting it for a table view would move tens of megabytes at
+`limit=200` and decode every one to answer two scalar questions. Fetch the
+detail route for the real thing.
 
 **Why offset and not a cursor.** The other high-volume list endpoints
 (`/api/telemetry/sessions`, `/api/github/prs`) use an opaque cursor and expose no
@@ -175,18 +191,65 @@ exactly the kind of thing that drifts when two codebases each own half of it.
 
 | Field | Rule |
 |---|---|
-| `posthog_replay_url` | The stored `context.posthogReplayUrl` when it parses as an `http(s)` URL **on the `POSTHOG_API_HOST` origin**; otherwise `{POSTHOG_API_HOST}/project/{POSTHOG_PROJECT_ID}/replay/{url-encoded posthogSessionId}`; otherwise `null` |
+| `posthog_replay_url` | `{POSTHOG_API_HOST}/project/{POSTHOG_PROJECT_ID}/replay/{url-encoded posthogSessionId}`, or `null` when no session id was attached |
 | `posthog_person_url` | `{POSTHOG_API_HOST}/project/{POSTHOG_PROJECT_ID}/person/{url-encoded posthogDistinctId}`, or `null` |
+| `has_session_recording` | `true` / `false` / `null` — see [below](#why-a-replay-link-can-be-missing) |
 
 `POSTHOG_API_HOST` (`https://us.posthog.com`) doubles as the app host on PostHog
 Cloud, so there is no second setting to keep in sync.
 
-**The stored replay URL is validated, not trusted.** `context.posthogReplayUrl`
-is client-supplied — allowlisted and length-bounded at ingest, but nothing there
-constrains the scheme or host, and this value ends up in an `href` a salesperson
-clicks. A `javascript:` value would be stored XSS; an off-host `https://` value
-would be a phishing hop wearing our chrome. Both fall through to the constructed
-link instead.
+**The stored replay URL is ignored, not merely validated.**
+`context.posthogReplayUrl` is captured by the website from posthog-js's
+`get_session_replay_url()`, which builds `/project/<phc_ write key>/replay/<id>`
+— the public API token in the slot the PostHog UI expects a *numeric project id*
+in. Every link derived from a browser that supplied one was dead until
+2026-08-10. We hold the session id ourselves, so the canonical URL is always
+constructible and the stored one is pure downside: it is client-supplied and
+lands in an `href` a salesperson clicks, so a `javascript:` value would be
+stored XSS and an off-host `https://` one a phishing hop wearing our chrome.
+Ignoring it outright makes both structurally impossible rather than filtered.
+
+## Why a replay link can be missing
+
+**PostHog mints a session id for every visitor, whether or not it ever records
+that session.** Sampling, an ad blocker that lets the capture script through but
+not the recorder, and bot-detected browsers all produce a session with events and
+no recording. So a perfectly-formed `posthog_replay_url` can resolve to
+"Recording not found" — that is PostHog behaving normally, **not** a bug in this
+pipeline, and not a symptom of the write-key bug fixed above.
+
+`has_session_recording` is how a caller tells the two apart. The deferred
+snapshot job already asks PostHog
+(`GET /api/projects/{id}/session_recordings/{session_id}`) and stores the answer
+as `posthog_snapshot.hasSessionRecording`; this field surfaces it.
+
+| Value | Means | UI |
+|---|---|---|
+| `true` | The job asked and PostHog has a recording | Render the replay link |
+| `false` | The job asked and there is none | Render muted text, **not** a link |
+| `null` | Nobody has asked yet | Render the link, marked provisional |
+
+`null` is load-bearing, not a decoration: the snapshot job runs on a 30-minute
+settle window (recordings are not queryable the instant a visit ends), so a
+fresh lead legitimately has no answer, and collapsing `null` into `false` would
+claim "no recording" for the first half hour of every lead's life. A snapshot
+written before the job recorded the flag, or one carrying a non-boolean, is also
+`null` — "not determined" is the honest reading of both.
+
+Two deliberate non-behaviours:
+
+- **`posthog_replay_url` is not suppressed when the flag is `false`.** The UI
+  needs the URL for the positive case and the flag to decide; a server that
+  nulled the URL would leave the UI unable to distinguish "no recording" from
+  "no session id".
+- **`posthog_person_url` is unconditional.** The person page resolves whether or
+  not a recording exists, so it stays the useful fallback.
+
+The list route computes the flag in SQL —
+`CASE jsonb_typeof(posthog_snapshot -> 'hasSessionRecording') WHEN 'boolean'
+THEN (posthog_snapshot ->> 'hasSessionRecording')::boolean END` — so the tri-state
+survives without the blob crossing the wire, and the cast cannot error on a shape
+the job did not write. The detail route reads it off the blob it already selects.
 
 ## Failure modes
 
@@ -211,5 +274,5 @@ link instead.
 - [Project 030 spec](../projects/030-website-inquiries/spec.md).
 
 [src]: ../../src/neura/server/api_website_inquiries.py
-[r1]: ../../src/neura/server/api_website_inquiries.py#L556
-[r2]: ../../src/neura/server/api_website_inquiries.py#L590
+[r1]: ../../src/neura/server/api_website_inquiries.py#L695
+[r2]: ../../src/neura/server/api_website_inquiries.py#L732

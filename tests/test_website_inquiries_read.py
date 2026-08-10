@@ -268,6 +268,114 @@ class TestHasSnapshot:
         assert resp.json()["has_snapshot"] is True
 
 
+class TestHasSessionRecording:
+    """Tri-state: ``true`` / ``false`` / ``null``.
+
+    PostHog mints a session id for every visitor whether or not a
+    recording is ever captured, so a well-formed ``posthog_replay_url``
+    can point at a session with nothing behind it. The snapshot job
+    resolves that into ``posthog_snapshot.hasSessionRecording``; this is
+    the field that surfaces it.
+
+    ``null`` is not a decoration. The job runs on a 30-minute settle
+    window, so a fresh lead legitimately has no answer, and collapsing
+    that into ``false`` would tell a salesperson "no recording" for the
+    first half hour of every lead's life.
+    """
+
+    def _list_item(self, repo: _StubRepo) -> dict[str, Any]:
+        resp = TestClient(_build_app(repo)).get("/api/website-inquiries", headers=_AUTH)
+        assert resp.status_code == 200
+        return resp.json()["inquiries"][0]
+
+    def _detail(self, repo: _StubRepo) -> dict[str, Any]:
+        resp = TestClient(_build_app(repo)).get(
+            "/api/website-inquiries/0a2ed0b7-25f4-49ef-9b1d-7fd58bcfd9fa", headers=_AUTH
+        )
+        assert resp.status_code == 200
+        return resp.json()
+
+    # -- detail: derived from the blob the detail query selects ---------
+
+    def test_detail_true_when_the_snapshot_says_so(self, _authed) -> None:
+        repo = _StubRepo(
+            [
+                _row(
+                    processing_status="snapshot_done",
+                    posthog_snapshot={"hasSessionRecording": True, "personEvents": []},
+                )
+            ]
+        )
+        assert self._detail(repo)["has_session_recording"] is True
+
+    def test_detail_false_when_the_snapshot_says_so(self, _authed) -> None:
+        repo = _StubRepo(
+            [
+                _row(
+                    processing_status="snapshot_done",
+                    posthog_snapshot={"hasSessionRecording": False, "personEvents": []},
+                )
+            ]
+        )
+        assert self._detail(repo)["has_session_recording"] is False
+
+    def test_detail_null_when_there_is_no_snapshot(self, _authed) -> None:
+        """The row is younger than the settle window — nobody has looked."""
+        assert self._detail(_StubRepo([_row()]))["has_session_recording"] is None
+
+    def test_detail_null_when_the_snapshot_predates_the_flag(self, _authed) -> None:
+        repo = _StubRepo([_row(posthog_snapshot={"personEvents": [], "sessionEvents": []})])
+        assert self._detail(repo)["has_session_recording"] is None
+
+    def test_detail_tolerates_a_json_string_snapshot(self, _authed) -> None:
+        """The column is JSONB on a pool with no asyncpg codec."""
+        repo = _StubRepo([_row(posthog_snapshot='{"hasSessionRecording": true}')])
+        assert self._detail(repo)["has_session_recording"] is True
+
+    def test_detail_null_for_a_non_boolean_flag(self, _authed) -> None:
+        """A shape we did not write is 'not determined', not 'yes'."""
+        repo = _StubRepo([_row(posthog_snapshot={"hasSessionRecording": "yes"})])
+        assert self._detail(repo)["has_session_recording"] is None
+
+    # -- list: derived from the column the page query computes in SQL ---
+
+    def _list_row(self, value: bool | None) -> dict[str, Any]:
+        row = _row(processing_status="snapshot_done")
+        row.pop("posthog_snapshot")
+        row["has_snapshot"] = True
+        row["has_session_recording"] = value
+        return row
+
+    def test_list_true_from_the_computed_column(self, _authed) -> None:
+        assert self._list_item(_StubRepo([self._list_row(True)]))["has_session_recording"] is True
+
+    def test_list_false_from_the_computed_column(self, _authed) -> None:
+        assert self._list_item(_StubRepo([self._list_row(False)]))["has_session_recording"] is False
+
+    def test_list_null_from_the_computed_column(self, _authed) -> None:
+        """SQL NULL — no snapshot yet, or one written before the flag."""
+        assert self._list_item(_StubRepo([self._list_row(None)]))["has_session_recording"] is None
+
+    def test_list_falls_back_to_the_blob_when_the_column_is_absent(self, _authed) -> None:
+        repo = _StubRepo([_row(posthog_snapshot={"hasSessionRecording": True})])
+        assert self._list_item(repo)["has_session_recording"] is True
+
+    def test_replay_url_survives_a_false_flag(self, _authed) -> None:
+        """The URL is not suppressed server-side.
+
+        The UI needs it for the positive case and needs the flag to
+        decide; the person link stays useful either way, because the
+        person page resolves whether or not a recording exists.
+        """
+        item = self._list_item(_StubRepo([self._list_row(False)]))
+        assert item["posthog_replay_url"] == (
+            "https://us.posthog.com/project/12345/replay/0198c0de-eeee-7fff-8000-111111111111"
+        )
+        assert item["posthog_person_url"] == (
+            "https://us.posthog.com/project/12345/person/0198c0de-aaaa-7bbb-8ccc-dddddddddddd"
+        )
+
+
 class TestDetail:
     def test_returns_the_full_row(self, _authed) -> None:
         snapshot = {"personEvents": [{"event": "$pageview"}], "sessionEvents": []}

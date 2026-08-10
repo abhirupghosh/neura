@@ -380,6 +380,26 @@ class TestListInquiries:
         assert "(posthog_snapshot IS NOT NULL) AS has_snapshot" in page_query
 
     @pytest.mark.asyncio
+    async def test_list_resolves_the_recording_flag_in_sql(
+        self, repo: WebsiteInquiryRepository, db: FakeDatabasePool
+    ) -> None:
+        """The table needs ``hasSessionRecording`` but not the blob.
+
+        The ``jsonb_typeof`` guard keeps the result tri-state: a NULL
+        snapshot, a snapshot written before the job recorded the flag,
+        and a non-boolean value all come back as SQL NULL rather than
+        ``false``, and the cast cannot error on a shape we did not write.
+        """
+        db.set_rows([{"total": 1}])
+        await repo.list_inquiries()
+        page_query = db.queries[1]
+        assert "jsonb_typeof(posthog_snapshot -> 'hasSessionRecording')" in page_query
+        assert "(posthog_snapshot ->> 'hasSessionRecording')::boolean" in page_query
+        assert "AS has_session_recording" in page_query
+        # Still no blob: the guard above must not have smuggled it back.
+        assert "SELECT *" not in page_query
+
+    @pytest.mark.asyncio
     async def test_list_selects_the_columns_the_table_renders(
         self, repo: WebsiteInquiryRepository, db: FakeDatabasePool
     ) -> None:

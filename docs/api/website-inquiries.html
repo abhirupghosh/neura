@@ -16,8 +16,10 @@ review_cadence: 90d
 human_summary: 'Reference for /api/website-inquiries: the bearer-auth read surface
   behind the dashboard''s inquiries table. Offset-paginated, newest first, with
   optional processing_status and form_type filters, and PostHog replay/person links
-  derived server-side from the stored context.'
-machine_summary: "FastAPI router at /api/website-inquiries in src/neura/server/api_website_inquiries.py (website_inquiries_router); router-level dependencies rate_limit_dependency + api_auth_dependency, so shared API_AUTH_TOKEN or a per-user bearer is required on every route. GET / -> {inquiries, total, limit, offset, next_offset}; query params limit (default 50, max 200), offset (0..1_000_000; the cap is an int8-overflow crash guard), status (processing_status, 422 on unknown), form_type (demo|contact). Ordered received_at DESC, id DESC via ix_website_inquiries_received_at (migration 069_inquiries_received_at). The list query selects an explicit column set including (posthog_snapshot IS NOT NULL) AS has_snapshot and never the blob itself. GET /{id} -> full row incl. context + posthog_snapshot; malformed uuid and unknown id both 404. posthog_replay_url prefers context.posthogReplayUrl when it parses as http(s) on the POSTHOG_API_HOST origin, else constructs {POSTHOG_API_HOST}/project/{POSTHOG_PROJECT_ID}/replay/{urlencoded session id}; posthog_person_url is .../person/{urlencoded distinct id}; both null when the ids are absent. Repository: WebsiteInquiryRepository.list_inquiries returns (rows, total)."
+  derived server-side from the stored context. Carries the tri-state
+  has_session_recording so the UI can tell a replay link that resolves from one
+  pointing at a session PostHog never recorded.'
+machine_summary: "FastAPI router at /api/website-inquiries in src/neura/server/api_website_inquiries.py (website_inquiries_router); router-level dependencies rate_limit_dependency + api_auth_dependency, so shared API_AUTH_TOKEN or a per-user bearer is required on every route. GET / -> {inquiries, total, limit, offset, next_offset}; query params limit (default 50, max 200), offset (0..1_000_000; the cap is an int8-overflow crash guard), status (processing_status, 422 on unknown), form_type (demo|contact). Ordered received_at DESC, id DESC via ix_website_inquiries_received_at (migration 069_inquiries_received_at). The list query selects an explicit column set including (posthog_snapshot IS NOT NULL) AS has_snapshot plus CASE jsonb_typeof(posthog_snapshot -> 'hasSessionRecording') WHEN 'boolean' THEN (posthog_snapshot ->> 'hasSessionRecording')::boolean END AS has_session_recording, and never the blob itself. GET /{id} -> full row incl. context + posthog_snapshot; malformed uuid and unknown id both 404. posthog_replay_url always constructs {POSTHOG_API_HOST}/project/{POSTHOG_PROJECT_ID}/replay/{urlencoded session id} and ignores context.posthogReplayUrl outright (posthog-js writes the phc_ write key where the UI wants the numeric project id); posthog_person_url is .../person/{urlencoded distinct id}; both null when the ids are absent. has_session_recording: bool | None on both WebsiteInquiryListItem and WebsiteInquiryDetail, derived from posthog_snapshot.hasSessionRecording — true/false = the snapshot job asked PostHog, null = not determined yet (30-minute settle window, or a snapshot predating the flag, or a non-boolean value). posthog_replay_url is NOT suppressed when the flag is false and posthog_person_url is unconditional. Repository: WebsiteInquiryRepository.list_inquiries returns (rows, total)."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -46,6 +48,17 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-08-10'
+  author: website-inquiries-ui
+  change_type: updated
+  summary: Adds has_session_recording (tri-state) and the "Why a replay link can be
+    missing" note — PostHog mints a session id for every visitor whether or not it
+    records one. Also corrects the posthog_replay_url rule, which still described the
+    pre-2026-08-10 "honour the stored URL on the configured origin" behaviour after
+    that value stopped being read at all.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-08-10'
   author: website-inquiries-ui
   change_type: created

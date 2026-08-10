@@ -6,8 +6,12 @@ import {
   inquiryExcerpt,
   processingStatusLabel,
   processingStatusTone,
+  replayLinkState,
   type WebsiteInquiry,
 } from "@/lib/api/website-inquiries";
+
+const REPLAY_URL =
+  "https://us.posthog.com/project/12345/replay/0198c0de-eeee-7fff-8000-111111111111";
 
 function inquiry(overrides: Partial<WebsiteInquiry> = {}): WebsiteInquiry {
   return {
@@ -29,6 +33,7 @@ function inquiry(overrides: Partial<WebsiteInquiry> = {}): WebsiteInquiry {
     posthog_replay_url: null,
     posthog_person_url: null,
     has_snapshot: false,
+    has_session_recording: null,
     ...overrides,
   };
 }
@@ -83,6 +88,63 @@ describe("processingStatusTone", () => {
     ).map(processingStatusLabel);
     expect(new Set(labels).size).toBe(4);
     expect(labels).not.toContain("snapshot_done");
+  });
+});
+
+describe("replayLinkState", () => {
+  it("links the replay once PostHog confirms a recording exists", () => {
+    const row = inquiry({
+      posthog_replay_url: REPLAY_URL,
+      has_session_recording: true,
+    });
+    expect(replayLinkState(row)).toBe("available");
+  });
+
+  it("refuses to link a session PostHog never recorded", () => {
+    // PostHog mints a session id for every visitor, so this URL is
+    // well-formed and still resolves to "Recording not found" — which
+    // reads to a salesperson as a broken dashboard.
+    const row = inquiry({
+      posthog_replay_url: REPLAY_URL,
+      has_session_recording: false,
+    });
+    expect(replayLinkState(row)).toBe("none");
+  });
+
+  it("marks the link provisional while nobody has checked", () => {
+    // The snapshot job runs ~30 min after submission; until then `null`
+    // means "unknown", and rendering it as "no recording" would be a lie
+    // for the first half hour of every lead's life.
+    const row = inquiry({
+      posthog_replay_url: REPLAY_URL,
+      has_session_recording: null,
+    });
+    expect(replayLinkState(row)).toBe("unconfirmed");
+  });
+
+  it("keeps `false` and `null` distinct", () => {
+    const base = { posthog_replay_url: REPLAY_URL };
+    expect(replayLinkState(inquiry({ ...base, has_session_recording: false }))).not.toBe(
+      replayLinkState(inquiry({ ...base, has_session_recording: null })),
+    );
+  });
+
+  it("has nothing to link when no session id was attached", () => {
+    expect(replayLinkState(inquiry({ posthog_replay_url: null }))).toBe("none");
+    expect(
+      replayLinkState(inquiry({ posthog_replay_url: null, has_session_recording: true })),
+    ).toBe("none");
+  });
+
+  it("never returns a linking state without a URL to link to", () => {
+    // The component renders an anchor for `available` and `unconfirmed`;
+    // an href of `null` would be a dead one.
+    for (const flag of [true, false, null] as const) {
+      const state = replayLinkState(
+        inquiry({ posthog_replay_url: null, has_session_recording: flag }),
+      );
+      expect(state).toBe("none");
+    }
   });
 });
 

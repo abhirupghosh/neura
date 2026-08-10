@@ -14,7 +14,7 @@ last_reviewed_at: '2026-08-09'
 review_due_at: '2026-09-08'
 review_cadence: 30d
 human_summary: Marketing-site lead ingest. The abhirupghosh.com demo and contact forms POST an HMAC-signed contract-v1 envelope to POST /webhook/website-inquiry on neura-api; Neura commits the row and only then answers 202, which is the website's durability signal. Idempotency is the sender's requestId with a UNIQUE constraint, so the website's rescue retry cannot duplicate a lead. A deferred, config-gated arq cron job attaches a bounded PostHog interaction snapshot 30 minutes after arrival. A bearer-auth read surface (GET /api/website-inquiries and /{id}) backs an /inquiries dashboard page that lists leads with their PostHog replay and person links. v1 deliberately does nothing else — no Slack from Neura, no sales-store emission, no enrichment trigger, no Hookdeck routing.
-machine_summary: "Project 030. Surface: POST /webhook/website-inquiry (src/neura/server/api_website_inquiries.py, include_in_schema=False, no bearer auth, HMAC via x-neura-signature and WEBSITE_INQUIRY_INGEST_SECRET, gated by WEBSITE_INQUIRIES_ENABLED default False). Storage: Alembic 068_website_inquiries -> public.website_inquiries on the main app DB, plus 069_inquiries_received_at (file 069_website_inquiries_received_at.py; id shortened because alembic_version.version_num is varchar(32)) adding ix_website_inquiries_received_at on (received_at DESC, id DESC); model src/neura/db/models/website_inquiry.py; repository src/neura/db/repositories/website_inquiry_repo.py (INSERT ... ON CONFLICT (request_id) DO NOTHING RETURNING id, json.dumps + NUL/lone-surrogate sanitization before binding). Wiring: AppContext.website_inquiry_repo in src/neura/bootstrap.py against db_pool; router included in src/neura/main.py. Enrichment: src/neura/integrations/posthog/client.py + src/neura/queue/jobs/website_inquiry_snapshots.py, arq cron minute={0,15,30,45}, 30-minute settle window, processing_status pending|snapshot_done|snapshot_skipped|snapshot_failed. Config: WEBSITE_INQUIRIES_ENABLED, WEBSITE_INQUIRY_INGEST_SECRET, POSTHOG_PERSONAL_API_KEY, POSTHOG_PROJECT_ID, POSTHOG_API_HOST. Read surface: website_inquiries_router (same module) at /api/website-inquiries, router-level rate_limit_dependency + api_auth_dependency; GET / -> {inquiries, total, limit, offset, next_offset} with limit<=200, offset<=1_000_000 (int8 overflow guard), status, form_type; the list query selects an explicit column set with (posthog_snapshot IS NOT NULL) AS has_snapshot rather than SELECT *, so the snapshot blob never crosses the wire for a table view; GET /{id} -> full row incl. context + posthog_snapshot; posthog_replay_url / posthog_person_url derived server-side from POSTHOG_API_HOST + POSTHOG_PROJECT_ID, stored replay URL honoured only on the configured origin. UI: frontend/src/app/(dashboard)/inquiries/page.tsx + frontend/src/components/inquiries/{InquiriesTable,InquiryDetailPanel}.tsx + frontend/src/lib/api/website-inquiries.ts, nav entry in frontend/src/components/sidebar.tsx. Tests: tests/test_website_inquiries_ingest.py, tests/test_website_inquiries_read.py, tests/db/test_website_inquiry_repo.py, tests/db/test_website_inquiry_migration.py, tests/db/test_pg_text.py, tests/test_posthog_client.py, tests/test_website_inquiry_snapshots.py, frontend/src/lib/api/__tests__/website-inquiries.test.ts, fixture tests/fixtures/website_inquiry_v1.json."
+machine_summary: "Project 030. Surface: POST /webhook/website-inquiry (src/neura/server/api_website_inquiries.py, include_in_schema=False, no bearer auth, HMAC via x-neura-signature and WEBSITE_INQUIRY_INGEST_SECRET, gated by WEBSITE_INQUIRIES_ENABLED default False). Storage: Alembic 068_website_inquiries -> public.website_inquiries on the main app DB, plus 069_inquiries_received_at (file 069_website_inquiries_received_at.py; id shortened because alembic_version.version_num is varchar(32)) adding ix_website_inquiries_received_at on (received_at DESC, id DESC); model src/neura/db/models/website_inquiry.py; repository src/neura/db/repositories/website_inquiry_repo.py (INSERT ... ON CONFLICT (request_id) DO NOTHING RETURNING id, json.dumps + NUL/lone-surrogate sanitization before binding). Wiring: AppContext.website_inquiry_repo in src/neura/bootstrap.py against db_pool; router included in src/neura/main.py. Enrichment: src/neura/integrations/posthog/client.py + src/neura/queue/jobs/website_inquiry_snapshots.py, arq cron minute={0,15,30,45}, 30-minute settle window, processing_status pending|snapshot_done|snapshot_skipped|snapshot_failed. Config: WEBSITE_INQUIRIES_ENABLED, WEBSITE_INQUIRY_INGEST_SECRET, POSTHOG_PERSONAL_API_KEY, POSTHOG_PROJECT_ID, POSTHOG_API_HOST. Read surface: website_inquiries_router (same module) at /api/website-inquiries, router-level rate_limit_dependency + api_auth_dependency; GET / -> {inquiries, total, limit, offset, next_offset} with limit<=200, offset<=1_000_000 (int8 overflow guard), status, form_type; the list query selects an explicit column set with (posthog_snapshot IS NOT NULL) AS has_snapshot rather than SELECT *, so the snapshot blob never crosses the wire for a table view; GET /{id} -> full row incl. context + posthog_snapshot; posthog_replay_url / posthog_person_url derived server-side from POSTHOG_API_HOST + POSTHOG_PROJECT_ID, context.posthogReplayUrl ignored outright (posthog-js writes the phc_ write key where the UI wants the numeric project id); has_session_recording: bool | None on both the list item and the detail, derived from posthog_snapshot.hasSessionRecording and computed in SQL on the list path via CASE jsonb_typeof(posthog_snapshot -> 'hasSessionRecording') WHEN 'boolean' THEN (posthog_snapshot ->> 'hasSessionRecording')::boolean END, null = not determined yet (30-minute settle window); the UI renders link / muted 'No recording' / provisional link off it via replayLinkState() in frontend/src/lib/api/website-inquiries.ts. UI: frontend/src/app/(dashboard)/inquiries/page.tsx + frontend/src/components/inquiries/{InquiriesTable,InquiryDetailPanel}.tsx + frontend/src/lib/api/website-inquiries.ts, nav entry in frontend/src/components/sidebar.tsx. Tests: tests/test_website_inquiries_ingest.py, tests/test_website_inquiries_read.py, tests/db/test_website_inquiry_repo.py, tests/db/test_website_inquiry_migration.py, tests/db/test_pg_text.py, tests/test_posthog_client.py, tests/test_website_inquiry_snapshots.py, frontend/src/lib/api/__tests__/website-inquiries.test.ts, fixture tests/fixtures/website_inquiry_v1.json."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -49,6 +49,16 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-08-10'
+  author: website-inquiries-ui
+  change_type: updated
+  summary: has_session_recording added to the read surface and the UI's three-state
+    replay affordance. PostHog mints a session id for every visitor whether or not
+    it records the session, so a well-formed replay link could still land on
+    "Recording not found" — which read as a broken feature.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-08-10'
   author: website-inquiries-ui
   change_type: updated
@@ -237,11 +247,12 @@ Ordering is `received_at DESC, id DESC`, served as an index-only scan by
 repeating or skipping rows that share a timestamp.
 
 The list query names its columns and asks the database for
-`(posthog_snapshot IS NOT NULL) AS has_snapshot` instead of selecting the blob.
-`posthog_snapshot` runs to hundreds of events (~150-250 KB is ordinary), so
-`SELECT *` at `limit=200` would move tens of megabytes and `json.loads` every
-row to compute one boolean. The detail route still selects everything — it is
-the one place the snapshot is rendered.
+`(posthog_snapshot IS NOT NULL) AS has_snapshot` and the tri-state
+`has_session_recording` instead of selecting the blob. `posthog_snapshot` runs
+to hundreds of events (~150-250 KB is ordinary), so `SELECT *` at `limit=200`
+would move tens of megabytes and `json.loads` every row to compute two scalars.
+The detail route still selects everything — it is the one place the snapshot is
+rendered.
 
 **Reads are gated at the Next proxy, not only at FastAPI.** `/api/proxy/*`
 attaches the shared `API_AUTH_TOKEN`, so anything it forwards is already
@@ -257,9 +268,23 @@ math, and a marketing form's volume makes the filtered `COUNT(*)` cheap.
 exactly like `next_cursor`.
 
 `posthog_replay_url` and `posthog_person_url` are derived server-side, and the
-client-supplied `context.posthogReplayUrl` is honoured only when it parses as an
-`http(s)` URL on the configured PostHog origin — it ends up in an `href` a
-salesperson clicks. Full contract:
+client-supplied `context.posthogReplayUrl` is ignored outright — posthog-js
+builds it with the `phc_` write key where the PostHog UI expects the numeric
+project id, so every link derived from it was dead, and the value also ends up
+in an `href` a salesperson clicks.
+
+**A well-formed replay link can still point at nothing.** PostHog mints a
+session id for every visitor whether or not it ever records that session
+(sampling, ad blockers, bot-detected browsers), so a link built from a real
+session id can resolve to "Recording not found" — normal PostHog behaviour, not
+a fault in this pipeline. The snapshot job already resolves this into
+`posthog_snapshot.hasSessionRecording`; the read surface exposes it as the
+tri-state `has_session_recording` (`true` / `false` / `null` = not determined
+yet, because the job runs on a 30-minute settle window). The UI renders three
+states off it: a link, muted "No recording" text, or a link marked provisional.
+`posthog_replay_url` is not suppressed when the flag is `false` — the UI needs
+the URL for the positive case and the flag to decide — and `posthog_person_url`
+stays unconditional because the person page resolves either way. Full contract:
 [`docs/api/website-inquiries.md`](../../api/website-inquiries.md).
 
 ### Page
@@ -270,8 +295,8 @@ nav is a flat list of top-level routes with no sub-nav mechanism, so a nested
 `/sales/inquiries` would have had no way to appear in it.
 
 A newest-first table (received, form type, name, company, work email, an
-excerpt, a `processing_status` badge, and replay/person links shown only when
-non-null) with a right-side `Sheet` for detail — full message, page context and
+excerpt, a `processing_status` badge, and replay/person affordances shown only
+when the ids exist) with a right-side `Sheet` for detail — full message, page context and
 UTM attribution, and the pulled interaction set once `snapshot_done`. Paging is
 "Load more" accumulating client-side pages, the shape `/transcripts` and
 `/repos` use.

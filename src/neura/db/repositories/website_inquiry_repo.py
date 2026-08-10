@@ -59,12 +59,21 @@ _sanitize_for_jsonb = sanitize_pg_text
 
 # Columns the list view selects. Deliberately omits ``posthog_snapshot``:
 # it is the one large column on this table and the table view needs only
-# to know whether it is populated, which the database can answer as a
-# boolean without shipping the blob. See ``list_inquiries``.
+# two facts about it, both of which the database can answer without
+# shipping the blob. See ``list_inquiries``.
+#
+# ``has_session_recording`` is deliberately tri-state. The ``jsonb_typeof``
+# guard means a NULL snapshot, a snapshot written before the job recorded
+# the flag, and a non-boolean value all yield SQL NULL — "not determined
+# yet" — which the API keeps distinct from a resolved ``false``. It also
+# stops the cast from erroring on a shape we did not write.
 _LIST_COLUMNS = (
     "id, request_id, form_type, name, work_email, company, systems, topic, message, "
     "context, submitted_at, received_at, posthog_snapshot_at, processing_status, "
-    "created_at, (posthog_snapshot IS NOT NULL) AS has_snapshot"
+    "created_at, (posthog_snapshot IS NOT NULL) AS has_snapshot, "
+    "CASE jsonb_typeof(posthog_snapshot -> 'hasSessionRecording') "
+    "WHEN 'boolean' THEN (posthog_snapshot ->> 'hasSessionRecording')::boolean "
+    "END AS has_session_recording"
 )
 
 
@@ -183,11 +192,11 @@ class WebsiteInquiryRepository(BaseRepository):
         is a bounded-but-large JSONB blob (hundreds of events; ~150-250
         KB is ordinary), and at ``limit=200`` selecting it would pull
         tens of megabytes over the wire and ``json.loads`` every one —
-        to compute a single boolean. The page query therefore asks the
+        to compute two scalars. The page query therefore asks the
         database for ``(posthog_snapshot IS NOT NULL) AS has_snapshot``
-        and leaves the blob where it is. :meth:`get` still uses
-        ``SELECT *``; the detail view is the one place the snapshot is
-        actually rendered.
+        and the tri-state ``has_session_recording`` and leaves the blob
+        where it is. :meth:`get` still uses ``SELECT *``; the detail
+        view is the one place the snapshot is actually rendered.
 
         The total comes from a second ``COUNT(*)`` with the same
         filters — the dashboard shows "N inquiries" and needs a real
