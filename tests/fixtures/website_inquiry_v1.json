@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "event": "website.inquiry.created",
+  "requestId": "3f2f1a9e-7c4d-4e8a-9b6a-1c2d3e4f5a6b",
+  "submittedAt": "2026-08-09T12:00:00.000Z",
+  "inquiry": {
+    "formType": "demo",
+    "name": "Ada Lovelace",
+    "workEmail": "ada@example.com",
+    "company": "Analytical Engines Ltd",
+    "systems": "Salesforce, SAP ECC — ~40k tickets/month",
+    "context": {
+      "pagePath": "/book-a-demo",
+      "pageUrl": "https://www.abhirupghosh.com/book-a-demo?utm_source=linkedin",
+      "referrer": "https://www.linkedin.com/",
+      "attribution": {
+        "utm_source": "linkedin"
+      },
+      "posthogDistinctId": "0198c0de-aaaa-7bbb-8ccc-dddddddddddd",
+      "posthogSessionId": "0198c0de-eeee-7fff-8000-111111111111",
+      "posthogReplayUrl": "https://us.posthog.com/project/12345/replay/0198c0de-eeee-7fff-8000-111111111111"
+    }
+  }
+}

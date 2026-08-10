@@ -120,6 +120,10 @@
         "api.template",
         "api.webhook-github",
         "api.webhook-linear",
+        "api.webhook-website-inquiry",
+        "api.website-inquiries",
+        "decisions.0028-website-inquiry-ingest",
+        "projects.030-website-inquiries",
         "runbooks.agent-e2e-testing"
       ],
       "id": "0279e037409e0024",
@@ -311,6 +315,7 @@
         "architecture.postgres-cutover",
         "architecture.tenant-context-propagation",
         "decisions.0013-postgres-cutover-from-mysql",
+        "decisions.0028-website-inquiry-ingest",
         "encyclopedia.agent-orchestration",
         "encyclopedia.db.agent-actions",
         "encyclopedia.db.agent-sessions",
@@ -366,6 +371,7 @@
         "projects.001-postgres-cutover",
         "projects.001-postgres-cutover.changelog",
         "projects.010-design-system-nested-sections",
+        "projects.030-website-inquiries",
         "reference.db.agent-orchestrator",
         "reference.db.router",
         "reviews.pr.66-driver-config",
@@ -605,8 +611,12 @@
     },
     {
       "doc_ids": [
+        "api.webhook-website-inquiry",
+        "api.website-inquiries",
         "architecture.connector-readiness",
-        "integrations.neura-mcp-claude-md-snippet"
+        "decisions.0028-website-inquiry-ingest",
+        "integrations.neura-mcp-claude-md-snippet",
+        "projects.030-website-inquiries"
       ],
       "id": "0d892dad560b7868",
       "question": "What should I read before changing integrations?"
@@ -1110,7 +1120,10 @@
       "doc_ids": [
         "api.webhook-github",
         "api.webhook-linear",
+        "api.webhook-website-inquiry",
+        "decisions.0028-website-inquiry-ingest",
         "encyclopedia.webhooks",
+        "projects.030-website-inquiries",
         "reference.webhooks"
       ],
       "id": "5e4d7058c932a8d5",
@@ -1276,6 +1289,20 @@
       ],
       "id": "9d47155da1127176",
       "question": "Explain Linear Webhook \u2014 /webhook/linear."
+    },
+    {
+      "doc_ids": [
+        "api.webhook-website-inquiry"
+      ],
+      "id": "f15a92a1ebc15bee",
+      "question": "Explain Website Inquiry Webhook \u2014 /webhook/website-inquiry."
+    },
+    {
+      "doc_ids": [
+        "api.website-inquiries"
+      ],
+      "id": "276bb466cb710def",
+      "question": "Explain Website Inquiries Router \u2014 /api/website-inquiries."
     },
     {
       "doc_ids": [
@@ -1542,6 +1569,13 @@
       ],
       "id": "865b54362aca3d8c",
       "question": "Explain 0020. Hybrid Automation Recipe Storage."
+    },
+    {
+      "doc_ids": [
+        "decisions.0028-website-inquiry-ingest"
+      ],
+      "id": "07eabfc279361778",
+      "question": "Explain 0028. Website Inquiry Ingest \u2014 Neura Is the Store of Record."
     },
     {
       "doc_ids": [
@@ -2151,6 +2185,13 @@
       ],
       "id": "41391538344f8736",
       "question": "Explain 017 - Orchestration Plan."
+    },
+    {
+      "doc_ids": [
+        "projects.030-website-inquiries"
+      ],
+      "id": "7f9cbe30a49e334d",
+      "question": "Explain 030 \u2014 Website Inquiries."
     },
     {
       "doc_ids": [

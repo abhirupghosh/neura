@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-06-19'
+last_updated: '2026-08-09'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -40,6 +40,8 @@ related_docs:
   related_to:
   - architecture.security
   - architecture.connector-readiness
+  - decisions.0028-website-inquiry-ingest
+  - api.webhook-website-inquiry
 recommended_next_docs:
 - architecture.security
 - architecture.postgres-cutover
@@ -52,6 +54,15 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-08-09'
+  author: website-inquiry-ingest
+  change_type: updated
+  summary: Cited ADR-0028 (website inquiry ingest) — neura-api now carries the marketing
+    site's store of record, with WEBSITE_INQUIRIES_ENABLED / WEBSITE_INQUIRY_INGEST_SECRET
+    / POSTHOG_* as new Infisical-managed settings.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-architecture-author
   change_type: updated

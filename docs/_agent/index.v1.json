@@ -1432,6 +1432,128 @@
         "agent"
       ],
       "chunk_count": 1,
+      "chunk_file": "chunks/api.webhook-website-inquiry.jsonl",
+      "chunk_hashes": [
+        "dba5d5efff4ef57666742c916dc3fe7e33b2f620672f9bce3ea72607eff7058d"
+      ],
+      "content_hash": "e835623c618d55705255c3da9e1e4a0419fecadd052e8a2d2a8f588bfdb14052",
+      "disclosure_group": "reference",
+      "doc_id": "api.webhook-website-inquiry",
+      "doc_kind": "api_reference",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Website Inquiry Webhook \u2014 POST /webhook/website inquiry Companion HTML: HMAC signed sink for the abhirupghosh.com marketing forms. Neura is the store of record for a lead: the website treats a 2xx from this route \u2014 and only a 2xx \u2014 as \"durably stored\", and falls back to its own Slack rescue on anything else. The 202 is therefore emitted after the row commits, never before. Mount Field Value Prefix /webhook Source [src/neu",
+      "last_reviewed_at": "2026-08-09",
+      "last_updated": "2026-08-09",
+      "machine_summary": "FastAPI POST /webhook/website-inquiry in src/neura/server/api_website_inquiries.py; include_in_schema=False, no bearer auth. Order: WEBSITE_INQUIRIES_ENABLED (503) -> WEBSITE_INQUIRY_INGEST_SECRET empty (503) -> x-neura-signature missing (401) -> bounded body read, Content-Length or running total > 64 KB (413, before the digest is computed) -> hmac.compare_digest over bytes, mismatch (401) -> malformed JSON (400) -> NUL and lone-surrogate sanitization of the decoded payload -> pydantic contract v1 (422 on schemaVersion != 1, unknown formType, length bounds) -> context allowlist + 16 KB cap -> INSERT ... ON CONFLICT (request_id) DO NOTHING RETURNING id -> 202 {accepted, deduped, id}. Rate limit: /webhook/* 60 req/60 s per client IP via RateLimitMiddleware. HMACMiddleware passes non-GitHub /webhook/* through.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [
+          "decisions.0028-website-inquiry-ingest"
+        ],
+        "implements": [],
+        "related_to": [
+          "reference.webhooks",
+          "api.webhook-github",
+          "projects.030-website-inquiries"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-11-07",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/webhook-website-inquiry.html",
+        "md": "docs/api/webhook-website-inquiry.md"
+      },
+      "status": "current",
+      "systems": [
+        "api",
+        "webhooks",
+        "integrations"
+      ],
+      "title": "Website Inquiry Webhook \u2014 /webhook/website-inquiry",
+      "type": "api-route"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/api.website-inquiries.jsonl",
+      "chunk_hashes": [
+        "b3f57636393078eacc5d0409c6a438e1c635312ba83f739c540a3568e3f23bac"
+      ],
+      "content_hash": "15fa3b83a1f7d3026dd51f39d876e49b1ae7b22f6647d799ab27aa2006564c58",
+      "disclosure_group": "reference",
+      "doc_id": "api.website-inquiries",
+      "doc_kind": "api_reference",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Website Inquiries Router \u2014 /api/website inquiries Companion HTML: The read side of project 030. The ingest sink ( ) is public and HMAC authed; this router is the opposite \u2014 bearer auth only, and it is what the dashboard's Website inquiries page reads through the Next /api/proxy/ shim. Mount Field Value Prefix /api/website inquiries Source [src/neura/server/api website inquiries.py][src] (website inquiries router) Aut",
+      "last_reviewed_at": "2026-08-10",
+      "last_updated": "2026-08-10",
+      "machine_summary": "FastAPI router at /api/website-inquiries in src/neura/server/api_website_inquiries.py (website_inquiries_router); router-level dependencies rate_limit_dependency + api_auth_dependency, so shared API_AUTH_TOKEN or a per-user bearer is required on every route. GET / -> {inquiries, total, limit, offset, next_offset}; query params limit (default 50, max 200), offset (0..1_000_000; the cap is an int8-overflow crash guard), status (processing_status, 422 on unknown), form_type (demo|contact). Ordered received_at DESC, id DESC via ix_website_inquiries_received_at (migration 069_inquiries_received_at). The list query selects an explicit column set including (posthog_snapshot IS NOT NULL) AS has_snapshot and never the blob itself. GET /{id} -> full row incl. context + posthog_snapshot; malformed uuid and unknown id both 404. posthog_replay_url prefers context.posthogReplayUrl when it parses as http(s) on the POSTHOG_API_HOST origin, else constructs {POSTHOG_API_HOST}/project/{POSTHOG_PROJECT_ID}/replay/{urlencoded session id}; posthog_person_url is .../person/{urlencoded distinct id}; both null when the ids are absent. Repository: WebsiteInquiryRepository.list_inquiries returns (rows, total).",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [
+          "decisions.0028-website-inquiry-ingest"
+        ],
+        "implements": [],
+        "related_to": [
+          "api.webhook-website-inquiry",
+          "projects.030-website-inquiries"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-11-08",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/website-inquiries.html",
+        "md": "docs/api/website-inquiries.md"
+      },
+      "status": "current",
+      "systems": [
+        "api",
+        "integrations"
+      ],
+      "title": "Website Inquiries Router \u2014 /api/website-inquiries",
+      "type": "api-route"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
       "chunk_file": "chunks/architecture.agent-backends.jsonl",
       "chunk_hashes": [
         "94be2f9d06130af808ddd8e8559f8ae29d684505d1c52e95f2d26430affa227b"
@@ -1639,7 +1761,7 @@
       "chunk_hashes": [
         "a730aae1777b0c71af1cf1a3cc8a4b7a9c6842f10df65dad1fee5888734d9695"
       ],
-      "content_hash": "df3e89061681d483eafa8d78b5a6d6c5edf2483e9623c2cf0b575fd8b3386b9a",
+      "content_hash": "60ad548de4f2433ad372af0fc705da310c13eb355ac0f7f52cb687aab4683b6d",
       "disclosure_group": "reference",
       "doc_id": "architecture.deployment",
       "doc_kind": "architecture_detail",
@@ -1649,7 +1771,7 @@
       },
       "excerpt": "Deployment Architecture Companion HTML: Neura runs on Railway across three core web/queue services (neura api, neura worker, neura frontend) plus a managed Postgres service and a Redis service. The origin isolated public document share app runs as neura share and must point at its own config as code file before watch patterns are meaningful \u2014 see . The GTM sales Temporal worker currently runs inside neura worker; the",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-06-19",
+      "last_updated": "2026-08-09",
       "machine_summary": "Railway services neura-api, neura-worker (arq queue plus co-located GTM Temporal worker), and neura-frontend use root railway.toml. The repo config for the origin-isolated neura-share public document app is railway.share.toml, and Railway must point that service at Dockerfile.share before watch-pattern no-op evidence is valid. railway.worker.toml is retained only for an optional future split-out neura-sales-worker service. Main Python services use Dockerfile + docker-entrypoint.sh + gosu drop privileges + chown volume and need a read-scoped GH_TOKEN build variable for the private harness dependency. neura-share uses a dedicated public-dependency image with USER neura and sh -c PORT expansion, avoiding the private harness build dependency and root pyproject/uv.lock. Infisical injects secrets. Alembic runs in deploy-production.sh for main app services. NEURA_SKIP_DB_LIFESPAN flag for preview envs.",
       "metadata_quality": {
         "inferred_from": [],
@@ -1673,7 +1795,9 @@
         "implements": [],
         "related_to": [
           "architecture.security",
-          "architecture.connector-readiness"
+          "architecture.connector-readiness",
+          "decisions.0028-website-inquiry-ingest",
+          "api.webhook-website-inquiry"
         ],
         "superseded_by": [],
         "supersedes": [],
@@ -3800,6 +3924,71 @@
         "agents"
       ],
       "title": "0020. Hybrid Automation Recipe Storage",
+      "type": "adr"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/decisions.0028-website-inquiry-ingest.jsonl",
+      "chunk_hashes": [
+        "3d1be61398d3d82e8414cd3ad547a03a4677995c2f69605caa83809269d6fd7c"
+      ],
+      "content_hash": "75ac1c09c019fd0667c9c469826b20fb7fc7e6dec530a2475103d8212397f2d8",
+      "disclosure_group": "decisions",
+      "doc_id": "decisions.0028-website-inquiry-ingest",
+      "doc_kind": "adr_madr",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "0028. Website Inquiry Ingest \u2014 Neura Is the Store of Record Companion HTML: Status: accepted Decision date: 2026 08 09 Deciders: @abhirup Shipped surface: src/neura/server/api website inquiries.py, src/neura/db/repositories/website inquiry repo.py, src/neura/db/migrations/versions/068 website inquiries.py, src/neura/integrations/posthog/client.py, src/neura/queue/jobs/website inquiry snapshots.py Context and Problem ",
+      "last_reviewed_at": "2026-08-09",
+      "last_updated": "2026-08-09",
+      "machine_summary": "ADR for project 030. POST /webhook/website-inquiry, include_in_schema=False, no bearer auth; header x-neura-signature: sha256=<hex HMAC-SHA256 over raw body> against WEBSITE_INQUIRY_INGEST_SECRET; feature flag WEBSITE_INQUIRIES_ENABLED (default False) evaluated before signature verification; 503 when flag off or secret empty, 401 on missing/bad signature, 422 on schemaVersion != 1 or unknown formType or length-bound violation, 413 over 64 KB, 202 {accepted, deduped, id} after commit. Storage: Alembic 068_website_inquiries creates public.website_inquiries(id uuid pk, request_id uuid unique, form_type text check demo|contact, name, work_email, company, systems, topic, message, context jsonb, submitted_at timestamptz, received_at timestamptz default now(), posthog_snapshot jsonb, posthog_snapshot_at timestamptz, processing_status text check pending|snapshot_done|snapshot_skipped|snapshot_failed, created_at timestamptz) on the main app DB (ADR-0027), not the telemetry Timescale substrate. Repository json.dumps + NUL/lone-surrogate sanitizes the context dict before binding (no asyncpg JSONB codec on this pool). Enrichment: arq cron process_website_inquiry_snapshots on the quarter hour, 30-minute settle window, PostHog HogQL via POST /api/projects/{id}/query/ with named queries, keyset pagination on timestamp, placeholders not interpolation, explicit date_from=-90d on session-recording lookups; quiet no-op when POSTHOG_PERSONAL_API_KEY is empty. Table is pre-tenant: no tenant_id, no RLS.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "decisions.0027-unify-postgres-databases"
+        ],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "projects.030-website-inquiries",
+          "api.webhook-website-inquiry",
+          "reference.webhooks",
+          "architecture.deployment"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-11-07",
+      "section": "decisions",
+      "source_paths": {
+        "html": "docs/decisions/0028-website-inquiry-ingest.html",
+        "md": "docs/decisions/0028-website-inquiry-ingest.md"
+      },
+      "status": "accepted",
+      "systems": [
+        "api",
+        "webhooks",
+        "database",
+        "integrations"
+      ],
+      "title": "0028. Website Inquiry Ingest \u2014 Neura Is the Store of Record",
       "type": "adr"
     },
     {
@@ -8984,6 +9173,73 @@
     {
       "audiences": [
         "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.030-website-inquiries.jsonl",
+      "chunk_hashes": [
+        "f993e0d2004c080a92c9d1db6674c9077c77a3e7f9c6c5b935cae8f07b2118d0"
+      ],
+      "content_hash": "ffa8257ceecd88c87ecb7b04611d102d89904f25a888d6a29a5b688973f6e616",
+      "disclosure_group": "overview",
+      "doc_id": "projects.030-website-inquiries",
+      "doc_kind": "project_spec",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "030 \u2014 Website Inquiries Companion HTML: Governing ADR: API reference: Problem The abhirupghosh.com marketing site captures demo and contact requests and has nowhere durable to put them. A lead is the most valuable thing that site produces and the only one with no store of record. Goal One accountable owner for a website lead, with a durability signal the sender can act on, and enough context attached that the lead is wort",
+      "last_reviewed_at": "2026-08-09",
+      "last_updated": "2026-08-10",
+      "machine_summary": "Project 030. Surface: POST /webhook/website-inquiry (src/neura/server/api_website_inquiries.py, include_in_schema=False, no bearer auth, HMAC via x-neura-signature and WEBSITE_INQUIRY_INGEST_SECRET, gated by WEBSITE_INQUIRIES_ENABLED default False). Storage: Alembic 068_website_inquiries -> public.website_inquiries on the main app DB, plus 069_inquiries_received_at (file 069_website_inquiries_received_at.py; id shortened because alembic_version.version_num is varchar(32)) adding ix_website_inquiries_received_at on (received_at DESC, id DESC); model src/neura/db/models/website_inquiry.py; repository src/neura/db/repositories/website_inquiry_repo.py (INSERT ... ON CONFLICT (request_id) DO NOTHING RETURNING id, json.dumps + NUL/lone-surrogate sanitization before binding). Wiring: AppContext.website_inquiry_repo in src/neura/bootstrap.py against db_pool; router included in src/neura/main.py. Enrichment: src/neura/integrations/posthog/client.py + src/neura/queue/jobs/website_inquiry_snapshots.py, arq cron minute={0,15,30,45}, 30-minute settle window, processing_status pending|snapshot_done|snapshot_skipped|snapshot_failed. Config: WEBSITE_INQUIRIES_ENABLED, WEBSITE_INQUIRY_INGEST_SECRET, POSTHOG_PERSONAL_API_KEY, POSTHOG_PROJECT_ID, POSTHOG_API_HOST. Read surface: website_inquiries_router (same module) at /api/website-inquiries, router-level rate_limit_dependency + api_auth_dependency; GET / -> {inquiries, total, limit, offset, next_offset} with limit<=200, offset<=1_000_000 (int8 overflow guard), status, form_type; the list query selects an explicit column set with (posthog_snapshot IS NOT NULL) AS has_snapshot rather than SELECT *, so the snapshot blob never crosses the wire for a table view; GET /{id} -> full row incl. context + posthog_snapshot; posthog_replay_url / posthog_person_url derived server-side from POSTHOG_API_HOST + POSTHOG_PROJECT_ID, stored replay URL honoured only on the configured origin. UI: frontend/src/app/(dashboard)/inquiries/page.tsx + frontend/src/components/inquiries/{InquiriesTable,InquiryDetailPanel}.tsx + frontend/src/lib/api/website-inquiries.ts, nav entry in frontend/src/components/sidebar.tsx. Tests: tests/test_website_inquiries_ingest.py, tests/test_website_inquiries_read.py, tests/db/test_website_inquiry_repo.py, tests/db/test_website_inquiry_migration.py, tests/db/test_pg_text.py, tests/test_posthog_client.py, tests/test_website_inquiry_snapshots.py, frontend/src/lib/api/__tests__/website-inquiries.test.ts, fixture tests/fixtures/website_inquiry_v1.json.",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "decisions.0028-website-inquiry-ingest"
+        ],
+        "governed_by": [
+          "decisions.0027-unify-postgres-databases"
+        ],
+        "implements": [],
+        "related_to": [
+          "api.webhook-website-inquiry",
+          "api.website-inquiries",
+          "reference.webhooks",
+          "projects.028-hookdeck-gateway-and-dev-console"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-09-08",
+      "section": "projects",
+      "source_paths": {
+        "html": "docs/projects/030-website-inquiries/spec.html",
+        "md": "docs/projects/030-website-inquiries/spec.md"
+      },
+      "status": "draft",
+      "systems": [
+        "api",
+        "webhooks",
+        "database",
+        "integrations"
+      ],
+      "title": "030 \u2014 Website Inquiries",
+      "type": "spec"
+    },
+    {
+      "audiences": [
+        "engineer",
         "agent"
       ],
       "chunk_count": 1,
@@ -11277,7 +11533,7 @@
       "chunk_hashes": [
         "7aafd5c0f72bd3ab4e2899e26f414086799e21452da3cbead1ff27c554308e8a"
       ],
-      "content_hash": "3925d7c0828f5a91fb1706ace2321fafbce9e11422fab31f91edce57b73c94c4",
+      "content_hash": "1471b3b194049f9805b64da1b97da25acda3bfae0a7ca9a2ba81f269c22293c1",
       "disclosure_group": "reference",
       "doc_id": "reference.webhooks",
       "doc_kind": "api_reference",
@@ -11287,7 +11543,7 @@
       },
       "excerpt": "Webhooks Companion HTML: Webhook intake adapters and HMAC verification. Verified deliveries fan out to flows (pr comment reviewer, merge cleanup, \u2026) and to downstream agent instances configured in Redis. Mount Field Value Prefix /webhook Router source [src/neura/server/app.py][app] Middleware [HMACMiddleware][hmac] Fanout [webhook fanout][fanout] Routes Method Path Verification Source POST /webhook/github x hub signa",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-08-09",
       "machine_summary": "Webhook router in src/neura/server/app.py mounted at /webhook; HMACMiddleware in src/neura/server/middleware.py verifies x-hub-signature-256 (GitHub) and linear-signature (Linear); webhook_fanout dispatches to flows + downstream agents.",
       "metadata_quality": {
         "inferred_from": [],
@@ -11308,6 +11564,8 @@
         "related_to": [
           "api.webhook-github",
           "api.webhook-linear",
+          "api.webhook-website-inquiry",
+          "decisions.0028-website-inquiry-ingest",
           "reference.flows.pr-comment-reviewer",
           "reference.flows.merge-cleanup"
         ],
@@ -13023,7 +13281,7 @@
     "path": "docs/_agent/embeddings.v1.jsonl",
     "provider": "ollama",
     "status": "ready",
-    "stored_rows": 215
+    "stored_rows": 219
   },
   "schema": "neura.docs.agent-index.v1",
   "version": 1

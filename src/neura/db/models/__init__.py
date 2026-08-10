@@ -23,6 +23,11 @@ from neura.db.models.conversation import (
     MessageStatus,
 )
 from neura.db.models.user import User
+from neura.db.models.website_inquiry import (
+    WebsiteInquiry,
+    WebsiteInquiryFormType,
+    WebsiteInquiryProcessingStatus,
+)
 
 __all__ = [
     "Automation",
@@ -40,4 +45,7 @@ __all__ = [
     "MessageRole",
     "MessageStatus",
     "User",
+    "WebsiteInquiry",
+    "WebsiteInquiryFormType",
+    "WebsiteInquiryProcessingStatus",
 ]

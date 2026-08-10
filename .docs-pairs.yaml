@@ -306,6 +306,14 @@ pairs:
   summary: Architecture decision \u2014 automation recipes are hybrid (kinds in code,
     instances in DB). Operators tweak schedule/model/inputs from the UI; engineers
     add new kinds via typed PR.
+- md_path: docs/decisions/0028-website-inquiry-ingest.md
+  html_path: docs/decisions/0028-website-inquiry-ingest.html
+  section: decisions
+  title: "0028. Website Inquiry Ingest \u2014 Neura Is the Store of Record"
+  order: 28
+  summary: "Architecture decision \u2014 marketing-site leads are HMAC-posted to neura-api
+    and stored in a plain website_inquiries table on the main app DB. Neura is the
+    store of record; the website's Slack rescue is the fallback."
 - md_path: docs/decisions/CLAUDE.md
   html_path: docs/decisions/CLAUDE.html
   section: decisions
@@ -1320,6 +1328,20 @@ pairs:
   order: 19
   summary: "Reference for the Linear webhook \u2014 HMAC-verified payloads, ticket-event\
     \ dispatch."
+- md_path: docs/api/website-inquiries.md
+  html_path: docs/api/website-inquiries.html
+  section: api
+  title: "Website Inquiries Router \u2014 /api/website-inquiries"
+  order: 21
+  summary: "Reference for the authed website-inquiries read surface \u2014 offset\
+    \ pagination with totals, status/form filters, server-derived PostHog links."
+- md_path: docs/api/webhook-website-inquiry.md
+  html_path: docs/api/webhook-website-inquiry.html
+  section: api
+  title: "Website Inquiry Webhook \u2014 /webhook/website-inquiry"
+  order: 20
+  summary: "Reference for the website inquiry webhook \u2014 contract v1, HMAC over\
+    \ the raw body, requestId dedup, 202-after-commit."
 - md_path: docs/runbooks/CLAUDE.md
   html_path: docs/runbooks/CLAUDE.html
   section: runbooks
@@ -1536,3 +1558,11 @@ pairs:
   summary: Runnable Project 017 orchestration plan covering specialist subagent lanes,
     goal statement, acceptance gates, payload measurements, and Railway private-network
     validation.
+- md_path: docs/projects/030-website-inquiries/spec.md
+  html_path: docs/projects/030-website-inquiries/spec.html
+  section: projects
+  title: "030 \u2014 Website Inquiries"
+  order: 30
+  summary: "Marketing-site lead ingest \u2014 HMAC webhook into a plain website_inquiries
+    table on the main app DB, requestId idempotency, deferred PostHog snapshot. Neura
+    is the store of record."

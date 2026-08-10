@@ -1,14 +1,25 @@
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const getSession = vi.fn();
 vi.mock("@/lib/auth/server", () => ({
-  getSession: vi.fn(async () => null),
+  getSession: (...args: unknown[]) => getSession(...args),
 }));
+
+/** A minimal Better Auth session, enough for the proxy's gate + headers. */
+const SESSION = {
+  session: { id: "s1", token: "t1", userId: "u1", expiresAt: "2099-01-01T00:00:00Z" },
+  user: { id: "u1", name: "Ada", email: "ada@example.com" },
+};
 
 const ORIGINAL_ENV = { ...process.env };
 
 beforeEach(() => {
   vi.resetModules();
+  // Signed in by default — the anonymous cases opt out explicitly so a
+  // future test can never lose its auth gate by forgetting to set one up.
+  getSession.mockReset();
+  getSession.mockResolvedValue(SESSION);
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 })),
@@ -193,5 +204,88 @@ describe("frontend proxy backend routing", () => {
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: "Redirect origin not allowed" });
+  });
+});
+
+describe("frontend proxy authentication gate", () => {
+  it("rejects an unauthenticated API read without contacting the backend", async () => {
+    // The proxy holds API_AUTH_TOKEN, so a forwarded request is already
+    // trusted by the backend. Without this gate, `curl /api/proxy/...`
+    // reads the dashboard's data with no cookie at all.
+    getSession.mockResolvedValue(null);
+    const route = await loadRoute();
+
+    const response = await route.GET(request("/api/proxy/website-inquiries?limit=200"), {
+      params: Promise.resolve({ path: ["website-inquiries"] }),
+    });
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: "Unauthorized" });
+    expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
+  });
+
+  it("never forwards the shared API token on an unauthenticated request", async () => {
+    getSession.mockResolvedValue(null);
+    process.env.API_AUTH_TOKEN = "super-secret";
+    const route = await loadRoute();
+
+    await route.GET(request("/api/proxy/telemetry/sessions"), {
+      params: Promise.resolve({ path: ["telemetry", "sessions"] }),
+    });
+
+    expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
+  });
+
+  it("rejects unauthenticated writes too", async () => {
+    getSession.mockResolvedValue(null);
+    const route = await loadRoute();
+
+    const response = await route.POST(request("/api/proxy/projects"), {
+      params: Promise.resolve({ path: ["projects"] }),
+    });
+
+    expect(response.status).toBe(401);
+    expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
+  });
+
+  it("forwards an authenticated read and signs the user id", async () => {
+    const route = await loadRoute();
+
+    const response = await route.GET(request("/api/proxy/website-inquiries?limit=50"), {
+      params: Promise.resolve({ path: ["website-inquiries"] }),
+    });
+
+    expect(response.status).toBe(200);
+    const { init } = lastFetchCall();
+    const headers = init?.headers as Record<string, string>;
+    expect(headers["X-User-Id"]).toBe("u1");
+    expect(headers["X-User-Id-Signature"]).toBeTruthy();
+  });
+
+  it("still allows anonymous OAuth callbacks — they are provider redirects", async () => {
+    // Documented exception: gating these would silently break account
+    // linking if the session cookie's SameSite policy ever changed, and the
+    // callback returns a redirect, not data.
+    getSession.mockResolvedValue(null);
+    const route = await loadRoute();
+
+    const response = await route.GET(request("/api/proxy/github/oauth/callback?code=abc"), {
+      params: Promise.resolve({ path: ["github", "oauth", "callback"] }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalled();
+  });
+
+  it("does not extend the anonymous exception to non-callback oauth paths", async () => {
+    getSession.mockResolvedValue(null);
+    const route = await loadRoute();
+
+    const response = await route.GET(request("/api/proxy/linear/oauth/authorize"), {
+      params: Promise.resolve({ path: ["linear", "oauth", "authorize"] }),
+    });
+
+    expect(response.status).toBe(401);
+    expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
   });
 });

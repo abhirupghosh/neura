@@ -1,0 +1,70 @@
+<!---
+doc_id: api.website-inquiries
+title: Website Inquiries Router — /api/website-inquiries
+section: api
+type: api-route
+doc_kind: api_reference
+status: current
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-08-10'
+last_updated: '2026-08-10'
+last_reviewed_at: '2026-08-10'
+review_due_at: '2026-11-08'
+review_cadence: 90d
+human_summary: 'Reference for /api/website-inquiries: the bearer-auth read surface
+  behind the dashboard''s inquiries table. Offset-paginated, newest first, with
+  optional processing_status and form_type filters, and PostHog replay/person links
+  derived server-side from the stored context.'
+machine_summary: "FastAPI router at /api/website-inquiries in src/neura/server/api_website_inquiries.py (website_inquiries_router); router-level dependencies rate_limit_dependency + api_auth_dependency, so shared API_AUTH_TOKEN or a per-user bearer is required on every route. GET / -> {inquiries, total, limit, offset, next_offset}; query params limit (default 50, max 200), offset (0..1_000_000; the cap is an int8-overflow crash guard), status (processing_status, 422 on unknown), form_type (demo|contact). Ordered received_at DESC, id DESC via ix_website_inquiries_received_at (migration 069_inquiries_received_at). The list query selects an explicit column set including (posthog_snapshot IS NOT NULL) AS has_snapshot and never the blob itself. GET /{id} -> full row incl. context + posthog_snapshot; malformed uuid and unknown id both 404. posthog_replay_url prefers context.posthogReplayUrl when it parses as http(s) on the POSTHOG_API_HOST origin, else constructs {POSTHOG_API_HOST}/project/{POSTHOG_PROJECT_ID}/replay/{urlencoded session id}; posthog_person_url is .../person/{urlencoded distinct id}; both null when the ids are absent. Repository: WebsiteInquiryRepository.list_inquiries returns (rows, total)."
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+systems:
+- api
+- integrations
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by:
+  - decisions.0028-website-inquiry-ingest
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - api.webhook-website-inquiry
+  - projects.030-website-inquiries
+disclosure_group: reference
+source_paths:
+  md: docs/api/website-inquiries.md
+  html: docs/api/website-inquiries.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-08-10'
+  author: website-inquiries-ui
+  change_type: created
+  summary: Authored alongside the dashboard read surface (GET list + detail) and the
+    /inquiries page.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Website Inquiries Router — /api/website-inquiries</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>Website Inquiries Router — /api/website-inquiries</h1>
+<p><em>Companion HTML for the Markdown reference. See the paired Markdown for the authoritative content: <a href="website-inquiries.md">website-inquiries.md</a>.</em></p>
+</body>
+</html>

@@ -20,6 +20,7 @@ from neura.queue.jobs.telemetry_rollups import (
     process_parallelism_rollup,
     process_transitions_rollup,
 )
+from neura.queue.jobs.website_inquiry_snapshots import process_website_inquiry_snapshots
 from neura.redis_keys import _prefix
 from neura.router.router import EventRouter
 
@@ -274,6 +275,7 @@ class WorkerSettings:
         process_todo_suggestion_sweep,
         process_parallelism_rollup,
         process_transitions_rollup,
+        process_website_inquiry_snapshots,
     ]
     # Nightly telemetry rollups (NEURA-651). Two arq cron entries fire on
     # UTC daily schedules — 04:00 for parallelism, 04:30 for
@@ -298,6 +300,16 @@ class WorkerSettings:
         cron(
             process_source_refresh_requests,
             minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55},
+            run_at_startup=False,
+            keep_result=300,
+        ),
+        # Website-inquiry PostHog snapshots (project 030). Quarter-hour
+        # cadence; the job itself only touches rows older than the
+        # 30-minute settling delay, and no-ops entirely when
+        # POSTHOG_PERSONAL_API_KEY is empty.
+        cron(
+            process_website_inquiry_snapshots,
+            minute={0, 15, 30, 45},
             run_at_startup=False,
             keep_result=300,
         ),

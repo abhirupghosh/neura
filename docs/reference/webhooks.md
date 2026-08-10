@@ -9,13 +9,13 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-08-09'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
 human_summary: Webhook adapters and HMAC verification — GitHub, Linear, Microsoft
-  Graph (Teams + Outlook). Verified deliveries fan out to flows and downstream agent
-  instances.
+  Graph (Teams + Outlook), website inquiries. Verified deliveries fan out to flows
+  and downstream agent instances.
 machine_summary: Webhook router in src/neura/server/app.py mounted at /webhook; HMACMiddleware
   in src/neura/server/middleware.py verifies x-hub-signature-256 (GitHub) and linear-signature
   (Linear); webhook_fanout dispatches to flows + downstream agents.
@@ -39,6 +39,8 @@ related_docs:
   related_to:
   - api.webhook-github
   - api.webhook-linear
+  - api.webhook-website-inquiry
+  - decisions.0028-website-inquiry-ingest
   - reference.flows.pr-comment-reviewer
   - reference.flows.merge-cleanup
 disclosure_group: reference
@@ -50,6 +52,14 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-08-09'
+  author: website-inquiry-ingest
+  change_type: updated
+  summary: Added the /webhook/website-inquiry route row (project 030, ADR-0028) and
+    documented the per-IP rate limit that applies to every /webhook/* path.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-reference-author
   change_type: updated
@@ -92,6 +102,7 @@ instances configured in Redis.
 | `POST` | `/webhook/teams` | Microsoft Graph clientState | [`app.py`][app] |
 | `POST` | `/webhook/outlook/calendar` | Microsoft Graph clientState | [`app.py`][app] |
 | `POST` | `/webhook/outlook/mailbox` | Microsoft Graph clientState | [`app.py`][app] |
+| `POST` | `/webhook/website-inquiry` | `x-neura-signature` vs `WEBSITE_INQUIRY_INGEST_SECRET` | [api.webhook-website-inquiry](../api/webhook-website-inquiry.md) |
 
 ## Verification
 
@@ -101,6 +112,20 @@ time) to the delivery header. On match, `request.state.hmac_verified = True`.
 
 For Microsoft Graph, the middleware checks the configured `clientState` per
 subscription before forwarding.
+
+`/webhook/website-inquiry` verifies in its **handler**, not in the middleware:
+`HMACMiddleware` only resolves a secret for `/webhook/github`, so every other
+`/webhook/*` path falls through to its router untouched. That route checks its
+feature flag *before* the signature and 503s on an unconfigured secret rather
+than failing open — see [ADR-0028](../decisions/0028-website-inquiry-ingest.md).
+
+## Rate limiting
+
+`RateLimitMiddleware` caps **every** `/webhook/*` path at **60 requests / 60
+seconds per client IP** (in-memory, per process). Providers that egress from a
+small pool of NAT addresses — Vercel, for the marketing site — therefore share
+one bucket across all their traffic. Fine for normal delivery; a replay or
+backfill must throttle below it.
 
 ## Fanout
 

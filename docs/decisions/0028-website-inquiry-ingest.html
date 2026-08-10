@@ -1,0 +1,73 @@
+<!---
+doc_id: decisions.0028-website-inquiry-ingest
+title: "0028. Website Inquiry Ingest — Neura Is the Store of Record"
+section: decisions
+type: adr
+doc_kind: adr_madr
+status: accepted
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-08-09'
+last_updated: '2026-08-09'
+last_reviewed_at: '2026-08-09'
+review_due_at: '2026-11-07'
+review_cadence: 90d
+human_summary: Marketing-site demo and contact form submissions are posted to an HMAC-signed webhook on neura-api and stored in a plain website_inquiries table on the main app database. Neura, not the website, is the system of record for a lead — the website only treats a submission as durable once Neura returns 202 after commit, and falls back to a Slack rescue message otherwise. Idempotency is a website-generated requestId with a UNIQUE constraint and INSERT ... ON CONFLICT DO NOTHING, so a rescue retry cannot duplicate a lead. A deferred, config-gated arq job attaches a bounded PostHog interaction snapshot 30 minutes later. Alternatives rejected - storing first in the website's own Neon database and forwarding (two stores of record, reconciliation burden), and reusing the sales event store (no idempotency key, redaction destroys posthogSessionId, pseudo-runs break GET /api/sales/runs).
+machine_summary: "ADR for project 030. POST /webhook/website-inquiry, include_in_schema=False, no bearer auth; header x-neura-signature: sha256=<hex HMAC-SHA256 over raw body> against WEBSITE_INQUIRY_INGEST_SECRET; feature flag WEBSITE_INQUIRIES_ENABLED (default False) evaluated before signature verification; 503 when flag off or secret empty, 401 on missing/bad signature, 422 on schemaVersion != 1 or unknown formType or length-bound violation, 413 over 64 KB, 202 {accepted, deduped, id} after commit. Storage: Alembic 068_website_inquiries creates public.website_inquiries(id uuid pk, request_id uuid unique, form_type text check demo|contact, name, work_email, company, systems, topic, message, context jsonb, submitted_at timestamptz, received_at timestamptz default now(), posthog_snapshot jsonb, posthog_snapshot_at timestamptz, processing_status text check pending|snapshot_done|snapshot_skipped|snapshot_failed, created_at timestamptz) on the main app DB (ADR-0027), not the telemetry Timescale substrate. Repository json.dumps + NUL/lone-surrogate sanitizes the context dict before binding (no asyncpg JSONB codec on this pool). Enrichment: arq cron process_website_inquiry_snapshots on the quarter hour, 30-minute settle window, PostHog HogQL via POST /api/projects/{id}/query/ with named queries, keyset pagination on timestamp, placeholders not interpolation, explicit date_from=-90d on session-recording lookups; quiet no-op when POSTHOG_PERSONAL_API_KEY is empty. Table is pre-tenant: no tenant_id, no RLS."
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- api
+- webhooks
+- database
+- integrations
+related_docs:
+  implements: []
+  depends_on:
+  - decisions.0027-unify-postgres-databases
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - projects.030-website-inquiries
+  - api.webhook-website-inquiry
+  - reference.webhooks
+  - architecture.deployment
+disclosure_group: decisions
+source_paths:
+  md: docs/decisions/0028-website-inquiry-ingest.md
+  html: docs/decisions/0028-website-inquiry-ingest.html
+metadata_quality:
+  state: human_reviewed
+  inferred_from: []
+  review_required_fields: []
+changelog:
+- date: '2026-08-09'
+  author: website-inquiry-ingest
+  change_type: created
+  summary: ADR authored alongside the project 030 implementation (migration 068, POST /webhook/website-inquiry, PostHog snapshot job).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 280
+summary: Architecture decision — marketing-site leads are HMAC-posted to neura-api and stored in a plain website_inquiries table on the main app DB. Neura is the store of record; the website's Slack rescue is the fallback.
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0028. Website Inquiry Ingest — Neura Is the Store of Record</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>0028. Website Inquiry Ingest — Neura Is the Store of Record</h1>
+<p><em>Authored ADR — see the Markdown source for full content: <a href="0028-website-inquiry-ingest.md">0028-website-inquiry-ingest.md</a>.</em></p>
+</body>
+</html>
