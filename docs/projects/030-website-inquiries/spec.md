@@ -9,12 +9,12 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-08-09'
-last_updated: '2026-08-09'
+last_updated: '2026-08-10'
 last_reviewed_at: '2026-08-09'
 review_due_at: '2026-09-08'
 review_cadence: 30d
-human_summary: Marketing-site lead ingest. The abhirupghosh.com demo and contact forms POST an HMAC-signed contract-v1 envelope to POST /webhook/website-inquiry on neura-api; Neura commits the row and only then answers 202, which is the website's durability signal. Idempotency is the sender's requestId with a UNIQUE constraint, so the website's rescue retry cannot duplicate a lead. A deferred, config-gated arq cron job attaches a bounded PostHog interaction snapshot 30 minutes after arrival. v1 deliberately does nothing else — no Slack from Neura, no sales-store emission, no enrichment trigger, no Hookdeck routing.
-machine_summary: "Project 030. Surface: POST /webhook/website-inquiry (src/neura/server/api_website_inquiries.py, include_in_schema=False, no bearer auth, HMAC via x-neura-signature and WEBSITE_INQUIRY_INGEST_SECRET, gated by WEBSITE_INQUIRIES_ENABLED default False). Storage: Alembic 068_website_inquiries -> public.website_inquiries on the main app DB; model src/neura/db/models/website_inquiry.py; repository src/neura/db/repositories/website_inquiry_repo.py (INSERT ... ON CONFLICT (request_id) DO NOTHING RETURNING id, json.dumps + NUL/lone-surrogate sanitization before binding). Wiring: AppContext.website_inquiry_repo in src/neura/bootstrap.py against db_pool; router included in src/neura/main.py. Enrichment: src/neura/integrations/posthog/client.py + src/neura/queue/jobs/website_inquiry_snapshots.py, arq cron minute={0,15,30,45}, 30-minute settle window, processing_status pending|snapshot_done|snapshot_skipped|snapshot_failed. Config: WEBSITE_INQUIRIES_ENABLED, WEBSITE_INQUIRY_INGEST_SECRET, POSTHOG_PERSONAL_API_KEY, POSTHOG_PROJECT_ID, POSTHOG_API_HOST. Tests: tests/test_website_inquiries_ingest.py, tests/db/test_website_inquiry_repo.py, tests/test_posthog_client.py, tests/test_website_inquiry_snapshots.py, fixture tests/fixtures/website_inquiry_v1.json."
+human_summary: Marketing-site lead ingest. The abhirupghosh.com demo and contact forms POST an HMAC-signed contract-v1 envelope to POST /webhook/website-inquiry on neura-api; Neura commits the row and only then answers 202, which is the website's durability signal. Idempotency is the sender's requestId with a UNIQUE constraint, so the website's rescue retry cannot duplicate a lead. A deferred, config-gated arq cron job attaches a bounded PostHog interaction snapshot 30 minutes after arrival. A bearer-auth read surface (GET /api/website-inquiries and /{id}) backs an /inquiries dashboard page that lists leads with their PostHog replay and person links. v1 deliberately does nothing else — no Slack from Neura, no sales-store emission, no enrichment trigger, no Hookdeck routing.
+machine_summary: "Project 030. Surface: POST /webhook/website-inquiry (src/neura/server/api_website_inquiries.py, include_in_schema=False, no bearer auth, HMAC via x-neura-signature and WEBSITE_INQUIRY_INGEST_SECRET, gated by WEBSITE_INQUIRIES_ENABLED default False). Storage: Alembic 068_website_inquiries -> public.website_inquiries on the main app DB, plus 069_inquiries_received_at (file 069_website_inquiries_received_at.py; id shortened because alembic_version.version_num is varchar(32)) adding ix_website_inquiries_received_at on (received_at DESC, id DESC); model src/neura/db/models/website_inquiry.py; repository src/neura/db/repositories/website_inquiry_repo.py (INSERT ... ON CONFLICT (request_id) DO NOTHING RETURNING id, json.dumps + NUL/lone-surrogate sanitization before binding). Wiring: AppContext.website_inquiry_repo in src/neura/bootstrap.py against db_pool; router included in src/neura/main.py. Enrichment: src/neura/integrations/posthog/client.py + src/neura/queue/jobs/website_inquiry_snapshots.py, arq cron minute={0,15,30,45}, 30-minute settle window, processing_status pending|snapshot_done|snapshot_skipped|snapshot_failed. Config: WEBSITE_INQUIRIES_ENABLED, WEBSITE_INQUIRY_INGEST_SECRET, POSTHOG_PERSONAL_API_KEY, POSTHOG_PROJECT_ID, POSTHOG_API_HOST. Read surface: website_inquiries_router (same module) at /api/website-inquiries, router-level rate_limit_dependency + api_auth_dependency; GET / -> {inquiries, total, limit, offset, next_offset} with limit<=200, offset<=1_000_000 (int8 overflow guard), status, form_type; the list query selects an explicit column set with (posthog_snapshot IS NOT NULL) AS has_snapshot rather than SELECT *, so the snapshot blob never crosses the wire for a table view; GET /{id} -> full row incl. context + posthog_snapshot; posthog_replay_url / posthog_person_url derived server-side from POSTHOG_API_HOST + POSTHOG_PROJECT_ID, stored replay URL honoured only on the configured origin. UI: frontend/src/app/(dashboard)/inquiries/page.tsx + frontend/src/components/inquiries/{InquiriesTable,InquiryDetailPanel}.tsx + frontend/src/lib/api/website-inquiries.ts, nav entry in frontend/src/components/sidebar.tsx. Tests: tests/test_website_inquiries_ingest.py, tests/test_website_inquiries_read.py, tests/db/test_website_inquiry_repo.py, tests/db/test_website_inquiry_migration.py, tests/db/test_pg_text.py, tests/test_posthog_client.py, tests/test_website_inquiry_snapshots.py, frontend/src/lib/api/__tests__/website-inquiries.test.ts, fixture tests/fixtures/website_inquiry_v1.json."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -37,6 +37,7 @@ related_docs:
   superseded_by: []
   related_to:
   - api.webhook-website-inquiry
+  - api.website-inquiries
   - reference.webhooks
   - projects.028-hookdeck-gateway-and-dev-console
 disclosure_group: overview
@@ -48,6 +49,16 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-08-10'
+  author: website-inquiries-ui
+  change_type: updated
+  summary: Read surface delivered — the "no contact page in the dashboard" non-goal
+    was overtaken when the owner asked for one. Documents GET /api/website-inquiries
+    (+ detail), the /inquiries page, migration 069's list index, and the Next
+    proxy's session gate.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-08-09'
   author: website-inquiry-ingest
   change_type: created
@@ -167,7 +178,13 @@ can act on, and enough context attached that the lead is worth acting on.
 | `created_at` | `timestamptz` NOT NULL `now()` | |
 
 Indexes: `ix_website_inquiries_created_at (created_at DESC)`,
-`ix_website_inquiries_processing_status (processing_status)`.
+`ix_website_inquiries_processing_status (processing_status)`, and —
+added by `069_website_inquiries_received_at` — `ix_website_inquiries_received_at
+(received_at DESC, id DESC)`, which is the key pair the list endpoint orders by
+and whose leading column serves the snapshot sweep's range filter. `068`'s
+`created_at` index turned out to match nothing anyone queries; it is left in
+place (both columns are `now()` at insert, so it is redundant rather than
+wrong) but the read path uses the `received_at` one.
 
 `submittedAt` and `received_at` disagree on purpose. A rescue retry produces a
 *later* `submittedAt` for the same lead, so `submittedAt` can only ever be a
@@ -179,12 +196,85 @@ measured against.
 | Concern | Where |
 |---|---|
 | Route | `src/neura/server/api_website_inquiries.py` |
-| Migration | `src/neura/db/migrations/versions/068_website_inquiries.py` |
+| Migrations | `068_website_inquiries.py` (table), `069_website_inquiries_received_at.py` (list index) |
 | Model | `src/neura/db/models/website_inquiry.py` |
 | Repository | `src/neura/db/repositories/website_inquiry_repo.py` |
 | Bootstrap wiring | `AppContext.website_inquiry_repo` (main `db_pool`) |
 | PostHog client | `src/neura/integrations/posthog/client.py` |
 | Snapshot job | `src/neura/queue/jobs/website_inquiry_snapshots.py` |
+| Read API | `website_inquiries_router` in `src/neura/server/api_website_inquiries.py` |
+| Dashboard page | `frontend/src/app/(dashboard)/inquiries/page.tsx` |
+| Dashboard client | `frontend/src/lib/api/website-inquiries.ts` |
+| Proxy auth gate | `frontend/src/app/api/proxy/[...path]/route.ts` |
+
+## Reading inquiries
+
+The v1 spec listed "no contact page in the Neura dashboard" as a non-goal on the
+grounds that nobody had asked to read the rows yet. The owner asked on
+2026-08-10, so the read surface is now part of the project.
+
+### API
+
+Two bearer-auth routes on `website_inquiries_router`, mounted alongside the
+public ingest sink in the same module (the two-router shape
+`api_automations.py` uses for its public tick + authed management surface).
+Auth is a **router-level** dependency pair (`rate_limit_dependency` +
+`api_auth_dependency`), so no route on this prefix can be added
+unauthenticated by omission.
+
+| Method | Path | Returns |
+|---|---|---|
+| `GET` | `/api/website-inquiries` | `{inquiries, total, limit, offset, next_offset}` |
+| `GET` | `/api/website-inquiries/{id}` | the full row, incl. `context` + `posthog_snapshot` |
+
+`limit` defaults to 50 and caps at 200; `offset` caps at 1,000,000 (a crash
+guard, not a business rule — `ge=0` alone lets `?offset=2**63` through pydantic
+and asyncpg's int8 codec then raises `OverflowError`, which nothing catches).
+`status` and `form_type` filter, and an unknown `status` is a 422 rather than an
+empty page — an empty page reads as "no leads", which is a lie worth avoiding.
+Ordering is `received_at DESC, id DESC`, served as an index-only scan by
+`ix_website_inquiries_received_at`; the `id` tiebreak keeps offset pages from
+repeating or skipping rows that share a timestamp.
+
+The list query names its columns and asks the database for
+`(posthog_snapshot IS NOT NULL) AS has_snapshot` instead of selecting the blob.
+`posthog_snapshot` runs to hundreds of events (~150-250 KB is ordinary), so
+`SELECT *` at `limit=200` would move tens of megabytes and `json.loads` every
+row to compute one boolean. The detail route still selects everything — it is
+the one place the snapshot is rendered.
+
+**Reads are gated at the Next proxy, not only at FastAPI.** `/api/proxy/*`
+attaches the shared `API_AUTH_TOKEN`, so anything it forwards is already
+trusted by the backend; the proxy therefore requires a valid Better Auth
+session and 401s before contacting the backend. The sole exception is the OAuth
+*callback* path, which is a provider redirect carrying no PII.
+
+**Offset, not a cursor** — a deliberate divergence from the house style. The
+other list endpoints (`/api/telemetry/sessions`, `/api/github/prs`) use an
+opaque cursor and expose no total. A lead table wants "137 inquiries" and page
+math, and a marketing form's volume makes the filtered `COUNT(*)` cheap.
+`next_offset` is `null` on the last page so the UI's "Load more" consumes it
+exactly like `next_cursor`.
+
+`posthog_replay_url` and `posthog_person_url` are derived server-side, and the
+client-supplied `context.posthogReplayUrl` is honoured only when it parses as an
+`http(s)` URL on the configured PostHog origin — it ends up in an `href` a
+salesperson clicks. Full contract:
+[`docs/api/website-inquiries.md`](../../api/website-inquiries.md).
+
+### Page
+
+`/inquiries` (top-level under the `(dashboard)` route group), registered in
+`GLOBAL_NAV_ITEMS` in `frontend/src/components/sidebar.tsx` next to Sales. The
+nav is a flat list of top-level routes with no sub-nav mechanism, so a nested
+`/sales/inquiries` would have had no way to appear in it.
+
+A newest-first table (received, form type, name, company, work email, an
+excerpt, a `processing_status` badge, and replay/person links shown only when
+non-null) with a right-side `Sheet` for detail — full message, page context and
+UTM attribution, and the pulled interaction set once `snapshot_done`. Paging is
+"Load more" accumulating client-side pages, the shape `/transcripts` and
+`/repos` use.
 
 ## Configuration
 
@@ -198,8 +288,6 @@ measured against.
 
 ## Non-goals (v1)
 
-- **No contact page in the Neura dashboard.** The rows are queryable; there is no
-  UI, and building one before anyone has asked to read them would be premature.
 - **No sales-store emission.** Inquiries are not written to the sales event store.
   See ADR-0028 §Alternatives for why that store is the wrong record for this.
 - **No enrichment trigger.** Storing an inquiry does not kick off the sales

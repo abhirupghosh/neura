@@ -380,6 +380,21 @@
       "review_due_at": "2026-11-07"
     },
     {
+      "content_hash": "15fa3b83a1f7d3026dd51f39d876e49b1ae7b22f6647d799ab27aa2006564c58",
+      "doc_id": "api.website-inquiries",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-10",
+      "metadata_quality": {
+        "inferred_from": [],
+        "review_required_fields": [],
+        "state": "human_reviewed"
+      },
+      "review_due_at": "2026-11-08"
+    },
+    {
       "content_hash": "501692bc543a591c9cf553f0c41ba3f9f013b4b1d2b247817e9b6ecfb608364a",
       "doc_id": "architecture.agent-backends",
       "embedding_coverage": {
@@ -2375,7 +2390,7 @@
       "review_due_at": "2026-07-02"
     },
     {
-      "content_hash": "c172fe6943dfe41149fcad05c2a040a49a0b930d7964703d18f24178488d36d7",
+      "content_hash": "ffa8257ceecd88c87ecb7b04611d102d89904f25a888d6a29a5b688973f6e616",
       "doc_id": "projects.030-website-inquiries",
       "embedding_coverage": {
         "expected_chunks": 1,

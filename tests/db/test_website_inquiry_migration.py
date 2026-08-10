@@ -58,8 +58,20 @@ def _migration():
     return importlib.import_module("neura.db.migrations.versions.068_website_inquiries")
 
 
+def _migration_069():
+    return importlib.import_module("neura.db.migrations.versions.069_website_inquiries_received_at")
+
+
 def _run(monkeypatch, *, dialect: str = "postgresql", direction: str = "upgrade") -> _Recorder:
     migration = _migration()
+    recorder = _Recorder(dialect)
+    monkeypatch.setattr(migration, "op", recorder)
+    getattr(migration, direction)()
+    return recorder
+
+
+def _run_069(monkeypatch, *, dialect: str = "postgresql", direction: str = "upgrade") -> _Recorder:
+    migration = _migration_069()
     recorder = _Recorder(dialect)
     monkeypatch.setattr(migration, "op", recorder)
     getattr(migration, direction)()
@@ -176,3 +188,49 @@ def test_non_postgres_dialect_is_a_no_op(monkeypatch) -> None:
     assert up.tables == {}
     down = _run(monkeypatch, dialect="mysql", direction="downgrade")
     assert down.dropped_tables == []
+
+
+# ---------------------------------------------------------------------------
+# 069 — the index the list endpoint actually reads through
+# ---------------------------------------------------------------------------
+
+
+def test_069_chains_from_068(monkeypatch) -> None:
+    migration = _migration_069()
+    assert migration.revision == "069_inquiries_received_at"
+    # alembic_version.version_num is varchar(32) — a longer id fails the
+    # stamp UPDATE after the DDL has already run.
+    assert len(migration.revision) <= 32
+    assert migration.down_revision == "068_website_inquiries"
+
+
+def test_069_indexes_the_list_ordering_exactly(monkeypatch) -> None:
+    """068 indexed created_at, which nothing sorts by. The list endpoint
+    orders `received_at DESC, id DESC`, so the index has to name that
+    key pair or every page is a seq scan plus a sort."""
+    recorder = _run_069(monkeypatch)
+    assert recorder.indexes == {
+        "ix_website_inquiries_received_at": (
+            "website_inquiries",
+            ("received_at DESC", "id DESC"),
+            False,
+        ),
+    }
+
+
+def test_069_creates_no_tables(monkeypatch) -> None:
+    recorder = _run_069(monkeypatch)
+    assert recorder.tables == {}
+
+
+def test_069_downgrade_drops_only_its_own_index(monkeypatch) -> None:
+    recorder = _run_069(monkeypatch, direction="downgrade")
+    assert recorder.dropped_indexes == ["ix_website_inquiries_received_at"]
+    assert recorder.dropped_tables == []
+
+
+def test_069_non_postgres_dialect_is_a_no_op(monkeypatch) -> None:
+    up = _run_069(monkeypatch, dialect="mysql")
+    assert up.indexes == {}
+    down = _run_069(monkeypatch, dialect="mysql", direction="downgrade")
+    assert down.dropped_indexes == []

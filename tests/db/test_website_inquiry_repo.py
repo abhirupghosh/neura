@@ -299,6 +299,122 @@ class TestReadSideDecoding:
         assert row["context"] == {"pagePath": "/x"}
 
 
+class TestListInquiries:
+    @pytest.mark.asyncio
+    async def test_orders_newest_first_with_a_total_tiebreak(
+        self, repo: WebsiteInquiryRepository, db: FakeDatabasePool
+    ) -> None:
+        """Two inquiries can share received_at; without the id tiebreak an
+        offset page can repeat or skip one of them."""
+        db.set_rows([{"total": 7}])
+        rows, total = await repo.list_inquiries(limit=3, offset=3)
+        assert total == 7
+        assert "ORDER BY received_at DESC, id DESC" in db.last_query
+        assert "LIMIT %s OFFSET %s" in db.last_query
+        assert db.last_args == (3, 3)
+        assert len(rows) == 1  # the fake returns the same rows for both queries
+
+    @pytest.mark.asyncio
+    async def test_no_filters_emits_no_where_clause(
+        self, repo: WebsiteInquiryRepository, db: FakeDatabasePool
+    ) -> None:
+        db.set_rows([{"total": 0}])
+        await repo.list_inquiries()
+        count_query = db.queries[0]
+        assert "COUNT(*)" in count_query
+        assert "WHERE" not in count_query
+        assert db.query_args[0] == ()
+
+    @pytest.mark.asyncio
+    async def test_status_filter_applies_to_both_queries(
+        self, repo: WebsiteInquiryRepository, db: FakeDatabasePool
+    ) -> None:
+        """A total that ignored the filter would misreport the table."""
+        db.set_rows([{"total": 2}])
+        await repo.list_inquiries(processing_status="snapshot_done", limit=10, offset=0)
+        count_query, page_query = db.queries[0], db.queries[1]
+        assert "processing_status = %s" in count_query
+        assert "processing_status = %s" in page_query
+        assert db.query_args[0] == ("snapshot_done",)
+        assert db.query_args[1] == ("snapshot_done", 10, 0)
+
+    @pytest.mark.asyncio
+    async def test_both_filters_combine(
+        self, repo: WebsiteInquiryRepository, db: FakeDatabasePool
+    ) -> None:
+        db.set_rows([{"total": 1}])
+        await repo.list_inquiries(processing_status="pending", form_type="demo")
+        assert "processing_status = %s AND form_type = %s" in db.last_query
+        assert db.query_args[1][:2] == ("pending", "demo")
+
+    @pytest.mark.asyncio
+    async def test_decodes_context_from_a_json_string(
+        self, repo: WebsiteInquiryRepository, db: FakeDatabasePool
+    ) -> None:
+        db.set_rows([{"id": "row-1", "context": '{"pagePath": "/x"}', "total": 1}])
+        rows, _ = await repo.list_inquiries()
+        assert rows[0]["context"] == {"pagePath": "/x"}
+
+    @pytest.mark.asyncio
+    async def test_zero_rows_gives_zero_total(
+        self, repo: WebsiteInquiryRepository, db: FakeDatabasePool
+    ) -> None:
+        db.set_rows([])
+        rows, total = await repo.list_inquiries()
+        assert rows == []
+        assert total == 0
+
+    @pytest.mark.asyncio
+    async def test_list_never_selects_the_snapshot_blob(
+        self, repo: WebsiteInquiryRepository, db: FakeDatabasePool
+    ) -> None:
+        """posthog_snapshot is ~150-250 KB/row; at limit=200 selecting it
+        would pull tens of MB and json.loads every one — to compute one
+        boolean the database can compute itself."""
+        db.set_rows([{"total": 1}])
+        await repo.list_inquiries(limit=200)
+        page_query = db.queries[1]
+        assert "SELECT *" not in page_query
+        assert "posthog_snapshot," not in page_query
+        assert " posthog_snapshot " not in page_query
+        assert "(posthog_snapshot IS NOT NULL) AS has_snapshot" in page_query
+
+    @pytest.mark.asyncio
+    async def test_list_selects_the_columns_the_table_renders(
+        self, repo: WebsiteInquiryRepository, db: FakeDatabasePool
+    ) -> None:
+        db.set_rows([{"total": 1}])
+        await repo.list_inquiries()
+        page_query = db.queries[1]
+        for column in (
+            "id",
+            "request_id",
+            "form_type",
+            "name",
+            "work_email",
+            "company",
+            "systems",
+            "topic",
+            "message",
+            "context",
+            "submitted_at",
+            "received_at",
+            "posthog_snapshot_at",
+            "processing_status",
+            "created_at",
+        ):
+            assert column in page_query, column
+
+    @pytest.mark.asyncio
+    async def test_detail_still_selects_everything(
+        self, repo: WebsiteInquiryRepository, db: FakeDatabasePool
+    ) -> None:
+        """The drawer is the one place the snapshot is actually rendered."""
+        db.set_rows([{"id": "row-1", "context": "{}"}])
+        await repo.get("row-1")
+        assert "SELECT * FROM website_inquiries WHERE id = %s" in db.last_query
+
+
 class TestListPendingForSnapshot:
     @pytest.mark.asyncio
     async def test_filters_on_pending_and_settle_window(

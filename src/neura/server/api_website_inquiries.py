@@ -1,12 +1,19 @@
-"""FastAPI route for marketing-site inquiry ingest (project 030).
+"""FastAPI routes for marketing-site inquiries (project 030).
 
-One route:
+Two routers in one module, mirroring
+:mod:`neura.server.api_automations` (public HMAC tick + bearer-auth
+management surface for the same domain):
 
-* ``POST /webhook/website-inquiry`` — HMAC-auth sink for the
-  abhirupghosh.com demo / contact forms. No ``/api`` prefix and no bearer
-  auth (the shared HMAC secret is the credential), so the website can
-  post to it directly. ``include_in_schema=False`` keeps a
-  machine-to-machine route out of the public OpenAPI surface.
+* ``website_inquiry_router`` — ``POST /webhook/website-inquiry``, the
+  HMAC-auth sink for the abhirupghosh.com demo / contact forms. No ``/api``
+  prefix and no bearer auth (the shared HMAC secret is the credential),
+  so the website can post to it directly. ``include_in_schema=False``
+  keeps a machine-to-machine route out of the public OpenAPI surface.
+* ``website_inquiries_router`` — ``GET /api/website-inquiries`` and
+  ``GET /api/website-inquiries/{id}``, the bearer-auth read surface the
+  dashboard's inquiries table talks to through the Next
+  ``/api/proxy/*`` shim. Auth + rate limiting are router-level
+  dependencies, so there is no unauthenticated read path.
 
 **Contract v1** is pinned across two repos — ``neura-website``
 implements the sender half byte-for-byte. See
@@ -48,19 +55,51 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
+from urllib.parse import quote, urlparse
 
 import structlog
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from neura.config import get_settings
 from neura.db.pg_text import sanitize_pg_text
+from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
 
 log = structlog.get_logger(__name__)
 
+# Public (HMAC-auth) router for the ingest sink.
 website_inquiry_router = APIRouter(tags=["website-inquiries"])
+
+# Bearer-auth router for the dashboard read surface.
+website_inquiries_router = APIRouter(
+    prefix="/api/website-inquiries",
+    tags=["website-inquiries"],
+    dependencies=[Depends(rate_limit_dependency), Depends(api_auth_dependency)],
+)
+
+# Page size ceiling for the list endpoint.
+MAX_LIST_LIMIT = 200
+DEFAULT_LIST_LIMIT = 50
+
+# Ceiling on ``offset``. Not a business rule — a crash guard. ``ge=0``
+# alone lets ``?offset=9223372036854775808`` through pydantic, and
+# asyncpg's int8 codec then raises OverflowError, which no handler
+# catches: a 500 on a read anyone can call. A million pages past the
+# newest lead is far beyond any real use of this table.
+MAX_LIST_OFFSET = 1_000_000
+
+# Mirrors the ``ck_website_inquiries_processing_status`` CHECK. Used to
+# reject an unknown ``?status=`` with a 422 instead of silently
+# returning an empty page, which reads like "no leads" to a human.
+PROCESSING_STATUSES = (
+    "pending",
+    "snapshot_done",
+    "snapshot_skipped",
+    "snapshot_failed",
+)
 
 _SIGNATURE_HEADER = "x-neura-signature"
 
@@ -404,3 +443,254 @@ async def ingest_website_inquiry(request: Request) -> WebsiteInquiryAccepted:
         inquiry_id=inserted_id,
     )
     return WebsiteInquiryAccepted(accepted=True, deduped=deduped, id=str(inserted_id))
+
+
+# ---------------------------------------------------------------------------
+# Read surface — GET /api/website-inquiries
+# ---------------------------------------------------------------------------
+
+
+class WebsiteInquiryListItem(BaseModel):
+    """One row of the dashboard's inquiries table.
+
+    The PostHog links are derived server-side rather than assembled in
+    the browser: the project id and app host are config, and the
+    fallback rules (stored replay URL vs. constructed one, URL-encoding
+    the distinct id) are exactly the kind of thing that drifts when two
+    codebases each own half of it.
+    """
+
+    id: str
+    request_id: str
+    form_type: str
+    name: str
+    work_email: str
+    company: str
+    systems: str | None = None
+    topic: str | None = None
+    message: str | None = None
+    processing_status: str
+    received_at: datetime
+    submitted_at: datetime | None = None
+    page_path: str | None = None
+    referrer: str | None = None
+    attribution: dict[str, str] = Field(default_factory=dict)
+    posthog_replay_url: str | None = None
+    posthog_person_url: str | None = None
+    has_snapshot: bool = False
+
+
+class WebsiteInquiryDetail(WebsiteInquiryListItem):
+    """One inquiry in full, including the PostHog interaction snapshot."""
+
+    context: dict[str, Any] = Field(default_factory=dict)
+    posthog_snapshot: dict[str, Any] | None = None
+    posthog_snapshot_at: datetime | None = None
+    created_at: datetime
+
+
+class WebsiteInquiryListResponse(BaseModel):
+    """Offset-paginated envelope.
+
+    ``next_offset`` is ``None`` when the page is the last one, so the
+    UI's "Load more" reads exactly like the ``next_cursor`` contract the
+    other list endpoints use. ``total`` is what the cursor endpoints
+    cannot provide and what a lead table actually wants — the volume
+    here is a marketing form's, so the extra ``COUNT(*)`` is cheap.
+    """
+
+    inquiries: list[WebsiteInquiryListItem]
+    total: int
+    limit: int
+    offset: int
+    next_offset: int | None = None
+
+
+def _posthog_app_host() -> str:
+    """Origin for PostHog *app* links.
+
+    ``POSTHOG_API_HOST`` (``https://us.posthog.com``) doubles as the app
+    host on PostHog Cloud, so there is no second setting to keep in
+    sync.
+    """
+    return get_settings().POSTHOG_API_HOST.rstrip("/")
+
+
+def _stored_replay_url(context: dict[str, Any], app_host: str) -> str | None:
+    """Return the stored replay URL only if it is safe to render.
+
+    ``context.posthogReplayUrl`` is client-supplied. It is allowlisted
+    and length-bounded at ingest, but nothing there constrains the
+    *scheme* or *host* — and this value ends up in an ``href`` a
+    salesperson clicks. A ``javascript:`` URL would be stored XSS and an
+    off-host ``https://`` URL would be a phishing hop with our chrome
+    around it. So the stored value is honoured only when it parses as
+    an ``http(s)`` URL on the configured PostHog origin; anything else
+    falls through to the constructed link.
+    """
+    raw = context.get("posthogReplayUrl")
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = urlparse(raw)
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https"):
+        return None
+    expected = urlparse(app_host)
+    if parsed.netloc.lower() != expected.netloc.lower():
+        return None
+    return raw
+
+
+def posthog_links(context: Any) -> tuple[str | None, str | None]:
+    """Derive ``(replay_url, person_url)`` from a stored ``context``.
+
+    Both are ``None`` when the context carries no usable id — the
+    website only attaches PostHog ids when the visitor's analytics are
+    loaded, so a missing id is normal, not an error.
+    """
+    if not isinstance(context, dict):
+        return (None, None)
+
+    app_host = _posthog_app_host()
+    project_id = get_settings().POSTHOG_PROJECT_ID
+
+    replay_url = _stored_replay_url(context, app_host)
+    session_id = context.get("posthogSessionId")
+    if replay_url is None and isinstance(session_id, str) and session_id:
+        replay_url = f"{app_host}/project/{project_id}/replay/{quote(session_id, safe='')}"
+
+    person_url = None
+    distinct_id = context.get("posthogDistinctId")
+    if isinstance(distinct_id, str) and distinct_id:
+        person_url = f"{app_host}/project/{project_id}/person/{quote(distinct_id, safe='')}"
+
+    return (replay_url, person_url)
+
+
+def _attribution(context: dict[str, Any]) -> dict[str, str]:
+    raw = context.get("attribution")
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(v, str)}
+
+
+def _list_item_fields(row: dict[str, Any]) -> dict[str, Any]:
+    """Shared projection for the list and detail shapes."""
+    context = row.get("context")
+    if not isinstance(context, dict):
+        context = {}
+    replay_url, person_url = posthog_links(context)
+    page_path = context.get("pagePath")
+    referrer = context.get("referrer")
+    return {
+        "id": str(row["id"]),
+        "request_id": str(row["request_id"]),
+        "form_type": row["form_type"],
+        "name": row["name"],
+        "work_email": row["work_email"],
+        "company": row["company"],
+        "systems": row.get("systems"),
+        "topic": row.get("topic"),
+        "message": row.get("message"),
+        "processing_status": row["processing_status"],
+        "received_at": row["received_at"],
+        "submitted_at": row.get("submitted_at"),
+        "page_path": page_path if isinstance(page_path, str) else None,
+        "referrer": referrer if isinstance(referrer, str) else None,
+        "attribution": _attribution(context),
+        "posthog_replay_url": replay_url,
+        "posthog_person_url": person_url,
+        "has_snapshot": _has_snapshot(row),
+    }
+
+
+def _has_snapshot(row: dict[str, Any]) -> bool:
+    """Whether this inquiry carries a PostHog snapshot.
+
+    The list query computes ``(posthog_snapshot IS NOT NULL) AS
+    has_snapshot`` in the database rather than selecting the blob (see
+    ``WebsiteInquiryRepository.list_inquiries``), so the column is
+    present there and the JSONB is not. The detail query does the
+    reverse. Accept either.
+    """
+    if "has_snapshot" in row:
+        return bool(row["has_snapshot"])
+    return row.get("posthog_snapshot") is not None
+
+
+def _to_list_item(row: dict[str, Any]) -> WebsiteInquiryListItem:
+    return WebsiteInquiryListItem(**_list_item_fields(row))
+
+
+def _to_detail(row: dict[str, Any]) -> WebsiteInquiryDetail:
+    context = row.get("context")
+    if not isinstance(context, dict):
+        context = {}
+    snapshot = row.get("posthog_snapshot")
+    return WebsiteInquiryDetail(
+        **_list_item_fields(row),
+        context=context,
+        posthog_snapshot=snapshot if isinstance(snapshot, dict) else None,
+        posthog_snapshot_at=row.get("posthog_snapshot_at"),
+        created_at=row["created_at"],
+    )
+
+
+@website_inquiries_router.get("", response_model=WebsiteInquiryListResponse)
+async def list_website_inquiries(
+    request: Request,
+    limit: int = Query(default=DEFAULT_LIST_LIMIT, ge=1, le=MAX_LIST_LIMIT),
+    offset: int = Query(default=0, ge=0, le=MAX_LIST_OFFSET),
+    status: str | None = Query(default=None, description="processing_status filter"),
+    form_type: Literal["demo", "contact"] | None = Query(default=None),
+) -> WebsiteInquiryListResponse:
+    """Newest-first page of inquiries, with PostHog links derived.
+
+    Ordering is ``received_at DESC, id DESC``, served by
+    ``ix_website_inquiries_received_at`` (migration ``069``), which is
+    declared on exactly that key pair so the page is a walk rather than
+    a sort. The ``id`` tiebreak makes the ordering total: without it an
+    offset page can repeat or skip a row that shares a timestamp with
+    its neighbour.
+    """
+    if status is not None and status not in PROCESSING_STATUSES:
+        raise HTTPException(422, f"Unknown status: {status!r}")
+
+    repo = _inquiry_repo(request)
+    rows, total = await repo.list_inquiries(
+        limit=limit,
+        offset=offset,
+        processing_status=status,
+        form_type=form_type,
+    )
+    next_offset = offset + len(rows) if offset + len(rows) < total else None
+    return WebsiteInquiryListResponse(
+        inquiries=[_to_list_item(row) for row in rows],
+        total=total,
+        limit=limit,
+        offset=offset,
+        next_offset=next_offset,
+    )
+
+
+@website_inquiries_router.get("/{inquiry_id}", response_model=WebsiteInquiryDetail)
+async def get_website_inquiry(request: Request, inquiry_id: str) -> WebsiteInquiryDetail:
+    """One inquiry in full, including ``posthog_snapshot``.
+
+    A malformed id is a 404, not a 500: ``id`` is a ``uuid`` column, so
+    binding a non-UUID string would raise ``DataError`` inside asyncpg.
+    An id that cannot exist is indistinguishable, to a caller, from one
+    that does not.
+    """
+    try:
+        uuid.UUID(inquiry_id)
+    except ValueError as exc:
+        raise HTTPException(404, "Inquiry not found") from exc
+
+    repo = _inquiry_repo(request)
+    row = await repo.get(inquiry_id)
+    if row is None:
+        raise HTTPException(404, "Inquiry not found")
+    return _to_detail(row)

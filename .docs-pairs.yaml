@@ -1328,6 +1328,13 @@ pairs:
   order: 19
   summary: "Reference for the Linear webhook \u2014 HMAC-verified payloads, ticket-event\
     \ dispatch."
+- md_path: docs/api/website-inquiries.md
+  html_path: docs/api/website-inquiries.html
+  section: api
+  title: "Website Inquiries Router \u2014 /api/website-inquiries"
+  order: 21
+  summary: "Reference for the authed website-inquiries read surface \u2014 offset\
+    \ pagination with totals, status/form filters, server-derived PostHog links."
 - md_path: docs/api/webhook-website-inquiry.md
   html_path: docs/api/webhook-website-inquiry.html
   section: api

@@ -51,7 +51,10 @@ from neura.server.api_sales import build_sales_router
 from neura.server.api_slack import slack_router
 from neura.server.api_telemetry import telemetry_read_router, telemetry_router
 from neura.server.api_todos import register_todos_api
-from neura.server.api_website_inquiries import website_inquiry_router
+from neura.server.api_website_inquiries import (
+    website_inquiries_router,
+    website_inquiry_router,
+)
 from neura.server.app import router as webhook_router
 from neura.server.auth_routes import auth_router
 from neura.server.middleware import (
@@ -221,6 +224,9 @@ def create_app() -> FastAPI:
     # path passes through to the router untouched — asserted in
     # tests/test_website_inquiries_ingest.py against the assembled app.
     application.include_router(website_inquiry_router)
+    # Bearer-auth read surface behind the same feature (project 030) —
+    # backs the dashboard's inquiries table via the Next /api/proxy shim.
+    application.include_router(website_inquiries_router)
     # Laptop-telemetry ingestion (NEURA-644). Bearer-auth surface that
     # backs the code-telemetry daemon's POST batches and the
     # /transcripts UI's read paths. NEURA-654 splits the surface into two

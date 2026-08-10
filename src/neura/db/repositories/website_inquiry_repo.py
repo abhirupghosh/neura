@@ -5,12 +5,15 @@ Mirrors the raw-SQL / ``BaseRepository._execute`` pattern used by
 :mod:`neura.db.repositories.telemetry_repo`, including the
 JSON encode/decode discipline.
 
-Three responsibilities:
+Four responsibilities:
 
 * :meth:`WebsiteInquiryRepository.insert_inquiry` — idempotent insert
   keyed on ``request_id``. ``ON CONFLICT (request_id) DO NOTHING
   RETURNING id`` returns no row on replay, so the caller's
   ``deduped=True`` branch re-selects the existing row's id.
+* :meth:`WebsiteInquiryRepository.list_inquiries` — the
+  offset-paginated, newest-first read the dashboard table renders,
+  returned alongside the unpaginated total.
 * :meth:`WebsiteInquiryRepository.list_pending_for_snapshot` — the
   work queue for the deferred PostHog interaction-set pull.
 * :meth:`WebsiteInquiryRepository.set_posthog_snapshot` — writes the
@@ -53,6 +56,16 @@ _JSON_COLUMNS = frozenset({"context", "posthog_snapshot"})
 # Local alias: the jsonb path historically owned this name, and the
 # regression tests reference it.
 _sanitize_for_jsonb = sanitize_pg_text
+
+# Columns the list view selects. Deliberately omits ``posthog_snapshot``:
+# it is the one large column on this table and the table view needs only
+# to know whether it is populated, which the database can answer as a
+# boolean without shipping the blob. See ``list_inquiries``.
+_LIST_COLUMNS = (
+    "id, request_id, form_type, name, work_email, company, systems, topic, message, "
+    "context, submitted_at, received_at, posthog_snapshot_at, processing_status, "
+    "created_at, (posthog_snapshot IS NOT NULL) AS has_snapshot"
+)
 
 
 def _json_for_jsonb(payload: dict[str, Any] | None) -> str | None:
@@ -147,6 +160,63 @@ class WebsiteInquiryRepository(BaseRepository):
             (request_id,),
         )
         return str(rows[0]["id"]) if rows else None
+
+    async def list_inquiries(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        processing_status: str | None = None,
+        form_type: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Return one newest-first page plus the unpaginated total.
+
+        Ordered ``received_at DESC, id DESC`` and served by
+        ``ix_website_inquiries_received_at`` (migration
+        ``069_website_inquiries_received_at``), which is declared on
+        exactly that key pair. The tiebreak matters: two inquiries can
+        share a ``received_at`` to the microsecond under a burst, and
+        without a total ordering an offset page can repeat or skip one
+        of them.
+
+        **Explicit column list, not ``SELECT *``.** ``posthog_snapshot``
+        is a bounded-but-large JSONB blob (hundreds of events; ~150-250
+        KB is ordinary), and at ``limit=200`` selecting it would pull
+        tens of megabytes over the wire and ``json.loads`` every one —
+        to compute a single boolean. The page query therefore asks the
+        database for ``(posthog_snapshot IS NOT NULL) AS has_snapshot``
+        and leaves the blob where it is. :meth:`get` still uses
+        ``SELECT *``; the detail view is the one place the snapshot is
+        actually rendered.
+
+        The total comes from a second ``COUNT(*)`` with the same
+        filters — the dashboard shows "N inquiries" and needs a real
+        number, and a marketing form's row count makes the count
+        negligible.
+        """
+        clauses: list[str] = []
+        args: list[Any] = []
+        if processing_status is not None:
+            clauses.append("processing_status = %s")
+            args.append(processing_status)
+        if form_type is not None:
+            clauses.append("form_type = %s")
+            args.append(form_type)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+
+        count_rows = await self._execute(
+            f"SELECT COUNT(*) AS total FROM {self.TABLE}{where}",
+            tuple(args),
+        )
+        total = int(count_rows[0]["total"]) if count_rows else 0
+
+        rows = await self._execute(
+            f"SELECT {_LIST_COLUMNS} FROM {self.TABLE}{where} "
+            "ORDER BY received_at DESC, id DESC "
+            "LIMIT %s OFFSET %s",
+            (*args, limit, offset),
+        )
+        return [_decode_row(row) for row in rows], total
 
     async def get(self, inquiry_id: str) -> dict[str, Any] | None:
         """Return one decoded row by primary key."""

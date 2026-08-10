@@ -589,6 +589,30 @@
       "type": "related_to"
     },
     {
+      "from": "api.website-inquiries",
+      "target_state": "known",
+      "to": "decisions.0028-website-inquiry-ingest",
+      "type": "governed_by"
+    },
+    {
+      "from": "api.website-inquiries",
+      "target_state": "known",
+      "to": "api.webhook-website-inquiry",
+      "type": "related_to"
+    },
+    {
+      "from": "api.website-inquiries",
+      "target_state": "known",
+      "to": "decisions.0028-website-inquiry-ingest",
+      "type": "related_to"
+    },
+    {
+      "from": "api.website-inquiries",
+      "target_state": "known",
+      "to": "projects.030-website-inquiries",
+      "type": "related_to"
+    },
+    {
       "from": "architecture.agent-backends",
       "target_state": "known",
       "to": "architecture.overview",
@@ -2979,6 +3003,12 @@
     {
       "from": "projects.030-website-inquiries",
       "target_state": "known",
+      "to": "api.website-inquiries",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.030-website-inquiries",
+      "target_state": "known",
       "to": "decisions.0005-postgres-with-rls-for-multitenancy",
       "type": "related_to"
     },
@@ -4309,6 +4339,15 @@
         "md": "docs/api/webhook-website-inquiry.md"
       },
       "title": "Website Inquiry Webhook \u2014 /webhook/website-inquiry"
+    },
+    {
+      "doc_id": "api.website-inquiries",
+      "section": "api",
+      "source_paths": {
+        "html": "docs/api/website-inquiries.html",
+        "md": "docs/api/website-inquiries.md"
+      },
+      "title": "Website Inquiries Router \u2014 /api/website-inquiries"
     },
     {
       "doc_id": "architecture.agent-backends",

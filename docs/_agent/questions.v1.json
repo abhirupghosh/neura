@@ -121,6 +121,7 @@
         "api.webhook-github",
         "api.webhook-linear",
         "api.webhook-website-inquiry",
+        "api.website-inquiries",
         "decisions.0028-website-inquiry-ingest",
         "projects.030-website-inquiries",
         "runbooks.agent-e2e-testing"
@@ -611,6 +612,7 @@
     {
       "doc_ids": [
         "api.webhook-website-inquiry",
+        "api.website-inquiries",
         "architecture.connector-readiness",
         "decisions.0028-website-inquiry-ingest",
         "integrations.neura-mcp-claude-md-snippet",
@@ -1294,6 +1296,13 @@
       ],
       "id": "f15a92a1ebc15bee",
       "question": "Explain Website Inquiry Webhook \u2014 /webhook/website-inquiry."
+    },
+    {
+      "doc_ids": [
+        "api.website-inquiries"
+      ],
+      "id": "276bb466cb710def",
+      "question": "Explain Website Inquiries Router \u2014 /api/website-inquiries."
     },
     {
       "doc_ids": [

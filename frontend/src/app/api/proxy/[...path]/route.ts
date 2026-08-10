@@ -3,6 +3,31 @@
  * injecting the API_AUTH_TOKEN header so the secret never reaches the browser.
  *
  * Client code calls  /api/proxy/tasks  →  this handler  →  BACKEND_URL/api/tasks
+ *
+ * ## This route is an authentication boundary
+ *
+ * The proxy holds `API_AUTH_TOKEN` — the shared bearer the backend accepts for
+ * every `/api/*` read. Anything this handler forwards is therefore
+ * *pre-authenticated to the backend*, whoever asked for it. Without a gate
+ * here, `curl https://neura.abhirupghosh.com/api/proxy/<anything>` reads the
+ * dashboard's data with no cookie at all: not a backend bug (the backend saw a
+ * valid shared token) but a hole punched straight through it.
+ *
+ * So: **a valid Better Auth session is required before anything is
+ * forwarded.** No session → 401, returned without contacting the backend, so
+ * anonymous traffic also stops burning the shared token's rate-limit bucket.
+ *
+ * ### The one anonymous exception
+ *
+ * OAuth *callbacks* (`/api/proxy/{github,linear}/oauth/.../callback`) are
+ * top-level browser redirects arriving from the provider, not dashboard
+ * fetches. They are allowed through unauthenticated because a
+ * `SameSite` policy change would otherwise silently break account linking,
+ * and they are the wrong shape to leak anything: no PII is returned (the
+ * backend answers with a redirect), the `code`/`state` pair is the provider's
+ * own CSRF protection, and the redirect target is origin-validated below.
+ * Every other path — including every `/api/*` read that returns customer or
+ * lead data — requires the session.
  */
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
@@ -89,6 +114,10 @@ async function handler(
     path.length >= 3 &&
     ((path[0] === "linear" && path[1] === "oauth") ||
       (path[0] === "github" && path[1] === "oauth"));
+  // OAuth callback routes return redirects that must reach the browser, and
+  // are the sole path allowed through without a session — see the module
+  // header for why.
+  const isOAuthCallback = isOAuthProxy && path[path.length - 1] === "callback";
   const backendBaseUrl = isOAuthProxy ? OAUTH_BACKEND_URL : BACKEND_URL;
   const proxyBackendRoute = isOAuthProxy
     ? `oauth-${classifyBackendRoute(backendBaseUrl)}`
@@ -127,9 +156,21 @@ async function handler(
     headers["Referer"] = referer;
   }
 
+  // Authenticate BEFORE forwarding. The `Authorization: Bearer
+  // ${API_AUTH_TOKEN}` header set above makes every forwarded request
+  // trusted by the backend, so this check is the only thing standing between
+  // an anonymous caller and the dashboard's data. Returning here also keeps
+  // anonymous traffic off the shared token's rate-limit bucket.
+  const session = await getSession(req.headers);
+  if (!session && !isOAuthCallback) {
+    return NextResponse.json(
+      { error: "Unauthorized" },
+      { status: 401, headers: { [PROXY_BACKEND_ROUTE_HEADER]: proxyBackendRoute } },
+    );
+  }
+
   // Forward authenticated user ID from Better Auth session with HMAC signature
   // so the backend can verify this header came from the trusted proxy.
-  const session = await getSession(req.headers);
   const userId = session?.user?.id;
   if (userId) {
     headers["X-User-Id"] = userId;
@@ -155,11 +196,6 @@ async function handler(
       body = await req.text();
     }
   }
-
-  // OAuth callback routes return redirects that must reach the browser.
-  // Without "manual", fetch follows the redirect server-side (no auth
-  // cookies) and the user lands on a login page instead.
-  const isOAuthCallback = isOAuthProxy && path[path.length - 1] === "callback";
 
   try {
     const backendRes = await fetch(url.toString(), {
