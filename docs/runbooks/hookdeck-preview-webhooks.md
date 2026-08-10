@@ -88,7 +88,10 @@ GitHub App ──► Hookdeck source `github` (https://hkdk.events/<source_id>)
 - Per-PR lifecycle: `.github/workflows/preview-webhooks.yml` runs
   `scripts/hookdeck_gateway.py` on PR open/reopen/synchronize
   (`preview-upsert` — discovers the preview URL via Railway GraphQL, waits up
-  to ~10 min for the env to provision, then wires one connection per registry
+  to ~10 min for the env **and its service instances** to provision — the env
+  object appears in the API before the instances do, and mutations in that
+  window fail with `ServiceInstance not found`, which the script treats as
+  "keep waiting" rather than fatal — then wires one connection per registry
   provider with `preview_fanout=True`) and on close (`preview-delete`). Only a
   bounded event set is routed to previews (`pull_request`, `push`,
   `issue_comment`, reviews, `check_suite`, `workflow_run`) to keep fan-out
@@ -151,6 +154,7 @@ A preview receives **real production events** and must not act on the world:
 |---|---|---|
 | Workflow green but no connection created | Secrets absent (script skips) | Add the three Actions secrets |
 | `No Railway preview environment found` | Preview provisioning > 10 min, or PR env naming changed | Re-run the job; check env name matches `…pr-<N>` |
+| `…was found, but its service instance never became ready` / `…still provisioning after 600s` | Service instance never provisioned within the wait budget — either Railway is genuinely slow (re-run) or the condition is permanent (service deleted/renamed, PR closed mid-run tearing down the env) | Re-run once; if it recurs, check the service exists in the PR environment on Railway. Transient `ServiceInstance not found` errors are retried automatically since BUG-004 — a job that still fails spent the full 20×30 s budget |
 | Preview 401s `Invalid signature` | `HOOKDECK_SIGNATURE_SECRET` not synced to the preview env | Verify Infisical→Railway sync; watch the empty-secret-overwrite gotcha in `runbooks.railway-preview-envs` |
 | Preview 401s `Invalid gateway signature` | Signing secret rolled in Hookdeck but not in Infisical | Update `HOOKDECK_SIGNATURE_SECRET` |
 | Prod 403s Hookdeck deliveries | `HOOKDECK_SIGNATURE_SECRET` unset in prod while GitHub points at Hookdeck | Set the secret (the IP-allowlist bypass needs it) |

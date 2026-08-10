@@ -403,3 +403,190 @@ def test_main_preview_upsert_skips_without_railway(
 
     assert gateway.main() == 0
     assert not calls
+
+
+# -- Railway provisioning race (CI flake 2026-08-08 / 2026-08-10) ------------
+
+# The exact GraphQL error CI observed both times: serviceDomainCreate issued
+# while the preview environment's service instances were still provisioning.
+_NOT_READY_ERROR = {
+    "message": "ServiceInstance not found",
+    "locations": [{"line": 3, "column": 11}],
+    "path": ["serviceDomainCreate"],
+    "extensions": {"code": "INTERNAL_SERVER_ERROR"},
+    "traceId": "283712436156247542",
+}
+
+
+def test_railway_not_ready_raises_dedicated_error(
+    gateway: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RAILWAY_API_TOKEN", "rw_token")
+    monkeypatch.setattr(gateway, "_request", lambda *a, **k: {"errors": [_NOT_READY_ERROR]})
+
+    with pytest.raises(gateway.RailwayNotReadyError, match="ServiceInstance not found"):
+        gateway._railway("mutation { serviceDomainCreate }", {})
+
+
+def test_railway_unrelated_errors_stay_fatal(gateway: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RAILWAY_API_TOKEN", "rw_token")
+    monkeypatch.setattr(
+        gateway, "_request", lambda *a, **k: {"errors": [{"message": "Not Authorized"}]}
+    )
+
+    with pytest.raises(SystemExit, match="Railway GraphQL errors"):
+        gateway._railway("query { environments }", {})
+
+
+def test_railway_mixed_errors_stay_fatal(gateway: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    # One retryable message must not mask a genuine failure riding alongside.
+    monkeypatch.setattr(
+        gateway,
+        "_request",
+        lambda *a, **k: {"errors": [_NOT_READY_ERROR, {"message": "Not Authorized"}]},
+    )
+    monkeypatch.setenv("RAILWAY_API_TOKEN", "rw_token")
+
+    with pytest.raises(SystemExit, match="Railway GraphQL errors"):
+        gateway._railway("mutation { serviceDomainCreate }", {})
+
+
+class ProvisioningFakeApi(FakeApi):
+    """FakeApi where the service instance finishes provisioning one tick late.
+
+    domains() has no domain yet, and the first serviceDomainCreate fails the
+    way Railway fails it mid-provisioning; the retry succeeds.
+    """
+
+    def __init__(self, gateway_mod: Any) -> None:
+        super().__init__(gateway_mod)
+        self.domain_create_attempts = 0
+
+    def _railway(self, payload: dict) -> dict:
+        query = payload.get("query", "")
+        if "domains(" in query:
+            return {"data": {"domains": {"serviceDomains": []}}}
+        if "serviceDomainCreate" in query:
+            self.domain_create_attempts += 1
+            if self.domain_create_attempts == 1:
+                return {"errors": [_NOT_READY_ERROR]}
+            return {"data": {"serviceDomainCreate": {"domain": "neura-api-pr-42.up.railway.app"}}}
+        return super()._railway(payload)
+
+
+def test_discover_preview_url_waits_out_service_instance_provisioning(
+    gateway: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _preview_env(monkeypatch)
+    fake = ProvisioningFakeApi(gateway)
+    monkeypatch.setattr(gateway, "_request", fake)
+
+    url, env_id, service_ids = gateway._discover_preview_url(42)
+
+    assert url == "https://neura-api-pr-42.up.railway.app"
+    assert env_id == "env-1"
+    assert service_ids["neura-api"] == "svc-api"
+    # First attempt hit the provisioning window and was retried, not fatal.
+    assert fake.domain_create_attempts == 2
+
+
+def test_railway_malformed_error_shapes_stay_fatal(
+    gateway: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Railway owns the error shape; anything not list-of-dicts must exit
+    # cleanly (pre-fix behavior), never raise AttributeError.
+    monkeypatch.setenv("RAILWAY_API_TOKEN", "rw_token")
+    for malformed in (["boom"], [None], "boom", {"message": "boom"}, [_NOT_READY_ERROR, "boom"]):
+        monkeypatch.setattr(gateway, "_request", lambda *a, _m=malformed, **k: {"errors": _m})
+        with pytest.raises(SystemExit, match="Railway GraphQL errors"):
+            gateway._railway("query { environments }", {})
+
+
+def test_not_ready_error_carries_full_payload(
+    gateway: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RAILWAY_API_TOKEN", "rw_token")
+    monkeypatch.setattr(gateway, "_request", lambda *a, **k: {"errors": [_NOT_READY_ERROR]})
+    with pytest.raises(gateway.RailwayNotReadyError) as excinfo:
+        gateway._railway("mutation { serviceDomainCreate }", {})
+    # path + traceId survive so an escaped error is attributable.
+    assert "serviceDomainCreate" in str(excinfo.value)
+    assert "traceId" in str(excinfo.value)
+
+
+class NeverReadyFakeApi(FakeApi):
+    """Service instance that never finishes provisioning."""
+
+    def _railway(self, payload: dict) -> dict:
+        query = payload.get("query", "")
+        if "domains(" in query:
+            return {"data": {"domains": {"serviceDomains": []}}}
+        if "serviceDomainCreate" in query:
+            return {"errors": [_NOT_READY_ERROR]}
+        return super()._railway(payload)
+
+
+def test_discover_preview_url_exhaustion_names_the_real_cause(
+    gateway: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _preview_env(monkeypatch)
+    monkeypatch.setattr(gateway, "ENV_DISCOVERY_ATTEMPTS", 2)
+    monkeypatch.setattr(gateway, "_request", NeverReadyFakeApi(gateway))
+
+    with pytest.raises(SystemExit, match="service instance never became ready"):
+        gateway._discover_preview_url(42)
+
+
+class WorkerLagFakeApi(FakeApi):
+    """neura-api is ready; neura-worker's variables query lags one tick.
+
+    The exact shape of the second observed flake window: discovery succeeds,
+    then the dry-run gate hits the provisioning race on the sibling service.
+    """
+
+    def __init__(self, gateway_mod: Any) -> None:
+        super().__init__(gateway_mod)
+        self.worker_variable_attempts = 0
+
+    def _railway(self, payload: dict) -> dict:
+        query = payload.get("query", "")
+        variables = payload.get("variables") or {}
+        if "variables(" in query and variables.get("serviceId") == "svc-worker":
+            self.worker_variable_attempts += 1
+            if self.worker_variable_attempts == 1:
+                return {"errors": [_NOT_READY_ERROR]}
+        return super()._railway(payload)
+
+
+def test_dry_run_gate_waits_out_worker_provisioning(
+    gateway: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _preview_env(monkeypatch)
+    fake = WorkerLagFakeApi(gateway)
+    monkeypatch.setattr(gateway, "_request", fake)
+    fake.add_source("github", "src_gh")
+
+    gateway.preview_upsert(42)
+
+    assert fake.worker_variable_attempts == 2
+    # The gate still completed: both services carry the dry-run flag.
+    assert fake.preview_vars == {"OUTBOUND_DRY_RUN": "true"}
+    # And the wiring still happened after the gate.
+    assert _calls(fake, "POST", "/connections")
+
+
+def test_main_converts_escaped_not_ready_to_clean_exit(
+    gateway: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOOKDECK_API_KEY", "hd_test_key")
+    monkeypatch.setenv("RAILWAY_API_TOKEN", "rw_token")
+    monkeypatch.setenv("RAILWAY_PROJECT_ID", "proj-1")
+    monkeypatch.setattr(sys, "argv", ["hookdeck_gateway.py", "preview-upsert", "--pr", "42"])
+    monkeypatch.setattr(
+        gateway,
+        "preview_upsert",
+        lambda pr: (_ for _ in ()).throw(gateway.RailwayNotReadyError("ServiceInstance not found")),
+    )
+
+    with pytest.raises(SystemExit, match="still provisioning"):
+        gateway.main()
