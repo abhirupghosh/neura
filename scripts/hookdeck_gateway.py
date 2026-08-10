@@ -69,6 +69,13 @@ PREVIEW_GITHUB_EVENTS = [
 ENV_DISCOVERY_ATTEMPTS = 20
 ENV_DISCOVERY_DELAY_S = 30
 
+# The environment OBJECT appears in Railway's API before the service
+# instances inside it finish provisioning. Mutations issued in that window
+# (serviceDomainCreate) fail with these messages wrapped in a GraphQL
+# INTERNAL_SERVER_ERROR — a "keep waiting" signal, not a real failure.
+# Observed in CI on 2026-08-08 and 2026-08-10; both healed within minutes.
+RAILWAY_NOT_READY_MESSAGES = ("ServiceInstance not found",)
+
 # Safety: previews replicate prod variables (Infisical sync), so without this
 # flag a preview receiving real events would perform real writebacks (PR
 # comments, Slack posts). Enforced on these services BEFORE any preview
@@ -199,6 +206,16 @@ def _hookdeck(path: str, *, method: str = "GET", payload: dict | None = None) ->
     )
 
 
+class RailwayNotReadyError(RuntimeError):
+    """Railway reported a resource that is still provisioning.
+
+    Deliberately distinct from the SystemExit that any other GraphQL error
+    becomes: the discovery loop in ``_discover_preview_url`` catches this one
+    and keeps waiting, exactly as it already does when the environment itself
+    has not appeared yet. Everything else stays fatal and loud.
+    """
+
+
 def _railway(query: str, variables: dict) -> dict:
     token = os.environ["RAILWAY_API_TOKEN"]
     result = _request(
@@ -207,8 +224,25 @@ def _railway(query: str, variables: dict) -> dict:
         headers={"Authorization": f"Bearer {token}"},
         payload={"query": query, "variables": variables},
     )
-    if result.get("errors"):
-        raise SystemExit(f"Railway GraphQL errors: {json.dumps(result['errors'])[:500]}")
+    errors = result.get("errors")
+    if errors:
+        # errors comes from json.loads, but its SHAPE is Railway's to break:
+        # anything that is not a list of dicts stays on the fatal path below
+        # rather than tripping an AttributeError here.
+        entries = errors if isinstance(errors, list) else []
+        messages = [str(error.get("message", "")) for error in entries if isinstance(error, dict)]
+        if (
+            messages
+            and len(messages) == len(entries)
+            and all(
+                any(marker in message for marker in RAILWAY_NOT_READY_MESSAGES)
+                for message in messages
+            )
+        ):
+            # Carry the full payload, not just the messages — path/traceId
+            # are what make an escaped one attributable to a mutation.
+            raise RailwayNotReadyError(json.dumps(errors)[:500])
+        raise SystemExit(f"Railway GraphQL errors: {json.dumps(errors)[:500]}")
     return result["data"]
 
 
@@ -280,10 +314,18 @@ def _discover_preview_url(pr_number: int) -> tuple[str, str, dict[str, str]]:
     service_ids = _project_service_ids(project_id)
     if service_name not in service_ids:
         raise SystemExit(f"Railway service {service_name!r} not found in project")
+    last_not_ready: RailwayNotReadyError | None = None
     for attempt in range(1, ENV_DISCOVERY_ATTEMPTS + 1):
         env = _find_preview_environment(project_id, pr_number)
         if env is not None:
-            domain = _resolve_preview_domain(project_id, env["id"], service_ids[service_name])
+            try:
+                domain = _resolve_preview_domain(project_id, env["id"], service_ids[service_name])
+            except RailwayNotReadyError as exc:
+                # Environment found, but its service instances are still
+                # provisioning — same wait as env discovery, later symptom.
+                last_not_ready = exc
+                print(f"Preview environment {env['name']!r} found but not ready: {exc}")
+                domain = None
             if domain:
                 print(f"Preview environment {env['name']!r} -> https://{domain}")
                 return f"https://{domain}", env["id"], service_ids
@@ -292,6 +334,13 @@ def _discover_preview_url(pr_number: int) -> tuple[str, str, dict[str, str]]:
             f"(attempt {attempt}/{ENV_DISCOVERY_ATTEMPTS}); retrying in {ENV_DISCOVERY_DELAY_S}s"
         )
         time.sleep(ENV_DISCOVERY_DELAY_S)
+    # Two distinct exhaustion causes, two distinct messages: naming the wrong
+    # one sends the on-call reader to the wrong subsystem.
+    if last_not_ready is not None:
+        raise SystemExit(
+            f"Railway preview environment for pr-{pr_number} was found, but its "
+            f"service instance never became ready: {last_not_ready}"
+        )
     raise SystemExit(f"No Railway preview environment found for pr-{pr_number}")
 
 
@@ -304,50 +353,93 @@ def _ensure_preview_dry_run(
         if service_id is None:
             print(f"Service {service_name!r} not found — skipping its dry-run variable")
             continue
-        current = _railway(
-            """
-            query($projectId: String!, $environmentId: String!, $serviceId: String!) {
-              variables(projectId: $projectId, environmentId: $environmentId, serviceId: $serviceId)
-            }
-            """,
-            {
-                "projectId": project_id,
-                "environmentId": environment_id,
-                "serviceId": service_id,
-            },
-        )["variables"]
-        changed = False
-        for name, value in PREVIEW_ENV_VARS.items():
-            if current.get(name) != value:
-                _railway(
-                    """
-                    mutation($input: VariableUpsertInput!) {
-                      variableUpsert(input: $input)
-                    }
-                    """,
-                    {
-                        "input": {
-                            "projectId": project_id,
-                            "environmentId": environment_id,
-                            "serviceId": service_id,
-                            "name": name,
-                            "value": value,
-                        }
-                    },
-                )
-                changed = True
-        if changed:
+        # Discovery only proves the RAILWAY_SERVICE_NAME instance is ready;
+        # the sibling services here (neura-worker) can still be provisioning,
+        # so each gets the same patience the discovery loop has.
+        _await_service_ready(
+            lambda name=service_name, sid=service_id: _apply_dry_run_vars(
+                project_id, environment_id, name, sid
+            ),
+            f"preview service {service_name!r}",
+        )
+
+
+def _await_service_ready(operation, what: str):
+    """Run *operation*, waiting out Railway's provisioning window.
+
+    The reusable form of the wait ``_discover_preview_url`` does inline: a
+    ``RailwayNotReadyError`` means "keep waiting", anything else stays fatal.
+    """
+    last: RailwayNotReadyError | None = None
+    for attempt in range(1, ENV_DISCOVERY_ATTEMPTS + 1):
+        try:
+            return operation()
+        except RailwayNotReadyError as exc:
+            last = exc
+            print(
+                f"{what} not ready (attempt {attempt}/{ENV_DISCOVERY_ATTEMPTS}); "
+                f"retrying in {ENV_DISCOVERY_DELAY_S}s: {exc}"
+            )
+            time.sleep(ENV_DISCOVERY_DELAY_S)
+    raise SystemExit(
+        f"{what} still provisioning after {ENV_DISCOVERY_ATTEMPTS * ENV_DISCOVERY_DELAY_S}s: {last}"
+    )
+
+
+def _apply_dry_run_vars(
+    project_id: str, environment_id: str, service_name: str, service_id: str
+) -> None:
+    """One service's dry-run variable upsert + redeploy.
+
+    Retry-safe by construction: if the redeploy hits the provisioning window
+    after the upsert landed, the retry sees the variable already set and
+    skips the redeploy — correct, because an instance that did not exist yet
+    boots WITH the current variables, so there is nothing to redeploy.
+    """
+    current = _railway(
+        """
+        query($projectId: String!, $environmentId: String!, $serviceId: String!) {
+          variables(projectId: $projectId, environmentId: $environmentId, serviceId: $serviceId)
+        }
+        """,
+        {
+            "projectId": project_id,
+            "environmentId": environment_id,
+            "serviceId": service_id,
+        },
+    )["variables"]
+    changed = False
+    for name, value in PREVIEW_ENV_VARS.items():
+        if current.get(name) != value:
             _railway(
                 """
-                mutation($environmentId: String!, $serviceId: String!) {
-                  serviceInstanceRedeploy(environmentId: $environmentId, serviceId: $serviceId)
+                mutation($input: VariableUpsertInput!) {
+                  variableUpsert(input: $input)
                 }
                 """,
-                {"environmentId": environment_id, "serviceId": service_id},
+                {
+                    "input": {
+                        "projectId": project_id,
+                        "environmentId": environment_id,
+                        "serviceId": service_id,
+                        "name": name,
+                        "value": value,
+                    }
+                },
             )
-            print(f"Set {', '.join(PREVIEW_ENV_VARS)} on {service_name} and redeployed")
-        else:
-            print(f"Dry-run variables already set on {service_name}")
+            changed = True
+    if changed:
+        _railway(
+            """
+            mutation($environmentId: String!, $serviceId: String!) {
+              serviceInstanceRedeploy(environmentId: $environmentId, serviceId: $serviceId)
+            }
+            """,
+            {"environmentId": environment_id, "serviceId": service_id},
+        )
+        print(f"Set {', '.join(PREVIEW_ENV_VARS)} on {service_name} and redeployed")
+    else:
+        print(f"Dry-run variables already set on {service_name}")
 
 
 def _find_source(name: str) -> dict | None:
@@ -559,14 +651,20 @@ def main() -> int:
     if args.action == "fish-token" and not args.provider:
         parser.error("fish-token requires --provider")
 
-    if args.action == "provision":
-        provision(set_verification=args.set_verification)
-    elif args.action == "preview-upsert":
-        preview_upsert(args.pr)
-    elif args.action == "preview-delete":
-        preview_delete(args.pr)
-    else:
-        fish_token(args.provider)
+    try:
+        if args.action == "provision":
+            provision(set_verification=args.set_verification)
+        elif args.action == "preview-upsert":
+            preview_upsert(args.pr)
+        elif args.action == "preview-delete":
+            preview_delete(args.pr)
+        else:
+            fish_token(args.provider)
+    except RailwayNotReadyError as exc:
+        # Only the discovery loop retries this; anywhere else it means the
+        # resource never became ready within our patience — fail cleanly,
+        # not with a traceback.
+        raise SystemExit(f"Railway resource still provisioning: {exc}") from exc
     return 0
 
 

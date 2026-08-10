@@ -35,6 +35,9 @@ concurrency:
 jobs:
   hookdeck-connection:
     runs-on: ubuntu-latest
+    # The script waits out Railway provisioning (up to ~10 min per wait); this
+    # caps the pathological case (hung API calls stacking on the sleeps).
+    timeout-minutes: 30
     # Fork PRs don't get Railway previews and must not see repo secrets.
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     steps:

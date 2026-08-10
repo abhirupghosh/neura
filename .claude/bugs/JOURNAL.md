@@ -27,6 +27,17 @@ This file is a local cache. The source of truth is on Linear (bug entries are ad
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-004: preview-webhooks flaked on Railway's env-before-instances provisioning window
+- **Date**: 2026-08-10
+- **Commit**: (this PR)
+- **File(s)**: `scripts/hookdeck_gateway.py`, `.github/workflows/preview-webhooks.yml`, `docs/runbooks/hookdeck-preview-webhooks.md`
+- **Root cause**: Railway creates the preview *environment object* before the *service instances* inside it finish provisioning. `preview-upsert` mutations issued in that window (`serviceDomainCreate`, and one step later `variableUpsert`/`serviceInstanceRedeploy` against neura-worker) fail with `ServiceInstance not found` wrapped in a GraphQL `INTERNAL_SERVER_ERROR`, and `_railway()` turned every GraphQL error into `SystemExit` — bypassing the 20×30 s discovery retry loop that exists for exactly this window. Failed identically on 2026-08-08 and 2026-08-10 (PR #325); both healed on re-run within minutes.
+- **Fix**: `RailwayNotReadyError` raised when *all* GraphQL error messages match the known not-ready markers (anything else, including mixed batches and malformed shapes, stays a fatal `SystemExit` with the full payload). The discovery loop and a new `_await_service_ready()` wrapper around the per-service dry-run gate both catch it and keep waiting; exhaustion now reports "service instance never became ready" instead of the false "No Railway preview environment found"; `main()` converts any escaped instance into a clean `SystemExit`. Job gains `timeout-minutes: 30`.
+- **Lesson**: A retry loop only covers the failure modes routed through it — an error-to-fatal shortcut in a shared helper (`_railway`'s blanket `SystemExit`) silently exempts every later call site from the loop's patience. When an external platform has an eventual-consistency window, classify its "not ready yet" errors at the transport helper and let *every* caller opt into waiting, and make exhaustion messages name what was actually observed.
+- **Triggered by**: self-discovered — `hookdeck-connection` failure on PR #325, plus two adversarial review agents who proved the first fix attempt left the neura-worker path uncovered and the exhaustion message wrong.
+- **Tags**: ci, github-actions, railway, graphql, retries, eventual-consistency, webhooks, hookdeck
+- **Linear**: none (project 028 has no ticket; spec is source of truth)
+
 ### BUG-003: Cloudflare 1010 blocked Hookdeck API calls from CI (Python-urllib User-Agent)
 - **Date**: 2026-08-04
 - **Commit**: 65cd076f (PR #307)
