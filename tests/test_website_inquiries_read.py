@@ -307,10 +307,32 @@ class TestDetail:
 class TestPostHogLinks:
     """Link derivation is server-side so the rules live in one place."""
 
-    def test_prefers_the_stored_replay_url(self, _authed) -> None:
-        stored = "https://us.posthog.com/project/12345/replay/sess-1?t=42"
+    def test_ignores_the_stored_replay_url_entirely(self, _authed) -> None:
+        """The stored URL is never rendered, even when it looks fine.
+
+        posthog-js builds it as /project/<api_token>/replay/<id> — the
+        write key where the UI wants the numeric project id — so the
+        links did not resolve. We hold the session id, so the canonical
+        URL is always constructible; the stored one is pure downside.
+        """
+        stored = "https://us.posthog.com/project/phc_liveWriteKey/replay/sess-1?t=699"
         replay, _ = posthog_links({"posthogReplayUrl": stored, "posthogSessionId": "sess-2"})
-        assert replay == stored
+        assert replay == "https://us.posthog.com/project/12345/replay/sess-2"
+        assert "phc_" not in replay
+
+    def test_token_shaped_stored_url_never_reaches_the_href(self, _authed) -> None:
+        """Regression lock for the 2026-08-10 dead-link bug."""
+        stored = (
+            "https://us.posthog.com/project/"
+            "phc_CY9ScDHAYWNVWWDHQnhBYgFPfXZxdeC87H5pFx47uqJZ/replay/"
+            "019feaf9-47c7-7159-864d-0923b25a2f2f?t=699"
+        )
+        replay, _ = posthog_links(
+            {"posthogReplayUrl": stored, "posthogSessionId": "019feaf9-47c7-7159-864d-0923b25a2f2f"}
+        )
+        assert replay == (
+            "https://us.posthog.com/project/12345/replay/019feaf9-47c7-7159-864d-0923b25a2f2f"
+        )
 
     def test_constructs_a_replay_url_from_the_session_id(self, _authed) -> None:
         replay, _ = posthog_links({"posthogSessionId": "0198c0de-eeee-7fff"})
@@ -351,8 +373,8 @@ class TestPostHogLinks:
 
         A ``javascript:`` value would be stored XSS against whoever
         opens the lead; an off-host https value would be a phishing hop
-        wearing our chrome. Both must fall through to the constructed
-        link instead.
+        wearing our chrome. Ignoring the stored value outright (rather
+        than sanitising it) makes this structurally impossible.
         """
         replay, _ = posthog_links({"posthogReplayUrl": hostile, "posthogSessionId": "sess-1"})
         assert replay == "https://us.posthog.com/project/12345/replay/sess-1"

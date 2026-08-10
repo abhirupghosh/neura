@@ -58,7 +58,7 @@ import json
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
-from urllib.parse import quote, urlparse
+from urllib.parse import quote
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -516,39 +516,26 @@ def _posthog_app_host() -> str:
     return get_settings().POSTHOG_API_HOST.rstrip("/")
 
 
-def _stored_replay_url(context: dict[str, Any], app_host: str) -> str | None:
-    """Return the stored replay URL only if it is safe to render.
-
-    ``context.posthogReplayUrl`` is client-supplied. It is allowlisted
-    and length-bounded at ingest, but nothing there constrains the
-    *scheme* or *host* — and this value ends up in an ``href`` a
-    salesperson clicks. A ``javascript:`` URL would be stored XSS and an
-    off-host ``https://`` URL would be a phishing hop with our chrome
-    around it. So the stored value is honoured only when it parses as
-    an ``http(s)`` URL on the configured PostHog origin; anything else
-    falls through to the constructed link.
-    """
-    raw = context.get("posthogReplayUrl")
-    if not isinstance(raw, str) or not raw:
-        return None
-    try:
-        parsed = urlparse(raw)
-    except ValueError:
-        return None
-    if parsed.scheme not in ("http", "https"):
-        return None
-    expected = urlparse(app_host)
-    if parsed.netloc.lower() != expected.netloc.lower():
-        return None
-    return raw
-
-
 def posthog_links(context: Any) -> tuple[str | None, str | None]:
     """Derive ``(replay_url, person_url)`` from a stored ``context``.
 
     Both are ``None`` when the context carries no usable id — the
     website only attaches PostHog ids when the visitor's analytics are
     loaded, so a missing id is normal, not an error.
+
+    ``context.posthogReplayUrl`` is deliberately IGNORED, not merely
+    validated. The website captures it from ``posthog-js``'s
+    ``get_session_replay_url()``, which builds
+    ``/project/<api_token>/replay/<id>`` — the write key in the slot the
+    UI expects a numeric project id in — plus a ``?t=<seconds>`` offset.
+    Those links did not resolve, which is how this was found (a real lead
+    on 2026-08-10 whose replay link went nowhere). We hold the session id
+    ourselves, so the canonical URL is always constructible and the
+    stored one is pure downside: it can be stale, malformed, or hostile
+    (it is client-supplied and lands in an ``href`` a salesperson clicks,
+    so a ``javascript:`` value would be stored XSS and an off-host
+    ``https://`` one a phishing hop). Ignoring it outright is strictly
+    safer than sanitising it, and it cannot silently regress.
     """
     if not isinstance(context, dict):
         return (None, None)
@@ -556,9 +543,9 @@ def posthog_links(context: Any) -> tuple[str | None, str | None]:
     app_host = _posthog_app_host()
     project_id = get_settings().POSTHOG_PROJECT_ID
 
-    replay_url = _stored_replay_url(context, app_host)
+    replay_url = None
     session_id = context.get("posthogSessionId")
-    if replay_url is None and isinstance(session_id, str) and session_id:
+    if isinstance(session_id, str) and session_id:
         replay_url = f"{app_host}/project/{project_id}/replay/{quote(session_id, safe='')}"
 
     person_url = None
