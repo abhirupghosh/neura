@@ -15,10 +15,9 @@
  * sees it.
  *
  * The PostHog links are **not** assembled here. The backend derives
- * them from the stored context (and validates the client-supplied
- * replay URL against the configured PostHog origin before handing it
- * over), so the project id, host, and the "stored URL vs. constructed
- * one" rule live in exactly one place.
+ * them from the stored context (ignoring the client-supplied replay URL
+ * outright), so the project id, the host, and the id-encoding rules live
+ * in exactly one place.
  */
 
 import useSWR from "swr";
@@ -57,6 +56,12 @@ export interface WebsiteInquiry {
   posthog_replay_url: string | null;
   posthog_person_url: string | null;
   has_snapshot: boolean;
+  /**
+   * Tri-state. `true`/`false` = the snapshot job asked PostHog and got
+   * an answer; `null` = it has not asked yet (it runs ~30 minutes after
+   * submission). See `replayLinkState`.
+   */
+  has_session_recording: boolean | null;
 }
 
 /** One event inside a stored PostHog interaction snapshot. */
@@ -207,6 +212,50 @@ export function processingStatusTone(
       return "warning";
   }
 }
+
+/**
+ * Which of the three replay affordances a row gets.
+ *
+ * - `available` — PostHog confirmed a recording; render the link.
+ * - `none` — PostHog confirmed there is none (or there is no replay URL
+ *   to point at). Render muted text, **not** a link: a link that lands
+ *   on "Recording not found" reads as a broken feature.
+ * - `unconfirmed` — nobody has checked yet. Render the link, but
+ *   visibly provisional.
+ */
+export type ReplayLinkState = "available" | "none" | "unconfirmed";
+
+/**
+ * Resolve the replay affordance for one row.
+ *
+ * PostHog mints a session id for **every** visitor, whether or not a
+ * session recording is ever captured — so a perfectly-formed replay URL
+ * can point at a session that has no recording behind it. The snapshot
+ * job resolves that (`posthog_snapshot.hasSessionRecording`) and the
+ * backend surfaces it as `has_session_recording`; this is where that
+ * tri-state becomes a rendering decision.
+ *
+ * Kept as a pure function so the rule is unit-testable without a render
+ * harness — the components below just switch on the result.
+ */
+export function replayLinkState(
+  inquiry: Pick<WebsiteInquiry, "has_session_recording" | "posthog_replay_url">,
+): ReplayLinkState {
+  if (inquiry.has_session_recording === false) return "none";
+  // No session id was ever attached, so there is no link to render even
+  // though nobody has ruled a recording out.
+  if (!inquiry.posthog_replay_url) return "none";
+  if (inquiry.has_session_recording === true) return "available";
+  return "unconfirmed";
+}
+
+/** Tooltip for the `none` state — why a lead can have no replay. */
+export const NO_RECORDING_HINT =
+  "PostHog mints a session id for every visitor, even when no replay is captured — ad blockers, session-recording sampling, and bot-detected browsers all produce a session with no recording behind it.";
+
+/** Tooltip for the `unconfirmed` state — why we are not sure yet. */
+export const UNCONFIRMED_RECORDING_HINT =
+  "Recording not confirmed yet — checked ~30 min after submission";
 
 /** Short human label for a `processing_status`. */
 export function processingStatusLabel(

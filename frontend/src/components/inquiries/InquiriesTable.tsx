@@ -18,6 +18,9 @@ import {
   inquiryExcerpt,
   processingStatusLabel,
   processingStatusTone,
+  replayLinkState,
+  NO_RECORDING_HINT,
+  UNCONFIRMED_RECORDING_HINT,
   type WebsiteInquiry,
 } from "@/lib/api/website-inquiries";
 import { cn } from "@/lib/utils";
@@ -127,6 +130,15 @@ export function InquiriesTable({
  * A visitor with analytics blocked has neither, and an empty cell is
  * more honest than a dead link.
  *
+ * The replay slot has three states, not one (see `replayLinkState`):
+ * PostHog mints a session id for every visitor whether or not it ever
+ * records one, so a well-formed replay URL can still land on "Recording
+ * not found" — which reads to a salesperson as a broken feature. When
+ * the snapshot job has ruled a recording out we render muted text
+ * instead of an anchor; when it has not looked yet we render the link
+ * but mark it provisional. The person link is unconditional either way:
+ * the person page resolves regardless of whether a replay exists.
+ *
  * Both `onClick` and `onKeyDown` stop propagation. Click alone is not
  * enough: the row is a `role="button"` with its own `onKeyDown` that
  * calls `preventDefault()` on Enter/Space, so a keyboard user tabbing
@@ -139,14 +151,30 @@ export function PostHogLinks({ inquiry }: { inquiry: WebsiteInquiry }) {
   if (!replay && !person) {
     return <span className="text-muted-foreground">—</span>;
   }
+  const replayState = replayLinkState(inquiry);
   return (
     <div className="flex items-center gap-1">
-      {replay && (
-        <PostHogLink
-          href={replay}
-          label={`Open PostHog replay for ${inquiry.name}`}
-          icon={<PlayCircle aria-hidden className="size-3.5" />}
-        />
+      {replayState === "none" ? (
+        <span
+          className="text-xs text-muted-foreground"
+          title={NO_RECORDING_HINT}
+        >
+          No recording
+        </span>
+      ) : (
+        replay && (
+          <PostHogLink
+            href={replay}
+            label={`Open PostHog replay for ${inquiry.name}`}
+            icon={<PlayCircle aria-hidden className="size-3.5" />}
+            title={
+              replayState === "unconfirmed"
+                ? UNCONFIRMED_RECORDING_HINT
+                : undefined
+            }
+            provisional={replayState === "unconfirmed"}
+          />
+        )
       )}
       {person && (
         <PostHogLink
@@ -163,10 +191,15 @@ function PostHogLink({
   href,
   label,
   icon,
+  title,
+  provisional = false,
 }: {
   href: string;
   label: string;
   icon: ReactNode;
+  title?: string;
+  /** Dim the affordance when the link is not yet known to resolve. */
+  provisional?: boolean;
 }) {
   return (
     <a
@@ -174,9 +207,13 @@ function PostHogLink({
       target="_blank"
       rel="noopener noreferrer"
       aria-label={label}
+      title={title}
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => e.stopPropagation()}
-      className="relative z-10 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:scale-[0.96]"
+      className={cn(
+        "relative z-10 inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:scale-[0.96]",
+        provisional && "opacity-60",
+      )}
       style={{
         transitionProperty: "background-color, color, transform",
         transitionDuration: "120ms",

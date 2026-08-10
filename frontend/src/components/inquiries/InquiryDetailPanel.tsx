@@ -15,10 +15,14 @@ import { StatusBadge } from "@/components/ui/status-badge";
 import {
   processingStatusLabel,
   processingStatusTone,
+  replayLinkState,
   useWebsiteInquiry,
+  NO_RECORDING_HINT,
+  UNCONFIRMED_RECORDING_HINT,
   type PostHogSnapshotEvent,
   type WebsiteInquiry,
 } from "@/lib/api/website-inquiries";
+import { cn } from "@/lib/utils";
 
 /**
  * Right-side detail drawer for one inquiry — the full message, the page
@@ -115,12 +119,11 @@ function SummarySection({ inquiry }: { inquiry: WebsiteInquiry }) {
       )}
 
       <div className="flex flex-wrap gap-2">
-        {inquiry.posthog_replay_url && (
-          <ExternalPill
-            href={inquiry.posthog_replay_url}
-            icon={<PlayCircle aria-hidden className="size-3.5" />}
-            label="Session replay"
-          />
+        {/* Same rule as the table: a visitor with no PostHog identity at
+            all gets no row of PostHog affordances, rather than a lone
+            "No recording" pill explaining an absence nobody asked about. */}
+        {(inquiry.posthog_replay_url || inquiry.posthog_person_url) && (
+          <ReplayPill inquiry={inquiry} />
         )}
         {inquiry.posthog_person_url && (
           <ExternalPill
@@ -131,6 +134,41 @@ function SummarySection({ inquiry }: { inquiry: WebsiteInquiry }) {
         )}
       </div>
     </section>
+  );
+}
+
+/**
+ * The replay affordance, in whichever of its three states applies.
+ *
+ * A session id exists for every visitor; a *recording* does not. Linking
+ * to a session PostHog never recorded lands the salesperson on
+ * "Recording not found", which reads as a broken dashboard rather than
+ * as an ad blocker doing its job — so a ruled-out recording is muted
+ * text, and an unresolved one is a link that says so.
+ */
+function ReplayPill({ inquiry }: { inquiry: WebsiteInquiry }) {
+  const state = replayLinkState(inquiry);
+
+  if (state === "none") {
+    return (
+      <span
+        className="inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground"
+        title={NO_RECORDING_HINT}
+      >
+        <PlayCircle aria-hidden className="size-3.5" />
+        No recording
+      </span>
+    );
+  }
+  if (!inquiry.posthog_replay_url) return null;
+  return (
+    <ExternalPill
+      href={inquiry.posthog_replay_url}
+      icon={<PlayCircle aria-hidden className="size-3.5" />}
+      label="Session replay"
+      title={state === "unconfirmed" ? UNCONFIRMED_RECORDING_HINT : undefined}
+      provisional={state === "unconfirmed"}
+    />
   );
 }
 
@@ -277,17 +315,26 @@ function ExternalPill({
   href,
   icon,
   label,
+  title,
+  provisional = false,
 }: {
   href: string;
   icon: React.ReactNode;
   label: string;
+  title?: string;
+  /** Dim the affordance when the link is not yet known to resolve. */
+  provisional?: boolean;
 }) {
   return (
     <a
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-xs text-foreground transition-colors hover:bg-muted"
+      title={title}
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-xs text-foreground transition-colors hover:bg-muted",
+        provisional && "text-muted-foreground opacity-70",
+      )}
     >
       {icon}
       {label}

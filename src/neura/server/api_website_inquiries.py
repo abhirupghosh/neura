@@ -454,10 +454,26 @@ class WebsiteInquiryListItem(BaseModel):
     """One row of the dashboard's inquiries table.
 
     The PostHog links are derived server-side rather than assembled in
-    the browser: the project id and app host are config, and the
-    fallback rules (stored replay URL vs. constructed one, URL-encoding
-    the distinct id) are exactly the kind of thing that drifts when two
-    codebases each own half of it.
+    the browser: the project id and app host are config, and the rules
+    (ignore the stored replay URL, URL-encode the ids) are exactly the
+    kind of thing that drifts when two codebases each own half of it.
+
+    ``has_session_recording`` is **tri-state on purpose**:
+
+    * ``True``  — the snapshot job asked PostHog and a recording exists.
+    * ``False`` — it asked and there is none. PostHog mints a session id
+      for every visitor whether or not a recording is captured, so a
+      perfectly-formed ``posthog_replay_url`` can still point at nothing.
+    * ``None``  — nobody has asked yet. The snapshot job runs on a
+      30-minute settle window, so a fresh lead legitimately has no
+      answer, and rendering that as "no recording" would be a lie for
+      the first half hour of every lead's life.
+
+    ``posthog_replay_url`` is **not** suppressed when the answer is
+    ``False``: the URL is what the UI needs for the positive case, and
+    the flag is what it needs to decide. ``posthog_person_url`` is
+    unconditional — the person page resolves whether or not a recording
+    exists, so it is the useful fallback when the replay does not.
     """
 
     id: str
@@ -478,6 +494,7 @@ class WebsiteInquiryListItem(BaseModel):
     posthog_replay_url: str | None = None
     posthog_person_url: str | None = None
     has_snapshot: bool = False
+    has_session_recording: bool | None = None
 
 
 class WebsiteInquiryDetail(WebsiteInquiryListItem):
@@ -590,7 +607,56 @@ def _list_item_fields(row: dict[str, Any]) -> dict[str, Any]:
         "posthog_replay_url": replay_url,
         "posthog_person_url": person_url,
         "has_snapshot": _has_snapshot(row),
+        "has_session_recording": _has_session_recording(row),
     }
+
+
+def _snapshot_dict(snapshot: Any) -> dict[str, Any] | None:
+    """Coerce a stored ``posthog_snapshot`` to a dict, or ``None``.
+
+    The column is JSONB, and this repo registers no asyncpg JSONB codec
+    (see ``WebsiteInquiryRepository``), so the value arrives as a ``str``
+    on some paths, a ``dict`` on others, and ``None`` when the snapshot
+    has not been taken. Anything that is not decodable JSON object is
+    treated as absent rather than raising on a read route.
+    """
+    if isinstance(snapshot, str):
+        try:
+            snapshot = json.loads(snapshot)
+        except ValueError:
+            return None
+    return snapshot if isinstance(snapshot, dict) else None
+
+
+def _session_recording_flag(snapshot: Any) -> bool | None:
+    """Read ``hasSessionRecording`` out of a snapshot, tri-state.
+
+    Only a real JSON boolean answers the question. A missing key is an
+    older snapshot written before the job recorded it, and a non-boolean
+    is a shape we did not write — both mean "not determined", which is
+    exactly what ``None`` says. Coercing either to ``False`` would tell a
+    salesperson there is no recording when nobody has looked.
+    """
+    payload = _snapshot_dict(snapshot)
+    if payload is None:
+        return None
+    value = payload.get("hasSessionRecording")
+    return value if isinstance(value, bool) else None
+
+
+def _has_session_recording(row: dict[str, Any]) -> bool | None:
+    """Whether PostHog actually captured a replay for this session.
+
+    Same two-shape problem as :func:`_has_snapshot`: the list query
+    resolves the flag in SQL (``jsonb_typeof`` guard, NULL when
+    undetermined) because it deliberately never selects the blob, while
+    the detail query selects the blob and no computed column. Accept
+    either, and keep ``None`` distinct from ``False`` on both.
+    """
+    if "has_session_recording" in row:
+        value = row["has_session_recording"]
+        return bool(value) if value is not None else None
+    return _session_recording_flag(row.get("posthog_snapshot"))
 
 
 def _has_snapshot(row: dict[str, Any]) -> bool:
