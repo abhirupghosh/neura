@@ -81,17 +81,17 @@ export default function EvidencePlayerPage() {
 
 function EvidencePlayer({ evidence }: { evidence: EvidenceDetail }) {
   const title = evidenceDisplayTitle(evidence);
-  const mediaSrc = evidenceMediaPath(evidence.id);
+  const transcodeStatus =
+    typeof evidence.transcode?.status === "string"
+      ? evidence.transcode.status
+      : null;
+  const mediaSrc = evidenceMediaPath(evidence.id, transcodeStatus);
   const mediaKind = resolveEvidenceMediaKind({
     media_kind: mediaKindFromMetadata(evidence.metadata),
     kind: evidence.kind,
     content_type: evidence.content_type,
     filename: evidence.filename,
   });
-  const transcodeStatus =
-    typeof evidence.transcode?.status === "string"
-      ? evidence.transcode.status
-      : null;
 
   return (
     <div

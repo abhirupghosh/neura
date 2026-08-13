@@ -101,3 +101,31 @@ async def test_transcode_ffmpeg_failure(monkeypatch: pytest.MonkeyPatch) -> None
     result = await job.process_evidence_transcode({}, evidence_id="x")
     assert result["status"] == "failed"
     assert repo.updates[-1]["transcode"]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_ffmpeg_argv_keeps_audio(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    from pathlib import Path
+
+    captured: dict[str, tuple[str, ...]] = {}
+
+    class _Proc:
+        returncode = 0
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            dest = Path(captured["args"][-1])
+            dest.write_bytes(b"ftyp")
+            return b"", b""
+
+    async def _exec(*args: str, **_kwargs: Any) -> _Proc:
+        captured["args"] = args
+        return _Proc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _exec)
+    out = await job._run_ffmpeg(b"\x1aE\xdf\xa3webm")
+    assert out == b"ftyp"
+    argv = captured["args"]
+    assert "-an" not in argv
+    assert "aac" in argv
+    assert "libx264" in argv

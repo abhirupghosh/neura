@@ -95,8 +95,12 @@ export function evidencePath(id: string): string {
  * Same-origin media stream. Never substitute an R2 / CDN URL — the
  * generic proxy used to ``text()``-decode this and corrupt the bytes.
  */
-export function evidenceMediaPath(id: string): string {
-  return `/api/proxy/evidence/${encodeURIComponent(id)}/media`;
+export function evidenceMediaPath(id: string, cacheKey?: string | null): string {
+  const path = `/api/proxy/evidence/${encodeURIComponent(id)}/media`;
+  if (cacheKey) {
+    return `${path}?v=${encodeURIComponent(cacheKey)}`;
+  }
+  return path;
 }
 
 export async function getEvidence(id: string): Promise<EvidenceDetail> {

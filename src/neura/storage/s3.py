@@ -214,8 +214,15 @@ class S3Storage:
         expires_in: int = 600,
         *,
         content_type: str = "application/octet-stream",
+        max_bytes: int | None = None,
     ) -> str:
-        """Mint a short-lived PUT URL so agents can upload large videos directly."""
+        """Mint a short-lived PUT URL so agents can upload large videos directly.
+
+        ``max_bytes`` is accepted for API symmetry with :meth:`presign_post`.
+        S3/R2 PUT signatures cannot enforce a content-length range; callers
+        that need a hard cap must use :meth:`presign_post`.
+        """
+        del max_bytes
         async with self._client() as s3:
             return await s3.generate_presigned_url(
                 "put_object",
@@ -226,6 +233,29 @@ class S3Storage:
                 },
                 ExpiresIn=expires_in,
                 HttpMethod="PUT",
+            )
+
+    async def presign_post(
+        self,
+        storage_key: str,
+        expires_in: int = 600,
+        *,
+        content_type: str = "application/octet-stream",
+        max_bytes: int,
+    ) -> dict[str, object]:
+        """Mint a POST policy that rejects bodies larger than ``max_bytes``."""
+        if max_bytes < 1:
+            raise ValueError("max_bytes must be >= 1")
+        async with self._client() as s3:
+            return await s3.generate_presigned_post(
+                Bucket=self._bucket,
+                Key=storage_key,
+                Fields={"Content-Type": content_type},
+                Conditions=[
+                    {"Content-Type": content_type},
+                    ["content-length-range", 1, int(max_bytes)],
+                ],
+                ExpiresIn=expires_in,
             )
 
     async def head(self, storage_key: str) -> ObjectHead:

@@ -124,6 +124,39 @@ class TestSchemaShape:
                 )
 
 
+class TestEvidenceGithubCommentSchema:
+    async def test_partial_unique_indexes_and_checks(self, pg_pool: asyncpg.Pool) -> None:
+        async with pg_pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO agent_workbench.evidence_github_comment "
+                "(repo, target_kind, pr_number, github_comment_id) "
+                "VALUES ('o/r', 'github_pr', 1, '10')"
+            )
+            with pytest.raises(asyncpg.PostgresError):
+                await conn.execute(
+                    "INSERT INTO agent_workbench.evidence_github_comment "
+                    "(repo, target_kind, pr_number, github_comment_id) "
+                    "VALUES ('o/r', 'github_pr', 1, '11')"
+                )
+            await conn.execute(
+                "INSERT INTO agent_workbench.evidence_github_comment "
+                "(repo, target_kind, issue_number, github_comment_id) "
+                "VALUES ('o/r', 'github_issue', 1, '20')"
+            )
+            with pytest.raises(asyncpg.PostgresError):
+                await conn.execute(
+                    "INSERT INTO agent_workbench.evidence_github_comment "
+                    "(repo, target_kind, issue_number) "
+                    "VALUES ('o/r', 'github_issue', 1)"
+                )
+            with pytest.raises(asyncpg.PostgresError):
+                await conn.execute(
+                    "INSERT INTO agent_workbench.evidence_github_comment "
+                    "(repo, target_kind, pr_number, issue_number) "
+                    "VALUES ('o/r', 'github_pr', 2, 9)"
+                )
+
+
 # ---------------------------------------------------------------------------
 # Backfill row-count parity
 # ---------------------------------------------------------------------------

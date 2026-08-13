@@ -14,6 +14,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from neura.agent_workbench.config import get_agent_workbench_settings
 from neura.config import get_settings
 from neura.server import api_evidence
 from neura.server.api_evidence import evidence_router
@@ -81,7 +82,22 @@ class _StubStorage:
     def __init__(self, blobs: dict[str, bytes] | None = None) -> None:
         self.blobs = blobs or {_ORIGINAL_KEY: _WEBM, _DERIVED_KEY: _MP4}
         self.download_keys: list[str] = []
+        self.head_keys: list[str] = []
         self.range_calls: list[dict[str, Any]] = []
+
+    async def head(self, key: str) -> Any:
+        from neura.storage.s3 import ObjectHead
+
+        self.head_keys.append(key)
+        if key not in self.blobs:
+            raise FileNotFoundError(key)
+        data = self.blobs[key]
+        return ObjectHead(
+            storage_key=key,
+            size_bytes=len(data),
+            content_type="application/octet-stream",
+            etag="etag",
+        )
 
     async def download(self, key: str) -> bytes:
         self.download_keys.append(key)
@@ -123,8 +139,10 @@ def _build_app() -> FastAPI:
 @pytest.fixture(autouse=True)
 def _clear_settings_cache():
     get_settings.cache_clear()
+    get_agent_workbench_settings.cache_clear()
     yield
     get_settings.cache_clear()
+    get_agent_workbench_settings.cache_clear()
 
 
 @pytest.fixture
@@ -217,6 +235,7 @@ class TestMedia:
         assert resp.content == _WEBM
         assert resp.headers["content-type"].startswith("video/webm")
         assert resp.headers["accept-ranges"] == "bytes"
+        assert resp.headers["x-content-type-options"] == "nosniff"
         assert storage.download_keys == [_ORIGINAL_KEY]
         assert "location" not in {k.lower() for k in resp.headers}
 
@@ -251,3 +270,109 @@ class TestMedia:
         assert resp.content == _MP4
         assert resp.headers["content-type"].startswith("video/mp4")
         assert storage.download_keys == [_DERIVED_KEY]
+        assert resp.headers["x-content-type-options"] == "nosniff"
+
+    def test_planted_mp4_key_is_ignored(self, _authed, monkeypatch: pytest.MonkeyPatch) -> None:
+        planted = "agents/other/secret.mp4"
+        row = _evidence(
+            metadata={
+                "renderable": True,
+                "media_kind": "video",
+                "media_format": "webm",
+                "preview_kind": "video",
+                "transcode": {"status": "ready", "mp4_r2_key": planted},
+            }
+        )
+        storage = _StubStorage(blobs={_ORIGINAL_KEY: _WEBM, planted: b"stolen"})
+        _install_stubs(monkeypatch, repo=_StubRepo(row=row), storage=storage)
+        resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=_AUTH)
+        assert resp.status_code == 200
+        assert resp.content == _WEBM
+        assert storage.download_keys == [_ORIGINAL_KEY]
+        assert planted not in storage.download_keys
+
+    def test_image_with_planted_transcode_key_is_ignored(
+        self, _authed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+        png_key = f"evidence/{_EVIDENCE_ID}/shot.png"
+        planted = "evidence/other-id/derived.mp4"
+        row = _evidence(
+            kind="screenshot",
+            filename="shot.png",
+            content_type="image/png",
+            r2_key=png_key,
+            metadata={
+                "transcode": {"status": "ready", "mp4_r2_key": planted},
+            },
+        )
+        storage = _StubStorage(blobs={png_key: png, planted: _MP4})
+        _install_stubs(monkeypatch, repo=_StubRepo(row=row), storage=storage)
+        resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=_AUTH)
+        assert resp.status_code == 200
+        assert resp.content == png
+        assert resp.headers["content-type"].startswith("image/png")
+        assert storage.download_keys == [png_key]
+
+    def test_pending_row_is_not_streamed(self, _authed, monkeypatch: pytest.MonkeyPatch) -> None:
+        row = _evidence(status="pending")
+        _repo, storage = _install_stubs(monkeypatch, repo=_StubRepo(row=row))
+        resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=_AUTH)
+        assert resp.status_code == 409
+        assert storage.download_keys == []
+
+    def test_oversize_object_is_not_downloaded(
+        self, _authed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from neura.agent_workbench.config import get_agent_workbench_settings
+
+        monkeypatch.setenv("AGENT_WORKBENCH_MAX_PRESIGN_BYTES", "8")
+        get_agent_workbench_settings.cache_clear()
+        huge = _WEBM + b"\x00" * 64
+        storage = _StubStorage(blobs={_ORIGINAL_KEY: huge})
+        _install_stubs(monkeypatch, storage=storage)
+        resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=_AUTH)
+        assert resp.status_code == 413
+        assert storage.download_keys == []
+        get_agent_workbench_settings.cache_clear()
+
+    def test_html_is_served_as_attachment(self, _authed, monkeypatch: pytest.MonkeyPatch) -> None:
+        html = b"<script>alert(1)</script>"
+        html_key = f"evidence/{_EVIDENCE_ID}/note.html"
+        row = _evidence(
+            kind="html",
+            filename="note.html",
+            content_type="text/html",
+            r2_key=html_key,
+            metadata={},
+        )
+        storage = _StubStorage(blobs={html_key: html})
+        _install_stubs(monkeypatch, repo=_StubRepo(row=row), storage=storage)
+        resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=_AUTH)
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("application/octet-stream")
+        assert resp.headers["content-disposition"].startswith("attachment")
+        assert resp.headers["x-content-type-options"] == "nosniff"
+
+    def test_pending_transcode_is_not_cached(
+        self, _authed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_stubs(monkeypatch)
+        resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=_AUTH)
+        assert resp.status_code == 200
+        assert resp.headers["cache-control"] == "private, no-store"
+
+    def test_ready_transcode_may_be_cached(self, _authed, monkeypatch: pytest.MonkeyPatch) -> None:
+        row = _evidence(
+            metadata={
+                "renderable": True,
+                "media_kind": "video",
+                "media_format": "webm",
+                "preview_kind": "video",
+                "transcode": {"status": "ready", "mp4_r2_key": _DERIVED_KEY},
+            }
+        )
+        _install_stubs(monkeypatch, repo=_StubRepo(row=row))
+        resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=_AUTH)
+        assert resp.status_code == 200
+        assert resp.headers["cache-control"] == "private, max-age=3600"

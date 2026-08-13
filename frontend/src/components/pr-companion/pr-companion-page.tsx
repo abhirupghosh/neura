@@ -39,7 +39,10 @@ import { cn } from "@/lib/utils";
 import { PrDiffLoading } from "@/components/pr-companion/diff/pr-diff-loading";
 import { RelatedPRsRailSection } from "@/components/pr-companion/related-prs/related-prs-rail-section";
 import { extractLinearIdentifiers } from "@/components/pr-companion/related-prs/extract-linear-identifiers";
-import { resolveTestMediaKind } from "@/components/pr-companion/resolve-test-media-kind";
+import {
+  companionVideoSourceType,
+  resolveTestMediaKind,
+} from "@/components/pr-companion/resolve-test-media-kind";
 import { PRStackProvider } from "@/components/pr-companion/stack/pr-stack-context";
 import type {
   PrCompanion,
@@ -958,13 +961,14 @@ function TestMediaPreview({ item }: { item: PrCompanionTestMedia }) {
     );
   }
   if (mediaKind === "video") {
+    const sourceType = companionVideoSourceType(item.content_type);
     return (
       <video
         controls
         preload="metadata"
         className="feel-image-outline mt-3 max-h-72 w-full rounded-md bg-muted"
       >
-        <source src={item.media_url} type={item.content_type || "video/webm"} />
+        <source src={item.media_url} {...(sourceType ? { type: sourceType } : {})} />
         <track kind="captions" label="No captions" />
       </video>
     );

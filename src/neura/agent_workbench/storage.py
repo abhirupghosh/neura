@@ -43,6 +43,7 @@ import binascii
 import re
 import uuid
 from dataclasses import dataclass
+from typing import Any
 
 import structlog
 
@@ -107,6 +108,21 @@ def build_evidence_key(evidence_id: str, filename: str) -> str:
 def derived_mp4_key(evidence_id: str) -> str:
     """Canonical derived-MP4 key: ``evidence/{id}/derived.mp4``."""
     return f"evidence/{evidence_id}/derived.mp4"
+
+
+def committed_evidence_key(evidence_id: str, filename: str) -> str:
+    """Immutable object key after ``complete_evidence_upload``.
+
+    The presigned upload writes ``evidence/{id}/{filename}``. Completing
+    copies the validated bytes here so a later PUT to the original URL
+    cannot swap the object the player/transcode job reads.
+    """
+    return f"evidence/{evidence_id}/committed/{_sanitize_filename(filename)}"
+
+
+def is_derived_mp4_key(evidence_id: str, key: str) -> bool:
+    """True when ``key`` is exactly this row's derived MP4 object."""
+    return key == derived_mp4_key(evidence_id)
 
 
 @dataclass(frozen=True)
@@ -279,9 +295,31 @@ class AgentWorkbenchStorage:
         ttl_seconds: int,
         *,
         content_type: str,
+        max_bytes: int | None = None,
     ) -> str:
         """Mint a short-lived PUT URL for ``create_evidence_upload``."""
-        return await self._s3.presign_put(key, expires_in=ttl_seconds, content_type=content_type)
+        return await self._s3.presign_put(
+            key,
+            expires_in=ttl_seconds,
+            content_type=content_type,
+            max_bytes=max_bytes,
+        )
+
+    async def presign_post(
+        self,
+        key: str,
+        ttl_seconds: int,
+        *,
+        content_type: str,
+        max_bytes: int,
+    ) -> dict[str, Any]:
+        """Mint a POST policy with ``content-length-range`` (R2 fill cap)."""
+        return await self._s3.presign_post(
+            key,
+            expires_in=ttl_seconds,
+            content_type=content_type,
+            max_bytes=max_bytes,
+        )
 
     async def head(self, key: str) -> ObjectHead:
         """HEAD an object so ``complete_evidence_upload`` can enforce the cap."""
@@ -374,5 +412,7 @@ __all__ = [
     "UploadOutcome",
     "build_evidence_key",
     "build_storage_from_settings",
+    "committed_evidence_key",
     "derived_mp4_key",
+    "is_derived_mp4_key",
 ]

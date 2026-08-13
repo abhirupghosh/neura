@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from neura.agent_workbench.config import get_agent_workbench_settings
 from neura.agent_workbench.pool import (
     AgentWorkbenchNotConfiguredError,
 )
@@ -28,6 +29,7 @@ from neura.agent_workbench.pool import (
 from neura.agent_workbench.storage import (
     AgentWorkbenchStorage,
     build_storage_from_settings,
+    derived_mp4_key,
 )
 from neura.config import get_settings
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
@@ -43,6 +45,15 @@ evidence_router = APIRouter(
 )
 
 _RANGE_RE = re.compile(r"bytes\s*=\s*(\d*)-(\d*)\s*$", re.IGNORECASE)
+_INLINE_MEDIA_TYPES = frozenset(
+    {
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "video/webm",
+        "video/mp4",
+    }
+)
 
 
 class EvidenceDetailResponse(BaseModel):
@@ -89,14 +100,21 @@ def _transcode_block(row: Evidence) -> dict[str, Any] | None:
 def _playback_target(row: Evidence) -> tuple[str, str]:
     """Return (r2_key, content_type) for the player stream.
 
-    When ffmpeg has produced a derived MP4 (PR 2), serve that. Native
-    MP4 uploads seed ``transcode.status=ready`` without ``mp4_r2_key``
-    and play from the original object.
+    Derived MP4 is served only when ffmpeg wrote ``evidence/{id}/derived.mp4``.
+    Client-supplied ``metadata.transcode.mp4_r2_key`` is ignored. Native MP4
+    uploads seed ``transcode.status=ready`` without ``mp4_r2_key`` and play
+    from the original object.
     """
     transcode = _transcode_block(row) or {}
     mp4_key = transcode.get("mp4_r2_key")
-    if transcode.get("status") == "ready" and mp4_key:
-        return str(mp4_key), "video/mp4"
+    declared = (row.content_type or "").split(";", 1)[0].strip().lower()
+    if (
+        transcode.get("status") == "ready"
+        and isinstance(mp4_key, str)
+        and mp4_key == derived_mp4_key(row.id)
+        and declared == "video/webm"
+    ):
+        return mp4_key, "video/mp4"
     return row.r2_key, row.content_type
 
 
@@ -121,9 +139,54 @@ def _parse_range_header(
     return ("span", start, end, None)
 
 
-def _content_disposition(filename: str) -> str:
+def _content_disposition(filename: str, *, inline: bool) -> str:
     safe = filename.replace("\\", "_").replace('"', "_")
-    return f'inline; filename="{safe}"'
+    disposition = "inline" if inline else "attachment"
+    return f'{disposition}; filename="{safe}"'
+
+
+def _response_content_type(playback_type: str) -> tuple[str, bool]:
+    """Return (content_type, inline) for the media response.
+
+    Only the five renderable types are served inline. HTML/SVG/other
+    caller-controlled types become ``application/octet-stream`` attachments
+    so the dashboard origin cannot execute stored XSS.
+    """
+    ctype = (playback_type or "").split(";", 1)[0].strip().lower()
+    if ctype == "image/jpg":
+        ctype = "image/jpeg"
+    if ctype in _INLINE_MEDIA_TYPES:
+        return ctype, True
+    return "application/octet-stream", False
+
+
+def _media_cache_control(row: Evidence) -> str:
+    """Do not cache a URL whose body flips from WebM to MP4 on transcode."""
+    transcode = _transcode_block(row) or {}
+    if transcode.get("status") == "pending":
+        return "private, no-store"
+    return "private, max-age=3600"
+
+
+def _media_headers(
+    *,
+    row: Evidence,
+    playback_type: str,
+    content_length: int,
+    extra: dict[str, str] | None = None,
+) -> dict[str, str]:
+    content_type, inline = _response_content_type(playback_type)
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Length": str(content_length),
+        "Content-Disposition": _content_disposition(row.filename, inline=inline),
+        "Cache-Control": _media_cache_control(row),
+        "X-Content-Type-Options": "nosniff",
+        "Content-Type": content_type,
+    }
+    if extra:
+        headers.update(extra)
+    return headers
 
 
 async def _load_row(evidence_id: str) -> Evidence:
@@ -138,21 +201,36 @@ async def _load_row(evidence_id: str) -> Evidence:
 @evidence_router.get("/{evidence_id}/media")
 async def get_evidence_media(evidence_id: str, request: Request) -> Response:
     row = await _load_row(evidence_id)
-    key, content_type = _playback_target(row)
+    if row.status != "ready":
+        raise HTTPException(status_code=409, detail="Evidence is not ready")
+    key, playback_type = _playback_target(row)
     storage = _storage()
+    max_bytes = get_agent_workbench_settings().max_presign_bytes
+    try:
+        head = await storage.head(key)
+    except Exception as exc:  # noqa: BLE001 -- map storage failures
+        log.warning(
+            "api.evidence.media_head_failed",
+            evidence_id=row.id,
+            r2_key=key,
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
+        raise HTTPException(status_code=502, detail="Failed to read evidence bytes") from exc
+    if head.size_bytes > max_bytes:
+        raise HTTPException(status_code=413, detail="Evidence exceeds playback size cap")
+
     parsed = _parse_range_header(request.headers.get("range"))
     try:
         if parsed is None:
             data = await storage.download(key)
+            safe_type, _inline = _response_content_type(playback_type)
             return Response(
                 content=data,
-                media_type=content_type,
-                headers={
-                    "Accept-Ranges": "bytes",
-                    "Content-Length": str(len(data)),
-                    "Content-Disposition": _content_disposition(row.filename),
-                    "Cache-Control": "private, max-age=3600",
-                },
+                media_type=safe_type,
+                headers=_media_headers(
+                    row=row, playback_type=playback_type, content_length=len(data)
+                ),
             )
         kind, start, end, suffix = parsed
         if kind == "suffix":
@@ -169,17 +247,17 @@ async def get_evidence_media(evidence_id: str, request: Request) -> Response:
         )
         raise HTTPException(status_code=502, detail="Failed to read evidence bytes") from exc
 
+    safe_type, _inline = _response_content_type(playback_type)
     return Response(
         content=ranged.data,
         status_code=206,
-        media_type=content_type,
-        headers={
-            "Accept-Ranges": "bytes",
-            "Content-Length": str(len(ranged.data)),
-            "Content-Range": (f"bytes {ranged.start}-{ranged.end}/{ranged.total_size}"),
-            "Content-Disposition": _content_disposition(row.filename),
-            "Cache-Control": "private, max-age=3600",
-        },
+        media_type=safe_type,
+        headers=_media_headers(
+            row=row,
+            playback_type=playback_type,
+            content_length=len(ranged.data),
+            extra={"Content-Range": f"bytes {ranged.start}-{ranged.end}/{ranged.total_size}"},
+        ),
     )
 
 

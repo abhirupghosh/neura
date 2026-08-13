@@ -97,7 +97,9 @@ describe("EvidencePlayerPage", () => {
     const video = container.querySelector("video");
     expect(video).toBeTruthy();
     expect(video?.getAttribute("controls")).not.toBeNull();
-    expect(video?.getAttribute("src")).toBe(`/api/proxy/evidence/${EVIDENCE_ID}/media`);
+    expect(video?.getAttribute("src")).toBe(
+      `/api/proxy/evidence/${EVIDENCE_ID}/media?v=pending`,
+    );
     expect(container.innerHTML).not.toContain(R2_URL);
     expect(container.textContent).toContain("Checkout flow");
     expect(container.textContent).toContain("clip.webm");

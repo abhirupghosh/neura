@@ -311,6 +311,8 @@ describe("frontend proxy evidence media streaming", () => {
               "content-range": `bytes 0-5/64`,
               "accept-ranges": "bytes",
               "cache-control": "private, max-age=3600",
+              "x-content-type-options": "nosniff",
+              "content-disposition": 'inline; filename="clip.mp4"',
               ...init?.extra,
             },
           }),
@@ -340,6 +342,8 @@ describe("frontend proxy evidence media streaming", () => {
     expect(response.headers.get("content-range")).toBe("bytes 0-5/64");
     expect(response.headers.get("accept-ranges")).toBe("bytes");
     expect(response.headers.get("cache-control")).toBe("private, max-age=3600");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("content-disposition")).toBe('inline; filename="clip.mp4"');
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(BINARY);
   });
 

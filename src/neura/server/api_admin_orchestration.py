@@ -1507,7 +1507,7 @@ def _workbench_test_media(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "status": row.get("kind"),
                 "caption": row.get("description") or row.get("filename"),
                 "media_url": _workbench_evidence_url(row),
-                "content_type": row.get("content_type"),
+                "content_type": _workbench_playback_content_type(row),
                 "media_kind": media_kind,
                 "greptile_score": None,
                 "sources": [_workbench_evidence_source(row)],
@@ -1516,14 +1516,41 @@ def _workbench_test_media(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return items
 
 
+def _workbench_transcode_status(row: dict[str, Any]) -> str | None:
+    metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    transcode = metadata.get("transcode") if isinstance(metadata.get("transcode"), dict) else {}
+    status = transcode.get("status")
+    return str(status) if isinstance(status, str) and status else None
+
+
+def _workbench_playback_content_type(row: dict[str, Any]) -> str | None:
+    """Content-Type the player should advertise.
+
+    After WebM→MP4 transcode the stored row stays ``video/webm`` but
+    ``GET /api/evidence/{id}/media`` serves ``video/mp4``. Companion must
+    not tell Safari the source is still WebM.
+    """
+    if _workbench_transcode_status(row) == "ready" and _workbench_evidence_media_kind(row) == (
+        "video"
+    ):
+        return "video/mp4"
+    raw = row.get("content_type")
+    return str(raw) if raw else None
+
+
 def _workbench_evidence_url(row: dict[str, Any]) -> str | None:
     display_url = row.get("display_url")
-    if display_url:
-        return str(display_url)
-    public_url = row.get("public_url")
-    if public_url:
-        return str(public_url)
-    return None
+    url = str(display_url) if display_url else None
+    if url is None:
+        public_url = row.get("public_url")
+        url = str(public_url) if public_url else None
+    if url is None:
+        return None
+    status = _workbench_transcode_status(row)
+    if status:
+        sep = "&" if "?" in url else "?"
+        return f"{url}{sep}v={status}"
+    return url
 
 
 def _pr_readiness(pr_data: dict[str, Any]) -> dict[str, Any]:

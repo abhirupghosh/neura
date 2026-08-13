@@ -226,3 +226,46 @@ class TestEvidenceRepo:
         empty, empty_total = await repo.list(repo="owner/repo", pr_number=99)
         assert empty_total == 0
         assert empty == []
+
+    async def test_list_defaults_to_ready(self, pg_pool: asyncpg.Pool) -> None:
+        repo = EvidenceRepo(pg_pool)
+        ready = await _insert(repo, _input(filename="ready.png"))
+        pending = await repo.insert(
+            _input(filename="pending.webm", content_type="video/webm", status="pending"),
+            r2_key=f"evidence/{new_evidence_id()}/pending.webm",
+            public_url=None,
+            size_bytes=0,
+            checksum_sha256="0" * 64,
+            created_by="agent@abhirupghosh.com",
+            status="pending",
+        )
+        page, total = await repo.list(agent_id="claude-test")
+        assert total == 1
+        assert page[0].id == ready.id
+        all_rows, all_total = await repo.list(agent_id="claude-test", status=None)
+        assert all_total == 2
+        assert {row.id for row in all_rows} == {ready.id, pending.id}
+
+    async def test_mark_ready_only_updates_pending(self, pg_pool: asyncpg.Pool) -> None:
+        repo = EvidenceRepo(pg_pool)
+        ready = await _insert(repo, _input(filename="already.png"))
+        assert await repo.mark_ready(ready.id, size_bytes=1, checksum_sha256="b" * 64) is None
+        pending = await repo.insert(
+            _input(filename="next.webm", content_type="video/webm", status="pending"),
+            r2_key=f"evidence/{new_evidence_id()}/next.webm",
+            public_url=None,
+            size_bytes=0,
+            checksum_sha256="0" * 64,
+            created_by="agent@abhirupghosh.com",
+            status="pending",
+        )
+        updated = await repo.mark_ready(
+            pending.id,
+            size_bytes=9,
+            checksum_sha256="c" * 64,
+            r2_key=f"evidence/{pending.id}/committed/next.webm",
+        )
+        assert updated is not None
+        assert updated.status == "ready"
+        assert updated.size_bytes == 9
+        assert updated.r2_key.endswith("/committed/next.webm")

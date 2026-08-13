@@ -171,6 +171,7 @@ class EvidenceRepo:
         branch: str | None = None,
         agent_id: str | None = None,
         kind: EvidenceKind | str | None = None,
+        status: EvidenceStatus | str | None = "ready",
         limit: int = 25,
         offset: int = 0,
     ) -> tuple[list[Evidence], int]:
@@ -180,6 +181,10 @@ class EvidenceRepo:
         ``branch``) use ``EXISTS`` so an evidence row with multiple
         attachments is not duplicated. Unscoped lists (typically
         ``agent_id`` only) read ``evidence`` directly.
+
+        ``status`` defaults to ``ready`` so pending/failed uploads are
+        not attached, listed, or published as player URLs. Pass
+        ``status=None`` to include every row.
         """
         clauses: list[str] = []
         params: list[Any] = []
@@ -190,6 +195,9 @@ class EvidenceRepo:
         if kind is not None:
             params.append(kind)
             clauses.append(f"e.kind = ${len(params)}")
+        if status is not None:
+            params.append(status)
+            clauses.append(f"e.status = ${len(params)}")
 
         link_clauses: list[str] = ["l.evidence_id = e.id"]
         if repo is not None:
@@ -325,19 +333,48 @@ class EvidenceRepo:
         size_bytes: int,
         checksum_sha256: str,
         content_type: str | None = None,
+        r2_key: str | None = None,
     ) -> Evidence | None:
-        """Flip ``pending`` → ``ready`` after a successful presigned PUT."""
+        """Flip ``pending`` → ``ready`` after a successful presigned upload.
+
+        Only a ``pending`` row is updated. ``r2_key`` is the committed
+        object (the original presigned key is no longer read).
+        """
         sql = f"""
             UPDATE agent_workbench.evidence
                SET status = 'ready',
                    size_bytes = $2,
                    checksum_sha256 = $3,
-                   content_type = COALESCE($4, content_type)
+                   content_type = COALESCE($4, content_type),
+                   r2_key = COALESCE($5, r2_key)
              WHERE id = $1::uuid
+               AND status = 'pending'
          RETURNING {_EVIDENCE_COLS}
         """
         async with self._pool.acquire() as conn:
-            row = await conn.fetchrow(sql, evidence_id, size_bytes, checksum_sha256, content_type)
+            row = await conn.fetchrow(
+                sql, evidence_id, size_bytes, checksum_sha256, content_type, r2_key
+            )
+        return _row_to_evidence(row) if row is not None else None
+
+    async def mark_failed(
+        self,
+        evidence_id: str,
+        *,
+        error: str,
+    ) -> Evidence | None:
+        """Flip ``pending`` → ``failed`` and drop rejected bytes from play."""
+        sql = f"""
+            UPDATE agent_workbench.evidence
+               SET status = 'failed',
+                   metadata = metadata || $2::jsonb
+             WHERE id = $1::uuid
+               AND status = 'pending'
+         RETURNING {_EVIDENCE_COLS}
+        """
+        patch = {"complete_error": error[:200]}
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(sql, evidence_id, patch)
         return _row_to_evidence(row) if row is not None else None
 
     async def detach_link(
@@ -376,11 +413,13 @@ class EvidenceRepo:
     async def list_ids_for_branch(self, *, repo: str, branch: str) -> list[str]:
         """Evidence ids attached to a ``github_branch`` target."""
         sql = """
-            SELECT evidence_id
-              FROM agent_workbench.evidence_link
-             WHERE kind = 'github_branch'
-               AND repo = $1
-               AND branch = $2
+            SELECT l.evidence_id
+              FROM agent_workbench.evidence_link l
+              JOIN agent_workbench.evidence e ON e.id = l.evidence_id
+             WHERE l.kind = 'github_branch'
+               AND l.repo = $1
+               AND l.branch = $2
+               AND e.status = 'ready'
         """
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(sql, repo, branch)

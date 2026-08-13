@@ -436,3 +436,92 @@ async def test_branch_only_does_not_enqueue_comment(monkeypatch: pytest.MonkeyPa
     assert called[0][0] == ("process_evidence_github_comment",)
     assert called[0][1]["target_kind"] == "github_pr"
     assert called[0][1]["number"] == 9
+    assert called[0][1]["job_id"] == "evidence_github_comment:acme/widgets:github_pr:9"
+
+
+@pytest.mark.asyncio
+async def test_store_comment_error_does_not_write_empty_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    upserts: list[dict[str, object]] = []
+
+    async def _get(*_a: object, **_k: object) -> None:
+        return None
+
+    async def _upsert(*_a: object, **kwargs: object) -> None:
+        upserts.append(kwargs)
+
+    monkeypatch.setattr(gec, "_get_comment_row", _get)
+    monkeypatch.setattr(gec, "_upsert_comment_row", _upsert)
+    await gec._store_comment_error(
+        object(), repo="acme/widgets", target_kind="github_pr", number=3, error="boom"
+    )
+    assert upserts[0]["github_comment_id"] is None
+    assert upserts[0]["last_error"] == "boom"
+
+
+@pytest.mark.asyncio
+async def test_marker_search_truncated_does_not_create(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Client:
+        async def get_issue_comments(self, *_a: object, **_k: object) -> SimpleNamespace:
+            return SimpleNamespace(items=[{"id": 1, "body": "unrelated"}], has_more=True)
+
+        async def post_issue_comment(self, *_a: object, **_k: object) -> dict[str, object]:
+            raise AssertionError("truncated marker search must not POST")
+
+        async def update_issue_comment(self, *_a: object, **_k: object) -> dict[str, object]:
+            raise AssertionError("truncated marker search must not PATCH")
+
+    class _Repo:
+        async def list(self, **_kwargs: object) -> tuple[list[object], int]:
+            return [], 0
+
+    stored: list[str] = []
+
+    async def _pool() -> object:
+        return object()
+
+    async def _get_row(*_a: object, **_k: object) -> None:
+        return None
+
+    async def _err(*_a: object, **kwargs: object) -> None:
+        stored.append(str(kwargs.get("error")))
+
+    monkeypatch.setattr(gec, "get_pool", _pool)
+    monkeypatch.setattr(gec, "EvidenceRepo", lambda _p: _Repo())
+    monkeypatch.setattr(gec, "_get_comment_row", _get_row)
+    monkeypatch.setattr(gec, "_store_comment_error", _err)
+
+    result = await gec.refresh_sticky_comment(
+        repo="acme/widgets",
+        target_kind="github_pr",
+        number=3,
+        client=_Client(),  # type: ignore[arg-type]
+    )
+    assert result["status"] == "failed"
+    assert stored == ["marker_search_truncated"]
+
+
+@pytest.mark.asyncio
+async def test_enqueue_retry_stores_error_when_redis_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Queue:
+        async def enqueue_job(self, *_a: object, **_k: object) -> None:
+            raise RuntimeError("redis down")
+
+    stored: list[str] = []
+
+    async def _pool() -> object:
+        return object()
+
+    async def _err(*_a: object, **kwargs: object) -> None:
+        stored.append(str(kwargs.get("error")))
+
+    monkeypatch.setattr("neura.queue.manager.QueueManager", lambda: _Queue())
+    monkeypatch.setattr(gec, "get_pool", _pool)
+    monkeypatch.setattr(gec, "_store_comment_error", _err)
+    await gec._enqueue_comment_retry(repo="acme/widgets", target_kind="github_pr", number=3)
+    assert stored and stored[0].startswith("enqueue_failed:")

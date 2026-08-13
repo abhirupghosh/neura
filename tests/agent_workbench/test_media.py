@@ -121,6 +121,22 @@ class TestRenderableMetadata:
         )
         assert meta == {"n": 1}
 
+    def test_client_transcode_key_is_stripped(self) -> None:
+        meta = renderable_media_metadata(
+            filename="shot.png",
+            content_type="image/png",
+            kind="screenshot",
+            metadata={"transcode": {"status": "ready", "mp4_r2_key": "agents/stolen"}},
+        )
+        assert "transcode" not in meta
+        log_meta = renderable_media_metadata(
+            filename="trace.log",
+            content_type="text/plain",
+            kind="log",
+            metadata={"transcode": {"status": "ready", "mp4_r2_key": "agents/stolen"}},
+        )
+        assert "transcode" not in log_meta
+
 
 class TestValidateRenderableBytes:
     @pytest.mark.parametrize(

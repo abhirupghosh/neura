@@ -3,7 +3,10 @@ import { describe, expect, it } from "vitest";
 import { evidenceAnchorId } from "@/lib/api/evidence";
 import type { PrCompanionTestMedia } from "@/lib/types";
 
-import { resolveTestMediaKind } from "../resolve-test-media-kind";
+import {
+  companionVideoSourceType,
+  resolveTestMediaKind,
+} from "../resolve-test-media-kind";
 
 function item(overrides: Partial<PrCompanionTestMedia> = {}): PrCompanionTestMedia {
   return {
@@ -55,6 +58,18 @@ describe("resolveTestMediaKind", () => {
     expect(
       resolveTestMediaKind(item({ media_kind: "image", content_type: "video/mp4" })),
     ).toBe("image");
+  });
+});
+
+describe("companionVideoSourceType", () => {
+  it("omits type for webm so Safari can play a transcoded MP4 body", () => {
+    expect(companionVideoSourceType("video/webm")).toBeUndefined();
+    expect(companionVideoSourceType("video/webm;codecs=vp9")).toBeUndefined();
+    expect(companionVideoSourceType(null)).toBeUndefined();
+  });
+
+  it("advertises video/mp4 once the row already says MP4", () => {
+    expect(companionVideoSourceType("video/mp4")).toBe("video/mp4");
   });
 });
 

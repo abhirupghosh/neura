@@ -82,6 +82,9 @@ def renderable_media_metadata(
     the original is already playable. Non-video omits ``transcode``.
     """
     enriched = dict(metadata or {})
+    # Callers may plant metadata.transcode.mp4_r2_key. Never persist it —
+    # playback only trusts a server-written derived key for this evidence id.
+    enriched.pop("transcode", None)
     normalized = normalize_evidence_content_type(content_type, filename)
     media = _RENDERABLE_BY_CONTENT_TYPE.get(normalized)
     if media is None:

@@ -120,7 +120,14 @@ function buildMediaResponseHeaders(
   if (contentType) {
     headers.set("Content-Type", contentType);
   }
-  for (const name of ["Content-Length", "Content-Range", "Accept-Ranges", "Cache-Control"] as const) {
+  for (const name of [
+    "Content-Length",
+    "Content-Range",
+    "Accept-Ranges",
+    "Cache-Control",
+    "Content-Disposition",
+    "X-Content-Type-Options",
+  ] as const) {
     const value = backendRes.headers.get(name);
     if (value) {
       headers.set(name, value);

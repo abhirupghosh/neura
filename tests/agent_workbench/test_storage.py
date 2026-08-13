@@ -22,6 +22,9 @@ from neura.agent_workbench.storage import (
     _build_key,
     _sanitize_filename,
     build_storage_from_settings,
+    committed_evidence_key,
+    derived_mp4_key,
+    is_derived_mp4_key,
     is_private_r2_api_url,
 )
 from neura.server.mcp_auth import MCPToolError
@@ -89,6 +92,17 @@ class TestBuildKey:
         assert len(uid) == 12
         int(uid, 16)  # raises if non-hex
         assert filename == "login.png"
+
+
+class TestEvidenceKeys:
+    def test_committed_and_derived_keys(self) -> None:
+        eid = "11111111-1111-1111-1111-111111111111"
+        assert committed_evidence_key(eid, "clip.webm") == (
+            f"evidence/{eid}/committed/clip.webm"
+        )
+        assert derived_mp4_key(eid) == f"evidence/{eid}/derived.mp4"
+        assert is_derived_mp4_key(eid, derived_mp4_key(eid))
+        assert not is_derived_mp4_key(eid, "agents/other/derived.mp4")
 
     def test_unique_per_call(self) -> None:
         k1 = _build_key(repo="a/b", pr_number=1, agent_id="a", kind="log", filename="x.png")

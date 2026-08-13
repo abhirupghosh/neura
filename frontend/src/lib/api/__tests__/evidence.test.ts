@@ -33,6 +33,7 @@ describe("evidence paths", () => {
     const id = "11111111-1111-1111-1111-111111111111";
     expect(evidencePath(id)).toBe(`/api/proxy/evidence/${id}`);
     expect(evidenceMediaPath(id)).toBe(`/api/proxy/evidence/${id}/media`);
+    expect(evidenceMediaPath(id, "ready")).toBe(`/api/proxy/evidence/${id}/media?v=ready`);
     expect(evidenceMediaPath(id)).not.toMatch(/r2|cloudflare|amazonaws/i);
   });
 

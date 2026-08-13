@@ -12,6 +12,7 @@ evidence repos are reused unchanged.
 from __future__ import annotations
 
 import base64
+import hashlib
 from typing import Any
 
 import pytest
@@ -415,15 +416,21 @@ class TestEvidence:
         )
         assert "error" not in created, created
         assert created["status"] == "pending"
-        assert created["upload_url"].startswith("https://r2.test/put/")
+        assert created["upload_url"].startswith("https://r2.test/post/")
+        assert created["upload_method"] == "POST"
+        assert created["upload_fields"]["key"] == created["r2_key"]
         assert created["max_bytes"] == 100 * 1024 * 1024
         key = created["r2_key"]
-        patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
+        payload = _WEBM_EBML_SIGNATURE + b"\x00" * 64
+        patched_storage.objects[key] = payload
         patched_storage.content_types[key] = "video/webm"
         done = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
         assert "error" not in done, done
         assert done["status"] == "ready"
-        assert done["size_bytes"] == len(patched_storage.objects[key])
+        assert done["size_bytes"] == len(payload)
+        assert done["checksum_sha256"] == hashlib.sha256(payload).hexdigest()
+        assert done["r2_key"].endswith("/committed/big.webm")
+        assert key not in patched_storage.objects
         assert done["player_url"].endswith(f"/evidence/{created['id']}")
 
     async def test_complete_missing_object(
@@ -463,6 +470,72 @@ class TestEvidence:
         patched_storage.content_types[key] = "video/webm"
         result = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
         _assert_error(result, category="client", code="payload_too_large")
+        assert key not in patched_storage.objects
+        row = await get_tool_fn(mcp, "get_evidence")(evidence_id=created["id"])
+        assert row["status"] == "failed"
+
+    async def test_complete_rejects_invalid_magic(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+    ) -> None:
+        created = await get_tool_fn(mcp, "create_evidence_upload")(
+            agent_id="codex",
+            kind="video",
+            filename="bad.webm",
+            content_type="video/webm",
+        )
+        key = created["r2_key"]
+        patched_storage.objects[key] = b"not-a-webm" + b"\x00" * 16
+        patched_storage.content_types[key] = "video/webm"
+        result = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
+        _assert_error(result, category="client", code="invalid_media")
+        assert key not in patched_storage.objects
+        row = await get_tool_fn(mcp, "get_evidence")(evidence_id=created["id"])
+        assert row["status"] == "failed"
+
+    async def test_complete_rejects_second_call(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+    ) -> None:
+        created = await get_tool_fn(mcp, "create_evidence_upload")(
+            agent_id="codex",
+            kind="video",
+            filename="once.webm",
+            content_type="video/webm",
+        )
+        key = created["r2_key"]
+        patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
+        patched_storage.content_types[key] = "video/webm"
+        first = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
+        assert first["status"] == "ready"
+        second = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
+        _assert_error(second, category="client", code="invalid_input")
+
+    async def test_create_ignores_client_transcode_key(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+    ) -> None:
+        created = await get_tool_fn(mcp, "create_evidence_upload")(
+            agent_id="codex",
+            kind="log",
+            filename="trace.log",
+            content_type="text/plain",
+            metadata={"transcode": {"status": "ready", "mp4_r2_key": "agents/stolen"}},
+        )
+        assert "error" not in created, created
+        assert "transcode" not in created["metadata"]
+        key = created["r2_key"]
+        patched_storage.objects[key] = b"log-bytes"
+        patched_storage.content_types[key] = "text/plain"
+        done = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
+        assert done["status"] == "ready"
+        assert done["metadata"].get("transcode") is None
 
     async def test_attach_and_detach_branch(
         self,
@@ -502,6 +575,50 @@ class TestEvidence:
             branch="feat/video",
         )
         assert listed_after["total"] == 0
+
+    async def test_attach_rejects_pending(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+    ) -> None:
+        created = await get_tool_fn(mcp, "create_evidence_upload")(
+            agent_id="codex",
+            kind="video",
+            filename="pending.webm",
+            content_type="video/webm",
+        )
+        result = await get_tool_fn(mcp, "attach_evidence")(
+            evidence_id=created["id"],
+            kind="github_pr",
+            repo="abhirupghosh/neura",
+            pr_number=12,
+        )
+        _assert_error(result, category="client", code="invalid_input")
+
+    async def test_attach_rejects_foreign_owner(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+    ) -> None:
+        up = await get_tool_fn(mcp, "upload_evidence")(
+            agent_id="codex",
+            kind="video",
+            filename="owned.webm",
+            content_base64=_webm_b64(64),
+            content_type="video/webm",
+        )
+        from neura.server import mcp_auth
+
+        user_scope[mcp_auth.SCOPE_KEY_AUTH]["email"] = "other@abhirupghosh.com"
+        result = await get_tool_fn(mcp, "attach_evidence")(
+            evidence_id=up["id"],
+            kind="github_branch",
+            repo="abhirupghosh/neura",
+            branch="feat/x",
+        )
+        _assert_error(result, category="client", code="forbidden")
 
 
 # ===========================================================================

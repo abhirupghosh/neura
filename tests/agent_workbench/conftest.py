@@ -226,6 +226,53 @@ class FakeS3Storage:
         self.delete_calls.append(storage_key)
         if self.delete_should_raise:
             raise RuntimeError("simulated R2 delete failure")
+        self.objects.pop(storage_key, None)
+        self.content_types.pop(storage_key, None)
+
+    async def download(self, storage_key: str) -> bytes:
+        if storage_key not in self.objects:
+            raise FileNotFoundError(storage_key)
+        return self.objects[storage_key]
+
+    async def get_range(
+        self,
+        storage_key: str,
+        start: int | None = None,
+        end: int | None = None,
+        *,
+        suffix: int | None = None,
+    ) -> Any:
+        from neura.storage.s3 import RangedObject
+
+        data = await self.download(storage_key)
+        if suffix is not None:
+            sliced = data[-suffix:] if suffix else b""
+            start_i = len(data) - len(sliced)
+            end_i = len(data) - 1 if data else 0
+        else:
+            start_i = start or 0
+            end_i = end if end is not None else len(data) - 1
+            sliced = data[start_i : end_i + 1]
+        return RangedObject(
+            data=sliced,
+            content_type=self.content_types.get(storage_key, "application/octet-stream"),
+            start=start_i,
+            end=end_i,
+            total_size=len(data),
+        )
+
+    async def presign_post(
+        self,
+        storage_key: str,
+        expires_in: int = 600,
+        *,
+        content_type: str = "application/octet-stream",
+        max_bytes: int,
+    ) -> dict[str, Any]:
+        return {
+            "url": f"https://r2.test/post/{storage_key}?ttl={expires_in}&max={max_bytes}",
+            "fields": {"key": storage_key, "Content-Type": content_type},
+        }
 
     async def presign_get(self, storage_key: str, expires_in: int = 3600) -> str:
         self.presign_calls.append((storage_key, expires_in))
@@ -239,7 +286,9 @@ class FakeS3Storage:
         expires_in: int = 600,
         *,
         content_type: str = "application/octet-stream",
+        max_bytes: int | None = None,
     ) -> str:
+        del max_bytes
         self.presign_put_calls.append((storage_key, expires_in, content_type))
         if self.presign_should_raise:
             raise RuntimeError("simulated presign failure")
@@ -256,7 +305,7 @@ class FakeS3Storage:
             storage_key=storage_key,
             size_bytes=len(data),
             content_type=self.content_types.get(storage_key, "application/octet-stream"),
-            etag=hashlib.sha256(data).hexdigest(),
+            etag=hashlib.md5(data, usedforsecurity=False).hexdigest(),
         )
 
 
