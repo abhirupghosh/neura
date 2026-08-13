@@ -181,6 +181,10 @@ class FakeS3Storage:
         self.upload_calls: list[dict[str, Any]] = []
         self.delete_calls: list[str] = []
         self.presign_calls: list[tuple[str, int]] = []
+        self.presign_put_calls: list[tuple[str, int, str]] = []
+        self.head_calls: list[str] = []
+        self.objects: dict[str, bytes] = {}
+        self.content_types: dict[str, str] = {}
 
     @property
     def bucket(self) -> str:
@@ -204,6 +208,8 @@ class FakeS3Storage:
         )
         if self.upload_should_raise:
             raise RuntimeError("simulated R2 outage")
+        self.objects[storage_key] = data
+        self.content_types[storage_key] = content_type
         return StoredObject(
             storage_key=storage_key,
             size_bytes=len(data),
@@ -226,6 +232,32 @@ class FakeS3Storage:
         if self.presign_should_raise:
             raise RuntimeError("simulated presign failure")
         return f"https://r2.test/presigned/{storage_key}?ttl={expires_in}"
+
+    async def presign_put(
+        self,
+        storage_key: str,
+        expires_in: int = 600,
+        *,
+        content_type: str = "application/octet-stream",
+    ) -> str:
+        self.presign_put_calls.append((storage_key, expires_in, content_type))
+        if self.presign_should_raise:
+            raise RuntimeError("simulated presign failure")
+        return f"https://r2.test/put/{storage_key}?ttl={expires_in}"
+
+    async def head(self, storage_key: str) -> Any:
+        from neura.storage.s3 import ObjectHead
+
+        self.head_calls.append(storage_key)
+        if storage_key not in self.objects:
+            raise FileNotFoundError(storage_key)
+        data = self.objects[storage_key]
+        return ObjectHead(
+            storage_key=storage_key,
+            size_bytes=len(data),
+            content_type=self.content_types.get(storage_key, "application/octet-stream"),
+            etag=hashlib.sha256(data).hexdigest(),
+        )
 
 
 @pytest.fixture()

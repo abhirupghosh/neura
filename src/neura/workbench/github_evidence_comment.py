@@ -113,18 +113,27 @@ async def refresh_sticky_comment(
         return {"status": "skipped", "reason": "github_app_not_installed"}
 
     existing = await _get_comment_row(pool, repo=repo, target_kind=target_kind, number=number)
+    comment_id = _parse_comment_id(existing.get("github_comment_id") if existing else None)
     try:
-        if existing and existing.get("github_comment_id"):
+        if comment_id is None:
+            found = await _find_comment_by_marker(
+                client,
+                owner=owner,
+                name=name,
+                number=number,
+                marker=evidence_comment_marker(repo=repo, target_kind=target_kind, number=number),
+            )
+            if found is not None:
+                comment_id = _parse_comment_id(found.get("id"))
+        if comment_id is not None:
             try:
-                updated = await client.update_issue_comment(
-                    owner, name, int(existing["github_comment_id"]), body
-                )
+                updated = await client.update_issue_comment(owner, name, comment_id, body)
                 await _upsert_comment_row(
                     pool,
                     repo=repo,
                     target_kind=target_kind,
                     number=number,
-                    github_comment_id=str(updated.get("id") or existing["github_comment_id"]),
+                    github_comment_id=str(updated.get("id") or comment_id),
                     html_url=updated.get("html_url"),
                     last_error=None,
                 )
@@ -176,7 +185,9 @@ async def bind_branch_to_pr(*, repo: str, branch: str, pr_number: int) -> dict[s
             evidence_id, kind="github_pr", repo=repo, pr_number=pr_number
         )
     if ids:
-        await refresh_sticky_comment(repo=repo, target_kind="github_pr", number=pr_number)
+        result = await refresh_sticky_comment(repo=repo, target_kind="github_pr", number=pr_number)
+        if result.get("status") == "failed":
+            await _enqueue_comment_retry(repo=repo, target_kind="github_pr", number=pr_number)
     return {"status": "ok", "bound": len(ids)}
 
 
@@ -215,9 +226,18 @@ async def process_evidence_github_comment(
     target_kind: str,
     number: int,
 ) -> dict[str, Any]:
-    """arq retry job for a failed sticky-comment refresh."""
+    """arq retry job for a failed sticky-comment refresh.
+
+    Persist ``last_error`` via :func:`refresh_sticky_comment` (fail-open
+    for MCP/webhook callers) then raise so arq retries transient GitHub
+    failures. Permanent skips (no GitHub App, workbench unconfigured)
+    return without raising.
+    """
     del ctx
-    return await refresh_sticky_comment(repo=repo, target_kind=target_kind, number=number)
+    result = await refresh_sticky_comment(repo=repo, target_kind=target_kind, number=number)
+    if result.get("status") == "failed":
+        raise RuntimeError(str(result.get("error") or "github comment refresh failed"))
+    return result
 
 
 async def _get_comment_row(
@@ -284,6 +304,59 @@ async def _upsert_comment_row(
         await conn.execute(sql, repo, number, github_comment_id, html_url, last_error)
 
 
+def _parse_comment_id(value: object) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+async def _find_comment_by_marker(
+    client: GitHubClient,
+    *,
+    owner: str,
+    name: str,
+    number: int,
+    marker: str,
+) -> dict[str, Any] | None:
+    """Recover the sticky comment from the hidden HTML marker."""
+    page = await client.get_issue_comments(owner, name, number)
+    items = getattr(page, "items", page)
+    if not isinstance(items, list):
+        return None
+    for comment in items:
+        if not isinstance(comment, dict):
+            continue
+        if marker in str(comment.get("body") or ""):
+            return comment
+    return None
+
+
+async def _enqueue_comment_retry(*, repo: str, target_kind: str, number: int) -> None:
+    """Queue a retry; never fail the caller if Redis is down."""
+    try:
+        from neura.queue.manager import QueueManager
+
+        await QueueManager().enqueue_job(
+            "process_evidence_github_comment",
+            job_id=f"evidence_github_comment:{repo}:{target_kind}:{number}",
+            repo=repo,
+            target_kind=target_kind,
+            number=number,
+        )
+    except Exception as exc:  # noqa: BLE001 -- fail-open
+        logger.warning(
+            "evidence.github_comment.enqueue_retry_failed",
+            repo=repo,
+            target_kind=target_kind,
+            number=number,
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
+
+
 async def _store_comment_error(
     pool: Any,
     *,
@@ -292,13 +365,20 @@ async def _store_comment_error(
     number: int,
     error: str,
 ) -> None:
+    existing = await _get_comment_row(pool, repo=repo, target_kind=target_kind, number=number)
+    comment_id = ""
+    html_url: str | None = None
+    if existing is not None:
+        comment_id = str(existing.get("github_comment_id") or "")
+        raw_url = existing.get("html_url")
+        html_url = str(raw_url) if raw_url else None
     await _upsert_comment_row(
         pool,
         repo=repo,
         target_kind=target_kind,
         number=number,
-        github_comment_id="",
-        html_url=None,
+        github_comment_id=comment_id,
+        html_url=html_url,
         last_error=error,
     )
 

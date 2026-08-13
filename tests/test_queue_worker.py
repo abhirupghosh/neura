@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 from neura.config import Settings
 from neura.events.normalized import NormalizedEvent
+from neura.queue.jobs.evidence_transcode import process_evidence_transcode
 from neura.queue.worker import (
     MAX_RETRIES,
     WorkerSettings,
@@ -41,6 +42,7 @@ class TestWorkerSettings:
         assert process_webhook_event in WorkerSettings.functions
         assert process_ingest_events in WorkerSettings.functions
         assert process_source_refresh_requests in WorkerSettings.functions
+        assert process_evidence_transcode in WorkerSettings.functions
 
     def test_max_tries(self) -> None:
         assert WorkerSettings.max_tries == MAX_RETRIES

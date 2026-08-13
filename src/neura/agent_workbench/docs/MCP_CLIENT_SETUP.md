@@ -1,5 +1,10 @@
 # Neura Agent-Workbench MCP — Client Setup
 
+> **Unmounted.** `/mcp/pr-evidence` and `/mcp/agent-memory` are no
+> longer mounted. Use [`/mcp/agent-workbench`](https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup)
+> (`src/neura/workbench/docs/agent_workbench_setup.md`). This guide is
+> kept for the `register_*` helpers and tests.
+
 > **Read sections 1–3 (~4 KB) and you can ship a 90%-case task.** The
 > full tool reference at the bottom is reference, not required reading.
 

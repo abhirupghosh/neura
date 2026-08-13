@@ -416,6 +416,7 @@ class TestEvidence:
         assert "error" not in created, created
         assert created["status"] == "pending"
         assert created["upload_url"].startswith("https://r2.test/put/")
+        assert created["max_bytes"] == 100 * 1024 * 1024
         key = created["r2_key"]
         patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
         patched_storage.content_types[key] = "video/webm"
@@ -439,6 +440,29 @@ class TestEvidence:
         )
         result = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
         _assert_error(result, category="client", code="upload_incomplete")
+
+    async def test_complete_rejects_oversize(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from neura.agent_workbench.config import get_agent_workbench_settings
+
+        monkeypatch.setenv("AGENT_WORKBENCH_MAX_PRESIGN_BYTES", "32")
+        get_agent_workbench_settings.cache_clear()
+        created = await get_tool_fn(mcp, "create_evidence_upload")(
+            agent_id="codex",
+            kind="video",
+            filename="huge.webm",
+            content_type="video/webm",
+        )
+        key = created["r2_key"]
+        patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
+        patched_storage.content_types[key] = "video/webm"
+        result = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
+        _assert_error(result, category="client", code="payload_too_large")
 
     async def test_attach_and_detach_branch(
         self,

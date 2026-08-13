@@ -28,7 +28,7 @@ Mint a bearer:
 - **Writes:** a per-user Better-Auth token. The token's `user.id`
   becomes the `claimed_by_user_id` / `agent_id` / `created_by` stamp.
 
-## Tools (13)
+## Tools (17)
 
 ### Claim lifecycle
 
@@ -134,8 +134,9 @@ Mapping:
 | `agent-memory.delete_learning`            | (moved to CLI) | Use `uv run neura workbench delete-learning`. |
 
 The unified Postgres tables backing the new surface are
-`agent_workbench.learning` and `agent_workbench.link`. Existing data
-was migrated forward via Alembic revision `044_workbench_consolidation`.
-Both servers (legacy + new) coexist during the deprecation window;
-follow-up PR drops the legacy mounts + the four old tables once
-telemetry shows no live traffic.
+`agent_workbench.learning`, `agent_workbench.link`, and
+`agent_workbench.evidence`. Existing learning/link data was migrated
+forward via Alembic revision `044_workbench_consolidation`; evidence
+rows were backfilled from `pr_evidence` in `070_generic_evidence`.
+`pr_evidence` stays in the schema for the register helpers and a
+later cleanup. New writes go to `evidence`.

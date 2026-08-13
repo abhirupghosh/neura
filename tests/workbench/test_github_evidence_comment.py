@@ -183,3 +183,256 @@ async def test_bind_branch_attaches_pr(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result["bound"] == 2
     assert attached == [("e1", 88), ("e2", 88)]
     assert refreshed == [88]
+
+
+def _pr_event(
+    *,
+    action: str = "opened",
+    repo: str = "acme/widgets",
+    branch: str = "feat/x",
+    number: int = 12,
+    source: str = "github",
+    event_type: str = "pull_request",
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        source=source,
+        event_type=event_type,
+        payload={
+            "raw_event": {
+                "action": action,
+                "pull_request": {"number": number, "head": {"ref": branch}},
+                "repository": {"full_name": repo},
+            }
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_process_pr_opened_binds_branch(monkeypatch: pytest.MonkeyPatch) -> None:
+    called: list[dict[str, object]] = []
+
+    async def _bind(**kwargs: object) -> dict[str, object]:
+        called.append(kwargs)
+        return {"status": "ok", "bound": 1}
+
+    monkeypatch.setattr(gec, "bind_branch_to_pr", _bind)
+    result = await gec.process_pr_opened_evidence_bind(_pr_event())
+    assert result["bound"] == 1
+    assert called == [{"repo": "acme/widgets", "branch": "feat/x", "pr_number": 12}]
+
+
+@pytest.mark.asyncio
+async def test_process_pr_opened_skips_closed() -> None:
+    result = await gec.process_pr_opened_evidence_bind(_pr_event(action="closed"))
+    assert result == {"status": "skipped", "reason": "action"}
+
+
+@pytest.mark.asyncio
+async def test_process_pr_opened_skips_non_github() -> None:
+    result = await gec.process_pr_opened_evidence_bind(_pr_event(source="linear"))
+    assert result == {"status": "skipped", "reason": "source"}
+
+
+@pytest.mark.asyncio
+async def test_bind_without_branch_evidence_posts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Repo:
+        async def list_ids_for_branch(self, *, repo: str, branch: str) -> list[str]:
+            del repo, branch
+            return []
+
+        async def attach_link(self, *_a: object, **_k: object) -> None:
+            raise AssertionError("no attach when branch has no evidence")
+
+    async def _pool() -> object:
+        return object()
+
+    async def _refresh(**_k: object) -> dict[str, object]:
+        raise AssertionError("branch-only must not post a GitHub comment")
+
+    monkeypatch.setattr(gec, "get_pool", _pool)
+    monkeypatch.setattr(gec, "EvidenceRepo", lambda _p: _Repo())
+    monkeypatch.setattr(gec, "refresh_sticky_comment", _refresh)
+
+    result = await gec.bind_branch_to_pr(repo="acme/widgets", branch="feat/x", pr_number=88)
+    assert result == {"status": "ok", "bound": 0}
+
+
+@pytest.mark.asyncio
+async def test_refresh_recovers_comment_from_marker(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Client:
+        def __init__(self) -> None:
+            self.patched: list[int] = []
+
+        async def get_issue_comments(
+            self, owner: str, repo: str, number: int, **_k: object
+        ) -> SimpleNamespace:
+            del owner, repo, number
+            body = gec.evidence_comment_marker(
+                repo="acme/widgets", target_kind="github_pr", number=3
+            )
+            return SimpleNamespace(items=[{"id": 55, "body": body, "html_url": "https://x"}])
+
+        async def update_issue_comment(
+            self, owner: str, repo: str, comment_id: int, body: str
+        ) -> dict[str, object]:
+            del owner, repo, body
+            self.patched.append(comment_id)
+            return {"id": comment_id, "html_url": "https://x"}
+
+        async def post_issue_comment(self, *_a: object, **_k: object) -> dict[str, object]:
+            raise AssertionError("marker recovery must update, not create")
+
+    client = _Client()
+
+    class _Repo:
+        async def list(self, **_kwargs: object) -> tuple[list[object], int]:
+            return [], 0
+
+    async def _pool() -> object:
+        return object()
+
+    async def _get_row(*_a: object, **_k: object) -> None:
+        return None
+
+    upserts: list[dict[str, object]] = []
+
+    async def _upsert(*_a: object, **kwargs: object) -> None:
+        upserts.append(kwargs)
+
+    monkeypatch.setattr(gec, "get_pool", _pool)
+    monkeypatch.setattr(gec, "EvidenceRepo", lambda _p: _Repo())
+    monkeypatch.setattr(gec, "_get_comment_row", _get_row)
+    monkeypatch.setattr(gec, "_upsert_comment_row", _upsert)
+
+    result = await gec.refresh_sticky_comment(
+        repo="acme/widgets",
+        target_kind="github_pr",
+        number=3,
+        client=client,  # type: ignore[arg-type]
+    )
+    assert result["status"] == "updated"
+    assert client.patched == [55]
+    assert upserts[0]["github_comment_id"] == "55"
+
+
+@pytest.mark.asyncio
+async def test_refresh_fail_open_preserves_comment_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Client:
+        async def update_issue_comment(self, *_a: object, **_k: object) -> dict[str, object]:
+            raise GitHubAPIError(500, "boom")
+
+        async def post_issue_comment(self, *_a: object, **_k: object) -> dict[str, object]:
+            raise AssertionError("must not create after a 500")
+
+    class _Repo:
+        async def list(self, **_kwargs: object) -> tuple[list[object], int]:
+            return [], 0
+
+    async def _pool() -> object:
+        return object()
+
+    async def _get_row(*_a: object, **_k: object) -> dict[str, str]:
+        return {"github_comment_id": "42", "html_url": "https://github.com/x"}
+
+    upserts: list[dict[str, object]] = []
+
+    async def _upsert(*_a: object, **kwargs: object) -> None:
+        upserts.append(kwargs)
+
+    monkeypatch.setattr(gec, "get_pool", _pool)
+    monkeypatch.setattr(gec, "EvidenceRepo", lambda _p: _Repo())
+    monkeypatch.setattr(gec, "_get_comment_row", _get_row)
+    monkeypatch.setattr(gec, "_upsert_comment_row", _upsert)
+
+    result = await gec.refresh_sticky_comment(
+        repo="acme/widgets",
+        target_kind="github_pr",
+        number=3,
+        client=_Client(),  # type: ignore[arg-type]
+    )
+    assert result["status"] == "failed"
+    assert "boom" in str(result["error"])
+    assert upserts[-1]["github_comment_id"] == "42"
+    assert upserts[-1]["html_url"] == "https://github.com/x"
+    assert "boom" in str(upserts[-1]["last_error"])
+
+
+@pytest.mark.asyncio
+async def test_bind_enqueues_retry_when_comment_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Repo:
+        async def list_ids_for_branch(self, *, repo: str, branch: str) -> list[str]:
+            del repo, branch
+            return ["e1"]
+
+        async def attach_link(self, *_a: object, **_k: object) -> None:
+            return None
+
+    retries: list[dict[str, object]] = []
+
+    async def _refresh(**_k: object) -> dict[str, object]:
+        return {"status": "failed", "error": "github down"}
+
+    async def _enqueue(**kwargs: object) -> None:
+        retries.append(kwargs)
+
+    async def _pool() -> object:
+        return object()
+
+    monkeypatch.setattr(gec, "get_pool", _pool)
+    monkeypatch.setattr(gec, "EvidenceRepo", lambda _p: _Repo())
+    monkeypatch.setattr(gec, "refresh_sticky_comment", _refresh)
+    monkeypatch.setattr(gec, "_enqueue_comment_retry", _enqueue)
+
+    result = await gec.bind_branch_to_pr(repo="acme/widgets", branch="feat/x", pr_number=88)
+    assert result["bound"] == 1
+    assert retries == [{"repo": "acme/widgets", "target_kind": "github_pr", "number": 88}]
+
+
+@pytest.mark.asyncio
+async def test_retry_job_raises_on_failed_so_arq_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _refresh(**_k: object) -> dict[str, object]:
+        return {"status": "failed", "error": "github down"}
+
+    monkeypatch.setattr(gec, "refresh_sticky_comment", _refresh)
+    with pytest.raises(RuntimeError, match="github down"):
+        await gec.process_evidence_github_comment(
+            {}, repo="acme/widgets", target_kind="github_pr", number=3
+        )
+
+
+@pytest.mark.asyncio
+async def test_retry_job_does_not_raise_on_skip(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _refresh(**_k: object) -> dict[str, object]:
+        return {"status": "skipped", "reason": "github_app_not_installed"}
+
+    monkeypatch.setattr(gec, "refresh_sticky_comment", _refresh)
+    result = await gec.process_evidence_github_comment(
+        {}, repo="acme/widgets", target_kind="github_issue", number=4
+    )
+    assert result["status"] == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_branch_only_does_not_enqueue_comment(monkeypatch: pytest.MonkeyPatch) -> None:
+    from neura.workbench import workbench_mcp as wm
+
+    called: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    async def _enq(*args: object, **kwargs: object) -> None:
+        called.append((args, kwargs))
+
+    monkeypatch.setattr(wm, "_enqueue_best_effort", _enq)
+    await wm._maybe_refresh_comment(
+        kind="github_branch", repo="acme/widgets", pr_number=None, issue_number=None
+    )
+    assert called == []
+    await wm._maybe_refresh_comment(
+        kind="github_pr", repo="acme/widgets", pr_number=9, issue_number=None
+    )
+    assert called[0][0] == ("process_evidence_github_comment",)
+    assert called[0][1]["target_kind"] == "github_pr"
+    assert called[0][1]["number"] == 9

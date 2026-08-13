@@ -336,6 +336,27 @@ class TestPresignAndDelete:
         assert "ttl=900" in url
         assert r2_storage_mock.presign_calls == [("some/key", 900)]
 
+    async def test_presign_put_passes_ttl_and_type(self, r2_storage_mock: FakeS3Storage) -> None:
+        storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=1024)
+        url = await storage.presign_put(
+            "evidence/id/clip.webm",
+            ttl_seconds=600,
+            content_type="video/webm",
+        )
+        assert url.startswith("https://r2.test/put/")
+        assert r2_storage_mock.presign_put_calls == [
+            ("evidence/id/clip.webm", 600, "video/webm")
+        ]
+
+    async def test_head_returns_size(self, r2_storage_mock: FakeS3Storage) -> None:
+        r2_storage_mock.objects["k"] = b"webm-bytes"
+        r2_storage_mock.content_types["k"] = "video/webm"
+        storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=1024)
+        head = await storage.head("k")
+        assert head.size_bytes == len(b"webm-bytes")
+        assert head.content_type == "video/webm"
+        assert r2_storage_mock.head_calls == ["k"]
+
     async def test_delete_returns_true_on_success(self, r2_storage_mock: FakeS3Storage) -> None:
         storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=1024)
         deleted = await storage.delete("some/key")

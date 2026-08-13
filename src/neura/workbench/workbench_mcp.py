@@ -35,8 +35,9 @@ shared service token from any write path.
 The new server reuses the legacy repositories where the underlying data
 still lives in the ``agent_orchestrator`` schema (claim / progress /
 question rows). Evidence writes go to generic ``agent_workbench.evidence``
-(not ``pr_evidence``). ``pr_evidence`` stays readable for the legacy
-``/mcp/pr-evidence`` mount until that server is unmounted.
+(not ``pr_evidence``). ``pr_evidence`` stays in the schema for the
+register helpers and a later cleanup; new work only lands on this
+server.
 """
 
 from __future__ import annotations
