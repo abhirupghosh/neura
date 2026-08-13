@@ -41,10 +41,11 @@ async function loadRoute() {
   return import("./route");
 }
 
-function request(path: string) {
+function request(path: string, init?: { headers?: Record<string, string> }) {
   return new NextRequest(`https://neura.abhirupghosh.com${path}`, {
     headers: {
       host: "neura.abhirupghosh.com",
+      ...init?.headers,
     },
   });
 }
@@ -287,5 +288,117 @@ describe("frontend proxy authentication gate", () => {
 
     expect(response.status).toBe(401);
     expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
+  });
+});
+
+describe("frontend proxy evidence media streaming", () => {
+  const EVIDENCE_ID = "11111111-1111-1111-1111-111111111111";
+  const MEDIA_PATH = `/api/proxy/evidence/${EVIDENCE_ID}/media`;
+  const MEDIA_SEGMENTS = ["evidence", EVIDENCE_ID, "media"] as string[];
+  // Bytes that are not valid UTF-8 — text() would replace them with U+FFFD.
+  const BINARY = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+
+  function stubBinary(init?: { status?: number; contentType?: string; extra?: HeadersInit }) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(BINARY, {
+            status: init?.status ?? 206,
+            headers: {
+              "content-type": init?.contentType ?? "video/mp4",
+              "content-length": String(BINARY.byteLength),
+              "content-range": `bytes 0-5/64`,
+              "accept-ranges": "bytes",
+              "cache-control": "private, max-age=3600",
+              ...init?.extra,
+            },
+          }),
+      ),
+    );
+  }
+
+  it("forwards Range and pipes evidence media without UTF-8 decoding", async () => {
+    stubBinary();
+    const route = await loadRoute();
+
+    const response = await route.GET(
+      request(MEDIA_PATH, { headers: { Range: "bytes=0-5" } }),
+      { params: Promise.resolve({ path: MEDIA_SEGMENTS }) },
+    );
+
+    const { url, init } = lastFetchCall();
+    expect(url).toBe(
+      `http://neura-api.railway.internal:8080/api/evidence/${EVIDENCE_ID}/media`,
+    );
+    const headers = init?.headers as Record<string, string>;
+    expect(headers.Range).toBe("bytes=0-5");
+
+    expect(response.status).toBe(206);
+    expect(response.headers.get("content-type")).toBe("video/mp4");
+    expect(response.headers.get("content-length")).toBe(String(BINARY.byteLength));
+    expect(response.headers.get("content-range")).toBe("bytes 0-5/64");
+    expect(response.headers.get("accept-ranges")).toBe("bytes");
+    expect(response.headers.get("cache-control")).toBe("private, max-age=3600");
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(BINARY);
+  });
+
+  it("streams image/* bodies even when the path is not /evidence/.../media", async () => {
+    stubBinary({ status: 200, contentType: "image/jpeg" });
+    const route = await loadRoute();
+
+    const response = await route.GET(request("/api/proxy/files/shot.jpg"), {
+      params: Promise.resolve({ path: ["files", "shot.jpg"] }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/jpeg");
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(BINARY);
+    const headers = lastFetchCall().init?.headers as Record<string, string>;
+    expect(headers.Range).toBeUndefined();
+  });
+
+  it("still decodes JSON as text", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ id: EVIDENCE_ID, kind: "video" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      ),
+    );
+    const route = await loadRoute();
+
+    const response = await route.GET(request(`/api/proxy/evidence/${EVIDENCE_ID}`), {
+      params: Promise.resolve({ path: ["evidence", EVIDENCE_ID] }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ id: EVIDENCE_ID, kind: "video" });
+  });
+
+  it("still pipes SSE as text/event-stream", async () => {
+    const payload = "data: hello\n\n";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(payload, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          }),
+      ),
+    );
+    const route = await loadRoute();
+
+    const response = await route.GET(request("/api/proxy/chats/abc/stream"), {
+      params: Promise.resolve({ path: ["chats", "abc", "stream"] }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/event-stream");
+    expect(await response.text()).toBe(payload);
   });
 });

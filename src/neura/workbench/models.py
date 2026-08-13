@@ -30,6 +30,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 # ---------------------------------------------------------------------------
 
 EvidenceKind = Literal["screenshot", "video", "log", "json", "html", "other"]
+EvidenceStatus = Literal["pending", "ready", "failed"]
+EvidenceLinkKind = Literal["github_pr", "github_issue", "github_branch"]
 LearningKind = Literal[
     "root_cause",
     "pattern",
@@ -260,6 +262,85 @@ class ProgressResult(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Evidence (generic blob — no GitHub columns)
+# ---------------------------------------------------------------------------
+
+
+class Evidence(BaseModel):
+    """One row of ``agent_workbench.evidence``."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    agent_id: str
+    kind: EvidenceKind
+    status: EvidenceStatus = "ready"
+    title: str | None = None
+    description: str | None = None
+    filename: str
+    content_type: str
+    size_bytes: int
+    checksum_sha256: str
+    r2_key: str
+    public_url: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_by: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class EvidenceInput(BaseModel):
+    """Validated input for inserting a generic evidence blob.
+
+    GitHub targeting is not part of the blob: attach a link afterwards
+    via :meth:`EvidenceRepo.attach_link`. ``id`` is optional so callers
+    can pre-allocate a UUID, upload to ``evidence/{id}/{filename}``, then
+    insert with that same id.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str | None = None
+    agent_id: str = Field(min_length=1, max_length=200)
+    kind: EvidenceKind
+    status: EvidenceStatus = "ready"
+    title: str | None = Field(default=None, max_length=200)
+    description: str | None = None
+    filename: str = Field(min_length=1, max_length=200)
+    content_type: str = Field(min_length=1, max_length=200)
+    tags: list[str] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("tags")
+    @classmethod
+    def _check_tags(cls, value: list[str] | None) -> list[str]:
+        return _validate_tags(value)
+
+
+class EvidenceLink(BaseModel):
+    """One row of ``agent_workbench.evidence_link``."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    evidence_id: str
+    kind: EvidenceLinkKind
+    repo: str
+    pr_number: int | None = None
+    issue_number: int | None = None
+    branch: str | None = None
+    created_at: datetime
+
+    @field_validator("repo")
+    @classmethod
+    def _check_repo(cls, value: str) -> str:
+        out = _validate_repo(value)
+        assert out is not None  # noqa: S101 -- required field
+        return out
+
+
+# ---------------------------------------------------------------------------
 # Context (returned by ``get_context``)
 # ---------------------------------------------------------------------------
 
@@ -294,7 +375,12 @@ class Context(BaseModel):
 __all__ = [
     "ClaimResult",
     "Context",
+    "Evidence",
+    "EvidenceInput",
     "EvidenceKind",
+    "EvidenceLink",
+    "EvidenceLinkKind",
+    "EvidenceStatus",
     "HeartbeatResult",
     "LearningKind",
     "LearningSeverity",

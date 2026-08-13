@@ -48,7 +48,7 @@ import structlog
 
 from neura.agent_workbench.media import validate_renderable_media_bytes
 from neura.server.mcp_auth import MCPToolError
-from neura.storage.s3 import S3Storage, StoredObject
+from neura.storage.s3 import ObjectHead, RangedObject, S3Storage, StoredObject
 
 logger = structlog.get_logger(__name__)
 
@@ -93,6 +93,22 @@ def _build_key(*, repo: str, pr_number: int, agent_id: str, kind: str, filename:
     return f"agents/{repo}/{pr_number}/{agent_id}/{kind}/{object_uuid}-{sanitized}"
 
 
+def _build_evidence_key(evidence_id: str, filename: str) -> str:
+    """Compose the generic-evidence R2 key: ``evidence/{id}/{filename}``."""
+    sanitized = _sanitize_filename(filename)
+    return f"evidence/{evidence_id}/{sanitized}"
+
+
+def build_evidence_key(evidence_id: str, filename: str) -> str:
+    """Public wrapper used by MCP create/complete upload tools."""
+    return _build_evidence_key(evidence_id, filename)
+
+
+def derived_mp4_key(evidence_id: str) -> str:
+    """Canonical derived-MP4 key: ``evidence/{id}/derived.mp4``."""
+    return f"evidence/{evidence_id}/derived.mp4"
+
+
 @dataclass(frozen=True)
 class UploadOutcome:
     """Result of a successful base64 upload.
@@ -124,29 +140,8 @@ class AgentWorkbenchStorage:
     def max_bytes(self) -> int:
         return self._max_bytes
 
-    async def upload_base64(
-        self,
-        *,
-        repo: str,
-        pr_number: int,
-        agent_id: str,
-        kind: str,
-        filename: str,
-        content_b64: str,
-        content_type: str,
-        public: bool,
-    ) -> UploadOutcome:
-        """Decode + validate + PUT the bytes; return key/url/size/sha256.
-
-        Raises :class:`MCPToolError`:
-
-        - ``client:invalid_base64`` — the input string did not decode.
-        - ``client:payload_too_large`` — decoded length exceeds the
-          configured cap (default 25 MB).
-        - ``external:storage_unavailable`` — the R2 PUT raised. The
-          underlying exception is logged with the new R2 key for
-          correlation.
-        """
+    def _decode_upload_bytes(self, content_b64: str, *, content_type: str, filename: str) -> bytes:
+        """Decode base64, enforce the size cap, and check renderable magic."""
         try:
             data = base64.b64decode(content_b64, validate=True)
         except (binascii.Error, ValueError) as exc:
@@ -168,15 +163,11 @@ class AgentWorkbenchStorage:
                 details={"max_bytes": self._max_bytes, "actual_bytes": len(data)},
             )
         validate_renderable_media_bytes(data, content_type=content_type, filename=filename)
+        return data
 
-        key = _build_key(
-            repo=repo,
-            pr_number=pr_number,
-            agent_id=agent_id,
-            kind=kind,
-            filename=filename,
-        )
-
+    async def _put_bytes(
+        self, *, key: str, data: bytes, content_type: str, public: bool
+    ) -> UploadOutcome:
         try:
             stored: StoredObject = await self._s3.upload(
                 storage_key=key,
@@ -207,6 +198,71 @@ class AgentWorkbenchStorage:
             content_type=stored.content_type,
         )
 
+    async def upload_base64(
+        self,
+        *,
+        repo: str,
+        pr_number: int,
+        agent_id: str,
+        kind: str,
+        filename: str,
+        content_b64: str,
+        content_type: str,
+        public: bool,
+    ) -> UploadOutcome:
+        """Decode + validate + PUT the bytes; return key/url/size/sha256.
+
+        Used by the legacy ``/mcp/pr-evidence`` server. New writes should
+        prefer :meth:`upload_base64_for_evidence`.
+
+        Raises :class:`MCPToolError`:
+
+        - ``client:invalid_base64`` — the input string did not decode.
+        - ``client:payload_too_large`` — decoded length exceeds the
+          configured cap (default 25 MB).
+        - ``external:storage_unavailable`` — the R2 PUT raised. The
+          underlying exception is logged with the new R2 key for
+          correlation.
+        """
+        data = self._decode_upload_bytes(content_b64, content_type=content_type, filename=filename)
+        key = _build_key(
+            repo=repo,
+            pr_number=pr_number,
+            agent_id=agent_id,
+            kind=kind,
+            filename=filename,
+        )
+        return await self._put_bytes(key=key, data=data, content_type=content_type, public=public)
+
+    async def upload_bytes(
+        self,
+        *,
+        key: str,
+        data: bytes,
+        content_type: str,
+        public: bool = False,
+    ) -> UploadOutcome:
+        """PUT already-decoded bytes (derived MP4, tests)."""
+        return await self._put_bytes(key=key, data=data, content_type=content_type, public=public)
+
+    async def upload_base64_for_evidence(
+        self,
+        *,
+        evidence_id: str,
+        filename: str,
+        content_b64: str,
+        content_type: str,
+        public: bool,
+    ) -> UploadOutcome:
+        """Upload a generic evidence blob. No repo / pr_number required.
+
+        Key template: ``evidence/{evidence_id}/{sanitized_filename}``.
+        Size cap and magic-byte checks match :meth:`upload_base64`.
+        """
+        data = self._decode_upload_bytes(content_b64, content_type=content_type, filename=filename)
+        key = _build_evidence_key(evidence_id, filename)
+        return await self._put_bytes(key=key, data=data, content_type=content_type, public=public)
+
     async def presign_get(self, key: str, ttl_seconds: int) -> str:
         """Generate a short-lived signed GET URL for a private object.
 
@@ -216,6 +272,35 @@ class AgentWorkbenchStorage:
         ceiling) before reaching this method.
         """
         return await self._s3.presign_get(key, expires_in=ttl_seconds)
+
+    async def presign_put(
+        self,
+        key: str,
+        ttl_seconds: int,
+        *,
+        content_type: str,
+    ) -> str:
+        """Mint a short-lived PUT URL for ``create_evidence_upload``."""
+        return await self._s3.presign_put(key, expires_in=ttl_seconds, content_type=content_type)
+
+    async def head(self, key: str) -> ObjectHead:
+        """HEAD an object so ``complete_evidence_upload`` can enforce the cap."""
+        return await self._s3.head(key)
+
+    async def download(self, key: str) -> bytes:
+        """Fetch an object's bytes through the API (never redirect to R2)."""
+        return await self._s3.download(key)
+
+    async def get_range(
+        self,
+        key: str,
+        start: int | None = None,
+        end: int | None = None,
+        *,
+        suffix: int | None = None,
+    ) -> RangedObject:
+        """Proxy a Range GET so ``/api/evidence/{id}/media`` can stream 206s."""
+        return await self._s3.get_range(key, start, end, suffix=suffix)
 
     async def delete(self, key: str) -> bool:
         """Best-effort delete. Returns ``True`` on success, ``False`` on failure.
@@ -287,5 +372,7 @@ def build_storage_from_settings(settings: object) -> AgentWorkbenchStorage:
 __all__ = [
     "AgentWorkbenchStorage",
     "UploadOutcome",
+    "build_evidence_key",
     "build_storage_from_settings",
+    "derived_mp4_key",
 ]

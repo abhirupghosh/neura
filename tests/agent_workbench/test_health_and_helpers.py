@@ -759,6 +759,35 @@ class TestS3StorageMethods:
         kwargs = client.generate_presigned_url.call_args.kwargs
         assert kwargs["ExpiresIn"] == 600
 
+    async def test_get_range(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s, client = self._build(monkeypatch)
+
+        class _Body:
+            async def __aenter__(self) -> Any:
+                return self
+
+            async def __aexit__(self, *_a: Any) -> None:
+                return None
+
+            async def read(self) -> bytes:
+                return b"ello"
+
+        client.get_object = AsyncMock(
+            return_value={
+                "Body": _Body(),
+                "ContentType": "video/webm",
+                "ContentRange": "bytes 1-4/5",
+                "ContentLength": 4,
+            }
+        )
+        out = await s.get_range("k", 1, 4)
+        assert out.data == b"ello"
+        assert out.start == 1
+        assert out.end == 4
+        assert out.total_size == 5
+        assert out.content_type == "video/webm"
+        assert client.get_object.call_args.kwargs["Range"] == "bytes=1-4"
+
     async def test_ensure_bucket_head_succeeds(self, monkeypatch: pytest.MonkeyPatch) -> None:
         s, client = self._build(monkeypatch)
         await s.ensure_bucket()

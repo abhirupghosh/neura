@@ -34,10 +34,12 @@ import { Button } from "@/components/ui/button";
 import { SourcePillGroup } from "@/components/ui/source-pill-group";
 import type { SourceEvidence } from "@/components/ui/source-evidence";
 import { getPrCompanion } from "@/lib/api";
+import { evidenceAnchorId } from "@/lib/api/evidence";
 import { cn } from "@/lib/utils";
 import { PrDiffLoading } from "@/components/pr-companion/diff/pr-diff-loading";
 import { RelatedPRsRailSection } from "@/components/pr-companion/related-prs/related-prs-rail-section";
 import { extractLinearIdentifiers } from "@/components/pr-companion/related-prs/extract-linear-identifiers";
+import { resolveTestMediaKind } from "@/components/pr-companion/resolve-test-media-kind";
 import { PRStackProvider } from "@/components/pr-companion/stack/pr-stack-context";
 import type {
   PrCompanion,
@@ -889,7 +891,10 @@ function LinkedItemRow({ item }: { item: PrCompanionLinkedItem }) {
 
 function TestMediaRow({ item }: { item: PrCompanionTestMedia }) {
   return (
-    <div className="rounded-md border bg-background p-3">
+    <div
+      id={evidenceAnchorId(item.id)}
+      className="scroll-mt-6 rounded-md border bg-background p-3"
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="truncate text-sm font-medium">{item.title}</p>
@@ -964,19 +969,6 @@ function TestMediaPreview({ item }: { item: PrCompanionTestMedia }) {
       </video>
     );
   }
-  return null;
-}
-
-function resolveTestMediaKind(item: PrCompanionTestMedia): "image" | "video" | null {
-  if (item.media_kind === "image" || item.media_kind === "video") {
-    return item.media_kind;
-  }
-  const contentType = (item.content_type || "").split(";", 1)[0].toLowerCase();
-  if (contentType === "image/png") return "image";
-  if (contentType === "video/webm") return "video";
-  const url = item.media_url || "";
-  if (/\.png(?:[?#]|$)/i.test(url)) return "image";
-  if (/\.webm(?:[?#]|$)/i.test(url)) return "video";
   return null;
 }
 

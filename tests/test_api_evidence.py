@@ -1,0 +1,253 @@
+"""Tests for the authed evidence player API ``GET /api/evidence/{id}``.
+
+Auth pattern mirrors ``tests/test_website_inquiries_read.py``: mount the
+real router so a missing bearer is a real 401/403, then stub the repo
+and storage for the 200 paths.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from neura.config import get_settings
+from neura.server import api_evidence
+from neura.server.api_evidence import evidence_router
+from neura.storage.s3 import RangedObject
+from neura.workbench.models import Evidence, EvidenceLink
+
+_TOKEN = "shared-api-token"
+_AUTH = {"Authorization": f"Bearer {_TOKEN}"}
+_EVIDENCE_ID = "11111111-1111-1111-1111-111111111111"
+_ORIGINAL_KEY = f"evidence/{_EVIDENCE_ID}/clip.webm"
+_DERIVED_KEY = f"evidence/{_EVIDENCE_ID}/derived.mp4"
+_WEBM = b"\x1aE\xdf\xa3" + b"\x00" * 12
+_MP4 = b"\x00\x00\x00\x18ftypisom" + b"\x00" * 8
+
+
+def _evidence(**overrides: Any) -> Evidence:
+    row = {
+        "id": _EVIDENCE_ID,
+        "agent_id": "codex",
+        "kind": "video",
+        "status": "ready",
+        "filename": "clip.webm",
+        "content_type": "video/webm",
+        "size_bytes": len(_WEBM),
+        "checksum_sha256": "abc",
+        "r2_key": _ORIGINAL_KEY,
+        "public_url": None,
+        "tags": [],
+        "metadata": {
+            "renderable": True,
+            "media_kind": "video",
+            "media_format": "webm",
+            "preview_kind": "video",
+            "transcode": {"status": "pending"},
+        },
+        "created_by": "tester@abhirupghosh.com",
+        "created_at": datetime(2026, 8, 13, tzinfo=UTC),
+        "updated_at": datetime(2026, 8, 13, tzinfo=UTC),
+    }
+    row.update(overrides)
+    return Evidence.model_validate(row)
+
+
+class _StubRepo:
+    def __init__(
+        self,
+        row: Evidence | None = None,
+        links: list[EvidenceLink] | None = None,
+    ) -> None:
+        self.row = row if row is not None else _evidence()
+        self.links = links or []
+        self.get_ids: list[str] = []
+
+    async def get(self, evidence_id: str) -> Evidence | None:
+        self.get_ids.append(evidence_id)
+        if self.row is not None and self.row.id == evidence_id:
+            return self.row
+        return None
+
+    async def list_links(self, evidence_id: str) -> list[EvidenceLink]:
+        return list(self.links)
+
+
+class _StubStorage:
+    def __init__(self, blobs: dict[str, bytes] | None = None) -> None:
+        self.blobs = blobs or {_ORIGINAL_KEY: _WEBM, _DERIVED_KEY: _MP4}
+        self.download_keys: list[str] = []
+        self.range_calls: list[dict[str, Any]] = []
+
+    async def download(self, key: str) -> bytes:
+        self.download_keys.append(key)
+        if key not in self.blobs:
+            raise FileNotFoundError(key)
+        return self.blobs[key]
+
+    async def get_range(
+        self,
+        key: str,
+        start: int | None = None,
+        end: int | None = None,
+        *,
+        suffix: int | None = None,
+    ) -> RangedObject:
+        self.range_calls.append({"key": key, "start": start, "end": end, "suffix": suffix})
+        data = self.blobs[key]
+        if suffix is not None:
+            start_i = max(0, len(data) - suffix)
+            end_i = len(data) - 1
+        else:
+            start_i = 0 if start is None else start
+            end_i = (len(data) - 1) if end is None else min(end, len(data) - 1)
+        return RangedObject(
+            data=data[start_i : end_i + 1],
+            content_type="application/octet-stream",
+            start=start_i,
+            end=end_i,
+            total_size=len(data),
+        )
+
+
+def _build_app() -> FastAPI:
+    app = FastAPI()
+    app.include_router(evidence_router)
+    return app
+
+
+@pytest.fixture(autouse=True)
+def _clear_settings_cache():
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def _authed(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+    monkeypatch.setenv("API_AUTH_TOKEN", _TOKEN)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+def _install_stubs(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    repo: _StubRepo | None = None,
+    storage: _StubStorage | None = None,
+) -> tuple[_StubRepo, _StubStorage]:
+    stub_repo = repo or _StubRepo()
+    stub_storage = storage or _StubStorage()
+
+    async def _fake_repo() -> _StubRepo:
+        return stub_repo
+
+    monkeypatch.setattr(api_evidence, "_repo", _fake_repo)
+    monkeypatch.setattr(api_evidence, "_storage", lambda: stub_storage)
+    return stub_repo, stub_storage
+
+
+class TestAuth:
+    def test_metadata_requires_a_bearer(self, _authed) -> None:
+        resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}")
+        assert resp.status_code in (401, 403)
+
+    def test_media_requires_a_bearer(self, _authed) -> None:
+        resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}/media")
+        assert resp.status_code in (401, 403)
+
+    def test_wrong_bearer_is_rejected(self, _authed) -> None:
+        resp = TestClient(_build_app()).get(
+            f"/api/evidence/{_EVIDENCE_ID}",
+            headers={"Authorization": "Bearer nope"},
+        )
+        assert resp.status_code == 401
+
+
+class TestMetadata:
+    def test_returns_player_payload(self, _authed, monkeypatch: pytest.MonkeyPatch) -> None:
+        link = EvidenceLink.model_validate(
+            {
+                "id": "22222222-2222-2222-2222-222222222222",
+                "evidence_id": _EVIDENCE_ID,
+                "kind": "github_pr",
+                "repo": "abhirupghosh/neura",
+                "pr_number": 42,
+                "issue_number": None,
+                "branch": None,
+                "created_at": datetime(2026, 8, 13, tzinfo=UTC),
+            }
+        )
+        _install_stubs(monkeypatch, repo=_StubRepo(links=[link]))
+        resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}", headers=_AUTH)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["id"] == _EVIDENCE_ID
+        assert body["kind"] == "video"
+        assert body["filename"] == "clip.webm"
+        assert body["content_type"] == "video/webm"
+        assert body["player_url"].endswith(f"/evidence/{_EVIDENCE_ID}")
+        assert body["transcode"] == {"status": "pending"}
+        assert body["attachments"][0]["kind"] == "github_pr"
+        assert body["attachments"][0]["pr_number"] == 42
+
+    def test_missing_row_is_404(self, _authed, monkeypatch: pytest.MonkeyPatch) -> None:
+        _install_stubs(monkeypatch, repo=_StubRepo(row=_evidence(id=_EVIDENCE_ID)))
+        missing = "00000000-0000-0000-0000-000000000000"
+        resp = TestClient(_build_app()).get(f"/api/evidence/{missing}", headers=_AUTH)
+        assert resp.status_code == 404
+
+    def test_invalid_id_is_404(self, _authed, monkeypatch: pytest.MonkeyPatch) -> None:
+        _install_stubs(monkeypatch)
+        resp = TestClient(_build_app()).get("/api/evidence/not-a-uuid", headers=_AUTH)
+        assert resp.status_code == 404
+
+
+class TestMedia:
+    def test_streams_original_without_range(self, _authed, monkeypatch: pytest.MonkeyPatch) -> None:
+        _repo, storage = _install_stubs(monkeypatch)
+        resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=_AUTH)
+        assert resp.status_code == 200
+        assert resp.content == _WEBM
+        assert resp.headers["content-type"].startswith("video/webm")
+        assert resp.headers["accept-ranges"] == "bytes"
+        assert storage.download_keys == [_ORIGINAL_KEY]
+        assert "location" not in {k.lower() for k in resp.headers}
+
+    def test_range_returns_206(self, _authed, monkeypatch: pytest.MonkeyPatch) -> None:
+        _repo, storage = _install_stubs(monkeypatch)
+        resp = TestClient(_build_app()).get(
+            f"/api/evidence/{_EVIDENCE_ID}/media",
+            headers={**_AUTH, "Range": "bytes=0-3"},
+        )
+        assert resp.status_code == 206
+        assert resp.content == _WEBM[0:4]
+        assert resp.headers["content-range"] == f"bytes 0-3/{len(_WEBM)}"
+        assert storage.range_calls[0]["key"] == _ORIGINAL_KEY
+        assert storage.range_calls[0]["start"] == 0
+        assert storage.range_calls[0]["end"] == 3
+
+    def test_ready_transcode_serves_derived_mp4(
+        self, _authed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        row = _evidence(
+            metadata={
+                "renderable": True,
+                "media_kind": "video",
+                "media_format": "webm",
+                "preview_kind": "video",
+                "transcode": {"status": "ready", "mp4_r2_key": _DERIVED_KEY},
+            }
+        )
+        _repo, storage = _install_stubs(monkeypatch, repo=_StubRepo(row=row))
+        resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=_AUTH)
+        assert resp.status_code == 200
+        assert resp.content == _MP4
+        assert resp.headers["content-type"].startswith("video/mp4")
+        assert storage.download_keys == [_DERIVED_KEY]

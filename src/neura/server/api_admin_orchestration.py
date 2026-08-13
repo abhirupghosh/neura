@@ -1172,21 +1172,18 @@ async def _read_pr_workbench_evidence(
         return []
     try:
         from neura.agent_workbench.pool import AgentWorkbenchNotConfiguredError, get_pool
-        from neura.agent_workbench.repositories import PREvidenceRepo
-        from neura.agent_workbench.storage import build_storage_from_settings
-        from neura.config import get_settings
+        from neura.workbench.evidence_repo import EvidenceRepo
 
         pool = await get_pool()
-        rows, _ = await PREvidenceRepo(pool).list(
+        rows, _ = await EvidenceRepo(pool).list(
             repo=repo_full_name,
             pr_number=number,
             kind=None,
             agent_id=None,
-            tags_any=[],
             limit=25,
             offset=0,
         )
-        storage = build_storage_from_settings(get_settings())
+        storage = None
     except AgentWorkbenchNotConfiguredError:
         return []
     except Exception as exc:  # noqa: BLE001
@@ -1212,11 +1209,16 @@ async def _hydrate_workbench_evidence_urls(
     from neura.agent_workbench.storage import is_private_r2_api_url
 
     for row in rows:
+        evidence_id = row.get("id")
+        if evidence_id:
+            # Same-origin player stream — browser never follows a private R2 URL.
+            row["display_url"] = f"/api/proxy/evidence/{evidence_id}/media"
+            continue
         public_url = row.get("public_url")
         if public_url and not is_private_r2_api_url(str(public_url)):
             continue
         r2_key = row.get("r2_key")
-        if not r2_key:
+        if not r2_key or storage is None:
             continue
         try:
             row["display_url"] = await storage.presign_get(str(r2_key), ttl_seconds=ttl_seconds)
@@ -1465,9 +1467,9 @@ def _workbench_evidence_media_kind(row: dict[str, Any]) -> str | None:
     if media_kind in {"image", "video"}:
         return str(media_kind)
     content_type = str(row.get("content_type") or "").split(";", 1)[0].lower()
-    if content_type == "image/png":
+    if content_type in {"image/png", "image/jpeg", "image/jpg", "image/webp"}:
         return "image"
-    if content_type == "video/webm":
+    if content_type in {"video/webm", "video/mp4"}:
         return "video"
     return None
 
