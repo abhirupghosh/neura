@@ -344,9 +344,7 @@ class TestPresignAndDelete:
             content_type="video/webm",
         )
         assert url.startswith("https://r2.test/put/")
-        assert r2_storage_mock.presign_put_calls == [
-            ("evidence/id/clip.webm", 600, "video/webm")
-        ]
+        assert r2_storage_mock.presign_put_calls == [("evidence/id/clip.webm", 600, "video/webm")]
 
     async def test_head_returns_size(self, r2_storage_mock: FakeS3Storage) -> None:
         r2_storage_mock.objects["k"] = b"webm-bytes"
