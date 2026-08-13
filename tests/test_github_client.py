@@ -136,6 +136,17 @@ class TestPostIssueComment:
                 owner="owner", repo="repo", issue_number=999, body="hi"
             )
 
+    @respx.mock
+    async def test_updates_issue_comment(self, github_client: GitHubClient) -> None:
+        route = respx.patch("https://api.github.com/repos/owner/repo/issues/comments/99").mock(
+            return_value=httpx.Response(200, json={"id": 99, "body": "edited"})
+        )
+        result = await github_client.update_issue_comment(
+            owner="owner", repo="repo", comment_id=99, body="edited"
+        )
+        assert result["body"] == "edited"
+        assert route.called
+
 
 class TestGetPrDiff:
     @respx.mock

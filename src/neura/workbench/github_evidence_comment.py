@@ -1,0 +1,314 @@
+"""Sticky GitHub issue/PR comments that list Neura evidence player URLs.
+
+One comment per ``(repo, github_pr|github_issue, number)``. Hidden HTML
+marker lets us recover the comment if the bookkeeping row is lost.
+Upload/attach never fail because of GitHub: errors are stored on
+``evidence_github_comment.last_error`` and retried by
+:func:`process_evidence_github_comment`.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import structlog
+
+from neura.agent_workbench.pool import AgentWorkbenchNotConfiguredError, get_pool
+from neura.github.app_auth import resolve_github_client_for_repo
+from neura.github.client import GitHubAPIError, GitHubClient
+from neura.workbench.evidence_repo import EvidenceRepo, evidence_player_url
+
+logger = structlog.get_logger(__name__)
+
+_MARKER_PREFIX = "<!-- neura-evidence:"
+
+
+def _split_repo(repo: str) -> tuple[str, str]:
+    owner, _, name = repo.partition("/")
+    return owner, name
+
+
+def evidence_comment_marker(*, repo: str, target_kind: str, number: int) -> str:
+    short = "pr" if target_kind == "github_pr" else "issue"
+    return f"{_MARKER_PREFIX}{repo}:{short}:{number} -->"
+
+
+def companion_url(*, repo: str, pr_number: int, evidence_id: str) -> str:
+    from neura.config import get_settings
+
+    settings = get_settings()
+    base = (settings.FRONTEND_PUBLIC_URL or settings.FRONTEND_URL or "").strip().rstrip("/")
+    if not base:
+        base = "https://neura.abhirupghosh.com"
+    owner, name = _split_repo(repo)
+    return f"{base}/pr/r/{owner}/{name}/{pr_number}#evidence-{evidence_id}"
+
+
+def render_evidence_comment(
+    *,
+    repo: str,
+    target_kind: str,
+    number: int,
+    items: list[dict[str, Any]],
+) -> str:
+    """Render the sticky markdown body for one issue/PR."""
+    marker = evidence_comment_marker(repo=repo, target_kind=target_kind, number=number)
+    lines = [marker, "### Neura evidence", ""]
+    if not items:
+        lines.append("_No evidence attached yet._")
+        return "\n".join(lines)
+    for item in items:
+        title = str(item.get("title") or item.get("filename") or "evidence")
+        eid = str(item["id"])
+        player = evidence_player_url(eid)
+        extra = ""
+        if target_kind == "github_pr":
+            href = companion_url(repo=repo, pr_number=number, evidence_id=eid)
+            extra = f" · also on [PR Companion]({href})"
+        lines.append(f"- [{title}]({player}){extra}")
+    return "\n".join(lines)
+
+
+async def _load_items(
+    repo_obj: EvidenceRepo,
+    *,
+    repo: str,
+    target_kind: str,
+    number: int,
+) -> list[dict[str, Any]]:
+    if target_kind == "github_pr":
+        items, _ = await repo_obj.list(repo=repo, pr_number=number, limit=50, offset=0)
+    else:
+        items, _ = await repo_obj.list(repo=repo, issue_number=number, limit=50, offset=0)
+    return [row.model_dump(mode="json") for row in items]
+
+
+async def refresh_sticky_comment(
+    *,
+    repo: str,
+    target_kind: str,
+    number: int,
+    client: GitHubClient | None = None,
+) -> dict[str, Any]:
+    """Create or update the sticky comment. Never raises to the caller."""
+    try:
+        pool = await get_pool()
+    except AgentWorkbenchNotConfiguredError as exc:
+        return {"status": "skipped", "reason": str(exc)}
+
+    evidence_repo = EvidenceRepo(pool)
+    items = await _load_items(evidence_repo, repo=repo, target_kind=target_kind, number=number)
+    body = render_evidence_comment(repo=repo, target_kind=target_kind, number=number, items=items)
+    owner, name = _split_repo(repo)
+    if client is None:
+        client = await resolve_github_client_for_repo(owner)
+    if client is None:
+        await _store_comment_error(
+            pool,
+            repo=repo,
+            target_kind=target_kind,
+            number=number,
+            error="github_app_not_installed",
+        )
+        return {"status": "skipped", "reason": "github_app_not_installed"}
+
+    existing = await _get_comment_row(pool, repo=repo, target_kind=target_kind, number=number)
+    try:
+        if existing and existing.get("github_comment_id"):
+            try:
+                updated = await client.update_issue_comment(
+                    owner, name, int(existing["github_comment_id"]), body
+                )
+                await _upsert_comment_row(
+                    pool,
+                    repo=repo,
+                    target_kind=target_kind,
+                    number=number,
+                    github_comment_id=str(updated.get("id") or existing["github_comment_id"]),
+                    html_url=updated.get("html_url"),
+                    last_error=None,
+                )
+                return {"status": "updated", "comment_id": updated.get("id")}
+            except GitHubAPIError as exc:
+                if exc.status_code != 404:
+                    raise
+        created = await client.post_issue_comment(owner, name, number, body)
+        await _upsert_comment_row(
+            pool,
+            repo=repo,
+            target_kind=target_kind,
+            number=number,
+            github_comment_id=str(created.get("id") or ""),
+            html_url=created.get("html_url"),
+            last_error=None,
+        )
+        return {"status": "created", "comment_id": created.get("id")}
+    except Exception as exc:  # noqa: BLE001 -- fail-open
+        logger.warning(
+            "evidence.github_comment.failed",
+            repo=repo,
+            target_kind=target_kind,
+            number=number,
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
+        await _store_comment_error(
+            pool,
+            repo=repo,
+            target_kind=target_kind,
+            number=number,
+            error=str(exc)[:500],
+        )
+        return {"status": "failed", "error": str(exc)}
+
+
+async def bind_branch_to_pr(*, repo: str, branch: str, pr_number: int) -> dict[str, Any]:
+    """Attach ``github_pr`` links for every blob already on ``branch``."""
+    try:
+        pool = await get_pool()
+    except AgentWorkbenchNotConfiguredError as exc:
+        return {"status": "skipped", "reason": str(exc), "bound": 0}
+
+    evidence_repo = EvidenceRepo(pool)
+    ids = await evidence_repo.list_ids_for_branch(repo=repo, branch=branch)
+    for evidence_id in ids:
+        await evidence_repo.attach_link(
+            evidence_id, kind="github_pr", repo=repo, pr_number=pr_number
+        )
+    if ids:
+        await refresh_sticky_comment(repo=repo, target_kind="github_pr", number=pr_number)
+    return {"status": "ok", "bound": len(ids)}
+
+
+async def process_pr_opened_evidence_bind(event: Any) -> dict[str, Any]:
+    """Webhook hook: ``pull_request`` opened/synchronize → bind branch evidence."""
+    source = getattr(event, "source", None)
+    event_type = getattr(event, "event_type", None)
+    if source is not None and source != "github":
+        return {"status": "skipped", "reason": "source"}
+    if event_type is not None and event_type != "pull_request":
+        return {"status": "skipped", "reason": "event_type"}
+    payload = event.payload if hasattr(event, "payload") else event
+    raw = payload.get("raw_event") if isinstance(payload, dict) else None
+    if not isinstance(raw, dict):
+        raw = payload if isinstance(payload, dict) else {}
+    action = str(raw.get("action") or getattr(event, "action", "") or "")
+    if action not in {"opened", "reopened", "synchronize", "ready_for_review"}:
+        return {"status": "skipped", "reason": "action"}
+    pull = raw.get("pull_request")
+    if not isinstance(pull, dict):
+        return {"status": "skipped", "reason": "no_pr"}
+    number = pull.get("number")
+    head = pull.get("head") if isinstance(pull.get("head"), dict) else {}
+    branch = str(head.get("ref") or "")
+    repo_obj = raw.get("repository") if isinstance(raw.get("repository"), dict) else {}
+    repo = str(repo_obj.get("full_name") or "")
+    if not repo or not branch or not isinstance(number, int):
+        return {"status": "skipped", "reason": "incomplete"}
+    return await bind_branch_to_pr(repo=repo, branch=branch, pr_number=number)
+
+
+async def process_evidence_github_comment(
+    ctx: dict[str, Any],
+    *,
+    repo: str,
+    target_kind: str,
+    number: int,
+) -> dict[str, Any]:
+    """arq retry job for a failed sticky-comment refresh."""
+    del ctx
+    return await refresh_sticky_comment(repo=repo, target_kind=target_kind, number=number)
+
+
+async def _get_comment_row(
+    pool: Any,
+    *,
+    repo: str,
+    target_kind: str,
+    number: int,
+) -> dict[str, Any] | None:
+    if target_kind == "github_pr":
+        sql = """
+            SELECT * FROM agent_workbench.evidence_github_comment
+             WHERE repo = $1 AND target_kind = 'github_pr' AND pr_number = $2
+        """
+        args = (repo, number)
+    else:
+        sql = """
+            SELECT * FROM agent_workbench.evidence_github_comment
+             WHERE repo = $1 AND target_kind = 'github_issue' AND issue_number = $2
+        """
+        args = (repo, number)
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(sql, *args)
+    return dict(row) if row is not None else None
+
+
+async def _upsert_comment_row(
+    pool: Any,
+    *,
+    repo: str,
+    target_kind: str,
+    number: int,
+    github_comment_id: str,
+    html_url: str | None,
+    last_error: str | None,
+) -> None:
+    if target_kind == "github_pr":
+        sql = """
+            INSERT INTO agent_workbench.evidence_github_comment (
+                repo, target_kind, pr_number, github_comment_id, html_url,
+                last_error, last_synced_at
+            ) VALUES ($1, 'github_pr', $2, $3, $4, $5, now())
+            ON CONFLICT (repo, pr_number) WHERE target_kind = 'github_pr'
+            DO UPDATE SET
+                github_comment_id = EXCLUDED.github_comment_id,
+                html_url = EXCLUDED.html_url,
+                last_error = EXCLUDED.last_error,
+                last_synced_at = now()
+        """
+    else:
+        sql = """
+            INSERT INTO agent_workbench.evidence_github_comment (
+                repo, target_kind, issue_number, github_comment_id, html_url,
+                last_error, last_synced_at
+            ) VALUES ($1, 'github_issue', $2, $3, $4, $5, now())
+            ON CONFLICT (repo, issue_number) WHERE target_kind = 'github_issue'
+            DO UPDATE SET
+                github_comment_id = EXCLUDED.github_comment_id,
+                html_url = EXCLUDED.html_url,
+                last_error = EXCLUDED.last_error,
+                last_synced_at = now()
+        """
+    async with pool.acquire() as conn:
+        await conn.execute(sql, repo, number, github_comment_id, html_url, last_error)
+
+
+async def _store_comment_error(
+    pool: Any,
+    *,
+    repo: str,
+    target_kind: str,
+    number: int,
+    error: str,
+) -> None:
+    await _upsert_comment_row(
+        pool,
+        repo=repo,
+        target_kind=target_kind,
+        number=number,
+        github_comment_id="",
+        html_url=None,
+        last_error=error,
+    )
+
+
+__all__ = [
+    "bind_branch_to_pr",
+    "companion_url",
+    "evidence_comment_marker",
+    "process_evidence_github_comment",
+    "process_pr_opened_evidence_bind",
+    "refresh_sticky_comment",
+    "render_evidence_comment",
+]

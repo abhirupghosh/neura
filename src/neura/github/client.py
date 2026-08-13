@@ -277,6 +277,18 @@ class GitHubClient:
         response = await self._request("POST", url, json=payload)
         return response.json()
 
+    async def update_issue_comment(
+        self,
+        owner: str,
+        repo: str,
+        comment_id: int,
+        body: str,
+    ) -> dict[str, Any]:
+        """PATCH an existing issue/PR comment (sticky evidence comment)."""
+        url = f"/repos/{owner}/{repo}/issues/comments/{comment_id}"
+        response = await self._request("PATCH", url, json={"body": body})
+        return response.json()
+
     async def get_pr_diff(
         self,
         owner: str,

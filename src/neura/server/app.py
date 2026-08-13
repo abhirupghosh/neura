@@ -94,6 +94,17 @@ async def _safe_enqueue_ingest_event(
             exc_info=True,
         )
 
+    try:
+        from neura.workbench.github_evidence_comment import process_pr_opened_evidence_bind
+
+        await process_pr_opened_evidence_bind(stored_event)
+    except Exception:
+        logger.warning(
+            "evidence.pr_bind_task_failed",
+            extra={"source": event.source, "event_type": event.event_type},
+            exc_info=True,
+        )
+
 
 def _schedule_ingest_event(
     request: Request,
