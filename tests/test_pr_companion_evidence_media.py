@@ -79,9 +79,7 @@ def test_does_not_fall_back_to_private_r2() -> None:
     # hydrate always overwrites display_url for rows with an id.
     assert media[0]["media_url"] is not None
     row_with_proxy = _row()
-    row_with_proxy["display_url"] = (
-        "/api/proxy/evidence/11111111-1111-1111-1111-111111111111/media"
-    )
+    row_with_proxy["display_url"] = "/api/proxy/evidence/11111111-1111-1111-1111-111111111111/media"
     media2 = _workbench_test_media([row_with_proxy])
     assert "r2.cloudflarestorage.com" not in (media2[0]["media_url"] or "")
     assert media2[0]["media_url"].startswith("/api/proxy/evidence/")
