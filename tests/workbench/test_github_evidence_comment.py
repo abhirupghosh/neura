@@ -420,8 +420,9 @@ async def test_branch_only_does_not_enqueue_comment(monkeypatch: pytest.MonkeyPa
 
     called: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
-    async def _enq(*args: object, **kwargs: object) -> None:
+    async def _enq(*args: object, **kwargs: object) -> str:
         called.append((args, kwargs))
+        return "job-1"
 
     monkeypatch.setattr(wm, "_enqueue_best_effort", _enq)
     await wm._maybe_refresh_comment(
