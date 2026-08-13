@@ -7,6 +7,7 @@ and storage for the 200 paths.
 
 from __future__ import annotations
 
+import hmac
 from datetime import UTC, datetime
 from typing import Any
 
@@ -16,13 +17,29 @@ from fastapi.testclient import TestClient
 
 from neura.agent_workbench.config import get_agent_workbench_settings
 from neura.config import get_settings
-from neura.server import api_evidence
+from neura.server import api_auth, api_evidence
+from neura.server.api_auth import RateLimiter
 from neura.server.api_evidence import evidence_router
 from neura.storage.s3 import RangedObject
 from neura.workbench.models import Evidence, EvidenceLink
 
 _TOKEN = "shared-api-token"
-_AUTH = {"Authorization": f"Bearer {_TOKEN}"}
+_USER_ID = "viewer-1"
+
+
+def _user_headers() -> dict[str, str]:
+    signature = hmac.new(_TOKEN.encode(), _USER_ID.encode(), "sha256").hexdigest()
+    return {
+        "Authorization": f"Bearer {_TOKEN}",
+        "X-User-Id": _USER_ID,
+        "X-User-Id-Signature": signature,
+        "X-User-Email": "tester@abhirupghosh.com",
+        "X-User-Name": "Tester",
+    }
+
+
+_AUTH = _user_headers()
+_SHARED_ONLY = {"Authorization": f"Bearer {_TOKEN}"}
 _EVIDENCE_ID = "11111111-1111-1111-1111-111111111111"
 _ORIGINAL_KEY = f"evidence/{_EVIDENCE_ID}/clip.webm"
 _DERIVED_KEY = f"evidence/{_EVIDENCE_ID}/derived.mp4"
@@ -186,6 +203,16 @@ class TestAuth:
             headers={"Authorization": "Bearer nope"},
         )
         assert resp.status_code == 401
+
+    def test_shared_token_without_user_is_rejected(
+        self, _authed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_stubs(monkeypatch)
+        client = TestClient(_build_app())
+        meta = client.get(f"/api/evidence/{_EVIDENCE_ID}", headers=_SHARED_ONLY)
+        media = client.get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=_SHARED_ONLY)
+        assert meta.status_code == 401
+        assert media.status_code == 401
 
 
 class TestMetadata:
@@ -376,3 +403,83 @@ class TestMedia:
         resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=_AUTH)
         assert resp.status_code == 200
         assert resp.headers["cache-control"] == "private, max-age=3600"
+
+    def test_v_pending_keeps_webm_after_transcode_ready(
+        self, _authed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        row = _evidence(
+            metadata={
+                "renderable": True,
+                "media_kind": "video",
+                "media_format": "webm",
+                "preview_kind": "video",
+                "transcode": {"status": "ready", "mp4_r2_key": _DERIVED_KEY},
+            }
+        )
+        _repo, storage = _install_stubs(monkeypatch, repo=_StubRepo(row=row))
+        client = TestClient(_build_app())
+        pinned = client.get(
+            f"/api/evidence/{_EVIDENCE_ID}/media?v=pending",
+            headers={**_AUTH, "Range": "bytes=0-3"},
+        )
+        assert pinned.status_code == 206
+        assert pinned.content == _WEBM[0:4]
+        assert pinned.headers["content-type"].startswith("video/webm")
+        assert storage.range_calls[0]["key"] == _ORIGINAL_KEY
+        flipped = client.get(f"/api/evidence/{_EVIDENCE_ID}/media?v=ready", headers=_AUTH)
+        assert flipped.status_code == 200
+        assert flipped.content == _MP4
+        assert flipped.headers["content-type"].startswith("video/mp4")
+
+    def test_suffix_range(self, _authed, monkeypatch: pytest.MonkeyPatch) -> None:
+        _repo, storage = _install_stubs(monkeypatch)
+        resp = TestClient(_build_app()).get(
+            f"/api/evidence/{_EVIDENCE_ID}/media",
+            headers={**_AUTH, "Range": "bytes=-4"},
+        )
+        assert resp.status_code == 206
+        assert resp.content == _WEBM[-4:]
+        assert storage.range_calls[0]["suffix"] == 4
+
+    def test_unsatisfiable_range_is_416(self, _authed, monkeypatch: pytest.MonkeyPatch) -> None:
+        _repo, storage = _install_stubs(monkeypatch)
+        resp = TestClient(_build_app()).get(
+            f"/api/evidence/{_EVIDENCE_ID}/media",
+            headers={**_AUTH, "Range": f"bytes={len(_WEBM) + 8}-{len(_WEBM) + 16}"},
+        )
+        assert resp.status_code == 416
+        assert resp.headers["content-range"] == f"bytes */{len(_WEBM)}"
+        assert storage.range_calls == []
+
+    def test_failed_transcode_serves_original(
+        self, _authed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        row = _evidence(
+            metadata={
+                "renderable": True,
+                "transcode": {"status": "failed", "error": "ffmpeg exploded"},
+            }
+        )
+        _repo, storage = _install_stubs(monkeypatch, repo=_StubRepo(row=row))
+        resp = TestClient(_build_app()).get(
+            f"/api/evidence/{_EVIDENCE_ID}/media?v=ready", headers=_AUTH
+        )
+        assert resp.status_code == 200
+        assert resp.content == _WEBM
+        assert storage.download_keys == [_ORIGINAL_KEY]
+
+    def test_media_range_burst_is_not_write_limited(
+        self, _authed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_stubs(monkeypatch)
+        write = RateLimiter(max_requests=1, window_seconds=60)
+        media = RateLimiter(max_requests=3, window_seconds=60)
+        monkeypatch.setattr(api_auth, "_rate_limiter", write)
+        monkeypatch.setattr(api_auth, "_media_rate_limiter", media)
+        client = TestClient(_build_app())
+        headers = {**_AUTH, "Range": "bytes=0-3"}
+        assert client.get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=headers).status_code == 206
+        assert client.get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=headers).status_code == 206
+        assert client.get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=headers).status_code == 206
+        limited = client.get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=headers)
+        assert limited.status_code == 429

@@ -234,12 +234,17 @@ def _storage() -> AgentWorkbenchStorage:
     return build_storage_from_settings(get_settings())
 
 
-async def _enqueue_best_effort(job_name: str, **kwargs: object) -> None:
-    """Enqueue an arq job; never fail the MCP call if Redis is down."""
+async def _enqueue_best_effort(job_name: str, **kwargs: object) -> str | None:
+    """Enqueue an arq job; return the job id or ``None`` if it was not accepted.
+
+    A stable ``job_id`` that is already queued/in-flight/kept by arq makes
+    ``enqueue_job`` return ``None``. Callers must not treat that as success
+    for work that has to run again (sticky-comment refresh).
+    """
     try:
         from neura.queue.manager import QueueManager
 
-        await QueueManager().enqueue_job(job_name, **kwargs)
+        job_id = await QueueManager().enqueue_job(job_name, **kwargs)
     except Exception as exc:  # noqa: BLE001 -- fail-open
         logger.warning(
             "agent_workbench_mcp.enqueue_failed",
@@ -249,6 +254,13 @@ async def _enqueue_best_effort(job_name: str, **kwargs: object) -> None:
         )
         if job_name == "process_evidence_github_comment":
             await _store_comment_enqueue_error(exc, **kwargs)
+        return None
+    if job_id is None:
+        logger.warning("agent_workbench_mcp.enqueue_not_accepted", job_name=job_name)
+        if job_name == "process_evidence_github_comment":
+            await _store_comment_enqueue_error(RuntimeError("enqueue_not_accepted"), **kwargs)
+        return None
+    return job_id
 
 
 async def _store_comment_enqueue_error(exc: BaseException, **kwargs: object) -> None:
@@ -280,9 +292,47 @@ async def _store_comment_enqueue_error(exc: BaseException, **kwargs: object) -> 
         )
 
 
-async def _maybe_enqueue_transcode(content_type: str, evidence_id: str) -> None:
-    if content_type.split(";", 1)[0].strip().lower() == "video/webm":
-        await _enqueue_best_effort("process_evidence_transcode", evidence_id=evidence_id)
+async def _record_transcode_enqueue_error(evidence_id: str, evidence_repo: EvidenceRepo) -> None:
+    """Leave ``transcode.status=pending`` plus an outbox marker for retry."""
+    try:
+        await evidence_repo.update_metadata(
+            evidence_id,
+            {"transcode": {"status": "pending", "enqueue_error": "enqueue_failed"}},
+        )
+    except Exception as exc:  # noqa: BLE001 -- already fail-open
+        logger.warning(
+            "agent_workbench_mcp.transcode_enqueue_error_store_failed",
+            evidence_id=evidence_id,
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
+
+
+async def _maybe_enqueue_transcode(
+    content_type: str,
+    evidence_id: str,
+    evidence_repo: EvidenceRepo | None = None,
+) -> bool:
+    """Queue WebM→MP4. Persist an outbox marker when Redis rejects the job."""
+    if content_type.split(";", 1)[0].strip().lower() != "video/webm":
+        return False
+    job_id = await _enqueue_best_effort("process_evidence_transcode", evidence_id=evidence_id)
+    if job_id is None:
+        if evidence_repo is not None:
+            await _record_transcode_enqueue_error(evidence_id, evidence_repo)
+        return False
+    return True
+
+
+async def _maybe_reenqueue_pending_transcode(row: Any, evidence_repo: EvidenceRepo) -> None:
+    """Retry a transcode that never made it onto the queue."""
+    metadata = row.metadata if isinstance(getattr(row, "metadata", None), dict) else {}
+    transcode = metadata.get("transcode") if isinstance(metadata, dict) else None
+    if not isinstance(transcode, dict):
+        return
+    if transcode.get("status") != "pending" or not transcode.get("enqueue_error"):
+        return
+    await _maybe_enqueue_transcode(row.content_type, row.id, evidence_repo)
 
 
 async def _maybe_refresh_comment(
@@ -292,10 +342,11 @@ async def _maybe_refresh_comment(
     pr_number: int | None,
     issue_number: int | None,
 ) -> None:
+    # Unique job ids: a stable id is treated as already-queued by arq for
+    # keep_result seconds, so later attach/detach would silently no-op.
     if kind == "github_pr" and pr_number is not None:
         await _enqueue_best_effort(
             "process_evidence_github_comment",
-            job_id=f"evidence_github_comment:{repo}:github_pr:{pr_number}",
             repo=repo,
             target_kind="github_pr",
             number=pr_number,
@@ -303,7 +354,6 @@ async def _maybe_refresh_comment(
     elif kind == "github_issue" and issue_number is not None:
         await _enqueue_best_effort(
             "process_evidence_github_comment",
-            job_id=f"evidence_github_comment:{repo}:github_issue:{issue_number}",
             repo=repo,
             target_kind="github_issue",
             number=issue_number,
@@ -1117,7 +1167,7 @@ def _build_mcp() -> FastMCP:
                 pr_number=pr_number,
                 issue_number=None,
             )
-        await _maybe_enqueue_transcode(row.content_type, row.id)
+        await _maybe_enqueue_transcode(row.content_type, row.id, evidence_repo)
         return row.model_dump(mode="json")
 
     # ------------------------------------------------------------------
@@ -1217,6 +1267,7 @@ def _build_mcp() -> FastMCP:
         payload["player_url"] = evidence_player_url(row.id)
         links = await evidence_repo.list_links(row.id)
         payload["attachments"] = [link.model_dump(mode="json") for link in links]
+        await _maybe_reenqueue_pending_transcode(row, evidence_repo)
         metadata = row.metadata if isinstance(row.metadata, dict) else {}
         transcode = metadata.get("transcode")
         payload["transcode"] = transcode if isinstance(transcode, dict) else None
@@ -1337,7 +1388,7 @@ def _build_mcp() -> FastMCP:
     @_tool("complete_evidence_upload")
     async def complete_evidence_upload(evidence_id: str) -> dict[str, Any]:
         pool = await _check_workbench_pool()
-        authorize_write_or_raise()
+        ctx = authorize_write_or_raise()
         evidence_repo = EvidenceRepo(pool)
         row = await evidence_repo.get(evidence_id)
         if row is None:
@@ -1346,6 +1397,12 @@ def _build_mcp() -> FastMCP:
                 code="not_found",
                 message=f"No evidence row with id={evidence_id}.",
             )
+        _assert_owns_evidence(row, ctx)
+        if row.status == "ready":
+            await _maybe_enqueue_transcode(row.content_type, row.id, evidence_repo)
+            payload = row.model_dump(mode="json")
+            payload["player_url"] = evidence_player_url(row.id)
+            return payload
         if row.status != "pending":
             raise MCPToolError(
                 category="client",
@@ -1417,13 +1474,17 @@ def _build_mcp() -> FastMCP:
             raise
         checksum = hashlib.sha256(data).hexdigest()
         locked_key = committed_evidence_key(row.id, row.filename)
+        # Copy to the committed key first. Delete staging only after
+        # mark_ready wins so a crash or concurrent retry can still HEAD
+        # the presigned object. Never delete the committed key: a losing
+        # racer's mark_ready is ``None`` because the winner already
+        # flipped status=ready and points at this object.
         await storage.upload_bytes(
             key=locked_key,
             data=data,
             content_type=row.content_type,
             public=False,
         )
-        await storage.delete(row.r2_key)
         ready = await evidence_repo.mark_ready(
             row.id,
             size_bytes=len(data),
@@ -1432,13 +1493,19 @@ def _build_mcp() -> FastMCP:
             r2_key=locked_key,
         )
         if ready is None:
-            await storage.delete(locked_key)
+            current = await evidence_repo.get(evidence_id)
+            if current is not None and current.status == "ready":
+                await _maybe_enqueue_transcode(current.content_type, current.id, evidence_repo)
+                payload = current.model_dump(mode="json")
+                payload["player_url"] = evidence_player_url(current.id)
+                return payload
             raise MCPToolError(
                 category="client",
                 code="invalid_input",
                 message=f"Evidence {evidence_id} is no longer pending.",
             )
-        await _maybe_enqueue_transcode(ready.content_type, ready.id)
+        await storage.delete(row.r2_key)
+        await _maybe_enqueue_transcode(ready.content_type, ready.id, evidence_repo)
         payload = ready.model_dump(mode="json")
         payload["player_url"] = evidence_player_url(ready.id)
         return payload

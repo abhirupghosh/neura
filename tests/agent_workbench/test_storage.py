@@ -358,6 +358,19 @@ class TestPresignAndDelete:
         assert url.startswith("https://r2.test/put/")
         assert r2_storage_mock.presign_put_calls == [("evidence/id/clip.webm", 600, "video/webm")]
 
+    async def test_presign_post_forwards_content_length_range(
+        self, r2_storage_mock: FakeS3Storage
+    ) -> None:
+        storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=1024)
+        posted = await storage.presign_post(
+            "evidence/id/clip.webm",
+            ttl_seconds=600,
+            content_type="video/webm",
+            max_bytes=100 * 1024 * 1024,
+        )
+        assert posted["url"].endswith("&max=104857600")
+        assert posted["fields"]["key"] == "evidence/id/clip.webm"
+
     async def test_head_returns_size(self, r2_storage_mock: FakeS3Storage) -> None:
         r2_storage_mock.objects["k"] = b"webm-bytes"
         r2_storage_mock.content_types["k"] = "video/webm"

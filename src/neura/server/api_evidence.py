@@ -32,7 +32,12 @@ from neura.agent_workbench.storage import (
     derived_mp4_key,
 )
 from neura.config import get_settings
-from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.api_auth import (
+    api_auth_dependency,
+    media_rate_limit_dependency,
+    read_rate_limit_dependency,
+)
+from neura.server.dependencies import get_current_user_id
 from neura.workbench.evidence_repo import EvidenceRepo, evidence_player_url
 from neura.workbench.models import Evidence
 
@@ -41,8 +46,10 @@ log = structlog.get_logger(__name__)
 evidence_router = APIRouter(
     prefix="/api/evidence",
     tags=["evidence"],
-    dependencies=[Depends(rate_limit_dependency), Depends(api_auth_dependency)],
+    dependencies=[Depends(api_auth_dependency)],
 )
+
+_ORIGINAL_VERSIONS = frozenset({"pending", "original", "webm", "failed"})
 
 _RANGE_RE = re.compile(r"bytes\s*=\s*(\d*)-(\d*)\s*$", re.IGNORECASE)
 _INLINE_MEDIA_TYPES = frozenset(
@@ -97,23 +104,28 @@ def _transcode_block(row: Evidence) -> dict[str, Any] | None:
     return transcode if isinstance(transcode, dict) else None
 
 
-def _playback_target(row: Evidence) -> tuple[str, str]:
+def _playback_target(row: Evidence, version: str | None = None) -> tuple[str, str]:
     """Return (r2_key, content_type) for the player stream.
 
     Derived MP4 is served only when ffmpeg wrote ``evidence/{id}/derived.mp4``.
     Client-supplied ``metadata.transcode.mp4_r2_key`` is ignored. Native MP4
     uploads seed ``transcode.status=ready`` without ``mp4_r2_key`` and play
     from the original object.
+
+    ``version`` pins the object so in-flight Range GETs against
+    ``?v=pending`` keep the original WebM after transcode flips to ready.
     """
     transcode = _transcode_block(row) or {}
     mp4_key = transcode.get("mp4_r2_key")
     declared = (row.content_type or "").split(";", 1)[0].strip().lower()
-    if (
+    can_mp4 = (
         transcode.get("status") == "ready"
         and isinstance(mp4_key, str)
         and mp4_key == derived_mp4_key(row.id)
         and declared == "video/webm"
-    ):
+    )
+    want_original = (version or "").strip().lower() in _ORIGINAL_VERSIONS
+    if can_mp4 and not want_original:
         return mp4_key, "video/mp4"
     return row.r2_key, row.content_type
 
@@ -160,18 +172,45 @@ def _response_content_type(playback_type: str) -> tuple[str, bool]:
     return "application/octet-stream", False
 
 
-def _media_cache_control(row: Evidence) -> str:
-    """Do not cache a URL whose body flips from WebM to MP4 on transcode."""
+def _media_cache_control(row: Evidence, *, playback_key: str) -> str:
+    """Do not cache a URL whose body can still flip from WebM to MP4."""
     transcode = _transcode_block(row) or {}
-    if transcode.get("status") == "pending":
+    if transcode.get("status") == "pending" and playback_key == row.r2_key:
         return "private, no-store"
     return "private, max-age=3600"
+
+
+def _satisfiable_range(
+    parsed: tuple[str, int | None, int | None, int | None],
+    size: int,
+) -> tuple[int, int] | None:
+    """Return inclusive (start, end) or ``None`` when the range cannot be met."""
+    kind, start, end, suffix = parsed
+    if size <= 0:
+        return None
+    if kind == "suffix":
+        if suffix is None or suffix <= 0:
+            return None
+        start_i = max(0, size - suffix)
+        return start_i, size - 1
+    if start is None or start >= size:
+        return None
+    end_i = (size - 1) if end is None else min(end, size - 1)
+    if end_i < start:
+        return None
+    return start, end_i
+
+
+def _require_signed_in_user(request: Request) -> str:
+    """Reject the shared service token when no Neura user is on the request."""
+    return get_current_user_id(request)
 
 
 def _media_headers(
     *,
     row: Evidence,
     playback_type: str,
+    playback_key: str,
     content_length: int,
     extra: dict[str, str] | None = None,
 ) -> dict[str, str]:
@@ -180,9 +219,10 @@ def _media_headers(
         "Accept-Ranges": "bytes",
         "Content-Length": str(content_length),
         "Content-Disposition": _content_disposition(row.filename, inline=inline),
-        "Cache-Control": _media_cache_control(row),
+        "Cache-Control": _media_cache_control(row, playback_key=playback_key),
         "X-Content-Type-Options": "nosniff",
         "Content-Type": content_type,
+        "ETag": f'"{playback_key}"',
     }
     if extra:
         headers.update(extra)
@@ -198,12 +238,17 @@ async def _load_row(evidence_id: str) -> Evidence:
     return row
 
 
-@evidence_router.get("/{evidence_id}/media")
+@evidence_router.get(
+    "/{evidence_id}/media",
+    dependencies=[Depends(media_rate_limit_dependency)],
+)
 async def get_evidence_media(evidence_id: str, request: Request) -> Response:
+    _require_signed_in_user(request)
     row = await _load_row(evidence_id)
     if row.status != "ready":
         raise HTTPException(status_code=409, detail="Evidence is not ready")
-    key, playback_type = _playback_target(row)
+    version = request.query_params.get("v")
+    key, playback_type = _playback_target(row, version)
     storage = _storage()
     max_bytes = get_agent_workbench_settings().max_presign_bytes
     try:
@@ -221,6 +266,28 @@ async def get_evidence_media(evidence_id: str, request: Request) -> Response:
         raise HTTPException(status_code=413, detail="Evidence exceeds playback size cap")
 
     parsed = _parse_range_header(request.headers.get("range"))
+    range_start: int | None = None
+    range_end: int | None = None
+    range_suffix: int | None = None
+    if parsed is not None:
+        bounds = _satisfiable_range(parsed, head.size_bytes)
+        if bounds is None:
+            safe_type, _inline = _response_content_type(playback_type)
+            return Response(
+                status_code=416,
+                media_type=safe_type,
+                headers=_media_headers(
+                    row=row,
+                    playback_type=playback_type,
+                    playback_key=key,
+                    content_length=0,
+                    extra={"Content-Range": f"bytes */{head.size_bytes}"},
+                ),
+            )
+        if parsed[0] == "suffix":
+            range_suffix = parsed[3]
+        else:
+            range_start, range_end = bounds
     try:
         if parsed is None:
             data = await storage.download(key)
@@ -229,14 +296,16 @@ async def get_evidence_media(evidence_id: str, request: Request) -> Response:
                 content=data,
                 media_type=safe_type,
                 headers=_media_headers(
-                    row=row, playback_type=playback_type, content_length=len(data)
+                    row=row,
+                    playback_type=playback_type,
+                    playback_key=key,
+                    content_length=len(data),
                 ),
             )
-        kind, start, end, suffix = parsed
-        if kind == "suffix":
-            ranged = await storage.get_range(key, suffix=suffix)
+        if range_suffix is not None:
+            ranged = await storage.get_range(key, suffix=range_suffix)
         else:
-            ranged = await storage.get_range(key, start, end)
+            ranged = await storage.get_range(key, range_start, range_end)
     except Exception as exc:  # noqa: BLE001 -- map storage failures
         log.warning(
             "api.evidence.media_read_failed",
@@ -255,14 +324,20 @@ async def get_evidence_media(evidence_id: str, request: Request) -> Response:
         headers=_media_headers(
             row=row,
             playback_type=playback_type,
+            playback_key=key,
             content_length=len(ranged.data),
             extra={"Content-Range": f"bytes {ranged.start}-{ranged.end}/{ranged.total_size}"},
         ),
     )
 
 
-@evidence_router.get("/{evidence_id}", response_model=EvidenceDetailResponse)
-async def get_evidence_metadata(evidence_id: str) -> EvidenceDetailResponse:
+@evidence_router.get(
+    "/{evidence_id}",
+    response_model=EvidenceDetailResponse,
+    dependencies=[Depends(read_rate_limit_dependency)],
+)
+async def get_evidence_metadata(evidence_id: str, request: Request) -> EvidenceDetailResponse:
+    _require_signed_in_user(request)
     row = await _load_row(evidence_id)
     repo = await _repo()
     links = await repo.list_links(row.id)

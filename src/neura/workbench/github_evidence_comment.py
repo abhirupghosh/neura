@@ -9,7 +9,7 @@ Upload/attach never fail because of GitHub: errors are stored on
 
 from __future__ import annotations
 
-import zlib
+import contextlib
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -115,65 +115,78 @@ async def refresh_sticky_comment(
         return {"status": "skipped", "reason": "github_app_not_installed"}
 
     try:
+        # GitHub I/O stays outside the advisory lock so a slow PATCH/POST
+        # cannot pin a pool connection (or leave a session lock held).
+        existing = await _get_comment_row(pool, repo=repo, target_kind=target_kind, number=number)
+        comment_id = _parse_comment_id(existing.get("github_comment_id") if existing else None)
+        if comment_id is None:
+            found, truncated = await _find_comment_by_marker(
+                client,
+                owner=owner,
+                name=name,
+                number=number,
+                marker=evidence_comment_marker(repo=repo, target_kind=target_kind, number=number),
+            )
+            if found is not None:
+                comment_id = _parse_comment_id(found.get("id"))
+            elif truncated:
+                await _store_comment_error(
+                    pool,
+                    repo=repo,
+                    target_kind=target_kind,
+                    number=number,
+                    error="marker_search_truncated",
+                )
+                return {"status": "failed", "error": "marker_search_truncated"}
+        stale_id = comment_id
+        if comment_id is not None:
+            try:
+                updated = await client.update_issue_comment(owner, name, comment_id, body)
+                await _upsert_comment_row(
+                    pool,
+                    repo=repo,
+                    target_kind=target_kind,
+                    number=number,
+                    github_comment_id=str(updated.get("id") or comment_id),
+                    html_url=updated.get("html_url"),
+                    last_error=None,
+                )
+                return {"status": "updated", "comment_id": updated.get("id")}
+            except GitHubAPIError as exc:
+                if exc.status_code != 404:
+                    raise
+                comment_id = None
         async with _comment_lock(pool, repo=repo, target_kind=target_kind, number=number) as conn:
-            existing = await _get_comment_row(
+            raced = await _get_comment_row(
                 pool, repo=repo, target_kind=target_kind, number=number, conn=conn
             )
-            comment_id = _parse_comment_id(existing.get("github_comment_id") if existing else None)
-            if comment_id is None:
-                found, truncated = await _find_comment_by_marker(
-                    client,
-                    owner=owner,
-                    name=name,
-                    number=number,
-                    marker=evidence_comment_marker(
-                        repo=repo, target_kind=target_kind, number=number
-                    ),
-                )
-                if found is not None:
-                    comment_id = _parse_comment_id(found.get("id"))
-                elif truncated:
-                    await _store_comment_error(
-                        pool,
-                        repo=repo,
-                        target_kind=target_kind,
-                        number=number,
-                        error="marker_search_truncated",
-                        conn=conn,
-                    )
-                    return {"status": "failed", "error": "marker_search_truncated"}
-            if comment_id is not None:
-                try:
-                    updated = await client.update_issue_comment(owner, name, comment_id, body)
-                    await _upsert_comment_row(
-                        pool,
-                        repo=repo,
-                        target_kind=target_kind,
-                        number=number,
-                        github_comment_id=str(updated.get("id") or comment_id),
-                        html_url=updated.get("html_url"),
-                        last_error=None,
-                        conn=conn,
-                    )
-                    return {"status": "updated", "comment_id": updated.get("id")}
-                except GitHubAPIError as exc:
-                    if exc.status_code != 404:
-                        raise
-            created = await client.post_issue_comment(owner, name, number, body)
-            created_id = created.get("id")
-            if created_id is None or created_id == "":
-                raise RuntimeError("github post_issue_comment returned no id")
+            raced_id = _parse_comment_id(raced.get("github_comment_id") if raced else None)
+        if raced_id is not None and raced_id != stale_id:
+            updated = await client.update_issue_comment(owner, name, raced_id, body)
             await _upsert_comment_row(
                 pool,
                 repo=repo,
                 target_kind=target_kind,
                 number=number,
-                github_comment_id=str(created_id),
-                html_url=created.get("html_url"),
+                github_comment_id=str(updated.get("id") or raced_id),
+                html_url=updated.get("html_url"),
                 last_error=None,
-                conn=conn,
             )
-            return {"status": "created", "comment_id": created_id}
+            return {"status": "updated", "comment_id": updated.get("id")}
+        created = await client.post_issue_comment(owner, name, number, body)
+        created_id = created.get("id")
+        if created_id is None or created_id == "":
+            raise RuntimeError("github post_issue_comment returned no id")
+        await _upsert_comment_row(
+            pool,
+            repo=repo,
+            target_kind=target_kind,
+            number=number,
+            github_comment_id=str(created_id),
+            html_url=created.get("html_url"),
+            last_error=None,
+        )
+        return {"status": "created", "comment_id": created_id}
     except Exception as exc:  # noqa: BLE001 -- fail-open
         logger.warning(
             "evidence.github_comment.failed",
@@ -315,8 +328,14 @@ async def _upsert_comment_row(
             ) VALUES ($1, 'github_pr', $2, $3, $4, $5, now())
             ON CONFLICT (repo, pr_number) WHERE target_kind = 'github_pr'
             DO UPDATE SET
-                github_comment_id = EXCLUDED.github_comment_id,
-                html_url = EXCLUDED.html_url,
+                github_comment_id = COALESCE(
+                    EXCLUDED.github_comment_id,
+                    agent_workbench.evidence_github_comment.github_comment_id
+                ),
+                html_url = COALESCE(
+                    EXCLUDED.html_url,
+                    agent_workbench.evidence_github_comment.html_url
+                ),
                 last_error = EXCLUDED.last_error,
                 last_synced_at = now()
         """
@@ -328,8 +347,14 @@ async def _upsert_comment_row(
             ) VALUES ($1, 'github_issue', $2, $3, $4, $5, now())
             ON CONFLICT (repo, issue_number) WHERE target_kind = 'github_issue'
             DO UPDATE SET
-                github_comment_id = EXCLUDED.github_comment_id,
-                html_url = EXCLUDED.html_url,
+                github_comment_id = COALESCE(
+                    EXCLUDED.github_comment_id,
+                    agent_workbench.evidence_github_comment.github_comment_id
+                ),
+                html_url = COALESCE(
+                    EXCLUDED.html_url,
+                    agent_workbench.evidence_github_comment.html_url
+                ),
                 last_error = EXCLUDED.last_error,
                 last_synced_at = now()
         """
@@ -361,7 +386,7 @@ async def _find_comment_by_marker(
     than the paginator cap and the marker was not found, ``truncated``
     is True so the caller must not POST a duplicate comment.
     """
-    page = await client.get_issue_comments(owner, name, number, page_cap=20)
+    page = await client.get_issue_comments(owner, name, number, page_cap=100)
     items = getattr(page, "items", page)
     has_more = bool(getattr(page, "has_more", False))
     if not isinstance(items, list):
@@ -379,13 +404,14 @@ async def _enqueue_comment_retry(*, repo: str, target_kind: str, number: int) ->
     try:
         from neura.queue.manager import QueueManager
 
-        await QueueManager().enqueue_job(
+        job_id = await QueueManager().enqueue_job(
             "process_evidence_github_comment",
-            job_id=f"evidence_github_comment:{repo}:{target_kind}:{number}",
             repo=repo,
             target_kind=target_kind,
             number=number,
         )
+        if job_id is None:
+            raise RuntimeError("enqueue_not_accepted")
     except Exception as exc:  # noqa: BLE001 -- fail-open
         logger.warning(
             "evidence.github_comment.enqueue_retry_failed",
@@ -422,27 +448,31 @@ async def _store_comment_error(
     error: str,
     conn: Any | None = None,
 ) -> None:
-    existing = await _get_comment_row(
-        pool, repo=repo, target_kind=target_kind, number=number, conn=conn
-    )
-    comment_id: str | None = None
-    html_url: str | None = None
-    if existing is not None:
-        raw_id = existing.get("github_comment_id")
-        if raw_id not in (None, ""):
-            comment_id = str(raw_id)
-        raw_url = existing.get("html_url")
-        html_url = str(raw_url) if raw_url else None
-    await _upsert_comment_row(
-        pool,
-        repo=repo,
-        target_kind=target_kind,
-        number=number,
-        github_comment_id=comment_id,
-        html_url=html_url,
-        last_error=error,
-        conn=conn,
-    )
+    """Write ``last_error`` without clobbering a concurrently stored comment id."""
+    if target_kind == "github_pr":
+        sql = """
+            UPDATE agent_workbench.evidence_github_comment
+               SET last_error = $3, last_synced_at = now()
+             WHERE repo = $1 AND target_kind = 'github_pr' AND pr_number = $2
+        """
+    else:
+        sql = """
+            UPDATE agent_workbench.evidence_github_comment
+               SET last_error = $3, last_synced_at = now()
+             WHERE repo = $1 AND target_kind = 'github_issue' AND issue_number = $2
+        """
+    result = await _run_on_conn(pool, conn, "execute", sql, repo, number, error)
+    if str(result).endswith("0"):
+        await _upsert_comment_row(
+            pool,
+            repo=repo,
+            target_kind=target_kind,
+            number=number,
+            github_comment_id=None,
+            html_url=None,
+            last_error=error,
+            conn=conn,
+        )
 
 
 async def _run_on_conn(
@@ -466,19 +496,48 @@ async def _comment_lock(
     target_kind: str,
     number: int,
 ):
-    """Serialize first-comment creates. No-ops when ``pool`` is a test stub."""
+    """Serialize first-comment creates. No-ops when ``pool`` is a test stub.
+
+    Uses a two-key ``hashtextextended`` lock (not crc32) and never holds it
+    across GitHub I/O. If unlock fails the connection is closed so a session
+    lock cannot leak back into the pool.
+    """
     acquire = getattr(pool, "acquire", None)
     if not callable(acquire):
         yield None
         return
-    raw = zlib.crc32(f"{repo}\0{target_kind}\0{number}".encode())
-    lock_key = raw if raw < 2**31 else raw - 2**32
-    async with pool.acquire() as conn:
-        await conn.execute("SELECT pg_advisory_lock($1)", lock_key)
-        try:
-            yield conn
-        finally:
-            await conn.execute("SELECT pg_advisory_unlock($1)", lock_key)
+    kind_key = f"{target_kind}:{number}"
+    conn = await pool.acquire()
+    locked = False
+    try:
+        await conn.execute(
+            "SELECT pg_advisory_lock(hashtextextended($1, 0), hashtextextended($2, 0))",
+            repo,
+            kind_key,
+        )
+        locked = True
+        yield conn
+    finally:
+        if locked:
+            try:
+                await conn.execute(
+                    "SELECT pg_advisory_unlock(hashtextextended($1, 0), hashtextextended($2, 0))",
+                    repo,
+                    kind_key,
+                )
+            except Exception:
+                logger.warning(
+                    "evidence.github_comment.unlock_failed",
+                    repo=repo,
+                    target_kind=target_kind,
+                    number=number,
+                    exc_info=True,
+                )
+                with contextlib.suppress(Exception):
+                    await conn.close()
+                return
+        with contextlib.suppress(Exception):
+            await pool.release(conn)
 
 
 __all__ = [

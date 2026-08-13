@@ -63,7 +63,7 @@ async def process_evidence_transcode(
             content_type="video/mp4",
             public=False,
         )
-    except Exception as exc:  # noqa: BLE001 -- persist failed status
+    except Exception as exc:
         logger.warning(
             "evidence.transcode.failed",
             evidence_id=evidence_id,
@@ -74,7 +74,8 @@ async def process_evidence_transcode(
             evidence_id,
             {"transcode": {"status": "failed", "error": str(exc)[:500]}},
         )
-        return {"status": "failed", "error": str(exc)}
+        # Re-raise so arq retries transient ffmpeg/storage failures.
+        raise
 
     await repo.update_metadata(
         evidence_id,
@@ -116,10 +117,25 @@ async def _run_ffmpeg(source: bytes) -> bytes:
             stderr=asyncio.subprocess.PIPE,
         )
         _stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=_FFMPEG_TIMEOUT_S)
-        if proc.returncode != 0 or not dst_path.is_file():
+        if proc.returncode != 0:
             detail = stderr.decode("utf-8", errors="replace")[-800:]
             raise RuntimeError(f"ffmpeg exited {proc.returncode}: {detail}")
-        return dst_path.read_bytes()
+        if not dst_path.is_file():
+            raise RuntimeError("ffmpeg produced no output file")
+        data = dst_path.read_bytes()
+        _assert_playable_mp4(data)
+        return data
+
+
+_MIN_MP4_BYTES = 32
+
+
+def _assert_playable_mp4(data: bytes) -> None:
+    """Reject header-only or corrupt ffmpeg output before it replaces WebM."""
+    if len(data) < _MIN_MP4_BYTES:
+        raise RuntimeError(f"ffmpeg output too small ({len(data)} bytes)")
+    if b"ftyp" not in data[:64]:
+        raise RuntimeError("ffmpeg output missing ftyp box")
 
 
 __all__ = ["process_evidence_transcode"]

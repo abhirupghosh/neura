@@ -98,8 +98,8 @@ async def test_transcode_ffmpeg_failure(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(job, "get_settings", lambda: object())
     monkeypatch.setattr(job, "_run_ffmpeg", _boom)
 
-    result = await job.process_evidence_transcode({}, evidence_id="x")
-    assert result["status"] == "failed"
+    with pytest.raises(RuntimeError, match="ffmpeg exploded"):
+        await job.process_evidence_transcode({}, evidence_id="x")
     assert repo.updates[-1]["transcode"]["status"] == "failed"
 
 
@@ -115,7 +115,7 @@ async def test_ffmpeg_argv_keeps_audio(monkeypatch: pytest.MonkeyPatch) -> None:
 
         async def communicate(self) -> tuple[bytes, bytes]:
             dest = Path(captured["args"][-1])
-            dest.write_bytes(b"ftyp")
+            dest.write_bytes(b"\x00\x00\x00\x18ftypisom" + b"\x00" * 24)
             return b"", b""
 
     async def _exec(*args: str, **_kwargs: Any) -> _Proc:
@@ -124,8 +124,55 @@ async def test_ffmpeg_argv_keeps_audio(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _exec)
     out = await job._run_ffmpeg(b"\x1aE\xdf\xa3webm")
-    assert out == b"ftyp"
+    assert b"ftyp" in out[:64]
     argv = captured["args"]
     assert "-an" not in argv
     assert "aac" in argv
     assert "libx264" in argv
+
+
+@pytest.mark.asyncio
+async def test_ffmpeg_rejects_header_only_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    from pathlib import Path
+
+    class _Proc:
+        returncode = 0
+
+        def __init__(self, dest: str) -> None:
+            self._dest = dest
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            Path(self._dest).write_bytes(b"\x00\x00\x00\x18ftyp")
+            return b"", b""
+
+    async def _exec(*args: str, **_kwargs: Any) -> _Proc:
+        return _Proc(args[-1])
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _exec)
+    with pytest.raises(RuntimeError, match="too small"):
+        await job._run_ffmpeg(b"\x1aE\xdf\xa3webm")
+
+
+@pytest.mark.asyncio
+async def test_maybe_enqueue_transcode_records_outbox(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from neura.workbench import workbench_mcp as wm
+
+    class _Repo:
+        def __init__(self) -> None:
+            self.updates: list[dict[str, Any]] = []
+
+        async def update_metadata(self, evidence_id: str, metadata: dict[str, Any]) -> None:
+            self.updates.append({"id": evidence_id, **metadata})
+
+    async def _none(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(wm, "_enqueue_best_effort", _none)
+    repo = _Repo()
+    queued = await wm._maybe_enqueue_transcode("video/webm", "eid-1", repo)  # type: ignore[arg-type]
+    assert queued is False
+    assert repo.updates[-1]["transcode"]["status"] == "pending"
+    assert repo.updates[-1]["transcode"]["enqueue_error"] == "enqueue_failed"

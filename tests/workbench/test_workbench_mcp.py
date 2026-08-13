@@ -495,7 +495,7 @@ class TestEvidence:
         row = await get_tool_fn(mcp, "get_evidence")(evidence_id=created["id"])
         assert row["status"] == "failed"
 
-    async def test_complete_rejects_second_call(
+    async def test_complete_second_call_is_idempotent(
         self,
         mcp: Any,
         user_scope: Any,
@@ -512,8 +512,138 @@ class TestEvidence:
         patched_storage.content_types[key] = "video/webm"
         first = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
         assert first["status"] == "ready"
+        committed = first["r2_key"]
         second = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
-        _assert_error(second, category="client", code="invalid_input")
+        assert second["status"] == "ready"
+        assert committed in patched_storage.objects
+
+    async def test_complete_rejects_foreign_owner(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+    ) -> None:
+        created = await get_tool_fn(mcp, "create_evidence_upload")(
+            agent_id="codex",
+            kind="video",
+            filename="owned.webm",
+            content_type="video/webm",
+        )
+        key = created["r2_key"]
+        patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
+        patched_storage.content_types[key] = "video/webm"
+        from neura.server import mcp_auth
+
+        user_scope[mcp_auth.SCOPE_KEY_AUTH]["email"] = "other@abhirupghosh.com"
+        result = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
+        _assert_error(result, category="client", code="forbidden")
+        assert key in patched_storage.objects
+
+    async def test_complete_enqueues_transcode(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        queued: list[tuple[str, dict[str, object]]] = []
+
+        async def _enq(job_name: str, **kwargs: object) -> str:
+            queued.append((job_name, kwargs))
+            return "job-1"
+
+        monkeypatch.setattr(workbench_mcp, "_enqueue_best_effort", _enq)
+        created = await get_tool_fn(mcp, "create_evidence_upload")(
+            agent_id="codex",
+            kind="video",
+            filename="queue.webm",
+            content_type="video/webm",
+        )
+        key = created["r2_key"]
+        patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
+        patched_storage.content_types[key] = "video/webm"
+        done = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
+        assert done["status"] == "ready"
+        assert ("process_evidence_transcode", {"evidence_id": created["id"]}) in queued
+
+    async def test_upload_enqueues_transcode(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        queued: list[str] = []
+
+        async def _enq(job_name: str, **kwargs: object) -> str:
+            queued.append(job_name)
+            return "job-1"
+
+        monkeypatch.setattr(workbench_mcp, "_enqueue_best_effort", _enq)
+        up = await get_tool_fn(mcp, "upload_evidence")(
+            agent_id="codex",
+            kind="video",
+            filename="direct.webm",
+            content_base64=_webm_b64(64),
+            content_type="video/webm",
+        )
+        assert "error" not in up, up
+        assert "process_evidence_transcode" in queued
+
+    async def test_concurrent_complete_does_not_delete_committed(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+    ) -> None:
+        import asyncio
+
+        created = await get_tool_fn(mcp, "create_evidence_upload")(
+            agent_id="codex",
+            kind="video",
+            filename="race.webm",
+            content_type="video/webm",
+        )
+        key = created["r2_key"]
+        patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
+        patched_storage.content_types[key] = "video/webm"
+        complete = get_tool_fn(mcp, "complete_evidence_upload")
+        first, second = await asyncio.gather(
+            complete(evidence_id=created["id"]),
+            complete(evidence_id=created["id"]),
+        )
+        assert first["status"] == "ready"
+        assert second["status"] == "ready"
+        committed = first["r2_key"]
+        assert committed in patched_storage.objects
+        assert patched_storage.objects[committed].startswith(_WEBM_EBML_SIGNATURE)
+
+    async def test_complete_keeps_staging_if_mark_ready_raises(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from neura.workbench.evidence_repo import EvidenceRepo
+
+        async def _boom(self: Any, *_a: object, **_k: object) -> None:
+            del self
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(EvidenceRepo, "mark_ready", _boom)
+        created = await get_tool_fn(mcp, "create_evidence_upload")(
+            agent_id="codex",
+            kind="video",
+            filename="keep.webm",
+            content_type="video/webm",
+        )
+        key = created["r2_key"]
+        patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
+        patched_storage.content_types[key] = "video/webm"
+        result = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
+        assert "error" in result or result.get("status") != "ready"
+        assert key in patched_storage.objects
 
     async def test_create_ignores_client_transcode_key(
         self,

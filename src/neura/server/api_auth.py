@@ -348,6 +348,9 @@ class RateLimiter:
 # limiters track independent sliding windows per key.
 _rate_limiter = RateLimiter(max_requests=100, window_seconds=60)
 _telemetry_read_rate_limiter = RateLimiter(max_requests=500, window_seconds=60)
+# Safari issues many Range GETs while seeking a 100 MB recording. Keep
+# that burst off the dashboard write bucket (100/60s).
+_media_rate_limiter = RateLimiter(max_requests=2000, window_seconds=60)
 
 
 def get_rate_limiter() -> RateLimiter:
@@ -358,6 +361,11 @@ def get_rate_limiter() -> RateLimiter:
 def get_read_rate_limiter() -> RateLimiter:
     """Return the relaxed read RateLimiter singleton (500/60s, NEURA-654)."""
     return _telemetry_read_rate_limiter
+
+
+def get_media_rate_limiter() -> RateLimiter:
+    """Return the evidence-media RateLimiter singleton (2000/60s)."""
+    return _media_rate_limiter
 
 
 def _rate_limit_key(request: Request, token: str) -> str:
@@ -416,5 +424,18 @@ async def read_rate_limit_dependency(
     key = _rate_limit_key(request, token)
     if not limiter.is_allowed(key):
         logger.warning("api.read_rate_limited", key=key[:8] if len(key) >= 8 else "***")
+        raise HTTPException(status_code=429, detail="Rate limit exceeded")
+    return token
+
+
+async def media_rate_limit_dependency(
+    request: Request,
+    token: str = Depends(api_auth_dependency),
+) -> str:
+    """Auth + a high Range-GET budget for ``GET /api/evidence/{id}/media``."""
+    limiter = get_media_rate_limiter()
+    key = _rate_limit_key(request, token)
+    if not limiter.is_allowed(key):
+        logger.warning("api.media_rate_limited", key=key[:8] if len(key) >= 8 else "***")
         raise HTTPException(status_code=429, detail="Rate limit exceeded")
     return token

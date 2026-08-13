@@ -4,6 +4,7 @@ import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import { useEffect } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -242,6 +243,18 @@ interface PrCompanionSurfaceInnerProps {
   diffTarget: { owner: string; repo: string; number: number } | null;
 }
 
+function useEvidenceHashScroll(itemIds: string[]) {
+  const readyKey = itemIds.join("|");
+  useEffect(() => {
+    if (typeof window === "undefined" || !readyKey) return;
+    const hash = window.location.hash.replace(/^#/, "");
+    if (!hash.startsWith("evidence-")) return;
+    const target = document.getElementById(hash);
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [readyKey]);
+}
+
 function PrCompanionSurfaceInner({
   companion,
   showBackendPendingBanner,
@@ -258,6 +271,7 @@ function PrCompanionSurfaceInner({
   rail,
   diffTarget,
 }: PrCompanionSurfaceInnerProps) {
+  useEvidenceHashScroll(testMedia.map((item) => item.id));
   return (
     // Phase 3 (NEURA-505): drop the 1480px clamp on `<lg` so PR Companion content
     // bleeds to the viewport edges on phone/tablet — every saved horizontal

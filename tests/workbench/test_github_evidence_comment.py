@@ -336,15 +336,15 @@ async def test_refresh_fail_open_preserves_comment_id(monkeypatch: pytest.Monkey
     async def _get_row(*_a: object, **_k: object) -> dict[str, str]:
         return {"github_comment_id": "42", "html_url": "https://github.com/x"}
 
-    upserts: list[dict[str, object]] = []
+    stored: list[dict[str, object]] = []
 
-    async def _upsert(*_a: object, **kwargs: object) -> None:
-        upserts.append(kwargs)
+    async def _err(*_a: object, **kwargs: object) -> None:
+        stored.append(kwargs)
 
     monkeypatch.setattr(gec, "get_pool", _pool)
     monkeypatch.setattr(gec, "EvidenceRepo", lambda _p: _Repo())
     monkeypatch.setattr(gec, "_get_comment_row", _get_row)
-    monkeypatch.setattr(gec, "_upsert_comment_row", _upsert)
+    monkeypatch.setattr(gec, "_store_comment_error", _err)
 
     result = await gec.refresh_sticky_comment(
         repo="acme/widgets",
@@ -354,9 +354,7 @@ async def test_refresh_fail_open_preserves_comment_id(monkeypatch: pytest.Monkey
     )
     assert result["status"] == "failed"
     assert "boom" in str(result["error"])
-    assert upserts[-1]["github_comment_id"] == "42"
-    assert upserts[-1]["html_url"] == "https://github.com/x"
-    assert "boom" in str(upserts[-1]["last_error"])
+    assert "boom" in str(stored[-1]["error"])
 
 
 @pytest.mark.asyncio
@@ -436,7 +434,7 @@ async def test_branch_only_does_not_enqueue_comment(monkeypatch: pytest.MonkeyPa
     assert called[0][0] == ("process_evidence_github_comment",)
     assert called[0][1]["target_kind"] == "github_pr"
     assert called[0][1]["number"] == 9
-    assert called[0][1]["job_id"] == "evidence_github_comment:acme/widgets:github_pr:9"
+    assert "job_id" not in called[0][1]
 
 
 @pytest.mark.asyncio
@@ -445,13 +443,13 @@ async def test_store_comment_error_does_not_write_empty_id(
 ) -> None:
     upserts: list[dict[str, object]] = []
 
-    async def _get(*_a: object, **_k: object) -> None:
-        return None
+    async def _run(*_a: object, **_k: object) -> str:
+        return "UPDATE 0"
 
     async def _upsert(*_a: object, **kwargs: object) -> None:
         upserts.append(kwargs)
 
-    monkeypatch.setattr(gec, "_get_comment_row", _get)
+    monkeypatch.setattr(gec, "_run_on_conn", _run)
     monkeypatch.setattr(gec, "_upsert_comment_row", _upsert)
     await gec._store_comment_error(
         object(), repo="acme/widgets", target_kind="github_pr", number=3, error="boom"
@@ -525,3 +523,53 @@ async def test_enqueue_retry_stores_error_when_redis_fails(
     monkeypatch.setattr(gec, "_store_comment_error", _err)
     await gec._enqueue_comment_retry(repo="acme/widgets", target_kind="github_pr", number=3)
     assert stored and stored[0].startswith("enqueue_failed:")
+
+
+@pytest.mark.asyncio
+async def test_enqueue_retry_treats_none_job_as_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Queue:
+        async def enqueue_job(self, *_a: object, **_k: object) -> None:
+            return None
+
+    stored: list[str] = []
+
+    async def _pool() -> object:
+        return object()
+
+    async def _err(*_a: object, **kwargs: object) -> None:
+        stored.append(str(kwargs.get("error")))
+
+    monkeypatch.setattr("neura.queue.manager.QueueManager", lambda: _Queue())
+    monkeypatch.setattr(gec, "get_pool", _pool)
+    monkeypatch.setattr(gec, "_store_comment_error", _err)
+    await gec._enqueue_comment_retry(repo="acme/widgets", target_kind="github_pr", number=3)
+    assert stored and "enqueue_not_accepted" in stored[0]
+
+
+@pytest.mark.asyncio
+async def test_upsert_null_comment_id_does_not_clobber(pg_pool: object) -> None:
+    await gec._upsert_comment_row(
+        pg_pool,
+        repo="acme/widgets",
+        target_kind="github_pr",
+        number=3,
+        github_comment_id="99",
+        html_url="https://github.com/x",
+        last_error=None,
+    )
+    await gec._store_comment_error(
+        pg_pool,
+        repo="acme/widgets",
+        target_kind="github_pr",
+        number=3,
+        error="github down",
+    )
+    row = await gec._get_comment_row(
+        pg_pool, repo="acme/widgets", target_kind="github_pr", number=3
+    )
+    assert row is not None
+    assert row["github_comment_id"] == "99"
+    assert row["html_url"] == "https://github.com/x"
+    assert row["last_error"] == "github down"
