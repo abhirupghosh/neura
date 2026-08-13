@@ -243,15 +243,34 @@ interface PrCompanionSurfaceInnerProps {
   diffTarget: { owner: string; repo: string; number: number } | null;
 }
 
+const EVIDENCE_HASH_RETRY_MS = [80, 250, 600, 1200] as const;
+
 function useEvidenceHashScroll(itemIds: string[]) {
   const readyKey = itemIds.join("|");
   useEffect(() => {
     if (typeof window === "undefined" || !readyKey) return;
     const hash = window.location.hash.replace(/^#/, "");
     if (!hash.startsWith("evidence-")) return;
-    const target = document.getElementById(hash);
-    if (!target) return;
-    target.scrollIntoView({ behavior: "smooth", block: "start" });
+
+    let cancelled = false;
+    const scrollToHash = (behavior: ScrollBehavior) => {
+      if (cancelled) return;
+      const target = document.getElementById(hash);
+      if (!target) return;
+      target.scrollIntoView({ behavior, block: "start" });
+    };
+
+    // Dynamic(ssr:false) checks/diff/conversation panels mount after the
+    // first paint and push #evidence-{uuid} out of view. Re-snap as the
+    // column settles, then stop so we do not fight the user.
+    scrollToHash("smooth");
+    const timers = EVIDENCE_HASH_RETRY_MS.map((ms) =>
+      window.setTimeout(() => scrollToHash("auto"), ms)
+    );
+    return () => {
+      cancelled = true;
+      timers.forEach((id) => window.clearTimeout(id));
+    };
   }, [readyKey]);
 }
 
@@ -978,6 +997,7 @@ function TestMediaPreview({ item }: { item: PrCompanionTestMedia }) {
     const sourceType = companionVideoSourceType(item.content_type);
     return (
       <video
+        key={`${item.media_url}|${sourceType ?? ""}`}
         controls
         preload="metadata"
         className="feel-image-outline mt-3 max-h-72 w-full rounded-md bg-muted"

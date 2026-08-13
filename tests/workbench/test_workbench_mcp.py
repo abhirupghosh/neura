@@ -548,11 +548,11 @@ class TestEvidence:
     ) -> None:
         queued: list[tuple[str, dict[str, object]]] = []
 
-        async def _enq(job_name: str, **kwargs: object) -> str:
+        async def _try(job_name: str, **kwargs: object) -> tuple[str | None, str | None]:
             queued.append((job_name, kwargs))
-            return "job-1"
+            return "job-1", None
 
-        monkeypatch.setattr(workbench_mcp, "_enqueue_best_effort", _enq)
+        monkeypatch.setattr(workbench_mcp, "_try_enqueue_job", _try)
         created = await get_tool_fn(mcp, "create_evidence_upload")(
             agent_id="codex",
             kind="video",
@@ -564,7 +564,9 @@ class TestEvidence:
         patched_storage.content_types[key] = "video/webm"
         done = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
         assert done["status"] == "ready"
-        assert ("process_evidence_transcode", {"evidence_id": created["id"]}) in queued
+        assert queued[0][0] == "process_evidence_transcode"
+        assert queued[0][1]["evidence_id"] == created["id"]
+        assert queued[0][1]["job_id"] == f"evidence_transcode:{created['id']}"
 
     async def test_upload_enqueues_transcode(
         self,
@@ -575,11 +577,11 @@ class TestEvidence:
     ) -> None:
         queued: list[str] = []
 
-        async def _enq(job_name: str, **kwargs: object) -> str:
+        async def _try(job_name: str, **kwargs: object) -> tuple[str | None, str | None]:
             queued.append(job_name)
-            return "job-1"
+            return "job-1", None
 
-        monkeypatch.setattr(workbench_mcp, "_enqueue_best_effort", _enq)
+        monkeypatch.setattr(workbench_mcp, "_try_enqueue_job", _try)
         up = await get_tool_fn(mcp, "upload_evidence")(
             agent_id="codex",
             kind="video",
@@ -589,6 +591,7 @@ class TestEvidence:
         )
         assert "error" not in up, up
         assert "process_evidence_transcode" in queued
+        assert up["r2_key"].endswith("/committed/direct.webm")
 
     async def test_concurrent_complete_does_not_delete_committed(
         self,
@@ -749,6 +752,109 @@ class TestEvidence:
             branch="feat/x",
         )
         _assert_error(result, category="client", code="forbidden")
+
+    async def test_complete_ready_retry_skips_already_ready_transcode(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+        patched_pools: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from neura.agent_workbench.storage import derived_mp4_key
+        from neura.workbench.evidence_repo import EvidenceRepo
+
+        queued: list[tuple[str, dict[str, object]]] = []
+
+        async def _try(job_name: str, **kwargs: object) -> tuple[str | None, str | None]:
+            queued.append((job_name, kwargs))
+            return "job-1", None
+
+        monkeypatch.setattr(workbench_mcp, "_try_enqueue_job", _try)
+        created = await get_tool_fn(mcp, "create_evidence_upload")(
+            agent_id="codex",
+            kind="video",
+            filename="once.webm",
+            content_type="video/webm",
+        )
+        key = created["r2_key"]
+        patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
+        patched_storage.content_types[key] = "video/webm"
+        first = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
+        assert first["status"] == "ready"
+        repo = EvidenceRepo(patched_pools)
+        await repo.merge_transcode(
+            created["id"],
+            {"status": "ready", "mp4_r2_key": derived_mp4_key(created["id"])},
+        )
+        second = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
+        assert second["status"] == "ready"
+        transcode_jobs = [item for item in queued if item[0] == "process_evidence_transcode"]
+        assert len(transcode_jobs) == 1
+        assert transcode_jobs[0][1]["job_id"] == f"evidence_transcode:{created['id']}"
+
+    async def test_shared_token_blocked_on_evidence_writes(
+        self,
+        mcp: Any,
+        shared_scope: Any,
+    ) -> None:
+        created = await get_tool_fn(mcp, "create_evidence_upload")(
+            agent_id="codex",
+            kind="video",
+            filename="shared.webm",
+            content_type="video/webm",
+        )
+        _assert_error(created, category="client", code="write_requires_user_token")
+        completed = await get_tool_fn(mcp, "complete_evidence_upload")(
+            evidence_id="11111111-1111-1111-1111-111111111111"
+        )
+        _assert_error(completed, category="client", code="write_requires_user_token")
+        uploaded = await get_tool_fn(mcp, "upload_evidence")(
+            agent_id="codex",
+            kind="video",
+            filename="shared.webm",
+            content_base64=_webm_b64(64),
+            content_type="video/webm",
+        )
+        _assert_error(uploaded, category="client", code="write_requires_user_token")
+
+    async def test_get_evidence_reenqueues_pending_outbox(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+        patched_pools: Any,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from neura.workbench.evidence_repo import EvidenceRepo
+
+        created = await get_tool_fn(mcp, "create_evidence_upload")(
+            agent_id="codex",
+            kind="video",
+            filename="retry.webm",
+            content_type="video/webm",
+        )
+        key = created["r2_key"]
+        patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
+        patched_storage.content_types[key] = "video/webm"
+        done = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
+        assert done["status"] == "ready"
+        repo = EvidenceRepo(patched_pools)
+        await repo.merge_transcode(
+            created["id"],
+            {"status": "pending", "enqueue_error": "enqueue_failed"},
+        )
+        queued: list[str] = []
+
+        async def _try(job_name: str, **_kwargs: object) -> tuple[str | None, str | None]:
+            queued.append(job_name)
+            return "job-retry", None
+
+        monkeypatch.setattr(workbench_mcp, "_try_enqueue_job", _try)
+        fetched = await get_tool_fn(mcp, "get_evidence")(evidence_id=created["id"])
+        assert fetched["transcode"]["status"] == "pending"
+        assert "enqueue_error" not in fetched["transcode"]
+        assert queued == ["process_evidence_transcode"]
 
 
 # ===========================================================================

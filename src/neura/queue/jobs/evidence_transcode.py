@@ -8,6 +8,7 @@ Failures set ``transcode.status=failed`` and leave the original in place.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import tempfile
 from pathlib import Path
@@ -52,8 +53,17 @@ async def process_evidence_transcode(
     if row.content_type.split(";", 1)[0].strip().lower() != "video/webm":
         return {"status": "skipped", "reason": "not_webm"}
 
-    storage = build_storage_from_settings(get_settings())
     mp4_key = derived_mp4_key(row.id)
+    metadata = row.metadata if isinstance(getattr(row, "metadata", None), dict) else {}
+    transcode = metadata.get("transcode") if isinstance(metadata, dict) else None
+    if (
+        isinstance(transcode, dict)
+        and transcode.get("status") == "ready"
+        and transcode.get("mp4_r2_key") == mp4_key
+    ):
+        return {"status": "ready", "reason": "already_ready", "mp4_r2_key": mp4_key}
+
+    storage = build_storage_from_settings(get_settings())
     try:
         source = await storage.download(row.r2_key)
         mp4_bytes = await _run_ffmpeg(source)
@@ -70,23 +80,22 @@ async def process_evidence_transcode(
             error=str(exc),
             error_type=type(exc).__name__,
         )
-        await repo.update_metadata(
+        await repo.merge_transcode(
             evidence_id,
-            {"transcode": {"status": "failed", "error": str(exc)[:500]}},
+            {"status": "failed", "error": str(exc)[:500]},
         )
         # Re-raise so arq retries transient ffmpeg/storage failures.
         raise
 
-    await repo.update_metadata(
+    await repo.merge_transcode(
         evidence_id,
         {
-            "transcode": {
-                "status": "ready",
-                "mp4_r2_key": mp4_key,
-                "mp4_size_bytes": len(mp4_bytes),
-                "mp4_sha256": hashlib.sha256(mp4_bytes).hexdigest(),
-            }
+            "status": "ready",
+            "mp4_r2_key": mp4_key,
+            "mp4_size_bytes": len(mp4_bytes),
+            "mp4_sha256": hashlib.sha256(mp4_bytes).hexdigest(),
         },
+        drop_keys=("error", "enqueue_error"),
     )
     return {"status": "ready", "mp4_r2_key": mp4_key, "mp4_size_bytes": len(mp4_bytes)}
 
@@ -102,6 +111,10 @@ async def _run_ffmpeg(source: bytes) -> bytes:
             "-y",
             "-i",
             str(src_path),
+            "-vf",
+            # Pad-only: odd browser recordings become even for yuv420p/libx264
+            # without scale-to-zero on 1px dimensions.
+            "pad=ceil(iw/2)*2:ceil(ih/2)*2",
             "-c:v",
             "libx264",
             "-pix_fmt",
@@ -116,7 +129,11 @@ async def _run_ffmpeg(source: bytes) -> bytes:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        _stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=_FFMPEG_TIMEOUT_S)
+        try:
+            _stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=_FFMPEG_TIMEOUT_S)
+        except TimeoutError:
+            await _kill_ffmpeg(proc)
+            raise RuntimeError(f"ffmpeg timed out after {_FFMPEG_TIMEOUT_S}s") from None
         if proc.returncode != 0:
             detail = stderr.decode("utf-8", errors="replace")[-800:]
             raise RuntimeError(f"ffmpeg exited {proc.returncode}: {detail}")
@@ -128,6 +145,16 @@ async def _run_ffmpeg(source: bytes) -> bytes:
 
 
 _MIN_MP4_BYTES = 32
+
+
+async def _kill_ffmpeg(proc: asyncio.subprocess.Process) -> None:
+    """SIGKILL a timed-out ffmpeg so arq retries do not stack processes."""
+    if proc.returncode is not None:
+        return
+    with contextlib.suppress(ProcessLookupError):
+        proc.kill()
+    with contextlib.suppress(ProcessLookupError, TimeoutError):
+        await asyncio.wait_for(proc.communicate(), timeout=5)
 
 
 def _assert_playable_mp4(data: bytes) -> None:

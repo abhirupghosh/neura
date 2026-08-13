@@ -119,6 +119,7 @@ describe("TestMediaPreview", () => {
       root.unmount();
     });
     container.remove();
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -179,5 +180,63 @@ describe("TestMediaPreview", () => {
     });
     expect(container.querySelector(`#evidence-${EVIDENCE_ID}`)).not.toBeNull();
     expect(scrollIntoView).toHaveBeenCalled();
+  });
+
+  it("re-scrolls after late-inserted content above the hash target", async () => {
+    vi.useFakeTimers();
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    window.location.hash = `#evidence-${EVIDENCE_ID}`;
+
+    await act(async () => {
+      root.render(<PrCompanionSurface companion={companion([mediaItem()])} />);
+    });
+    const callsAfterMount = scrollIntoView.mock.calls.length;
+    expect(callsAfterMount).toBeGreaterThan(0);
+
+    const spacer = document.createElement("div");
+    spacer.setAttribute("data-testid", "late-panel");
+    spacer.style.height = "2400px";
+    container.insertBefore(spacer, container.firstChild);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    expect(scrollIntoView.mock.calls.length).toBeGreaterThan(callsAfterMount);
+    vi.useRealTimers();
+  });
+
+  it("remounts the video when media_url flips from pending WebM to ready MP4", async () => {
+    await act(async () => {
+      root.render(
+        <PrCompanionSurface
+          companion={companion([
+            mediaItem({
+              media_url: `/api/proxy/evidence/${EVIDENCE_ID}/media?v=pending`,
+              content_type: "video/webm",
+            }),
+          ])}
+        />,
+      );
+    });
+    expect(container.querySelector("video source")?.getAttribute("src")).toContain(
+      "v=pending",
+    );
+
+    await act(async () => {
+      root.render(
+        <PrCompanionSurface
+          companion={companion([
+            mediaItem({
+              media_url: `/api/proxy/evidence/${EVIDENCE_ID}/media?v=ready`,
+              content_type: "video/mp4",
+            }),
+          ])}
+        />,
+      );
+    });
+    const source = container.querySelector("video source");
+    expect(source?.getAttribute("src")).toContain("v=ready");
+    expect(source?.getAttribute("type")).toBe("video/mp4");
   });
 });

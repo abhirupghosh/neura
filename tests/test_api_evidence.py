@@ -94,6 +94,23 @@ class _StubRepo:
     async def list_links(self, evidence_id: str) -> list[EvidenceLink]:
         return list(self.links)
 
+    async def merge_transcode(
+        self,
+        evidence_id: str,
+        patch: dict[str, Any],
+        *,
+        drop_keys: tuple[str, ...] = (),
+    ) -> Evidence | None:
+        if self.row is None or self.row.id != evidence_id:
+            return None
+        current = dict((self.row.metadata or {}).get("transcode") or {})
+        current.update(patch)
+        for key in drop_keys:
+            current.pop(key, None)
+        metadata = {**self.row.metadata, "transcode": current}
+        self.row = self.row.model_copy(update={"metadata": metadata})
+        return self.row
+
 
 class _StubStorage:
     def __init__(self, blobs: dict[str, bytes] | None = None) -> None:
@@ -241,6 +258,35 @@ class TestMetadata:
         assert body["transcode"] == {"status": "pending"}
         assert body["attachments"][0]["kind"] == "github_pr"
         assert body["attachments"][0]["pr_number"] == 42
+
+    def test_metadata_reenqueues_pending_outbox(
+        self, _authed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        queued: list[tuple[str, dict[str, object]]] = []
+
+        async def _try(job_name: str, **kwargs: object) -> tuple[str | None, str | None]:
+            queued.append((job_name, kwargs))
+            return "job-1", None
+
+        monkeypatch.setattr(
+            "neura.workbench.workbench_mcp._try_enqueue_job",
+            _try,
+        )
+        row = _evidence(
+            metadata={
+                "renderable": True,
+                "media_kind": "video",
+                "transcode": {"status": "pending", "enqueue_error": "enqueue_failed"},
+            }
+        )
+        _install_stubs(monkeypatch, repo=_StubRepo(row=row))
+        resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}", headers=_AUTH)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["transcode"]["status"] == "pending"
+        assert "enqueue_error" not in body["transcode"]
+        assert queued and queued[0][0] == "process_evidence_transcode"
+        assert queued[0][1]["job_id"] == f"evidence_transcode:{_EVIDENCE_ID}"
 
     def test_missing_row_is_404(self, _authed, monkeypatch: pytest.MonkeyPatch) -> None:
         _install_stubs(monkeypatch, repo=_StubRepo(row=_evidence(id=_EVIDENCE_ID)))

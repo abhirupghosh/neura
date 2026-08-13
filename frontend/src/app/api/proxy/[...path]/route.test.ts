@@ -347,6 +347,34 @@ describe("frontend proxy evidence media streaming", () => {
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(BINARY);
   });
 
+  it("caches getSession across a burst of evidence Range GETs", async () => {
+    stubBinary();
+    const route = await loadRoute();
+    const headers = {
+      cookie: "better-auth.session_token=abc",
+      Range: "bytes=0-5",
+    };
+    for (let i = 0; i < 20; i += 1) {
+      const response = await route.GET(request(MEDIA_PATH, { headers }), {
+        params: Promise.resolve({ path: MEDIA_SEGMENTS }),
+      });
+      expect(response.status).toBe(206);
+    }
+    expect(getSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not cache getSession for ordinary JSON API traffic", async () => {
+    const route = await loadRoute();
+    const headers = { cookie: "better-auth.session_token=abc" };
+    await route.GET(request("/api/proxy/telemetry/sessions", { headers }), {
+      params: Promise.resolve({ path: ["telemetry", "sessions"] }),
+    });
+    await route.GET(request("/api/proxy/telemetry/sessions", { headers }), {
+      params: Promise.resolve({ path: ["telemetry", "sessions"] }),
+    });
+    expect(getSession).toHaveBeenCalledTimes(2);
+  });
+
   it("streams image/* bodies even when the path is not /evidence/.../media", async () => {
     stubBinary({ status: 200, contentType: "image/jpeg" });
     const route = await loadRoute();

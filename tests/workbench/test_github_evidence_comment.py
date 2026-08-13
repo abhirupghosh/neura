@@ -573,3 +573,77 @@ async def test_upsert_null_comment_id_does_not_clobber(pg_pool: object) -> None:
     assert row["github_comment_id"] == "99"
     assert row["html_url"] == "https://github.com/x"
     assert row["last_error"] == "github down"
+
+
+def test_comment_lock_sql_uses_int4_hashtext() -> None:
+    import inspect
+
+    src = inspect.getsource(gec._comment_lock)
+    assert "SELECT pg_advisory_lock(hashtext($1), hashtext($2))" in src
+    assert "SELECT pg_advisory_unlock(hashtext($1), hashtext($2))" in src
+    assert "pg_advisory_lock(hashtextextended" not in src
+    assert "pg_advisory_unlock(hashtextextended" not in src
+
+
+@pytest.mark.asyncio
+async def test_comment_lock_roundtrip_on_live_postgres(pg_pool: object) -> None:
+    async with gec._comment_lock(
+        pg_pool, repo="acme/widgets", target_kind="github_pr", number=3
+    ) as conn:
+        assert conn is not None
+        val = await conn.fetchval("SELECT 1")
+        assert val == 1
+
+
+@pytest.mark.asyncio
+async def test_first_create_refresh_posts_once_under_lock(
+    pg_pool: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    posts: list[int] = []
+
+    class _Client:
+        async def get_issue_comments(self, *_a: object, **_k: object) -> SimpleNamespace:
+            return SimpleNamespace(items=[], has_more=False)
+
+        async def post_issue_comment(self, *_a: object, **_k: object) -> dict[str, object]:
+            posts.append(len(posts) + 1)
+            await asyncio.sleep(0.05)
+            return {"id": 77, "html_url": "https://github.com/x"}
+
+        async def update_issue_comment(
+            self, owner: str, repo: str, comment_id: int, body: str
+        ) -> dict[str, object]:
+            del owner, repo, body
+            return {"id": comment_id, "html_url": "https://github.com/x"}
+
+    class _Repo:
+        async def list(self, **_kwargs: object) -> tuple[list[object], int]:
+            return [], 0
+
+    async def _pool() -> object:
+        return pg_pool
+
+    monkeypatch.setattr(gec, "get_pool", _pool)
+    monkeypatch.setattr(gec, "EvidenceRepo", lambda _p: _Repo())
+
+    client = _Client()
+    first, second = await asyncio.gather(
+        gec.refresh_sticky_comment(
+            repo="acme/widgets",
+            target_kind="github_pr",
+            number=3,
+            client=client,  # type: ignore[arg-type]
+        ),
+        gec.refresh_sticky_comment(
+            repo="acme/widgets",
+            target_kind="github_pr",
+            number=3,
+            client=client,  # type: ignore[arg-type]
+        ),
+    )
+    assert posts == [1]
+    statuses = {first["status"], second["status"]}
+    assert "created" in statuses
+    assert statuses <= {"created", "updated"}

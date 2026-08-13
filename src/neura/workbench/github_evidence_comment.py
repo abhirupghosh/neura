@@ -115,8 +115,9 @@ async def refresh_sticky_comment(
         return {"status": "skipped", "reason": "github_app_not_installed"}
 
     try:
-        # GitHub I/O stays outside the advisory lock so a slow PATCH/POST
-        # cannot pin a pool connection (or leave a session lock held).
+        # PATCH of a known comment stays outside the lock. First-create
+        # POST is serialized under ``_comment_lock`` so two jobs cannot
+        # both comment.
         existing = await _get_comment_row(pool, repo=repo, target_kind=target_kind, number=number)
         comment_id = _parse_comment_id(existing.get("github_comment_id") if existing else None)
         if comment_id is None:
@@ -156,37 +157,40 @@ async def refresh_sticky_comment(
                 if exc.status_code != 404:
                     raise
                 comment_id = None
+        # Hold the lock through the first POST so two create jobs cannot
+        # both comment. Updates after a raced create stay outside the lock.
         async with _comment_lock(pool, repo=repo, target_kind=target_kind, number=number) as conn:
             raced = await _get_comment_row(
                 pool, repo=repo, target_kind=target_kind, number=number, conn=conn
             )
             raced_id = _parse_comment_id(raced.get("github_comment_id") if raced else None)
-        if raced_id is not None and raced_id != stale_id:
-            updated = await client.update_issue_comment(owner, name, raced_id, body)
-            await _upsert_comment_row(
-                pool,
-                repo=repo,
-                target_kind=target_kind,
-                number=number,
-                github_comment_id=str(updated.get("id") or raced_id),
-                html_url=updated.get("html_url"),
-                last_error=None,
-            )
-            return {"status": "updated", "comment_id": updated.get("id")}
-        created = await client.post_issue_comment(owner, name, number, body)
-        created_id = created.get("id")
-        if created_id is None or created_id == "":
-            raise RuntimeError("github post_issue_comment returned no id")
+            if raced_id is None or raced_id == stale_id:
+                created = await client.post_issue_comment(owner, name, number, body)
+                created_id = created.get("id")
+                if created_id is None or created_id == "":
+                    raise RuntimeError("github post_issue_comment returned no id")
+                await _upsert_comment_row(
+                    pool,
+                    repo=repo,
+                    target_kind=target_kind,
+                    number=number,
+                    github_comment_id=str(created_id),
+                    html_url=created.get("html_url"),
+                    last_error=None,
+                    conn=conn,
+                )
+                return {"status": "created", "comment_id": created_id}
+        updated = await client.update_issue_comment(owner, name, raced_id, body)
         await _upsert_comment_row(
             pool,
             repo=repo,
             target_kind=target_kind,
             number=number,
-            github_comment_id=str(created_id),
-            html_url=created.get("html_url"),
+            github_comment_id=str(updated.get("id") or raced_id),
+            html_url=updated.get("html_url"),
             last_error=None,
         )
-        return {"status": "created", "comment_id": created_id}
+        return {"status": "updated", "comment_id": updated.get("id")}
     except Exception as exc:  # noqa: BLE001 -- fail-open
         logger.warning(
             "evidence.github_comment.failed",
@@ -498,9 +502,11 @@ async def _comment_lock(
 ):
     """Serialize first-comment creates. No-ops when ``pool`` is a test stub.
 
-    Uses a two-key ``hashtextextended`` lock (not crc32) and never holds it
-    across GitHub I/O. If unlock fails the connection is closed so a session
-    lock cannot leak back into the pool.
+    Uses two ``hashtext`` int4 keys (``pg_advisory_lock(int, int)``).
+    ``hashtextextended`` returns bigint and cannot be passed to the
+    two-argument lock. First-create POST is held under this lock.
+    If unlock fails the connection is closed so a session lock cannot
+    leak back into the pool.
     """
     acquire = getattr(pool, "acquire", None)
     if not callable(acquire):
@@ -511,7 +517,7 @@ async def _comment_lock(
     locked = False
     try:
         await conn.execute(
-            "SELECT pg_advisory_lock(hashtextextended($1, 0), hashtextextended($2, 0))",
+            "SELECT pg_advisory_lock(hashtext($1), hashtext($2))",
             repo,
             kind_key,
         )
@@ -521,7 +527,7 @@ async def _comment_lock(
         if locked:
             try:
                 await conn.execute(
-                    "SELECT pg_advisory_unlock(hashtextextended($1, 0), hashtextextended($2, 0))",
+                    "SELECT pg_advisory_unlock(hashtext($1), hashtext($2))",
                     repo,
                     kind_key,
                 )

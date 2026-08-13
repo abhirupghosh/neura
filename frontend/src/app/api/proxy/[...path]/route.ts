@@ -31,7 +31,7 @@
  */
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { getSession } from "@/lib/auth/server";
+import { getSession, type AuthSession } from "@/lib/auth/server";
 
 const BACKEND_URL = process.env.BACKEND_URL || "http://127.0.0.1:7892";
 const OAUTH_BACKEND_URL = process.env.OAUTH_BACKEND_URL || BACKEND_URL;
@@ -94,6 +94,52 @@ function buildProxyResponseHeaders(
 /** GET /api/proxy/evidence/{id}/media — bytes, not JSON. */
 function isEvidenceMediaPath(path: string[]): boolean {
   return path.length === 3 && path[0] === "evidence" && path[2] === "media" && Boolean(path[1]);
+}
+
+const MEDIA_SESSION_TTL_MS = 15_000;
+const MEDIA_SESSION_CACHE_MAX = 256;
+
+type CachedMediaSession = { session: AuthSession; expiresAt: number };
+const mediaSessionCache = new Map<string, CachedMediaSession>();
+
+function mediaSessionCacheKey(req: NextRequest): string {
+  const header = req.headers.get("cookie");
+  if (header) return `h:${header}`;
+  const pairs = req.cookies
+    .getAll()
+    .map((cookie) => `${cookie.name}=${cookie.value}`)
+    .sort();
+  if (pairs.length > 0) return `c:${pairs.join(";")}`;
+  const dumped: string[] = [];
+  req.headers.forEach((value, key) => {
+    dumped.push(`${key.toLowerCase()}=${value}`);
+  });
+  dumped.sort();
+  return `d:${dumped.join("|")}`;
+}
+
+async function getSessionForProxy(
+  req: NextRequest,
+  path: string[]
+): Promise<AuthSession | null> {
+  if (!isEvidenceMediaPath(path)) {
+    return getSession(req.headers);
+  }
+  const cacheKey = mediaSessionCacheKey(req);
+  const now = Date.now();
+  const hit = mediaSessionCache.get(cacheKey);
+  if (hit && hit.expiresAt > now) {
+    return hit.session;
+  }
+  const session = await getSession(req.headers);
+  if (session) {
+    if (mediaSessionCache.size >= MEDIA_SESSION_CACHE_MAX) {
+      const oldest = mediaSessionCache.keys().next().value;
+      if (oldest) mediaSessionCache.delete(oldest);
+    }
+    mediaSessionCache.set(cacheKey, { session, expiresAt: now + MEDIA_SESSION_TTL_MS });
+  }
+  return session;
 }
 
 function isBinaryMediaContentType(contentType: string | null): boolean {
@@ -221,7 +267,7 @@ async function handler(
   // trusted by the backend, so this check is the only thing standing between
   // an anonymous caller and the dashboard's data. Returning here also keeps
   // anonymous traffic off the shared token's rate-limit bucket.
-  const session = await getSession(req.headers);
+  const session = await getSessionForProxy(req, path);
   if (!session && !isOAuthCallback) {
     return NextResponse.json(
       { error: "Unauthorized" },

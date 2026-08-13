@@ -195,6 +195,38 @@ class TestEvidenceRepo:
         links = await repo.list_links(row.id)
         assert links == []
 
+    async def test_merge_transcode_preserves_mp4_key(self, pg_pool: asyncpg.Pool) -> None:
+        repo = EvidenceRepo(pg_pool)
+        allocated = new_evidence_id()
+        await _insert(
+            repo,
+            _input(id=allocated, filename="clip.webm"),
+            r2_key=f"evidence/{allocated}/committed/clip.webm",
+        )
+        await repo.merge_transcode(
+            allocated,
+            {
+                "status": "ready",
+                "mp4_r2_key": f"evidence/{allocated}/derived.mp4",
+            },
+        )
+        failed = await repo.merge_transcode(
+            allocated,
+            {"status": "failed", "error": "ffmpeg exploded", "enqueue_error": "x"},
+        )
+        assert failed is not None
+        assert failed.metadata["transcode"]["status"] == "failed"
+        assert failed.metadata["transcode"]["mp4_r2_key"] == f"evidence/{allocated}/derived.mp4"
+        cleared = await repo.merge_transcode(
+            allocated,
+            {"status": "pending"},
+            drop_keys=("enqueue_error", "error"),
+        )
+        assert cleared is not None
+        assert "enqueue_error" not in cleared.metadata["transcode"]
+        assert "error" not in cleared.metadata["transcode"]
+        assert cleared.metadata["transcode"]["mp4_r2_key"] == f"evidence/{allocated}/derived.mp4"
+
     async def test_list_by_agent_id(self, pg_pool: asyncpg.Pool) -> None:
         repo = EvidenceRepo(pg_pool)
         await _insert(repo, _input(agent_id="claude-test", filename="a.png"))

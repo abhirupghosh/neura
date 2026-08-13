@@ -102,6 +102,22 @@ class TestEvidenceKeys:
         assert is_derived_mp4_key(eid, derived_mp4_key(eid))
         assert not is_derived_mp4_key(eid, "agents/other/derived.mp4")
 
+    async def test_base64_evidence_avoids_derived_mp4_alias(
+        self, r2_storage_mock: FakeS3Storage
+    ) -> None:
+        storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=25 * 1024 * 1024)
+        eid = "11111111-1111-1111-1111-111111111111"
+        outcome = await storage.upload_base64_for_evidence(
+            evidence_id=eid,
+            filename="derived.mp4",
+            content_b64=_webm_payload(32),
+            content_type="video/webm",
+            public=False,
+        )
+        assert outcome.r2_key == f"evidence/{eid}/committed/derived.mp4"
+        assert not is_derived_mp4_key(eid, outcome.r2_key)
+        assert outcome.r2_key != derived_mp4_key(eid)
+
     def test_unique_per_call(self) -> None:
         k1 = _build_key(repo="a/b", pr_number=1, agent_id="a", kind="log", filename="x.png")
         k2 = _build_key(repo="a/b", pr_number=1, agent_id="a", kind="log", filename="x.png")

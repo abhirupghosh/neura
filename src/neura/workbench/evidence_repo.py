@@ -326,6 +326,35 @@ class EvidenceRepo:
             row = await conn.fetchrow(sql, evidence_id, metadata)
         return _row_to_evidence(row) if row is not None else None
 
+    async def merge_transcode(
+        self,
+        evidence_id: str,
+        patch: dict[str, Any],
+        *,
+        drop_keys: tuple[str, ...] = (),
+    ) -> Evidence | None:
+        """Deep-merge ``metadata.transcode`` so ``mp4_r2_key`` survives retries.
+
+        ``metadata || '{{transcode: ...}}'`` replaces the whole transcode
+        object. This concatenates at the nested key and optionally drops
+        stale fields (``enqueue_error`` after a successful enqueue).
+        """
+        sql = f"""
+            UPDATE agent_workbench.evidence
+               SET metadata = jsonb_set(
+                   COALESCE(metadata, '{{}}'::jsonb),
+                   '{{transcode}}',
+                   (
+                       COALESCE(metadata->'transcode', '{{}}'::jsonb) || $2::jsonb
+                   ) - $3::text[]
+               )
+             WHERE id = $1::uuid
+         RETURNING {_EVIDENCE_COLS}
+        """
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(sql, evidence_id, patch, list(drop_keys))
+        return _row_to_evidence(row) if row is not None else None
+
     async def mark_ready(
         self,
         evidence_id: str,

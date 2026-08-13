@@ -101,6 +101,7 @@ from neura.agent_workbench.storage import (
     build_evidence_key,
     build_storage_from_settings,
     committed_evidence_key,
+    derived_mp4_key,
     is_private_r2_api_url,
 )
 from neura.config import get_settings
@@ -234,12 +235,28 @@ def _storage() -> AgentWorkbenchStorage:
     return build_storage_from_settings(get_settings())
 
 
-async def _enqueue_best_effort(job_name: str, **kwargs: object) -> str | None:
-    """Enqueue an arq job; return the job id or ``None`` if it was not accepted.
+def _transcode_job_id(evidence_id: str) -> str:
+    """Stable arq id so complete retries cannot stack ffmpeg jobs."""
+    return f"evidence_transcode:{evidence_id}"
 
-    A stable ``job_id`` that is already queued/in-flight/kept by arq makes
-    ``enqueue_job`` return ``None``. Callers must not treat that as success
-    for work that has to run again (sticky-comment refresh).
+
+def _transcode_block(row: Any) -> dict[str, Any]:
+    metadata = row.metadata if isinstance(getattr(row, "metadata", None), dict) else {}
+    transcode = metadata.get("transcode") if isinstance(metadata, dict) else None
+    return transcode if isinstance(transcode, dict) else {}
+
+
+def _transcode_already_ready(transcode: dict[str, Any], evidence_id: str) -> bool:
+    return transcode.get("status") == "ready" and transcode.get("mp4_r2_key") == derived_mp4_key(
+        evidence_id
+    )
+
+
+async def _try_enqueue_job(job_name: str, **kwargs: object) -> tuple[str | None, str | None]:
+    """Return ``(job_id, error)``.
+
+    ``(id, None)`` newly accepted, ``(None, None)`` duplicate job id,
+    ``(None, error)`` Redis/enqueue raised.
     """
     try:
         from neura.queue.manager import QueueManager
@@ -252,13 +269,26 @@ async def _enqueue_best_effort(job_name: str, **kwargs: object) -> str | None:
             error=str(exc),
             error_type=type(exc).__name__,
         )
-        if job_name == "process_evidence_github_comment":
-            await _store_comment_enqueue_error(exc, **kwargs)
-        return None
+        return None, "enqueue_failed"
     if job_id is None:
         logger.warning("agent_workbench_mcp.enqueue_not_accepted", job_name=job_name)
+        return None, None
+    return job_id, None
+
+
+async def _enqueue_best_effort(job_name: str, **kwargs: object) -> str | None:
+    """Enqueue an arq job; return the job id or ``None`` if it was not accepted.
+
+    A stable ``job_id`` that is already queued/in-flight/kept by arq makes
+    ``enqueue_job`` return ``None``. Callers must not treat that as success
+    for work that has to run again (sticky-comment refresh).
+    """
+    job_id, error = await _try_enqueue_job(job_name, **kwargs)
+    if job_id is None:
         if job_name == "process_evidence_github_comment":
-            await _store_comment_enqueue_error(RuntimeError("enqueue_not_accepted"), **kwargs)
+            await _store_comment_enqueue_error(
+                RuntimeError(error or "enqueue_not_accepted"), **kwargs
+            )
         return None
     return job_id
 
@@ -295,9 +325,9 @@ async def _store_comment_enqueue_error(exc: BaseException, **kwargs: object) -> 
 async def _record_transcode_enqueue_error(evidence_id: str, evidence_repo: EvidenceRepo) -> None:
     """Leave ``transcode.status=pending`` plus an outbox marker for retry."""
     try:
-        await evidence_repo.update_metadata(
+        await evidence_repo.merge_transcode(
             evidence_id,
-            {"transcode": {"status": "pending", "enqueue_error": "enqueue_failed"}},
+            {"status": "pending", "enqueue_error": "enqueue_failed"},
         )
     except Exception as exc:  # noqa: BLE001 -- already fail-open
         logger.warning(
@@ -313,26 +343,57 @@ async def _maybe_enqueue_transcode(
     evidence_id: str,
     evidence_repo: EvidenceRepo | None = None,
 ) -> bool:
-    """Queue WebM→MP4. Persist an outbox marker when Redis rejects the job."""
+    """Queue WebM→MP4. Persist an outbox marker when Redis raises.
+
+    Already-ready derived MP4s and in-flight ``pending`` jobs are skipped.
+    Failed jobs use a ``:retry`` arq id so ``keep_result`` on the original
+    cannot silently no-op. A rejected duplicate id must not rewrite
+    ``transcode.status`` (that would flip ``failed`` back to ``pending``
+    with no worker).
+    """
     if content_type.split(";", 1)[0].strip().lower() != "video/webm":
         return False
-    job_id = await _enqueue_best_effort("process_evidence_transcode", evidence_id=evidence_id)
-    if job_id is None:
-        if evidence_repo is not None:
-            await _record_transcode_enqueue_error(evidence_id, evidence_repo)
+    transcode: dict[str, Any] = {}
+    if evidence_repo is not None:
+        row = await evidence_repo.get(evidence_id)
+        if row is not None:
+            transcode = _transcode_block(row)
+            if _transcode_already_ready(transcode, evidence_id):
+                return False
+            if transcode.get("status") == "pending" and not transcode.get("enqueue_error"):
+                return False
+    job_id = _transcode_job_id(evidence_id)
+    if transcode.get("status") == "failed":
+        job_id = f"{job_id}:retry"
+    _accepted, error = await _try_enqueue_job(
+        "process_evidence_transcode",
+        job_id=job_id,
+        evidence_id=evidence_id,
+    )
+    if evidence_repo is None:
+        return error is None
+    if error is not None:
+        await _record_transcode_enqueue_error(evidence_id, evidence_repo)
         return False
+    if _accepted is None:
+        # Duplicate job_id (queued, in-flight, or keep_result). Leave
+        # metadata alone so a finished failure stays failed.
+        return False
+    await evidence_repo.merge_transcode(
+        evidence_id,
+        {"status": "pending"},
+        drop_keys=("enqueue_error",),
+    )
     return True
 
 
-async def _maybe_reenqueue_pending_transcode(row: Any, evidence_repo: EvidenceRepo) -> None:
-    """Retry a transcode that never made it onto the queue."""
-    metadata = row.metadata if isinstance(getattr(row, "metadata", None), dict) else {}
-    transcode = metadata.get("transcode") if isinstance(metadata, dict) else None
-    if not isinstance(transcode, dict):
-        return
+async def _maybe_reenqueue_pending_transcode(row: Any, evidence_repo: EvidenceRepo) -> Any:
+    """Retry a transcode that never made it onto the queue; return the fresh row."""
+    transcode = _transcode_block(row)
     if transcode.get("status") != "pending" or not transcode.get("enqueue_error"):
-        return
+        return row
     await _maybe_enqueue_transcode(row.content_type, row.id, evidence_repo)
+    return await evidence_repo.get(row.id) or row
 
 
 async def _maybe_refresh_comment(
@@ -1263,11 +1324,11 @@ def _build_mcp() -> FastMCP:
                 code="not_found",
                 message=f"No evidence row with id={evidence_id}.",
             )
+        row = await _maybe_reenqueue_pending_transcode(row, evidence_repo)
         payload = row.model_dump(mode="json")
         payload["player_url"] = evidence_player_url(row.id)
         links = await evidence_repo.list_links(row.id)
         payload["attachments"] = [link.model_dump(mode="json") for link in links]
-        await _maybe_reenqueue_pending_transcode(row, evidence_repo)
         metadata = row.metadata if isinstance(row.metadata, dict) else {}
         transcode = metadata.get("transcode")
         payload["transcode"] = transcode if isinstance(transcode, dict) else None

@@ -670,6 +670,13 @@ def _no_fanout(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(workbench_mcp, "_enqueue_best_effort", _no_enqueue)
 
+    async def _try_enqueue(job_name: str, **_kwargs: Any) -> tuple[str | None, str | None]:
+        if job_name == "process_evidence_transcode":
+            return "test-transcode-job", None
+        return None, None
+
+    monkeypatch.setattr(workbench_mcp, "_try_enqueue_job", _try_enqueue)
+
 
 def get_tool_fn(mcp: Any, name: str) -> Any:
     """Return the raw async callable behind a registered FastMCP tool."""

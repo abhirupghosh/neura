@@ -340,6 +340,9 @@ async def get_evidence_metadata(evidence_id: str, request: Request) -> EvidenceD
     _require_signed_in_user(request)
     row = await _load_row(evidence_id)
     repo = await _repo()
+    from neura.workbench.workbench_mcp import _maybe_reenqueue_pending_transcode
+
+    row = await _maybe_reenqueue_pending_transcode(row, repo)
     links = await repo.list_links(row.id)
     return EvidenceDetailResponse(
         id=row.id,

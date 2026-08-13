@@ -272,11 +272,13 @@ class AgentWorkbenchStorage:
     ) -> UploadOutcome:
         """Upload a generic evidence blob. No repo / pr_number required.
 
-        Key template: ``evidence/{evidence_id}/{sanitized_filename}``.
-        Size cap and magic-byte checks match :meth:`upload_base64`.
+        Key template: ``evidence/{evidence_id}/committed/{sanitized_filename}``.
+        Staging keys (``evidence/{id}/{filename}``) are reserved for
+        presigned POST. Using ``committed/`` keeps a filename that
+        sanitizes to ``derived.mp4`` off the transcode object.
         """
         data = self._decode_upload_bytes(content_b64, content_type=content_type, filename=filename)
-        key = _build_evidence_key(evidence_id, filename)
+        key = committed_evidence_key(evidence_id, filename)
         return await self._put_bytes(key=key, data=data, content_type=content_type, public=public)
 
     async def presign_get(self, key: str, ttl_seconds: int) -> str:
