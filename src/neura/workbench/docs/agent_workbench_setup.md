@@ -82,7 +82,7 @@ Mint a bearer:
 - `get_evidence(evidence_id, presign_seconds=600)` — fetch with
   `player_url`, `attachments`, `transcode`, and a short-lived
   presigned GET URL when private.
-- `create_evidence_upload(...)` — pending row + presigned PUT (100 MB).
+- `create_evidence_upload(...)` — pending row + presigned POST with a 100 MB content-length cap.
 - `complete_evidence_upload(evidence_id)` — HEAD + magic-bytes, then ready.
 - `attach_evidence(evidence_id, kind, repo, pr_number?|issue_number?|branch?)`
 - `detach_evidence(...)` — remove one GitHub attachment.

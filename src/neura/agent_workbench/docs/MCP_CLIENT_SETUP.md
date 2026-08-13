@@ -151,7 +151,7 @@ native WebM as-is — you do **not** need to convert to MP4 for preview.
 ```
 
 **Gotcha:** base64 payloads are capped at **25 MB**. For larger
-recordings (up to **100 MB**) call `create_evidence_upload`, HTTP PUT
+recordings (up to **100 MB**) call `create_evidence_upload`, HTTP POST the multipart form (url + fields)
 the bytes to `upload_url`, then `complete_evidence_upload`. Attach to a
 branch or issue with `attach_evidence` before a PR exists. `get_evidence`
 returns `player_url` plus a short-lived presigned GET for the raw bytes.
