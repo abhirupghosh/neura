@@ -28,6 +28,7 @@ class _FakeRepo:
         patch: dict[str, Any],
         *,
         drop_keys: tuple[str, ...] = (),
+        if_not_status: str | None = None,
     ) -> Any:
         current: dict[str, Any] = {}
         metadata = getattr(self.row, "metadata", None)
@@ -35,6 +36,8 @@ class _FakeRepo:
             current = dict(metadata["transcode"])
         elif self.updates and isinstance(self.updates[-1].get("transcode"), dict):
             current = dict(self.updates[-1]["transcode"])
+        if if_not_status is not None and current.get("status") == if_not_status:
+            return None
         current.update(patch)
         for key in drop_keys:
             current.pop(key, None)
@@ -187,6 +190,74 @@ async def test_transcode_skips_already_ready(monkeypatch: pytest.MonkeyPatch) ->
     assert result["status"] == "ready"
     assert result["reason"] == "already_ready"
     assert storage.uploads == []
+
+
+@pytest.mark.asyncio
+async def test_transcode_failure_does_not_clobber_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    eid = "11111111-1111-1111-1111-111111111111"
+    mp4_key = f"evidence/{eid}/derived.mp4"
+    row = SimpleNamespace(
+        id=eid,
+        content_type="video/webm",
+        r2_key="k",
+        metadata={"transcode": {"status": "pending"}},
+    )
+    repo = _FakeRepo(row)
+    storage = _FakeStorage(b"webm")
+
+    async def _pool() -> object:
+        return object()
+
+    async def _boom(_source: bytes) -> bytes:
+        row.metadata = {"transcode": {"status": "ready", "mp4_r2_key": mp4_key}}
+        raise RuntimeError("ffmpeg exploded")
+
+    monkeypatch.setattr(job, "get_pool", _pool)
+    monkeypatch.setattr(job, "EvidenceRepo", lambda _pool: repo)
+    monkeypatch.setattr(job, "build_storage_from_settings", lambda _s: storage)
+    monkeypatch.setattr(job, "get_settings", lambda: object())
+    monkeypatch.setattr(job, "_run_ffmpeg", _boom)
+
+    result = await job.process_evidence_transcode({}, evidence_id=eid)
+    assert result["status"] == "ready"
+    assert result["reason"] == "already_ready"
+    assert row.metadata["transcode"]["status"] == "ready"
+    assert row.metadata["transcode"]["mp4_r2_key"] == mp4_key
+    assert "error" not in row.metadata["transcode"]
+    assert repo.updates == []
+
+
+@pytest.mark.asyncio
+async def test_transcode_rejects_oversize_mp4(monkeypatch: pytest.MonkeyPatch) -> None:
+    from neura.agent_workbench.config import get_agent_workbench_settings
+
+    row = SimpleNamespace(id="x", content_type="video/webm", r2_key="k", metadata={})
+    repo = _FakeRepo(row)
+    storage = _FakeStorage(b"webm")
+
+    async def _pool() -> object:
+        return object()
+
+    async def _huge(_source: bytes) -> bytes:
+        return b"ftyp" + b"\x00" * 64
+
+    monkeypatch.setenv("AGENT_WORKBENCH_MAX_PRESIGN_BYTES", "16")
+    get_agent_workbench_settings.cache_clear()
+    monkeypatch.setattr(job, "get_pool", _pool)
+    monkeypatch.setattr(job, "EvidenceRepo", lambda _pool: repo)
+    monkeypatch.setattr(job, "build_storage_from_settings", lambda _s: storage)
+    monkeypatch.setattr(job, "get_settings", lambda: object())
+    monkeypatch.setattr(job, "_run_ffmpeg", _huge)
+
+    try:
+        with pytest.raises(RuntimeError, match="playback cap"):
+            await job.process_evidence_transcode({}, evidence_id="x")
+        assert storage.uploads == []
+        assert repo.updates[-1]["transcode"]["status"] == "failed"
+    finally:
+        get_agent_workbench_settings.cache_clear()
 
 
 @pytest.mark.asyncio

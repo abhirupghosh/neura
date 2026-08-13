@@ -449,6 +449,35 @@ class TestEvidence:
         result = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
         _assert_error(result, category="client", code="upload_incomplete")
 
+    async def test_complete_download_after_head_keeps_pending(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+    ) -> None:
+        created = await get_tool_fn(mcp, "create_evidence_upload")(
+            agent_id="codex",
+            kind="video",
+            filename="retry.webm",
+            content_type="video/webm",
+        )
+        key = created["r2_key"]
+        patched_storage.objects[key] = _WEBM_EBML_SIGNATURE + b"\x00" * 64
+        patched_storage.content_types[key] = "video/webm"
+        original_download = patched_storage.download
+
+        async def _download(storage_key: str) -> bytes:
+            if storage_key == key:
+                raise RuntimeError("r2 get failed")
+            return await original_download(storage_key)
+
+        patched_storage.download = _download
+        result = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
+        _assert_error(result, category="client", code="upload_incomplete")
+        assert key in patched_storage.objects
+        row = await get_tool_fn(mcp, "get_evidence")(evidence_id=created["id"])
+        assert row["status"] == "pending"
+
     async def test_complete_rejects_oversize(
         self,
         mcp: Any,

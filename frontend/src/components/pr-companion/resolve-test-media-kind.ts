@@ -13,14 +13,14 @@ export function resolveTestMediaKind(
 }
 
 /**
- * Safari honors ``<source type>``. After transcode, ``GET /media`` is
- * ``video/mp4`` while the stored row may still say ``video/webm``.
- * Only advertise a type when it is already MP4; otherwise omit it so
- * the browser sniffs the response.
+ * Never pin ``<source type>``. After ``transcode.status=ready`` the
+ * companion API may advertise ``video/mp4`` while ``GET /media`` still
+ * serves the original WebM (missing or oversize ``derived.mp4``).
+ * Safari honors type and then refuses that playable fallback. The
+ * dedicated player omits type and sniffs ``Content-Type`` instead.
  */
 export function companionVideoSourceType(
-  contentType: string | null | undefined,
+  _contentType: string | null | undefined,
 ): string | undefined {
-  const type = (contentType || "").split(";", 1)[0].trim().toLowerCase();
-  return type === "video/mp4" ? "video/mp4" : undefined;
+  return undefined;
 }

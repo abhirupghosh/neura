@@ -167,6 +167,20 @@ class TestEvidenceRepoFakePool:
         assert pool.conn.last_args[0] == "claude-test"
         assert "evidence_link" not in pool.conn.last_sql
 
+    async def test_merge_transcode_if_not_status_in_sql(self) -> None:
+        allocated = "11111111-1111-1111-1111-111111111111"
+        pool = _FakePool([_row(id=allocated)])
+        repo = EvidenceRepo(pool)  # type: ignore[arg-type]
+        await repo.merge_transcode(
+            allocated,
+            {"status": "failed", "error": "loser"},
+            if_not_status="ready",
+        )
+        assert "IS DISTINCT FROM $4::text" in pool.conn.last_sql
+        assert pool.conn.last_args[0] == allocated
+        assert pool.conn.last_args[1] == {"status": "failed", "error": "loser"}
+        assert pool.conn.last_args[3] == "ready"
+
 
 @requires_pg
 class TestEvidenceRepo:
@@ -226,6 +240,35 @@ class TestEvidenceRepo:
         assert "enqueue_error" not in cleared.metadata["transcode"]
         assert "error" not in cleared.metadata["transcode"]
         assert cleared.metadata["transcode"]["mp4_r2_key"] == f"evidence/{allocated}/derived.mp4"
+
+    async def test_merge_transcode_failed_does_not_clobber_ready(
+        self, pg_pool: asyncpg.Pool
+    ) -> None:
+        repo = EvidenceRepo(pg_pool)
+        allocated = new_evidence_id()
+        await _insert(
+            repo,
+            _input(id=allocated, filename="clip.webm"),
+            r2_key=f"evidence/{allocated}/committed/clip.webm",
+        )
+        await repo.merge_transcode(
+            allocated,
+            {
+                "status": "ready",
+                "mp4_r2_key": f"evidence/{allocated}/derived.mp4",
+            },
+        )
+        skipped = await repo.merge_transcode(
+            allocated,
+            {"status": "failed", "error": "loser retry"},
+            if_not_status="ready",
+        )
+        assert skipped is None
+        current = await repo.get(allocated)
+        assert current is not None
+        assert current.metadata["transcode"]["status"] == "ready"
+        assert current.metadata["transcode"]["mp4_r2_key"] == (f"evidence/{allocated}/derived.mp4")
+        assert "error" not in current.metadata["transcode"]
 
     async def test_list_by_agent_id(self, pg_pool: asyncpg.Pool) -> None:
         repo = EvidenceRepo(pg_pool)

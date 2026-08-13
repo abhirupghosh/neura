@@ -332,13 +332,24 @@ class EvidenceRepo:
         patch: dict[str, Any],
         *,
         drop_keys: tuple[str, ...] = (),
+        if_not_status: str | None = None,
     ) -> Evidence | None:
         """Deep-merge ``metadata.transcode`` so ``mp4_r2_key`` survives retries.
 
         ``metadata || '{{transcode: ...}}'`` replaces the whole transcode
         object. This concatenates at the nested key and optionally drops
         stale fields (``enqueue_error`` after a successful enqueue).
+
+        ``if_not_status`` no-ops when ``transcode.status`` already matches
+        (a losing ffmpeg retry must not flip ``ready`` back to ``failed``).
         """
+        predicates = ["id = $1::uuid"]
+        args: list[Any] = [evidence_id, patch, list(drop_keys)]
+        if if_not_status is not None:
+            predicates.append(
+                "COALESCE(metadata->'transcode'->>'status', '') IS DISTINCT FROM $4::text"
+            )
+            args.append(if_not_status)
         sql = f"""
             UPDATE agent_workbench.evidence
                SET metadata = jsonb_set(
@@ -348,11 +359,11 @@ class EvidenceRepo:
                        COALESCE(metadata->'transcode', '{{}}'::jsonb) || $2::jsonb
                    ) - $3::text[]
                )
-             WHERE id = $1::uuid
+             WHERE {" AND ".join(predicates)}
          RETURNING {_EVIDENCE_COLS}
         """
         async with self._pool.acquire() as conn:
-            row = await conn.fetchrow(sql, evidence_id, patch, list(drop_keys))
+            row = await conn.fetchrow(sql, *args)
         return _row_to_evidence(row) if row is not None else None
 
     async def mark_ready(

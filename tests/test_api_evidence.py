@@ -103,10 +103,13 @@ class _StubRepo:
         patch: dict[str, Any],
         *,
         drop_keys: tuple[str, ...] = (),
+        if_not_status: str | None = None,
     ) -> Evidence | None:
         if self.row is None or self.row.id != evidence_id:
             return None
         current = dict((self.row.metadata or {}).get("transcode") or {})
+        if if_not_status is not None and current.get("status") == if_not_status:
+            return None
         current.update(patch)
         for key in drop_keys:
             current.pop(key, None)
@@ -328,6 +331,64 @@ class TestMedia:
         assert storage.range_calls[0]["key"] == _ORIGINAL_KEY
         assert storage.range_calls[0]["start"] == 0
         assert storage.range_calls[0]["end"] == 3
+
+    def test_range_on_derived_returns_206(self, _authed, monkeypatch: pytest.MonkeyPatch) -> None:
+        row = _evidence(
+            metadata={
+                "renderable": True,
+                "media_kind": "video",
+                "media_format": "webm",
+                "preview_kind": "video",
+                "transcode": {"status": "ready", "mp4_r2_key": _DERIVED_KEY},
+            }
+        )
+        _repo, storage = _install_stubs(monkeypatch, repo=_StubRepo(row=row))
+        resp = TestClient(_build_app()).get(
+            f"/api/evidence/{_EVIDENCE_ID}/media?v=ready",
+            headers={**_AUTH, "Range": "bytes=0-3"},
+        )
+        assert resp.status_code == 206
+        assert resp.content == _MP4[0:4]
+        assert resp.headers["content-type"].startswith("video/mp4")
+        assert resp.headers["content-range"] == f"bytes 0-3/{len(_MP4)}"
+        assert storage.range_calls[0]["key"] == _DERIVED_KEY
+        assert storage.range_calls[0]["start"] == 0
+        assert storage.range_calls[0]["end"] == 3
+
+    def test_range_failure_on_derived_does_not_serve_webm_offsets(
+        self, _authed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        row = _evidence(
+            metadata={
+                "renderable": True,
+                "media_kind": "video",
+                "transcode": {"status": "ready", "mp4_r2_key": _DERIVED_KEY},
+            }
+        )
+        storage = _StubStorage(blobs={_ORIGINAL_KEY: _WEBM, _DERIVED_KEY: _MP4})
+        original_range = storage.get_range
+
+        async def _range(
+            key: str,
+            start: int | None = None,
+            end: int | None = None,
+            *,
+            suffix: int | None = None,
+        ) -> RangedObject:
+            storage.range_calls.append({"key": key, "start": start, "end": end, "suffix": suffix})
+            if key == _DERIVED_KEY:
+                raise RuntimeError("range get failed")
+            return await original_range(key, start, end, suffix=suffix)
+
+        storage.get_range = _range  # type: ignore[method-assign]
+        _install_stubs(monkeypatch, repo=_StubRepo(row=row), storage=storage)
+        resp = TestClient(_build_app()).get(
+            f"/api/evidence/{_EVIDENCE_ID}/media?v=ready",
+            headers={**_AUTH, "Range": "bytes=0-3"},
+        )
+        assert resp.status_code == 502
+        assert resp.content != _WEBM[0:4]
+        assert storage.range_calls == [{"key": _DERIVED_KEY, "start": 0, "end": 3, "suffix": None}]
 
     def test_ready_transcode_serves_derived_mp4(
         self, _authed, monkeypatch: pytest.MonkeyPatch

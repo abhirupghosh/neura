@@ -68,8 +68,9 @@ describe("companionVideoSourceType", () => {
     expect(companionVideoSourceType(null)).toBeUndefined();
   });
 
-  it("advertises video/mp4 once the row already says MP4", () => {
-    expect(companionVideoSourceType("video/mp4")).toBe("video/mp4");
+  it("omits type when ready transcode may still serve WebM", () => {
+    expect(companionVideoSourceType("video/mp4")).toBeUndefined();
+    expect(companionVideoSourceType("video/mp4; codecs=avc1")).toBeUndefined();
   });
 });
 

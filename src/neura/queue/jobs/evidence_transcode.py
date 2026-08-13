@@ -16,6 +16,7 @@ from typing import Any
 
 import structlog
 
+from neura.agent_workbench.config import get_agent_workbench_settings
 from neura.agent_workbench.pool import AgentWorkbenchNotConfiguredError, get_pool
 from neura.agent_workbench.storage import (
     build_storage_from_settings,
@@ -54,19 +55,18 @@ async def process_evidence_transcode(
         return {"status": "skipped", "reason": "not_webm"}
 
     mp4_key = derived_mp4_key(row.id)
-    metadata = row.metadata if isinstance(getattr(row, "metadata", None), dict) else {}
-    transcode = metadata.get("transcode") if isinstance(metadata, dict) else None
-    if (
-        isinstance(transcode, dict)
-        and transcode.get("status") == "ready"
-        and transcode.get("mp4_r2_key") == mp4_key
-    ):
+    if _is_ready_transcode(row, mp4_key):
         return {"status": "ready", "reason": "already_ready", "mp4_r2_key": mp4_key}
 
     storage = build_storage_from_settings(get_settings())
     try:
         source = await storage.download(row.r2_key)
         mp4_bytes = await _run_ffmpeg(source)
+        max_bytes = get_agent_workbench_settings().max_presign_bytes
+        if len(mp4_bytes) > max_bytes:
+            raise RuntimeError(
+                f"derived mp4 {len(mp4_bytes)} bytes exceeds {max_bytes}-byte playback cap"
+            )
         await storage.upload_bytes(
             key=mp4_key,
             data=mp4_bytes,
@@ -80,10 +80,15 @@ async def process_evidence_transcode(
             error=str(exc),
             error_type=type(exc).__name__,
         )
-        await repo.merge_transcode(
+        updated = await repo.merge_transcode(
             evidence_id,
             {"status": "failed", "error": str(exc)[:500]},
+            if_not_status="ready",
         )
+        if updated is None:
+            current = await repo.get(evidence_id)
+            if _is_ready_transcode(current, mp4_key):
+                return {"status": "ready", "reason": "already_ready", "mp4_r2_key": mp4_key}
         # Re-raise so arq retries transient ffmpeg/storage failures.
         raise
 
@@ -145,6 +150,19 @@ async def _run_ffmpeg(source: bytes) -> bytes:
 
 
 _MIN_MP4_BYTES = 32
+
+
+def _is_ready_transcode(row: Any, mp4_key: str) -> bool:
+    """True when a concurrent winner already committed ``derived.mp4``."""
+    if row is None:
+        return False
+    metadata = row.metadata if isinstance(getattr(row, "metadata", None), dict) else {}
+    transcode = metadata.get("transcode") if isinstance(metadata, dict) else None
+    return (
+        isinstance(transcode, dict)
+        and transcode.get("status") == "ready"
+        and transcode.get("mp4_r2_key") == mp4_key
+    )
 
 
 async def _kill_ffmpeg(proc: asyncio.subprocess.Process) -> None:

@@ -367,6 +367,11 @@ async def get_evidence_media(evidence_id: str, request: Request) -> Response:
             error=str(exc),
             error_type=type(exc).__name__,
         )
+        # Range was computed against derived.mp4. Replaying it on WebM
+        # returns the wrong codec at MP4 offsets as 206 on ?v=ready and
+        # caches that body for an hour. Full GET may still fall back.
+        if parsed is not None:
+            raise HTTPException(status_code=502, detail="Failed to read evidence bytes") from exc
         key, playback_type, head = await _resolve_media_object(row, "original", storage, max_bytes)
         try:
             data, start, end, total = await _read_media_bytes(storage, key, parsed, head.size_bytes)

@@ -237,6 +237,24 @@ describe("TestMediaPreview", () => {
     });
     const source = container.querySelector("video source");
     expect(source?.getAttribute("src")).toContain("v=ready");
-    expect(source?.getAttribute("type")).toBe("video/mp4");
+    expect(source?.hasAttribute("type")).toBe(false);
+  });
+
+  it("does not pin video/mp4 when GET /media may fall back to WebM", async () => {
+    await act(async () => {
+      root.render(
+        <PrCompanionSurface
+          companion={companion([
+            mediaItem({
+              media_url: PROXY_VIDEO,
+              content_type: "video/mp4",
+            }),
+          ])}
+        />,
+      );
+    });
+    const source = container.querySelector("video source");
+    expect(source?.getAttribute("src")).toBe(PROXY_VIDEO);
+    expect(source?.hasAttribute("type")).toBe(false);
   });
 });
