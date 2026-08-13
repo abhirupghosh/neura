@@ -12,10 +12,7 @@ import dotenv
 import structlog
 from fastapi import Depends, FastAPI
 
-from neura.agent_orchestrator.orchestrator_mcp import register_agent_orchestrator_mcp
 from neura.agent_orchestrator.pool import close_pool as close_agent_orchestrator_pool
-from neura.agent_workbench.evidence_mcp import register_pr_evidence_mcp
-from neura.agent_workbench.memory_mcp import register_agent_memory_mcp
 from neura.agent_workbench.pool import close_pool as close_agent_workbench_pool
 from neura.db.telemetry_pool import (
     TelemetryNotConfiguredError,
@@ -38,6 +35,7 @@ from neura.server.api_chats import chat_router
 from neura.server.api_codex_credentials import codex_credentials_router
 from neura.server.api_database_views import database_view_router
 from neura.server.api_documents import document_router
+from neura.server.api_evidence import evidence_router
 from neura.server.api_files import file_router
 from neura.server.api_github import github_project_router, github_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
@@ -227,6 +225,9 @@ def create_app() -> FastAPI:
     # Bearer-auth read surface behind the same feature (project 030) —
     # backs the dashboard's inquiries table via the Next /api/proxy shim.
     application.include_router(website_inquiries_router)
+    # Generic evidence player (browser-video uploads PR 1). Bearer-auth
+    # JSON + media stream so the dashboard never redirects to private R2.
+    application.include_router(evidence_router)
     # Laptop-telemetry ingestion (NEURA-644). Bearer-auth surface that
     # backs the code-telemetry daemon's POST batches and the
     # /transcripts UI's read paths. NEURA-654 splits the surface into two
@@ -281,22 +282,10 @@ def create_app() -> FastAPI:
     # null deps for the life of the process" footgun from coming back
     # if anyone ever switches the resolution back to eager.
 
-    # Agent-workbench MCP servers — PR linkage + evidence uploads, and
-    # per-PR/per-repo learnings. Mounted with the shared bearer-auth gate.
-    register_pr_evidence_mcp(application)
-    register_agent_memory_mcp(application)
-
-    # Agent-orchestrator MCP server — ticket claim, heartbeat, progress,
-    # learnings. Shares the agent_workbench Postgres pool (same DB,
-    # different schema). Fan-out mirrors progress to GitHub Issues + Slack.
-    register_agent_orchestrator_mcp(application)
-
-    # Consolidated agent-workbench MCP (24 → 12+1 tools). Mounted at
-    # /mcp/agent-workbench alongside the three legacy servers above so
-    # existing clients keep working during the 4-week deprecation
-    # window. Backed by unified agent_workbench.learning +
-    # agent_workbench.link tables (Alembic 044_workbench_consolidation).
-    # See docs/decisions/0021-agent-workbench-mcp-consolidation.md.
+    # Consolidated agent-workbench MCP. Legacy mounts
+    # (/mcp/pr-evidence, /mcp/agent-memory, /mcp/agent-orchestrator)
+    # are unmounted; register_* helpers remain for tests and a later
+    # dead-code cleanup. See docs/decisions/0021-agent-workbench-mcp-consolidation.md.
     register_agent_workbench_mcp(application)
 
     # To-do MCP server — owner-scoped commitment write surface (project

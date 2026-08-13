@@ -2,7 +2,7 @@
 
 Single MCP server at `/mcp/agent-workbench` that consolidates the legacy
 `/mcp/agent-orchestrator`, `/mcp/pr-evidence`, and `/mcp/agent-memory`
-surfaces into one 13-tool API.
+surfaces into one 17-tool API.
 
 ## Quick start
 
@@ -69,13 +69,23 @@ Mint a bearer:
 
 ### Evidence
 
-- `upload_evidence(repo, pr_number, agent_id, kind, filename,
-  content_base64, content_type, title?, description?, tags?,
+- `upload_evidence(agent_id, kind, filename, content_base64,
+  content_type, repo?, pr_number?, title?, description?, tags?,
   metadata?, public=False)` — base64 upload, 25 MB decoded cap.
-- `list_evidence(repo, pr_number, kind?, agent_id?, tags_any?,
-  limit=50, offset=0)` — paginated list.
+  Renderable previews: WebM, MP4, PNG, JPEG, WebP. `repo` +
+  `pr_number` together attach a `github_pr` link; omit both for
+  unscoped evidence. WebM is accepted as-is — you do **not** need to
+  convert to MP4 for preview.
+- `list_evidence(repo?, pr_number?, issue_number?, branch?, kind?,
+  agent_id?, limit=50, offset=0)` — paginated list. Unscoped lists
+  require `agent_id`.
 - `get_evidence(evidence_id, presign_seconds=600)` — fetch with
-  short-lived presigned GET URL when private.
+  `player_url`, `attachments`, `transcode`, and a short-lived
+  presigned GET URL when private.
+- `create_evidence_upload(...)` — pending row + presigned PUT (100 MB).
+- `complete_evidence_upload(evidence_id)` — HEAD + magic-bytes, then ready.
+- `attach_evidence(evidence_id, kind, repo, pr_number?|issue_number?|branch?)`
+- `detach_evidence(...)` — remove one GitHub attachment.
 
 ### Ask the user (long-running)
 
@@ -90,10 +100,9 @@ Mint a bearer:
 ## Migrating from the legacy servers
 
 The three legacy MCP mounts (`/mcp/agent-orchestrator`,
-`/mcp/pr-evidence`, `/mcp/agent-memory`) remain available for **4 weeks**
-after this server ships. Every legacy tool description is prefixed with
-`[DEPRECATED → /mcp/agent-workbench/<new_name>]` so existing clients
-see the move.
+`/mcp/pr-evidence`, `/mcp/agent-memory`) are **unmounted**. Point
+clients at `/mcp/agent-workbench`. The Python `register_*` helpers
+remain for tests until a later dead-code cleanup.
 
 Mapping:
 
@@ -113,9 +122,9 @@ Mapping:
 | `pr-evidence.link_pr_ticket`              | `link`            | Merged. |
 | `pr-evidence.unlink_pr_ticket`            | (moved to CLI) | Use `uv run neura workbench unlink`. |
 | `pr-evidence.get_pr_context`              | `get_context`     | Merged. |
-| `pr-evidence.upload_evidence`             | `upload_evidence` | Unchanged. |
-| `pr-evidence.list_evidence`               | `list_evidence`   | Unchanged. |
-| `pr-evidence.get_evidence`                | `get_evidence`    | Unchanged. |
+| `pr-evidence.upload_evidence`             | `upload_evidence` | `repo`/`pr_number` optional; writes `evidence`. |
+| `pr-evidence.list_evidence`               | `list_evidence`   | Also issue/branch/unscoped (`agent_id`). |
+| `pr-evidence.get_evidence`                | `get_evidence`    | Adds `player_url`, `attachments`, `transcode`. |
 | `pr-evidence.delete_evidence`             | (moved to CLI) | Use `uv run neura workbench delete-evidence`. |
 | `agent-memory.record_learning`            | `record_learning` | Merged. |
 | `agent-memory.search_learnings`           | `search_learnings`| Merged. |
