@@ -108,6 +108,24 @@ describe("EvidencePlayerPage", () => {
     expect(container.textContent).toContain("abhirupghosh/neura#42");
   });
 
+  it("switches the video src to v=ready after transcode completes", async () => {
+    useEvidenceMock.mockReturnValue(
+      hookValue({
+        data: detail({ transcode: { status: "ready", mp4_r2_key: "derived.mp4" } }),
+      }),
+    );
+
+    await act(async () => {
+      root.render(<EvidencePlayerPage />);
+    });
+
+    const video = container.querySelector("video");
+    expect(video?.getAttribute("src")).toBe(
+      `/api/proxy/evidence/${EVIDENCE_ID}/media?v=ready`,
+    );
+    expect(container.textContent).toContain("Transcode ready");
+  });
+
   it("renders an image for jpeg/webp evidence through the same proxy path", async () => {
     useEvidenceMock.mockReturnValue(
       hookValue({

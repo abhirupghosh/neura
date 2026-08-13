@@ -1,0 +1,16 @@
+name: agent-workbench
+description: "Neura agent-workbench MCP read tools (evidence + learnings)"
+transport: http
+url: "http://127.0.0.1:${BACKEND_PORT:-7892}/mcp/agent-workbench"
+headers:
+  Authorization: "Bearer ${API_AUTH_TOKEN}"
+  Accept: "application/json, text/event-stream"
+categories:
+  - evidence
+  - learnings
+  - documentation
+always_loaded_tools:
+  - get_context
+  - list_evidence
+  - get_evidence
+  - search_learnings

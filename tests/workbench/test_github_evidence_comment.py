@@ -647,3 +647,223 @@ async def test_first_create_refresh_posts_once_under_lock(
     statuses = {first["status"], second["status"]}
     assert "created" in statuses
     assert statuses <= {"created", "updated"}
+
+
+class _Item:
+    def __init__(self, payload: dict[str, object]) -> None:
+        self._payload = payload
+
+    def model_dump(self, mode: str = "json") -> dict[str, object]:
+        del mode
+        return self._payload
+
+
+@pytest.mark.asyncio
+async def test_interleaved_refresh_writes_latest_body(
+    pg_pool: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    items_state: list[list[dict[str, object]]] = [
+        [{"id": "e1", "title": "first", "filename": "a.webm"}]
+    ]
+    posts: list[str] = []
+    patches: list[str] = []
+    first_in = asyncio.Event()
+    release = asyncio.Event()
+
+    class _Client:
+        async def get_issue_comments(self, *_a: object, **_k: object) -> SimpleNamespace:
+            return SimpleNamespace(items=[], has_more=False)
+
+        async def post_issue_comment(
+            self, owner: str, repo: str, number: int, body: str
+        ) -> dict[str, object]:
+            del owner, repo, number
+            posts.append(body)
+            first_in.set()
+            await release.wait()
+            return {"id": 11, "html_url": "https://github.com/x"}
+
+        async def update_issue_comment(
+            self, owner: str, repo: str, comment_id: int, body: str
+        ) -> dict[str, object]:
+            del owner, repo, comment_id
+            patches.append(body)
+            return {"id": 11, "html_url": "https://github.com/x"}
+
+    class _Repo:
+        async def list(self, **_kwargs: object) -> tuple[list[object], int]:
+            rows = [_Item(item) for item in items_state[0]]
+            return rows, len(rows)
+
+    async def _pool() -> object:
+        return pg_pool
+
+    monkeypatch.setattr(gec, "get_pool", _pool)
+    monkeypatch.setattr(gec, "EvidenceRepo", lambda _p: _Repo())
+
+    client = _Client()
+    first_task = asyncio.create_task(
+        gec.refresh_sticky_comment(
+            repo="acme/widgets",
+            target_kind="github_pr",
+            number=3,
+            client=client,  # type: ignore[arg-type]
+        )
+    )
+    await first_in.wait()
+    items_state[0] = [
+        {"id": "e1", "title": "first", "filename": "a.webm"},
+        {"id": "e2", "title": "second", "filename": "b.webm"},
+    ]
+    second_task = asyncio.create_task(
+        gec.refresh_sticky_comment(
+            repo="acme/widgets",
+            target_kind="github_pr",
+            number=3,
+            client=client,  # type: ignore[arg-type]
+        )
+    )
+    await asyncio.sleep(0.05)
+    release.set()
+    first, second = await asyncio.gather(first_task, second_task)
+    assert first["status"] == "created"
+    assert second["status"] == "updated"
+    assert len(posts) == 1
+    assert any("e2" in body for body in patches)
+    last_body = patches[-1]
+    assert "/evidence/e1" in last_body
+    assert "/evidence/e2" in last_body
+
+
+@pytest.mark.asyncio
+async def test_post_upsert_error_does_not_create_second_comment(
+    pg_pool: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    posts: list[int] = []
+    patches: list[int] = []
+    marker = gec.evidence_comment_marker(repo="acme/widgets", target_kind="github_pr", number=3)
+
+    class _Client:
+        async def get_issue_comments(self, *_a: object, **_k: object) -> SimpleNamespace:
+            if posts:
+                return SimpleNamespace(
+                    items=[{"id": 77, "body": marker, "html_url": "https://x"}],
+                    has_more=False,
+                )
+            return SimpleNamespace(items=[], has_more=False)
+
+        async def post_issue_comment(self, *_a: object, **_k: object) -> dict[str, object]:
+            posts.append(1)
+            return {"id": 77, "html_url": "https://github.com/x"}
+
+        async def update_issue_comment(
+            self, owner: str, repo: str, comment_id: int, body: str
+        ) -> dict[str, object]:
+            del owner, repo, body
+            patches.append(comment_id)
+            return {"id": comment_id, "html_url": "https://github.com/x"}
+
+    class _Repo:
+        async def list(self, **_kwargs: object) -> tuple[list[object], int]:
+            return [], 0
+
+    upserts = 0
+    real_upsert = gec._upsert_comment_row
+
+    async def _upsert(*args: object, **kwargs: object) -> None:
+        nonlocal upserts
+        upserts += 1
+        if upserts == 1:
+            raise RuntimeError("db down")
+        await real_upsert(*args, **kwargs)
+
+    async def _pool() -> object:
+        return pg_pool
+
+    monkeypatch.setattr(gec, "get_pool", _pool)
+    monkeypatch.setattr(gec, "EvidenceRepo", lambda _p: _Repo())
+    monkeypatch.setattr(gec, "_upsert_comment_row", _upsert)
+
+    first = await gec.refresh_sticky_comment(
+        repo="acme/widgets",
+        target_kind="github_pr",
+        number=3,
+        client=_Client(),  # type: ignore[arg-type]
+    )
+    assert first["status"] == "failed"
+    second = await gec.refresh_sticky_comment(
+        repo="acme/widgets",
+        target_kind="github_pr",
+        number=3,
+        client=_Client(),  # type: ignore[arg-type]
+    )
+    assert second["status"] == "updated"
+    assert posts == [1]
+    assert patches == [77]
+
+
+@pytest.mark.asyncio
+async def test_maybe_refresh_falls_back_to_inline_when_enqueue_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from neura.workbench import workbench_mcp as wm
+
+    refreshed: list[dict[str, object]] = []
+
+    async def _enq(*_a: object, **_k: object) -> None:
+        return None
+
+    async def _refresh(**kwargs: object) -> dict[str, object]:
+        refreshed.append(kwargs)
+        return {"status": "updated"}
+
+    monkeypatch.setattr(wm, "_enqueue_best_effort", _enq)
+    monkeypatch.setattr(
+        "neura.workbench.github_evidence_comment.refresh_sticky_comment",
+        _refresh,
+    )
+    await wm._maybe_refresh_comment(
+        kind="github_pr", repo="acme/widgets", pr_number=9, issue_number=None
+    )
+    assert refreshed == [{"repo": "acme/widgets", "target_kind": "github_pr", "number": 9}]
+
+
+@pytest.mark.asyncio
+async def test_sweep_reenqueues_last_error_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    retries: list[dict[str, object]] = []
+
+    class _Conn:
+        async def fetch(self, *_a: object, **_k: object) -> list[dict[str, object]]:
+            return [
+                {
+                    "repo": "acme/widgets",
+                    "target_kind": "github_pr",
+                    "pr_number": 9,
+                    "issue_number": None,
+                }
+            ]
+
+    class _Pool:
+        def acquire(self) -> object:
+            return self
+
+        async def __aenter__(self) -> _Conn:
+            return _Conn()
+
+        async def __aexit__(self, *_a: object) -> None:
+            return None
+
+    async def _pool() -> object:
+        return _Pool()
+
+    async def _enqueue(**kwargs: object) -> None:
+        retries.append(kwargs)
+
+    monkeypatch.setattr(gec, "get_pool", _pool)
+    monkeypatch.setattr(gec, "_enqueue_comment_retry", _enqueue)
+    result = await gec.sweep_failed_github_comments({})
+    assert result["status"] == "ok"
+    assert result["enqueued"] == 1
+    assert retries == [{"repo": "acme/widgets", "target_kind": "github_pr", "number": 9}]

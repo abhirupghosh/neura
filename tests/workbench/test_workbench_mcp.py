@@ -329,7 +329,7 @@ class TestEvidence:
         fetched = await get_tool_fn(mcp, "get_evidence")(evidence_id=out["id"])
         assert "error" not in fetched, fetched
         assert fetched["player_url"].endswith(f"/evidence/{out['id']}")
-        assert fetched["transcode"] == {"status": "pending"}
+        assert fetched["transcode"]["status"] == "pending"
         assert len(fetched["attachments"]) == 1
         assert fetched["attachments"][0]["kind"] == "github_pr"
         assert fetched["attachments"][0]["pr_number"] == 42
@@ -429,7 +429,8 @@ class TestEvidence:
         assert done["status"] == "ready"
         assert done["size_bytes"] == len(payload)
         assert done["checksum_sha256"] == hashlib.sha256(payload).hexdigest()
-        assert done["r2_key"].endswith("/committed/big.webm")
+        assert "/committed/" in done["r2_key"]
+        assert done["r2_key"].endswith(f"{done['checksum_sha256'][:16]}-big.webm")
         assert key not in patched_storage.objects
         assert done["player_url"].endswith(f"/evidence/{created['id']}")
 
@@ -620,6 +621,49 @@ class TestEvidence:
         committed = first["r2_key"]
         assert committed in patched_storage.objects
         assert patched_storage.objects[committed].startswith(_WEBM_EBML_SIGNATURE)
+        assert first["checksum_sha256"] == second["checksum_sha256"]
+
+    async def test_concurrent_complete_different_bytes_keeps_winner(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+    ) -> None:
+        import asyncio
+
+        created = await get_tool_fn(mcp, "create_evidence_upload")(
+            agent_id="codex",
+            kind="video",
+            filename="race.webm",
+            content_type="video/webm",
+        )
+        key = created["r2_key"]
+        first_bytes = _WEBM_EBML_SIGNATURE + b"\x00" * 64
+        second_bytes = _WEBM_EBML_SIGNATURE + b"\x11" * 64
+        payloads = [first_bytes, second_bytes]
+        original_download = patched_storage.download
+
+        async def _download(r2_key: str) -> bytes:
+            if r2_key == key and payloads:
+                return payloads.pop(0)
+            return await original_download(r2_key)
+
+        patched_storage.objects[key] = first_bytes
+        patched_storage.content_types[key] = "video/webm"
+        patched_storage.download = _download
+        complete = get_tool_fn(mcp, "complete_evidence_upload")
+        first, second = await asyncio.gather(
+            complete(evidence_id=created["id"]),
+            complete(evidence_id=created["id"]),
+        )
+        assert first["status"] == "ready"
+        assert second["status"] == "ready"
+        winner = first if first.get("checksum_sha256") else second
+        winner_key = winner["r2_key"]
+        winner_sum = winner["checksum_sha256"]
+        assert winner_key in patched_storage.objects
+        assert hashlib.sha256(patched_storage.objects[winner_key]).hexdigest() == winner_sum
+        assert first["checksum_sha256"] == second["checksum_sha256"] == winner_sum
 
     async def test_complete_keeps_staging_if_mark_ready_raises(
         self,

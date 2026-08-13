@@ -107,12 +107,24 @@ export async function getEvidence(id: string): Promise<EvidenceDetail> {
   return fetcher<EvidenceDetail>(evidencePath(id));
 }
 
+export const EVIDENCE_PENDING_POLL_MS = 3_000;
+
+/** Poll while ffmpeg is in flight so a parked tab can switch to MP4. */
+export function evidenceRefreshInterval(
+  data: EvidenceDetail | undefined,
+): number {
+  return data?.transcode?.status === "pending" ? EVIDENCE_PENDING_POLL_MS : 0;
+}
+
 /** One evidence row. Pass ``null`` to skip fetching. */
 export function useEvidence(id: string | null) {
   return useSWR<EvidenceDetail, EvidenceApiError>(
     id ? evidencePath(id) : null,
     fetcher,
-    { revalidateOnFocus: false },
+    {
+      revalidateOnFocus: true,
+      refreshInterval: evidenceRefreshInterval,
+    },
   );
 }
 

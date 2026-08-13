@@ -65,7 +65,10 @@ def _evidence(**overrides: Any) -> Evidence:
             "media_kind": "video",
             "media_format": "webm",
             "preview_kind": "video",
-            "transcode": {"status": "pending"},
+            "transcode": {
+                "status": "pending",
+                "queued_at": datetime.now(UTC).isoformat(),
+            },
         },
         "created_by": "tester@abhirupghosh.com",
         "created_at": datetime(2026, 8, 13, tzinfo=UTC),
@@ -255,7 +258,8 @@ class TestMetadata:
         assert body["filename"] == "clip.webm"
         assert body["content_type"] == "video/webm"
         assert body["player_url"].endswith(f"/evidence/{_EVIDENCE_ID}")
-        assert body["transcode"] == {"status": "pending"}
+        assert body["transcode"]["status"] == "pending"
+        assert body["transcode"]["queued_at"]
         assert body["attachments"][0]["kind"] == "github_pr"
         assert body["attachments"][0]["pr_number"] == 42
 
@@ -529,3 +533,107 @@ class TestMedia:
         assert client.get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=headers).status_code == 206
         limited = client.get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=headers)
         assert limited.status_code == 429
+
+    def test_missing_derived_falls_back_to_original(
+        self, _authed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        row = _evidence(
+            metadata={
+                "renderable": True,
+                "media_kind": "video",
+                "transcode": {"status": "ready", "mp4_r2_key": _DERIVED_KEY},
+            }
+        )
+        storage = _StubStorage(blobs={_ORIGINAL_KEY: _WEBM})
+        _install_stubs(monkeypatch, repo=_StubRepo(row=row), storage=storage)
+        resp = TestClient(_build_app()).get(
+            f"/api/evidence/{_EVIDENCE_ID}/media?v=ready", headers=_AUTH
+        )
+        assert resp.status_code == 200
+        assert resp.content == _WEBM
+        assert resp.headers["content-type"].startswith("video/webm")
+        assert storage.download_keys == [_ORIGINAL_KEY]
+
+    def test_oversize_derived_falls_back_to_original(
+        self, _authed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from neura.agent_workbench.config import get_agent_workbench_settings
+
+        monkeypatch.setenv("AGENT_WORKBENCH_MAX_PRESIGN_BYTES", str(len(_WEBM)))
+        get_agent_workbench_settings.cache_clear()
+        row = _evidence(
+            metadata={
+                "renderable": True,
+                "media_kind": "video",
+                "transcode": {"status": "ready", "mp4_r2_key": _DERIVED_KEY},
+            }
+        )
+        huge_mp4 = _MP4 + b"\x00" * 64
+        storage = _StubStorage(blobs={_ORIGINAL_KEY: _WEBM, _DERIVED_KEY: huge_mp4})
+        _install_stubs(monkeypatch, repo=_StubRepo(row=row), storage=storage)
+        resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=_AUTH)
+        assert resp.status_code == 200
+        assert resp.content == _WEBM
+        assert storage.download_keys == [_ORIGINAL_KEY]
+        get_agent_workbench_settings.cache_clear()
+
+    def test_head_exception_on_derived_falls_back(
+        self, _authed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        row = _evidence(
+            metadata={
+                "renderable": True,
+                "media_kind": "video",
+                "transcode": {"status": "ready", "mp4_r2_key": _DERIVED_KEY},
+            }
+        )
+        storage = _StubStorage(blobs={_ORIGINAL_KEY: _WEBM, _DERIVED_KEY: _MP4})
+        original_head = storage.head
+
+        async def _head(key: str) -> Any:
+            if key == _DERIVED_KEY:
+                raise RuntimeError("r2 down")
+            return await original_head(key)
+
+        storage.head = _head  # type: ignore[method-assign]
+        _install_stubs(monkeypatch, repo=_StubRepo(row=row), storage=storage)
+        resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=_AUTH)
+        assert resp.status_code == 200
+        assert resp.content == _WEBM
+
+    def test_download_exception_on_derived_falls_back(
+        self, _authed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        row = _evidence(
+            metadata={
+                "renderable": True,
+                "media_kind": "video",
+                "transcode": {"status": "ready", "mp4_r2_key": _DERIVED_KEY},
+            }
+        )
+        storage = _StubStorage(blobs={_ORIGINAL_KEY: _WEBM, _DERIVED_KEY: _MP4})
+        original_download = storage.download
+
+        async def _download(key: str) -> bytes:
+            if key == _DERIVED_KEY:
+                raise RuntimeError("get failed")
+            return await original_download(key)
+
+        storage.download = _download  # type: ignore[method-assign]
+        _install_stubs(monkeypatch, repo=_StubRepo(row=row), storage=storage)
+        resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=_AUTH)
+        assert resp.status_code == 200
+        assert resp.content == _WEBM
+
+    def test_storage_exception_on_original_is_502(
+        self, _authed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        storage = _StubStorage(blobs={_ORIGINAL_KEY: _WEBM})
+
+        async def _head(_key: str) -> Any:
+            raise RuntimeError("r2 down")
+
+        storage.head = _head  # type: ignore[method-assign]
+        _install_stubs(monkeypatch, storage=storage)
+        resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=_AUTH)
+        assert resp.status_code == 502

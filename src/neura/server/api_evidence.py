@@ -238,6 +238,76 @@ async def _load_row(evidence_id: str) -> Evidence:
     return row
 
 
+def _media_candidates(row: Evidence, version: str | None) -> list[tuple[str, str]]:
+    """Preferred object first, then the original WebM if that is different."""
+    primary_key, primary_type = _playback_target(row, version)
+    candidates = [(primary_key, primary_type)]
+    if primary_key != row.r2_key:
+        candidates.append((row.r2_key, row.content_type))
+    return candidates
+
+
+async def _resolve_media_object(
+    row: Evidence,
+    version: str | None,
+    storage: AgentWorkbenchStorage,
+    max_bytes: int,
+) -> tuple[str, str, Any]:
+    """HEAD the derived MP4 when ready, else fall back to the original.
+
+    A missing or oversize ``derived.mp4`` must not 502/413 a playable WebM.
+    """
+    last_exc: Exception | None = None
+    saw_oversize = False
+    for key, playback_type in _media_candidates(row, version):
+        try:
+            head = await storage.head(key)
+        except Exception as exc:  # noqa: BLE001 -- try original next
+            last_exc = exc
+            log.warning(
+                "api.evidence.media_head_failed",
+                evidence_id=row.id,
+                r2_key=key,
+                error=str(exc),
+                error_type=type(exc).__name__,
+            )
+            continue
+        if head.size_bytes > max_bytes:
+            saw_oversize = True
+            log.warning(
+                "api.evidence.media_oversize",
+                evidence_id=row.id,
+                r2_key=key,
+                size_bytes=head.size_bytes,
+                max_bytes=max_bytes,
+            )
+            continue
+        return key, playback_type, head
+    if last_exc is not None and not saw_oversize:
+        raise HTTPException(status_code=502, detail="Failed to read evidence bytes") from last_exc
+    raise HTTPException(status_code=413, detail="Evidence exceeds playback size cap")
+
+
+async def _read_media_bytes(
+    storage: AgentWorkbenchStorage,
+    key: str,
+    parsed: tuple[str, int | None, int | None, int | None] | None,
+    head_size: int,
+) -> tuple[bytes, int | None, int | None, int]:
+    """Return (data, start, end, total) — start/end set only for Range."""
+    if parsed is None:
+        data = await storage.download(key)
+        return data, None, None, len(data)
+    if parsed[0] == "suffix":
+        ranged = await storage.get_range(key, suffix=parsed[3])
+    else:
+        bounds = _satisfiable_range(parsed, head_size)
+        if bounds is None:
+            raise LookupError("unsatisfiable")
+        ranged = await storage.get_range(key, bounds[0], bounds[1])
+    return ranged.data, ranged.start, ranged.end, ranged.total_size
+
+
 @evidence_router.get(
     "/{evidence_id}/media",
     dependencies=[Depends(media_rate_limit_dependency)],
@@ -248,30 +318,59 @@ async def get_evidence_media(evidence_id: str, request: Request) -> Response:
     if row.status != "ready":
         raise HTTPException(status_code=409, detail="Evidence is not ready")
     version = request.query_params.get("v")
-    key, playback_type = _playback_target(row, version)
     storage = _storage()
     max_bytes = get_agent_workbench_settings().max_presign_bytes
+    key, playback_type, head = await _resolve_media_object(row, version, storage, max_bytes)
+    parsed = _parse_range_header(request.headers.get("range"))
+    if parsed is not None and _satisfiable_range(parsed, head.size_bytes) is None:
+        safe_type, _inline = _response_content_type(playback_type)
+        return Response(
+            status_code=416,
+            media_type=safe_type,
+            headers=_media_headers(
+                row=row,
+                playback_type=playback_type,
+                playback_key=key,
+                content_length=0,
+                extra={"Content-Range": f"bytes */{head.size_bytes}"},
+            ),
+        )
     try:
-        head = await storage.head(key)
-    except Exception as exc:  # noqa: BLE001 -- map storage failures
+        data, start, end, total = await _read_media_bytes(storage, key, parsed, head.size_bytes)
+    except LookupError:
+        safe_type, _inline = _response_content_type(playback_type)
+        return Response(
+            status_code=416,
+            media_type=safe_type,
+            headers=_media_headers(
+                row=row,
+                playback_type=playback_type,
+                playback_key=key,
+                content_length=0,
+                extra={"Content-Range": f"bytes */{head.size_bytes}"},
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001 -- derived may be gone after HEAD
+        if key == row.r2_key:
+            log.warning(
+                "api.evidence.media_read_failed",
+                evidence_id=row.id,
+                r2_key=key,
+                error=str(exc),
+                error_type=type(exc).__name__,
+            )
+            raise HTTPException(status_code=502, detail="Failed to read evidence bytes") from exc
         log.warning(
-            "api.evidence.media_head_failed",
+            "api.evidence.media_derived_read_failed",
             evidence_id=row.id,
             r2_key=key,
             error=str(exc),
             error_type=type(exc).__name__,
         )
-        raise HTTPException(status_code=502, detail="Failed to read evidence bytes") from exc
-    if head.size_bytes > max_bytes:
-        raise HTTPException(status_code=413, detail="Evidence exceeds playback size cap")
-
-    parsed = _parse_range_header(request.headers.get("range"))
-    range_start: int | None = None
-    range_end: int | None = None
-    range_suffix: int | None = None
-    if parsed is not None:
-        bounds = _satisfiable_range(parsed, head.size_bytes)
-        if bounds is None:
+        key, playback_type, head = await _resolve_media_object(row, "original", storage, max_bytes)
+        try:
+            data, start, end, total = await _read_media_bytes(storage, key, parsed, head.size_bytes)
+        except LookupError:
             safe_type, _inline = _response_content_type(playback_type)
             return Response(
                 status_code=416,
@@ -284,49 +383,40 @@ async def get_evidence_media(evidence_id: str, request: Request) -> Response:
                     extra={"Content-Range": f"bytes */{head.size_bytes}"},
                 ),
             )
-        if parsed[0] == "suffix":
-            range_suffix = parsed[3]
-        else:
-            range_start, range_end = bounds
-    try:
-        if parsed is None:
-            data = await storage.download(key)
-            safe_type, _inline = _response_content_type(playback_type)
-            return Response(
-                content=data,
-                media_type=safe_type,
-                headers=_media_headers(
-                    row=row,
-                    playback_type=playback_type,
-                    playback_key=key,
-                    content_length=len(data),
-                ),
+        except Exception as fallback_exc:  # noqa: BLE001
+            log.warning(
+                "api.evidence.media_read_failed",
+                evidence_id=row.id,
+                r2_key=key,
+                error=str(fallback_exc),
+                error_type=type(fallback_exc).__name__,
             )
-        if range_suffix is not None:
-            ranged = await storage.get_range(key, suffix=range_suffix)
-        else:
-            ranged = await storage.get_range(key, range_start, range_end)
-    except Exception as exc:  # noqa: BLE001 -- map storage failures
-        log.warning(
-            "api.evidence.media_read_failed",
-            evidence_id=row.id,
-            r2_key=key,
-            error=str(exc),
-            error_type=type(exc).__name__,
-        )
-        raise HTTPException(status_code=502, detail="Failed to read evidence bytes") from exc
+            raise HTTPException(
+                status_code=502, detail="Failed to read evidence bytes"
+            ) from fallback_exc
 
     safe_type, _inline = _response_content_type(playback_type)
+    if parsed is None:
+        return Response(
+            content=data,
+            media_type=safe_type,
+            headers=_media_headers(
+                row=row,
+                playback_type=playback_type,
+                playback_key=key,
+                content_length=len(data),
+            ),
+        )
     return Response(
-        content=ranged.data,
+        content=data,
         status_code=206,
         media_type=safe_type,
         headers=_media_headers(
             row=row,
             playback_type=playback_type,
             playback_key=key,
-            content_length=len(ranged.data),
-            extra={"Content-Range": f"bytes {ranged.start}-{ranged.end}/{ranged.total_size}"},
+            content_length=len(data),
+            extra={"Content-Range": f"bytes {start}-{end}/{total}"},
         ),
     )
 

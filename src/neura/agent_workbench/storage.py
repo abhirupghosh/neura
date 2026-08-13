@@ -110,14 +110,20 @@ def derived_mp4_key(evidence_id: str) -> str:
     return f"evidence/{evidence_id}/derived.mp4"
 
 
-def committed_evidence_key(evidence_id: str, filename: str) -> str:
+def committed_evidence_key(evidence_id: str, filename: str, *, checksum: str | None = None) -> str:
     """Immutable object key after ``complete_evidence_upload``.
 
     The presigned upload writes ``evidence/{id}/{filename}``. Completing
     copies the validated bytes here so a later PUT to the original URL
-    cannot swap the object the player/transcode job reads.
+    cannot swap the object the player/transcode job reads. When
+    ``checksum`` is set the key is unique per byte payload so a losing
+    concurrent complete cannot overwrite the winner's object.
     """
-    return f"evidence/{evidence_id}/committed/{_sanitize_filename(filename)}"
+    name = _sanitize_filename(filename)
+    digest = "".join(ch for ch in (checksum or "").lower() if ch in "0123456789abcdef")
+    if digest:
+        return f"evidence/{evidence_id}/committed/{digest[:16]}-{name}"
+    return f"evidence/{evidence_id}/committed/{name}"
 
 
 def is_derived_mp4_key(evidence_id: str, key: str) -> bool:

@@ -1,7 +1,7 @@
 name: agent-memory
-description: "Neura agent learnings MCP read tools"
+description: "Legacy alias — use agent-workbench. Points at /mcp/agent-workbench."
 transport: http
-url: "http://127.0.0.1:${BACKEND_PORT:-7892}/mcp/agent-memory"
+url: "http://127.0.0.1:${BACKEND_PORT:-7892}/mcp/agent-workbench"
 headers:
   Authorization: "Bearer ${API_AUTH_TOKEN}"
   Accept: "application/json, text/event-stream"
@@ -10,4 +10,3 @@ categories:
   - documentation
 always_loaded_tools:
   - search_learnings
-  - get_learning

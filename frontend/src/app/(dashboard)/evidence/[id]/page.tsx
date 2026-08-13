@@ -125,6 +125,7 @@ function EvidencePlayer({ evidence }: { evidence: EvidenceDetail }) {
         <CardContent className="p-0">
           {mediaKind === "video" ? (
             <video
+              key={mediaSrc}
               controls
               preload="metadata"
               src={mediaSrc}

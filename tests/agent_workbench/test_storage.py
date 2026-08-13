@@ -98,6 +98,9 @@ class TestEvidenceKeys:
     def test_committed_and_derived_keys(self) -> None:
         eid = "11111111-1111-1111-1111-111111111111"
         assert committed_evidence_key(eid, "clip.webm") == (f"evidence/{eid}/committed/clip.webm")
+        assert committed_evidence_key(eid, "clip.webm", checksum="abc123def4567890ffff") == (
+            f"evidence/{eid}/committed/abc123def4567890-clip.webm"
+        )
         assert derived_mp4_key(eid) == f"evidence/{eid}/derived.mp4"
         assert is_derived_mp4_key(eid, derived_mp4_key(eid))
         assert not is_derived_mp4_key(eid, "agents/other/derived.mp4")

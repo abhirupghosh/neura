@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  EVIDENCE_PENDING_POLL_MS,
   evidenceAnchorId,
   evidenceDisplayTitle,
   evidenceMediaPath,
   evidencePath,
+  evidenceRefreshInterval,
   getEvidence,
   resolveEvidenceMediaKind,
   type EvidenceDetail,
@@ -27,6 +29,17 @@ function detail(overrides: Partial<EvidenceDetail> = {}): EvidenceDetail {
     ...overrides,
   };
 }
+
+describe("evidenceRefreshInterval", () => {
+  it("polls only while transcode is pending", () => {
+    expect(evidenceRefreshInterval(detail({ transcode: { status: "pending" } }))).toBe(
+      EVIDENCE_PENDING_POLL_MS,
+    );
+    expect(evidenceRefreshInterval(detail({ transcode: { status: "ready" } }))).toBe(0);
+    expect(evidenceRefreshInterval(detail({ transcode: null }))).toBe(0);
+    expect(evidenceRefreshInterval(undefined)).toBe(0);
+  });
+});
 
 describe("evidence paths", () => {
   it("routes metadata and media through the Next proxy", () => {

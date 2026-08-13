@@ -348,6 +348,8 @@ async def test_maybe_enqueue_skips_already_ready(monkeypatch: pytest.MonkeyPatch
 
 @pytest.mark.asyncio
 async def test_maybe_enqueue_skips_in_flight_pending(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime
+
     from neura.workbench import workbench_mcp as wm
 
     class _Repo:
@@ -355,7 +357,12 @@ async def test_maybe_enqueue_skips_in_flight_pending(monkeypatch: pytest.MonkeyP
             return SimpleNamespace(
                 id="eid-1",
                 content_type="video/webm",
-                metadata={"transcode": {"status": "pending"}},
+                metadata={
+                    "transcode": {
+                        "status": "pending",
+                        "queued_at": datetime.now(UTC).isoformat(),
+                    }
+                },
             )
 
         async def merge_transcode(self, *_a: object, **_k: object) -> None:
@@ -367,6 +374,94 @@ async def test_maybe_enqueue_skips_in_flight_pending(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(wm, "_try_enqueue_job", _boom)
     queued = await wm._maybe_enqueue_transcode("video/webm", "eid-1", _Repo())  # type: ignore[arg-type]
     assert queued is False
+
+
+@pytest.mark.asyncio
+async def test_maybe_enqueue_seeded_pending_enqueues(monkeypatch: pytest.MonkeyPatch) -> None:
+    from neura.workbench import workbench_mcp as wm
+
+    class _Repo:
+        def __init__(self) -> None:
+            self.row = SimpleNamespace(
+                id="eid-1",
+                content_type="video/webm",
+                metadata={"transcode": {"status": "pending"}},
+            )
+            self.merges: list[dict[str, Any]] = []
+
+        async def get(self, _evidence_id: str) -> Any:
+            return self.row
+
+        async def merge_transcode(
+            self,
+            evidence_id: str,
+            patch: dict[str, Any],
+            *,
+            drop_keys: tuple[str, ...] = (),
+        ) -> Any:
+            current = dict(self.row.metadata["transcode"])
+            current.update(patch)
+            for key in drop_keys:
+                current.pop(key, None)
+            self.row.metadata = {"transcode": current}
+            self.merges.append({"id": evidence_id, "transcode": current})
+            return self.row
+
+    seen: list[str] = []
+
+    async def _ok(*_a: object, **kwargs: object) -> tuple[str | None, str | None]:
+        seen.append(str(kwargs.get("job_id")))
+        return "job-1", None
+
+    monkeypatch.setattr(wm, "_try_enqueue_job", _ok)
+    queued = await wm._maybe_enqueue_transcode("video/webm", "eid-1", _Repo())  # type: ignore[arg-type]
+    assert queued is True
+    assert seen == ["evidence_transcode:eid-1"]
+
+
+@pytest.mark.asyncio
+async def test_maybe_enqueue_stale_pending_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from neura.workbench import workbench_mcp as wm
+
+    stale = (datetime.now(UTC) - timedelta(minutes=20)).isoformat()
+
+    class _Repo:
+        def __init__(self) -> None:
+            self.row = SimpleNamespace(
+                id="eid-1",
+                content_type="video/webm",
+                metadata={"transcode": {"status": "pending", "queued_at": stale}},
+            )
+
+        async def get(self, _evidence_id: str) -> Any:
+            return self.row
+
+        async def merge_transcode(
+            self,
+            _evidence_id: str,
+            patch: dict[str, Any],
+            *,
+            drop_keys: tuple[str, ...] = (),
+        ) -> Any:
+            current = dict(self.row.metadata["transcode"])
+            current.update(patch)
+            for key in drop_keys:
+                current.pop(key, None)
+            self.row.metadata = {"transcode": current}
+            return self.row
+
+    seen: list[str] = []
+
+    async def _ok(*_a: object, **kwargs: object) -> tuple[str | None, str | None]:
+        seen.append(str(kwargs.get("job_id")))
+        return "job-retry", None
+
+    monkeypatch.setattr(wm, "_try_enqueue_job", _ok)
+    queued = await wm._maybe_enqueue_transcode("video/webm", "eid-1", _Repo())  # type: ignore[arg-type]
+    assert queued is True
+    assert seen == ["evidence_transcode:eid-1:retry"]
 
 
 @pytest.mark.asyncio
@@ -413,6 +508,7 @@ async def test_reenqueue_pending_clears_error_and_returns_fresh_row(
         def __init__(self) -> None:
             self.row = SimpleNamespace(
                 id="eid-1",
+                status="ready",
                 content_type="video/webm",
                 metadata={
                     "transcode": {
@@ -452,7 +548,7 @@ async def test_reenqueue_pending_clears_error_and_returns_fresh_row(
 
 
 @pytest.mark.asyncio
-async def test_reenqueue_skips_without_enqueue_error(
+async def test_reenqueue_retries_seeded_pending_without_queued_at(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from neura.workbench import workbench_mcp as wm
@@ -461,8 +557,62 @@ async def test_reenqueue_skips_without_enqueue_error(
         def __init__(self) -> None:
             self.row = SimpleNamespace(
                 id="eid-1",
+                status="ready",
                 content_type="video/webm",
                 metadata={"transcode": {"status": "pending"}},
+            )
+
+        async def get(self, *_a: object, **_k: object) -> Any:
+            return self.row
+
+        async def merge_transcode(
+            self,
+            _evidence_id: str,
+            patch: dict[str, Any],
+            *,
+            drop_keys: tuple[str, ...] = (),
+        ) -> Any:
+            current = dict(self.row.metadata["transcode"])
+            current.update(patch)
+            for key in drop_keys:
+                current.pop(key, None)
+            self.row.metadata = {"transcode": current}
+            return self.row
+
+    queued: list[str] = []
+
+    async def _ok(*_a: object, **kwargs: object) -> tuple[str | None, str | None]:
+        queued.append(str(kwargs.get("job_id")))
+        return "job-1", None
+
+    monkeypatch.setattr(wm, "_try_enqueue_job", _ok)
+    repo = _Repo()
+    out = await wm._maybe_reenqueue_pending_transcode(repo.row, repo)  # type: ignore[arg-type]
+    assert queued == ["evidence_transcode:eid-1"]
+    assert out.metadata["transcode"]["status"] == "pending"
+    assert "queued_at" in out.metadata["transcode"]
+
+
+@pytest.mark.asyncio
+async def test_reenqueue_skips_recent_queued_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from neura.workbench import workbench_mcp as wm
+
+    class _Repo:
+        def __init__(self) -> None:
+            self.row = SimpleNamespace(
+                id="eid-1",
+                status="ready",
+                content_type="video/webm",
+                metadata={
+                    "transcode": {
+                        "status": "pending",
+                        "queued_at": datetime.now(UTC).isoformat(),
+                    }
+                },
             )
 
         async def get(self, *_a: object, **_k: object) -> Any:

@@ -99,8 +99,6 @@ async def refresh_sticky_comment(
         return {"status": "skipped", "reason": str(exc)}
 
     evidence_repo = EvidenceRepo(pool)
-    items = await _load_items(evidence_repo, repo=repo, target_kind=target_kind, number=number)
-    body = render_evidence_comment(repo=repo, target_kind=target_kind, number=number, items=items)
     owner, name = _split_repo(repo)
     if client is None:
         client = await resolve_github_client_for_repo(owner)
@@ -114,83 +112,81 @@ async def refresh_sticky_comment(
         )
         return {"status": "skipped", "reason": "github_app_not_installed"}
 
+    posted_id: str | None = None
+    posted_url: str | None = None
     try:
-        # PATCH of a known comment stays outside the lock. First-create
-        # POST is serialized under ``_comment_lock`` so two jobs cannot
-        # both comment.
-        existing = await _get_comment_row(pool, repo=repo, target_kind=target_kind, number=number)
-        comment_id = _parse_comment_id(existing.get("github_comment_id") if existing else None)
-        if comment_id is None:
-            found, truncated = await _find_comment_by_marker(
-                client,
-                owner=owner,
-                name=name,
-                number=number,
-                marker=evidence_comment_marker(repo=repo, target_kind=target_kind, number=number),
-            )
-            if found is not None:
-                comment_id = _parse_comment_id(found.get("id"))
-            elif truncated:
-                await _store_comment_error(
-                    pool,
-                    repo=repo,
-                    target_kind=target_kind,
-                    number=number,
-                    error="marker_search_truncated",
-                )
-                return {"status": "failed", "error": "marker_search_truncated"}
-        stale_id = comment_id
-        if comment_id is not None:
-            try:
-                updated = await client.update_issue_comment(owner, name, comment_id, body)
-                await _upsert_comment_row(
-                    pool,
-                    repo=repo,
-                    target_kind=target_kind,
-                    number=number,
-                    github_comment_id=str(updated.get("id") or comment_id),
-                    html_url=updated.get("html_url"),
-                    last_error=None,
-                )
-                return {"status": "updated", "comment_id": updated.get("id")}
-            except GitHubAPIError as exc:
-                if exc.status_code != 404:
-                    raise
-                comment_id = None
-        # Hold the lock through the first POST so two create jobs cannot
-        # both comment. Updates after a raced create stay outside the lock.
+        # Hold the lock across load + GitHub write so a slower waiter
+        # cannot PATCH a stale snapshot, and so marker search + POST
+        # cannot race a second comment after a failed upsert.
         async with _comment_lock(pool, repo=repo, target_kind=target_kind, number=number) as conn:
-            raced = await _get_comment_row(
+            items = await _load_items(
+                evidence_repo, repo=repo, target_kind=target_kind, number=number
+            )
+            body = render_evidence_comment(
+                repo=repo, target_kind=target_kind, number=number, items=items
+            )
+            existing = await _get_comment_row(
                 pool, repo=repo, target_kind=target_kind, number=number, conn=conn
             )
-            raced_id = _parse_comment_id(raced.get("github_comment_id") if raced else None)
-            if raced_id is None or raced_id == stale_id:
-                created = await client.post_issue_comment(owner, name, number, body)
-                created_id = created.get("id")
-                if created_id is None or created_id == "":
-                    raise RuntimeError("github post_issue_comment returned no id")
-                await _upsert_comment_row(
-                    pool,
-                    repo=repo,
-                    target_kind=target_kind,
+            comment_id = _parse_comment_id(existing.get("github_comment_id") if existing else None)
+            if comment_id is None:
+                found, truncated = await _find_comment_by_marker(
+                    client,
+                    owner=owner,
+                    name=name,
                     number=number,
-                    github_comment_id=str(created_id),
-                    html_url=created.get("html_url"),
-                    last_error=None,
-                    conn=conn,
+                    marker=evidence_comment_marker(
+                        repo=repo, target_kind=target_kind, number=number
+                    ),
                 )
-                return {"status": "created", "comment_id": created_id}
-        updated = await client.update_issue_comment(owner, name, raced_id, body)
-        await _upsert_comment_row(
-            pool,
-            repo=repo,
-            target_kind=target_kind,
-            number=number,
-            github_comment_id=str(updated.get("id") or raced_id),
-            html_url=updated.get("html_url"),
-            last_error=None,
-        )
-        return {"status": "updated", "comment_id": updated.get("id")}
+                if found is not None:
+                    comment_id = _parse_comment_id(found.get("id"))
+                elif truncated:
+                    await _store_comment_error(
+                        pool,
+                        repo=repo,
+                        target_kind=target_kind,
+                        number=number,
+                        error="marker_search_truncated",
+                        conn=conn,
+                    )
+                    return {"status": "failed", "error": "marker_search_truncated"}
+            if comment_id is not None:
+                try:
+                    updated = await client.update_issue_comment(owner, name, comment_id, body)
+                    await _upsert_comment_row(
+                        pool,
+                        repo=repo,
+                        target_kind=target_kind,
+                        number=number,
+                        github_comment_id=str(updated.get("id") or comment_id),
+                        html_url=updated.get("html_url"),
+                        last_error=None,
+                        conn=conn,
+                    )
+                    return {"status": "updated", "comment_id": updated.get("id")}
+                except GitHubAPIError as exc:
+                    if exc.status_code != 404:
+                        raise
+                    comment_id = None
+            created = await client.post_issue_comment(owner, name, number, body)
+            created_id = created.get("id")
+            if created_id is None or created_id == "":
+                raise RuntimeError("github post_issue_comment returned no id")
+            posted_id = str(created_id)
+            html_url = created.get("html_url")
+            posted_url = html_url if isinstance(html_url, str) else None
+            await _upsert_comment_row(
+                pool,
+                repo=repo,
+                target_kind=target_kind,
+                number=number,
+                github_comment_id=posted_id,
+                html_url=posted_url,
+                last_error=None,
+                conn=conn,
+            )
+            return {"status": "created", "comment_id": created_id}
     except Exception as exc:  # noqa: BLE001 -- fail-open
         logger.warning(
             "evidence.github_comment.failed",
@@ -201,13 +197,26 @@ async def refresh_sticky_comment(
             error_type=type(exc).__name__,
         )
         try:
-            await _store_comment_error(
-                pool,
-                repo=repo,
-                target_kind=target_kind,
-                number=number,
-                error=str(exc)[:500],
-            )
+            if posted_id is not None:
+                # POST succeeded; keep the GitHub id so the next waiter
+                # PATCHes instead of creating a second sticky comment.
+                await _upsert_comment_row(
+                    pool,
+                    repo=repo,
+                    target_kind=target_kind,
+                    number=number,
+                    github_comment_id=posted_id,
+                    html_url=posted_url,
+                    last_error=str(exc)[:500],
+                )
+            else:
+                await _store_comment_error(
+                    pool,
+                    repo=repo,
+                    target_kind=target_kind,
+                    number=number,
+                    error=str(exc)[:500],
+                )
         except Exception as store_exc:  # noqa: BLE001 -- never raise to caller
             logger.warning(
                 "evidence.github_comment.store_error_failed",
@@ -287,6 +296,52 @@ async def process_evidence_github_comment(
     if result.get("status") == "failed":
         raise RuntimeError(str(result.get("error") or "github comment refresh failed"))
     return result
+
+
+async def sweep_failed_github_comments(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Re-enqueue sticky-comment rows that only have ``last_error`` set.
+
+    Attach fail-opens Redis outages into ``last_error`` and still returns
+    success, so a brief queue blip would otherwise omit the GitHub
+    comment until another attach happens. Cron retries those rows.
+    """
+    del ctx
+    try:
+        pool = await get_pool()
+    except AgentWorkbenchNotConfiguredError as exc:
+        return {"status": "skipped", "reason": str(exc), "enqueued": 0}
+
+    sql = """
+        SELECT repo, target_kind, pr_number, issue_number
+          FROM agent_workbench.evidence_github_comment
+         WHERE last_error IS NOT NULL
+         ORDER BY last_synced_at NULLS FIRST, created_at ASC
+         LIMIT 50
+    """
+    try:
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(sql)
+    except Exception as exc:  # noqa: BLE001 -- cron must not crash the worker
+        logger.warning(
+            "evidence.github_comment.sweep_failed",
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
+        return {"status": "failed", "error": str(exc), "enqueued": 0}
+
+    enqueued = 0
+    for row in rows:
+        target_kind = str(row["target_kind"])
+        number = row["pr_number"] if target_kind == "github_pr" else row["issue_number"]
+        if not isinstance(number, int):
+            continue
+        await _enqueue_comment_retry(
+            repo=str(row["repo"]),
+            target_kind=target_kind,
+            number=number,
+        )
+        enqueued += 1
+    return {"status": "ok", "seen": len(rows), "enqueued": enqueued}
 
 
 async def _get_comment_row(
@@ -500,11 +555,12 @@ async def _comment_lock(
     target_kind: str,
     number: int,
 ):
-    """Serialize first-comment creates. No-ops when ``pool`` is a test stub.
+    """Serialize sticky-comment refresh. No-ops when ``pool`` is a test stub.
 
     Uses two ``hashtext`` int4 keys (``pg_advisory_lock(int, int)``).
     ``hashtextextended`` returns bigint and cannot be passed to the
-    two-argument lock. First-create POST is held under this lock.
+    two-argument lock. Load + GitHub write stay under this lock so a
+    slower waiter cannot PATCH a stale body or POST a second comment.
     If unlock fails the connection is closed so a session lock cannot
     leak back into the pool.
     """
@@ -554,4 +610,5 @@ __all__ = [
     "process_pr_opened_evidence_bind",
     "refresh_sticky_comment",
     "render_evidence_comment",
+    "sweep_failed_github_comments",
 ]
