@@ -4,6 +4,7 @@ import dynamic from "next/dynamic";
 import Image from "next/image";
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import { useEffect } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -34,10 +35,15 @@ import { Button } from "@/components/ui/button";
 import { SourcePillGroup } from "@/components/ui/source-pill-group";
 import type { SourceEvidence } from "@/components/ui/source-evidence";
 import { getPrCompanion } from "@/lib/api";
+import { evidenceAnchorId } from "@/lib/api/evidence";
 import { cn } from "@/lib/utils";
 import { PrDiffLoading } from "@/components/pr-companion/diff/pr-diff-loading";
 import { RelatedPRsRailSection } from "@/components/pr-companion/related-prs/related-prs-rail-section";
 import { extractLinearIdentifiers } from "@/components/pr-companion/related-prs/extract-linear-identifiers";
+import {
+  companionVideoSourceType,
+  resolveTestMediaKind,
+} from "@/components/pr-companion/resolve-test-media-kind";
 import { PRStackProvider } from "@/components/pr-companion/stack/pr-stack-context";
 import type {
   PrCompanion,
@@ -237,6 +243,37 @@ interface PrCompanionSurfaceInnerProps {
   diffTarget: { owner: string; repo: string; number: number } | null;
 }
 
+const EVIDENCE_HASH_RETRY_MS = [80, 250, 600, 1200] as const;
+
+function useEvidenceHashScroll(itemIds: string[]) {
+  const readyKey = itemIds.join("|");
+  useEffect(() => {
+    if (typeof window === "undefined" || !readyKey) return;
+    const hash = window.location.hash.replace(/^#/, "");
+    if (!hash.startsWith("evidence-")) return;
+
+    let cancelled = false;
+    const scrollToHash = (behavior: ScrollBehavior) => {
+      if (cancelled) return;
+      const target = document.getElementById(hash);
+      if (!target) return;
+      target.scrollIntoView({ behavior, block: "start" });
+    };
+
+    // Dynamic(ssr:false) checks/diff/conversation panels mount after the
+    // first paint and push #evidence-{uuid} out of view. Re-snap as the
+    // column settles, then stop so we do not fight the user.
+    scrollToHash("smooth");
+    const timers = EVIDENCE_HASH_RETRY_MS.map((ms) =>
+      window.setTimeout(() => scrollToHash("auto"), ms)
+    );
+    return () => {
+      cancelled = true;
+      timers.forEach((id) => window.clearTimeout(id));
+    };
+  }, [readyKey]);
+}
+
 function PrCompanionSurfaceInner({
   companion,
   showBackendPendingBanner,
@@ -253,6 +290,7 @@ function PrCompanionSurfaceInner({
   rail,
   diffTarget,
 }: PrCompanionSurfaceInnerProps) {
+  useEvidenceHashScroll(testMedia.map((item) => item.id));
   return (
     // Phase 3 (NEURA-505): drop the 1480px clamp on `<lg` so PR Companion content
     // bleeds to the viewport edges on phone/tablet — every saved horizontal
@@ -889,7 +927,10 @@ function LinkedItemRow({ item }: { item: PrCompanionLinkedItem }) {
 
 function TestMediaRow({ item }: { item: PrCompanionTestMedia }) {
   return (
-    <div className="rounded-md border bg-background p-3">
+    <div
+      id={evidenceAnchorId(item.id)}
+      className="scroll-mt-6 rounded-md border bg-background p-3"
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="truncate text-sm font-medium">{item.title}</p>
@@ -953,30 +994,19 @@ function TestMediaPreview({ item }: { item: PrCompanionTestMedia }) {
     );
   }
   if (mediaKind === "video") {
+    const sourceType = companionVideoSourceType(item.content_type);
     return (
       <video
+        key={`${item.media_url}|${sourceType ?? ""}`}
         controls
         preload="metadata"
         className="feel-image-outline mt-3 max-h-72 w-full rounded-md bg-muted"
       >
-        <source src={item.media_url} type={item.content_type || "video/webm"} />
+        <source src={item.media_url} {...(sourceType ? { type: sourceType } : {})} />
         <track kind="captions" label="No captions" />
       </video>
     );
   }
-  return null;
-}
-
-function resolveTestMediaKind(item: PrCompanionTestMedia): "image" | "video" | null {
-  if (item.media_kind === "image" || item.media_kind === "video") {
-    return item.media_kind;
-  }
-  const contentType = (item.content_type || "").split(";", 1)[0].toLowerCase();
-  if (contentType === "image/png") return "image";
-  if (contentType === "video/webm") return "video";
-  const url = item.media_url || "";
-  if (/\.png(?:[?#]|$)/i.test(url)) return "image";
-  if (/\.webm(?:[?#]|$)/i.test(url)) return "video";
   return null;
 }
 

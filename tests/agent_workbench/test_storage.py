@@ -22,6 +22,9 @@ from neura.agent_workbench.storage import (
     _build_key,
     _sanitize_filename,
     build_storage_from_settings,
+    committed_evidence_key,
+    derived_mp4_key,
+    is_derived_mp4_key,
     is_private_r2_api_url,
 )
 from neura.server.mcp_auth import MCPToolError
@@ -89,6 +92,34 @@ class TestBuildKey:
         assert len(uid) == 12
         int(uid, 16)  # raises if non-hex
         assert filename == "login.png"
+
+
+class TestEvidenceKeys:
+    def test_committed_and_derived_keys(self) -> None:
+        eid = "11111111-1111-1111-1111-111111111111"
+        assert committed_evidence_key(eid, "clip.webm") == (f"evidence/{eid}/committed/clip.webm")
+        assert committed_evidence_key(eid, "clip.webm", checksum="abc123def4567890ffff") == (
+            f"evidence/{eid}/committed/abc123def4567890-clip.webm"
+        )
+        assert derived_mp4_key(eid) == f"evidence/{eid}/derived.mp4"
+        assert is_derived_mp4_key(eid, derived_mp4_key(eid))
+        assert not is_derived_mp4_key(eid, "agents/other/derived.mp4")
+
+    async def test_base64_evidence_avoids_derived_mp4_alias(
+        self, r2_storage_mock: FakeS3Storage
+    ) -> None:
+        storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=25 * 1024 * 1024)
+        eid = "11111111-1111-1111-1111-111111111111"
+        outcome = await storage.upload_base64_for_evidence(
+            evidence_id=eid,
+            filename="derived.mp4",
+            content_b64=_webm_payload(32),
+            content_type="video/webm",
+            public=False,
+        )
+        assert outcome.r2_key == f"evidence/{eid}/committed/derived.mp4"
+        assert not is_derived_mp4_key(eid, outcome.r2_key)
+        assert outcome.r2_key != derived_mp4_key(eid)
 
     def test_unique_per_call(self) -> None:
         k1 = _build_key(repo="a/b", pr_number=1, agent_id="a", kind="log", filename="x.png")
@@ -335,6 +366,38 @@ class TestPresignAndDelete:
         url = await storage.presign_get("some/key", ttl_seconds=900)
         assert "ttl=900" in url
         assert r2_storage_mock.presign_calls == [("some/key", 900)]
+
+    async def test_presign_put_passes_ttl_and_type(self, r2_storage_mock: FakeS3Storage) -> None:
+        storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=1024)
+        url = await storage.presign_put(
+            "evidence/id/clip.webm",
+            ttl_seconds=600,
+            content_type="video/webm",
+        )
+        assert url.startswith("https://r2.test/put/")
+        assert r2_storage_mock.presign_put_calls == [("evidence/id/clip.webm", 600, "video/webm")]
+
+    async def test_presign_post_forwards_content_length_range(
+        self, r2_storage_mock: FakeS3Storage
+    ) -> None:
+        storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=1024)
+        posted = await storage.presign_post(
+            "evidence/id/clip.webm",
+            ttl_seconds=600,
+            content_type="video/webm",
+            max_bytes=100 * 1024 * 1024,
+        )
+        assert posted["url"].endswith("&max=104857600")
+        assert posted["fields"]["key"] == "evidence/id/clip.webm"
+
+    async def test_head_returns_size(self, r2_storage_mock: FakeS3Storage) -> None:
+        r2_storage_mock.objects["k"] = b"webm-bytes"
+        r2_storage_mock.content_types["k"] = "video/webm"
+        storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=1024)
+        head = await storage.head("k")
+        assert head.size_bytes == len(b"webm-bytes")
+        assert head.content_type == "video/webm"
+        assert r2_storage_mock.head_calls == ["k"]
 
     async def test_delete_returns_true_on_success(self, r2_storage_mock: FakeS3Storage) -> None:
         storage = AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=1024)

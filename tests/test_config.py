@@ -40,6 +40,11 @@ class TestSettings:
         assert settings.LOG_LEVEL == "INFO"
         assert Path("/tmp/neura-work") == settings.WORK_DIR
 
+    def test_workbench_presign_cap_defaults_to_100mb(self) -> None:
+        settings = Settings(_env_file=None, GITHUB_WEBHOOK_SECRET="s")
+        assert settings.AGENT_WORKBENCH_MAX_UPLOAD_BYTES == 25 * 1024 * 1024
+        assert settings.AGENT_WORKBENCH_MAX_PRESIGN_BYTES == 100 * 1024 * 1024
+
     def test_settings_missing_required_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Settings raises ValidationError when required fields are missing."""
         monkeypatch.delenv("GITHUB_WEBHOOK_SECRET", raising=False)

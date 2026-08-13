@@ -74,17 +74,25 @@ class QueueManager:
         *,
         job_id: str | None = None,
         **kwargs: object,
-    ) -> str:
+    ) -> str | None:
         """Enqueue an arbitrary job by name, returning the job id.
 
         Unlike :meth:`enqueue`, this does not require a ``NormalizedEvent``
         and can be used for any job type (e.g. browser test execution).
+
+        Returns ``None`` when arq rejects the enqueue — typically because
+        ``job_id`` is already queued, in-flight, or retained in
+        ``keep_result``. Callers that pass a stable id must treat ``None``
+        as "not newly queued", not success.
         """
         pool = await self._get_pool()
         _job_id = job_id or str(uuid.uuid4())
         job = await pool.enqueue_job(job_name, _job_id=_job_id, **kwargs)
-        logger.info("Enqueued job %s (%s)", _job_id, job_name)
-        return job.job_id if job else _job_id
+        if job is None:
+            logger.warning("Enqueue rejected for %s (%s)", _job_id, job_name)
+            return None
+        logger.info("Enqueued job %s (%s)", job.job_id, job_name)
+        return job.job_id
 
     # ------------------------------------------------------------------
     # Automations (project 014)

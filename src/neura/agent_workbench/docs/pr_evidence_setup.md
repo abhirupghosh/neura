@@ -1,5 +1,9 @@
 # /mcp/pr-evidence — MCP client setup
 
+> **Unmounted.** Production no longer serves `/mcp/pr-evidence`. Point
+> clients at [`/mcp/agent-workbench`](https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup).
+> This page is kept for the `register_pr_evidence_mcp` helper and tests.
+
 The pr-evidence MCP server lets coding agents link Pull Requests to
 Linear tickets and upload artifacts (screenshots, videos, logs, JSON
 dumps, HTML snapshots) against a `(repo, pr_number)` pair. Artifacts

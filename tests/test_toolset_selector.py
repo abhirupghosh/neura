@@ -40,13 +40,20 @@ class FakeMCPManager:
                 {"name": "list_issues", "description": "List issues", "inputSchema": {}},
                 {"name": "foreign_tool", "description": "Skip", "inputSchema": {}},
             ]
-        if server_name == "agent-memory":
+        if server_name == "agent-workbench":
             return [
                 {
                     "name": "search_learnings",
                     "description": "Search learnings",
                     "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
                 },
+                {
+                    "name": "get_context",
+                    "description": "PR/ticket context",
+                    "inputSchema": {},
+                },
+                {"name": "list_evidence", "description": "List evidence", "inputSchema": {}},
+                {"name": "get_evidence", "description": "Get evidence", "inputSchema": {}},
                 {"name": "record_learning", "description": "Skip write", "inputSchema": {}},
             ]
         return [{"name": "github_get_file", "description": "Read", "inputSchema": {}}]
@@ -324,17 +331,22 @@ async def test_project_without_notion_binding_gets_org_wide_notion_tools(
 @pytest.mark.asyncio
 async def test_personal_chat_gets_connected_read_only_source_tools() -> None:
     manager = FakeMCPManager()
-    manager.servers = ["agent-memory"]
+    manager.servers = ["agent-workbench"]
     selector = MCPToolsetSelector(
         project_integration_repo=FakeIntegrationRepo([]),
         mcp_manager=manager,
     )
 
     tools = await selector.select_for_project(None, "u1")
-    await tools[0].invoke({"query": "button"})
-
-    assert [tool.name for tool in tools] == ["agent_memory_search_learnings"]
-    assert manager.calls == [("agent-memory", "search_learnings", {"query": "button"})]
+    names = [tool.name for tool in tools]
+    assert "agent_workbench_search_learnings" in names
+    assert "agent_workbench_get_context" in names
+    assert "agent_workbench_list_evidence" in names
+    assert "agent_workbench_get_evidence" in names
+    assert "agent_workbench_record_learning" not in names
+    search = next(tool for tool in tools if tool.name == "agent_workbench_search_learnings")
+    await search.invoke({"query": "button"})
+    assert manager.calls == [("agent-workbench", "search_learnings", {"query": "button"})]
 
 
 @pytest.mark.asyncio

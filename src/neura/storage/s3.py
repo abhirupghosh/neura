@@ -18,6 +18,45 @@ class StoredObject:
     public_url: str | None
 
 
+@dataclass
+class RangedObject:
+    """One S3 Range GET result. ``end`` is inclusive, matching HTTP Content-Range."""
+
+    data: bytes
+    content_type: str
+    start: int
+    end: int
+    total_size: int
+
+
+@dataclass(frozen=True)
+class ObjectHead:
+    """Result of ``HEAD`` on an object (size + declared content type)."""
+
+    storage_key: str
+    size_bytes: int
+    content_type: str
+    etag: str
+
+
+def _parse_content_range(header: str) -> tuple[int, int, int] | None:
+    """Parse ``bytes start-end/total`` into inclusive indexes + object size."""
+    value = header.strip()
+    if not value.lower().startswith("bytes "):
+        return None
+    spec = value.split(None, 1)[1]
+    if "/" not in spec:
+        return None
+    span, total_raw = spec.split("/", 1)
+    if "-" not in span or total_raw in {"", "*"}:
+        return None
+    start_raw, end_raw = span.split("-", 1)
+    try:
+        return int(start_raw), int(end_raw), int(total_raw)
+    except ValueError:
+        return None
+
+
 class S3Storage:
     """Thin async wrapper over aioboto3 / S3 — MinIO-compatible."""
 
@@ -108,6 +147,55 @@ class S3Storage:
             async with response["Body"] as stream:
                 return await stream.read()
 
+    async def get_range(
+        self,
+        storage_key: str,
+        start: int | None = None,
+        end: int | None = None,
+        *,
+        suffix: int | None = None,
+    ) -> RangedObject:
+        """GET a byte range from S3/R2. ``end`` is inclusive when set.
+
+        Pass ``suffix=N`` for the last N bytes (``Range: bytes=-N``). The
+        evidence media player uses this so the browser never follows a
+        redirect to a private R2 URL.
+        """
+        if suffix is not None:
+            if suffix < 0:
+                raise ValueError("suffix must be >= 0")
+            range_header = f"bytes=-{suffix}"
+        else:
+            if start is None:
+                raise ValueError("start or suffix is required")
+            if start < 0:
+                raise ValueError("start must be >= 0")
+            range_header = f"bytes={start}-" if end is None else f"bytes={start}-{end}"
+
+        async with self._client() as s3:
+            response = await s3.get_object(
+                Bucket=self._bucket,
+                Key=storage_key,
+                Range=range_header,
+            )
+            async with response["Body"] as stream:
+                data = await stream.read()
+
+        parsed = _parse_content_range(str(response.get("ContentRange") or ""))
+        if parsed is not None:
+            range_start, range_end, total_size = parsed
+        else:
+            range_start = 0 if start is None else start
+            range_end = range_start + len(data) - 1 if data else range_start
+            total_size = int(response.get("ContentLength") or len(data))
+        return RangedObject(
+            data=data,
+            content_type=str(response.get("ContentType") or "application/octet-stream"),
+            start=range_start,
+            end=range_end,
+            total_size=total_size,
+        )
+
     async def delete(self, storage_key: str) -> None:
         async with self._client() as s3:
             await s3.delete_object(Bucket=self._bucket, Key=storage_key)
@@ -119,3 +207,64 @@ class S3Storage:
                 Params={"Bucket": self._bucket, "Key": storage_key},
                 ExpiresIn=expires_in,
             )
+
+    async def presign_put(
+        self,
+        storage_key: str,
+        expires_in: int = 600,
+        *,
+        content_type: str = "application/octet-stream",
+        max_bytes: int | None = None,
+    ) -> str:
+        """Mint a short-lived PUT URL so agents can upload large videos directly.
+
+        ``max_bytes`` is accepted for API symmetry with :meth:`presign_post`.
+        S3/R2 PUT signatures cannot enforce a content-length range; callers
+        that need a hard cap must use :meth:`presign_post`.
+        """
+        del max_bytes
+        async with self._client() as s3:
+            return await s3.generate_presigned_url(
+                "put_object",
+                Params={
+                    "Bucket": self._bucket,
+                    "Key": storage_key,
+                    "ContentType": content_type,
+                },
+                ExpiresIn=expires_in,
+                HttpMethod="PUT",
+            )
+
+    async def presign_post(
+        self,
+        storage_key: str,
+        expires_in: int = 600,
+        *,
+        content_type: str = "application/octet-stream",
+        max_bytes: int,
+    ) -> dict[str, object]:
+        """Mint a POST policy that rejects bodies larger than ``max_bytes``."""
+        if max_bytes < 1:
+            raise ValueError("max_bytes must be >= 1")
+        async with self._client() as s3:
+            return await s3.generate_presigned_post(
+                Bucket=self._bucket,
+                Key=storage_key,
+                Fields={"Content-Type": content_type},
+                Conditions=[
+                    {"Content-Type": content_type},
+                    ["content-length-range", 1, int(max_bytes)],
+                ],
+                ExpiresIn=expires_in,
+            )
+
+    async def head(self, storage_key: str) -> ObjectHead:
+        """Return size/type without downloading the object body."""
+        async with self._client() as s3:
+            response = await s3.head_object(Bucket=self._bucket, Key=storage_key)
+        return ObjectHead(
+            storage_key=storage_key,
+            size_bytes=int(response.get("ContentLength") or 0),
+            content_type=str(response.get("ContentType") or "application/octet-stream"),
+            etag=str(response.get("ETag") or "").strip('"'),
+        )

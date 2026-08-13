@@ -74,6 +74,17 @@ class TestEnqueue:
         assert isinstance(job_id, str)
         assert len(job_id) > 0
 
+    async def test_enqueue_job_returns_none_when_arq_rejects(
+        self, manager: QueueManager, mock_pool: AsyncMock
+    ) -> None:
+        mock_pool.enqueue_job.return_value = None
+        job_id = await manager.enqueue_job(
+            "process_evidence_github_comment",
+            job_id="stable-id",
+            repo="acme/widgets",
+        )
+        assert job_id is None
+
 
 # ------------------------------------------------------------------
 # Deduplication

@@ -3,7 +3,7 @@
 Single Streamable-HTTP MCP server mounted at ``/mcp/agent-workbench``
 behind :class:`BearerAuthASGIMiddleware`. Replaces the three legacy
 servers (``/mcp/agent-orchestrator``, ``/mcp/pr-evidence``,
-``/mcp/agent-memory``) with one 13-tool surface backed by the unified
+``/mcp/agent-memory``) with one 17-tool surface backed by the unified
 ``agent_workbench.learning`` + ``agent_workbench.link`` tables added by
 migration ``044_workbench_consolidation``.
 
@@ -17,7 +17,9 @@ Context + linkage (2): ``get_context``, ``link``.
 
 Memory (2): ``record_learning``, ``search_learnings``.
 
-Evidence (3): ``upload_evidence``, ``list_evidence``, ``get_evidence``.
+Evidence (7): ``upload_evidence``, ``list_evidence``, ``get_evidence``,
+``create_evidence_upload``, ``complete_evidence_upload``,
+``attach_evidence``, ``detach_evidence``.
 
 Ask-user (2): ``ask_user`` + ``wait_for_answer`` (both reuse the legacy
 :mod:`neura.agent_orchestrator.orchestrator_mcp` helpers).
@@ -30,18 +32,20 @@ per-user Better-Auth bearer required for writes. The auth gate lives in
 :func:`neura.server.mcp_auth.authorize_write_or_raise` and rejects the
 shared service token from any write path.
 
-The new server intentionally reuses the existing legacy repositories
-where the underlying data still lives in the ``agent_orchestrator``
-schema (claim / progress / question rows) and the legacy
-``agent_workbench`` tables (``pr_evidence``). This is the minimal viable
-consolidation: tools collapse, schema unifies for the two cases where
-parallel tables existed (learnings + links).
+The new server reuses the legacy repositories where the underlying data
+still lives in the ``agent_orchestrator`` schema (claim / progress /
+question rows). Evidence writes go to generic ``agent_workbench.evidence``
+(not ``pr_evidence``). ``pr_evidence`` stays in the schema for the
+register helpers and a later cleanup; new work only lands on this
+server.
 """
 
 from __future__ import annotations
 
+import hashlib
 import sys
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -77,12 +81,11 @@ from neura.agent_orchestrator.repositories import (
     TicketProgressRepository,
     TicketQuestionRepository,
 )
+from neura.agent_workbench.config import get_agent_workbench_settings
 from neura.agent_workbench.media import (
     normalize_evidence_content_type,
     renderable_media_metadata,
-)
-from neura.agent_workbench.models import (
-    PREvidenceInput,
+    validate_renderable_media_bytes,
 )
 from neura.agent_workbench.pool import (
     AgentWorkbenchNotConfiguredError,
@@ -93,10 +96,12 @@ from neura.agent_workbench.pool import (
 from neura.agent_workbench.pool import (
     get_pool as get_workbench_pool,
 )
-from neura.agent_workbench.repositories import PREvidenceRepo
 from neura.agent_workbench.storage import (
     AgentWorkbenchStorage,
+    build_evidence_key,
     build_storage_from_settings,
+    committed_evidence_key,
+    derived_mp4_key,
     is_private_r2_api_url,
 )
 from neura.config import get_settings
@@ -109,13 +114,21 @@ from neura.server.mcp_auth import (
     now_iso,
     unauthorized_response,
 )
+from neura.workbench.evidence_repo import (
+    EvidenceRepo,
+    evidence_player_url,
+    new_evidence_id,
+)
 from neura.workbench.models import (
+    EvidenceInput,
     EvidenceKind,
+    EvidenceLinkKind,
     LearningKind,
     LearningSeverity,
     LinkInput,
     RecordLearningInput,
     SearchLearningsInput,
+    _validate_repo,
 )
 from neura.workbench.repositories import LearningRepo, LinkRepo
 
@@ -134,6 +147,11 @@ _DEFAULT_RECENT_LEARNINGS = 5
 _DEFAULT_RECENT_EVIDENCE = 5
 _MAX_PRESIGN_SECONDS = 3600
 _DEFAULT_PRESIGN_SECONDS = 600
+_UPLOAD_PRESIGN_SECONDS = 600
+_PENDING_CHECKSUM = "0" * 64
+# ffmpeg's own cap is 15 minutes; treat queued_at older than that as a
+# lost arq job so get_evidence / complete can re-enqueue with :retry.
+_TRANSCODE_STALE_AFTER = timedelta(minutes=16)
 
 LimitInt = Annotated[int, Field(default=50, ge=1, le=_MAX_LIMIT)]
 ProgressLimitInt = Annotated[int, Field(default=_DEFAULT_PROGRESS_LIMIT, ge=1, le=_MAX_LIMIT)]
@@ -220,6 +238,285 @@ def _storage() -> AgentWorkbenchStorage:
     return build_storage_from_settings(get_settings())
 
 
+def _transcode_job_id(evidence_id: str) -> str:
+    """Stable arq id so complete retries cannot stack ffmpeg jobs."""
+    return f"evidence_transcode:{evidence_id}"
+
+
+def _transcode_block(row: Any) -> dict[str, Any]:
+    metadata = row.metadata if isinstance(getattr(row, "metadata", None), dict) else {}
+    transcode = metadata.get("transcode") if isinstance(metadata, dict) else None
+    return transcode if isinstance(transcode, dict) else {}
+
+
+def _transcode_already_ready(transcode: dict[str, Any], evidence_id: str) -> bool:
+    return transcode.get("status") == "ready" and transcode.get("mp4_r2_key") == derived_mp4_key(
+        evidence_id
+    )
+
+
+def _parse_transcode_queued_at(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _transcode_queued_at_stale(transcode: dict[str, Any]) -> bool:
+    queued_at = _parse_transcode_queued_at(transcode.get("queued_at"))
+    if queued_at is None:
+        return False
+    return datetime.now(UTC) - queued_at >= _TRANSCODE_STALE_AFTER
+
+
+def _transcode_in_flight(transcode: dict[str, Any]) -> bool:
+    """True when a worker already accepted this WebM and is not overdue.
+
+    Create/upload seed ``transcode.status=pending`` with no ``queued_at``.
+    That seed is *not* in-flight — complete must still enqueue ffmpeg.
+    """
+    if transcode.get("status") != "pending":
+        return False
+    if transcode.get("enqueue_error"):
+        return False
+    if not transcode.get("queued_at"):
+        return False
+    return not _transcode_queued_at_stale(transcode)
+
+
+def _transcode_needs_enqueue(transcode: dict[str, Any], evidence_id: str) -> bool:
+    if _transcode_already_ready(transcode, evidence_id):
+        return False
+    if transcode.get("status") == "ready":
+        return False
+    return not _transcode_in_flight(transcode)
+
+
+async def _try_enqueue_job(job_name: str, **kwargs: object) -> tuple[str | None, str | None]:
+    """Return ``(job_id, error)``.
+
+    ``(id, None)`` newly accepted, ``(None, None)`` duplicate job id,
+    ``(None, error)`` Redis/enqueue raised.
+    """
+    try:
+        from neura.queue.manager import QueueManager
+
+        job_id = await QueueManager().enqueue_job(job_name, **kwargs)
+    except Exception as exc:  # noqa: BLE001 -- fail-open
+        logger.warning(
+            "agent_workbench_mcp.enqueue_failed",
+            job_name=job_name,
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
+        return None, "enqueue_failed"
+    if job_id is None:
+        logger.warning("agent_workbench_mcp.enqueue_not_accepted", job_name=job_name)
+        return None, None
+    return job_id, None
+
+
+async def _enqueue_best_effort(job_name: str, **kwargs: object) -> str | None:
+    """Enqueue an arq job; return the job id or ``None`` if it was not accepted.
+
+    A stable ``job_id`` that is already queued/in-flight/kept by arq makes
+    ``enqueue_job`` return ``None``. Callers must not treat that as success
+    for work that has to run again (sticky-comment refresh).
+    """
+    job_id, error = await _try_enqueue_job(job_name, **kwargs)
+    if job_id is None:
+        if job_name == "process_evidence_github_comment":
+            await _store_comment_enqueue_error(
+                RuntimeError(error or "enqueue_not_accepted"), **kwargs
+            )
+        return None
+    return job_id
+
+
+async def _store_comment_enqueue_error(exc: BaseException, **kwargs: object) -> None:
+    """Persist last_error when Redis enqueue fails so a retry can be scheduled."""
+    repo = kwargs.get("repo")
+    target_kind = kwargs.get("target_kind")
+    number = kwargs.get("number")
+    if not isinstance(repo, str) or not isinstance(target_kind, str) or not isinstance(number, int):
+        return
+    try:
+        from neura.workbench.github_evidence_comment import _store_comment_error
+
+        pool = await get_workbench_pool()
+        await _store_comment_error(
+            pool,
+            repo=repo,
+            target_kind=target_kind,
+            number=number,
+            error=f"enqueue_failed: {exc}"[:500],
+        )
+    except Exception as store_exc:  # noqa: BLE001 -- already fail-open
+        logger.warning(
+            "agent_workbench_mcp.enqueue_error_store_failed",
+            repo=repo,
+            target_kind=target_kind,
+            number=number,
+            error=str(store_exc),
+            error_type=type(store_exc).__name__,
+        )
+
+
+async def _record_transcode_enqueue_error(evidence_id: str, evidence_repo: EvidenceRepo) -> None:
+    """Leave ``transcode.status=pending`` plus an outbox marker for retry."""
+    try:
+        await evidence_repo.merge_transcode(
+            evidence_id,
+            {"status": "pending", "enqueue_error": "enqueue_failed"},
+        )
+    except Exception as exc:  # noqa: BLE001 -- already fail-open
+        logger.warning(
+            "agent_workbench_mcp.transcode_enqueue_error_store_failed",
+            evidence_id=evidence_id,
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
+
+
+async def _maybe_enqueue_transcode(
+    content_type: str,
+    evidence_id: str,
+    evidence_repo: EvidenceRepo | None = None,
+) -> bool:
+    """Queue WebM→MP4. Persist an outbox marker when Redis raises.
+
+    Seeded ``pending`` (no ``queued_at``) still enqueues. Already-ready
+    derived MP4s and recent in-flight jobs are skipped. Failed or stale
+    pending jobs use a ``:retry`` arq id so ``keep_result`` on the
+    original cannot silently no-op. A rejected duplicate id must not
+    rewrite ``transcode.status`` (that would flip ``failed`` back to
+    ``pending`` with no worker).
+    """
+    if content_type.split(";", 1)[0].strip().lower() != "video/webm":
+        return False
+    transcode: dict[str, Any] = {}
+    if evidence_repo is not None:
+        row = await evidence_repo.get(evidence_id)
+        if row is not None:
+            transcode = _transcode_block(row)
+            if not _transcode_needs_enqueue(transcode, evidence_id):
+                return False
+    job_id = _transcode_job_id(evidence_id)
+    if transcode.get("status") == "failed" or _transcode_queued_at_stale(transcode):
+        job_id = f"{job_id}:retry"
+    _accepted, error = await _try_enqueue_job(
+        "process_evidence_transcode",
+        job_id=job_id,
+        evidence_id=evidence_id,
+    )
+    if evidence_repo is None:
+        return error is None
+    if error is not None:
+        await _record_transcode_enqueue_error(evidence_id, evidence_repo)
+        return False
+    if _accepted is None:
+        # Duplicate job_id (queued, in-flight, or keep_result). Leave
+        # metadata alone so a finished failure stays failed.
+        return False
+    await evidence_repo.merge_transcode(
+        evidence_id,
+        {"status": "pending", "queued_at": now_iso()},
+        drop_keys=("enqueue_error",),
+    )
+    return True
+
+
+async def _maybe_reenqueue_pending_transcode(row: Any, evidence_repo: EvidenceRepo) -> Any:
+    """Retry a transcode that never ran or whose arq job was lost."""
+    if getattr(row, "status", None) != "ready":
+        return row
+    transcode = _transcode_block(row)
+    if not _transcode_needs_enqueue(transcode, row.id):
+        return row
+    await _maybe_enqueue_transcode(row.content_type, row.id, evidence_repo)
+    return await evidence_repo.get(row.id) or row
+
+
+async def _maybe_refresh_comment(
+    *,
+    kind: EvidenceLinkKind,
+    repo: str,
+    pr_number: int | None,
+    issue_number: int | None,
+) -> None:
+    # Unique job ids: a stable id is treated as already-queued by arq for
+    # keep_result seconds, so later attach/detach would silently no-op.
+    target_kind: str | None = None
+    number: int | None = None
+    if kind == "github_pr" and pr_number is not None:
+        target_kind = "github_pr"
+        number = pr_number
+    elif kind == "github_issue" and issue_number is not None:
+        target_kind = "github_issue"
+        number = issue_number
+    if target_kind is None or number is None:
+        return
+    job_id = await _enqueue_best_effort(
+        "process_evidence_github_comment",
+        repo=repo,
+        target_kind=target_kind,
+        number=number,
+    )
+    if job_id is not None:
+        return
+    # Redis outage must not permanently omit the sticky comment.
+    from neura.workbench.github_evidence_comment import refresh_sticky_comment
+
+    await refresh_sticky_comment(repo=repo, target_kind=target_kind, number=number)
+
+
+def _assert_owns_evidence(row: Any, ctx: dict[str, Any]) -> None:
+    email = ctx.get("email")
+    if not isinstance(email, str) or not email or row.created_by != email:
+        raise MCPToolError(
+            category="client",
+            code="forbidden",
+            message="You do not own this evidence blob.",
+        )
+
+
+async def _reject_pending_upload(
+    evidence_repo: EvidenceRepo,
+    storage: AgentWorkbenchStorage,
+    row: Any,
+    *,
+    error: str,
+) -> None:
+    """Delete rejected bytes and mark the row failed so /media cannot stream them."""
+    await storage.delete(row.r2_key)
+    await evidence_repo.mark_failed(row.id, error=error)
+
+
+async def _assert_repo_writable(repo: str) -> None:
+    """Reject attach/comment when the GitHub App is known not to cover ``repo``.
+
+    Unit tests leave the installations registry unwired; that is treated
+    as "cannot tell" and allowed. Production always has the getter set.
+    """
+    from neura.github import app_auth
+
+    if getattr(app_auth, "_installations_repo_getter", None) is None:
+        return
+    owner, _, _ = repo.partition("/")
+    client = await app_auth.resolve_github_client_for_repo(owner)
+    if client is None:
+        raise MCPToolError(
+            category="client",
+            code="github_app_not_installed",
+            message=f"GitHub App is not installed on {repo}.",
+        )
+
+
 # ---------------------------------------------------------------------------
 # Required-reading preamble (mirrors orchestrator_mcp instructions)
 # ---------------------------------------------------------------------------
@@ -275,8 +572,6 @@ https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup
 def _build_mcp() -> FastMCP:
     """Construct the FastMCP instance with all 13 consolidated tools."""
     from mcp.server.transport_security import TransportSecuritySettings
-
-    from neura.agent_workbench.config import get_agent_workbench_settings
 
     allowed_hosts = list(get_agent_workbench_settings().mcp_allowed_hosts)
     transport_security = TransportSecuritySettings(
@@ -668,17 +963,16 @@ def _build_mcp() -> FastMCP:
                 row.model_dump(mode="json") for row in pr_items if row.id not in seen
             )
 
-        # Evidence: PR-scope only.
+        # Evidence: PR-scope only (via evidence_link.github_pr).
         recent_evidence: list[dict[str, Any]] = []
         if has_pr:
             assert repo is not None and pr_number is not None  # noqa: S101
-            evidence_repo = PREvidenceRepo(wb_pool)
+            evidence_repo = EvidenceRepo(wb_pool)
             ev_items, _ = await evidence_repo.list(
                 repo=repo,
                 pr_number=pr_number,
                 kind=None,
                 agent_id=None,
-                tags_any=[],
                 limit=include_evidence_limit,
                 offset=0,
             )
@@ -869,25 +1163,30 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="upload_evidence",
         description=(
-            "Upload a base64-encoded artifact (PNG screenshot, WebM video, log, ...) "
-            "to R2 and record the metadata. Decoded size is capped at "
-            "``AGENT_WORKBENCH_MAX_UPLOAD_BYTES`` (25 MB default). When "
-            "``public=False`` the object lives in the private bucket -- use "
-            "``get_evidence`` to mint a short-lived presigned GET URL. Use "
-            "``kind='screenshot'`` + ``image/png`` or ``kind='video'`` + "
-            "``video/webm`` for PR Companion inline previews."
+            "Upload a base64-encoded artifact to R2 and record metadata on "
+            "``agent_workbench.evidence``. Decoded size is capped at "
+            "``AGENT_WORKBENCH_MAX_UPLOAD_BYTES`` (25 MB default). "
+            "Required: ``agent_id``, ``kind``, ``filename``, "
+            "``content_base64``, ``content_type``. ``repo`` + ``pr_number`` "
+            "together attach a ``github_pr`` link; omit both for unscoped "
+            "evidence. Providing only one of them is ``invalid_input``. "
+            "When ``public=False`` the object is private -- use "
+            "``get_evidence`` for a short-lived presigned GET and "
+            "``player_url``. Renderable previews: WebM, MP4, PNG, JPEG, "
+            "WebP. WebM is accepted as-is (transcode is a later step); "
+            "uploading MP4 is not required for preview."
         ),
         annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
     )
     @_tool("upload_evidence")
     async def upload_evidence(
-        repo: str,
-        pr_number: int,
         agent_id: str,
         kind: EvidenceKind,
         filename: str,
         content_base64: str,
         content_type: str,
+        repo: str | None = None,
+        pr_number: int | None = None,
         title: str | None = None,
         description: str | None = None,
         tags: list[str] | None = None,
@@ -896,6 +1195,35 @@ def _build_mcp() -> FastMCP:
     ) -> dict[str, Any]:
         pool = await _check_workbench_pool()
         ctx = authorize_write_or_raise()
+        repo_value = repo.strip() if isinstance(repo, str) else repo
+        has_repo = bool(repo_value)
+        has_pr = pr_number is not None
+        if has_repo != has_pr:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message=(
+                    "repo and pr_number must be provided together to attach "
+                    "a github_pr link (omit both for unscoped evidence)."
+                ),
+            )
+        if has_pr and pr_number is not None and pr_number < 1:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="pr_number must be >= 1.",
+            )
+        if has_repo:
+            try:
+                _validate_repo(repo_value)
+            except ValueError as exc:
+                raise MCPToolError(
+                    category="client",
+                    code="invalid_input",
+                    message=str(exc),
+                ) from exc
+            assert repo_value is not None  # noqa: S101
+            await _assert_repo_writable(repo_value)
         normalized_content_type = normalize_evidence_content_type(content_type, filename)
         enriched_metadata = renderable_media_metadata(
             filename=filename,
@@ -903,30 +1231,34 @@ def _build_mcp() -> FastMCP:
             kind=kind,
             metadata=metadata or {},
         )
-        input_ = PREvidenceInput(
-            repo=repo,
-            pr_number=pr_number,
-            agent_id=agent_id,
-            kind=kind,
-            title=title,
-            description=description,
-            filename=filename,
-            content_type=normalized_content_type,
-            tags=tags or [],
-            metadata=enriched_metadata,
-        )
+        evidence_id = new_evidence_id()
+        try:
+            input_ = EvidenceInput(
+                id=evidence_id,
+                agent_id=agent_id,
+                kind=kind,
+                title=title,
+                description=description,
+                filename=filename,
+                content_type=normalized_content_type,
+                tags=tags or [],
+                metadata=enriched_metadata,
+            )
+        except ValueError as exc:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message=str(exc),
+            ) from exc
         storage = _storage()
-        outcome = await storage.upload_base64(
-            repo=input_.repo,
-            pr_number=input_.pr_number,
-            agent_id=input_.agent_id,
-            kind=input_.kind,
+        outcome = await storage.upload_base64_for_evidence(
+            evidence_id=evidence_id,
             filename=input_.filename,
             content_b64=content_base64,
             content_type=input_.content_type,
             public=public,
         )
-        evidence_repo = PREvidenceRepo(pool)
+        evidence_repo = EvidenceRepo(pool)
         row = await evidence_repo.insert(
             input_,
             r2_key=outcome.r2_key,
@@ -934,7 +1266,23 @@ def _build_mcp() -> FastMCP:
             size_bytes=outcome.size_bytes,
             checksum_sha256=outcome.checksum_sha256,
             created_by=ctx.get("email"),
+            evidence_id=evidence_id,
         )
+        if has_repo and has_pr:
+            assert repo_value is not None and pr_number is not None  # noqa: S101
+            await evidence_repo.attach_link(
+                row.id,
+                kind="github_pr",
+                repo=repo_value,
+                pr_number=pr_number,
+            )
+            await _maybe_refresh_comment(
+                kind="github_pr",
+                repo=repo_value,
+                pr_number=pr_number,
+                issue_number=None,
+            )
+        await _maybe_enqueue_transcode(row.content_type, row.id, evidence_repo)
         return row.model_dump(mode="json")
 
     # ------------------------------------------------------------------
@@ -944,31 +1292,49 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="list_evidence",
         description=(
-            "Page through evidence rows for one PR. Optional filters: "
-            "``kind`` (one of the EvidenceKind literals), ``agent_id``, "
-            "``tags_any`` (intersection match). Returns ``{items, total, "
-            "next_offset}``."
+            "Page through evidence rows. Filter by GitHub scope "
+            "(``repo`` + ``pr_number`` / ``issue_number`` / ``branch``) "
+            "or list unscoped rows for one ``agent_id``. Unscoped lists "
+            "require ``agent_id``. Optional ``kind`` filter. Returns "
+            "``{items, total, next_offset}``."
         ),
         annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
     )
     @_tool("list_evidence")
     async def list_evidence(
-        repo: str,
-        pr_number: int,
+        repo: str | None = None,
+        pr_number: int | None = None,
+        issue_number: int | None = None,
+        branch: str | None = None,
         kind: EvidenceKind | None = None,
         agent_id: str | None = None,
-        tags_any: list[str] | None = None,
+        tags_any: list[str] | None = None,  # noqa: ARG001 -- wire compat
         limit: LimitInt = 50,
         offset: OffsetInt = 0,
     ) -> dict[str, Any]:
         pool = await _check_workbench_pool()
-        evidence_repo = PREvidenceRepo(pool)
+        repo_value = repo.strip() if isinstance(repo, str) and repo.strip() else None
+        branch_value = branch.strip() if isinstance(branch, str) and branch.strip() else None
+        scoped = any(
+            value is not None for value in (repo_value, pr_number, issue_number, branch_value)
+        )
+        if not scoped and not agent_id:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message=(
+                    "list_evidence requires a GitHub scope (repo, pr_number, "
+                    "issue_number, or branch) or agent_id."
+                ),
+            )
+        evidence_repo = EvidenceRepo(pool)
         items, total = await evidence_repo.list(
-            repo=repo,
+            repo=repo_value,
             pr_number=pr_number,
+            issue_number=issue_number,
+            branch=branch_value,
             kind=kind,
             agent_id=agent_id,
-            tags_any=tags_any or [],
             limit=limit,
             offset=offset,
         )
@@ -986,10 +1352,15 @@ def _build_mcp() -> FastMCP:
     @mcp.tool(
         name="get_evidence",
         description=(
-            "Fetch one evidence row. When ``public_url IS NULL`` the row "
-            "also carries a ``presigned_url`` valid for ``presign_seconds`` "
-            "(default 600, max 3600). 404 surfaces as "
-            "``error.code=not_found``."
+            "Fetch one evidence row plus ``player_url`` "
+            "(`{FRONTEND_PUBLIC_URL}/evidence/{id}`), ``attachments`` "
+            "(github_pr / github_issue / github_branch links), and the "
+            "``transcode`` block from server-written metadata. When "
+            "``public_url IS NULL`` the row also carries a "
+            "``presigned_url`` valid for ``presign_seconds`` (default 600, "
+            "max 3600) for the raw download. 404 surfaces as "
+            "``error.code=not_found``. Renderable: WebM, MP4, PNG, JPEG, "
+            "WebP -- WebM does not need to be converted to MP4 first."
         ),
         annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
     )
@@ -999,7 +1370,7 @@ def _build_mcp() -> FastMCP:
         presign_seconds: PresignInt = _DEFAULT_PRESIGN_SECONDS,
     ) -> dict[str, Any]:
         pool = await _check_workbench_pool()
-        evidence_repo = PREvidenceRepo(pool)
+        evidence_repo = EvidenceRepo(pool)
         row = await evidence_repo.get(evidence_id)
         if row is None:
             raise MCPToolError(
@@ -1007,7 +1378,14 @@ def _build_mcp() -> FastMCP:
                 code="not_found",
                 message=f"No evidence row with id={evidence_id}.",
             )
+        row = await _maybe_reenqueue_pending_transcode(row, evidence_repo)
         payload = row.model_dump(mode="json")
+        payload["player_url"] = evidence_player_url(row.id)
+        links = await evidence_repo.list_links(row.id)
+        payload["attachments"] = [link.model_dump(mode="json") for link in links]
+        metadata = row.metadata if isinstance(row.metadata, dict) else {}
+        transcode = metadata.get("transcode")
+        payload["transcode"] = transcode if isinstance(transcode, dict) else None
         if row.public_url is None or is_private_r2_api_url(row.public_url):
             try:
                 payload["presigned_url"] = await _storage().presign_get(
@@ -1025,6 +1403,350 @@ def _build_mcp() -> FastMCP:
                 payload["presigned_url"] = None
                 payload["presigned_url_error"] = "presign_failed"
         return payload
+
+    # ------------------------------------------------------------------
+    # 11b. create_evidence_upload / complete_evidence_upload
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="create_evidence_upload",
+        description=(
+            "Start a large-file upload (up to "
+            "``AGENT_WORKBENCH_MAX_PRESIGN_BYTES``, 100 MB default). "
+            "Inserts a ``status=pending`` row and returns a short-lived "
+            "presigned POST (``upload_url`` + ``upload_fields``) with a "
+            "content-length-range cap. POST the raw bytes as multipart "
+            "form fields, then call ``complete_evidence_upload``. "
+            "Required: ``agent_id``, ``kind``, ``filename``, "
+            "``content_type``."
+        ),
+        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+    )
+    @_tool("create_evidence_upload")
+    async def create_evidence_upload(
+        agent_id: str,
+        kind: EvidenceKind,
+        filename: str,
+        content_type: str,
+        title: str | None = None,
+        description: str | None = None,
+        tags: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        pool = await _check_workbench_pool()
+        ctx = authorize_write_or_raise()
+        normalized_content_type = normalize_evidence_content_type(content_type, filename)
+        enriched_metadata = renderable_media_metadata(
+            filename=filename,
+            content_type=normalized_content_type,
+            kind=kind,
+            metadata=metadata or {},
+        )
+        evidence_id = new_evidence_id()
+        r2_key = build_evidence_key(evidence_id, filename)
+        try:
+            input_ = EvidenceInput(
+                id=evidence_id,
+                agent_id=agent_id,
+                kind=kind,
+                status="pending",
+                title=title,
+                description=description,
+                filename=filename,
+                content_type=normalized_content_type,
+                tags=tags or [],
+                metadata=enriched_metadata,
+            )
+        except ValueError as exc:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message=str(exc),
+            ) from exc
+        evidence_repo = EvidenceRepo(pool)
+        row = await evidence_repo.insert(
+            input_,
+            r2_key=r2_key,
+            public_url=None,
+            size_bytes=0,
+            checksum_sha256=_PENDING_CHECKSUM,
+            created_by=ctx.get("email"),
+            evidence_id=evidence_id,
+            status="pending",
+        )
+        max_bytes = get_agent_workbench_settings().max_presign_bytes
+        posted = await _storage().presign_post(
+            r2_key,
+            _UPLOAD_PRESIGN_SECONDS,
+            content_type=normalized_content_type,
+            max_bytes=max_bytes,
+        )
+        expires_at = datetime.now(UTC) + timedelta(seconds=_UPLOAD_PRESIGN_SECONDS)
+        payload = row.model_dump(mode="json")
+        payload["upload_url"] = posted["url"]
+        payload["upload_fields"] = posted["fields"]
+        payload["upload_method"] = "POST"
+        payload["expires_at"] = expires_at.isoformat()
+        payload["max_bytes"] = max_bytes
+        return payload
+
+    @mcp.tool(
+        name="complete_evidence_upload",
+        description=(
+            "Finish a ``create_evidence_upload`` session. HEADs the R2 "
+            "object, enforces the 100 MB cap, checks renderable magic "
+            "bytes, sets ``status=ready``, and enqueues WebM→MP4 "
+            "transcode when applicable."
+        ),
+        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+    )
+    @_tool("complete_evidence_upload")
+    async def complete_evidence_upload(evidence_id: str) -> dict[str, Any]:
+        pool = await _check_workbench_pool()
+        ctx = authorize_write_or_raise()
+        evidence_repo = EvidenceRepo(pool)
+        row = await evidence_repo.get(evidence_id)
+        if row is None:
+            raise MCPToolError(
+                category="client",
+                code="not_found",
+                message=f"No evidence row with id={evidence_id}.",
+            )
+        _assert_owns_evidence(row, ctx)
+        if row.status == "ready":
+            await _maybe_enqueue_transcode(row.content_type, row.id, evidence_repo)
+            payload = row.model_dump(mode="json")
+            payload["player_url"] = evidence_player_url(row.id)
+            return payload
+        if row.status != "pending":
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message=f"Evidence {evidence_id} is {row.status}, not pending.",
+            )
+        storage = _storage()
+        try:
+            head = await storage.head(row.r2_key)
+        except Exception as exc:  # noqa: BLE001
+            raise MCPToolError(
+                category="client",
+                code="upload_incomplete",
+                message="Object not found in storage; POST the bytes and retry.",
+            ) from exc
+        max_bytes = get_agent_workbench_settings().max_presign_bytes
+        if head.size_bytes > max_bytes:
+            await _reject_pending_upload(
+                evidence_repo,
+                storage,
+                row,
+                error="payload_too_large",
+            )
+            raise MCPToolError(
+                category="client",
+                code="payload_too_large",
+                message=(
+                    f"Uploaded object {head.size_bytes} bytes exceeds the "
+                    f"{max_bytes}-byte presign cap."
+                ),
+                details={"max_bytes": max_bytes, "actual_bytes": head.size_bytes},
+            )
+        try:
+            data = await storage.download(row.r2_key)
+        except Exception as exc:  # noqa: BLE001
+            raise MCPToolError(
+                category="client",
+                code="upload_incomplete",
+                message="Object not found in storage; POST the bytes and retry.",
+            ) from exc
+        if len(data) > max_bytes:
+            await _reject_pending_upload(
+                evidence_repo,
+                storage,
+                row,
+                error="payload_too_large",
+            )
+            raise MCPToolError(
+                category="client",
+                code="payload_too_large",
+                message=(
+                    f"Uploaded object {len(data)} bytes exceeds the {max_bytes}-byte presign cap."
+                ),
+                details={"max_bytes": max_bytes, "actual_bytes": len(data)},
+            )
+        try:
+            validate_renderable_media_bytes(
+                data,
+                content_type=row.content_type,
+                filename=row.filename,
+            )
+        except MCPToolError:
+            await _reject_pending_upload(
+                evidence_repo,
+                storage,
+                row,
+                error="invalid_media",
+            )
+            raise
+        checksum = hashlib.sha256(data).hexdigest()
+        current = await evidence_repo.get(evidence_id)
+        if current is not None and current.status == "ready":
+            await _maybe_enqueue_transcode(current.content_type, current.id, evidence_repo)
+            payload = current.model_dump(mode="json")
+            payload["player_url"] = evidence_player_url(current.id)
+            return payload
+        # Checksum-scoped key: a losing racer with different bytes cannot
+        # overwrite the winner's committed object. Delete staging only
+        # after mark_ready wins so a crash can still HEAD the presigned
+        # object.
+        locked_key = committed_evidence_key(row.id, row.filename, checksum=checksum)
+        await storage.upload_bytes(
+            key=locked_key,
+            data=data,
+            content_type=row.content_type,
+            public=False,
+        )
+        ready = await evidence_repo.mark_ready(
+            row.id,
+            size_bytes=len(data),
+            checksum_sha256=checksum,
+            content_type=row.content_type,
+            r2_key=locked_key,
+        )
+        if ready is None:
+            current = await evidence_repo.get(evidence_id)
+            if current is not None and current.status == "ready":
+                if current.r2_key != locked_key:
+                    try:
+                        await storage.delete(locked_key)
+                    except Exception as exc:  # noqa: BLE001 -- loser cleanup
+                        logger.warning(
+                            "agent_workbench_mcp.loser_commit_cleanup_failed",
+                            evidence_id=evidence_id,
+                            r2_key=locked_key,
+                            error=str(exc),
+                            error_type=type(exc).__name__,
+                        )
+                await _maybe_enqueue_transcode(current.content_type, current.id, evidence_repo)
+                payload = current.model_dump(mode="json")
+                payload["player_url"] = evidence_player_url(current.id)
+                return payload
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message=f"Evidence {evidence_id} is no longer pending.",
+            )
+        await storage.delete(row.r2_key)
+        await _maybe_enqueue_transcode(ready.content_type, ready.id, evidence_repo)
+        payload = ready.model_dump(mode="json")
+        payload["player_url"] = evidence_player_url(ready.id)
+        return payload
+
+    # ------------------------------------------------------------------
+    # 11c. attach_evidence / detach_evidence
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="attach_evidence",
+        description=(
+            "Attach an evidence blob to a GitHub target. ``kind`` is "
+            "``github_pr`` (needs ``pr_number``), ``github_issue`` "
+            "(needs ``issue_number``), or ``github_branch`` (needs "
+            "``branch``). Idempotent. Issue/PR attaches refresh the "
+            "sticky GitHub comment (best-effort)."
+        ),
+        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+    )
+    @_tool("attach_evidence")
+    async def attach_evidence(
+        evidence_id: str,
+        kind: EvidenceLinkKind,
+        repo: str,
+        pr_number: int | None = None,
+        issue_number: int | None = None,
+        branch: str | None = None,
+    ) -> dict[str, Any]:
+        pool = await _check_workbench_pool()
+        ctx = authorize_write_or_raise()
+        try:
+            _validate_repo(repo)
+        except ValueError as exc:
+            raise MCPToolError(category="client", code="invalid_input", message=str(exc)) from exc
+        await _assert_repo_writable(repo)
+        evidence_repo = EvidenceRepo(pool)
+        row = await evidence_repo.get(evidence_id)
+        if row is None:
+            raise MCPToolError(
+                category="client",
+                code="not_found",
+                message=f"No evidence row with id={evidence_id}.",
+            )
+        _assert_owns_evidence(row, ctx)
+        if row.status != "ready":
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message=f"Evidence {evidence_id} is {row.status}, not ready.",
+            )
+        try:
+            link = await evidence_repo.attach_link(
+                evidence_id,
+                kind=kind,
+                repo=repo,
+                pr_number=pr_number,
+                issue_number=issue_number,
+                branch=branch,
+            )
+        except ValueError as exc:
+            raise MCPToolError(category="client", code="invalid_input", message=str(exc)) from exc
+        await _maybe_refresh_comment(
+            kind=kind, repo=repo, pr_number=pr_number, issue_number=issue_number
+        )
+        return link.model_dump(mode="json")
+
+    @mcp.tool(
+        name="detach_evidence",
+        description=(
+            "Remove one GitHub attachment from an evidence blob. "
+            "Rebuilds the sticky comment from remaining links."
+        ),
+        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+    )
+    @_tool("detach_evidence")
+    async def detach_evidence(
+        evidence_id: str,
+        kind: EvidenceLinkKind,
+        repo: str,
+        pr_number: int | None = None,
+        issue_number: int | None = None,
+        branch: str | None = None,
+    ) -> dict[str, Any]:
+        pool = await _check_workbench_pool()
+        ctx = authorize_write_or_raise()
+        evidence_repo = EvidenceRepo(pool)
+        row = await evidence_repo.get(evidence_id)
+        if row is None:
+            raise MCPToolError(
+                category="client",
+                code="not_found",
+                message=f"No evidence row with id={evidence_id}.",
+            )
+        _assert_owns_evidence(row, ctx)
+        try:
+            deleted = await evidence_repo.detach_link(
+                evidence_id,
+                kind=kind,
+                repo=repo,
+                pr_number=pr_number,
+                issue_number=issue_number,
+                branch=branch,
+            )
+        except ValueError as exc:
+            raise MCPToolError(category="client", code="invalid_input", message=str(exc)) from exc
+        if deleted:
+            await _maybe_refresh_comment(
+                kind=kind, repo=repo, pr_number=pr_number, issue_number=issue_number
+            )
+        return {"detached": deleted, "evidence_id": evidence_id, "kind": kind}
 
     # ------------------------------------------------------------------
     # 12. ask_user (renamed from ask_user_question)

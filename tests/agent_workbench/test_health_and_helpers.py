@@ -72,6 +72,10 @@ class TestAgentWorkbenchSettings:
         s = AgentWorkbenchSettings(_env_file=None)  # type: ignore[call-arg]
         assert s.max_upload_bytes == 25 * 1024 * 1024
 
+    def test_max_presign_bytes_property(self) -> None:
+        s = AgentWorkbenchSettings(_env_file=None)  # type: ignore[call-arg]
+        assert s.max_presign_bytes == 100 * 1024 * 1024
+
     def test_mcp_allowed_hosts_parsed(self) -> None:
         s = AgentWorkbenchSettings(
             _env_file=None,  # type: ignore[call-arg]
@@ -758,6 +762,68 @@ class TestS3StorageMethods:
         client.generate_presigned_url.assert_awaited_once()
         kwargs = client.generate_presigned_url.call_args.kwargs
         assert kwargs["ExpiresIn"] == 600
+
+    async def test_presign_put(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s, client = self._build(monkeypatch)
+        url = await s.presign_put("k", expires_in=600, content_type="video/webm")
+        assert url == "https://signed.example.com/foo?sig=abc"
+        client.generate_presigned_url.assert_awaited_once()
+        args, kwargs = client.generate_presigned_url.call_args
+        assert args[0] == "put_object"
+        assert kwargs["ExpiresIn"] == 600
+        assert kwargs["HttpMethod"] == "PUT"
+        assert kwargs["Params"]["Key"] == "k"
+        assert kwargs["Params"]["ContentType"] == "video/webm"
+
+    async def test_head(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from neura.storage.s3 import ObjectHead
+
+        s, client = self._build(monkeypatch)
+        client.head_object = AsyncMock(
+            return_value={
+                "ContentLength": 42,
+                "ContentType": "video/webm",
+                "ETag": '"abc123"',
+            }
+        )
+        out = await s.head("k")
+        assert isinstance(out, ObjectHead)
+        assert out.storage_key == "k"
+        assert out.size_bytes == 42
+        assert out.content_type == "video/webm"
+        assert out.etag == "abc123"
+        client.head_object.assert_awaited_once()
+        assert client.head_object.call_args.kwargs["Key"] == "k"
+        assert client.head_object.call_args.kwargs["Bucket"] == "b"
+
+    async def test_get_range(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s, client = self._build(monkeypatch)
+
+        class _Body:
+            async def __aenter__(self) -> Any:
+                return self
+
+            async def __aexit__(self, *_a: Any) -> None:
+                return None
+
+            async def read(self) -> bytes:
+                return b"ello"
+
+        client.get_object = AsyncMock(
+            return_value={
+                "Body": _Body(),
+                "ContentType": "video/webm",
+                "ContentRange": "bytes 1-4/5",
+                "ContentLength": 4,
+            }
+        )
+        out = await s.get_range("k", 1, 4)
+        assert out.data == b"ello"
+        assert out.start == 1
+        assert out.end == 4
+        assert out.total_size == 5
+        assert out.content_type == "video/webm"
+        assert client.get_object.call_args.kwargs["Range"] == "bytes=1-4"
 
     async def test_ensure_bucket_head_succeeds(self, monkeypatch: pytest.MonkeyPatch) -> None:
         s, client = self._build(monkeypatch)

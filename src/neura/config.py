@@ -394,6 +394,7 @@ class Settings(BaseSettings):
     R2_PUBLIC_BY_DEFAULT: bool = False
     AGENT_WORKBENCH_DATABASE_URL: str = ""
     AGENT_WORKBENCH_MAX_UPLOAD_BYTES: int = 25 * 1024 * 1024
+    AGENT_WORKBENCH_MAX_PRESIGN_BYTES: int = 100 * 1024 * 1024
     AGENT_WORKBENCH_MCP_ALLOWED_HOSTS: str = (
         "api.neura.abhirupghosh.com,"
         "neura-api.up.railway.app,"

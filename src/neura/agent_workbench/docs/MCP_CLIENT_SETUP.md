@@ -1,5 +1,10 @@
 # Neura Agent-Workbench MCP — Client Setup
 
+> **Unmounted.** `/mcp/pr-evidence` and `/mcp/agent-memory` are no
+> longer mounted. Use [`/mcp/agent-workbench`](https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup)
+> (`src/neura/workbench/docs/agent_workbench_setup.md`). This guide is
+> kept for the `register_*` helpers and tests.
+
 > **Read sections 1–3 (~4 KB) and you can ship a 90%-case task.** The
 > full tool reference at the bottom is reference, not required reading.
 
@@ -125,16 +130,19 @@ preserving `created_by` + `created_at`.
 
 ### 3.3 Attach evidence (screenshot / video / log)
 
-**Goal:** capture an e2e MP4 or screenshot and attach it to the PR.
+**Goal:** capture a recording or screenshot and attach it. Renderable
+previews are **WebM, MP4, PNG, JPEG, WebP**. Upload the browser's
+native WebM as-is — you do **not** need to convert to MP4 for preview.
 
 ```
-1. Base64-encode the file locally (`base64 -w 0 < file.mp4`)
+1. Base64-encode the file locally (`base64 -w 0 < file.webm`)
 2. upload_evidence({
-     repo, pr_number, agent_id: "claude-code:my-feature",
+     agent_id: "claude-code:my-feature",
      kind: "video"|"screenshot"|"log"|"json"|"html"|"other",
-     filename: "before-after.mp4",
-     content_type: "video/mp4",
+     filename: "before-after.webm",
+     content_type: "video/webm",
      content_base64: "<base64>",
+     repo, pr_number,               // optional together; omit both if unscoped
      title: "Auth flow before/after",
      tags: ["visual-qa", "auth"],
      public: false,
@@ -142,13 +150,11 @@ preserving `created_by` + `created_at`.
    → { id, r2_key, public_url|null, size_bytes, checksum_sha256, ... }
 ```
 
-**Gotcha:** decoded payload is capped at **25 MB**. MP4s above ~10 MB
-will be slow over MCP — compress with `ffmpeg -i in.webm -c:v libx264
--crf 28 -preset veryfast -an out.mp4`. `-crf 28` gives ~10× compression
-for screen recordings; bump to 32 for further savings at acceptable quality.
-
-Reads against private objects return a short-lived presigned GET URL
-via `get_evidence({ evidence_id, presign_seconds: 600 })`.
+**Gotcha:** base64 payloads are capped at **25 MB**. For larger
+recordings (up to **100 MB**) call `create_evidence_upload`, HTTP POST the multipart form (url + fields)
+the bytes to `upload_url`, then `complete_evidence_upload`. Attach to a
+branch or issue with `attach_evidence` before a PR exists. `get_evidence`
+returns `player_url` plus a short-lived presigned GET for the raw bytes.
 
 ### 3.4 Record a learning before opening a PR
 
@@ -247,9 +253,9 @@ common case.
 | `link_pr_ticket` | write | UPSERT `(repo, pr_number) → Linear ticket` link |
 | `unlink_pr_ticket` | write | Remove the link (evidence + learnings preserved) |
 | `get_pr_context` | read | `pr_link + counts + 5 most-recent evidence + 5 most-recent learnings`. Ideal SessionStart hook. |
-| `upload_evidence` | write | Base64 PUT to R2 + INSERT metadata row. 25 MB decoded cap. |
+| `upload_evidence` | write | Base64 PUT to R2 + INSERT metadata row. 25 MB decoded cap. Renderable: WebM/MP4/PNG/JPEG/WebP. |
 | `list_evidence` | read | Filter by `kind`/`agent_id`/`tags_any`, paginate. |
-| `get_evidence` | read | Full row + short-lived presigned GET URL for private objects. |
+| `get_evidence` | read | Full row + `player_url` + short-lived presigned GET URL for private objects. |
 | `delete_evidence` | write | Hard-delete row + best-effort R2 object delete. |
 
 ### /mcp/agent-memory (6 tools)

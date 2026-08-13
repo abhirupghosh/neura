@@ -19,6 +19,9 @@ Env vars
     not enforce this — only the MCP server (T2) does — but the setting
     lives here so all module-local config is in one place.
 
+``AGENT_WORKBENCH_MAX_PRESIGN_BYTES``
+    Decoded-bytes ceiling for the presigned PUT path (default 100 MB).
+
 ``AGENT_WORKBENCH_MCP_ALLOWED_HOSTS``
     Comma-separated DNS-rebinding allowlist for the FastMCP transport.
 """
@@ -66,6 +69,7 @@ class AgentWorkbenchSettings(BaseSettings):
     AGENT_WORKBENCH_DATABASE_URL: str = ""
     DATABASE_URL: str = ""
     AGENT_WORKBENCH_MAX_UPLOAD_BYTES: int = 25 * 1024 * 1024
+    AGENT_WORKBENCH_MAX_PRESIGN_BYTES: int = 100 * 1024 * 1024
     AGENT_WORKBENCH_MCP_ALLOWED_HOSTS: str = (
         "api.neura.abhirupghosh.com,"
         "neura-api.up.railway.app,"
@@ -82,6 +86,11 @@ class AgentWorkbenchSettings(BaseSettings):
     def max_upload_bytes(self) -> int:
         """Decoded-bytes ceiling for evidence uploads."""
         return self.AGENT_WORKBENCH_MAX_UPLOAD_BYTES
+
+    @property
+    def max_presign_bytes(self) -> int:
+        """Decoded-bytes ceiling for the presigned PUT path."""
+        return self.AGENT_WORKBENCH_MAX_PRESIGN_BYTES
 
     @property
     def mcp_allowed_hosts(self) -> list[str]:

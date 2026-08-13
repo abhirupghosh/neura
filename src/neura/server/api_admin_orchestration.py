@@ -1172,21 +1172,18 @@ async def _read_pr_workbench_evidence(
         return []
     try:
         from neura.agent_workbench.pool import AgentWorkbenchNotConfiguredError, get_pool
-        from neura.agent_workbench.repositories import PREvidenceRepo
-        from neura.agent_workbench.storage import build_storage_from_settings
-        from neura.config import get_settings
+        from neura.workbench.evidence_repo import EvidenceRepo
 
         pool = await get_pool()
-        rows, _ = await PREvidenceRepo(pool).list(
+        rows, _ = await EvidenceRepo(pool).list(
             repo=repo_full_name,
             pr_number=number,
             kind=None,
             agent_id=None,
-            tags_any=[],
             limit=25,
             offset=0,
         )
-        storage = build_storage_from_settings(get_settings())
+        storage = None
     except AgentWorkbenchNotConfiguredError:
         return []
     except Exception as exc:  # noqa: BLE001
@@ -1212,11 +1209,16 @@ async def _hydrate_workbench_evidence_urls(
     from neura.agent_workbench.storage import is_private_r2_api_url
 
     for row in rows:
+        evidence_id = row.get("id")
+        if evidence_id:
+            # Same-origin player stream — browser never follows a private R2 URL.
+            row["display_url"] = f"/api/proxy/evidence/{evidence_id}/media"
+            continue
         public_url = row.get("public_url")
         if public_url and not is_private_r2_api_url(str(public_url)):
             continue
         r2_key = row.get("r2_key")
-        if not r2_key:
+        if not r2_key or storage is None:
             continue
         try:
             row["display_url"] = await storage.presign_get(str(r2_key), ttl_seconds=ttl_seconds)
@@ -1465,9 +1467,9 @@ def _workbench_evidence_media_kind(row: dict[str, Any]) -> str | None:
     if media_kind in {"image", "video"}:
         return str(media_kind)
     content_type = str(row.get("content_type") or "").split(";", 1)[0].lower()
-    if content_type == "image/png":
+    if content_type in {"image/png", "image/jpeg", "image/jpg", "image/webp"}:
         return "image"
-    if content_type == "video/webm":
+    if content_type in {"video/webm", "video/mp4"}:
         return "video"
     return None
 
@@ -1505,7 +1507,7 @@ def _workbench_test_media(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "status": row.get("kind"),
                 "caption": row.get("description") or row.get("filename"),
                 "media_url": _workbench_evidence_url(row),
-                "content_type": row.get("content_type"),
+                "content_type": _workbench_playback_content_type(row),
                 "media_kind": media_kind,
                 "greptile_score": None,
                 "sources": [_workbench_evidence_source(row)],
@@ -1514,14 +1516,41 @@ def _workbench_test_media(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return items
 
 
+def _workbench_transcode_status(row: dict[str, Any]) -> str | None:
+    metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+    transcode = metadata.get("transcode") if isinstance(metadata.get("transcode"), dict) else {}
+    status = transcode.get("status")
+    return str(status) if isinstance(status, str) and status else None
+
+
+def _workbench_playback_content_type(row: dict[str, Any]) -> str | None:
+    """Content-Type the player should advertise.
+
+    After WebM→MP4 transcode the stored row stays ``video/webm`` but
+    ``GET /api/evidence/{id}/media`` serves ``video/mp4``. Companion must
+    not tell Safari the source is still WebM.
+    """
+    if _workbench_transcode_status(row) == "ready" and _workbench_evidence_media_kind(row) == (
+        "video"
+    ):
+        return "video/mp4"
+    raw = row.get("content_type")
+    return str(raw) if raw else None
+
+
 def _workbench_evidence_url(row: dict[str, Any]) -> str | None:
     display_url = row.get("display_url")
-    if display_url:
-        return str(display_url)
-    public_url = row.get("public_url")
-    if public_url:
-        return str(public_url)
-    return None
+    url = str(display_url) if display_url else None
+    if url is None:
+        public_url = row.get("public_url")
+        url = str(public_url) if public_url else None
+    if url is None:
+        return None
+    status = _workbench_transcode_status(row)
+    if status:
+        sep = "&" if "?" in url else "?"
+        return f"{url}{sep}v={status}"
+    return url
 
 
 def _pr_readiness(pr_data: dict[str, Any]) -> dict[str, Any]:

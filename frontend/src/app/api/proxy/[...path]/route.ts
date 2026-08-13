@@ -31,7 +31,7 @@
  */
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { getSession } from "@/lib/auth/server";
+import { getSession, type AuthSession } from "@/lib/auth/server";
 
 const BACKEND_URL = process.env.BACKEND_URL || "http://127.0.0.1:7892";
 const OAUTH_BACKEND_URL = process.env.OAUTH_BACKEND_URL || BACKEND_URL;
@@ -91,6 +91,103 @@ function buildProxyResponseHeaders(
   return headers;
 }
 
+/** GET /api/proxy/evidence/{id}/media — bytes, not JSON. */
+function isEvidenceMediaPath(path: string[]): boolean {
+  return path.length === 3 && path[0] === "evidence" && path[2] === "media" && Boolean(path[1]);
+}
+
+const MEDIA_SESSION_TTL_MS = 15_000;
+const MEDIA_SESSION_CACHE_MAX = 256;
+
+type CachedMediaSession = { session: AuthSession; expiresAt: number };
+const mediaSessionCache = new Map<string, CachedMediaSession>();
+
+function mediaSessionCacheKey(req: NextRequest): string {
+  const header = req.headers.get("cookie");
+  if (header) return `h:${header}`;
+  const pairs = req.cookies
+    .getAll()
+    .map((cookie) => `${cookie.name}=${cookie.value}`)
+    .sort();
+  if (pairs.length > 0) return `c:${pairs.join(";")}`;
+  const dumped: string[] = [];
+  req.headers.forEach((value, key) => {
+    dumped.push(`${key.toLowerCase()}=${value}`);
+  });
+  dumped.sort();
+  return `d:${dumped.join("|")}`;
+}
+
+async function getSessionForProxy(
+  req: NextRequest,
+  path: string[]
+): Promise<AuthSession | null> {
+  if (!isEvidenceMediaPath(path)) {
+    return getSession(req.headers);
+  }
+  const cacheKey = mediaSessionCacheKey(req);
+  const now = Date.now();
+  const hit = mediaSessionCache.get(cacheKey);
+  if (hit && hit.expiresAt > now) {
+    return hit.session;
+  }
+  const session = await getSession(req.headers);
+  if (session) {
+    if (mediaSessionCache.size >= MEDIA_SESSION_CACHE_MAX) {
+      const oldest = mediaSessionCache.keys().next().value;
+      if (oldest) mediaSessionCache.delete(oldest);
+    }
+    mediaSessionCache.set(cacheKey, { session, expiresAt: now + MEDIA_SESSION_TTL_MS });
+  }
+  return session;
+}
+
+function isBinaryMediaContentType(contentType: string | null): boolean {
+  const type = (contentType ?? "").split(";", 1)[0].trim().toLowerCase();
+  return type.startsWith("video/") || type.startsWith("image/");
+}
+
+/**
+ * Evidence media (and any video/image response) must be piped, not
+ * ``text()``-decoded — UTF-8 would corrupt JPEG/MP4/WebM bytes.
+ */
+function shouldStreamBinaryBody(path: string[], contentType: string | null): boolean {
+  return isEvidenceMediaPath(path) || isBinaryMediaContentType(contentType);
+}
+
+function buildMediaResponseHeaders(
+  backendRes: Response,
+  proxyBackendRoute: string
+): Headers {
+  const headers = new Headers({
+    [PROXY_BACKEND_ROUTE_HEADER]: proxyBackendRoute,
+  });
+  const contentType = backendRes.headers.get("content-type");
+  if (contentType) {
+    headers.set("Content-Type", contentType);
+  }
+  for (const name of [
+    "Content-Length",
+    "Content-Range",
+    "Accept-Ranges",
+    "Cache-Control",
+    "Content-Disposition",
+    "X-Content-Type-Options",
+  ] as const) {
+    const value = backendRes.headers.get(name);
+    if (value) {
+      headers.set(name, value);
+    }
+  }
+  for (const name of BACKEND_MEASUREMENT_HEADERS) {
+    const value = backendRes.headers.get(name);
+    if (value) {
+      headers.set(name, value);
+    }
+  }
+  return headers;
+}
+
 async function handler(
   req: NextRequest,
   { params }: { params: Promise<{ path: string[] }> }
@@ -139,6 +236,15 @@ async function handler(
   const headers: Record<string, string> = {
     "Content-Type": incomingContentType,
   };
+  // Video players send Range; the backend honors it with 206. Only
+  // forward on the evidence media path so JSON endpoints never see a
+  // partial-content request.
+  if (isEvidenceMediaPath(path)) {
+    const range = req.headers.get("range");
+    if (range) {
+      headers["Range"] = range;
+    }
+  }
 
   if (API_AUTH_TOKEN) {
     headers["Authorization"] = `Bearer ${API_AUTH_TOKEN}`;
@@ -161,7 +267,7 @@ async function handler(
   // trusted by the backend, so this check is the only thing standing between
   // an anonymous caller and the dashboard's data. Returning here also keeps
   // anonymous traffic off the shared token's rate-limit bucket.
-  const session = await getSession(req.headers);
+  const session = await getSessionForProxy(req, path);
   if (!session && !isOAuthCallback) {
     return NextResponse.json(
       { error: "Unauthorized" },
@@ -260,6 +366,14 @@ async function handler(
       return new NextResponse(null, {
         status: 204,
         headers: buildProxyResponseHeaders(backendRes, proxyBackendRoute),
+      });
+    }
+
+    const backendContentType = backendRes.headers.get("content-type");
+    if (shouldStreamBinaryBody(path, backendContentType)) {
+      return new NextResponse(backendRes.body, {
+        status: backendRes.status,
+        headers: buildMediaResponseHeaders(backendRes, proxyBackendRoute),
       });
     }
 

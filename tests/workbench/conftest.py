@@ -84,6 +84,9 @@ _LEGACY_WB_TABLES = (
 _NEW_TABLES = (
     "agent_workbench.learning",
     "agent_workbench.link",
+    "agent_workbench.evidence",
+    "agent_workbench.evidence_link",
+    "agent_workbench.evidence_github_comment",
 )
 _ALL_TABLES = _LEGACY_ORCH_TABLES + _LEGACY_WB_TABLES + _NEW_TABLES
 
@@ -221,6 +224,80 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_link_ticket_repo
     ON agent_workbench.link (linear_issue_id, repo) WHERE pr_number IS NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_link_pr
     ON agent_workbench.link (repo, pr_number) WHERE pr_number IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS agent_workbench.evidence (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    agent_id        TEXT NOT NULL,
+    kind            TEXT NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'ready',
+    title           TEXT,
+    description     TEXT,
+    filename        TEXT NOT NULL,
+    content_type    TEXT NOT NULL,
+    size_bytes      BIGINT NOT NULL,
+    checksum_sha256 TEXT NOT NULL,
+    r2_key          TEXT NOT NULL UNIQUE,
+    public_url      TEXT,
+    tags            TEXT[] NOT NULL DEFAULT '{}'::text[],
+    metadata        JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_by      TEXT,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_evidence_agent
+    ON agent_workbench.evidence (agent_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS agent_workbench.evidence_link (
+    id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    evidence_id  UUID NOT NULL
+                 REFERENCES agent_workbench.evidence(id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL,
+    repo         TEXT NOT NULL,
+    pr_number    INTEGER,
+    issue_number INTEGER,
+    branch       TEXT,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_evidence_link_github_pr
+    ON agent_workbench.evidence_link (evidence_id, repo, pr_number)
+    WHERE kind = 'github_pr';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_evidence_link_github_issue
+    ON agent_workbench.evidence_link (evidence_id, repo, issue_number)
+    WHERE kind = 'github_issue';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_evidence_link_github_branch
+    ON agent_workbench.evidence_link (evidence_id, repo, branch)
+    WHERE kind = 'github_branch';
+
+CREATE TABLE IF NOT EXISTS agent_workbench.evidence_github_comment (
+    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    repo              TEXT NOT NULL,
+    target_kind       TEXT NOT NULL,
+    pr_number         INTEGER,
+    issue_number      INTEGER,
+    github_comment_id TEXT,
+    html_url          TEXT,
+    last_error        TEXT,
+    last_synced_at    TIMESTAMPTZ,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT ck_evidence_github_comment_kind CHECK (
+        target_kind IN ('github_pr','github_issue')
+    ),
+    CONSTRAINT ck_evidence_github_comment_shape CHECK (
+        (target_kind = 'github_pr'
+            AND pr_number IS NOT NULL
+            AND issue_number IS NULL)
+        OR (target_kind = 'github_issue'
+            AND issue_number IS NOT NULL
+            AND pr_number IS NULL)
+    )
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_evidence_github_comment_pr
+    ON agent_workbench.evidence_github_comment (repo, pr_number)
+    WHERE target_kind = 'github_pr';
+CREATE UNIQUE INDEX IF NOT EXISTS uq_evidence_github_comment_issue
+    ON agent_workbench.evidence_github_comment (repo, issue_number)
+    WHERE target_kind = 'github_issue';
 """
 
 
@@ -348,6 +425,16 @@ async def pg_pool() -> AsyncIterator[asyncpg.Pool]:
                 await conn.execute(_ORCH_BOOTSTRAP)
                 await conn.execute(_NEW_BOOTSTRAP)
                 await conn.execute(_LEGACY_WB_BOOTSTRAP)
+                await conn.execute(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS uq_evidence_github_comment_pr
+                        ON agent_workbench.evidence_github_comment (repo, pr_number)
+                        WHERE target_kind = 'github_pr';
+                    CREATE UNIQUE INDEX IF NOT EXISTS uq_evidence_github_comment_issue
+                        ON agent_workbench.evidence_github_comment (repo, issue_number)
+                        WHERE target_kind = 'github_issue';
+                    """
+                )
                 # Mark the bespoke 001_init.sql as applied so a sibling
                 # test suite reusing the same DB doesn't re-CREATE the
                 # legacy agent_workbench tables.
@@ -396,6 +483,11 @@ class FakeS3Storage:
         self._public_base = public_base_url
         self.upload_calls: list[dict[str, Any]] = []
         self.presign_calls: list[tuple[str, int]] = []
+        self.presign_put_calls: list[tuple[str, int, str]] = []
+        self.presign_post_calls: list[tuple[str, int, str, int]] = []
+        self.delete_calls: list[str] = []
+        self.objects: dict[str, bytes] = {}
+        self.content_types: dict[str, str] = {}
 
     async def upload(
         self,
@@ -405,6 +497,8 @@ class FakeS3Storage:
         content_type: str,
         public: bool,
     ) -> StoredObject:
+        self.objects[storage_key] = data
+        self.content_types[storage_key] = content_type
         self.upload_calls.append(
             {
                 "storage_key": storage_key,
@@ -424,6 +518,82 @@ class FakeS3Storage:
     async def presign_get(self, storage_key: str, expires_in: int = 3600) -> str:
         self.presign_calls.append((storage_key, expires_in))
         return f"https://r2.test/presigned/{storage_key}?ttl={expires_in}"
+
+    async def presign_put(
+        self,
+        storage_key: str,
+        expires_in: int = 600,
+        *,
+        content_type: str = "application/octet-stream",
+        max_bytes: int | None = None,
+    ) -> str:
+        del max_bytes
+        self.presign_put_calls.append((storage_key, expires_in, content_type))
+        return f"https://r2.test/put/{storage_key}?ttl={expires_in}"
+
+    async def presign_post(
+        self,
+        storage_key: str,
+        expires_in: int = 600,
+        *,
+        content_type: str = "application/octet-stream",
+        max_bytes: int,
+    ) -> dict[str, Any]:
+        self.presign_post_calls.append((storage_key, expires_in, content_type, max_bytes))
+        return {
+            "url": f"https://r2.test/post/{storage_key}",
+            "fields": {"key": storage_key, "Content-Type": content_type},
+        }
+
+    async def delete(self, storage_key: str) -> None:
+        self.delete_calls.append(storage_key)
+        self.objects.pop(storage_key, None)
+        self.content_types.pop(storage_key, None)
+
+    async def head(self, storage_key: str) -> Any:
+        from neura.storage.s3 import ObjectHead
+
+        if storage_key not in self.objects:
+            raise FileNotFoundError(storage_key)
+        data = self.objects[storage_key]
+        return ObjectHead(
+            storage_key=storage_key,
+            size_bytes=len(data),
+            content_type=self.content_types.get(storage_key, "application/octet-stream"),
+            etag=hashlib.md5(data, usedforsecurity=False).hexdigest(),
+        )
+
+    async def download(self, storage_key: str) -> bytes:
+        if storage_key not in self.objects:
+            raise FileNotFoundError(storage_key)
+        return self.objects[storage_key]
+
+    async def get_range(
+        self,
+        storage_key: str,
+        start: int | None = None,
+        end: int | None = None,
+        *,
+        suffix: int | None = None,
+    ) -> Any:
+        from neura.storage.s3 import RangedObject
+
+        data = await self.download(storage_key)
+        if suffix is not None:
+            sliced = data[-suffix:] if suffix else b""
+            start_i = len(data) - len(sliced)
+            end_i = len(data) - 1 if data else 0
+        else:
+            start_i = start or 0
+            end_i = end if end is not None else len(data) - 1
+            sliced = data[start_i : end_i + 1]
+        return RangedObject(
+            data=sliced,
+            content_type=self.content_types.get(storage_key, "application/octet-stream"),
+            start=start_i,
+            end=end_i,
+            total_size=len(data),
+        )
 
 
 @pytest.fixture()
@@ -492,6 +662,20 @@ def _no_fanout(monkeypatch: pytest.MonkeyPatch) -> None:
             _coro.close()
 
     monkeypatch.setattr(legacy_orch, "_schedule_fanout", _noop)
+
+    from neura.workbench import workbench_mcp
+
+    async def _no_enqueue(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(workbench_mcp, "_enqueue_best_effort", _no_enqueue)
+
+    async def _try_enqueue(job_name: str, **_kwargs: Any) -> tuple[str | None, str | None]:
+        if job_name == "process_evidence_transcode":
+            return "test-transcode-job", None
+        return None, None
+
+    monkeypatch.setattr(workbench_mcp, "_try_enqueue_job", _try_enqueue)
 
 
 def get_tool_fn(mcp: Any, name: str) -> Any:
