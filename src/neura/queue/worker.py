@@ -16,6 +16,7 @@ from neura.config import get_settings
 from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.events.normalized import NormalizedEvent
 from neura.ingest.event_processor import EventProcessor
+from neura.queue.jobs.evidence_transcode import process_evidence_transcode
 from neura.queue.jobs.telemetry_rollups import (
     process_parallelism_rollup,
     process_transitions_rollup,
@@ -23,6 +24,7 @@ from neura.queue.jobs.telemetry_rollups import (
 from neura.queue.jobs.website_inquiry_snapshots import process_website_inquiry_snapshots
 from neura.redis_keys import _prefix
 from neura.router.router import EventRouter
+from neura.workbench.github_evidence_comment import process_evidence_github_comment
 
 logger = logging.getLogger(__name__)
 
@@ -276,6 +278,8 @@ class WorkerSettings:
         process_parallelism_rollup,
         process_transitions_rollup,
         process_website_inquiry_snapshots,
+        process_evidence_transcode,
+        process_evidence_github_comment,
     ]
     # Nightly telemetry rollups (NEURA-651). Two arq cron entries fire on
     # UTC daily schedules — 04:00 for parallelism, 04:30 for

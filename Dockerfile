@@ -40,7 +40,7 @@ WORKDIR /app
 # gosu lets the entrypoint drop privileges from root -> neura after fixing
 # Railway-volume ownership. See scripts/docker-entrypoint.sh.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends gosu \
+    && apt-get install -y --no-install-recommends gosu ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
