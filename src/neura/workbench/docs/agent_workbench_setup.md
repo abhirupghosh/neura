@@ -102,7 +102,9 @@ Mint a bearer:
 - `ask_company_brain(question, session_id?)` — ask Neura
   organizational knowledge a question that needs synthesis or judgment.
   Prefer `query_company_knowledge` for retrieval. The knowledge agent
-  itself must not call this tool (`error.code=loop_blocked`).
+  itself must not call this tool (`error.code=loop_blocked`). The
+  company-agent MCP client should send `X-Neura-Knowledge-Hop: 1` so
+  that hop is blocked even when the loop-token hash is unset.
 - `search_company_knowledge(query, limit=10)` — keyword search. Returns
   `{results: [{title, slug, snippet, score}], ranked_by}`.
 - `query_company_knowledge(question)` — hybrid question answering with

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from typing import Any
 
 import httpx
@@ -17,6 +18,7 @@ from neura.workbench.company_knowledge import (
     KnowledgeStoreClient,
     extract_mcp_payload,
     inbound_bearer_digest,
+    normalize_page,
     normalize_query_answer,
     normalize_search_results,
     raise_if_company_agent_loop,
@@ -256,3 +258,119 @@ async def test_ask_timeout_is_unavailable() -> None:
         await CompanyAgentClient(_settings()).ask("What shipped last week?")
     _assert_error(exc.value, category="external", code="provider_unavailable")
     assert exc.value.retry_after_s == 30
+
+
+def test_extract_leaves_page_object_with_string_content() -> None:
+    page = {"slug": "tenancy", "title": "Tenancy", "content": "# RLS"}
+    assert extract_mcp_payload(page) == page
+
+
+def test_normalize_page_accepts_markdown_string() -> None:
+    out = normalize_page("# RLS notes", slug="tenancy")
+    assert out["slug"] == "tenancy"
+    assert out["body"] == "# RLS notes"
+
+
+def test_loop_blocked_on_knowledge_hop_header() -> None:
+    scope = {"headers": [(b"x-neura-knowledge-hop", b"1")]}
+    reset = current_scope_var.set(scope)
+    try:
+        with pytest.raises(MCPToolError) as exc:
+            raise_if_company_agent_loop(_settings(COMPANY_KNOWLEDGE_LOOP_TOKEN_HASH=""))
+        _assert_error(exc.value, category="client", code="loop_blocked")
+    finally:
+        current_scope_var.reset(reset)
+
+
+@pytest.mark.asyncio
+async def test_ask_raises_loop_blocked_when_hash_matches() -> None:
+    token = "loop-token-value"
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    scope = {"headers": [(b"authorization", f"Bearer {token}".encode())]}
+    reset = current_scope_var.set(scope)
+    try:
+        with pytest.raises(MCPToolError) as exc:
+            await CompanyAgentClient(_settings(COMPANY_KNOWLEDGE_LOOP_TOKEN_HASH=digest)).ask(
+                "recurse?"
+            )
+        _assert_error(exc.value, category="client", code="loop_blocked")
+    finally:
+        current_scope_var.reset(reset)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_query_is_error_fails_closed() -> None:
+    respx.post(f"{_STORE}/token").mock(
+        return_value=httpx.Response(200, json={"access_token": "tok", "token_type": "Bearer"})
+    )
+    respx.post(f"{_STORE}/mcp").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "result": {
+                    "isError": True,
+                    "content": [{"type": "text", "text": "internal boom at /data"}],
+                }
+            },
+        )
+    )
+    with pytest.raises(MCPToolError) as exc:
+        await KnowledgeStoreClient(_settings()).query("What broke?")
+    _assert_error(exc.value, category="external", code="provider_unavailable")
+    assert "internal boom" not in exc.value.message
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_search_sse_skips_progress_then_uses_result() -> None:
+    respx.post(f"{_STORE}/token").mock(
+        return_value=httpx.Response(200, json={"access_token": "tok", "token_type": "Bearer"})
+    )
+    hits = [{"title": "Tenancy", "slug": "tenancy", "snippet": "RLS"}]
+    envelope = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {"content": [{"type": "text", "text": json.dumps(hits)}]},
+    }
+    body = (
+        "event: message\n"
+        'data: {"method":"notifications/progress","params":{"progress":1}}\n\n'
+        "data: not-json\n\n"
+        f"data: {json.dumps(envelope)}\n\n"
+    )
+    respx.post(f"{_STORE}/mcp").mock(
+        return_value=httpx.Response(
+            200,
+            content=body,
+            headers={"content-type": "text/event-stream"},
+        )
+    )
+    out = await KnowledgeStoreClient(_settings()).search("tenancy")
+    assert out["results"][0]["slug"] == "tenancy"
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_token_401_is_rejected_not_retried() -> None:
+    respx.post(f"{_STORE}/token").mock(return_value=httpx.Response(401, json={"error": "no"}))
+    with pytest.raises(MCPToolError) as exc:
+        await KnowledgeStoreClient(_settings()).search("tenancy")
+    _assert_error(exc.value, category="client", code="provider_rejected")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_get_page_markdown_text_content() -> None:
+    respx.post(f"{_STORE}/token").mock(
+        return_value=httpx.Response(200, json={"access_token": "tok", "token_type": "Bearer"})
+    )
+    respx.post(f"{_STORE}/mcp").mock(
+        return_value=httpx.Response(
+            200,
+            json={"result": {"content": [{"type": "text", "text": "# compiled truth"}]}},
+        )
+    )
+    out = await KnowledgeStoreClient(_settings()).get_page("tenancy")
+    assert out["body"] == "# compiled truth"
+    assert out["slug"] == "tenancy"

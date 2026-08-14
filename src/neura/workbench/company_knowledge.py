@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import urljoin
 
 import httpx
@@ -36,23 +36,30 @@ def _cfg(settings: Settings | None = None) -> Settings:
     return settings if settings is not None else get_settings()
 
 
-def inbound_bearer_digest(scope: Any | None = None) -> str | None:
-    """Return the SHA-256 hex digest of the inbound bearer, if present."""
+def _header_value(name: str, scope: Any | None = None) -> str | None:
     resolved = scope if scope is not None else current_scope()
     if not isinstance(resolved, dict):
         return None
     headers = resolved.get("headers") or ()
-    raw = ""
-    if isinstance(headers, (list, tuple)):
-        for item in headers:
-            if not isinstance(item, (list, tuple)) or len(item) != 2:
-                continue
-            key, value = item
-            key_s = key.decode("latin-1") if isinstance(key, bytes) else str(key)
-            if key_s.lower() == "authorization":
-                raw = value.decode("latin-1") if isinstance(value, bytes) else str(value)
-                break
-    if not raw.strip():
+    if not isinstance(headers, (list, tuple)):
+        return None
+    wanted = name.lower()
+    for item in headers:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            continue
+        key, value = item
+        key_s = key.decode("latin-1") if isinstance(key, bytes) else str(key)
+        if key_s.lower() != wanted:
+            continue
+        raw = value.decode("latin-1") if isinstance(value, bytes) else str(value)
+        return raw
+    return None
+
+
+def inbound_bearer_digest(scope: Any | None = None) -> str | None:
+    """Return the SHA-256 hex digest of the inbound bearer, if present."""
+    raw = _header_value("authorization", scope)
+    if not raw or not raw.strip():
         return None
     scheme, _, token = raw.strip().partition(" ")
     bearer = token.strip() if scheme.lower() == "bearer" else raw.strip()
@@ -61,8 +68,30 @@ def inbound_bearer_digest(scope: Any | None = None) -> str | None:
     return hashlib.sha256(bearer.encode("utf-8")).hexdigest()
 
 
+def inbound_knowledge_hop(scope: Any | None = None) -> bool:
+    """True when the caller marked this request as a knowledge-agent hop."""
+    raw = _header_value("x-neura-knowledge-hop", scope)
+    if raw is None:
+        return False
+    return raw.strip().lower() in {"1", "true", "yes"}
+
+
+def _loop_blocked_error() -> MCPToolError:
+    return MCPToolError(
+        category="client",
+        code="loop_blocked",
+        message=(
+            "This caller is the organizational knowledge agent. "
+            "Use search_company_knowledge, query_company_knowledge, "
+            "or get_company_page instead of ask_company_brain."
+        ),
+    )
+
+
 def raise_if_company_agent_loop(settings: Settings | None = None) -> None:
     """Block the company agent from asking itself through this MCP."""
+    if inbound_knowledge_hop():
+        raise _loop_blocked_error()
     expected = _cfg(settings).COMPANY_KNOWLEDGE_LOOP_TOKEN_HASH.strip().lower()
     if not expected:
         return
@@ -70,15 +99,7 @@ def raise_if_company_agent_loop(settings: Settings | None = None) -> None:
     if digest is None:
         return
     if hmac_compare(digest, expected):
-        raise MCPToolError(
-            category="client",
-            code="loop_blocked",
-            message=(
-                "This caller is the organizational knowledge agent. "
-                "Use search_company_knowledge, query_company_knowledge, "
-                "or get_company_page instead of ask_company_brain."
-            ),
-        )
+        raise _loop_blocked_error()
 
 
 def hmac_compare(left: str, right: str) -> bool:
@@ -121,6 +142,21 @@ def _unavailable(message: str, *, retry_after_s: int = 15) -> MCPToolError:
     )
 
 
+def _rejected(message: str) -> MCPToolError:
+    return MCPToolError(
+        category="client",
+        code="provider_rejected",
+        message=message,
+    )
+
+
+def _raise_http_status(exc: httpx.HTTPStatusError, *, what: str) -> NoReturn:
+    status = exc.response.status_code
+    if status in {400, 401, 403, 404, 422}:
+        raise _rejected(f"{what} rejected the request.") from exc
+    raise _unavailable(f"{what} is unavailable.") from exc
+
+
 def _as_dict(value: object) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
@@ -139,13 +175,19 @@ def _parse_jsonish(text: str) -> Any:
         return None
 
 
+def _is_mcp_content_block(value: object) -> bool:
+    if not isinstance(value, list) or not value:
+        return False
+    return all(isinstance(item, dict) and ("text" in item or "type" in item) for item in value)
+
+
 def extract_mcp_payload(result: Any) -> Any:
     """Unwrap an MCP ``tools/call`` result into JSON or text.
 
-    Accepts a top-level text-content list (including a JSON array of
-    search hits) and never returns that raw list to callers.
+    Only treats ``content`` as an MCP envelope when it is a list of
+    typed parts. A page object with string ``content`` is left intact.
     """
-    if isinstance(result, dict) and "content" in result:
+    if isinstance(result, dict) and _is_mcp_content_block(result.get("content")):
         chunks: list[str] = []
         for item in _as_list(result.get("content")):
             if not isinstance(item, dict):
@@ -163,6 +205,46 @@ def extract_mcp_payload(result: Any) -> Any:
     if isinstance(result, dict) and "result" in result:
         return extract_mcp_payload(result["result"])
     return result
+
+
+def _decode_sse(text: str) -> dict[str, Any]:
+    """Parse a Streamable-HTTP event stream, skipping progress and junk lines."""
+    last: dict[str, Any] | None = None
+    last_result: dict[str, Any] | None = None
+    for line in text.splitlines():
+        if not line.startswith("data:"):
+            continue
+        chunk = line.removeprefix("data:").strip()
+        if not chunk or chunk == "[DONE]":
+            continue
+        try:
+            parsed = json.loads(chunk)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        if parsed.get("method"):
+            continue
+        last = parsed
+        if "result" in parsed or "error" in parsed or parsed.get("isError") is True:
+            last_result = parsed
+    chosen = last_result if last_result is not None else last
+    if chosen is None:
+        raise _unavailable("Knowledge store returned an empty event stream.")
+    return chosen
+
+
+def _unwrap_tool_payload(payload: Any) -> Any:
+    if isinstance(payload, list):
+        return payload
+    if not isinstance(payload, dict):
+        raise _unavailable("Organizational knowledge store returned a non-object.")
+    if "error" in payload:
+        raise _unavailable("Organizational knowledge store returned an error.")
+    inner = payload.get("result", payload)
+    if isinstance(inner, dict) and inner.get("isError") is True:
+        raise _unavailable("Organizational knowledge store tool returned an error.")
+    return extract_mcp_payload(inner)
 
 
 def normalize_search_results(payload: Any, *, limit: int) -> dict[str, Any]:
@@ -183,6 +265,8 @@ def normalize_search_results(payload: Any, *, limit: int) -> dict[str, Any]:
     results: list[dict[str, Any]] = []
     for item in raw_items[:limit]:
         if not isinstance(item, dict):
+            continue
+        if item.get("type") == "text" and "slug" not in item and "title" not in item:
             continue
         slug = item.get("slug") or item.get("id") or item.get("path") or ""
         title = item.get("title") or item.get("name") or slug
@@ -249,6 +333,14 @@ def normalize_query_answer(payload: Any) -> dict[str, Any]:
 
 
 def normalize_page(payload: Any, *, slug: str) -> dict[str, Any]:
+    if isinstance(payload, str):
+        return {
+            "slug": _clip(slug, 400),
+            "title": _clip(slug, 300),
+            "body": _clip(payload, _MAX_BODY_CHARS),
+            "tags": None,
+            "updated_at": None,
+        }
     data = _as_dict(payload) or {}
     body = data.get("body") or data.get("content") or data.get("text") or data.get("markdown") or ""
     tags = data.get("tags")
@@ -351,6 +443,9 @@ class CompanyAgentClient:
                 "Organizational knowledge agent timed out.",
                 retry_after_s=30,
             ) from exc
+        except httpx.HTTPStatusError as exc:
+            logger.warning("company_knowledge.ask.http_status", status=exc.response.status_code)
+            _raise_http_status(exc, what="Organizational knowledge agent")
         except httpx.HTTPError as exc:
             logger.warning("company_knowledge.ask.http_error", error=type(exc).__name__)
             raise _unavailable(
@@ -407,6 +502,8 @@ class KnowledgeStoreClient:
             raise _unavailable(
                 "Organizational knowledge store token request timed out.",
             ) from exc
+        except httpx.HTTPStatusError as exc:
+            _raise_http_status(exc, what="Organizational knowledge store token request")
         except httpx.HTTPError as exc:
             raise _unavailable(
                 "Organizational knowledge store token request failed.",
@@ -448,19 +545,7 @@ class KnowledgeStoreClient:
                 response.raise_for_status()
                 content_type = response.headers.get("content-type", "")
                 if "text/event-stream" in content_type:
-                    payload: dict[str, Any] | None = None
-                    for line in response.text.splitlines():
-                        if not line.startswith("data:"):
-                            continue
-                        chunk = line.removeprefix("data:").strip()
-                        if not chunk:
-                            continue
-                        parsed = json.loads(chunk)
-                        if isinstance(parsed, dict):
-                            payload = parsed
-                            break
-                    if payload is None:
-                        raise _unavailable("Knowledge store returned an empty event stream.")
+                    payload = _decode_sse(response.text)
                 else:
                     payload = response.json()
         except MCPToolError:
@@ -471,18 +556,23 @@ class KnowledgeStoreClient:
                 "Organizational knowledge store timed out.",
                 retry_after_s=20,
             ) from exc
+        except httpx.HTTPStatusError as exc:
+            logger.warning(
+                "company_knowledge.store.http_status",
+                tool=name,
+                status=exc.response.status_code,
+            )
+            _raise_http_status(exc, what="Organizational knowledge store")
         except httpx.HTTPError as exc:
             logger.warning(
-                "company_knowledge.store.http_error", tool=name, error=type(exc).__name__
+                "company_knowledge.store.http_error",
+                tool=name,
+                error=type(exc).__name__,
             )
             raise _unavailable("Organizational knowledge store is unavailable.") from exc
         except (ValueError, json.JSONDecodeError) as exc:
             raise _unavailable("Organizational knowledge store returned invalid JSON.") from exc
-        if not isinstance(payload, dict):
-            raise _unavailable("Organizational knowledge store returned a non-object.")
-        if "error" in payload:
-            raise _unavailable("Organizational knowledge store returned an error.")
-        return extract_mcp_payload(payload.get("result", payload))
+        return _unwrap_tool_payload(payload)
 
     async def search(self, query: str, *, limit: int = _DEFAULT_SEARCH_LIMIT) -> dict[str, Any]:
         query = query.strip()
