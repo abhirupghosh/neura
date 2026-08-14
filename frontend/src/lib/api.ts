@@ -884,6 +884,38 @@ export async function listGitHubRepos(opts?: {
   );
 }
 
+// ---------- Identity links (Slack / GitHub popups) ----------
+
+export type IdentityLink = {
+  id: string;
+  provider: string;
+  external_id: string;
+  external_email: string | null;
+  verified_at: string | null;
+  created_at: string | null;
+};
+
+export async function listIdentityLinks(): Promise<IdentityLink[]> {
+  return apiFetch<IdentityLink[]>("/api/identities");
+}
+
+export async function unlinkIdentity(provider: "github" | "slack"): Promise<void> {
+  const res = await fetch(`${API_BASE}${proxyPath(`/api/identities/${provider}`)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(body || `API error ${res.status}`);
+  }
+}
+
+export async function completeIdentityLink(token: string): Promise<IdentityLink> {
+  return apiFetch<IdentityLink>("/api/identities/complete", {
+    method: "POST",
+    body: JSON.stringify({ token }),
+  });
+}
+
 // ---------- Slack ----------
 
 export async function getSlackChannels(): Promise<SlackChannel[]> {

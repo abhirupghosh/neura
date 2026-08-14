@@ -65,7 +65,8 @@ def test_create_manifest_includes_valid_hook_and_supported_events() -> None:
     assert "installation" not in manifest["default_events"]
     assert "installation_repositories" not in manifest["default_events"]
     assert "pull_request" in manifest["default_events"]
-    assert "push" in manifest["default_events"]
+    assert "push" not in manifest["default_events"]
+    assert "check_suite" in manifest["default_events"]
 
 
 def test_create_manifest_honors_explicit_hook_url() -> None:

@@ -65,6 +65,10 @@ changelog:
 
 # Hosted MCP — Agent Memory
 
+> **Deleted.** Production no longer serves `/mcp/agent-memory`. Point
+> clients at [`/mcp/agent-workbench`](https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup).
+> This page is historical.
+
 > **Companion HTML:** [hosted-agent-memory.html](hosted-agent-memory.html)
 
 FastMCP server mounted at `POST /mcp/agent-memory` (Streamable HTTP). Agents

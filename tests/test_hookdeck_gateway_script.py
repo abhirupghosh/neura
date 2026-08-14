@@ -62,11 +62,19 @@ class FakeApi:
         self.sources[name] = model
         return model
 
-    def add_connection(self, name: str, source_id: str, destination_id: str) -> dict[str, Any]:
+    def add_connection(
+        self,
+        name: str,
+        source_id: str,
+        destination_id: str,
+        *,
+        rules: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         model = {
             "id": f"web_{name}",
             "name": name,
             "destination": {"id": destination_id, "name": name},
+            "rules": list(rules or []),
         }
         self.connections[(name, source_id)] = model
         return model
@@ -150,6 +158,13 @@ class FakeApi:
             return self.add_connection(
                 payload["name"], payload["source_id"], f"des_{payload['name']}"
             )
+        if path.startswith("/connections/") and method == "PUT":
+            conn_id = path.removeprefix("/connections/")
+            for model in self.connections.values():
+                if model["id"] == conn_id:
+                    model["rules"] = list((payload or {}).get("rules") or [])
+                    return model
+            return {}
         if path.startswith("/connections/") and method == "DELETE":
             conn_id = path.removeprefix("/connections/")
             self.connections = {
@@ -175,6 +190,32 @@ def _calls(api: FakeApi, method: str, fragment: str) -> list[dict[str, Any]]:
 
 
 # -- Registry ---------------------------------------------------------------
+
+
+def test_prod_github_events_drop_ci_and_push_noise(gateway: Any) -> None:
+    assert "push" not in gateway.PROD_GITHUB_EVENTS
+    assert "check_run" not in gateway.PROD_GITHUB_EVENTS
+    assert "workflow_run" not in gateway.PROD_GITHUB_EVENTS
+    assert "check_suite" in gateway.PROD_GITHUB_EVENTS
+    assert "installation" in gateway.PROD_GITHUB_EVENTS
+    assert "installation_repositories" in gateway.PROD_GITHUB_EVENTS
+    assert "push" not in gateway.PREVIEW_GITHUB_EVENTS
+    assert "check_suite" not in gateway.PREVIEW_GITHUB_EVENTS
+
+
+def test_provision_updates_stale_github_prod_filter(gateway: Any, api: FakeApi) -> None:
+    api.add_source("github", "src_gh")
+    api.add_source("notion", "src_no")
+    api.add_connection("github-prod", "src_gh", "des_prod_gh", rules=[gateway.PROD_RETRY_RULE])
+    api.add_connection("notion-prod", "src_no", "des_prod_no", rules=[gateway.PROD_RETRY_RULE])
+
+    gateway.provision()
+
+    puts = _calls(api, "PUT", "/connections/web_github-prod")
+    assert len(puts) == 1
+    assert puts[0]["payload"]["rules"] == gateway._prod_rules(
+        next(p for p in gateway.PROVIDERS if p.key == "github")
+    )
 
 
 def test_registry_integrity(gateway: Any) -> None:
@@ -237,17 +278,25 @@ def test_provision_creates_missing_topology(gateway: Any, api: FakeApi) -> None:
         == "https://api.neura.abhirupghosh.com/webhook/notion"
     )
     assert by_name["notion-prod"]["rules"] == [gateway.PROD_RETRY_RULE]
+    assert by_name["github-prod"]["rules"] == gateway._prod_rules(
+        next(p for p in gateway.PROVIDERS if p.key == "github")
+    )
 
 
 def test_provision_is_idempotent(gateway: Any, api: FakeApi) -> None:
     api.add_source("github", "src_gh")
     api.add_source("notion", "src_no")
-    api.add_connection("github-prod", "src_gh", "des_prod_gh")
-    api.add_connection("notion-prod", "src_no", "des_prod_no")
+    _seed_prod_connections(gateway, api)
 
     gateway.provision()
 
     assert not [c for c in api.calls if c["method"] in ("POST", "PUT") and "hookdeck" in c["url"]]
+
+
+def _seed_prod_connections(gateway: Any, api: FakeApi) -> None:
+    github = next(p for p in gateway.PROVIDERS if p.key == "github")
+    api.add_connection("github-prod", "src_gh", "des_prod_gh", rules=gateway._prod_rules(github))
+    api.add_connection("notion-prod", "src_no", "des_prod_no", rules=[gateway.PROD_RETRY_RULE])
 
 
 def test_provision_set_verification_applies_notion_auth(
@@ -255,8 +304,7 @@ def test_provision_set_verification_applies_notion_auth(
 ) -> None:
     api.add_source("github", "src_gh")
     api.add_source("notion", "src_no")
-    api.add_connection("github-prod", "src_gh", "des_prod_gh")
-    api.add_connection("notion-prod", "src_no", "des_prod_no")
+    _seed_prod_connections(gateway, api)
     monkeypatch.setenv("NOTION_WEBHOOK_SECRET", "secret_tok")
 
     gateway.provision(set_verification=True)
@@ -275,8 +323,7 @@ def test_provision_set_verification_applies_notion_auth(
 def test_provision_set_verification_without_secret_is_noop(gateway: Any, api: FakeApi) -> None:
     api.add_source("github", "src_gh")
     api.add_source("notion", "src_no")
-    api.add_connection("github-prod", "src_gh", "des_prod_gh")
-    api.add_connection("notion-prod", "src_no", "des_prod_no")
+    _seed_prod_connections(gateway, api)
 
     gateway.provision(set_verification=True)
 

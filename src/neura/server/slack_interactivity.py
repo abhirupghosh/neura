@@ -10,6 +10,9 @@ answer, and resolves the in-process
 :func:`question_waiter.register_waiter` event so any blocked
 ``ask_user_question`` tool call unblocks.
 
+Answers are written through ``agent_orchestrator.pool`` — the same
+pool ``ask_user`` / ``wait_for_answer`` use for ``ticket_question``.
+
 The endpoint is mounted only when ``SLACK_SIGNING_SECRET`` is set. The
 500 ms verification deadline matches Slack's "respond within 3s"
 contract — we settle the DB write and event signal synchronously, then
@@ -30,8 +33,8 @@ from slack_sdk.signature import SignatureVerifier
 
 from neura.agent_orchestrator import question_waiter
 from neura.agent_orchestrator.errors import QuestionAlreadyAnsweredError
+from neura.agent_orchestrator.pool import get_pool
 from neura.agent_orchestrator.repositories import TicketQuestionRepository
-from neura.agent_workbench.pool import get_pool
 
 logger = structlog.get_logger(__name__)
 
@@ -73,6 +76,86 @@ def _extract_question_id(payload: dict[str, Any]) -> str | None:
     return None
 
 
+def _is_open_answer_modal(payload: dict[str, Any]) -> bool:
+    """True when the human clicked the free-text Reply button."""
+    if payload.get("type") != "block_actions":
+        return False
+    for action in payload.get("actions") or []:
+        if not isinstance(action, dict):
+            continue
+        if action.get("action_id") == "open_answer_modal":
+            return True
+    return False
+
+
+def _answer_modal_view(question_id: str) -> dict[str, Any]:
+    """Slack modal whose submission is handled by ``_extract_answer``."""
+    return {
+        "type": "modal",
+        "callback_id": "ask_user_answer",
+        "private_metadata": json.dumps({"question_id": question_id}),
+        "title": {"type": "plain_text", "text": "Answer"},
+        "submit": {"type": "plain_text", "text": "Send"},
+        "close": {"type": "plain_text", "text": "Cancel"},
+        "blocks": [
+            {
+                "type": "input",
+                "block_id": "answer_block",
+                "label": {"type": "plain_text", "text": "Your answer"},
+                "element": {
+                    "type": "plain_text_input",
+                    "action_id": "answer_input",
+                    "multiline": True,
+                },
+            }
+        ],
+    }
+
+
+def _modal_open_failed(question_id: str, *, status_code: int, error: str) -> JSONResponse:
+    """Surface a Reply-button failure so Slack does not silently succeed."""
+    logger.warning(
+        "slack_interactivity.modal_open_failed",
+        question_id=question_id,
+        status_code=status_code,
+        error=error,
+    )
+    return JSONResponse(status_code=status_code, content={"error": error})
+
+
+def _view_open_succeeded(opened: Any) -> bool:
+    """True when ``views.open`` returned a successful Slack payload."""
+    if not opened:
+        return False
+    return not (isinstance(opened, dict) and opened.get("ok") is False)
+
+
+async def _open_answer_modal(
+    request: Request, payload: dict[str, Any], question_id: str
+) -> Response:
+    """Open the free-text answer modal. Never persist the Reply label."""
+    trigger_id = payload.get("trigger_id")
+    ctx = getattr(request.app.state, "ctx", None)
+    slack = getattr(ctx, "slack_client", None) if ctx else None
+    opener = getattr(slack, "open_view", None)
+    if not isinstance(trigger_id, str) or not trigger_id:
+        return _modal_open_failed(question_id, status_code=400, error="missing trigger_id")
+    if not callable(opener):
+        return _modal_open_failed(question_id, status_code=503, error="slack client unavailable")
+    try:
+        opened = await opener(trigger_id, _answer_modal_view(question_id))
+    except Exception as exc:  # noqa: BLE001 — surface to Slack, do not 200
+        logger.warning(
+            "slack_interactivity.modal_open_raised",
+            question_id=question_id,
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        return _modal_open_failed(question_id, status_code=502, error="could not open answer modal")
+    if not _view_open_succeeded(opened):
+        return _modal_open_failed(question_id, status_code=502, error="could not open answer modal")
+    return Response(status_code=200)
+
+
 def _extract_answer(payload: dict[str, Any]) -> str | None:
     """Pull the answer text out of a Slack button or modal payload."""
     ptype = payload.get("type")
@@ -84,11 +167,6 @@ def _extract_answer(payload: dict[str, Any]) -> str | None:
                 _, _, answer = value.partition(":")
                 if answer:
                     return answer
-            text_block = action.get("text") or {}
-            if isinstance(text_block, dict):
-                text = text_block.get("text")
-                if isinstance(text, str) and text:
-                    return text
         return None
     if ptype == "view_submission":
         view = payload.get("view") or {}
@@ -120,20 +198,69 @@ def _extract_answerer_user_id(payload: dict[str, Any]) -> str | None:
     return None
 
 
+async def _lookup_identity_link_user_id(
+    slack_user_id: str,
+    *,
+    identity_repo: Any | None,
+    pool: Any,
+) -> str | None:
+    """Resolve via ``user_identity_links`` (``provider='slack'``).
+
+    Matches todo capture: :meth:`UserIdentityLinkRepository.lookup_by_external`
+    and only honor a verified link. When the repo is not on ``ctx``, fall
+    through to a direct query on the orchestrator pool (same OLTP DB).
+    """
+    if identity_repo is not None:
+        try:
+            link = await identity_repo.lookup_by_external("slack", slack_user_id)
+        except Exception:  # noqa: BLE001 — unresolved, never guess
+            logger.warning(
+                "slack_interactivity.identity_lookup_failed",
+                slack_user_id=slack_user_id,
+            )
+            return None
+        if not link or link.get("verified_at") is None:
+            return None
+        user_id = link.get("user_id")
+        return str(user_id) if user_id else None
+
+    try:
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT user_id FROM user_identity_links "
+                "WHERE provider = 'slack' AND external_id = $1 "
+                "  AND verified_at IS NOT NULL LIMIT 1",
+                slack_user_id,
+            )
+    except Exception:  # noqa: BLE001 — table may be absent in unit tests
+        return None
+    if row is None or not row["user_id"]:
+        return None
+    return str(row["user_id"])
+
+
 async def _lookup_neura_user_id_for_slack_user(
     pool: Any,
     slack_user_id: str,
+    *,
+    identity_repo: Any | None = None,
 ) -> str | None:
     """Resolve a Neura ``users.id`` from a Slack user id.
 
-    After the per-user Slack OAuth flow was retired, the only Slack ↔
-    Neura mapping source is the static ``SLACK_USER_MAP`` env var
-    (handled by :func:`neura.slack.thread_store.resolve_slack_user`).
-    We resolve the answerer's email through that map, then look up the
-    matching ``users.id`` by email.
+    Prefer ``user_identity_links`` (the Slack ids identity OAuth writes).
+    Fall back to the static ``SLACK_USER_MAP`` email map. Return ``None``
+    when unmapped — ``answered_by_user_id`` is nullable and has no users
+    FK, so guessing the asker would silently stamp the wrong person.
     """
     if not slack_user_id:
         return None
+
+    linked = await _lookup_identity_link_user_id(
+        slack_user_id, identity_repo=identity_repo, pool=pool
+    )
+    if linked:
+        return linked
+
     try:
         from neura.slack.thread_store import resolve_slack_user
 
@@ -198,6 +325,9 @@ def _build_router(signing_secret: str) -> APIRouter:
                 content={"error": "missing question_id"},
             )
 
+        if _is_open_answer_modal(payload):
+            return await _open_answer_modal(request, payload, question_id)
+
         answer = _extract_answer(payload)
         if not answer:
             logger.warning(
@@ -231,11 +361,16 @@ def _build_router(signing_secret: str) -> APIRouter:
             logger.warning("slack_interactivity.unknown_question_id", question_id=question_id)
             return JSONResponse(status_code=404, content={"error": "unknown question_id"})
 
-        answerer_user_id = await _lookup_neura_user_id_for_slack_user(pool, slack_user_id)
-        # Fall back to the asker when the Slack user is not mapped — keeps
-        # the FK satisfied (``answered_by_user_id`` is NOT NULL).
-        if answerer_user_id is None:
-            answerer_user_id = existing.asker_user_id
+        ctx = getattr(request.app.state, "ctx", None)
+        identity_repo = getattr(ctx, "user_identity_link_repo", None) if ctx else None
+        # Unmapped Slack users stay NULL. The column is nullable and has
+        # no users FK — falling back to asker_user_id would stamp the
+        # wrong person with no constraint to catch it.
+        answerer_user_id = await _lookup_neura_user_id_for_slack_user(
+            pool,
+            slack_user_id,
+            identity_repo=identity_repo,
+        )
 
         try:
             updated = await repo.answer(
@@ -256,7 +391,7 @@ def _build_router(signing_secret: str) -> APIRouter:
             {
                 "answer": updated.answer or answer,
                 "answered_at": (updated.answered_at.isoformat() if updated.answered_at else None),
-                "answered_by": str(updated.answered_by_user_id or answerer_user_id),
+                "answered_by": str(updated.answered_by_user_id or answerer_user_id or ""),
             },
         )
 

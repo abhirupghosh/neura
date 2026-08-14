@@ -53,16 +53,28 @@ from dataclasses import dataclass, field
 HOOKDECK_API = "https://api.hookdeck.com/2025-07-01"
 RAILWAY_API = "https://backboard.railway.com/graphql/v2"
 
-# Only the events preview environments exercise — keeps fan-out billing
-# bounded (every delivered event is billed per connection).
+# Events the app actually handles. GitHub still *sends* whatever the App
+# is subscribed to (those count as Hookdeck requests); these lists stop
+# fan-out to destinations. Drop push / check_run / workflow_run — CI
+# check_run alone was the majority of recent ingress. Keep check_suite
+# on prod only (merge-cleanup). Preview does not need CI or push.
+PROD_GITHUB_EVENTS = [
+    "pull_request",
+    "pull_request_review",
+    "pull_request_review_comment",
+    "issue_comment",
+    "issues",
+    "sub_issues",
+    "check_suite",
+    "installation",
+    "installation_repositories",
+]
 PREVIEW_GITHUB_EVENTS = [
     "pull_request",
-    "push",
     "issue_comment",
     "pull_request_review",
     "pull_request_review_comment",
-    "check_suite",
-    "workflow_run",
+    "issues",
 ]
 
 # Railway preview environments take a couple of minutes to provision.
@@ -106,6 +118,7 @@ class Provider:
     preview_fanout: bool
     source_name_env: str | None = None
     preview_filter: dict | None = None
+    prod_filter: dict | None = None
     verification_env: str | None = None
     auth_type: str | None = None
     auth_extra: dict = field(default_factory=dict)
@@ -147,6 +160,7 @@ PROVIDERS: tuple[Provider, ...] = (
         preview_prefix="gh",
         preview_fanout=True,
         source_name_env="HOOKDECK_SOURCE_NAME",
+        prod_filter={"headers": {"x-github-event": {"$in": PROD_GITHUB_EVENTS}}},
         preview_filter={"headers": {"x-github-event": {"$in": PREVIEW_GITHUB_EVENTS}}},
     ),
     # notion: no native Hookdeck source type exists — generic WEBHOOK source
@@ -466,6 +480,42 @@ def _find_connection(name: str, source_id: str) -> dict | None:
     return models[0] if models else None
 
 
+def _event_filter_rule(header_filter: dict) -> dict:
+    return {"type": "filter", **header_filter}
+
+
+def _prod_rules(provider: Provider) -> list[dict]:
+    rules: list[dict] = []
+    if provider.prod_filter is not None:
+        rules.append(_event_filter_rule(provider.prod_filter))
+    rules.append(PROD_RETRY_RULE)
+    return rules
+
+
+def _preview_rules(provider: Provider) -> list[dict]:
+    rules: list[dict] = []
+    if provider.preview_filter is not None:
+        rules.append(_event_filter_rule(provider.preview_filter))
+    rules.append(PREVIEW_RETRY_RULE)
+    return rules
+
+
+def _rules_equal(left: list[dict] | None, right: list[dict]) -> bool:
+    return json.dumps(left or [], sort_keys=True) == json.dumps(right, sort_keys=True)
+
+
+def _sync_connection_rules(connection: dict, rules: list[dict]) -> bool:
+    """PUT rules when they drifted. Returns True if a write happened."""
+    if _rules_equal(connection.get("rules"), rules):
+        return False
+    _hookdeck(
+        f"/connections/{connection['id']}",
+        method="PUT",
+        payload={"rules": rules},
+    )
+    return True
+
+
 def provision(set_verification: bool = False) -> None:
     """Upsert the standing topology: one source + one prod connection per provider."""
     prod_url = os.environ.get("NEURA_PROD_URL", "https://api.neura.abhirupghosh.com")
@@ -503,8 +553,13 @@ def provision(set_verification: bool = False) -> None:
                 print(f"  {provider.verification_env} not set — edge auth unchanged")
 
         conn_name = provider.prod_connection_name
-        if _find_connection(conn_name, source["id"]) is not None:
-            print(f"  Connection {conn_name} exists")
+        desired = _prod_rules(provider)
+        existing = _find_connection(conn_name, source["id"])
+        if existing is not None:
+            if _sync_connection_rules(existing, desired):
+                print(f"  Updated {conn_name} rules")
+            else:
+                print(f"  Connection {conn_name} exists")
             continue
         destination_url = f"{prod_url}{provider.webhook_path}"
         _hookdeck(
@@ -518,7 +573,7 @@ def provision(set_verification: bool = False) -> None:
                     "type": "HTTP",
                     "config": {"url": destination_url},
                 },
-                "rules": [PROD_RETRY_RULE],
+                "rules": desired,
             },
         )
         print(f"  Created {conn_name} -> {destination_url}")
@@ -540,19 +595,20 @@ def preview_upsert(pr_number: int) -> None:
         name = provider.preview_connection_name(pr_number)
 
         existing = _find_connection(name, source["id"])
+        desired = _preview_rules(provider)
         if existing is not None:
             _hookdeck(
                 f"/destinations/{existing['destination']['id']}",
                 method="PUT",
                 payload={"config": {"url": destination_url}},
             )
-            print(f"Updated {name}: destination -> {destination_url}")
+            if _sync_connection_rules(existing, desired):
+                print(f"Updated {name}: destination -> {destination_url} + rules")
+            else:
+                print(f"Updated {name}: destination -> {destination_url}")
             continue
 
-        rules: list[dict] = []
-        if provider.preview_filter is not None:
-            rules.append({"type": "filter", **provider.preview_filter})
-        rules.append(PREVIEW_RETRY_RULE)
+        rules = desired
         _hookdeck(
             "/connections",
             method="POST",

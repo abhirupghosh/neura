@@ -65,8 +65,8 @@ developer also needs to run the one-time install commands locally.
 The snippet documents two Neura MCPs:
 
 - `/mcp/agent-workbench` — ticket claim, evidence, learnings, ask-user, and
-  organizational knowledge (`ask_company_brain`, `search_company_knowledge`,
-  `query_company_knowledge`, `get_company_page`).
+  organizational knowledge (`ask_neura_agent`, `search_company_knowledge`,
+  `query_neura_context`, `get_neura_page`).
 - `/mcp/design-system` — read + write the canonical design-system Postgres.
 
 A single Neura per-user token covers both. Do not add a separate knowledge
@@ -109,12 +109,12 @@ sessions pick it up automatically.
 
 | Trigger | Call | Why |
 |---|---|---|
-| **SessionStart on a `feat/NEURA-*` branch** | `get_context(repo, pr_number)` | Loads the linked Linear ticket + recent evidence + learnings. |
+| **SessionStart on a GitHub Issue branch** | `get_context(ticket_id)` | Loads the GitHub Issue (`owner/repo#number`) plus recent evidence + learnings. |
 | **Discovered a non-obvious root cause / pattern / gotcha** | `record_learning(kind, title, content, tags, severity)` | Future agents on *any* PR can find it via `search_learnings`. |
 | **Before implementing X** | `search_learnings(query="X", tags_any=[…])` | Cross-PR full-text + tag search. |
-| **Need company context / history** | `query_company_knowledge` or `ask_company_brain` | Retrieval vs synthesis. `get_company_page(slug)` for a full page. |
+| **Need company context / history** | `query_neura_context` or `ask_neura_agent` | Retrieval vs synthesis. `get_neura_page(slug)` for a full page. |
 | **Captured a screenshot, e2e MP4, or log** | `upload_evidence(...)` | Attaches the artifact (25 MB cap, base64 over MCP). |
-| **About to open a PR** | `link(linear_issue_id, repo, pr_number, …)` | Records the ticket↔PR relationship. |
+| **About to open a PR** | `link_ticket(ticket_id, repo, pr_number, …)` | Records the GitHub Issue↔PR relationship (`ticket_id=owner/repo#number`). |
 | **Composing UI** | `neura-design-system` tools (`search_components`, `get_section`, `add_section_component`, …) | Canonical primitives — no SQL, no hand-rolled enums. |
 
 #### Idiomatic rules
@@ -123,8 +123,8 @@ sessions pick it up automatically.
   Treat its `recent_learnings` as the bug journal for this PR.
 - **Record learnings, don't just log them**. `kind` must be one of
   `root_cause / pattern / surprise / gotcha / decision / reference`.
-- **Prefer `query_company_knowledge` for retrieval**; use
-  `ask_company_brain` when the question needs judgment. Do not load a
+- **Prefer `query_neura_context` for retrieval**; use
+  `ask_neura_agent` when the question needs judgment. Do not load a
   separate knowledge MCP.
 - **`upload_evidence` is base64-only and capped at 25 MB**. For e2e
   videos, compress first: `ffmpeg -i in.webm -c:v libx264 -crf 28

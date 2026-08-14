@@ -3,6 +3,7 @@
 import { useReducer, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth/client";
+import { destinationAfterLogin } from "@/lib/auth/safe-next";
 import {
   BrandPaperGarden,
   BrandPaperGardenMobile,
@@ -96,9 +97,13 @@ export default function LoginClient() {
     e.preventDefault();
     dispatchForm({ type: "submit-start" });
 
+    const afterLogin = destinationAfterLogin(
+      window.location.search,
+      window.location.hash,
+    );
     const { error: err } = await authClient.signIn.magicLink({
       email,
-      callbackURL: new URL("/projects", window.location.origin).toString(),
+      callbackURL: new URL(afterLogin, window.location.origin).toString(),
     });
 
     if (err) {
@@ -124,7 +129,9 @@ export default function LoginClient() {
       dispatchForm({ type: "submit-error", message: "Invalid email or password" });
     } else {
       dispatchForm({ type: "submit-success" });
-      router.push("/projects");
+      router.push(
+        destinationAfterLogin(window.location.search, window.location.hash),
+      );
       router.refresh();
     }
   }

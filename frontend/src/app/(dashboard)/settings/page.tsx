@@ -4,6 +4,7 @@ import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { GitHubConnectButton } from "@/components/github/connect-button";
+import { IdentityConnectPanel } from "@/components/settings/identity-connect";
 import {
   GitHubReposList,
   SlackChannelsList,
@@ -103,6 +104,8 @@ export default function SettingsPage() {
   return (
     <div className="space-y-8">
       <h1 className="text-2xl font-bold">Settings</h1>
+
+      <IdentityConnectPanel />
 
       <section className="space-y-4">
         <h2 className="text-lg font-semibold">Slack Integration</h2>

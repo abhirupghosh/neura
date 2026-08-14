@@ -39,7 +39,7 @@ from neura.server.api_evidence import evidence_router
 from neura.server.api_files import file_router
 from neura.server.api_github import github_project_router, github_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
-from neura.server.api_identities import identities_router
+from neura.server.api_identities import identities_public_router, identities_router
 from neura.server.api_me import register_api_me
 from neura.server.api_notion import notion_router
 from neura.server.api_projects import project_router
@@ -241,6 +241,7 @@ def create_app() -> FastAPI:
     # User identity links (project 014, Phase 4a — NEURA-615). Bearer-auth
     # surface that backs the Notion identity-link UI; the fan-out
     # resolver landing in Phase 4b consumes the rows this writes.
+    application.include_router(identities_public_router)
     application.include_router(identities_router)
     application.include_router(github_project_router)
     application.include_router(github_router)
@@ -275,17 +276,18 @@ def create_app() -> FastAPI:
     # registration helper resolves fan-out dependencies
     # (``slack_client``, ``user_identity_link_repo``) off the ctx.
     # The fan-out path now reads ``app.state.ctx`` lazily on every
-    # call (see :func:`neura.agent_orchestrator.orchestrator_mcp._get_fanout_deps`),
+    # call (see :func:`neura.agent_orchestrator.fanout._get_fanout_deps`),
     # but doing the registration AFTER the ctx is attached is the
     # belt-and-suspenders defense: it makes the dependency direction
     # explicit and prevents the "ctx is None at snapshot time → silent
     # null deps for the life of the process" footgun from coming back
     # if anyone ever switches the resolution back to eager.
 
-    # Consolidated agent-workbench MCP. Legacy mounts
+    # Consolidated agent-workbench MCP. Legacy servers
     # (/mcp/pr-evidence, /mcp/agent-memory, /mcp/agent-orchestrator)
-    # are unmounted; register_* helpers remain for tests and a later
-    # dead-code cleanup. See docs/decisions/0021-agent-workbench-mcp-consolidation.md.
+    # are deleted; Slack/GitHub fan-out lives in
+    # neura.agent_orchestrator.fanout. See
+    # docs/decisions/0021-agent-workbench-mcp-consolidation.md.
     register_agent_workbench_mcp(application)
 
     # To-do MCP server — owner-scoped commitment write surface (project

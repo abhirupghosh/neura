@@ -207,13 +207,22 @@ async function handler(
   if (req.method === "POST" && TRAILING_SLASH_POSTS.has(backendPath)) {
     backendPath = `${backendPath}/`;
   }
-  const isOAuthProxy =
+  const isLegacyOAuthProxy =
     path.length >= 3 &&
     ((path[0] === "linear" && path[1] === "oauth") ||
       (path[0] === "github" && path[1] === "oauth"));
-  // OAuth callback routes return redirects that must reach the browser, and
-  // are the sole path allowed through without a session — see the module
-  // header for why.
+  const isIdentityOAuthProxy =
+    path[0] === "identities" &&
+    (path[1] === "github" || path[1] === "slack") &&
+    (path[2] === "begin" || path[2] === "launch" || path[2] === "callback");
+  const isOAuthProxy = isLegacyOAuthProxy || isIdentityOAuthProxy;
+  // Provider 302s must reach the browser. Follow-mode swallows them in Node.
+  const isOAuthRedirectHop =
+    isOAuthProxy &&
+    (path[path.length - 1] === "callback" ||
+      path[path.length - 1] === "begin" ||
+      path[path.length - 1] === "launch");
+  // Only provider→us callbacks are anonymous. begin needs a session.
   const isOAuthCallback = isOAuthProxy && path[path.length - 1] === "callback";
   const backendBaseUrl = isOAuthProxy ? OAUTH_BACKEND_URL : BACKEND_URL;
   const proxyBackendRoute = isOAuthProxy
@@ -309,12 +318,12 @@ async function handler(
       headers,
       body,
       cache: "no-store",
-      redirect: isOAuthCallback ? "manual" : "follow",
+      redirect: isOAuthRedirectHop ? "manual" : "follow",
     });
 
-    // Pass backend redirects through to the browser (OAuth callbacks only).
+    // Pass backend redirects through to the browser (OAuth hops).
     // Validate the Location origin to prevent open redirects.
-    if (isOAuthCallback && backendRes.status >= 300 && backendRes.status < 400) {
+    if (isOAuthRedirectHop && backendRes.status >= 300 && backendRes.status < 400) {
       const location = backendRes.headers.get("location");
       const appUrl = process.env.NEXT_PUBLIC_APP_URL;
       if (!appUrl) {
@@ -323,7 +332,12 @@ async function handler(
           { status: 500 }
         );
       }
-      const allowedOrigins = [appUrl];
+      const allowedOrigins = [
+        appUrl,
+        "https://github.com",
+        "https://slack.com",
+        "https://api.neura.abhirupghosh.com",
+      ];
       let parsedOrigin: string | null = null;
       try {
         parsedOrigin = new URL(location ?? "").origin;

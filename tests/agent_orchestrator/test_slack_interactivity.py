@@ -13,7 +13,10 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import asyncpg
 import pytest
@@ -21,7 +24,7 @@ import pytest_asyncio
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from neura.agent_orchestrator import pool as agent_workbench_pool
+from neura.agent_orchestrator import pool as orch_pool
 from neura.agent_orchestrator import question_waiter
 from neura.server.slack_interactivity import (
     SLACK_INTERACTIVITY_PATH,
@@ -76,19 +79,58 @@ def _make_modal_payload(*, question_id: str, answer: str = "modal-answer") -> di
     }
 
 
+def _make_reply_payload(*, question_id: str, trigger_id: str | None = "trig.1") -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "type": "block_actions",
+        "user": {"id": "U_REPLIER"},
+        "actions": [
+            {
+                "type": "button",
+                "action_id": "open_answer_modal",
+                "block_id": f"question:{question_id}",
+                "value": question_id,
+                "text": {"type": "plain_text", "text": "Reply"},
+            }
+        ],
+    }
+    if trigger_id is not None:
+        payload["trigger_id"] = trigger_id
+    return payload
+
+
+async def _post_signed(client: AsyncClient, payload: dict[str, Any]) -> Any:
+    body = "payload=" + json.dumps(payload)
+    ts = str(int(time.time()))
+    return await client.post(
+        SLACK_INTERACTIVITY_PATH,
+        content=body,
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "X-Slack-Request-Timestamp": ts,
+            "X-Slack-Signature": _sign(_SIGNING_SECRET, body=body, timestamp=ts),
+        },
+    )
+
+
+async def _question_answer_state(pg_pool: asyncpg.Pool, question_id: str) -> asyncpg.Record:
+    async with pg_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT answer, answered_at, answered_by_user_id "
+            "FROM agent_orchestrator.ticket_question "
+            "WHERE question_id = $1::uuid",
+            question_id,
+        )
+    assert row is not None
+    return row
+
+
 @pytest_asyncio.fixture()
 async def app_client(
     monkeypatch: pytest.MonkeyPatch, pg_pool: asyncpg.Pool
 ) -> AsyncIterator[AsyncClient]:
     """Build a FastAPI app with the interactivity endpoint mounted."""
-    monkeypatch.setattr(agent_workbench_pool, "_pool", pg_pool)
-
-    async def _fake_get_pool() -> asyncpg.Pool:
-        return pg_pool
-
-    from neura.server import slack_interactivity as si
-
-    monkeypatch.setattr(si, "get_pool", _fake_get_pool)
+    # Patch the production import — ask_user/wait_for_answer use this pool.
+    monkeypatch.setattr(orch_pool, "_pool", pg_pool)
     question_waiter._reset_for_tests()
 
     app = FastAPI()
@@ -214,3 +256,125 @@ class TestRegistrationGate:
         # No route should have been added.
         paths = {route.path for route in app.routes}
         assert SLACK_INTERACTIVITY_PATH not in paths
+
+
+class TestReplyModal:
+    async def test_reply_skips_update_and_opens_view(
+        self, monkeypatch: pytest.MonkeyPatch, pg_pool: asyncpg.Pool
+    ) -> None:
+        monkeypatch.setattr(orch_pool, "_pool", pg_pool)
+        question_waiter._reset_for_tests()
+        opened = AsyncMock(return_value={"ok": True})
+        app = FastAPI()
+        app.state.ctx = SimpleNamespace(
+            slack_client=SimpleNamespace(open_view=opened),
+            user_identity_link_repo=None,
+        )
+        register_slack_interactivity(app, _SIGNING_SECRET)
+        qid = await _seed_question(pg_pool, ticket_id="NEU-SLACK-REPLY-1")
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await _post_signed(client, _make_reply_payload(question_id=qid))
+        assert resp.status_code == 200
+        opened.assert_awaited_once()
+        trigger, view = opened.await_args.args
+        assert trigger == "trig.1"
+        assert qid in view["private_metadata"]
+        row = await _question_answer_state(pg_pool, qid)
+        assert row["answer"] is None
+        assert row["answered_at"] is None
+        assert question_waiter.get_pending_answer(qid) is None
+        question_waiter._reset_for_tests()
+
+    async def test_reply_surfaces_views_open_failure(
+        self, monkeypatch: pytest.MonkeyPatch, pg_pool: asyncpg.Pool
+    ) -> None:
+        monkeypatch.setattr(orch_pool, "_pool", pg_pool)
+        question_waiter._reset_for_tests()
+        opened = AsyncMock(return_value=None)
+        app = FastAPI()
+        app.state.ctx = SimpleNamespace(
+            slack_client=SimpleNamespace(open_view=opened),
+            user_identity_link_repo=None,
+        )
+        register_slack_interactivity(app, _SIGNING_SECRET)
+        qid = await _seed_question(pg_pool, ticket_id="NEU-SLACK-REPLY-2")
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await _post_signed(client, _make_reply_payload(question_id=qid))
+        assert resp.status_code == 502
+        assert resp.json()["error"] == "could not open answer modal"
+        opened.assert_awaited_once()
+        row = await _question_answer_state(pg_pool, qid)
+        assert row["answer"] is None
+        assert row["answered_at"] is None
+        assert question_waiter.get_pending_answer(qid) is None
+        question_waiter._reset_for_tests()
+
+    async def test_reply_missing_trigger_id_does_not_update(
+        self, monkeypatch: pytest.MonkeyPatch, pg_pool: asyncpg.Pool
+    ) -> None:
+        monkeypatch.setattr(orch_pool, "_pool", pg_pool)
+        question_waiter._reset_for_tests()
+        opened = AsyncMock(return_value={"ok": True})
+        app = FastAPI()
+        app.state.ctx = SimpleNamespace(
+            slack_client=SimpleNamespace(open_view=opened),
+            user_identity_link_repo=None,
+        )
+        register_slack_interactivity(app, _SIGNING_SECRET)
+        qid = await _seed_question(pg_pool, ticket_id="NEU-SLACK-REPLY-3")
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await _post_signed(client, _make_reply_payload(question_id=qid, trigger_id=None))
+        assert resp.status_code == 400
+        assert resp.json()["error"] == "missing trigger_id"
+        opened.assert_not_awaited()
+        row = await _question_answer_state(pg_pool, qid)
+        assert row["answer"] is None
+        question_waiter._reset_for_tests()
+
+
+class TestAnswererResolution:
+    async def test_identity_link_stamps_answerer_not_asker(
+        self, monkeypatch: pytest.MonkeyPatch, pg_pool: asyncpg.Pool
+    ) -> None:
+        monkeypatch.setattr(orch_pool, "_pool", pg_pool)
+        question_waiter._reset_for_tests()
+        answerer = str(uuid.uuid4())
+
+        class _Identity:
+            async def lookup_by_external(
+                self, provider: str, external_id: str
+            ) -> dict[str, Any] | None:
+                if provider == "slack" and external_id == "U_TESTBOT":
+                    return {"user_id": answerer, "verified_at": datetime.now(UTC)}
+                return None
+
+        app = FastAPI()
+        app.state.ctx = SimpleNamespace(
+            slack_client=None,
+            user_identity_link_repo=_Identity(),
+        )
+        register_slack_interactivity(app, _SIGNING_SECRET)
+        qid = await _seed_question(pg_pool, ticket_id="NEU-SLACK-ANS-1")
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await _post_signed(client, _make_button_payload(question_id=qid, answer="yes"))
+        assert resp.status_code == 200
+        row = await _question_answer_state(pg_pool, qid)
+        assert row["answer"] == "yes"
+        assert str(row["answered_by_user_id"]) == answerer
+        assert str(row["answered_by_user_id"]) != _USER
+        question_waiter._reset_for_tests()
+
+    async def test_unmapped_slack_user_leaves_answerer_null(
+        self, app_client: AsyncClient, pg_pool: asyncpg.Pool
+    ) -> None:
+        qid = await _seed_question(pg_pool, ticket_id="NEU-SLACK-ANS-2")
+        resp = await _post_signed(app_client, _make_button_payload(question_id=qid, answer="yes"))
+        assert resp.status_code == 200
+        row = await _question_answer_state(pg_pool, qid)
+        assert row["answer"] == "yes"
+        assert row["answered_by_user_id"] is None
+        assert str(row["answered_by_user_id"] or "") != _USER

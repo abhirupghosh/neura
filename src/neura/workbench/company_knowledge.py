@@ -2,7 +2,7 @@
 
 Talks to two backends behind provider-neutral names:
 
-- company agent (chat-completions HTTP) for ``ask_company_brain``
+- company agent (chat-completions HTTP) for ``ask_neura_agent``
 - knowledge store (HTTP MCP ``search`` / ``query`` / ``get_page``)
 
 Never name the backing processes in this module. The product copy-guard
@@ -82,8 +82,8 @@ def _loop_blocked_error() -> MCPToolError:
         code="loop_blocked",
         message=(
             "This caller is the organizational knowledge agent. "
-            "Use search_company_knowledge, query_company_knowledge, "
-            "or get_company_page instead of ask_company_brain."
+            "Use search_company_knowledge, query_neura_context, "
+            "or get_neura_page instead of ask_neura_agent."
         ),
     )
 

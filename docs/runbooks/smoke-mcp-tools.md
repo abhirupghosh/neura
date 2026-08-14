@@ -14,7 +14,7 @@ last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-21'
 review_cadence: 90d
 human_summary: Runbook for post-deploy smoke testing of Neura's three hosted MCP servers (design-system, pr-evidence, agent-memory) — readiness probes, scripts/smoke-mcp-tools.py, and per-server failure flavors.
-machine_summary: Smoke MCP tools runbook covering /mcp/design-system /ready /mcp/pr-evidence /ready /mcp/agent-memory /ready bearer-auth health probes, scripts/smoke-mcp-tools.py for exhaustive design-system repo SELECT probe, --refresh materialized-view refresh, R2 + Postgres dependency interpretation, and dual-shared-token + per-user-token distinction.
+machine_summary: Smoke MCP tools runbook covering /mcp/agent-workbench /ready /mcp/todo /ready /mcp/docs /ready bearer-auth health probes, scripts/smoke-mcp-tools.py, R2 + Postgres dependency interpretation, and dual-shared-token + per-user-token distinction.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -74,9 +74,9 @@ or migration:
 
 | Server | Endpoint | Backing store | Purpose |
 |---|---|---|---|
-| design-system | `POST /mcp/design-system` | design-system Postgres | 62 tools — read/write components, sections, tokens |
-| pr-evidence | `POST /mcp/pr-evidence` | Cloudflare R2 + Postgres | 7 tools — upload PR evidence, manage links |
-| agent-memory | `POST /mcp/agent-memory` | Postgres | 6 tools — record/search agent learnings |
+| agent-workbench | `POST /mcp/agent-workbench` | Postgres + R2 | 17 tools — claim, evidence, learnings, ask-user, knowledge |
+| todo | `POST /mcp/todo` | main app Postgres | 5 owner-scoped to-do tools |
+| docs | `POST /mcp/docs` | main app Postgres + object storage | 5 hosted-document tools |
 
 Each server has a `/ready` health endpoint (bearer-auth via shared
 `API_AUTH_TOKEN`) and the design-system server has a dedicated

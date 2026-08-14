@@ -85,13 +85,13 @@ Use this runbook when provisioning or repairing the object-storage side of Agent
 
 - `src/neura/agent_workbench/storage.py` builds R2 keys, decodes base64, enforces upload caps, and calls S3.
 - `src/neura/storage/s3.py` uses `aioboto3` with S3v4 path-style addressing.
-- `src/neura/agent_workbench/evidence_mcp.py` calls storage from `upload_evidence` and `get_evidence`.
+- `src/neura/workbench/workbench_mcp.py` calls storage from `upload_evidence` and `get_evidence`.
 - `src/neura/agent_workbench/pool.py` reads the Postgres DSN independently from R2 settings.
 
 ## Severity
 
 * **SEV-3** — R2 readiness reports `degraded` but the rest of Neura functions; agents can't upload evidence. Diagnose and restore within 24h.
-* **SEV-2** — both `/mcp/pr-evidence` and `/mcp/agent-memory` returning `degraded` (likely a Postgres-side issue, not R2). Route to [`smoke-mcp-tools`](smoke-mcp-tools.md).
+* **SEV-2** — `/mcp/agent-workbench/ready` returning `degraded` (likely a Postgres-side issue, not R2). Route to [`smoke-mcp-tools`](smoke-mcp-tools.md).
 * **SEV-1** — R2 credentials leaked. Route to [`secret-rotation`](secret-rotation.md) "emergency" flavor first; only return here once new credentials are seated in Infisical.
 
 ## Prerequisites
@@ -215,10 +215,7 @@ The Agent Workbench MCP servers run in the API service, so `neura-api` is the re
 Readiness is bearer-authenticated. With the shared token loaded:
 
 ```bash
-curl -fsS https://api.neura.abhirupghosh.com/mcp/pr-evidence/ready \
-  -H "Authorization: Bearer $API_AUTH_TOKEN" | jq .
-
-curl -fsS https://api.neura.abhirupghosh.com/mcp/agent-memory/ready \
+curl -fsS https://api.neura.abhirupghosh.com/mcp/agent-workbench/ready \
   -H "Authorization: Bearer $API_AUTH_TOKEN" | jq .
 ```
 
@@ -245,10 +242,10 @@ If `status` is `degraded`, inspect `checks.db_pool.error`. The most common cause
 
 Use a per-user token, not the shared service token. Write tools intentionally reject shared-token writes.
 
-1. Call `record_learning` against `/mcp/agent-memory` with a test tag such as `ops:smoke`.
-2. Call `upload_evidence` against `/mcp/pr-evidence` with a small base64 text file and `public=false`.
+1. Call `record_learning` against `/mcp/agent-workbench` with a test tag such as `ops:smoke`.
+2. Call `upload_evidence` against `/mcp/agent-workbench` with a small base64 text file and `public=false`.
 3. Call `get_evidence` and confirm it returns a presigned URL.
-4. Delete the evidence row with `delete_evidence`.
+4. Delete the evidence row via `uv run neura workbench delete-evidence`.
 
 Do not upload production secrets, raw tokens, or customer data as evidence.
 
@@ -258,7 +255,7 @@ For a bad R2 credential rollout:
 
 1. Revert the R2 values in Infisical `prod`.
 2. Sync `neura-api` using the native integration or `scripts/sync-secrets-to-railway.sh --service=neura-api`.
-3. Recheck `/mcp/pr-evidence/ready`.
+3. Recheck `/mcp/agent-workbench/ready`.
 
 For a broken database migration:
 

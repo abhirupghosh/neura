@@ -1,4 +1,4 @@
-"""``/mcp/docs`` — FastMCP server for hosting documents tied to a repo/project.
+"""``/mcp/docs`` — MCPServer for hosting documents tied to a repo/project.
 
 The agent-native half of the hosted-documents feature: anything a user can do
 in the dashboard (upload a markdown/HTML doc, name it, tie it to a repo, get a
@@ -45,7 +45,7 @@ from typing import Annotated, Any
 
 import structlog
 from fastapi import FastAPI, Request
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from pydantic import Field
 from starlette.responses import JSONResponse, Response
 
@@ -58,6 +58,7 @@ from neura.documents.service import (
 )
 from neura.server.dependencies import ROLE_RANK
 from neura.server.mcp_auth import (
+    MCP_MAX_REQUEST_BODY_SIZE,
     BearerAuthASGIMiddleware,
     MCPToolError,
     authorize_write_or_raise,
@@ -224,28 +225,15 @@ def _doc_dump(ctx: Any, row: dict[str, Any]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# FastMCP build + tool registration
+# MCPServer build + tool registration
 # ---------------------------------------------------------------------------
 
 
-def _build_mcp() -> FastMCP:
-    from mcp.server.transport_security import TransportSecuritySettings
-
-    from neura.agent_workbench.config import get_agent_workbench_settings
-
-    allowed_hosts = list(get_agent_workbench_settings().mcp_allowed_hosts)
-    transport_security = TransportSecuritySettings(
-        enable_dns_rebinding_protection=True,
-        allowed_hosts=allowed_hosts,
-    )
-
-    mcp = FastMCP(
+def _build_mcp() -> MCPServer:
+    mcp = MCPServer(
         name="neura-docs",
+        version="0.1.0",
         instructions=_INSTRUCTIONS,
-        streamable_http_path="/",
-        stateless_http=True,
-        json_response=True,
-        transport_security=transport_security,
     )
 
     @mcp.tool(
@@ -453,10 +441,18 @@ _INSTRUCTIONS = (
 )
 
 
-def register_docs_mcp(app: FastAPI) -> FastMCP:
+def register_docs_mcp(app: FastAPI) -> MCPServer:
     """Wire the docs MCP server onto ``app`` at ``/mcp/docs`` (mirrors todo_mcp)."""
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    from neura.agent_workbench.config import get_agent_workbench_settings
+
     mcp = _build_mcp()
     tool_count = len(mcp._tool_manager.list_tools())  # type: ignore[attr-defined]
+    transport_security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=list(get_agent_workbench_settings().mcp_allowed_hosts),
+    )
 
     @app.get(f"{_MOUNT_PATH}/health", include_in_schema=False)
     async def docs_mcp_health(request: Request) -> Response:
@@ -475,7 +471,13 @@ def register_docs_mcp(app: FastAPI) -> FastMCP:
         snapshot = await _build_health_snapshot(request, tool_count)
         return JSONResponse(snapshot, status_code=200 if snapshot["status"] == "healthy" else 503)
 
-    mcp_app = mcp.streamable_http_app()
+    mcp_app = mcp.streamable_http_app(
+        streamable_http_path="/",
+        stateless_http=True,
+        json_response=True,
+        max_request_body_size=MCP_MAX_REQUEST_BODY_SIZE,
+        transport_security=transport_security,
+    )
     guarded = BearerAuthASGIMiddleware(
         mcp_app, log_event=_LOG_EVENT, realm=_AUTH_REALM, log=_module_logger
     )

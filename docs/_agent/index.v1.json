@@ -7952,7 +7952,7 @@
       "chunk_hashes": [
         "396748541ff6ff74c5a443e9fa01d3c64532f29b2c58a84d3734af55c6d1ba86"
       ],
-      "content_hash": "10d7febfac7b3cdd4be56a71e6c736dff9a06206da677fdeb5882356b3f8b486",
+      "content_hash": "52350147d62cd88fcb8f39daae68a8e10ec3357cb2b1b03a6d15d0db4a9fb6bb",
       "disclosure_group": "reference",
       "doc_id": "integrations.neura-mcp-claude-md-snippet",
       "doc_kind": "encyclopedia_concept",
@@ -7960,7 +7960,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Drop in CLAUDE.md snippet \u2014 Neura MCPs for any repo Copy the section below into the CLAUDE.md of any Neura repo (or any repo where you want Claude Code to use Neura's MCP surface). Each developer also needs to run the one time install commands locally. The snippet documents two Neura MCPs: /mcp/agent workbench \u2014 ticket claim, evidence, learnings, ask user, and organizational knowledge (ask company brain, search co",
+      "excerpt": "Drop in CLAUDE.md snippet \u2014 Neura MCPs for any repo Copy the section below into the CLAUDE.md of any Neura repo (or any repo where you want Claude Code to use Neura's MCP surface). Each developer also needs to run the one time install commands locally. The snippet documents two Neura MCPs: /mcp/agent workbench \u2014 ticket claim, evidence, learnings, ask user, and organizational knowledge (ask platform agent, search c",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Drop-in CLAUDE.md snippet that wires up Neura's hosted MCP servers (design-system, pr-evidence, agent-memory) in any Neura repo.",
@@ -11007,9 +11007,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/reference.mcp.hosted-agent-memory.jsonl",
       "chunk_hashes": [
-        "08ebec9e9069c72f93c8004c5b2b2d35803372c64f7786c1235de7514e924c23"
+        "f4634547ed02433c718255aa3339754212976205377773c618da3ebd81028d47"
       ],
-      "content_hash": "30ddd5e52f30f11bb21b529aabb064594efb87a2d97373d12d7cd1412e26233f",
+      "content_hash": "91a6d49ddb208f8a4b490ff8e4300b58ac19f6d770328d3952d6536e5ce8b502",
       "disclosure_group": "reference",
       "doc_id": "reference.mcp.hosted-agent-memory",
       "doc_kind": "api_reference",
@@ -11017,7 +11017,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Hosted MCP \u2014 Agent Memory Companion HTML: FastMCP server mounted at POST /mcp/agent memory (Streamable HTTP). Agents record and search structured learnings keyed by (repo, pr number, agent id). 6 tools. Postgres tsvector full text search ranked by ts rank cd. Endpoint Field Value Path POST /mcp/agent memory Setup page https://api.neura.abhirupghosh.com/mcp/agent memory/setup Transport Streamable HTTP (FastMCP) Source [src",
+      "excerpt": "Hosted MCP \u2014 Agent Memory Deleted. Production no longer serves /mcp/agent memory. Point clients at . This page is historical. Companion HTML: FastMCP server mounted at POST /mcp/agent memory (Streamable HTTP). Agents record and search structured learnings keyed by (repo, pr number, agent id). 6 tools. Postgres tsvector full text search ranked by ts rank cd. Endpoint Field Value Path POST /mcp/agent memory Setup page ",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "FastMCP server mounted at /mcp/agent-memory (Streamable HTTP); 6 tools (record, search, list_for_pr, get, delete, tag); Postgres tsvector full-text search; per-user bearer for writes.",
@@ -11130,9 +11130,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/reference.mcp.hosted-pr-evidence.jsonl",
       "chunk_hashes": [
-        "b898594c78558db4bcf0413fdcb56b22c8566c55052e74f17606833534a5146b"
+        "761a1d75af3e41f4cd92f596f4646f3ca016255a1722d27ef8693baa06a5d6f5"
       ],
-      "content_hash": "81325cb50e72855603e9595217abb71bfbae0e9e5b9fb240bd246c217258edaf",
+      "content_hash": "f4a5ecda6c75180983bd02749ff507e92014fce37b8a51e9ce0ee771728116aa",
       "disclosure_group": "reference",
       "doc_id": "reference.mcp.hosted-pr-evidence",
       "doc_kind": "api_reference",
@@ -11140,7 +11140,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Hosted MCP \u2014 PR Evidence Companion HTML: FastMCP server mounted at POST /mcp/pr evidence (Streamable HTTP). Agents attach a Linear ticket to a (repo, pr number) pair and upload evidence (screenshots, e2e videos, logs, JSON) to Cloudflare R2 via base64 (25 MB decoded cap). 7 tools. Endpoint Field Value Path POST /mcp/pr evidence Setup page https://api.neura.abhirupghosh.com/mcp/pr evidence/setup Transport Streamable HTTP (",
+      "excerpt": "Hosted MCP \u2014 PR Evidence Deleted. Production no longer serves /mcp/pr evidence. Point clients at . This page is historical. Companion HTML: FastMCP server mounted at POST /mcp/pr evidence (Streamable HTTP). Agents attach a Linear ticket to a (repo, pr number) pair and upload evidence (screenshots, e2e videos, logs, JSON) to Cloudflare R2 via base64 (25 MB decoded cap). 7 tools. Endpoint Field Value Path POST /mcp/pr ",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "FastMCP server mounted at /mcp/pr-evidence (Streamable HTTP); 7 tools (link, unlink, get_pr_context, upload, list, get, delete); R2-backed evidence storage; per-user bearer for writes.",
@@ -11983,7 +11983,7 @@
       "chunk_hashes": [
         "a6db6b3e7fd2af8a4ab428ec856e6f4ceba62bd6445fae1673d602dd177507d1"
       ],
-      "content_hash": "a387d002c8ab2e237c1ed09d15e1b830f25c1b16cfc7e7a4bd04593c72bdf49f",
+      "content_hash": "d214406c6947e2307de6766653f222079d4b14d52c6040e2780033205842d004",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.agent-workbench-r2-setup",
       "doc_kind": "runbook",
@@ -11991,7 +11991,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Agent Workbench R2 + Infisical Setup Scope Use this runbook when provisioning or repairing the object storage side of Agent Workbench. The code path is: src/neura/agent workbench/storage.py builds R2 keys, decodes base64, enforces upload caps, and calls S3. src/neura/storage/s3.py uses aioboto3 with S3v4 path style addressing. src/neura/agent workbench/evidence mcp.py calls storage from upload evidence and get eviden",
+      "excerpt": "Agent Workbench R2 + Infisical Setup Scope Use this runbook when provisioning or repairing the object storage side of Agent Workbench. The code path is: src/neura/agent workbench/storage.py builds R2 keys, decodes base64, enforces upload caps, and calls S3. src/neura/storage/s3.py uses aioboto3 with S3v4 path style addressing. src/neura/workbench/workbench mcp.py calls storage from upload evidence and get evidence. s",
       "last_reviewed_at": "2026-05-20",
       "last_updated": "2026-05-23",
       "machine_summary": "Agent Workbench R2 setup runbook covering R2 bucket provisioning, scoped Cloudflare credentials, Infisical prod secrets, agent_workbench database settings, MCP readiness probes, and rollback.",
@@ -12960,7 +12960,7 @@
       "chunk_hashes": [
         "0031df907e7f55a076b821a10b515f32872ee8aeaa255028e3988920ca73d101"
       ],
-      "content_hash": "a1c4b3438e603052db16f1c83a02c1099dfe6d359ce89c0c774cd836d25d8db4",
+      "content_hash": "536ebe0aefb76ffbff9bd03b0ea5ab35ba7d5cb1ea5e0db5a4cc0eb209426649",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.secret-rotation",
       "doc_kind": "runbook",
@@ -13079,9 +13079,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/runbooks.smoke-mcp-tools.jsonl",
       "chunk_hashes": [
-        "6149e70dbe36ca3ae00da3686f195b2136a855131d58a74db67904fe4b397bcd"
+        "92b4850db807c2c18dfe4c01b0eb56d03c0c2f7ae2fa93a0fdd7bffcab255ef8"
       ],
-      "content_hash": "5a7d55490ddb56d61aee86ad71f28f6d959ff7d97fe9fa1b7f97da3f5d40c98a",
+      "content_hash": "67729838536e743808bb568d86aee49e2d433e5aece3e458da26c84489d5b219",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.smoke-mcp-tools",
       "doc_kind": "runbook",
@@ -13089,10 +13089,10 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Runbook \u2014 Smoke MCP Tools Companion HTML: Scope Covers smoke testing Neura's three hosted MCP servers after a deploy or migration: Server Endpoint Backing store Purpose design system POST /mcp/design system design system Postgres 62 tools \u2014 read/write components, sections, tokens pr evidence POST /mcp/pr evidence Cloudflare R2 + Postgres 7 tools \u2014 upload PR evidence, manage links agent memory POST /mcp/agent memory P",
+      "excerpt": "Runbook \u2014 Smoke MCP Tools Companion HTML: Scope Covers smoke testing Neura's three hosted MCP servers after a deploy or migration: Server Endpoint Backing store Purpose agent workbench POST /mcp/agent workbench Postgres + R2 17 tools \u2014 claim, evidence, learnings, ask user, knowledge todo POST /mcp/todo main app Postgres 5 owner scoped to do tools docs POST /mcp/docs main app Postgres + object storage 5 hosted documen",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
-      "machine_summary": "Smoke MCP tools runbook covering /mcp/design-system /ready /mcp/pr-evidence /ready /mcp/agent-memory /ready bearer-auth health probes, scripts/smoke-mcp-tools.py for exhaustive design-system repo SELECT probe, --refresh materialized-view refresh, R2 + Postgres dependency interpretation, and dual-shared-token + per-user-token distinction.",
+      "machine_summary": "Smoke MCP tools runbook covering /mcp/agent-workbench /ready /mcp/todo /ready /mcp/docs /ready bearer-auth health probes, scripts/smoke-mcp-tools.py, R2 + Postgres dependency interpretation, and dual-shared-token + per-user-token distinction.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],

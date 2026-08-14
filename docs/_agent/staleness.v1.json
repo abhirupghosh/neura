@@ -2058,7 +2058,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "10d7febfac7b3cdd4be56a71e6c736dff9a06206da677fdeb5882356b3f8b486",
+      "content_hash": "52350147d62cd88fcb8f39daae68a8e10ec3357cb2b1b03a6d15d0db4a9fb6bb",
       "doc_id": "integrations.neura-mcp-claude-md-snippet",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2855,7 +2855,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "30ddd5e52f30f11bb21b529aabb064594efb87a2d97373d12d7cd1412e26233f",
+      "content_hash": "91a6d49ddb208f8a4b490ff8e4300b58ac19f6d770328d3952d6536e5ce8b502",
       "doc_id": "reference.mcp.hosted-agent-memory",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2885,7 +2885,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "81325cb50e72855603e9595217abb71bfbae0e9e5b9fb240bd246c217258edaf",
+      "content_hash": "f4a5ecda6c75180983bd02749ff507e92014fce37b8a51e9ce0ee771728116aa",
       "doc_id": "reference.mcp.hosted-pr-evidence",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3135,7 +3135,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "a387d002c8ab2e237c1ed09d15e1b830f25c1b16cfc7e7a4bd04593c72bdf49f",
+      "content_hash": "d214406c6947e2307de6766653f222079d4b14d52c6040e2780033205842d004",
       "doc_id": "runbooks.agent-workbench-r2-setup",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3382,7 +3382,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "a1c4b3438e603052db16f1c83a02c1099dfe6d359ce89c0c774cd836d25d8db4",
+      "content_hash": "536ebe0aefb76ffbff9bd03b0ea5ab35ba7d5cb1ea5e0db5a4cc0eb209426649",
       "doc_id": "runbooks.secret-rotation",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3412,7 +3412,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "5a7d55490ddb56d61aee86ad71f28f6d959ff7d97fe9fa1b7f97da3f5d40c98a",
+      "content_hash": "67729838536e743808bb568d86aee49e2d433e5aece3e458da26c84489d5b219",
       "doc_id": "runbooks.smoke-mcp-tools",
       "embedding_coverage": {
         "expected_chunks": 1,

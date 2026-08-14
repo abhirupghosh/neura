@@ -106,6 +106,18 @@ class SlackClient:
         user_id = user.get("id")
         return str(user_id) if user_id else None
 
+    async def open_view(self, trigger_id: str, view: dict[str, Any]) -> dict[str, Any] | None:
+        """Open a Slack modal from an interactivity ``trigger_id``."""
+        try:
+            response = await self._client.views_open(trigger_id=trigger_id, view=view)
+        except SlackApiError as exc:
+            logger.warning(
+                "slack.views_open_failed",
+                error=exc.response.get("error") if exc.response is not None else None,
+            )
+            return None
+        return response.data  # type: ignore[return-value]
+
     async def open_dm(self, user_id: str) -> str | None:
         """Open or reuse a DM channel for a Slack user."""
         try:

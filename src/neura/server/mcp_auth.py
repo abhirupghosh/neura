@@ -59,6 +59,11 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 logger = structlog.get_logger(__name__)
 
+# mcp 2.0 Streamable HTTP defaults to 4 MiB and 413s before any tool
+# runs. Workbench ``upload_evidence`` advertises 25 MB decoded (base64
+# + JSON-RPC is larger); docs uploads are 5 MB. 50 MiB covers both.
+MCP_MAX_REQUEST_BODY_SIZE = 50 * 1024 * 1024
+
 
 def _resolve_logger(log: Any = None) -> Any:
     """Return the supplied logger, or fall back to the module default.

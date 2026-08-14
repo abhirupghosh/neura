@@ -10,10 +10,10 @@ audiences:
 
 # Neura Agent-Orchestrator MCP — Client Setup
 
-> **Unmounted.** `/mcp/agent-orchestrator` is no longer mounted. Use
+> **Deleted.** `/mcp/agent-orchestrator` is no longer served. Use
 > [`/mcp/agent-workbench`](https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup)
-> (`src/neura/workbench/docs/agent_workbench_setup.md`). This guide is
-> kept for the `register_agent_orchestrator_mcp` helper and tests.
+> (`src/neura/workbench/docs/agent_workbench_setup.md`). Fan-out lives in
+> `neura.agent_orchestrator.fanout`. This guide is historical.
 
 > **Read sections 1–3 (~3 KB) and you can ship the common case.** The
 > tool quick-reference at the bottom is reference, not required reading.

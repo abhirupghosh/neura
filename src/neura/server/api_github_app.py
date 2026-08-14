@@ -314,7 +314,7 @@ async def create_app_manifest(
             "issue_comment",
             "issues",
             "sub_issues",
-            "push",
+            "check_suite",
         ],
         "public": True,
     }
