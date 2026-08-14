@@ -73,6 +73,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 from neura.db.repositories.todo_repo import TodoRepository
 from neura.server.mcp_auth import (
+    MCP_MAX_REQUEST_BODY_SIZE,
     BearerAuthASGIMiddleware,
     MCPToolError,
     authorize_write_or_raise,
@@ -540,6 +541,7 @@ def register_todo_mcp(app: FastAPI) -> MCPServer:
         streamable_http_path="/",
         stateless_http=True,
         json_response=True,
+        max_request_body_size=MCP_MAX_REQUEST_BODY_SIZE,
         transport_security=transport_security,
     )
     guarded = BearerAuthASGIMiddleware(

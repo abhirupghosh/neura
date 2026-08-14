@@ -195,7 +195,7 @@ done
    OpenRouter/Cloudflare/GitHub/Slack.
 7. **Smoke-test.** Run the appropriate verification:
    * `API_AUTH_TOKEN`: `curl -fsS -H "Authorization: Bearer
-     $API_AUTH_TOKEN" https://api.neura.abhirupghosh.com/mcp/pr-evidence/ready`
+     $API_AUTH_TOKEN" https://api.neura.abhirupghosh.com/mcp/agent-workbench/ready`
    * `GITHUB_WEBHOOK_SECRET`: send a test webhook from the GitHub App
      settings and confirm a non-401 in `neura-api` logs.
    * `OPENROUTER_API_KEY`: send a deterministic chat message through
@@ -250,7 +250,7 @@ writes) is suspected leaked, OR the user departed the team.
 3. **Confirm revocation took effect:**
    ```bash
    curl -fsS -H "Authorization: Bearer <old-token>" \
-     https://api.neura.abhirupghosh.com/mcp/agent-memory/ready
+     https://api.neura.abhirupghosh.com/mcp/agent-workbench/ready
    # Expected: 401.
    ```
 

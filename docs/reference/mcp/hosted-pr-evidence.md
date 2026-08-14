@@ -66,6 +66,10 @@ changelog:
 
 # Hosted MCP — PR Evidence
 
+> **Deleted.** Production no longer serves `/mcp/pr-evidence`. Point
+> clients at [`/mcp/agent-workbench`](https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup).
+> This page is historical.
+
 > **Companion HTML:** [hosted-pr-evidence.html](hosted-pr-evidence.html)
 
 FastMCP server mounted at `POST /mcp/pr-evidence` (Streamable HTTP). Agents

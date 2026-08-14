@@ -89,9 +89,10 @@ and attach/detach stay as module helpers, not MCP tools.
   `{question_id, wait_with: "wait_for_answer"}`. `ticket_id` is
   `owner/repo#number`. Pass `slack_user_email` if the GitHub assignee
   has no linked Neura identity.
-- `wait_for_answer(question_id, max_wait_seconds=1800)` — polls the
-  question row until answered or the deadline. Idempotent. Timeout is
-  `{status: "timeout"}`.
+- `wait_for_answer(question_id, max_wait_seconds=25)` — polls the
+  question row until answered or the deadline. Capped at 25s so the
+  JSON response survives proxies. Idempotent. Timeout is
+  `{status: "timeout"}` — call again with the same `question_id`.
 
 ### Organizational knowledge (reads)
 

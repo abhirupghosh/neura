@@ -21,7 +21,7 @@ import re
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator, model_validator
 
 # ---------------------------------------------------------------------------
 # Re-export the literal enums so callers can `from neura.workbench.models import ...`
@@ -100,6 +100,12 @@ class Learning(BaseModel):
     created_by: str | None = None
     created_at: datetime
     updated_at: datetime
+
+    @computed_field
+    @property
+    def ticket_id(self) -> str | None:
+        """MCP wire alias for ``linear_issue_id`` (DB column unchanged)."""
+        return self.linear_issue_id
 
 
 class RecordLearningInput(BaseModel):
@@ -200,6 +206,12 @@ class Link(BaseModel):
     created_by: str | None = None
     created_at: datetime
     updated_at: datetime
+
+    @computed_field
+    @property
+    def ticket_id(self) -> str:
+        """MCP wire alias for ``linear_issue_id`` (DB column unchanged)."""
+        return self.linear_issue_id
 
 
 class LinkInput(BaseModel):

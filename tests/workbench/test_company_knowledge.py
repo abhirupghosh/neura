@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -12,7 +14,7 @@ import pytest
 import respx
 
 from neura.config import Settings
-from neura.server.mcp_auth import MCPToolError, current_scope_var
+from neura.server.mcp_auth import MCP_MAX_REQUEST_BODY_SIZE, MCPToolError, current_scope_var
 from neura.workbench import workbench_mcp
 from neura.workbench.company_knowledge import (
     CompanyAgentClient,
@@ -24,6 +26,7 @@ from neura.workbench.company_knowledge import (
     normalize_search_results,
     raise_if_company_agent_loop,
 )
+from neura.workbench.models import Learning, Link
 
 _STORE = "https://api.abhirupghosh.com/knowledge"
 _AGENT = "https://api.abhirupghosh.com/company-agent"
@@ -137,6 +140,56 @@ def test_mcp_ticket_id_requires_github_form_on_writes() -> None:
     assert workbench_mcp._mcp_ticket_id(None, "abhirupghosh/neura#7") == (
         "abhirupghosh/neura#7"
     )
+    assert workbench_mcp._mcp_ticket_id("abhirupghosh/neura#042") == (
+        "abhirupghosh/neura#42"
+    )
+
+
+def test_wait_for_answer_clamps_to_proxy_budget() -> None:
+    assert workbench_mcp._clamp_answer_wait(5) == 5
+    assert workbench_mcp._clamp_answer_wait(1800) == workbench_mcp._MAX_ANSWER_POLL_SECONDS
+    assert workbench_mcp._MAX_ANSWER_POLL_SECONDS <= 25
+    with pytest.raises(MCPToolError) as exc:
+        workbench_mcp._clamp_answer_wait(0)
+    assert exc.value.code == "invalid_input"
+
+
+def test_live_mcp_mounts_raise_sdk_body_limit() -> None:
+    from neura.documents import mcp as docs_mcp
+    from neura.todo import todo_mcp
+
+    assert MCP_MAX_REQUEST_BODY_SIZE >= 25 * 1024 * 1024 * 4 // 3
+    for fn in (
+        workbench_mcp.register_agent_workbench_mcp,
+        todo_mcp.register_todo_mcp,
+        docs_mcp.register_docs_mcp,
+    ):
+        assert "max_request_body_size=MCP_MAX_REQUEST_BODY_SIZE" in inspect.getsource(fn)
+
+
+def test_learning_and_link_dumps_expose_ticket_id() -> None:
+    now = datetime(2026, 8, 14, tzinfo=UTC)
+    learning = Learning(
+        id="l1",
+        linear_issue_id="abhirupghosh/neura#42",
+        agent_id="agent",
+        kind="gotcha",
+        body="do not store NEURA-* on writes",
+        created_at=now,
+        updated_at=now,
+    )
+    dumped = learning.model_dump(mode="json")
+    assert dumped["ticket_id"] == "abhirupghosh/neura#42"
+    assert dumped["linear_issue_id"] == dumped["ticket_id"]
+    link = Link(
+        id="k1",
+        linear_issue_id="abhirupghosh/neura#42",
+        repo="abhirupghosh/neura",
+        created_at=now,
+        updated_at=now,
+    )
+    link_dump = link.model_dump(mode="json")
+    assert link_dump["ticket_id"] == "abhirupghosh/neura#42"
 
 
 def test_resolve_agent_id_prefers_explicit_then_email() -> None:

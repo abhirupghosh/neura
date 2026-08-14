@@ -114,6 +114,7 @@ from neura.agent_workbench.storage import (
 )
 from neura.config import get_settings
 from neura.server.mcp_auth import (
+    MCP_MAX_REQUEST_BODY_SIZE,
     BearerAuthASGIMiddleware,
     MCPToolError,
     authorize_write_or_raise,
@@ -155,6 +156,9 @@ _DEFAULT_PROGRESS_LIMIT = 20
 _DEFAULT_RECENT_LEARNINGS = 5
 _DEFAULT_RECENT_EVIDENCE = 5
 _MAX_PRESIGN_SECONDS = 3600
+# json_response=True cannot stream keep-alives. Stay under typical
+# 30s proxy idle cuts; the agent recalls wait_for_answer on timeout.
+_MAX_ANSWER_POLL_SECONDS = 25
 _DEFAULT_PRESIGN_SECONDS = 600
 _UPLOAD_PRESIGN_SECONDS = 600
 _PENDING_CHECKSUM = "0" * 64
@@ -294,13 +298,27 @@ def _mcp_ticket_id(
     except ValueError as exc:
         raise MCPToolError(category="client", code="invalid_input", message=str(exc)) from exc
     assert tid is not None  # noqa: S101 — required=True
-    if require_github and parse_github_ticket_id(tid) is None:
+    parsed = parse_github_ticket_id(tid)
+    if parsed is not None:
+        return parsed.ticket_id
+    if require_github:
         raise MCPToolError(
             category="client",
             code="invalid_input",
             message="ticket_id must be owner/repo#number (e.g. abhirupghosh/neura#42).",
         )
     return tid
+
+
+def _clamp_answer_wait(max_wait_seconds: int) -> int:
+    """Cap a wait_for_answer poll so the JSON response survives proxies."""
+    if max_wait_seconds <= 0:
+        raise MCPToolError(
+            category="client",
+            code="invalid_input",
+            message="``max_wait_seconds`` must be > 0.",
+        )
+    return min(max_wait_seconds, _MAX_ANSWER_POLL_SECONDS)
 
 
 def _parse_since(value: str | None) -> datetime | None:
@@ -692,8 +710,10 @@ organizational knowledge.
 
 `ask_user` posts a Slack question and returns
 `{question_id, wait_with: "wait_for_answer"}`. Then call
-`wait_for_answer(question_id)`. Pass `slack_user_email` when the
-GitHub assignee has no linked Neura identity. Do not invent an answer.
+`wait_for_answer(question_id)`. It polls at most 25s; on
+`{status: "timeout"}` call it again with the same question_id.
+Pass `slack_user_email` when the GitHub assignee has no linked
+Neura identity. Do not invent an answer.
 
 ## Organizational knowledge
 
@@ -1095,20 +1115,43 @@ def _build_mcp() -> MCPServer:
                 row.model_dump(mode="json") for row in pr_items if row.id not in seen
             )
 
-        # Evidence: PR-scope only (via evidence_link.github_pr).
+        # Evidence: PR-scope via github_pr, plus issue-scope when
+        # ticket_id parses as owner/repo#number.
         recent_evidence: list[dict[str, Any]] = []
-        if has_pr:
-            assert repo is not None and pr_number is not None  # noqa: S101
-            evidence_repo = EvidenceRepo(wb_pool)
+        seen_evidence: set[str] = set()
+        evidence_repo = EvidenceRepo(wb_pool)
+
+        async def _add_evidence(
+            *,
+            ev_repo: str,
+            ev_pr: int | None = None,
+            ev_issue: int | None = None,
+        ) -> None:
             ev_items, _ = await evidence_repo.list(
-                repo=repo,
-                pr_number=pr_number,
+                repo=ev_repo,
+                pr_number=ev_pr,
+                issue_number=ev_issue,
                 kind=None,
                 agent_id=None,
                 limit=include_evidence_limit,
                 offset=0,
             )
-            recent_evidence = [e.model_dump(mode="json") for e in ev_items]
+            for item in ev_items:
+                dumped = item.model_dump(mode="json")
+                ev_id = dumped.get("id")
+                if isinstance(ev_id, str) and ev_id in seen_evidence:
+                    continue
+                if isinstance(ev_id, str):
+                    seen_evidence.add(ev_id)
+                recent_evidence.append(dumped)
+
+        if has_pr:
+            assert repo is not None and pr_number is not None  # noqa: S101
+            await _add_evidence(ev_repo=repo, ev_pr=pr_number)
+        if ticket_id is not None:
+            gh_ref = parse_github_ticket_id(ticket_id)
+            if gh_ref is not None:
+                await _add_evidence(ev_repo=gh_ref.repo_full_name, ev_issue=gh_ref.number)
 
         return {
             "ticket_id": ticket_id,
@@ -1912,7 +1955,8 @@ def _build_mcp() -> MCPServer:
         description=(
             "Poll the database for the human answer to a question_id from "
             "ask_user. Already-answered questions return immediately. "
-            "Timeout returns {status: 'timeout'}."
+            "Each call waits at most 25s (proxy-safe). Timeout is "
+            "{status: 'timeout'} — call again with the same question_id."
         ),
         annotations=_write_ann(title="Wait for answer", idempotent=True, open_world=True),
     )
@@ -1920,21 +1964,15 @@ def _build_mcp() -> MCPServer:
     async def wait_for_answer(  # type: ignore[no-untyped-def]
         question_id: str,
         ctx: Context | None = None,
-        max_wait_seconds: int = 1800,
+        max_wait_seconds: int = 25,
     ) -> dict[str, Any]:
         pool = await _check_orchestrator_pool()
         authorize_write_or_raise()
-        if max_wait_seconds <= 0:
-            raise MCPToolError(
-                category="client",
-                code="invalid_input",
-                message="``max_wait_seconds`` must be > 0.",
-            )
         repo = TicketQuestionRepository(pool)
         return await _poll_question_answer(
             repo,
             question_id,
-            max_wait_seconds=max_wait_seconds,
+            max_wait_seconds=_clamp_answer_wait(max_wait_seconds),
         )
 
     # ------------------------------------------------------------------
@@ -2080,6 +2118,7 @@ def register_agent_workbench_mcp(app: FastAPI) -> MCPServer:
         streamable_http_path="/",
         stateless_http=True,
         json_response=True,
+        max_request_body_size=MCP_MAX_REQUEST_BODY_SIZE,
         transport_security=transport_security,
     )
     guarded = BearerAuthASGIMiddleware(

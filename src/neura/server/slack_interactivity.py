@@ -73,6 +73,64 @@ def _extract_question_id(payload: dict[str, Any]) -> str | None:
     return None
 
 
+def _is_open_answer_modal(payload: dict[str, Any]) -> bool:
+    """True when the human clicked the free-text Reply button."""
+    if payload.get("type") != "block_actions":
+        return False
+    for action in payload.get("actions") or []:
+        if not isinstance(action, dict):
+            continue
+        if action.get("action_id") == "open_answer_modal":
+            return True
+    return False
+
+
+def _answer_modal_view(question_id: str) -> dict[str, Any]:
+    """Slack modal whose submission is handled by ``_extract_answer``."""
+    return {
+        "type": "modal",
+        "callback_id": "ask_user_answer",
+        "private_metadata": json.dumps({"question_id": question_id}),
+        "title": {"type": "plain_text", "text": "Answer"},
+        "submit": {"type": "plain_text", "text": "Send"},
+        "close": {"type": "plain_text", "text": "Cancel"},
+        "blocks": [
+            {
+                "type": "input",
+                "block_id": "answer_block",
+                "label": {"type": "plain_text", "text": "Your answer"},
+                "element": {
+                    "type": "plain_text_input",
+                    "action_id": "answer_input",
+                    "multiline": True,
+                },
+            }
+        ],
+    }
+
+
+async def _open_answer_modal(
+    request: Request, payload: dict[str, Any], question_id: str
+) -> Response:
+    """Open the free-text answer modal. Never persist the Reply label."""
+    trigger_id = payload.get("trigger_id")
+    ctx = getattr(request.app.state, "ctx", None)
+    slack = getattr(ctx, "slack_client", None) if ctx else None
+    opener = getattr(slack, "open_view", None)
+    if not isinstance(trigger_id, str) or not trigger_id or not callable(opener):
+        logger.warning(
+            "slack_interactivity.modal_open_skipped",
+            question_id=question_id,
+            has_trigger=bool(trigger_id),
+            has_slack=callable(opener),
+        )
+        return Response(status_code=200)
+    opened = await opener(trigger_id, _answer_modal_view(question_id))
+    if not opened:
+        logger.warning("slack_interactivity.modal_open_failed", question_id=question_id)
+    return Response(status_code=200)
+
+
 def _extract_answer(payload: dict[str, Any]) -> str | None:
     """Pull the answer text out of a Slack button or modal payload."""
     ptype = payload.get("type")
@@ -84,11 +142,6 @@ def _extract_answer(payload: dict[str, Any]) -> str | None:
                 _, _, answer = value.partition(":")
                 if answer:
                     return answer
-            text_block = action.get("text") or {}
-            if isinstance(text_block, dict):
-                text = text_block.get("text")
-                if isinstance(text, str) and text:
-                    return text
         return None
     if ptype == "view_submission":
         view = payload.get("view") or {}
@@ -197,6 +250,9 @@ def _build_router(signing_secret: str) -> APIRouter:
                 status_code=400,
                 content={"error": "missing question_id"},
             )
+
+        if _is_open_answer_modal(payload):
+            return await _open_answer_modal(request, payload, question_id)
 
         answer = _extract_answer(payload)
         if not answer:

@@ -58,6 +58,7 @@ from neura.documents.service import (
 )
 from neura.server.dependencies import ROLE_RANK
 from neura.server.mcp_auth import (
+    MCP_MAX_REQUEST_BODY_SIZE,
     BearerAuthASGIMiddleware,
     MCPToolError,
     authorize_write_or_raise,
@@ -474,6 +475,7 @@ def register_docs_mcp(app: FastAPI) -> MCPServer:
         streamable_http_path="/",
         stateless_http=True,
         json_response=True,
+        max_request_body_size=MCP_MAX_REQUEST_BODY_SIZE,
         transport_security=transport_security,
     )
     guarded = BearerAuthASGIMiddleware(
