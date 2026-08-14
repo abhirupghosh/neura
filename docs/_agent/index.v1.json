@@ -7950,9 +7950,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/integrations.neura-mcp-claude-md-snippet.jsonl",
       "chunk_hashes": [
-        "4fb597d7a6ba1602c84d6d68a834c9b04b5b9d263923921d0022bb246399b64f"
+        "396748541ff6ff74c5a443e9fa01d3c64532f29b2c58a84d3734af55c6d1ba86"
       ],
-      "content_hash": "19a71b15605a0a80b68d3763a7681f5e3f8a366443a378d423a5078d1adf4f39",
+      "content_hash": "10d7febfac7b3cdd4be56a71e6c736dff9a06206da677fdeb5882356b3f8b486",
       "disclosure_group": "reference",
       "doc_id": "integrations.neura-mcp-claude-md-snippet",
       "doc_kind": "encyclopedia_concept",
@@ -7960,7 +7960,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Drop in CLAUDE.md snippet \u2014 Neura MCPs for any repo Copy the section below into the CLAUDE.md of any Neura repo (or any repo where you want Claude Code to use Neura's MCP surface). Each developer also needs to run the one time install commands locally. The snippet documents three Neura MCPs: /mcp/pr evidence \u2014 link PRs to Linear tickets, upload screenshots / e2e videos / logs to R2. /mcp/agent memory \u2014 record + se",
+      "excerpt": "Drop in CLAUDE.md snippet \u2014 Neura MCPs for any repo Copy the section below into the CLAUDE.md of any Neura repo (or any repo where you want Claude Code to use Neura's MCP surface). Each developer also needs to run the one time install commands locally. The snippet documents two Neura MCPs: /mcp/agent workbench \u2014 ticket claim, evidence, learnings, ask user, and organizational knowledge (ask company brain, search co",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Drop-in CLAUDE.md snippet that wires up Neura's hosted MCP servers (design-system, pr-evidence, agent-memory) in any Neura repo.",
