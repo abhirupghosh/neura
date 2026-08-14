@@ -127,6 +127,59 @@ describe("frontend proxy backend routing", () => {
     );
   });
 
+  it("allows identity begin 302s when NEXT_PUBLIC_APP_URL is unset", async () => {
+    delete process.env.NEXT_PUBLIC_APP_URL;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(null, {
+            status: 302,
+            headers: {
+              location: "https://api.neura.abhirupghosh.com/api/identities/github/launch?state=abc",
+            },
+          }),
+      ),
+    );
+    const route = await loadRoute();
+
+    const response = await route.GET(request("/api/proxy/identities/github/begin"), {
+      params: Promise.resolve({ path: ["identities", "github", "begin"] }),
+    });
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(
+      "https://api.neura.abhirupghosh.com/api/identities/github/launch?state=abc",
+    );
+  });
+
+  it("allows identity callback hops to the request host without NEXT_PUBLIC_APP_URL", async () => {
+    delete process.env.NEXT_PUBLIC_APP_URL;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(null, {
+            status: 302,
+            headers: {
+              location: "https://neura.abhirupghosh.com/settings#identity_pending=tok",
+            },
+          }),
+      ),
+    );
+    const route = await loadRoute();
+
+    const response = await route.GET(
+      request("/api/proxy/identities/slack/callback?code=abc&state=st"),
+      { params: Promise.resolve({ path: ["identities", "slack", "callback"] }) },
+    );
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(
+      "https://neura.abhirupghosh.com/settings#identity_pending=tok",
+    );
+  });
+
   it("keeps Linear OAuth callbacks on OAUTH_BACKEND_URL and preserves browser redirects", async () => {
     const route = await loadRoute();
 

@@ -59,6 +59,42 @@ function signUserId(userId: string): string {
   return crypto.createHmac("sha256", key).update(userId).digest("hex");
 }
 
+const STATIC_OAUTH_REDIRECT_ORIGINS = [
+  "https://github.com",
+  "https://slack.com",
+  "https://api.neura.abhirupghosh.com",
+];
+
+function originFromUrl(value: string | undefined | null): string | null {
+  if (!value) return null;
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
+}
+
+/** Origins a provider/API 302 may send the browser to. */
+function oauthRedirectAllowedOrigins(req: NextRequest): string[] {
+  const origins = new Set<string>(STATIC_OAUTH_REDIRECT_ORIGINS);
+  for (const raw of [
+    process.env.NEXT_PUBLIC_APP_URL,
+    process.env.NEXTAUTH_URL,
+    process.env.OAUTH_BACKEND_URL,
+  ]) {
+    const origin = originFromUrl(raw);
+    if (origin) origins.add(origin);
+  }
+  const requestUrl = new URL(req.url);
+  const forwardedHost =
+    req.headers.get("x-forwarded-host") || req.headers.get("host") || requestUrl.host;
+  const forwardedProto =
+    req.headers.get("x-forwarded-proto") || requestUrl.protocol.replace(":", "");
+  const requestOrigin = originFromUrl(`${forwardedProto}://${forwardedHost}`);
+  if (requestOrigin) origins.add(requestOrigin);
+  return [...origins];
+}
+
 function classifyBackendRoute(baseUrl: string): "local" | "private" | "public" {
   try {
     const hostname = new URL(baseUrl).hostname;
@@ -325,35 +361,9 @@ async function handler(
     // Validate the Location origin to prevent open redirects.
     if (isOAuthRedirectHop && backendRes.status >= 300 && backendRes.status < 400) {
       const location = backendRes.headers.get("location");
-      const appUrl = process.env.NEXT_PUBLIC_APP_URL;
-      if (!appUrl) {
-        return NextResponse.json(
-          { error: "NEXT_PUBLIC_APP_URL is required for OAuth redirects" },
-          { status: 500 }
-        );
-      }
-      const allowedOrigins = [
-        appUrl,
-        "https://github.com",
-        "https://slack.com",
-        "https://api.neura.abhirupghosh.com",
-      ];
-      let parsedOrigin: string | null = null;
-      try {
-        parsedOrigin = new URL(location ?? "").origin;
-      } catch {
-        /* invalid URL — leave null */
-      }
-      if (
-        parsedOrigin &&
-        allowedOrigins.some((o) => {
-          try {
-            return new URL(o).origin === parsedOrigin;
-          } catch {
-            return false;
-          }
-        })
-      ) {
+      const parsedOrigin = originFromUrl(location);
+      const allowedOrigins = oauthRedirectAllowedOrigins(req);
+      if (parsedOrigin && allowedOrigins.includes(parsedOrigin)) {
         return NextResponse.redirect(location!, backendRes.status);
       }
       // Origin not in allowlist — return an explicit error instead of
