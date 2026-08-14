@@ -2,7 +2,7 @@
 
 Single MCP server at `/mcp/agent-workbench` that consolidates the legacy
 `/mcp/agent-orchestrator`, `/mcp/pr-evidence`, and `/mcp/agent-memory`
-surfaces into one 21-tool API.
+surfaces into one 17-tool API.
 
 ## Quick start
 
@@ -28,7 +28,7 @@ Mint a bearer:
 - **Writes:** a per-user Better-Auth token. The token's `user.id`
   becomes the `claimed_by_user_id` / `agent_id` / `created_by` stamp.
 
-## Tools (21)
+## Tools (17)
 
 ### Claim lifecycle
 
@@ -53,10 +53,9 @@ Mint a bearer:
   via `agent_workbench.link`. Returns `{linear_issue_id, repo,
   pr_number, claim, links, recent_progress, recent_learnings,
   recent_evidence, open_questions_count}`.
-- `link(linear_issue_id, repo, pr_number?, title?, branch?,
-  base_branch="main", pr_url?, pr_state?, metadata?)` — UPSERT a link
-  row. `pr_number=None` is the ticket↔repo case (legacy `link_repo`); a
-  non-null `pr_number` is the PR link case (legacy `link_pr_ticket`).
+- `link_ticket(linear_issue_id, repo, pr_number?, title?, branch?,
+  base_branch="main", pr_url?, pr_state?, metadata?)` — idempotent
+  upsert. Omit `pr_number` for ticket↔repo; set it for ticket↔PR.
 
 ### Memory
 
@@ -69,47 +68,60 @@ Mint a bearer:
 
 ### Evidence
 
-- `upload_evidence(agent_id, kind, filename, content_base64,
-  content_type, repo?, pr_number?, title?, description?, tags?,
-  metadata?, public=False)` — base64 upload, 25 MB decoded cap.
-  Renderable previews: WebM, MP4, PNG, JPEG, WebP. `repo` +
-  `pr_number` together attach a `github_pr` link; omit both for
-  unscoped evidence. WebM is accepted as-is — you do **not** need to
-  convert to MP4 for preview.
+- `upload_evidence(kind, filename, content_base64, content_type,
+  agent_id?, repo?, pr_number?, …)` — base64 upload, 25 MB decoded cap.
+  `agent_id` defaults to the bearer identity. `repo` + `pr_number`
+  together attach a PR; omit both for unscoped evidence. WebM/MP4/PNG/
+  JPEG/WebP preview as-is.
 - `list_evidence(repo?, pr_number?, issue_number?, branch?, kind?,
   agent_id?, limit=50, offset=0)` — paginated list. Unscoped lists
   require `agent_id`.
 - `get_evidence(evidence_id, presign_seconds=600)` — fetch with
   `player_url`, `attachments`, `transcode`, and a short-lived
   presigned GET URL when private.
-- `create_evidence_upload(...)` — pending row + presigned POST with a 100 MB content-length cap.
-- `complete_evidence_upload(evidence_id)` — HEAD + magic-bytes, then ready.
-- `attach_evidence(evidence_id, kind, repo, pr_number?|issue_number?|branch?)`
-- `detach_evidence(...)` — remove one GitHub attachment.
 
-### Ask the user (long-running)
+Large-file presign (`create_evidence_upload` / `complete_evidence_upload`)
+and attach/detach stay as module helpers, not MCP tools.
+
+### Ask the user
 
 - `ask_user(linear_issue_id, prompt, claim_token?, options?,
-  slack_user_email?)` — synchronous, indefinite-blocking. Posts a Slack
-  prompt to the Linear assignee. Connection is kept alive by MCP
-  progress notifications. When `MCP_LONG_POLL_DISABLED=true` returns
-  `{question_id, wait_with: "wait_for_answer"}` immediately.
-- `wait_for_answer(question_id, max_wait_seconds=1800)` — bounded-wait
-  companion. Idempotent on already-answered questions.
+  slack_user_email?)` — posts a Slack question and returns
+  `{question_id, wait_with: "wait_for_answer"}`. Pass `slack_user_email`
+  for Linear tickets (`NEURA-*`). GitHub-shaped ids (`owner/repo#n`)
+  resolve via identity links.
+- `wait_for_answer(question_id, max_wait_seconds=1800)` — polls the
+  question row until answered or the deadline. Idempotent. Timeout is
+  `{status: "timeout"}`.
 
 ### Organizational knowledge (reads)
 
-- `ask_company_brain(question, session_id?)` — ask Neura
-  organizational knowledge a question that needs synthesis or judgment.
-  Prefer `query_company_knowledge` for retrieval. The knowledge agent
-  itself must not call this tool (`error.code=loop_blocked`). The
-  company-agent MCP client should send `X-Neura-Knowledge-Hop: 1` so
-  that hop is blocked even when the loop-token hash is unset.
+- `ask_neura_agent(question, session_id?)` — synthesis or judgment.
+  Prefer `query_neura_context` for retrieval. The knowledge agent
+  itself must not call this tool (`error.code=loop_blocked`). Send
+  `X-Neura-Knowledge-Hop: 1` so that hop is blocked even when the
+  loop-token hash is unset.
 - `search_company_knowledge(query, limit=10)` — keyword search. Returns
   `{results: [{title, slug, snippet, score}], ranked_by}`.
-- `query_company_knowledge(question)` — hybrid question answering with
+- `query_neura_context(question)` — hybrid question answering with
   `{answer, citations}`.
-- `get_company_page(slug)` — fetch one page by slug from search/query.
+- `get_neura_page(slug)` — fetch one page by slug from search/query.
+
+## Protocol notes (MCP 2025-11-25 / 2026-07-28)
+
+This server already speaks Streamable HTTP with `stateless_http=True`
+and `json_response=True`. Every request is self-contained (no MCP
+session). Tools advertise spec `title` plus `readOnlyHint` /
+`destructiveHint` / `idempotentHint` / `openWorldHint`.
+
+`ask_user` returns a `question_id` handle instead of holding the HTTP
+request open — that matches the 2026-07-28 guidance to mint an
+explicit handle rather than hide state in the transport.
+
+Not in this SDK yet (Python `mcp` 1.26 speaks `2025-11-25`):
+`server/discover`, `Mcp-Method` / `Mcp-Name` headers, list `ttlMs` /
+`cacheScope`, Tasks extension, and MRTR `input_required`. Those land
+when the Python SDK ships `2026-07-28`.
 
 ## Migrating from the legacy servers
 
@@ -127,13 +139,13 @@ Mapping:
 | `agent-orchestrator.release_ticket`       | `release_ticket`  | Unchanged. |
 | `agent-orchestrator.post_progress`        | `record_progress` | Renamed. |
 | `agent-orchestrator.get_ticket_context`   | `get_context`     | Merged with `get_pr_context`. |
-| `agent-orchestrator.link_repo`            | `link`            | Merged with `link_pr_ticket`. |
+| `agent-orchestrator.link_repo`            | `link_ticket`     | Merged with `link_pr_ticket`. |
 | `agent-orchestrator.record_ticket_learning` | `record_learning` | Merged. |
 | `agent-orchestrator.search_ticket_learnings` | `search_learnings` | Merged. |
-| `agent-orchestrator.ask_user_question`    | `ask_user`        | Renamed. |
+| `agent-orchestrator.ask_user_question`    | `ask_user`        | Returns a `question_id` handle; poll with `wait_for_answer`. |
 | `agent-orchestrator.wait_for_answer`      | `wait_for_answer` | Unchanged. |
 | `agent-orchestrator.list_repos`           | (moved to CLI) | Use `uv run neura workbench list-repos`. |
-| `pr-evidence.link_pr_ticket`              | `link`            | Merged. |
+| `pr-evidence.link_pr_ticket`              | `link_ticket`     | Merged. |
 | `pr-evidence.unlink_pr_ticket`            | (moved to CLI) | Use `uv run neura workbench unlink`. |
 | `pr-evidence.get_pr_context`              | `get_context`     | Merged. |
 | `pr-evidence.upload_evidence`             | `upload_evidence` | `repo`/`pr_number` optional; writes `evidence`. |
@@ -146,6 +158,11 @@ Mapping:
 | `agent-memory.get_learning`               | (moved to CLI) | Use `uv run neura workbench get-learning`. |
 | `agent-memory.tag_learning`               | (moved to CLI) | Use `uv run neura workbench tag-learning`. |
 | `agent-memory.delete_learning`            | (moved to CLI) | Use `uv run neura workbench delete-learning`. |
+| `ask_company_brain`                       | `ask_neura_agent` | Renamed. |
+| `query_company_knowledge`                 | `query_neura_context` | Renamed. |
+| `get_company_page`                        | `get_neura_page`  | Renamed. |
+| `link`                                    | `link_ticket`     | Renamed. |
+| `create_evidence_upload` / `complete_evidence_upload` / `attach_evidence` / `detach_evidence` | (not on MCP) | Large-file + attach stay as module helpers. |
 
 The unified Postgres tables backing the new surface are
 `agent_workbench.learning`, `agent_workbench.link`, and

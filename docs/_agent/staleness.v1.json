@@ -2058,7 +2058,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "10d7febfac7b3cdd4be56a71e6c736dff9a06206da677fdeb5882356b3f8b486",
+      "content_hash": "d81f2b41d380ae3b9ef227a7f9345d84fbf3f5f38a4dde8fb0c0b1e7757e0b86",
       "doc_id": "integrations.neura-mcp-claude-md-snippet",
       "embedding_coverage": {
         "expected_chunks": 1,
