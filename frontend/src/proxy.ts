@@ -1,6 +1,17 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { getSessionCookie } from "better-auth/cookies";
+import { safeNextPath } from "@/lib/auth/safe-next";
+
+/** Provider→us hops. Route handlers already allow these anonymously. */
+function isAnonymousOAuthCallback(pathname: string): boolean {
+  return (
+    pathname === "/api/proxy/identities/github/callback" ||
+    pathname === "/api/proxy/identities/slack/callback" ||
+    pathname === "/api/proxy/github/oauth/callback" ||
+    pathname === "/api/proxy/linear/oauth/callback"
+  );
+}
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -22,7 +33,8 @@ export function proxy(request: NextRequest) {
     isAuthApi ||
     pathname.startsWith("/webhook/") ||
     pathname.startsWith("/slack/") ||
-    pathname === "/health"
+    pathname === "/health" ||
+    isAnonymousOAuthCallback(pathname)
   ) {
     return NextResponse.next();
   }
@@ -33,11 +45,14 @@ export function proxy(request: NextRequest) {
   const isLoggedIn = !!sessionCookie;
 
   if (!isLoggedIn && !isLoginPage) {
-    return NextResponse.redirect(new URL("/login", request.url));
+    const login = new URL("/login", request.url);
+    login.searchParams.set("next", safeNextPath(`${pathname}${request.nextUrl.search}`));
+    return NextResponse.redirect(login);
   }
 
   if (isLoggedIn && isLoginPage) {
-    return NextResponse.redirect(new URL("/projects", request.url));
+    const next = safeNextPath(request.nextUrl.searchParams.get("next"));
+    return NextResponse.redirect(new URL(next, request.url));
   }
 
   return NextResponse.next();

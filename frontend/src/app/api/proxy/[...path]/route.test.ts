@@ -99,6 +99,34 @@ describe("frontend proxy backend routing", () => {
     expect(response.headers.get("x-neura-proxy-backend-route")).toBe("oauth-public");
   });
 
+  it("does not follow identity begin 302s so GitHub/Slack see the browser", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(null, {
+            status: 302,
+            headers: {
+              location: "https://api.neura.abhirupghosh.com/api/identities/github/launch?state=abc",
+            },
+          }),
+      ),
+    );
+    const route = await loadRoute();
+
+    const response = await route.GET(request("/api/proxy/identities/github/begin"), {
+      params: Promise.resolve({ path: ["identities", "github", "begin"] }),
+    });
+
+    const { url, init } = lastFetchCall();
+    expect(url).toBe("https://api.neura.abhirupghosh.com/api/identities/github/begin");
+    expect(init?.redirect).toBe("manual");
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(
+      "https://api.neura.abhirupghosh.com/api/identities/github/launch?state=abc",
+    );
+  });
+
   it("keeps Linear OAuth callbacks on OAUTH_BACKEND_URL and preserves browser redirects", async () => {
     const route = await loadRoute();
 
@@ -288,6 +316,72 @@ describe("frontend proxy authentication gate", () => {
 
     expect(response.status).toBe(401);
     expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
+  });
+
+  it("requires a session for identity OAuth begin", async () => {
+    getSession.mockResolvedValue(null);
+    const route = await loadRoute();
+
+    const response = await route.GET(request("/api/proxy/identities/github/begin"), {
+      params: Promise.resolve({ path: ["identities", "github", "begin"] }),
+    });
+
+    expect(response.status).toBe(401);
+    expect(vi.mocked(globalThis.fetch)).not.toHaveBeenCalled();
+  });
+
+  it("allows anonymous identity callbacks — they are provider redirects", async () => {
+    getSession.mockResolvedValue(null);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(null, {
+            status: 302,
+            headers: {
+              location: "https://neura.abhirupghosh.com/settings#identity_pending=tok",
+            },
+          }),
+      ),
+    );
+    const route = await loadRoute();
+
+    const response = await route.GET(
+      request("/api/proxy/identities/slack/callback?code=abc&state=st"),
+      { params: Promise.resolve({ path: ["identities", "slack", "callback"] }) },
+    );
+
+    expect(response.status).toBe(302);
+    expect(vi.mocked(globalThis.fetch)).toHaveBeenCalled();
+    expect(response.headers.get("location")).toBe(
+      "https://neura.abhirupghosh.com/settings#identity_pending=tok",
+    );
+  });
+
+  it("passes identity callback redirects to the settings confirm page", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(null, {
+            status: 302,
+            headers: {
+              location: "https://neura.abhirupghosh.com/settings#identity_pending=tok",
+            },
+          }),
+      ),
+    );
+    const route = await loadRoute();
+
+    const response = await route.GET(
+      request("/api/proxy/identities/github/callback?code=abc&state=st"),
+      { params: Promise.resolve({ path: ["identities", "github", "callback"] }) },
+    );
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(
+      "https://neura.abhirupghosh.com/settings#identity_pending=tok",
+    );
   });
 });
 
