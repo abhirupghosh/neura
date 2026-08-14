@@ -102,8 +102,8 @@ class TestSettings:
         assert "CODING_AGENT_LINEAR_USER_ID" not in Settings.model_fields
         assert not hasattr(settings, "LINEAR_API_KEY")
 
-    def test_neura_memory_query_defaults_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Memory answers ship dormant until explicitly enabled."""
+    def test_neura_memory_query_defaults_on(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Knowledge reads default on and point at the tailnet host."""
         monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
         monkeypatch.delenv("NEURA_SLACK_AUTOMATION_CONTROL_ENABLED", raising=False)
         monkeypatch.delenv("NEURA_SLACK_SOURCE_REFRESH_ENABLED", raising=False)
@@ -116,6 +116,11 @@ class TestSettings:
         monkeypatch.delenv("NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY", raising=False)
         monkeypatch.delenv("NEURA_MEMORY_MCP_SERVER_NAME", raising=False)
         monkeypatch.delenv("NEURA_MEMORY_MCP_TOOL_NAME", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_MCP_URL", raising=False)
+        monkeypatch.delenv("NEURA_MEMORY_MCP_TOKEN_URL", raising=False)
+        monkeypatch.delenv("COMPANY_AGENT_BASE_URL", raising=False)
+        monkeypatch.delenv("COMPANY_AGENT_API_KEY", raising=False)
+        monkeypatch.delenv("COMPANY_KNOWLEDGE_LOOP_TOKEN_HASH", raising=False)
         settings = Settings(_env_file=None)
         assert settings.NEURA_SLACK_AUTOMATION_CONTROL_ENABLED is False
         assert settings.NEURA_SLACK_SOURCE_REFRESH_ENABLED is False
@@ -123,11 +128,16 @@ class TestSettings:
         assert settings.NEURA_SCHEDULE_RECONCILIATION_ENABLED is False
         assert settings.NEURA_SCHEDULE_ADOPTION_ENABLED is False
         assert settings.NEURA_SCHEDULE_HANDOFF_ENABLED is False
-        assert settings.NEURA_MEMORY_QUERY_ENABLED is False
+        assert settings.NEURA_MEMORY_QUERY_ENABLED is True
         assert settings.NEURA_MEMORY_CREDENTIALS_ENABLED is False
         assert settings.NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY == ""
-        assert settings.NEURA_MEMORY_MCP_SERVER_NAME == ""
+        assert settings.NEURA_MEMORY_MCP_SERVER_NAME == "neura-memory"
         assert settings.NEURA_MEMORY_MCP_TOOL_NAME == ""
+        assert settings.NEURA_MEMORY_MCP_URL == ""
+        assert settings.NEURA_MEMORY_MCP_TOKEN_URL == ""
+        assert settings.COMPANY_AGENT_BASE_URL == "https://brain.neura.abhirupghosh.com"
+        assert settings.COMPANY_AGENT_API_KEY == ""
+        assert settings.COMPANY_KNOWLEDGE_LOOP_TOKEN_HASH == ""
 
     def test_notion_token_uses_canonical_env_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Notion uses NOTION_TOKEN as the canonical environment variable."""

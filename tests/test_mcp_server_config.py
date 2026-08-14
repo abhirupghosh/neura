@@ -192,16 +192,16 @@ class TestLoadMCPConfigs:
 
         config = configs["neura-memory"]
         assert config.transport == "http"
-        assert config.resolve_url() == "http://127.0.0.1:8765/mcp"
+        assert config.resolve_url() == ""
         assert "Authorization" not in config.resolve_headers()
         assert config.resolve_oauth_client_credentials() == {
-            "token_url": "http://127.0.0.1:8765/token",
+            "token_url": "",
             "client_id": "",
             "client_secret": "",
             "scope": "read",
         }
         assert config.categories == ["memory", "knowledge"]
-        assert config.always_loaded_tools == ["query"]
+        assert config.always_loaded_tools == ["search", "query", "get_page"]
 
     def test_committed_neura_memory_template_resolves_url_and_oauth(
         self,

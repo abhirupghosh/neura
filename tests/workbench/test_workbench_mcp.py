@@ -1,4 +1,4 @@
-"""Tool-level tests for ``/mcp/agent-workbench`` (17 tools).
+"""Tool-level tests for ``/mcp/agent-workbench`` (21 tools).
 
 Same harness as the legacy agent_workbench / agent_orchestrator tests:
 pull each tool off the FastMCP instance, invoke its ``fn`` against the
@@ -51,7 +51,7 @@ def mcp(patched_pools: Any, _no_fanout: Any) -> Any:
 # ===========================================================================
 
 
-def test_tool_surface_is_17(mcp: Any) -> None:
+def test_tool_surface_is_21(mcp: Any) -> None:
     names = sorted(t.name for t in mcp._tool_manager.list_tools())
     assert names == sorted(
         [
@@ -72,6 +72,10 @@ def test_tool_surface_is_17(mcp: Any) -> None:
             "detach_evidence",
             "ask_user",
             "wait_for_answer",
+            "ask_company_brain",
+            "search_company_knowledge",
+            "query_company_knowledge",
+            "get_company_page",
         ]
     )
 
