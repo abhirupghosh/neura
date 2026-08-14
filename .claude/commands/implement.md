@@ -1,23 +1,28 @@
-# Implement Feature from Linear Ticket
+# Implement Feature from a GitHub Issue
 
-Implement the feature described in Linear ticket: $ARGUMENTS
+Implement the feature described in GitHub Issue: $ARGUMENTS
+
+`$ARGUMENTS` is `owner/repo#number` (any Neura repo) or `#number` for this
+repo. Do not treat Linear `NEURA-*` as a ticket id.
+
+If agent-facing docs still say "fetch the Linear ticket" or `/implement <NEURA-XXX>`,
+that copy is stale — update it to GitHub Issues before or with this work.
 
 ## Workflow — follow these steps IN ORDER:
 
-### 1. Fetch & Understand the Ticket
-- Use the Linear MCP tools to fetch the full ticket details for $ARGUMENTS
-- Read the title, description, acceptance criteria, and any linked tickets
-- If the ticket lacks detail, ask the user for clarification before proceeding
+### 1. Fetch & Understand the Issue
+- `gh issue view owner/repo#N` for title, body, labels, and comments
+- If the issue lacks detail, ask the user for clarification before proceeding
 
 ### 2. Create Implementation Plan
 - Write a detailed implementation plan broken into phases
 - Each phase should be a "committable" unit of work
-- Post the plan as a comment on the Linear ticket using Linear MCP tools
-- Move the ticket status to "In Progress"
+- Comment the plan on the GitHub Issue: `gh issue comment owner/repo#N --body …`
+- Do not invent a Linear status change
 
 ### 3. Create Feature Branch
 ```bash
-git checkout -b feat/$ARGUMENTS-<short-kebab-description>
+git checkout -b feat/<number>-<short-kebab-description>
 ```
 
 ### 4. Implement Phase by Phase
@@ -30,9 +35,9 @@ For EACH phase in your plan:
 6. Stage and commit:
    ```bash
    git add -A
-   git commit -m "<type>(<scope>): <description> [$ARGUMENTS]"
+   git commit -m "<type>(<scope>): <description> [#<number>]"
    ```
-7. Update the Linear ticket comment to check off completed steps
+7. Comment the GitHub Issue to check off completed steps
 
 ### 5. Final Verification
 - Run the FULL test suite: `uv run pytest`
@@ -42,19 +47,15 @@ For EACH phase in your plan:
 
 ### 6. Push & Create PR
 - Push the branch: `git push -u origin HEAD`
-- Create PR using:
-  ```bash
-  gh pr create --title "[$ARGUMENTS] <Feature title>" --body "<PR body>"
-  ```
+- Create PR using `/push-pr owner/repo#N` (or `#N` for this repo)
 - PR body MUST include:
   - Summary of changes
-  - `Resolves $ARGUMENTS` for Linear integration
+  - `Closes owner/repo#N` (or `Closes #N` when same repo)
   - Implementation notes (key decisions, trade-offs)
   - Testing section
 
-### 7. Update Linear Ticket
-- Add the PR URL as a comment on the ticket
-- Move ticket status to "In Review"
+### 7. Update the GitHub Issue
+- Comment the PR URL on the issue
 - Add final implementation notes summarizing what was built
 
 ### 8. Monitor Greptile Review
