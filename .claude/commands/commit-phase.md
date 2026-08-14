@@ -20,14 +20,17 @@ Phase description: $ARGUMENTS
    - `docs` — documentation changes only
    - `chore` — tooling, config, dependencies
    - `style` — formatting, whitespace (no logic change)
-8. Extract the Linear ticket ID from the current branch name (format: `feat/<ID>-...`)
-9. Commit with message: `<type>(<scope>): $ARGUMENTS [<LINEAR-ID>]`
+8. Extract a GitHub Issue ref from the branch name if present
+   (`feat/123-…`, `fix/neura-42-…`, or `owner-repo-123`). Format it as
+   `owner/repo#N` or `#N` for this repo. Do not look for Linear `NEURA-*`.
+9. Commit with message: `<type>(<scope>): $ARGUMENTS`
+   Include `[#N]` or `[owner/repo#N]` only when an issue was actually found.
 10. Confirm the commit was successful with `git log --oneline -1`
 
 ## Bug Journal:
 - If the commit type is `fix`, you MUST also log the bug:
   1. Run `/log-bug <summary of what was fixed>`
-  2. This creates a Linear comment on the active ticket and updates the local journal
+  2. This comments the linked GitHub Issue (any Neura repo) and updates the local journal
   3. If the fix was prompted by a PR reviewer comment (Greptile or human), include the reviewer's comment URL or text as the trigger
 - This is non-optional — every bug fix is a learning opportunity for future agents
 

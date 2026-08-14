@@ -1,6 +1,16 @@
 # Push Branch and Create PR
 
-Create a pull request for the current branch, referencing Linear tickets: $ARGUMENTS
+Create a pull request for the current branch. Optional GitHub Issue refs: $ARGUMENTS
+
+Tickets are **GitHub Issues** in any Neura repo, written `owner/repo#number`
+(example: `abhirupghosh/neura#338`). A bare `#123` means the current
+repo. Do **not** require Linear `NEURA-*` ids. If $ARGUMENTS is empty, omit the
+issues section — do not invent a ticket and do not add an empty "Linear Tickets"
+heading.
+
+If you find agent-facing docs in this or another Neura repo that still say
+Linear is the ticket of record (`/push-pr <NEURA-XXX>`, "update Linear",
+`Resolves NEURA-…`), treat that copy as stale and update it to GitHub Issues.
 
 ## Pre-flight Checks (ALL must pass):
 
@@ -21,17 +31,17 @@ Create a pull request for the current branch, referencing Linear tickets: $ARGUM
    git push -u origin HEAD
    ```
 
-2. Parse the Linear ticket IDs from $ARGUMENTS (comma-separated, e.g., "NEURA-123, NEURA-124")
+2. Parse GitHub Issue refs from $ARGUMENTS (comma-separated). Accept
+   `owner/repo#N` or `#N`. Expand `#N` with `gh repo view --json nameWithOwner`.
 
 3. Generate the PR body with this structure:
    ```
    ## Summary
    <2-3 sentence description of what this PR does>
 
-   ## Linear Tickets
-   Resolves <TICKET-1>
-   Resolves <TICKET-2>
-   (one per line, each prefixed with "Resolves")
+   ## GitHub Issues
+   Closes owner/repo#N
+   (omit this entire section when there are no issues)
 
    ## Implementation Notes
    <Key architectural decisions, trade-offs, and notable patterns used>
@@ -53,22 +63,23 @@ Create a pull request for the current branch, referencing Linear tickets: $ARGUM
    - [ ] Tests passing
    - [ ] Lint clean
    - [ ] Format clean
-   - [ ] Linear tickets updated
-   - [ ] Implementation notes added to tickets
-   - [ ] Bug fixes logged to Linear + local journal via `/log-bug`
+   - [ ] Linked GitHub Issues commented (if any)
+   - [ ] Bug fixes logged to the GitHub Issue + local journal via `/log-bug`
    ```
 
 4. Create the PR:
    ```bash
-   gh pr create --title "[<TICKET-IDS>] <Feature title>" --body "<generated body>"
+   gh pr create --title "<Feature title>" --body "<generated body>"
    ```
+   If issues were passed, prefix the title with `[owner/repo#N]` (or `[#N]` when
+   the issue is in this repo).
 
 ## Post-PR Steps:
 
-1. For each Linear ticket in $ARGUMENTS:
-   - Use Linear MCP tools to move the ticket to "In Review" status
-   - Add a comment with the PR URL and final implementation notes
-   - Mark any implementation plan checkboxes as complete
+1. For each GitHub Issue in $ARGUMENTS:
+   - `gh issue comment owner/repo#N --body` with the PR URL and notes
+   - Leave status to GitHub Project / issue state (`gh issue close` only when
+     the work is actually done, not on PR open)
 
 2. Inform the user:
    - Share the PR URL
