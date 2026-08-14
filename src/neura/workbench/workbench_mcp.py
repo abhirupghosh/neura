@@ -3,7 +3,7 @@
 Single Streamable-HTTP MCP server mounted at ``/mcp/agent-workbench``
 behind :class:`BearerAuthASGIMiddleware`. Replaces the three legacy
 servers (``/mcp/agent-orchestrator``, ``/mcp/pr-evidence``,
-``/mcp/agent-memory``) with one 17-tool surface backed by the unified
+``/mcp/agent-memory``) with one 21-tool surface backed by the unified
 ``agent_workbench.learning`` + ``agent_workbench.link`` tables added by
 migration ``044_workbench_consolidation``.
 
@@ -23,6 +23,10 @@ Evidence (7): ``upload_evidence``, ``list_evidence``, ``get_evidence``,
 
 Ask-user (2): ``ask_user`` + ``wait_for_answer`` (both reuse the legacy
 :mod:`neura.agent_orchestrator.orchestrator_mcp` helpers).
+
+Organizational knowledge (4): ``ask_company_brain``,
+``search_company_knowledge``, ``query_company_knowledge``,
+``get_company_page``.
 
 Auth
 ----
@@ -113,6 +117,10 @@ from neura.server.mcp_auth import (
     instrumented,
     now_iso,
     unauthorized_response,
+)
+from neura.workbench.company_knowledge import (
+    CompanyAgentClient,
+    KnowledgeStoreClient,
 )
 from neura.workbench.evidence_repo import (
     EvidenceRepo,
@@ -527,8 +535,8 @@ _INSTRUCTIONS = """\
 
 You are connected to Neura's `/mcp/agent-workbench` server -- the
 consolidated agent workbench. It is the canonical surface for ticket
-claim / heartbeat / progress / linkage / learnings / evidence and
-ask-user prompts.
+claim / heartbeat / progress / linkage / learnings / evidence,
+ask-user prompts, and organizational knowledge.
 
 ## Lifecycle in one paragraph
 
@@ -553,6 +561,15 @@ immediately with `{question_id, wait_with: "wait_for_answer"}`; call
 `wait_for_answer(question_id, max_wait_seconds=1800)` to pick up the
 answer.
 
+## Organizational knowledge
+
+- `search_company_knowledge` — keyword search over pages (titles, slugs, snippets).
+- `query_company_knowledge` — hybrid question answering with citations.
+- `get_company_page` — fetch one page by slug from search/query.
+- `ask_company_brain` — ask Neura organizational knowledge a question
+  that needs synthesis or judgment. Prefer query/search for retrieval.
+  The knowledge agent itself must not call this tool.
+
 ## Auth model
 
 - Reads accept the shared `API_AUTH_TOKEN` or any active per-user bearer.
@@ -570,7 +587,7 @@ https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup
 
 
 def _build_mcp() -> FastMCP:
-    """Construct the FastMCP instance with all 13 consolidated tools."""
+    """Construct the FastMCP instance with the consolidated workbench tools."""
     from mcp.server.transport_security import TransportSecuritySettings
 
     allowed_hosts = list(get_agent_workbench_settings().mcp_allowed_hosts)
@@ -1885,6 +1902,78 @@ def _build_mcp() -> FastMCP:
             repo=repo,
             timeout_seconds=max_wait_seconds,
         )
+
+    # ------------------------------------------------------------------
+    # 14. ask_company_brain
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="ask_company_brain",
+        description=(
+            "Ask Neura organizational knowledge a question. Use for "
+            "company context, people, decisions, history, and 'how we do X'. "
+            "Do not use for ticket claim, evidence, or code search. Prefer "
+            "query_company_knowledge when you only need retrieval."
+        ),
+        annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
+    )
+    @_tool("ask_company_brain")
+    async def ask_company_brain(
+        question: str,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        return await CompanyAgentClient().ask(question, session_id=session_id)
+
+    # ------------------------------------------------------------------
+    # 15. search_company_knowledge
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="search_company_knowledge",
+        description=(
+            "Keyword search over organizational knowledge pages. Returns "
+            "titles, slugs, and snippets."
+        ),
+        annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
+    )
+    @_tool("search_company_knowledge")
+    async def search_company_knowledge(
+        query: str,
+        limit: SmallLimitInt = 10,
+    ) -> dict[str, Any]:
+        return await KnowledgeStoreClient().search(query, limit=limit)
+
+    # ------------------------------------------------------------------
+    # 16. query_company_knowledge
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="query_company_knowledge",
+        description=(
+            "Hybrid question answering over organizational knowledge. "
+            "Prefer this for 'what do we know about X'; use "
+            "ask_company_brain when the question needs synthesis or judgment."
+        ),
+        annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
+    )
+    @_tool("query_company_knowledge")
+    async def query_company_knowledge(question: str) -> dict[str, Any]:
+        return await KnowledgeStoreClient().query(question)
+
+    # ------------------------------------------------------------------
+    # 17. get_company_page
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="get_company_page",
+        description=(
+            "Fetch one organizational knowledge page by slug returned from search or query."
+        ),
+        annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
+    )
+    @_tool("get_company_page")
+    async def get_company_page(slug: str) -> dict[str, Any]:
+        return await KnowledgeStoreClient().get_page(slug)
 
     return mcp
 

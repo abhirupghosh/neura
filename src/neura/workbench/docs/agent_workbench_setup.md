@@ -2,7 +2,7 @@
 
 Single MCP server at `/mcp/agent-workbench` that consolidates the legacy
 `/mcp/agent-orchestrator`, `/mcp/pr-evidence`, and `/mcp/agent-memory`
-surfaces into one 17-tool API.
+surfaces into one 21-tool API.
 
 ## Quick start
 
@@ -28,7 +28,7 @@ Mint a bearer:
 - **Writes:** a per-user Better-Auth token. The token's `user.id`
   becomes the `claimed_by_user_id` / `agent_id` / `created_by` stamp.
 
-## Tools (17)
+## Tools (21)
 
 ### Claim lifecycle
 
@@ -96,6 +96,20 @@ Mint a bearer:
   `{question_id, wait_with: "wait_for_answer"}` immediately.
 - `wait_for_answer(question_id, max_wait_seconds=1800)` — bounded-wait
   companion. Idempotent on already-answered questions.
+
+### Organizational knowledge (reads)
+
+- `ask_company_brain(question, session_id?)` — ask Neura
+  organizational knowledge a question that needs synthesis or judgment.
+  Prefer `query_company_knowledge` for retrieval. The knowledge agent
+  itself must not call this tool (`error.code=loop_blocked`). The
+  company-agent MCP client should send `X-Neura-Knowledge-Hop: 1` so
+  that hop is blocked even when the loop-token hash is unset.
+- `search_company_knowledge(query, limit=10)` — keyword search. Returns
+  `{results: [{title, slug, snippet, score}], ranked_by}`.
+- `query_company_knowledge(question)` — hybrid question answering with
+  `{answer, citations}`.
+- `get_company_page(slug)` — fetch one page by slug from search/query.
 
 ## Migrating from the legacy servers
 
