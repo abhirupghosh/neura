@@ -39,7 +39,7 @@ from neura.server.api_evidence import evidence_router
 from neura.server.api_files import file_router
 from neura.server.api_github import github_project_router, github_router
 from neura.server.api_github_app import github_app_public_router, github_app_router
-from neura.server.api_identities import identities_router
+from neura.server.api_identities import identities_public_router, identities_router
 from neura.server.api_me import register_api_me
 from neura.server.api_notion import notion_router
 from neura.server.api_projects import project_router
@@ -241,6 +241,7 @@ def create_app() -> FastAPI:
     # User identity links (project 014, Phase 4a — NEURA-615). Bearer-auth
     # surface that backs the Notion identity-link UI; the fan-out
     # resolver landing in Phase 4b consumes the rows this writes.
+    application.include_router(identities_public_router)
     application.include_router(identities_router)
     application.include_router(github_project_router)
     application.include_router(github_router)

@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     GITHUB_APP_PRIVATE_KEY: str = ""
     GITHUB_APP_CLIENT_ID: str = ""
     GITHUB_APP_WEBHOOK_SECRET: str = ""
+    # User-to-server identity OAuth (read:user + user:email). Not the App JWT.
+    GITHUB_OAUTH_CLIENT_ID: str = ""
+    GITHUB_OAUTH_CLIENT_SECRET: str = ""
 
     # Slack
     SLACK_BOT_TOKEN: str = ""
@@ -194,11 +197,12 @@ class Settings(BaseSettings):
     TODO_CAPTURE_TRIGGER: str = "capture"
     TODO_CAPTURE_MODEL: str = "openai/gpt-oss-120b:nitro"
 
-    # Slack OAuth
+    # Slack OAuth (identity popup — openid/email/profile, token discarded)
     SLACK_TOKEN_ENCRYPTION_KEY: str = ""  # Fernet key for encrypting Slack OAuth tokens
     SLACK_OAUTH_REDIRECT_URI: str = ""  # OAuth callback URL
     SLACK_OAUTH_CLIENT_ID: str = ""
     SLACK_OAUTH_CLIENT_SECRET: str = ""
+    IDENTITY_EMAIL_DOMAIN: str = "abhirupghosh.com"
 
     # GitHub App secrets encryption (Fernet, used for client_secret/private_key/webhook_secret)
     GITHUB_TOKEN_ENCRYPTION_KEY: str = ""

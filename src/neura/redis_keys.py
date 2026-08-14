@@ -154,6 +154,11 @@ def queue_pr_lock_key(pr_key: str) -> str:
     return _prefix(f"prlock:{pr_key}")
 
 
+def identity_oauth_state(state: str) -> str:
+    """CSRF state for Slack/GitHub identity-link popups (TTL 10 min)."""
+    return _prefix(f"identity:oauth:state:{state}")
+
+
 def linear_oauth_state(state: str) -> str:
     """Key for Linear OAuth CSRF state token (TTL 10 min)."""
     return _prefix(f"linear:oauth:state:{state}")

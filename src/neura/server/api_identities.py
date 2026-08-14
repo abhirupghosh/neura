@@ -27,9 +27,22 @@ from typing import Any
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.identity_oauth import (
+    assert_provider,
+    authorize_url,
+    callback_url,
+    consume_state,
+    exchange_github,
+    exchange_slack,
+    new_state,
+    popup_html,
+    require_company_email,
+    store_state,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -37,6 +50,11 @@ identities_router = APIRouter(
     prefix="/api/identities",
     tags=["identities"],
     dependencies=[Depends(rate_limit_dependency), Depends(api_auth_dependency)],
+)
+
+identities_public_router = APIRouter(
+    prefix="/api/identities",
+    tags=["identities"],
 )
 
 
@@ -140,3 +158,93 @@ async def unlink_notion(request: Request) -> None:
     user_id = _user_id(user)
     repo = _identity_repo(request)
     await repo.unlink(user_id, "notion")
+
+
+@identities_router.delete("/{provider}", status_code=204)
+async def unlink_identity(provider: str, request: Request) -> None:
+    """Remove the authenticated user's Slack or GitHub identity link."""
+    assert_provider(provider)
+    user = _request_user(request)
+    user_id = _user_id(user)
+    repo = _identity_repo(request)
+    await repo.unlink(user_id, provider)
+
+
+@identities_router.get("/{provider}/begin")
+async def begin_identity_oauth(provider: str, request: Request) -> RedirectResponse:
+    """Open the provider's native OAuth popup (GitHub or Slack)."""
+    provider = assert_provider(provider)
+    user = _request_user(request)
+    email = require_company_email(_user_attr(user, "email"))
+    user_id = _user_id(user)
+    state = new_state()
+    redirect_uri = callback_url(str(request.base_url), provider)
+    await store_state(
+        state,
+        {"user_id": user_id, "email": email, "provider": provider, "redirect_uri": redirect_uri},
+    )
+    return RedirectResponse(
+        authorize_url(provider=provider, state=state, redirect_uri=redirect_uri)
+    )
+
+
+@identities_public_router.get("/{provider}/callback", response_class=HTMLResponse)
+async def identity_oauth_callback(
+    provider: str,
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+) -> HTMLResponse:
+    """Provider redirects here. Write the identity link and close the popup."""
+    provider = assert_provider(provider)
+    if error or not code or not state:
+        return HTMLResponse(
+            popup_html(provider=provider, ok=False, message=error or "Authorization was cancelled"),
+            status_code=400,
+        )
+    stored = await consume_state(state)
+    if stored is None or stored.get("provider") != provider:
+        return HTMLResponse(
+            popup_html(provider=provider, ok=False, message="OAuth state expired. Try again."),
+            status_code=400,
+        )
+    redirect_uri = str(stored.get("redirect_uri") or callback_url(str(request.base_url), provider))
+    try:
+        if provider == "github":
+            external_id, external_email = await exchange_github(code, redirect_uri)
+        else:
+            external_id, external_email = await exchange_slack(code, redirect_uri)
+            if external_email:
+                require_company_email(external_email)
+            else:
+                require_company_email(str(stored.get("email")))
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, str) else "Could not verify identity"
+        return HTMLResponse(
+            popup_html(provider=provider, ok=False, message=detail),
+            status_code=exc.status_code,
+        )
+    except Exception:  # noqa: BLE001
+        log.warning("identity_oauth.exchange_failed", provider=provider, exc_info=True)
+        return HTMLResponse(
+            popup_html(provider=provider, ok=False, message="Identity exchange failed"),
+            status_code=502,
+        )
+
+    repo = _identity_repo(request)
+    try:
+        await repo.link(
+            user_id=str(stored["user_id"]),
+            provider=provider,
+            external_id=external_id,
+            external_email=external_email or stored.get("email"),
+        )
+    except Exception:  # noqa: BLE001
+        log.warning("identity_oauth.link_failed", provider=provider, exc_info=True)
+        return HTMLResponse(
+            popup_html(provider=provider, ok=False, message="Could not save the identity link"),
+            status_code=500,
+        )
+    label = f"{provider} ({external_id})"
+    return HTMLResponse(popup_html(provider=provider, ok=True, message=f"Connected {label}"))
