@@ -50,6 +50,21 @@ def _assert_error(exc: MCPToolError, *, category: str, code: str) -> None:
     assert exc.code == code
 
 
+@pytest.mark.asyncio
+async def test_workbench_speaks_both_mcp_protocol_eras() -> None:
+    from mcp import Client
+
+    mcp = workbench_mcp._build_mcp()
+    async with Client(mcp) as modern:
+        assert modern.protocol_version == "2026-07-28"
+        listed = await modern.list_tools()
+        names = {t.name for t in listed.tools}
+        assert "ask_neura_agent" in names
+        assert "claim_ticket" in names
+    async with Client(mcp, mode="legacy") as legacy:
+        assert str(legacy.protocol_version).startswith("2025")
+
+
 def test_workbench_registers_four_knowledge_tools() -> None:
     mcp = workbench_mcp._build_mcp()
     names = {tool.name for tool in mcp._tool_manager.list_tools()}
@@ -95,7 +110,7 @@ def test_tools_use_spec_annotations_not_capability_bags() -> None:
     for tool in mcp._tool_manager.list_tools():
         ann = tool.annotations
         assert ann is not None, tool.name
-        assert getattr(ann, "readOnlyHint", None) is (tool.name in reads)
+        assert getattr(ann, "read_only_hint", None) is (tool.name in reads)
         extra = getattr(ann, "model_extra", None) or {}
         assert "capabilities" not in extra
         assert tool.title
@@ -108,6 +123,20 @@ def test_parse_since_accepts_iso_and_rejects_junk() -> None:
     with pytest.raises(MCPToolError) as exc:
         workbench_mcp._parse_since("last week")
     assert exc.value.code == "invalid_input"
+
+
+def test_mcp_ticket_id_requires_github_form_on_writes() -> None:
+    with pytest.raises(MCPToolError) as exc:
+        workbench_mcp._mcp_ticket_id("NEURA-1")
+    assert exc.value.code == "invalid_input"
+    assert "owner/repo#number" in exc.value.message
+    assert (
+        workbench_mcp._mcp_ticket_id("abhirupghosh/neura#42")
+        == "abhirupghosh/neura#42"
+    )
+    assert workbench_mcp._mcp_ticket_id(None, "abhirupghosh/neura#7") == (
+        "abhirupghosh/neura#7"
+    )
 
 
 def test_resolve_agent_id_prefers_explicit_then_email() -> None:
@@ -200,7 +229,7 @@ async def test_poll_unknown_question_404s() -> None:
 async def test_ask_user_posts_slack_when_client_present(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from neura.agent_orchestrator import orchestrator_mcp as legacy_orch
+    from neura.agent_orchestrator import fanout as legacy_orch
     from neura.server import mcp_auth
 
     posted: dict[str, Any] = {}
@@ -241,7 +270,7 @@ async def test_ask_user_posts_slack_when_client_present(
         mcp = workbench_mcp._build_mcp()
         fn = next(t.fn for t in mcp._tool_manager.list_tools() if t.name == "ask_user")
         out = await fn(
-            linear_issue_id="NEURA-1",
+            ticket_id="abhirupghosh/neura#1",
             prompt="Which option?",
             slack_user_email="owner@abhirupghosh.com",
         )

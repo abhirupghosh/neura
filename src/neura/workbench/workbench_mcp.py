@@ -57,7 +57,7 @@ from typing import Annotated, Any
 
 import structlog
 from fastapi import FastAPI, Request
-from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import Field
 from starlette.responses import JSONResponse, PlainTextResponse, Response
@@ -65,7 +65,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 # Reuse the legacy orchestrator's claim / progress / question
 # repositories + helpers. They still own those tables and the new
 # server is a thinner surface on top, not a re-implementation.
-from neura.agent_orchestrator import orchestrator_mcp as legacy_orch
+from neura.agent_orchestrator import fanout as legacy_orch
 from neura.agent_orchestrator.errors import (
     ClaimConflictError,
     ClaimReleasedError,
@@ -88,6 +88,7 @@ from neura.agent_orchestrator.repositories import (
     TicketProgressRepository,
     TicketQuestionRepository,
 )
+from neura.agent_orchestrator.ticket_id import parse_github_ticket_id, resolve_ticket_id
 from neura.agent_workbench.config import get_agent_workbench_settings
 from neura.agent_workbench.media import (
     normalize_evidence_content_type,
@@ -279,6 +280,27 @@ async def _poll_question_answer(
             return found
     last = _answered_payload(await repo.get(question_id))
     return last if last is not None else {"status": "timeout"}
+
+
+def _mcp_ticket_id(
+    ticket_id: str | None = None,
+    linear_issue_id: str | None = None,
+    *,
+    require_github: bool = True,
+) -> str:
+    """Resolve the MCP ticket id. Writes require ``owner/repo#number``."""
+    try:
+        tid = resolve_ticket_id(ticket_id, linear_issue_id)
+    except ValueError as exc:
+        raise MCPToolError(category="client", code="invalid_input", message=str(exc)) from exc
+    assert tid is not None  # noqa: S101 — required=True
+    if require_github and parse_github_ticket_id(tid) is None:
+        raise MCPToolError(
+            category="client",
+            code="invalid_input",
+            message="ticket_id must be owner/repo#number (e.g. abhirupghosh/neura#42).",
+        )
+    return tid
 
 
 def _parse_since(value: str | None) -> datetime | None:
@@ -645,7 +667,7 @@ detach_evidence: Any
 
 
 # ---------------------------------------------------------------------------
-# Required-reading preamble (mirrors orchestrator_mcp instructions)
+# Required-reading preamble (served as MCPServer instructions)
 # ---------------------------------------------------------------------------
 
 
@@ -658,7 +680,8 @@ organizational knowledge.
 
 ## Lifecycle
 
-1. **Claim** with `claim_ticket(linear_issue_id)` before code lands.
+1. **Claim** with `claim_ticket(ticket_id)` before code lands.
+   `ticket_id` is `owner/repo#number` (a GitHub Issue).
 2. **Heartbeat** at least every `ttl_seconds / 3` (default 600s).
 3. **Record progress** with `record_progress` on every meaningful unit.
 4. **Memory.** Persist lessons with `record_learning`; find them with
@@ -669,9 +692,8 @@ organizational knowledge.
 
 `ask_user` posts a Slack question and returns
 `{question_id, wait_with: "wait_for_answer"}`. Then call
-`wait_for_answer(question_id)`. Pass `slack_user_email` for Linear
-tickets (NEURA-*); GitHub-shaped ids (`owner/repo#n`) resolve via
-identity links. Do not invent an answer.
+`wait_for_answer(question_id)`. Pass `slack_user_email` when the
+GitHub assignee has no linked Neura identity. Do not invent an answer.
 
 ## Organizational knowledge
 
@@ -692,27 +714,16 @@ https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup
 
 
 # ---------------------------------------------------------------------------
-# FastMCP build + tool registration
+# MCPServer build + tool registration
 # ---------------------------------------------------------------------------
 
 
-def _build_mcp() -> FastMCP:
-    """Construct the FastMCP instance with the consolidated workbench tools."""
-    from mcp.server.transport_security import TransportSecuritySettings
-
-    allowed_hosts = list(get_agent_workbench_settings().mcp_allowed_hosts)
-    transport_security = TransportSecuritySettings(
-        enable_dns_rebinding_protection=True,
-        allowed_hosts=allowed_hosts,
-    )
-
-    mcp = FastMCP(
+def _build_mcp() -> MCPServer:
+    """Construct the MCPServer with the consolidated workbench tools."""
+    mcp = MCPServer(
         name="neura-agent-workbench",
+        version="0.1.0",
         instructions=_INSTRUCTIONS,
-        streamable_http_path="/",
-        stateless_http=True,
-        json_response=True,
-        transport_security=transport_security,
     )
 
     # ------------------------------------------------------------------
@@ -723,22 +734,25 @@ def _build_mcp() -> FastMCP:
         name="claim_ticket",
         title="Claim ticket",
         description=(
-            "Claim a Linear ticket before starting work. Returns claim_token. "
-            "On conflict, error.code=claim:conflict includes the active claim."
+            "Claim a GitHub Issue (ticket_id=owner/repo#number) before starting "
+            "work. Returns claim_token. On conflict, error.code=claim:conflict "
+            "includes the active claim."
         ),
         annotations=_write_ann(title="Claim ticket", idempotent=False),
     )
     @_tool("claim_ticket")
     async def claim_ticket(
-        linear_issue_id: str,
+        ticket_id: str | None = None,
         ttl_seconds: TTLInt = 1800,
+        linear_issue_id: str | None = None,
     ) -> dict[str, Any]:
+        ticket_id = _mcp_ticket_id(ticket_id, linear_issue_id)
         pool = await _check_orchestrator_pool()
         ctx = authorize_write_or_raise()
         repo = TicketClaimRepository(pool)
         try:
             claim = await repo.claim(
-                linear_issue_id=linear_issue_id,
+                ticket_id=ticket_id,
                 claimed_by_user_id=str(ctx["user_id"]),
                 ttl_seconds=ttl_seconds,
             )
@@ -747,7 +761,7 @@ def _build_mcp() -> FastMCP:
                 category="client",
                 code="claim:conflict",
                 message=(
-                    f"Ticket {linear_issue_id!r} is already claimed by user "
+                    f"Ticket {ticket_id!r} is already claimed by user "
                     f"{exc.claimed_by_user_id} since {exc.claimed_at.isoformat()}."
                 ),
                 details={
@@ -774,7 +788,6 @@ def _build_mcp() -> FastMCP:
             "claim_token": claim.claim_token,
             "claimed_at": claim.claimed_at.isoformat(),
             "expires_in_seconds": claim.claim_ttl_seconds,
-            "linear_issue_id": claim.linear_issue_id,
             "ticket_id": claim.ticket_id,
         }
 
@@ -898,19 +911,21 @@ def _build_mcp() -> FastMCP:
         name="record_progress",
         title="Record progress",
         description=(
-            "Append a progress update on a Linear ticket. Fans out to Linear "
-            "and Slack. Optional claim_token must match an active claim you own."
+            "Append a progress update on a GitHub Issue. Fans out to a GitHub "
+            "comment and Slack. Optional claim_token must match an active claim you own."
         ),
         annotations=_write_ann(title="Record progress", open_world=True),
     )
     @_tool("record_progress")
     async def record_progress(
-        linear_issue_id: str,
         summary: str,
+        ticket_id: str | None = None,
         claim_token: str | None = None,
         details: str | None = None,
         evidence_refs: list[dict[str, Any]] | None = None,
+        linear_issue_id: str | None = None,
     ) -> dict[str, Any]:
+        ticket_id = _mcp_ticket_id(ticket_id, linear_issue_id)
         pool = await _check_orchestrator_pool()
         ctx = authorize_write_or_raise()
         if not summary.strip():
@@ -933,11 +948,11 @@ def _build_mcp() -> FastMCP:
                     code="claim:not_found",
                     message=f"No claim with token={claim_token}.",
                 )
-            if row["ticket_id"] != linear_issue_id:
+            if row["ticket_id"] != ticket_id:
                 raise MCPToolError(
                     category="client",
                     code="claim:issue_mismatch",
-                    message="claim_token does not match the supplied linear_issue_id.",
+                    message="claim_token does not match the supplied ticket_id.",
                 )
             if row["released_at"] is not None:
                 raise MCPToolError(
@@ -956,7 +971,7 @@ def _build_mcp() -> FastMCP:
                 )
         repo = TicketProgressRepository(pool)
         progress = await repo.append(
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             agent_user_id=str(ctx["user_id"]),
             summary=summary,
             claim_token=claim_token,
@@ -966,7 +981,7 @@ def _build_mcp() -> FastMCP:
         legacy_orch._schedule_fanout(
             legacy_orch._fanout_progress(
                 progress_id=progress.id,
-                ticket_id=linear_issue_id,
+                ticket_id=ticket_id,
                 user_id=str(ctx["user_id"]),
                 claim_token=claim_token,
                 summary=summary,
@@ -975,7 +990,7 @@ def _build_mcp() -> FastMCP:
             ),
             log_key="fanout_progress",
             progress_id=progress.id,
-            ticket_id=linear_issue_id,
+            ticket_id=ticket_id,
         )
         return {
             "progress_id": progress.id,
@@ -990,15 +1005,14 @@ def _build_mcp() -> FastMCP:
         name="get_context",
         title="Get ticket or PR context",
         description=(
-            "One-shot bundle for a ticket or a PR. Pass linear_issue_id OR "
-            "(repo, pr_number), not both. Returns claim, links, recent "
-            "progress, learnings, evidence, and open_questions_count. "
-            "Evidence fills only when a PR scope is supplied."
+            "One-shot bundle for a ticket or a PR. Pass ticket_id "
+            "(owner/repo#number) OR (repo, pr_number), not both."
         ),
         annotations=_read_ann(title="Get ticket or PR context"),
     )
     @_tool("get_context")
     async def get_context(
+        ticket_id: str | None = None,
         linear_issue_id: str | None = None,
         repo: str | None = None,
         pr_number: int | None = None,
@@ -1006,8 +1020,10 @@ def _build_mcp() -> FastMCP:
         include_learnings_limit: SmallLimitInt = _DEFAULT_RECENT_LEARNINGS,
         include_evidence_limit: SmallLimitInt = _DEFAULT_RECENT_EVIDENCE,
     ) -> dict[str, Any]:
-        # Scope validation: exactly one of (linear_issue_id) or (repo, pr_number).
-        has_ticket = linear_issue_id is not None
+        if ticket_id is not None or linear_issue_id is not None:
+            ticket_id = _mcp_ticket_id(ticket_id, linear_issue_id, require_github=False)
+        # Scope validation: exactly one of (ticket_id) or (repo, pr_number).
+        has_ticket = ticket_id is not None
         has_pr = repo is not None and pr_number is not None
         if has_ticket == has_pr:
             raise MCPToolError(
@@ -1015,7 +1031,7 @@ def _build_mcp() -> FastMCP:
                 code="invalid_input",
                 message=(
                     "get_context requires exactly one scope: either "
-                    "``linear_issue_id`` OR ``(repo, pr_number)``."
+                    "``ticket_id`` OR ``(repo, pr_number)``."
                 ),
             )
         if (repo is not None) != (pr_number is not None):
@@ -1034,26 +1050,24 @@ def _build_mcp() -> FastMCP:
             assert repo is not None and pr_number is not None  # noqa: S101
             pr_link = await link_repo.get_pr(repo, pr_number)
             if pr_link is not None:
-                linear_issue_id = pr_link.linear_issue_id
+                ticket_id = pr_link.linear_issue_id
 
         # If we still have no ticket id (PR scope w/o link), surface
         # PR-only context.
         ticket_payload: dict[str, Any] = {}
-        if linear_issue_id is not None:
+        if ticket_id is not None:
             claim_repo = TicketClaimRepository(orch_pool)
             progress_repo = TicketProgressRepository(orch_pool)
             question_repo = TicketQuestionRepository(orch_pool)
-            claim = await claim_repo.get_active_for_issue(linear_issue_id)
-            progress = await progress_repo.list_for_issue(
-                linear_issue_id, limit=include_progress_limit
-            )
-            open_questions = await question_repo.list_open_for_issue(linear_issue_id)
+            claim = await claim_repo.get_active_for_issue(ticket_id)
+            progress = await progress_repo.list_for_issue(ticket_id, limit=include_progress_limit)
+            open_questions = await question_repo.list_open_for_issue(ticket_id)
             ticket_payload = {
                 "claim": claim.model_dump(mode="json") if claim else None,
                 "recent_progress": [p.model_dump(mode="json") for p in progress],
                 "open_questions_count": len(open_questions),
             }
-            links_for_ticket = await link_repo.list_for_ticket(linear_issue_id)
+            links_for_ticket = await link_repo.list_for_ticket(ticket_id)
         else:
             links_for_ticket = []
             ticket_payload = {
@@ -1065,9 +1079,9 @@ def _build_mcp() -> FastMCP:
         # Learnings: scope union -- ticket-scope rows and PR-scope rows.
         learning_repo = LearningRepo(wb_pool)
         recent_learnings: list[dict[str, Any]] = []
-        if linear_issue_id is not None:
+        if ticket_id is not None:
             items, _ = await learning_repo.list_for_ticket(
-                linear_issue_id, limit=include_learnings_limit, offset=0
+                ticket_id, limit=include_learnings_limit, offset=0
             )
             recent_learnings.extend(row.model_dump(mode="json") for row in items)
         if has_pr:
@@ -1097,7 +1111,7 @@ def _build_mcp() -> FastMCP:
             recent_evidence = [e.model_dump(mode="json") for e in ev_items]
 
         return {
-            "linear_issue_id": linear_issue_id,
+            "ticket_id": ticket_id,
             "repo": repo,
             "pr_number": pr_number,
             "claim": ticket_payload["claim"],
@@ -1123,8 +1137,8 @@ def _build_mcp() -> FastMCP:
     )
     @_tool("link_ticket")
     async def link_ticket(
-        linear_issue_id: str,
         repo: str,
+        ticket_id: str | None = None,
         pr_number: int | None = None,
         title: str | None = None,
         branch: str | None = None,
@@ -1132,11 +1146,13 @@ def _build_mcp() -> FastMCP:
         pr_url: str | None = None,
         pr_state: str | None = None,
         metadata: dict[str, Any] | None = None,
+        linear_issue_id: str | None = None,
     ) -> dict[str, Any]:
+        ticket_id = _mcp_ticket_id(ticket_id, linear_issue_id)
         pool = await _check_workbench_pool()
         ctx = authorize_write_or_raise()
         input_ = LinkInput(
-            linear_issue_id=linear_issue_id,
+            linear_issue_id=ticket_id,
             repo=repo,
             pr_number=pr_number,
             title=title,
@@ -1159,7 +1175,7 @@ def _build_mcp() -> FastMCP:
         title="Record learning",
         description=(
             "Persist a reusable lesson. Require at least one scope: "
-            "linear_issue_id, repo, or pr_number (pr_number also needs repo)."
+            "ticket_id (owner/repo#number), repo, or pr_number."
         ),
         annotations=_write_ann(title="Record learning"),
     )
@@ -1167,6 +1183,7 @@ def _build_mcp() -> FastMCP:
     async def record_learning(
         body: str,
         kind: LearningKind,
+        ticket_id: str | None = None,
         linear_issue_id: str | None = None,
         repo: str | None = None,
         pr_number: int | None = None,
@@ -1184,11 +1201,13 @@ def _build_mcp() -> FastMCP:
                 code="invalid_input",
                 message="``body`` must be non-empty.",
             )
+        if ticket_id is not None or linear_issue_id is not None:
+            ticket_id = _mcp_ticket_id(ticket_id, linear_issue_id)
         try:
             input_ = RecordLearningInput(
                 body=body,
                 kind=kind,
-                linear_issue_id=linear_issue_id,
+                linear_issue_id=ticket_id,
                 repo=repo,
                 pr_number=pr_number,
                 title=title,
@@ -1224,6 +1243,7 @@ def _build_mcp() -> FastMCP:
     @_tool("search_learnings")
     async def search_learnings(
         query: str | None = None,
+        ticket_id: str | None = None,
         linear_issue_id: str | None = None,
         repo: str | None = None,
         pr_number: int | None = None,
@@ -1236,10 +1256,12 @@ def _build_mcp() -> FastMCP:
         offset: OffsetInt = 0,
     ) -> dict[str, Any]:
         pool = await _check_workbench_pool()
+        if ticket_id is not None or linear_issue_id is not None:
+            ticket_id = _mcp_ticket_id(ticket_id, linear_issue_id, require_github=False)
         try:
             q = SearchLearningsInput(
                 query=query,
-                linear_issue_id=linear_issue_id,
+                linear_issue_id=ticket_id,
                 repo=repo,
                 pr_number=pr_number,
                 kind=kind,
@@ -1808,21 +1830,22 @@ def _build_mcp() -> FastMCP:
         description=(
             "Post a Slack question and return "
             "{question_id, wait_with: 'wait_for_answer'}. Then call "
-            "wait_for_answer. Pass slack_user_email for Linear tickets; "
-            "GitHub-shaped ids (owner/repo#n) resolve via identity links. "
-            "Do not invent an answer."
+            "wait_for_answer. Pass slack_user_email if the GitHub assignee "
+            "has no linked Neura identity. Do not invent an answer."
         ),
         annotations=_write_ann(title="Ask the user", open_world=True),
     )
     @_tool("ask_user")
     async def ask_user(  # type: ignore[no-untyped-def]
-        linear_issue_id: str,
         prompt: str,
+        ticket_id: str | None = None,
         ctx: Context | None = None,
         claim_token: str | None = None,
         options: list[str] | None = None,
         slack_user_email: str | None = None,
+        linear_issue_id: str | None = None,
     ) -> dict[str, Any]:
+        ticket_id = _mcp_ticket_id(ticket_id, linear_issue_id)
         pool = await _check_orchestrator_pool()
         auth_ctx = authorize_write_or_raise()
         if not prompt.strip():
@@ -1836,14 +1859,12 @@ def _build_mcp() -> FastMCP:
         await repo.create(
             question_id=question_id,
             claim_token=claim_token,
-            linear_issue_id=linear_issue_id,
+            ticket_id=ticket_id,
             asker_user_id=str(auth_ctx["user_id"]),
             prompt=prompt,
             options=list(options) if options else None,
         )
-        recipient_email = slack_user_email or await legacy_orch._resolve_assignee_email(
-            linear_issue_id
-        )
+        recipient_email = slack_user_email or await legacy_orch._resolve_assignee_email(ticket_id)
         deps = legacy_orch._get_fanout_deps()
         slack_message_ts: str | None = None
         if deps.slack_client is not None and recipient_email:
@@ -1851,7 +1872,7 @@ def _build_mcp() -> FastMCP:
                 slack_message_ts = await legacy_orch._post_question_to_slack(
                     slack_client=deps.slack_client,
                     assignee_email=recipient_email,
-                    ticket_id=linear_issue_id,
+                    ticket_id=ticket_id,
                     question_id=question_id,
                     prompt=prompt,
                     options=options,
@@ -1868,7 +1889,7 @@ def _build_mcp() -> FastMCP:
                 "agent_workbench_mcp.ask_user_slack_skipped",
                 reason=reason,
                 question_id=question_id,
-                linear_issue_id=linear_issue_id,
+                ticket_id=ticket_id,
                 email=recipient_email,
             )
         if slack_message_ts:
@@ -1993,17 +2014,23 @@ def _build_mcp() -> FastMCP:
 # ---------------------------------------------------------------------------
 
 
-def register_agent_workbench_mcp(app: FastAPI) -> FastMCP:
+def register_agent_workbench_mcp(app: FastAPI) -> MCPServer:
     """Wire the consolidated agent-workbench MCP server onto ``app``.
 
     Side effects mirror the legacy ``register_*_mcp`` helpers: mounts the
     Streamable-HTTP sub-app behind bearer auth, registers health / ready /
-    setup routes, and chains the FastMCP session manager into the FastAPI
+    setup routes, and chains the MCP session manager into the FastAPI
     lifespan via ``app.state.mcp_session_starters``.
     """
+    from mcp.server.transport_security import TransportSecuritySettings
+
     mcp = _build_mcp()
     tool_count = len(mcp._tool_manager.list_tools())  # type: ignore[attr-defined]
-    # Fan-out (Slack DM, Linear comment) lives on the orchestrator helpers.
+    transport_security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=list(get_agent_workbench_settings().mcp_allowed_hosts),
+    )
+    # Fan-out (GitHub issue comment + Slack) lives on the orchestrator helpers.
     # The orchestrator MCP is unmounted, so this server must own the app
     # pointer or _get_fanout_deps() stays empty in production.
     legacy_orch._FANOUT_APP = app
@@ -2049,7 +2076,12 @@ def register_agent_workbench_mcp(app: FastAPI) -> FastMCP:
     def agent_workbench_mcp_public_setup_well_known() -> Response:
         return _public_setup_response()
 
-    mcp_app = mcp.streamable_http_app()
+    mcp_app = mcp.streamable_http_app(
+        streamable_http_path="/",
+        stateless_http=True,
+        json_response=True,
+        transport_security=transport_security,
+    )
     guarded = BearerAuthASGIMiddleware(
         mcp_app,
         log_event=_LOG_EVENT,

@@ -109,12 +109,12 @@ sessions pick it up automatically.
 
 | Trigger | Call | Why |
 |---|---|---|
-| **SessionStart on a `feat/NEURA-*` branch** | `get_context(repo, pr_number)` | Loads the linked Linear ticket + recent evidence + learnings. |
+| **SessionStart on a GitHub Issue branch** | `get_context(ticket_id)` | Loads the GitHub Issue (`owner/repo#number`) plus recent evidence + learnings. |
 | **Discovered a non-obvious root cause / pattern / gotcha** | `record_learning(kind, title, content, tags, severity)` | Future agents on *any* PR can find it via `search_learnings`. |
 | **Before implementing X** | `search_learnings(query="X", tags_any=[…])` | Cross-PR full-text + tag search. |
 | **Need company context / history** | `query_neura_context` or `ask_neura_agent` | Retrieval vs synthesis. `get_neura_page(slug)` for a full page. |
 | **Captured a screenshot, e2e MP4, or log** | `upload_evidence(...)` | Attaches the artifact (25 MB cap, base64 over MCP). |
-| **About to open a PR** | `link_ticket(linear_issue_id, repo, pr_number, …)` | Records the ticket↔PR relationship. |
+| **About to open a PR** | `link_ticket(ticket_id, repo, pr_number, …)` | Records the GitHub Issue↔PR relationship (`ticket_id=owner/repo#number`). |
 | **Composing UI** | `neura-design-system` tools (`search_components`, `get_section`, `add_section_component`, …) | Canonical primitives — no SQL, no hand-rolled enums. |
 
 #### Idiomatic rules

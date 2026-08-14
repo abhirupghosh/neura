@@ -1,8 +1,8 @@
 # /mcp/agent-memory — MCP client setup
 
-> **Unmounted.** Production no longer serves `/mcp/agent-memory`. Point
+> **Deleted.** Production no longer serves `/mcp/agent-memory`. Point
 > clients at [`/mcp/agent-workbench`](https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup).
-> This page is kept for the `register_agent_memory_mcp` helper and tests.
+> The FastMCP server module is gone; this page is historical.
 
 The agent-memory MCP server lets coding agents record durable learnings
 (root causes, gotchas, decisions, references) scoped to a repo and

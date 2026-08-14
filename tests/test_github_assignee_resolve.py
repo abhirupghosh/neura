@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from neura.agent_orchestrator import orchestrator_mcp
+from neura.agent_orchestrator import fanout as orchestrator_mcp
 
 
 class _FakeIssueRepo:

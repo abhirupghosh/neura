@@ -653,7 +653,7 @@ def no_scope() -> Iterator[None]:
 @pytest.fixture()
 def _no_fanout(monkeypatch: pytest.MonkeyPatch) -> None:
     """Stub the fan-out scheduler so unit tests don't spawn background tasks."""
-    from neura.agent_orchestrator import orchestrator_mcp as legacy_orch
+    from neura.agent_orchestrator import fanout as legacy_orch
 
     def _noop(_coro: Any, *, log_key: str, **_kwargs: Any) -> None:
         # We still need to close the coroutine to avoid "coroutine never

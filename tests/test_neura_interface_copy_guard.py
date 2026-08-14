@@ -51,7 +51,8 @@ def test_backend_provider_names_stay_limited_to_known_sanitizer_patterns() -> No
 
 
 _RETIRED_LIVE_SURFACE_RE = re.compile(
-    r"\b(?:21[- ]tools?|ask_company_brain|query_company_knowledge|get_company_page)\b"
+    r"\b(?:21[- ]tools?|ask_company_brain|query_company_knowledge|"
+    r"get_company_page|linear_issue_id)\b"
 )
 _LIVE_COPY_PATHS = (
     REPO_ROOT / "CLAUDE.md",

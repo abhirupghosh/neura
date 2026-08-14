@@ -56,7 +56,7 @@ def app_with_workbench(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
 
 
 def test_register_wires_orchestrator_fanout_app(app_with_workbench: FastAPI) -> None:
-    from neura.agent_orchestrator import orchestrator_mcp as legacy_orch
+    from neura.agent_orchestrator import fanout as legacy_orch
 
     assert legacy_orch._FANOUT_APP is app_with_workbench
 

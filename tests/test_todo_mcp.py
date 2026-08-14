@@ -1,8 +1,8 @@
 """Tool-level tests for ``/mcp/todo`` (5 owner-scoped tools, project 016).
 
-Pulls each tool off the FastMCP instance and invokes its ``fn`` directly
-against a live test Postgres, mirroring
-``tests/agent_orchestrator/test_orchestrator_mcp.py`` — no HTTP transport,
+Pulls each tool off the MCPServer instance and invokes its ``fn`` directly
+against a live test Postgres, mirroring the workbench MCP unit tests —
+no HTTP transport,
 no MCP client; the tool body runs against real SQL with a controlled
 per-user auth-context + ``app.state.ctx`` shim stashed on the in-flight
 ASGI scope contextvar.

@@ -1,8 +1,9 @@
 # /mcp/agent-orchestrator — MCP client setup
 
-> **Unmounted.** Production no longer serves `/mcp/agent-orchestrator`.
+> **Deleted.** Production no longer serves `/mcp/agent-orchestrator`.
 > Point clients at [`/mcp/agent-workbench`](https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup).
-> This page is kept for the `register_agent_orchestrator_mcp` helper and tests.
+> The FastMCP server module is gone; Slack/GitHub fan-out lives in
+> `neura.agent_orchestrator.fanout`. This page is historical.
 
 The agent-orchestrator MCP server is the canonical owner of "who is
 working on which Linear ticket" and "what progress has been made on a

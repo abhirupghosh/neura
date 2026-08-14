@@ -1,4 +1,4 @@
-"""``/mcp/todo`` — FastMCP server for the owner-scoped to-do write surface.
+"""``/mcp/todo`` — MCPServer for the owner-scoped to-do write surface.
 
 Project 016 (Neura To-Do Layer), §Scope "Backend — MCP". Mounted on the
 Neura FastAPI app at ``/mcp/todo`` over the Streamable HTTP transport.
@@ -67,7 +67,7 @@ from typing import Annotated, Any
 
 import structlog
 from fastapi import FastAPI, Request
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from pydantic import Field
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
@@ -215,33 +215,16 @@ def _require_todo(row: dict[str, Any] | None, todo_id: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# FastMCP build + tool registration
+# MCPServer build + tool registration
 # ---------------------------------------------------------------------------
 
 
-def _build_mcp() -> FastMCP:
-    """Construct the FastMCP instance with all five owner-scoped to-do tools."""
-    from mcp.server.transport_security import TransportSecuritySettings
-
-    from neura.agent_workbench.config import get_agent_workbench_settings
-
-    # FastMCP defaults to DNS-rebinding protection that only accepts
-    # localhost as Host. In production the request arrives with
-    # Host: api.neura.abhirupghosh.com, so widen the allow-list via the same
-    # env-driven settings the other hosted MCP servers use (NEURA-541).
-    allowed_hosts = list(get_agent_workbench_settings().mcp_allowed_hosts)
-    transport_security = TransportSecuritySettings(
-        enable_dns_rebinding_protection=True,
-        allowed_hosts=allowed_hosts,
-    )
-
-    mcp = FastMCP(
+def _build_mcp() -> MCPServer:
+    """Construct the MCPServer with owner-scoped to-do tools."""
+    mcp = MCPServer(
         name="neura-todo",
+        version="0.1.0",
         instructions=_INSTRUCTIONS,
-        streamable_http_path="/",
-        stateless_http=True,
-        json_response=True,
-        transport_security=transport_security,
     )
 
     # ------------------------------------------------------------------
@@ -454,7 +437,7 @@ def _todo_dump(row: dict[str, Any]) -> dict[str, Any]:
 
     The repo returns plain dicts straight off asyncpg (datetimes,
     ``Decimal`` priority/confidence, ``UUID`` ids). Coerce every
-    non-JSON-native value so the FastMCP JSON response never chokes.
+    non-JSON-native value so the MCP JSON response never chokes.
     """
     out: dict[str, Any] = {}
     for key, value in row.items():
@@ -490,21 +473,27 @@ _INSTRUCTIONS = (
 # ---------------------------------------------------------------------------
 
 
-def register_todo_mcp(app: FastAPI) -> FastMCP:
+def register_todo_mcp(app: FastAPI) -> MCPServer:
     """Wire the to-do MCP server onto ``app`` at ``/mcp/todo``.
 
-    Mirrors :func:`neura.agent_workbench.memory_mcp.register_agent_memory_mcp`:
-    mount under the shared bearer-auth ASGI middleware, register
+    Mount under the shared bearer-auth ASGI middleware, register
     ``/health`` + ``/ready`` + ``/setup`` routes, and append the session
     manager's ``run`` to ``app.state.mcp_session_starters`` so the shared
-    FastAPI lifespan enters it in the single AsyncExitStack ("Task group
-    is not initialized" lesson).
+    FastAPI lifespan enters it in the single AsyncExitStack.
 
     No DB pool is opened here — the to-do tables live in the main app
     database, so each tool reuses ``app.state.ctx.db_pool`` at call time.
     """
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    from neura.agent_workbench.config import get_agent_workbench_settings
+
     mcp = _build_mcp()
     tool_count = len(mcp._tool_manager.list_tools())  # type: ignore[attr-defined]
+    transport_security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=list(get_agent_workbench_settings().mcp_allowed_hosts),
+    )
 
     @app.get(f"{_MOUNT_PATH}/health", include_in_schema=False)
     async def todo_mcp_health(request: Request) -> Response:
@@ -547,7 +536,12 @@ def register_todo_mcp(app: FastAPI) -> FastMCP:
     def todo_mcp_public_setup_well_known() -> Response:
         return _public_setup_response()
 
-    mcp_app = mcp.streamable_http_app()
+    mcp_app = mcp.streamable_http_app(
+        streamable_http_path="/",
+        stateless_http=True,
+        json_response=True,
+        transport_security=transport_security,
+    )
     guarded = BearerAuthASGIMiddleware(
         mcp_app,
         log_event=_LOG_EVENT,

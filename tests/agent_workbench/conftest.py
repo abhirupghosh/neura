@@ -24,13 +24,11 @@ import hashlib
 import os
 from collections.abc import Iterator
 from typing import Any
-from unittest.mock import AsyncMock
 
 import asyncpg
 import pytest
 import pytest_asyncio
 
-from neura.agent_workbench import pool as pool_module
 from neura.agent_workbench.config import get_agent_workbench_settings
 from neura.agent_workbench.migrations.runner import apply_pending
 from neura.agent_workbench.pool import _register_codecs
@@ -326,12 +324,13 @@ def patched_storage(
     :class:`AgentWorkbenchStorage` wrapping ``r2_storage_mock`` with the
     same 25-MB cap the tests assume.
     """
-    from neura.agent_workbench import evidence_mcp, storage
+    from neura.agent_workbench import storage
+    from neura.workbench import workbench_mcp
 
     def _build_fake(_settings: object) -> Any:
         return storage.AgentWorkbenchStorage(s3=r2_storage_mock, max_bytes=25 * 1024 * 1024)
 
-    monkeypatch.setattr(evidence_mcp, "build_storage_from_settings", _build_fake)
+    monkeypatch.setattr(workbench_mcp, "build_storage_from_settings", _build_fake)
     return r2_storage_mock
 
 
@@ -399,49 +398,3 @@ def get_tool_fn(mcp: Any, name: str) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# Pool patching for MCP tool tests (point at the live pool)
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture()
-def patched_pool(monkeypatch: pytest.MonkeyPatch, pg_pool: asyncpg.Pool) -> asyncpg.Pool:
-    """Wire ``get_pool`` in both MCP modules to the live test pool.
-
-    Lets the MCP tool tests run actual SQL while keeping the pool
-    lifecycle owned by the per-test fixture above.
-    """
-    from neura.agent_workbench import evidence_mcp, memory_mcp
-
-    async def _fake_get_pool() -> asyncpg.Pool:
-        return pg_pool
-
-    monkeypatch.setattr(evidence_mcp, "get_pool", _fake_get_pool)
-    monkeypatch.setattr(memory_mcp, "get_pool", _fake_get_pool)
-    # The shared module pool slot must also yield the same pool so
-    # ``pool_status`` reflects reality.
-    monkeypatch.setattr(pool_module, "_pool", pg_pool)
-    return pg_pool
-
-
-@pytest.fixture()
-def mock_pool(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    """A fully-mocked pool for tests that don't need real SQL.
-
-    ``is_closing()`` returns False; ``fetchval`` defaults to 1;
-    ``fetchrow``/``fetch``/``execute`` default to None/[]/"DELETE 0".
-    """
-    pool = AsyncMock()
-    pool.is_closing = lambda: False
-    pool.fetchval = AsyncMock(return_value=1)
-    pool.fetchrow = AsyncMock(return_value=None)
-    pool.fetch = AsyncMock(return_value=[])
-    pool.execute = AsyncMock(return_value="DELETE 0")
-
-    from neura.agent_workbench import evidence_mcp, memory_mcp
-
-    async def _fake_get_pool() -> Any:
-        return pool
-
-    monkeypatch.setattr(evidence_mcp, "get_pool", _fake_get_pool)
-    monkeypatch.setattr(memory_mcp, "get_pool", _fake_get_pool)
-    return pool
