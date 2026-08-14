@@ -15,13 +15,24 @@ class FakeDatabasePool:
 
     def __init__(self) -> None:
         self._rows: list[dict] = []
+        self._queue: list[list[dict] | BaseException] = []
+        self.calls: list[tuple[str, tuple]] = []
         self.last_query: str = ""
         self.last_args: tuple = ()
         self.pool = None
 
+    def queue(self, rows: list[dict] | BaseException) -> None:
+        self._queue.append(rows)
+
     async def execute(self, query: str, args: tuple = ()) -> list[dict]:
         self.last_query = query
         self.last_args = args
+        self.calls.append((query, args))
+        if self._queue:
+            item = self._queue.pop(0)
+            if isinstance(item, BaseException):
+                raise item
+            return item
         return self._rows
 
 
@@ -87,14 +98,75 @@ class TestUserRepositoryGetByEmail:
 
 class TestUserRepositoryGetByApiToken:
     @pytest.mark.asyncio
-    async def test_returns_user_when_found(
+    async def test_hashed_table_hit_returns_user(
         self, repo: UserRepository, db: FakeDatabasePool
     ) -> None:
-        db._rows = [_sample_user_row()]
+        from neura.db.models.user_api_token import hash_api_token
+
+        db.queue([{**_sample_user_row(), "token_revoked_at": None}])
+        db.queue([])
         user = await repo.get_by_api_token("tok-abc")
         assert user is not None
         assert user.api_token == "tok-abc"
-        assert "WHERE api_token = %s AND is_active = TRUE" in db.last_query
+        select_sql, select_args = db.calls[0]
+        assert "JOIN user_api_tokens" in select_sql
+        assert "t.token_hash = %s" in select_sql
+        assert "token_revoked_at" in select_sql
+        assert "t.revoked_at IS NULL" not in select_sql
+        assert select_args == (hash_api_token("tok-abc"),)
+        touch_sql, _ = db.calls[1]
+        assert "last_used_at = NOW()" in touch_sql
+        assert "revoked_at IS NULL" in touch_sql
+
+    @pytest.mark.asyncio
+    async def test_revoked_hash_denies_even_with_legacy_column(
+        self, repo: UserRepository, db: FakeDatabasePool
+    ) -> None:
+        db.queue(
+            [
+                {
+                    **_sample_user_row(),
+                    "token_revoked_at": datetime(2026, 8, 1),
+                }
+            ]
+        )
+        user = await repo.get_by_api_token("tok-abc")
+        assert user is None
+        assert len(db.calls) == 1
+        assert "JOIN user_api_tokens" in db.calls[0][0]
+        assert not any("WHERE api_token = %s" in sql for sql, _ in db.calls)
+
+    @pytest.mark.asyncio
+    async def test_inactive_user_with_valid_hash_is_denied(
+        self, repo: UserRepository, db: FakeDatabasePool
+    ) -> None:
+        db.queue([{**_sample_user_row(), "is_active": False, "token_revoked_at": None}])
+        user = await repo.get_by_api_token("tok-abc")
+        assert user is None
+        assert len(db.calls) == 1
+        assert not any("WHERE api_token = %s" in sql for sql, _ in db.calls)
+
+    @pytest.mark.asyncio
+    async def test_last_used_update_failure_still_returns_user(
+        self, repo: UserRepository, db: FakeDatabasePool
+    ) -> None:
+        db.queue([{**_sample_user_row(), "token_revoked_at": None}])
+        db.queue(RuntimeError("connection lost"))
+        user = await repo.get_by_api_token("tok-abc")
+        assert user is not None
+        assert user.id == "user-123"
+        assert "last_used_at = NOW()" in db.calls[1][0]
+
+    @pytest.mark.asyncio
+    async def test_legacy_column_fallback(self, repo: UserRepository, db: FakeDatabasePool) -> None:
+        db.queue([])
+        db.queue([_sample_user_row()])
+        user = await repo.get_by_api_token("tok-abc")
+        assert user is not None
+        assert user.api_token == "tok-abc"
+        fallback_sql, fallback_args = db.calls[1]
+        assert "WHERE api_token = %s AND is_active = TRUE" in fallback_sql
+        assert fallback_args == ("tok-abc",)
 
     @pytest.mark.asyncio
     async def test_returns_none_when_not_found(

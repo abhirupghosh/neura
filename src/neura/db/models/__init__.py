@@ -23,6 +23,10 @@ from neura.db.models.conversation import (
     MessageStatus,
 )
 from neura.db.models.user import User
+from neura.db.models.user_api_token import (
+    ApiTokenCapExceededError,
+    UserApiToken,
+)
 from neura.db.models.website_inquiry import (
     WebsiteInquiry,
     WebsiteInquiryFormType,
@@ -45,6 +49,8 @@ __all__ = [
     "MessageRole",
     "MessageStatus",
     "User",
+    "UserApiToken",
+    "ApiTokenCapExceededError",
     "WebsiteInquiry",
     "WebsiteInquiryFormType",
     "WebsiteInquiryProcessingStatus",

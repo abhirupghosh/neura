@@ -25,9 +25,12 @@ import {
   TabsList,
   TabsTrigger,
 } from "@/components/ui/tabs";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
+  type ApiTokenItem,
   type MintedApiToken,
-  useApiToken,
+  useApiTokens,
 } from "@/lib/account/use-api-token";
 
 // Production MCP endpoints. Kept as module-level constants so the snippet
@@ -60,8 +63,6 @@ const CURSOR_SNIPPET = CLAUDE_CODE_SNIPPET;
 const SHELL_EXPORT_SNIPPET = "export NEURA_API_TOKEN=<the value above>";
 
 type Toast = { type: "success" | "error"; message: string };
-
-type ConfirmKind = "rotate" | "revoke";
 
 function formatIssuedAt(iso: string | null): string {
   if (!iso) return "Not set";
@@ -223,34 +224,26 @@ function RevealedTokenDialogContent({
 }
 
 function ConfirmDialog({
-  kind,
+  token,
   open,
   busy,
   onCancel,
   onConfirm,
 }: {
-  kind: ConfirmKind;
+  token: ApiTokenItem | null;
   open: boolean;
   busy: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
   const copy = useMemo(() => {
-    if (kind === "rotate") {
-      return {
-        title: "Rotate API token?",
-        description:
-          "Rotating invalidates the current token immediately. Any MCP clients, scripts, or CI jobs using it will need the new value.",
-        action: "Rotate token",
-      };
-    }
+    const label = token?.name ? `“${token.name}”` : "this token";
     return {
       title: "Revoke API token?",
-      description:
-        "Revoking invalidates the current token immediately. You can generate a new one later, but anything using the existing token will stop working.",
+      description: `Revoking ${label} invalidates it immediately. Other tokens keep working. Anything still using this value will get 401.`,
       action: "Revoke token",
     };
-  }, [kind]);
+  }, [token]);
 
   return (
     <Dialog
@@ -275,7 +268,7 @@ function ConfirmDialog({
           </Button>
           <Button
             type="button"
-            variant={kind === "revoke" ? "destructive" : "default"}
+            variant="destructive"
             onClick={onConfirm}
             disabled={busy}
           >
@@ -285,6 +278,80 @@ function ConfirmDialog({
               </>
             ) : (
               copy.action
+            )}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function GenerateTokenDialog({
+  open,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  open: boolean;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: (name: string) => void;
+}) {
+  const [name, setName] = useState("");
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(value) => {
+        if (!value && !busy) {
+          setName("");
+          onCancel();
+        }
+      }}
+    >
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>Generate API token</DialogTitle>
+          <DialogDescription>
+            Give this token a name so you can tell it apart later (laptop,
+            Claude Code, CI). The raw value is shown once.
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-2">
+          <Label htmlFor="token-name">Name</Label>
+          <Input
+            id="token-name"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="Untitled token"
+            maxLength={64}
+            autoComplete="off"
+            disabled={busy}
+          />
+        </div>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setName("");
+              onCancel();
+            }}
+            disabled={busy}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            onClick={() => onConfirm(name.trim())}
+            disabled={busy}
+          >
+            {busy ? (
+              <>
+                <Loader2 className="size-4 animate-spin" /> Generating…
+              </>
+            ) : (
+              "Create token"
             )}
           </Button>
         </DialogFooter>
@@ -508,7 +575,7 @@ function MobileTokenNotice({
         <p className="font-medium text-foreground">Open on desktop</p>
         <p>
           {kind === "active"
-            ? "Rotating or revoking your API token reveals a one-shot secret. To avoid losing it on a phone, manage tokens from a screen at least 768px wide."
+            ? "Generating or revoking an API token reveals or destroys a secret. To avoid losing it on a phone, manage tokens from a screen at least 768px wide."
             : "Generating an API token reveals a one-shot secret you must copy into a config file. Use a screen at least 768px wide so you can paste it into your editor."}
         </p>
       </div>
@@ -517,54 +584,48 @@ function MobileTokenNotice({
 }
 
 export default function ApiKeysSettingsPage() {
-  const { data, isLoading, error, mint, revoke } = useApiToken();
+  const { data, isLoading, error, mint, revoke } = useApiTokens();
   const isMobile = useIsMobile();
 
   const [toast, setToast] = useState<Toast | null>(null);
   const [minted, setMinted] = useState<MintedApiToken | null>(null);
-  const [busyAction, setBusyAction] = useState<
-    "generate" | "rotate" | "revoke" | null
-  >(null);
-  const [confirm, setConfirm] = useState<ConfirmKind | null>(null);
+  const [busyAction, setBusyAction] = useState<"generate" | "revoke" | null>(
+    null,
+  );
+  const [generateOpen, setGenerateOpen] = useState(false);
+  const [pendingRevoke, setPendingRevoke] = useState<ApiTokenItem | null>(null);
 
-  const handleGenerate = useCallback(async () => {
-    setBusyAction("generate");
-    try {
-      const result = await mint();
-      setMinted(result);
-      setToast({ type: "success", message: "API token generated." });
-    } catch (err) {
-      setToast({
-        type: "error",
-        message: err instanceof Error ? err.message : "Failed to mint token.",
-      });
-    } finally {
-      setBusyAction(null);
-    }
-  }, [mint]);
+  const tokens = data?.tokens ?? [];
+  const maxTokens = data?.max_tokens ?? 10;
+  const atCap = tokens.length >= maxTokens;
+  const exists = tokens.length > 0;
 
-  const handleRotate = useCallback(async () => {
-    setBusyAction("rotate");
-    try {
-      const result = await mint();
-      setMinted(result);
-      setConfirm(null);
-      setToast({ type: "success", message: "API token rotated." });
-    } catch (err) {
-      setToast({
-        type: "error",
-        message: err instanceof Error ? err.message : "Failed to rotate token.",
-      });
-    } finally {
-      setBusyAction(null);
-    }
-  }, [mint]);
+  const handleGenerate = useCallback(
+    async (name: string) => {
+      setBusyAction("generate");
+      try {
+        const result = await mint(name);
+        setMinted(result);
+        setGenerateOpen(false);
+        setToast({ type: "success", message: "API token generated." });
+      } catch (err) {
+        setToast({
+          type: "error",
+          message: err instanceof Error ? err.message : "Failed to mint token.",
+        });
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [mint],
+  );
 
   const handleRevoke = useCallback(async () => {
+    if (!pendingRevoke) return;
     setBusyAction("revoke");
     try {
-      await revoke();
-      setConfirm(null);
+      await revoke(pendingRevoke.id);
+      setPendingRevoke(null);
       setToast({ type: "success", message: "API token revoked." });
     } catch (err) {
       setToast({
@@ -574,7 +635,7 @@ export default function ApiKeysSettingsPage() {
     } finally {
       setBusyAction(null);
     }
-  }, [revoke]);
+  }, [pendingRevoke, revoke]);
 
   const dismissReveal = useCallback(() => {
     // Drop the raw token from React state — this is the contract: never
@@ -582,15 +643,14 @@ export default function ApiKeysSettingsPage() {
     setMinted(null);
   }, []);
 
-  const exists = data?.exists === true;
-
   return (
     <div className="space-y-8">
       <header className="space-y-2">
         <h1 className="text-2xl font-bold">API keys</h1>
         <p className="text-sm text-muted-foreground">
-          Personal token for the Neura API and hosted MCP servers
-          (agent-workbench, docs, todo). Treat it like a password.
+          Personal tokens for the Neura API and hosted MCP servers
+          (agent-workbench, docs, todo). Treat each one like a password. You
+          can keep up to {maxTokens} active tokens.
         </p>
       </header>
 
@@ -609,57 +669,75 @@ export default function ApiKeysSettingsPage() {
           </div>
         ) : exists ? (
           <div className="space-y-4" data-testid="active-token-card">
-            <div className="flex items-start gap-3">
-              <span
-                aria-hidden
-                className="mt-1.5 inline-block size-2 rounded-full bg-surface-success-foreground"
-              />
+            <div className="flex items-start justify-between gap-3">
               <div className="space-y-1">
                 <p className="text-sm font-medium">
-                  You have an active token
+                  {tokens.length} active token{tokens.length === 1 ? "" : "s"}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  Fingerprint:{" "}
-                  <span
-                    data-testid="token-fingerprint"
-                    className="font-mono text-xs bg-muted px-1.5 py-0.5 rounded"
-                  >
-                    {data?.fingerprint ?? "Not set"}
-                  </span>
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  Issued: {formatIssuedAt(data?.issued_at ?? null)}
+                  {atCap
+                    ? `Limit reached (${maxTokens}). Revoke one to mint another.`
+                    : `${maxTokens - tokens.length} remaining of ${maxTokens}.`}
                 </p>
               </div>
+              {isMobile ? null : (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => setGenerateOpen(true)}
+                  disabled={busyAction !== null || atCap}
+                >
+                  Generate token
+                </Button>
+              )}
             </div>
+
+            <ul className="space-y-3" data-testid="token-list">
+              {tokens.map((token) => (
+                <li
+                  key={token.id}
+                  data-testid="token-row"
+                  className="flex flex-wrap items-start justify-between gap-3 rounded-md border p-3"
+                >
+                  <div className="space-y-1">
+                    <p className="text-sm font-medium">{token.name}</p>
+                    <p className="text-xs text-muted-foreground">
+                      Fingerprint:{" "}
+                      <span
+                        data-testid="token-fingerprint"
+                        className="font-mono text-xs bg-muted px-1.5 py-0.5 rounded"
+                      >
+                        {token.fingerprint}
+                      </span>
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Issued: {formatIssuedAt(token.issued_at)}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Last used: {formatIssuedAt(token.last_used_at)}
+                    </p>
+                  </div>
+                  {isMobile ? null : (
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      size="sm"
+                      onClick={() => setPendingRevoke(token)}
+                      disabled={busyAction !== null}
+                    >
+                      Revoke
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
 
             {isMobile ? (
               <MobileTokenNotice
                 kind="active"
                 testId="api-keys-mobile-notice-active"
               />
-            ) : (
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setConfirm("rotate")}
-                  disabled={busyAction !== null}
-                >
-                  Rotate
-                </Button>
-                <Button
-                  type="button"
-                  variant="destructive"
-                  size="sm"
-                  onClick={() => setConfirm("revoke")}
-                  disabled={busyAction !== null}
-                >
-                  Revoke
-                </Button>
-              </div>
-            )}
+            ) : null}
           </div>
         ) : (
           <div className="space-y-4" data-testid="empty-token-card">
@@ -674,7 +752,7 @@ export default function ApiKeysSettingsPage() {
                 </p>
                 <p className="text-xs text-muted-foreground">
                   Generate one to authenticate against the Neura API and MCP
-                  server.
+                  server. You can add more later without rotating.
                 </p>
               </div>
             </div>
@@ -686,16 +764,10 @@ export default function ApiKeysSettingsPage() {
             ) : (
               <Button
                 type="button"
-                onClick={handleGenerate}
+                onClick={() => setGenerateOpen(true)}
                 disabled={busyAction !== null}
               >
-                {busyAction === "generate" ? (
-                  <>
-                    <Loader2 className="size-4 animate-spin" /> Generating…
-                  </>
-                ) : (
-                  "Generate token"
-                )}
+                Generate token
               </Button>
             )}
           </div>
@@ -740,18 +812,18 @@ export default function ApiKeysSettingsPage() {
 
       <RevealedTokenDialog minted={minted} onDismiss={dismissReveal} />
 
-      <ConfirmDialog
-        kind="rotate"
-        open={confirm === "rotate"}
-        busy={busyAction === "rotate"}
-        onCancel={() => setConfirm(null)}
-        onConfirm={handleRotate}
+      <GenerateTokenDialog
+        open={generateOpen}
+        busy={busyAction === "generate"}
+        onCancel={() => setGenerateOpen(false)}
+        onConfirm={handleGenerate}
       />
+
       <ConfirmDialog
-        kind="revoke"
-        open={confirm === "revoke"}
+        token={pendingRevoke}
+        open={pendingRevoke !== null}
         busy={busyAction === "revoke"}
-        onCancel={() => setConfirm(null)}
+        onCancel={() => setPendingRevoke(null)}
         onConfirm={handleRevoke}
       />
     </div>

@@ -14,9 +14,9 @@ last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
 human_summary: Authoritative users table — id, email, name, bcrypt password_hash,
-  optional api_token + agent_slot, role, is_active.
+  optional legacy api_token + agent_slot, role, is_active.
 machine_summary: Migration 004 creates the users table. Holds email + bcrypt password_hash
-  + opaque rotating api_token (SHA-256 fingerprint stored, not plaintext); role enum
+  + legacy api_token column (new tokens live in user_api_tokens); role enum
   (admin/agent/member); agent_slot for default-bound agent identity.
 source_of_truth: markdown_frontmatter
 generated_from: null
@@ -81,7 +81,7 @@ Authoritative user records. One row per human or agent identity. Holds Better Au
 | `email` | STRING(255) UNIQUE NOT NULL |
 | `name` | STRING(255) NOT NULL |
 | `password_hash` | STRING(255) NOT NULL — bcrypt hash |
-| `api_token` | STRING(255) UNIQUE NULLABLE — fingerprint/plaintext per /api/me |
+| `api_token` | STRING(255) UNIQUE NULLABLE — **legacy**. New tokens live in [`user_api_tokens`](user-api-tokens.md). Auth fallback only when the hash is unknown; a revoked hash is a hard deny. |
 | `role` | STRING(20) NOT NULL DEFAULT 'agent' (admin | agent | member) |
 | `agent_slot` | STRING(100) NULLABLE |
 | `is_active` | BOOLEAN NOT NULL DEFAULT TRUE |

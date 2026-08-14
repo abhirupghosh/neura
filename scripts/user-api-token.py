@@ -1,40 +1,41 @@
 #!/usr/bin/env python3
-"""Print, rotate, or revoke a user's API token by email.
+"""List, create, or revoke a user's personal API tokens by email.
 
-Operator-driven token management for users in the ``users`` table —
-the same tokens that authenticate against ``/api/*`` (via
-``api_auth_dependency``) and hosted MCP servers such as
-``/mcp/agent-workbench``, ``/mcp/docs``, and ``/mcp/todo`` (via the
-shared MCP bearer middleware). Reuses the connection pattern in
+Operator-driven token management for users in the ``users`` /
+``user_api_tokens`` tables — the same tokens that authenticate against
+``/api/*`` (via ``api_auth_dependency``) and hosted MCP servers such as
+``/mcp/agent-workbench``. Reuses the connection pattern in
 ``scripts/seed_users.py`` (``DATABASE_URL`` or ``POSTGRES_*`` env vars).
 
 Usage:
-    # Print the current token for a user (None if revoked).
+    # List active tokens (id, name, fingerprint). Never prints a raw value.
     uv run python scripts/user-api-token.py --email user@example.com
 
-    # Rotate: generate a fresh 64-char hex token, update the row,
-    # print the new value. This is the only time the new token is
-    # surfaced — capture it before the script exits.
-    uv run python scripts/user-api-token.py --email user@example.com --rotate
+    # Create: generate a fresh 64-char hex token, print it once.
+    uv run python scripts/user-api-token.py --email user@example.com --create --name "laptop"
 
-    # Revoke: set api_token = NULL.
-    uv run python scripts/user-api-token.py --email user@example.com --revoke
+    # Revoke one token by id.
+    uv run python scripts/user-api-token.py --email user@example.com --revoke --token-id <id>
 
-Exits non-zero if the user doesn't exist or if multiple mutually
-exclusive actions were requested. ``--email`` is required so a bulk
-operation can never happen by accident.
+Exits non-zero if the user doesn't exist or if mutually exclusive actions
+were requested. ``--email`` is required so a bulk operation can never
+happen by accident.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import os
 import secrets
 import sys
+import uuid
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 import asyncpg
+
+MAX_ACTIVE = 10
 
 
 def _normalize_asyncpg_dsn(url: str) -> str:
@@ -79,81 +80,135 @@ async def get_connection() -> asyncpg.Connection:
     )
 
 
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _fingerprint(token: str) -> str:
+    return _hash(token)[:12]
+
+
 async def fetch_user(
     conn: asyncpg.Connection,
     email: str,
-) -> tuple[str, str, bool, str | None] | None:
-    """Return ``(id, email, is_active, api_token)`` or ``None`` if missing."""
+) -> tuple[str, str, bool] | None:
+    """Return ``(id, email, is_active)`` or ``None`` if missing."""
     row = await conn.fetchrow(
-        "SELECT id, email, is_active, api_token FROM users WHERE email = $1",
+        "SELECT id, email, is_active FROM users WHERE email = $1",
         email,
     )
     if row is None:
         return None
-    return row["id"], row["email"], row["is_active"], row["api_token"]
+    return row["id"], row["email"], row["is_active"]
 
 
-async def show_token(conn: asyncpg.Connection, email: str) -> int:
+async def list_tokens(conn: asyncpg.Connection, email: str) -> int:
     row = await fetch_user(conn, email)
     if row is None:
         print(f"ERROR: no user found with email={email!r}", file=sys.stderr)
         return 1
-    uid, email_db, is_active, token = row
+    uid, email_db, is_active = row
     active = "active" if is_active else "INACTIVE"
-    if token:
-        print(f"user_id={uid}")
-        print(f"email={email_db}")
-        print(f"status={active}")
-        print(f"api_token={token}")
-    else:
-        print(f"user_id={uid}")
-        print(f"email={email_db}")
-        print(f"status={active}")
-        print("api_token=<unset>")
-    return 0
-
-
-async def rotate_token(conn: asyncpg.Connection, email: str) -> int:
-    row = await fetch_user(conn, email)
-    if row is None:
-        print(f"ERROR: no user found with email={email!r}", file=sys.stderr)
-        return 1
-    uid, email_db, _is_active, _old = row
-    # 64-char hex token (256 bits), matches User.generate_api_token().
-    new_token = secrets.token_hex(32)
-    await conn.execute(
-        "UPDATE users SET api_token = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2",
-        new_token,
+    tokens = await conn.fetch(
+        "SELECT id, name, fingerprint, issued_at, last_used_at "
+        "FROM user_api_tokens WHERE user_id = $1 AND revoked_at IS NULL "
+        "ORDER BY issued_at DESC",
         uid,
-    )
-    print(
-        f"WARNING: every existing MCP / API consumer using {email_db}'s previous "
-        f"token will get 401 until they pick up the new value.",
-        file=sys.stderr,
     )
     print(f"user_id={uid}")
     print(f"email={email_db}")
+    print(f"status={active}")
+    if not tokens:
+        print("tokens=<none>")
+        return 0
+    print(f"tokens={len(tokens)}")
+    for token in tokens:
+        print(
+            f"  id={token['id']} name={token['name']!r} "
+            f"fingerprint={token['fingerprint']} issued_at={token['issued_at']} "
+            f"last_used_at={token['last_used_at']}"
+        )
+    return 0
+
+
+async def create_token(conn: asyncpg.Connection, email: str, name: str) -> int:
+    row = await fetch_user(conn, email)
+    if row is None:
+        print(f"ERROR: no user found with email={email!r}", file=sys.stderr)
+        return 1
+    uid, email_db, _is_active = row
+    count = await conn.fetchval(
+        "SELECT COUNT(*) FROM user_api_tokens WHERE user_id = $1 AND revoked_at IS NULL",
+        uid,
+    )
+    if int(count or 0) >= MAX_ACTIVE:
+        print(
+            f"ERROR: {email_db} already has {MAX_ACTIVE} active tokens",
+            file=sys.stderr,
+        )
+        return 1
+    new_token = secrets.token_hex(32)
+    token_id = str(uuid.uuid4())
+    display_name = (name or "").strip() or "Untitled token"
+    display_name = display_name[:64]
+    digest = _hash(new_token)
+    await conn.execute(
+        "INSERT INTO user_api_tokens "
+        "(id, user_id, name, token_hash, fingerprint, issued_at, created_at) "
+        "VALUES ($1, $2, $3, $4, $5, NOW(), NOW())",
+        token_id,
+        uid,
+        display_name,
+        digest,
+        digest[:12],
+    )
+    print(f"user_id={uid}")
+    print(f"email={email_db}")
+    print(f"token_id={token_id}")
+    print(f"name={display_name}")
+    print(f"fingerprint={digest[:12]}")
     print(f"api_token={new_token}")
     return 0
 
 
-async def revoke_token(conn: asyncpg.Connection, email: str) -> int:
+async def revoke_token(conn: asyncpg.Connection, email: str, token_id: str) -> int:
     row = await fetch_user(conn, email)
     if row is None:
         print(f"ERROR: no user found with email={email!r}", file=sys.stderr)
         return 1
-    uid, email_db, _is_active, _old = row
-    await conn.execute(
-        "UPDATE users SET api_token = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = $1",
+    uid, email_db, _is_active = row
+    existing = await conn.fetchrow(
+        "SELECT id, token_hash, revoked_at FROM user_api_tokens WHERE id = $1 AND user_id = $2",
+        token_id,
         uid,
     )
-    print(f"REVOKED: api_token cleared for {email_db} (user_id={uid})")
+    if existing is None:
+        print(
+            f"ERROR: token {token_id} not found for {email_db}",
+            file=sys.stderr,
+        )
+        return 1
+    if existing["revoked_at"] is None:
+        await conn.execute(
+            "UPDATE user_api_tokens SET revoked_at = NOW() "
+            "WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL",
+            token_id,
+            uid,
+        )
+    leftover = await conn.fetchrow("SELECT api_token FROM users WHERE id = $1", uid)
+    raw_legacy = leftover["api_token"] if leftover is not None else None
+    if raw_legacy and _hash(raw_legacy) == existing["token_hash"]:
+        await conn.execute(
+            "UPDATE users SET api_token = NULL, api_token_issued_at = NULL WHERE id = $1",
+            uid,
+        )
+    print(f"REVOKED: token_id={token_id} for {email_db} (user_id={uid})")
     return 0
 
 
 async def _main_async() -> None:
     parser = argparse.ArgumentParser(
-        description="Print, rotate, or revoke a user's API token by email.",
+        description="List, create, or revoke a user's personal API tokens.",
     )
     parser.add_argument(
         "--email",
@@ -162,16 +217,35 @@ async def _main_async() -> None:
     )
     group = parser.add_mutually_exclusive_group()
     group.add_argument(
+        "--create",
+        action="store_true",
+        help="Mint an additional token and print the raw value once.",
+    )
+    group.add_argument(
         "--rotate",
         action="store_true",
-        help="Generate a fresh token and replace the existing one.",
+        help="Deprecated alias for --create. Does not revoke existing tokens.",
     )
     group.add_argument(
         "--revoke",
         action="store_true",
-        help="Clear the api_token column (set to NULL).",
+        help="Revoke one token. Requires --token-id.",
+    )
+    parser.add_argument(
+        "--name",
+        default="",
+        help="Optional label used with --create.",
+    )
+    parser.add_argument(
+        "--token-id",
+        default="",
+        help="Token id to revoke (from the default list output).",
     )
     args = parser.parse_args()
+
+    if args.revoke and not args.token_id:
+        print("ERROR: --revoke requires --token-id", file=sys.stderr)
+        sys.exit(2)
 
     try:
         conn = await get_connection()
@@ -180,12 +254,12 @@ async def _main_async() -> None:
         sys.exit(1)
 
     try:
-        if args.rotate:
-            rc = await rotate_token(conn, args.email)
+        if args.create or args.rotate:
+            rc = await create_token(conn, args.email, args.name)
         elif args.revoke:
-            rc = await revoke_token(conn, args.email)
+            rc = await revoke_token(conn, args.email, args.token_id)
         else:
-            rc = await show_token(conn, args.email)
+            rc = await list_tokens(conn, args.email)
     finally:
         await conn.close()
 

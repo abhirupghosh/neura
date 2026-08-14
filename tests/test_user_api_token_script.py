@@ -1,9 +1,8 @@
 """Tests for ``scripts/user-api-token.py``.
 
-We exercise the script's three actions (show / rotate / revoke) against
+We exercise the script's three actions (list / create / revoke) against
 a tiny in-memory asyncpg-style stub. No live DB required; the stub captures
-SQL + parameters and replays canned ``fetchrow()`` results, so we can assert
-which statements ran and that the right rows were mutated.
+SQL + parameters and replays canned results.
 """
 
 from __future__ import annotations
@@ -40,13 +39,27 @@ class _FakeConn:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
         self.last_sql: str = ""
         self.closed = False
-        # The next ``fetchrow()`` call returns this row.
         self.next_row: dict[str, Any] | None = None
+        self.row_queue: list[dict[str, Any] | None] = []
+        self.fetch_rows: list[dict[str, Any]] = []
+        self.fetchval_value: Any = 0
 
     async def fetchrow(self, sql: str, *params: Any) -> dict[str, Any] | None:
         self.calls.append((sql, params))
         self.last_sql = sql
+        if self.row_queue:
+            return self.row_queue.pop(0)
         return self.next_row
+
+    async def fetch(self, sql: str, *params: Any) -> list[dict[str, Any]]:
+        self.calls.append((sql, params))
+        self.last_sql = sql
+        return list(self.fetch_rows)
+
+    async def fetchval(self, sql: str, *params: Any) -> Any:
+        self.calls.append((sql, params))
+        self.last_sql = sql
+        return self.fetchval_value
 
     async def execute(self, sql: str, *params: Any) -> None:
         self.calls.append((sql, params))
@@ -56,51 +69,58 @@ class _FakeConn:
         self.closed = True
 
 
-class TestShowToken:
+def _user_row(
+    *,
+    user_id: str = "uid-1",
+    email: str = "abhirup.ghosh@abhirupghosh.com",
+    is_active: bool = True,
+) -> dict[str, Any]:
+    return {"id": user_id, "email": email, "is_active": is_active}
+
+
+class TestListTokens:
     @pytest.mark.asyncio
-    async def test_prints_existing_token(self, capsys) -> None:
+    async def test_prints_fingerprints_not_raw(self, capsys) -> None:
         mod = _load_script()
         conn = _FakeConn()
-        conn.next_row = {
-            "id": "uid-1",
-            "email": "abhirup.ghosh@abhirupghosh.com",
-            "is_active": True,
-            "api_token": "abc123",
-        }
-        rc = await mod.show_token(conn, "abhirup.ghosh@abhirupghosh.com")
+        conn.next_row = _user_row()
+        conn.fetch_rows = [
+            {
+                "id": "tok-1",
+                "name": "Laptop",
+                "fingerprint": "abcdef123456",
+                "issued_at": "2026-08-14",
+                "last_used_at": None,
+            }
+        ]
+        rc = await mod.list_tokens(conn, "abhirup.ghosh@abhirupghosh.com")
         out = capsys.readouterr().out
         assert rc == 0
         assert "user_id=uid-1" in out
         assert "email=abhirup.ghosh@abhirupghosh.com" in out
         assert "status=active" in out
-        assert "api_token=abc123" in out
+        assert "tokens=1" in out
+        assert "fingerprint=abcdef123456" in out
+        assert "api_token=" not in out
 
     @pytest.mark.asyncio
-    async def test_prints_unset_when_null(self, capsys) -> None:
+    async def test_prints_none_when_empty(self, capsys) -> None:
         mod = _load_script()
         conn = _FakeConn()
-        conn.next_row = {
-            "id": "uid-2",
-            "email": "x@y.com",
-            "is_active": True,
-            "api_token": None,
-        }
-        rc = await mod.show_token(conn, "x@y.com")
+        conn.next_row = _user_row(user_id="uid-2", email="x@y.com")
+        conn.fetch_rows = []
+        rc = await mod.list_tokens(conn, "x@y.com")
         out = capsys.readouterr().out
         assert rc == 0
-        assert "api_token=<unset>" in out
+        assert "tokens=<none>" in out
 
     @pytest.mark.asyncio
     async def test_inactive_status_surfaces(self, capsys) -> None:
         mod = _load_script()
         conn = _FakeConn()
-        conn.next_row = {
-            "id": "uid-3",
-            "email": "ex@example.com",
-            "is_active": False,
-            "api_token": "still-here",
-        }
-        rc = await mod.show_token(conn, "ex@example.com")
+        conn.next_row = _user_row(user_id="uid-3", email="ex@example.com", is_active=False)
+        conn.fetch_rows = []
+        rc = await mod.list_tokens(conn, "ex@example.com")
         out = capsys.readouterr().out
         assert rc == 0
         assert "status=INACTIVE" in out
@@ -110,56 +130,45 @@ class TestShowToken:
         mod = _load_script()
         conn = _FakeConn()
         conn.next_row = None
-        rc = await mod.show_token(conn, "nobody@example.com")
+        rc = await mod.list_tokens(conn, "nobody@example.com")
         err = capsys.readouterr().err
         assert rc == 1
         assert "no user found" in err
 
 
-class TestRotateToken:
+class TestCreateToken:
     @pytest.mark.asyncio
-    async def test_rotates_and_prints_new(self, capsys) -> None:
+    async def test_creates_and_prints_new(self, capsys) -> None:
         mod = _load_script()
         conn = _FakeConn()
-        conn.next_row = {
-            "id": "uid-1",
-            "email": "abhirup.ghosh@abhirupghosh.com",
-            "is_active": True,
-            "api_token": "old-token",
-        }
-        rc = await mod.rotate_token(conn, "abhirup.ghosh@abhirupghosh.com")
+        conn.next_row = _user_row()
+        conn.fetchval_value = 0
+        rc = await mod.create_token(conn, "abhirup.ghosh@abhirupghosh.com", "Laptop")
         captured = capsys.readouterr()
         assert rc == 0
-        # Update statement ran with a non-empty token.
-        update_calls = [c for c in conn.calls if c[0].lstrip().startswith("UPDATE")]
-        assert len(update_calls) == 1
-        sql, params = update_calls[0]
-        assert "SET api_token = $1" in sql
-        new_token = params[0]
-        assert isinstance(new_token, str)
-        assert len(new_token) == 64  # 32 hex bytes
-        # The new token is what got printed.
-        assert f"api_token={new_token}" in captured.out
-        # The warning lives on stderr so stdout stays parseable.
-        assert "WARNING" in captured.err
-        assert "401" in captured.err
+        insert_calls = [c for c in conn.calls if c[0].lstrip().startswith("INSERT")]
+        assert len(insert_calls) == 1
+        sql, params = insert_calls[0]
+        assert "INSERT INTO user_api_tokens" in sql
+        assert params[1] == "uid-1"
+        assert params[2] == "Laptop"
+        digest = params[3]
+        assert len(digest) == 64
+        assert "api_token=" in captured.out
+        assert "fingerprint=" in captured.out
+        assert "WARNING" not in captured.err
 
     @pytest.mark.asyncio
-    async def test_rotation_generates_distinct_tokens(self) -> None:
-        """Two consecutive rotations must produce different tokens."""
+    async def test_create_generates_distinct_tokens(self) -> None:
         mod = _load_script()
         tokens: list[str] = []
         for _ in range(2):
             conn = _FakeConn()
-            conn.next_row = {
-                "id": "uid-1",
-                "email": "abhirup@x.com",
-                "is_active": True,
-                "api_token": None,
-            }
-            await mod.rotate_token(conn, "abhirup@x.com")
-            update_calls = [c for c in conn.calls if c[0].lstrip().startswith("UPDATE")]
-            tokens.append(update_calls[0][1][0])
+            conn.next_row = _user_row(email="abhirup@x.com")
+            conn.fetchval_value = 0
+            await mod.create_token(conn, "abhirup@x.com", "")
+            insert_calls = [c for c in conn.calls if c[0].lstrip().startswith("INSERT")]
+            tokens.append(insert_calls[0][1][3])
         assert tokens[0] != tokens[1]
 
     @pytest.mark.asyncio
@@ -167,49 +176,69 @@ class TestRotateToken:
         mod = _load_script()
         conn = _FakeConn()
         conn.next_row = None
-        rc = await mod.rotate_token(conn, "nope@x.com")
+        rc = await mod.create_token(conn, "nope@x.com", "")
         err = capsys.readouterr().err
         assert rc == 1
         assert "no user found" in err
 
+    @pytest.mark.asyncio
+    async def test_cap_exits_nonzero(self, capsys) -> None:
+        mod = _load_script()
+        conn = _FakeConn()
+        conn.next_row = _user_row()
+        conn.fetchval_value = 10
+        rc = await mod.create_token(conn, "abhirup.ghosh@abhirupghosh.com", "")
+        err = capsys.readouterr().err
+        assert rc == 1
+        assert "already has 10" in err
+        assert not any(c[0].lstrip().startswith("INSERT") for c in conn.calls)
+
 
 class TestRevokeToken:
     @pytest.mark.asyncio
-    async def test_clears_token(self, capsys) -> None:
+    async def test_revokes_named_token(self, capsys) -> None:
         mod = _load_script()
         conn = _FakeConn()
-        conn.next_row = {
-            "id": "uid-1",
-            "email": "abhirup.ghosh@abhirupghosh.com",
-            "is_active": True,
-            "api_token": "something",
-        }
-        rc = await mod.revoke_token(conn, "abhirup.ghosh@abhirupghosh.com")
+        conn.row_queue = [
+            _user_row(),
+            {
+                "id": "tok-1",
+                "token_hash": "a" * 64,
+                "revoked_at": None,
+            },
+            {"api_token": None},
+        ]
+        rc = await mod.revoke_token(conn, "abhirup.ghosh@abhirupghosh.com", "tok-1")
         out = capsys.readouterr().out
         assert rc == 0
-        # NULL set in UPDATE
         update_calls = [c for c in conn.calls if c[0].lstrip().startswith("UPDATE")]
-        assert len(update_calls) == 1
-        sql, params = update_calls[0]
-        assert "SET api_token = NULL" in sql
-        # No token value passed — only the id.
-        assert params == ("uid-1",)
+        assert any("user_api_tokens" in sql for sql, _ in update_calls)
         assert "REVOKED" in out
+        assert "tok-1" in out
 
     @pytest.mark.asyncio
     async def test_missing_user_exits_nonzero(self, capsys) -> None:
         mod = _load_script()
         conn = _FakeConn()
         conn.next_row = None
-        rc = await mod.revoke_token(conn, "nope@x.com")
+        rc = await mod.revoke_token(conn, "nope@x.com", "tok-1")
         err = capsys.readouterr().err
         assert rc == 1
         assert "no user found" in err
 
+    @pytest.mark.asyncio
+    async def test_missing_token_exits_nonzero(self, capsys) -> None:
+        mod = _load_script()
+        conn = _FakeConn()
+        conn.row_queue = [_user_row(), None]
+        rc = await mod.revoke_token(conn, "abhirup.ghosh@abhirupghosh.com", "missing")
+        err = capsys.readouterr().err
+        assert rc == 1
+        assert "not found" in err
+
 
 class TestCLISurface:
-    """Argparse plumbing: ``--email`` required, ``--rotate``/``--revoke``
-    are mutually exclusive."""
+    """Argparse plumbing: ``--email`` required, action flags exclusive."""
 
     def test_email_required(self) -> None:
         mod = _load_script()
@@ -219,21 +248,20 @@ class TestCLISurface:
             try:
                 mod.main()
             except SystemExit as exc:
-                # argparse exits with code 2 on missing required arg.
                 assert exc.code == 2
             else:
                 raise AssertionError("main() should have exited on missing --email")
         finally:
             sys.argv = sys_argv
 
-    def test_rotate_and_revoke_are_mutually_exclusive(self) -> None:
+    def test_create_and_revoke_are_mutually_exclusive(self) -> None:
         mod = _load_script()
         sys_argv = sys.argv
         sys.argv = [
             "user-api-token.py",
             "--email",
             "x@y.com",
-            "--rotate",
+            "--create",
             "--revoke",
         ]
         try:
@@ -246,16 +274,29 @@ class TestCLISurface:
         finally:
             sys.argv = sys_argv
 
-    def test_dispatch_to_show_when_no_action_flag(
+    def test_revoke_requires_token_id(self) -> None:
+        mod = _load_script()
+        sys_argv = sys.argv
+        sys.argv = ["user-api-token.py", "--email", "x@y.com", "--revoke"]
+        try:
+            try:
+                mod.main()
+            except SystemExit as exc:
+                assert exc.code == 2
+            else:
+                raise AssertionError("main() should have required --token-id")
+        finally:
+            sys.argv = sys_argv
+
+    def test_dispatch_to_list_when_no_action_flag(
         self,
         monkeypatch,
     ) -> None:
-        """Without ``--rotate`` / ``--revoke``, ``main`` calls ``show_token``."""
         mod = _load_script()
         called: dict[str, Any] = {}
 
-        async def _fake_show(_conn: Any, email: str) -> int:
-            called["which"] = "show"
+        async def _fake_list(_conn: Any, email: str) -> int:
+            called["which"] = "list"
             called["email"] = email
             return 0
 
@@ -263,7 +304,7 @@ class TestCLISurface:
             return fake_conn
 
         fake_conn = _FakeConn()
-        monkeypatch.setattr(mod, "show_token", _fake_show)
+        monkeypatch.setattr(mod, "list_tokens", _fake_list)
         monkeypatch.setattr(mod, "get_connection", _fake_get_connection)
         sys_argv = sys.argv
         sys.argv = ["user-api-token.py", "--email", "abhirup.ghosh@abhirupghosh.com"]
@@ -274,17 +315,54 @@ class TestCLISurface:
                 assert exc.code == 0
         finally:
             sys.argv = sys_argv
-        assert called == {"which": "show", "email": "abhirup.ghosh@abhirupghosh.com"}
+        assert called == {"which": "list", "email": "abhirup.ghosh@abhirupghosh.com"}
 
-    def test_dispatch_to_rotate(
+    def test_dispatch_to_create(
         self,
         monkeypatch,
     ) -> None:
         mod = _load_script()
         called: dict[str, Any] = {}
 
-        async def _fake_rotate(_conn: Any, email: str) -> int:
-            called["which"] = "rotate"
+        async def _fake_create(_conn: Any, email: str, name: str) -> int:
+            called["which"] = "create"
+            called["email"] = email
+            called["name"] = name
+            return 0
+
+        async def _fake_get_connection() -> _FakeConn:
+            return fake_conn
+
+        fake_conn = _FakeConn()
+        monkeypatch.setattr(mod, "create_token", _fake_create)
+        monkeypatch.setattr(mod, "get_connection", _fake_get_connection)
+        sys_argv = sys.argv
+        sys.argv = [
+            "user-api-token.py",
+            "--email",
+            "u@x.com",
+            "--create",
+            "--name",
+            "laptop",
+        ]
+        try:
+            try:
+                mod.main()
+            except SystemExit as exc:
+                assert exc.code == 0
+        finally:
+            sys.argv = sys_argv
+        assert called == {"which": "create", "email": "u@x.com", "name": "laptop"}
+
+    def test_rotate_alias_dispatches_to_create(
+        self,
+        monkeypatch,
+    ) -> None:
+        mod = _load_script()
+        called: dict[str, Any] = {}
+
+        async def _fake_create(_conn: Any, email: str, name: str) -> int:
+            called["which"] = "create"
             called["email"] = email
             return 0
 
@@ -292,7 +370,7 @@ class TestCLISurface:
             return fake_conn
 
         fake_conn = _FakeConn()
-        monkeypatch.setattr(mod, "rotate_token", _fake_rotate)
+        monkeypatch.setattr(mod, "create_token", _fake_create)
         monkeypatch.setattr(mod, "get_connection", _fake_get_connection)
         sys_argv = sys.argv
         sys.argv = ["user-api-token.py", "--email", "u@x.com", "--rotate"]
@@ -303,4 +381,4 @@ class TestCLISurface:
                 assert exc.code == 0
         finally:
             sys.argv = sys_argv
-        assert called == {"which": "rotate", "email": "u@x.com"}
+        assert called == {"which": "create", "email": "u@x.com"}

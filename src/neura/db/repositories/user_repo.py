@@ -5,8 +5,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import structlog
+
 from neura.db.models.user import User
+from neura.db.models.user_api_token import hash_api_token
 from neura.db.repositories.base import BaseRepository
+
+logger = structlog.get_logger(__name__)
 
 
 class UserRepository(BaseRepository):
@@ -80,12 +85,55 @@ class UserRepository(BaseRepository):
         return User(**rows[0]) if rows else None
 
     async def get_by_api_token(self, token: str) -> User | None:
-        """Fetch an active user by API token."""
+        """Fetch an active user by personal API token.
+
+        Looks up the SHA-256 of *token* in ``user_api_tokens`` first. A
+        matching hash is terminal: a revoked row or inactive user is a
+        hard deny and the leftover ``users.api_token`` column is not
+        consulted. Only an unknown hash falls back to that column so
+        un-backfilled rows still authenticate.
+        """
+        token_hash = hash_api_token(token)
+        rows = await self._execute(
+            f"SELECT u.*, t.revoked_at AS token_revoked_at FROM {self.TABLE} u "
+            "JOIN user_api_tokens t ON t.user_id = u.id "
+            "WHERE t.token_hash = %s",
+            (token_hash,),
+        )
+        if rows:
+            payload = dict(rows[0])
+            revoked_at = payload.pop("token_revoked_at", None)
+            if revoked_at is not None or not payload.get("is_active"):
+                logger.info(
+                    "auth.api_token_hash_denied",
+                    user_id=str(payload.get("id", ""))[:8],
+                    revoked=revoked_at is not None,
+                    active=bool(payload.get("is_active")),
+                )
+                return None
+            try:
+                await self._execute(
+                    "UPDATE user_api_tokens SET last_used_at = NOW() "
+                    "WHERE token_hash = %s AND revoked_at IS NULL "
+                    "AND (last_used_at IS NULL "
+                    "OR last_used_at < NOW() - INTERVAL '5 minutes')",
+                    (token_hash,),
+                )
+            except Exception:
+                logger.warning("auth.api_token_last_used_failed", exc_info=True)
+            return User(**payload)
+
         rows = await self._execute(
             f"SELECT * FROM {self.TABLE} WHERE api_token = %s AND is_active = TRUE",
             (token,),
         )
-        return User(**rows[0]) if rows else None
+        if not rows:
+            return None
+        logger.info(
+            "auth.api_token_legacy_fallback",
+            user_id=str(rows[0].get("id", ""))[:8],
+        )
+        return User(**rows[0])
 
     async def get_by_id(self, user_id: str) -> User | None:
         """Fetch a user by primary key."""

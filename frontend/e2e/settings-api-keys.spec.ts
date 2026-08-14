@@ -5,19 +5,48 @@ const baseURL = process.env.E2E_BASE_URL || "https://localhost:7893";
 /**
  * Mock-driven coverage for the /settings/api-keys self-service flow.
  *
- * The backend `/api/me/api-token` contract is owned by a parallel PR — we
- * fulfil it here against the documented shape so this spec keeps passing
- * even if the real backend isn't reachable from the e2e harness. The full
- * end-to-end auth happens in `project-and-personal-chat.spec.ts`.
+ * The backend `/api/me/api-tokens` contract is fulfilled here against the
+ * documented list/create/delete-one shape so this spec keeps passing even
+ * if the real backend isn't reachable from the e2e harness.
  */
 
+interface MockToken {
+  id: string;
+  name: string;
+  fingerprint: string;
+  issued_at: string;
+  last_used_at: string | null;
+}
+
+interface MockMint {
+  token: string;
+  fingerprint: string;
+  name: string;
+}
+
 interface MockState {
-  exists: boolean;
-  fingerprint: string | null;
-  issued_at: string | null;
-  /** Successive POSTs return successive token values, one fingerprint each. */
-  mints: { token: string; fingerprint: string }[];
+  tokens: MockToken[];
+  mints: MockMint[];
   mintIndex: number;
+  maxTokens: number;
+  leftoverApiToken: string | null;
+  leftoverFingerprint: string | null;
+  forceMintConflict: boolean;
+  forceDelete404Ids: string[];
+}
+
+function emptyState(overrides: Partial<MockState> = {}): MockState {
+  return {
+    tokens: [],
+    mints: [],
+    mintIndex: 0,
+    maxTokens: 10,
+    leftoverApiToken: null,
+    leftoverFingerprint: null,
+    forceMintConflict: false,
+    forceDelete404Ids: [],
+    ...overrides,
+  };
 }
 
 async function installAuthFixture(page: Page) {
@@ -52,8 +81,9 @@ async function installAuthFixture(page: Page) {
 }
 
 async function installTokenFixture(page: Page, state: MockState) {
-  await page.route("**/api/proxy/me/api-token", async (route) => {
+  await page.route("**/api/proxy/me/api-tokens**", async (route) => {
     const method = route.request().method();
+    const url = new URL(route.request().url());
     const now = new Date().toISOString();
 
     if (method === "GET") {
@@ -61,24 +91,47 @@ async function installTokenFixture(page: Page, state: MockState) {
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
-          exists: state.exists,
-          fingerprint: state.fingerprint,
-          issued_at: state.issued_at,
+          tokens: state.tokens,
+          max_tokens: state.maxTokens,
         }),
       });
       return;
     }
 
     if (method === "POST") {
+      if (state.forceMintConflict || state.tokens.length >= state.maxTokens) {
+        await route.fulfill({
+          status: 409,
+          contentType: "application/json",
+          body: JSON.stringify({
+            detail: `at most ${state.maxTokens} active API tokens are allowed`,
+          }),
+        });
+        return;
+      }
       const minted = state.mints[state.mintIndex] ?? state.mints[state.mints.length - 1];
       state.mintIndex += 1;
-      state.exists = true;
-      state.fingerprint = minted.fingerprint;
-      state.issued_at = now;
+      let name = minted.name;
+      try {
+        const body = route.request().postDataJSON() as { name?: string };
+        if (body?.name) name = body.name;
+      } catch {
+        // empty body is fine
+      }
+      const id = `tok-${state.mintIndex}`;
+      state.tokens.push({
+        id,
+        name,
+        fingerprint: minted.fingerprint,
+        issued_at: now,
+        last_used_at: null,
+      });
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
+          id,
+          name,
           token: minted.token,
           fingerprint: minted.fingerprint,
           issued_at: now,
@@ -88,9 +141,24 @@ async function installTokenFixture(page: Page, state: MockState) {
     }
 
     if (method === "DELETE") {
-      state.exists = false;
-      state.fingerprint = null;
-      state.issued_at = null;
+      const tokenId = url.pathname.split("/").pop() ?? "";
+      const existing = state.tokens.find((token) => token.id === tokenId);
+      if (!existing || state.forceDelete404Ids.includes(tokenId)) {
+        await route.fulfill({
+          status: 404,
+          contentType: "application/json",
+          body: JSON.stringify({ detail: "API token not found" }),
+        });
+        return;
+      }
+      state.tokens = state.tokens.filter((token) => token.id !== tokenId);
+      if (
+        state.leftoverApiToken &&
+        state.leftoverFingerprint &&
+        existing.fingerprint === state.leftoverFingerprint
+      ) {
+        state.leftoverApiToken = null;
+      }
       await route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -103,37 +171,35 @@ async function installTokenFixture(page: Page, state: MockState) {
   });
 }
 
-test("self-service API key flow: mint, rotate, revoke", async ({ page }) => {
-  const state: MockState = {
-    exists: false,
-    fingerprint: null,
-    issued_at: null,
+test("self-service API key flow: mint two, revoke one", async ({ page }) => {
+  const state = emptyState({
     mints: [
       {
         token: "fdd95d02c3eb4e410c0c3118952b636b04764aeed2b911111111111111111111",
         fingerprint: "a1b2c3d4e5f6",
+        name: "Laptop",
       },
       {
         token: "9b3a17ef8c2d4e570c0c3118952b636b04764aeed2b922222222222222222222",
         fingerprint: "9b3a17ef8c2d",
+        name: "Claude Code",
       },
     ],
-    mintIndex: 0,
-  };
+  });
 
   await installAuthFixture(page);
   await installTokenFixture(page, state);
 
   await page.goto("/settings/api-keys");
 
-  // Empty state — nothing should auto-mint.
   await expect(
     page.getByRole("heading", { name: "API keys", exact: true })
   ).toBeVisible();
   await expect(page.getByTestId("empty-token-card")).toBeVisible();
 
-  // Generate the first token. The one-shot reveal must appear.
   await page.getByRole("button", { name: "Generate token" }).click();
+  await page.getByLabel("Name").fill("Laptop");
+  await page.getByRole("button", { name: "Create token" }).click();
   await expect(
     page.getByRole("heading", { name: "Your new API token (shown once)" })
   ).toBeVisible();
@@ -141,12 +207,9 @@ test("self-service API key flow: mint, rotate, revoke", async ({ page }) => {
     state.mints[0].token
   );
 
-  // Copy button toggles into a "Copied" affordance.
   await page.getByRole("button", { name: "Copy" }).click();
   await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
 
-  // Dismiss the dialog — the raw token must disappear and the fingerprint view
-  // must be shown with the first fingerprint.
   await page.getByRole("button", { name: "I've copied it" }).click();
   await expect(
     page.getByRole("heading", { name: "Your new API token (shown once)" })
@@ -156,13 +219,8 @@ test("self-service API key flow: mint, rotate, revoke", async ({ page }) => {
     state.mints[0].fingerprint
   );
 
-  // MCP setup card: the snippet block must be present once the user has a
-  // token, the Claude Code config (the default tab) must contain the production
-  // MCP URL, and the public-guide link must point at the unauth setup path so
-  // agents can fetch it directly.
   const setupCard = page.getByTestId("mcp-setup-card");
   await expect(setupCard).toBeVisible();
-  // Hint only appears in the empty state, so it must be hidden now.
   await expect(page.getByTestId("mcp-setup-hint")).toBeHidden();
   await expect(page.getByTestId("mcp-snippet-claude-code")).toContainText(
     "https://api.neura.abhirupghosh.com/mcp/agent-workbench/"
@@ -179,27 +237,100 @@ test("self-service API key flow: mint, rotate, revoke", async ({ page }) => {
   await expect(guideLink).toHaveAttribute("target", "_blank");
   await expect(guideLink).toHaveAttribute("rel", "noopener noreferrer");
 
-  // Rotate — the confirm dialog appears, confirming mints a new token and
-  // reveals it again with the new fingerprint.
-  await page.getByRole("button", { name: "Rotate" }).click();
-  await expect(
-    page.getByRole("heading", { name: "Rotate API token?" })
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Rotate token" }).click();
+  await page.getByRole("button", { name: "Generate token" }).click();
+  await page.getByLabel("Name").fill("Claude Code");
+  await page.getByRole("button", { name: "Create token" }).click();
   await expect(page.getByTestId("revealed-token")).toHaveText(
     state.mints[1].token
   );
   await page.getByRole("button", { name: "I've copied it" }).click();
-  await expect(page.getByTestId("token-fingerprint")).toHaveText(
-    state.mints[1].fingerprint
-  );
 
-  // Revoke — confirm dialog, then empty state returns.
-  await page.getByRole("button", { name: "Revoke" }).click();
+  const rows = page.getByTestId("token-row");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText("Laptop");
+  await expect(rows.nth(1)).toContainText("Claude Code");
+
+  await rows.nth(0).getByRole("button", { name: "Revoke" }).click();
   await expect(
     page.getByRole("heading", { name: "Revoke API token?" })
   ).toBeVisible();
   await page.getByRole("button", { name: "Revoke token" }).click();
+  await expect(page.getByTestId("token-row")).toHaveCount(1);
+  await expect(page.getByTestId("token-row")).toContainText("Claude Code");
+  await expect(page.getByTestId("empty-token-card")).toBeHidden();
+});
+
+test("revoke of a migrated token clears leftover users.api_token", async ({
+  page,
+}) => {
+  const leftover =
+    "aae95d02c3eb4e410c0c3118952b636b04764aeed2b900000000000000000000";
+  const state = emptyState({
+    leftoverApiToken: leftover,
+    leftoverFingerprint: "aae95d02c3eb",
+    tokens: [
+      {
+        id: "tok-migrated",
+        name: "Migrated",
+        fingerprint: "aae95d02c3eb",
+        issued_at: "2026-01-01T00:00:00.000Z",
+        last_used_at: null,
+      },
+    ],
+  });
+
+  await installAuthFixture(page);
+  await installTokenFixture(page, state);
+  await page.goto("/settings/api-keys");
+
+  await expect(page.getByTestId("token-row")).toContainText("Migrated");
+  await page.getByRole("button", { name: "Revoke" }).click();
+  await expect(
+    page.getByText("Anything still using this value will get 401.")
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Revoke token" }).click();
+
   await expect(page.getByTestId("empty-token-card")).toBeVisible();
-  await expect(page.getByTestId("active-token-card")).toBeHidden();
+  expect(state.leftoverApiToken).toBeNull();
+});
+
+test("mint at cap shows the 409 error", async ({ page }) => {
+  const state = emptyState({ forceMintConflict: true });
+
+  await installAuthFixture(page);
+  await installTokenFixture(page, state);
+  await page.goto("/settings/api-keys");
+
+  await page.getByRole("button", { name: "Generate token" }).click();
+  await page.getByRole("button", { name: "Create token" }).click();
+
+  await expect(page.getByRole("status")).toContainText(
+    "at most 10 active API tokens are allowed"
+  );
+  await expect(page.getByTestId("empty-token-card")).toBeVisible();
+});
+
+test("revoke of a foreign token id shows the 404 error", async ({ page }) => {
+  const state = emptyState({
+    tokens: [
+      {
+        id: "tok-foreign",
+        name: "Laptop",
+        fingerprint: "deadbeef0001",
+        issued_at: "2026-01-01T00:00:00.000Z",
+        last_used_at: null,
+      },
+    ],
+    forceDelete404Ids: ["tok-foreign"],
+  });
+
+  await installAuthFixture(page);
+  await installTokenFixture(page, state);
+  await page.goto("/settings/api-keys");
+
+  await page.getByRole("button", { name: "Revoke" }).click();
+  await page.getByRole("button", { name: "Revoke token" }).click();
+
+  await expect(page.getByRole("status")).toContainText("API token not found");
+  await expect(page.getByTestId("token-row")).toHaveCount(1);
 });
