@@ -269,6 +269,12 @@ class TestLearnings:
         )
         _assert_error(result, category="client", code="invalid_input")
 
+    async def test_search_rejects_linear_ticket_id(self, mcp: Any, no_scope: Any) -> None:
+        result = await get_tool_fn(mcp, "search_learnings")(ticket_id="NEURA-123")
+        _assert_error(result, category="client", code="invalid_input")
+        alias = await get_tool_fn(mcp, "search_learnings")(linear_issue_id="NEURA-123")
+        _assert_error(alias, category="client", code="invalid_input")
+
     async def test_pr_number_requires_repo(self, mcp: Any, user_scope: Any) -> None:
         result = await get_tool_fn(mcp, "record_learning")(
             body="body",
@@ -328,6 +334,37 @@ class TestGetContext:
     async def test_no_scope_rejected(self, mcp: Any, no_scope: Any) -> None:
         result = await get_tool_fn(mcp, "get_context")()
         _assert_error(result, category="client", code="invalid_input")
+
+    async def test_linear_ticket_id_rejected(self, mcp: Any, no_scope: Any) -> None:
+        for kwargs in (
+            {"ticket_id": "NEURA-123"},
+            {"linear_issue_id": "NEURA-123"},
+        ):
+            result = await get_tool_fn(mcp, "get_context")(**kwargs)
+            _assert_error(result, category="client", code="invalid_input")
+
+    async def test_pr_path_does_not_adopt_linear_link_id(
+        self, mcp: Any, patched_pools: Any
+    ) -> None:
+        from neura.workbench.models import LinkInput
+        from neura.workbench.repositories import LinkRepo
+
+        await LinkRepo(patched_pools).upsert(
+            LinkInput(
+                linear_issue_id="NEURA-9409",
+                repo="abhirupghosh/neura",
+                pr_number=77,
+            ),
+            created_by="tester@abhirupghosh.com",
+        )
+        out = await get_tool_fn(mcp, "get_context")(
+            repo="abhirupghosh/neura", pr_number=77
+        )
+        assert "error" not in out
+        assert out["ticket_id"] is None
+        assert out["pr_number"] == 77
+        assert out["claim"] is None
+        assert out["recent_progress"] == []
 
 
 # ===========================================================================

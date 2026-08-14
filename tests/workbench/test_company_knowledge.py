@@ -145,6 +145,24 @@ def test_mcp_ticket_id_requires_github_form_on_writes() -> None:
     )
 
 
+def test_get_context_and_search_learnings_do_not_accept_sai() -> None:
+    """Reads used require_github=False; NEURA-* must now fail like writes."""
+    source = inspect.getsource(workbench_mcp._build_mcp)
+    assert "require_github=False" not in source
+    with pytest.raises(MCPToolError) as exc:
+        workbench_mcp._mcp_ticket_id("NEURA-123")
+    assert exc.value.code == "invalid_input"
+
+
+def test_pr_link_ticket_id_skips_unmapped_linear_ids() -> None:
+    assert workbench_mcp._github_ticket_from_link("NEURA-9409") is None
+    assert workbench_mcp._github_ticket_from_link(None) is None
+    assert (
+        workbench_mcp._github_ticket_from_link("abhirupghosh/neura#42")
+        == "abhirupghosh/neura#42"
+    )
+
+
 def test_wait_for_answer_clamps_to_proxy_budget() -> None:
     assert workbench_mcp._clamp_answer_wait(5) == 5
     assert workbench_mcp._clamp_answer_wait(1800) == workbench_mcp._MAX_ANSWER_POLL_SECONDS

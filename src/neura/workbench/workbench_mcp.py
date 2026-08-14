@@ -310,6 +310,18 @@ def _mcp_ticket_id(
     return tid
 
 
+def _github_ticket_from_link(raw: str | None) -> str | None:
+    """Accept a stored link id only when it is already ``owner/repo#number``.
+
+    Migration 067 did not remap ``agent_workbench.link.linear_issue_id``.
+    NEURA-* leftovers must not become ``get_context``'s ``ticket_id``.
+    """
+    if not raw:
+        return None
+    parsed = parse_github_ticket_id(raw)
+    return parsed.ticket_id if parsed is not None else None
+
+
 def _clamp_answer_wait(max_wait_seconds: int) -> int:
     """Cap a wait_for_answer poll so the JSON response survives proxies."""
     if max_wait_seconds <= 0:
@@ -1041,7 +1053,7 @@ def _build_mcp() -> MCPServer:
         include_evidence_limit: SmallLimitInt = _DEFAULT_RECENT_EVIDENCE,
     ) -> dict[str, Any]:
         if ticket_id is not None or linear_issue_id is not None:
-            ticket_id = _mcp_ticket_id(ticket_id, linear_issue_id, require_github=False)
+            ticket_id = _mcp_ticket_id(ticket_id, linear_issue_id)
         # Scope validation: exactly one of (ticket_id) or (repo, pr_number).
         has_ticket = ticket_id is not None
         has_pr = repo is not None and pr_number is not None
@@ -1070,7 +1082,7 @@ def _build_mcp() -> MCPServer:
             assert repo is not None and pr_number is not None  # noqa: S101
             pr_link = await link_repo.get_pr(repo, pr_number)
             if pr_link is not None:
-                ticket_id = pr_link.linear_issue_id
+                ticket_id = _github_ticket_from_link(pr_link.linear_issue_id)
 
         # If we still have no ticket id (PR scope w/o link), surface
         # PR-only context.
@@ -1152,6 +1164,9 @@ def _build_mcp() -> MCPServer:
             gh_ref = parse_github_ticket_id(ticket_id)
             if gh_ref is not None:
                 await _add_evidence(ev_repo=gh_ref.repo_full_name, ev_issue=gh_ref.number)
+            for link_row in links_for_ticket:
+                if link_row.pr_number is not None and link_row.repo:
+                    await _add_evidence(ev_repo=link_row.repo, ev_pr=link_row.pr_number)
 
         return {
             "ticket_id": ticket_id,
@@ -1300,7 +1315,7 @@ def _build_mcp() -> MCPServer:
     ) -> dict[str, Any]:
         pool = await _check_workbench_pool()
         if ticket_id is not None or linear_issue_id is not None:
-            ticket_id = _mcp_ticket_id(ticket_id, linear_issue_id, require_github=False)
+            ticket_id = _mcp_ticket_id(ticket_id, linear_issue_id)
         try:
             q = SearchLearningsInput(
                 query=query,
