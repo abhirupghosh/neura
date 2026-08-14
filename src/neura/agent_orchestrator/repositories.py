@@ -780,7 +780,7 @@ class TicketQuestionRepository:
         question_id: str,
         *,
         answer: str,
-        answered_by_user_id: str,
+        answered_by_user_id: str | None,
     ) -> TicketQuestion:
         """Record an answer. Raises if the row is already answered."""
         sql = f"""
