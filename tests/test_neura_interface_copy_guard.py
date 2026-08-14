@@ -48,3 +48,35 @@ def test_backend_provider_names_stay_limited_to_known_sanitizer_patterns() -> No
     matches = _provider_name_matches(paths)
 
     assert sorted(matches) == EXPECTED_BACKEND_SANITIZER_MATCHES
+
+
+_RETIRED_LIVE_SURFACE_RE = re.compile(
+    r"\b(?:21[- ]tools?|ask_company_brain|query_company_knowledge|get_company_page)\b"
+)
+_LIVE_COPY_PATHS = (
+    REPO_ROOT / "CLAUDE.md",
+    REPO_ROOT / "docs/integrations/neura-mcp-claude-md-snippet.md",
+    REPO_ROOT / "src/neura/workbench/workbench_mcp.py",
+)
+
+
+def test_live_workbench_copy_does_not_advertise_retired_mcp_tools() -> None:
+    """Pin client-facing copy to the 17-tool surface.
+
+    setup.md may still name old tools in the migration table. These files
+    are what agents read as the current contract.
+    """
+    hits: list[str] = []
+    for path in _LIVE_COPY_PATHS:
+        text = path.read_text(encoding="utf-8")
+        if path.name == "neura-mcp-claude-md-snippet.md":
+            marker = "## Copy starts here"
+            text = text.split(marker, 1)[-1]
+        elif path.name == "workbench_mcp.py":
+            start = text.find("_INSTRUCTIONS = ")
+            end = text.find("Public setup URL:", start)
+            text = text[start:end] if start != -1 else ""
+        for i, line in enumerate(text.splitlines(), start=1):
+            if _RETIRED_LIVE_SURFACE_RE.search(line):
+                hits.append(f"{path.relative_to(REPO_ROOT)}:{i}: {line.strip()}")
+    assert hits == []

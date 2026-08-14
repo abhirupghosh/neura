@@ -679,8 +679,13 @@ def _no_fanout(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def get_tool_fn(mcp: Any, name: str) -> Any:
-    """Return the raw async callable behind a registered FastMCP tool."""
+    """Return a registered FastMCP tool, or a module-level helper."""
+    from neura.workbench import workbench_mcp
+
     for tool in mcp._tool_manager.list_tools():
         if tool.name == name:
             return tool.fn
+    helper = getattr(workbench_mcp, name, None)
+    if callable(helper):
+        return helper
     raise AssertionError(f"tool not registered: {name}")

@@ -3,7 +3,7 @@
 Single Streamable-HTTP MCP server mounted at ``/mcp/agent-workbench``
 behind :class:`BearerAuthASGIMiddleware`. Replaces the three legacy
 servers (``/mcp/agent-orchestrator``, ``/mcp/pr-evidence``,
-``/mcp/agent-memory``) with one 21-tool surface backed by the unified
+``/mcp/agent-memory``) with one 17-tool surface backed by the unified
 ``agent_workbench.learning`` + ``agent_workbench.link`` tables added by
 migration ``044_workbench_consolidation``.
 
@@ -13,20 +13,20 @@ Tool surface
 Claim lifecycle (4): ``claim_ticket``, ``heartbeat``,
 ``release_ticket``, ``record_progress``.
 
-Context + linkage (2): ``get_context``, ``link``.
+Context + linkage (2): ``get_context``, ``link_ticket``.
 
 Memory (2): ``record_learning``, ``search_learnings``.
 
-Evidence (7): ``upload_evidence``, ``list_evidence``, ``get_evidence``,
-``create_evidence_upload``, ``complete_evidence_upload``,
-``attach_evidence``, ``detach_evidence``.
+Evidence (3): ``upload_evidence``, ``list_evidence``, ``get_evidence``.
+Large-file presign + attach/detach stay as module helpers, not MCP tools.
 
-Ask-user (2): ``ask_user`` + ``wait_for_answer`` (both reuse the legacy
-:mod:`neura.agent_orchestrator.orchestrator_mcp` helpers).
+Ask-user (2): ``ask_user`` returns a ``question_id`` handle;
+``wait_for_answer`` polls it. Blocking long-poll is off on this
+transport (``json_response=True``).
 
-Organizational knowledge (4): ``ask_company_brain``,
-``search_company_knowledge``, ``query_company_knowledge``,
-``get_company_page``.
+Organizational knowledge (4): ``ask_neura_agent``,
+``search_company_knowledge``, ``query_neura_context``,
+``get_neura_page``.
 
 Auth
 ----
@@ -46,8 +46,10 @@ server.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import sys
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -56,6 +58,7 @@ from typing import Annotated, Any
 import structlog
 from fastapi import FastAPI, Request
 from mcp.server.fastmcp import Context, FastMCP
+from mcp.types import ToolAnnotations
 from pydantic import Field
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
@@ -146,9 +149,6 @@ _MOUNT_PATH = "/mcp/agent-workbench"
 _LOG_EVENT = "agent_workbench_mcp"
 _LOG_TOOL_EVENT = "agent_workbench_mcp.tool"
 _AUTH_REALM = "neura-agent-workbench"
-_CAP_READ = "read:agent_workbench"
-_CAP_WRITE = "write:agent_workbench"
-
 _MAX_LIMIT = 200
 _DEFAULT_PROGRESS_LIMIT = 20
 _DEFAULT_RECENT_LEARNINGS = 5
@@ -184,6 +184,117 @@ def _module_logger() -> Any:
 
 def _tool(name: str) -> Any:
     return instrumented(name, log_event=_LOG_TOOL_EVENT, log=_module_logger)
+
+
+def _read_ann(*, title: str, open_world: bool = False) -> ToolAnnotations:
+    """Spec tool hints for a read that does not mutate workbench state."""
+    return ToolAnnotations(
+        title=title,
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=open_world,
+    )
+
+
+def _write_ann(
+    *,
+    title: str,
+    destructive: bool = False,
+    idempotent: bool = False,
+    open_world: bool = False,
+) -> ToolAnnotations:
+    """Spec tool hints for a write. ``open_world`` when Slack/R2/GitHub is touched."""
+    return ToolAnnotations(
+        title=title,
+        readOnlyHint=False,
+        destructiveHint=destructive,
+        idempotentHint=idempotent,
+        openWorldHint=open_world,
+    )
+
+
+def _resolve_agent_id(explicit: str | None, ctx: dict[str, Any]) -> str:
+    """Prefer the caller-supplied agent_id; otherwise stamp the bearer identity."""
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    email = ctx.get("email")
+    if isinstance(email, str) and email.strip():
+        return email.strip()
+    user_id = ctx.get("user_id")
+    if user_id:
+        return str(user_id)
+    raise MCPToolError(
+        category="client",
+        code="invalid_input",
+        message="agent_id is required when the bearer has no email or user id.",
+    )
+
+
+def _answered_payload(row: Any) -> dict[str, Any] | None:
+    """Return the public answer envelope, or None if the row is still open."""
+    if row is None:
+        return None
+    if row.answered_at is None or row.answer is None:
+        return None
+    return {
+        "answer": row.answer,
+        "answered_at": row.answered_at.isoformat(),
+        "answered_by": str(row.answered_by_user_id or ""),
+    }
+
+
+async def _poll_question_answer(
+    repo: TicketQuestionRepository,
+    question_id: str,
+    *,
+    max_wait_seconds: int,
+    poll_seconds: float = 2.0,
+) -> dict[str, Any]:
+    """DB-poll a question until answered or ``max_wait_seconds`` elapses.
+
+    Does not use the in-process Event registry — Slack interactivity may
+    land on another worker. Always re-reads the row after the deadline
+    so a late write is not reported as timeout.
+    """
+    row = await repo.get(question_id)
+    if row is None:
+        raise MCPToolError(
+            category="client",
+            code="not_found",
+            message=f"No question with question_id={question_id}.",
+        )
+    first = _answered_payload(row)
+    if first is not None:
+        return first
+    deadline = time.monotonic() + max_wait_seconds
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        await asyncio.sleep(min(poll_seconds, remaining))
+        row = await repo.get(question_id)
+        found = _answered_payload(row)
+        if found is not None:
+            return found
+    last = _answered_payload(await repo.get(question_id))
+    return last if last is not None else {"status": "timeout"}
+
+
+def _parse_since(value: str | None) -> datetime | None:
+    if value is None or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise MCPToolError(
+            category="client",
+            code="invalid_input",
+            message="since must be an ISO-8601 timestamp.",
+        ) from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 # ---------------------------------------------------------------------------
@@ -525,6 +636,14 @@ async def _assert_repo_writable(repo: str) -> None:
         )
 
 
+# Published by ``_build_mcp`` so tests/CLI can call large-file helpers
+# without registering them as MCP tools.
+create_evidence_upload: Any
+complete_evidence_upload: Any
+attach_evidence: Any
+detach_evidence: Any
+
+
 # ---------------------------------------------------------------------------
 # Required-reading preamble (mirrors orchestrator_mcp instructions)
 # ---------------------------------------------------------------------------
@@ -533,48 +652,39 @@ async def _assert_repo_writable(repo: str) -> None:
 _INSTRUCTIONS = """\
 # Agent Workbench MCP -- Required Reading
 
-You are connected to Neura's `/mcp/agent-workbench` server -- the
-consolidated agent workbench. It is the canonical surface for ticket
-claim / heartbeat / progress / linkage / learnings / evidence,
-ask-user prompts, and organizational knowledge.
+You are connected to Neura's `/mcp/agent-workbench` server -- ticket
+claim, progress, linkage, learnings, evidence, ask-user, and
+organizational knowledge.
 
-## Lifecycle in one paragraph
+## Lifecycle
 
-1. **Claim.** Before any code lands, `claim_ticket(linear_issue_id)`.
-2. **Heartbeat** every `ttl_seconds / 3` (default 600s).
-3. **Record progress** with `record_progress(linear_issue_id, summary,
-   claim_token?)` on every meaningful unit of work.
-4. **Memory.** Tickets span PRs -- attach learnings with
-   `record_learning(...)` and grep them later with
-   `search_learnings(...)`.
-5. **Release** with `release_ticket(claim_token, reason)` at terminal.
+1. **Claim** with `claim_ticket(linear_issue_id)` before code lands.
+2. **Heartbeat** at least every `ttl_seconds / 3` (default 600s).
+3. **Record progress** with `record_progress` on every meaningful unit.
+4. **Memory.** Persist lessons with `record_learning`; find them with
+   `search_learnings`.
+5. **Release** with `release_ticket(claim_token)` when the work is done.
 
 ## Ask the user
 
-`ask_user(linear_issue_id, prompt, ...)` is a synchronous,
-indefinite-blocking call. It will NOT time out. Wait for the human
-response -- do NOT poll, do NOT retry, do NOT loop. The MCP transport
-keeps the connection alive via periodic progress notifications.
-
-When `MCP_LONG_POLL_DISABLED=true` is set, `ask_user` returns
-immediately with `{question_id, wait_with: "wait_for_answer"}`; call
-`wait_for_answer(question_id, max_wait_seconds=1800)` to pick up the
-answer.
+`ask_user` posts a Slack question and returns
+`{question_id, wait_with: "wait_for_answer"}`. Then call
+`wait_for_answer(question_id)`. Pass `slack_user_email` for Linear
+tickets (NEURA-*); GitHub-shaped ids (`owner/repo#n`) resolve via
+identity links. Do not invent an answer.
 
 ## Organizational knowledge
 
-- `search_company_knowledge` — keyword search over pages (titles, slugs, snippets).
-- `query_company_knowledge` — hybrid question answering with citations.
-- `get_company_page` — fetch one page by slug from search/query.
-- `ask_company_brain` — ask Neura organizational knowledge a question
-  that needs synthesis or judgment. Prefer query/search for retrieval.
+- `search_company_knowledge` — keyword search; returns titles, slugs, snippets.
+- `query_neura_context` — cited retrieval. Prefer this for "what do we know".
+- `get_neura_page` — full page by slug from search/query.
+- `ask_neura_agent` — synthesis or judgment (people, history, how we do X).
   The knowledge agent itself must not call this tool.
 
-## Auth model
+## Auth
 
-- Reads accept the shared `API_AUTH_TOKEN` or any active per-user bearer.
-- Writes require a per-user bearer. The token's `user.id` becomes the
-  `claimed_by_user_id` / `agent_id` / `created_by` stamp on the row.
+Reads accept the shared service token or a per-user bearer. Writes
+require a per-user bearer.
 
 Public setup URL:
 https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup
@@ -611,14 +721,12 @@ def _build_mcp() -> FastMCP:
 
     @mcp.tool(
         name="claim_ticket",
+        title="Claim ticket",
         description=(
-            "Atomically claim a Linear ticket. On success returns "
-            "``{claim_token, claimed_at, expires_in_seconds, "
-            "linear_issue_id}``. On conflict returns "
-            "``error.code=claim:conflict`` with the existing claim's "
-            "metadata so callers can decide to back off or coordinate."
+            "Claim a Linear ticket before starting work. Returns claim_token. "
+            "On conflict, error.code=claim:conflict includes the active claim."
         ),
-        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+        annotations=_write_ann(title="Claim ticket", idempotent=False),
     )
     @_tool("claim_ticket")
     async def claim_ticket(
@@ -676,13 +784,12 @@ def _build_mcp() -> FastMCP:
 
     @mcp.tool(
         name="heartbeat",
+        title="Heartbeat claim",
         description=(
-            "Touch ``last_heartbeat_at = now()`` on the active claim. "
-            "Released claims return ``error.code=claim:released`` so the "
-            "caller can re-claim. Call at least every ``ttl_seconds / 3`` "
-            "to avoid the reaper."
+            "Keep an active claim alive. Call at least every ttl_seconds / 3. "
+            "Released claims return error.code=claim:released — re-claim first."
         ),
-        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+        annotations=_write_ann(title="Heartbeat claim", idempotent=True),
     )
     @_tool("heartbeat")
     async def heartbeat(claim_token: str) -> dict[str, Any]:
@@ -728,13 +835,12 @@ def _build_mcp() -> FastMCP:
 
     @mcp.tool(
         name="release_ticket",
+        title="Release ticket",
         description=(
-            "Soft-release a claim. The caller must own the claim -- "
-            "another user's claim returns ``error.code=claim:not_owner``. "
-            "Re-releasing an already-released claim is a no-op and "
-            "returns ``released_at=null``."
+            "Release a claim you own. Re-releasing is a no-op "
+            "(released_at=null). Other owners return error.code=claim:not_owner."
         ),
-        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+        annotations=_write_ann(title="Release ticket", destructive=True, idempotent=True),
     )
     @_tool("release_ticket")
     async def release_ticket(
@@ -790,14 +896,12 @@ def _build_mcp() -> FastMCP:
 
     @mcp.tool(
         name="record_progress",
+        title="Record progress",
         description=(
-            "Append a structured progress update to a Linear ticket. "
-            "``claim_token`` is optional but, when provided, must match "
-            "an active claim on the same ticket. Returns "
-            "``{progress_id, created_at}``. Same Linear + Slack fan-out "
-            "as the legacy ``post_progress`` tool."
+            "Append a progress update on a Linear ticket. Fans out to Linear "
+            "and Slack. Optional claim_token must match an active claim you own."
         ),
-        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+        annotations=_write_ann(title="Record progress", open_world=True),
     )
     @_tool("record_progress")
     async def record_progress(
@@ -884,17 +988,14 @@ def _build_mcp() -> FastMCP:
 
     @mcp.tool(
         name="get_context",
+        title="Get ticket or PR context",
         description=(
-            "One-shot context bundle for a ticket or a PR. Exactly one of "
-            "``linear_issue_id`` or ``(repo, pr_number)`` is required. "
-            "Returns ``{linear_issue_id, repo, pr_number, claim, links, "
-            "recent_progress, recent_learnings, recent_evidence, "
-            "open_questions_count}``. PR-only call resolves the linked "
-            "ticket via ``agent_workbench.link``. "
-            "Evidence + PR-scope only populate when ``(repo, pr_number)`` "
-            "is in scope."
+            "One-shot bundle for a ticket or a PR. Pass linear_issue_id OR "
+            "(repo, pr_number), not both. Returns claim, links, recent "
+            "progress, learnings, evidence, and open_questions_count. "
+            "Evidence fills only when a PR scope is supplied."
         ),
-        annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
+        annotations=_read_ann(title="Get ticket or PR context"),
     )
     @_tool("get_context")
     async def get_context(
@@ -1012,18 +1113,16 @@ def _build_mcp() -> FastMCP:
     # ------------------------------------------------------------------
 
     @mcp.tool(
-        name="link",
+        name="link_ticket",
+        title="Link ticket to repo or PR",
         description=(
-            "UPSERT a (linear_issue_id, repo, [pr_number]) link row. "
-            "Idempotent. ``pr_number=None`` is the ticket<->repo case "
-            "(replaces legacy ``link_repo``); a non-null ``pr_number`` is "
-            "the PR linkage case (replaces legacy ``link_pr_ticket``). "
-            "Returns the persisted Link."
+            "Idempotent upsert of ticket↔repo, or ticket↔PR when pr_number "
+            "is set. Returns the persisted link."
         ),
-        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+        annotations=_write_ann(title="Link ticket to repo or PR", idempotent=True),
     )
-    @_tool("link")
-    async def link(
+    @_tool("link_ticket")
+    async def link_ticket(
         linear_issue_id: str,
         repo: str,
         pr_number: int | None = None,
@@ -1057,16 +1156,12 @@ def _build_mcp() -> FastMCP:
 
     @mcp.tool(
         name="record_learning",
+        title="Record learning",
         description=(
-            "Persist a learning row. At least one of "
-            "``(linear_issue_id, repo, pr_number)`` is required (DB CHECK "
-            "constraint). ``pr_number`` requires ``repo``. ``kind`` in "
-            "{root_cause, pattern, surprise, gotcha, decision, reference}. "
-            "``severity`` in {info, warn, blocker}. Body and title feed a "
-            "tsvector (title weight A, body weight B) used by "
-            "``search_learnings``."
+            "Persist a reusable lesson. Require at least one scope: "
+            "linear_issue_id, repo, or pr_number (pr_number also needs repo)."
         ),
-        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+        annotations=_write_ann(title="Record learning"),
     )
     @_tool("record_learning")
     async def record_learning(
@@ -1118,17 +1213,13 @@ def _build_mcp() -> FastMCP:
 
     @mcp.tool(
         name="search_learnings",
+        title="Search learnings",
         description=(
-            "Search learnings. With ``query`` set, results rank by "
-            "Postgres ``ts_rank_cd`` and the response carries "
-            "``ranked_by='ts_rank'``. Without a query, the response is a "
-            "recency scan with ``ranked_by='recency'``. Filters compose: "
-            "scope (linear_issue_id / repo / pr_number), ``kind``, "
-            "``agent_id``, ``tags_any`` / ``tags_all``, ``since``. "
-            "Replaces ``search_ticket_learnings`` + ``search_learnings`` + "
-            "``list_learnings_for_pr``."
+            "Search ticket/PR learnings. With query, ranked by relevance; "
+            "without, newest first. Filter by ticket, repo, PR, kind, tags, "
+            "or since (ISO-8601)."
         ),
-        annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
+        annotations=_read_ann(title="Search learnings"),
     )
     @_tool("search_learnings")
     async def search_learnings(
@@ -1140,6 +1231,7 @@ def _build_mcp() -> FastMCP:
         agent_id: str | None = None,
         tags_any: list[str] | None = None,
         tags_all: list[str] | None = None,
+        since: str | None = None,
         limit: LimitInt = 25,
         offset: OffsetInt = 0,
     ) -> dict[str, Any]:
@@ -1154,6 +1246,7 @@ def _build_mcp() -> FastMCP:
                 agent_id=agent_id,
                 tags_any=tags_any or [],
                 tags_all=tags_all or [],
+                since=_parse_since(since),
                 limit=limit,
                 offset=offset,
             )
@@ -1179,29 +1272,21 @@ def _build_mcp() -> FastMCP:
 
     @mcp.tool(
         name="upload_evidence",
+        title="Upload evidence",
         description=(
-            "Upload a base64-encoded artifact to R2 and record metadata on "
-            "``agent_workbench.evidence``. Decoded size is capped at "
-            "``AGENT_WORKBENCH_MAX_UPLOAD_BYTES`` (25 MB default). "
-            "Required: ``agent_id``, ``kind``, ``filename``, "
-            "``content_base64``, ``content_type``. ``repo`` + ``pr_number`` "
-            "together attach a ``github_pr`` link; omit both for unscoped "
-            "evidence. Providing only one of them is ``invalid_input``. "
-            "When ``public=False`` the object is private -- use "
-            "``get_evidence`` for a short-lived presigned GET and "
-            "``player_url``. Renderable previews: WebM, MP4, PNG, JPEG, "
-            "WebP. WebM is accepted as-is (transcode is a later step); "
-            "uploading MP4 is not required for preview."
+            "Upload a screenshot, video, or log (base64, max 25 MB). Pass "
+            "repo and pr_number together to attach it to a PR. WebM/MP4/PNG/"
+            "JPEG/WebP preview as-is. agent_id defaults to the bearer."
         ),
-        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+        annotations=_write_ann(title="Upload evidence", open_world=True),
     )
     @_tool("upload_evidence")
     async def upload_evidence(
-        agent_id: str,
         kind: EvidenceKind,
         filename: str,
         content_base64: str,
         content_type: str,
+        agent_id: str | None = None,
         repo: str | None = None,
         pr_number: int | None = None,
         title: str | None = None,
@@ -1212,6 +1297,7 @@ def _build_mcp() -> FastMCP:
     ) -> dict[str, Any]:
         pool = await _check_workbench_pool()
         ctx = authorize_write_or_raise()
+        agent_id = _resolve_agent_id(agent_id, ctx)
         repo_value = repo.strip() if isinstance(repo, str) else repo
         has_repo = bool(repo_value)
         has_pr = pr_number is not None
@@ -1308,14 +1394,13 @@ def _build_mcp() -> FastMCP:
 
     @mcp.tool(
         name="list_evidence",
+        title="List evidence",
         description=(
-            "Page through evidence rows. Filter by GitHub scope "
-            "(``repo`` + ``pr_number`` / ``issue_number`` / ``branch``) "
-            "or list unscoped rows for one ``agent_id``. Unscoped lists "
-            "require ``agent_id``. Optional ``kind`` filter. Returns "
-            "``{items, total, next_offset}``."
+            "Page through evidence. Filter by repo + pr_number / issue_number "
+            "/ branch, or pass agent_id for unscoped rows. Unscoped lists "
+            "require agent_id."
         ),
-        annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
+        annotations=_read_ann(title="List evidence"),
     )
     @_tool("list_evidence")
     async def list_evidence(
@@ -1325,7 +1410,6 @@ def _build_mcp() -> FastMCP:
         branch: str | None = None,
         kind: EvidenceKind | None = None,
         agent_id: str | None = None,
-        tags_any: list[str] | None = None,  # noqa: ARG001 -- wire compat
         limit: LimitInt = 50,
         offset: OffsetInt = 0,
     ) -> dict[str, Any]:
@@ -1368,18 +1452,13 @@ def _build_mcp() -> FastMCP:
 
     @mcp.tool(
         name="get_evidence",
+        title="Get evidence",
         description=(
-            "Fetch one evidence row plus ``player_url`` "
-            "(`{FRONTEND_PUBLIC_URL}/evidence/{id}`), ``attachments`` "
-            "(github_pr / github_issue / github_branch links), and the "
-            "``transcode`` block from server-written metadata. When "
-            "``public_url IS NULL`` the row also carries a "
-            "``presigned_url`` valid for ``presign_seconds`` (default 600, "
-            "max 3600) for the raw download. 404 surfaces as "
-            "``error.code=not_found``. Renderable: WebM, MP4, PNG, JPEG, "
-            "WebP -- WebM does not need to be converted to MP4 first."
+            "Fetch one evidence row with player_url, attachments, and "
+            "transcode status. Private objects also get a short-lived "
+            "presigned_url. Missing rows return error.code=not_found."
         ),
-        annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
+        annotations=_read_ann(title="Get evidence"),
     )
     @_tool("get_evidence")
     async def get_evidence(
@@ -1422,29 +1501,15 @@ def _build_mcp() -> FastMCP:
         return payload
 
     # ------------------------------------------------------------------
-    # 11b. create_evidence_upload / complete_evidence_upload
+    # Large-file helpers (not MCP tools — 100 MB presign is HTTP/CLI)
     # ------------------------------------------------------------------
 
-    @mcp.tool(
-        name="create_evidence_upload",
-        description=(
-            "Start a large-file upload (up to "
-            "``AGENT_WORKBENCH_MAX_PRESIGN_BYTES``, 100 MB default). "
-            "Inserts a ``status=pending`` row and returns a short-lived "
-            "presigned POST (``upload_url`` + ``upload_fields``) with a "
-            "content-length-range cap. POST the raw bytes as multipart "
-            "form fields, then call ``complete_evidence_upload``. "
-            "Required: ``agent_id``, ``kind``, ``filename``, "
-            "``content_type``."
-        ),
-        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
-    )
     @_tool("create_evidence_upload")
     async def create_evidence_upload(
-        agent_id: str,
         kind: EvidenceKind,
         filename: str,
         content_type: str,
+        agent_id: str | None = None,
         title: str | None = None,
         description: str | None = None,
         tags: list[str] | None = None,
@@ -1452,6 +1517,7 @@ def _build_mcp() -> FastMCP:
     ) -> dict[str, Any]:
         pool = await _check_workbench_pool()
         ctx = authorize_write_or_raise()
+        agent_id = _resolve_agent_id(agent_id, ctx)
         normalized_content_type = normalize_evidence_content_type(content_type, filename)
         enriched_metadata = renderable_media_metadata(
             filename=filename,
@@ -1507,16 +1573,6 @@ def _build_mcp() -> FastMCP:
         payload["max_bytes"] = max_bytes
         return payload
 
-    @mcp.tool(
-        name="complete_evidence_upload",
-        description=(
-            "Finish a ``create_evidence_upload`` session. HEADs the R2 "
-            "object, enforces the 100 MB cap, checks renderable magic "
-            "bytes, sets ``status=ready``, and enqueues WebM→MP4 "
-            "transcode when applicable."
-        ),
-        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
-    )
     @_tool("complete_evidence_upload")
     async def complete_evidence_upload(evidence_id: str) -> dict[str, Any]:
         pool = await _check_workbench_pool()
@@ -1658,21 +1714,6 @@ def _build_mcp() -> FastMCP:
         payload["player_url"] = evidence_player_url(ready.id)
         return payload
 
-    # ------------------------------------------------------------------
-    # 11c. attach_evidence / detach_evidence
-    # ------------------------------------------------------------------
-
-    @mcp.tool(
-        name="attach_evidence",
-        description=(
-            "Attach an evidence blob to a GitHub target. ``kind`` is "
-            "``github_pr`` (needs ``pr_number``), ``github_issue`` "
-            "(needs ``issue_number``), or ``github_branch`` (needs "
-            "``branch``). Idempotent. Issue/PR attaches refresh the "
-            "sticky GitHub comment (best-effort)."
-        ),
-        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
-    )
     @_tool("attach_evidence")
     async def attach_evidence(
         evidence_id: str,
@@ -1720,14 +1761,6 @@ def _build_mcp() -> FastMCP:
         )
         return link.model_dump(mode="json")
 
-    @mcp.tool(
-        name="detach_evidence",
-        description=(
-            "Remove one GitHub attachment from an evidence blob. "
-            "Rebuilds the sticky comment from remaining links."
-        ),
-        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
-    )
     @_tool("detach_evidence")
     async def detach_evidence(
         evidence_id: str,
@@ -1766,21 +1799,20 @@ def _build_mcp() -> FastMCP:
         return {"detached": deleted, "evidence_id": evidence_id, "kind": kind}
 
     # ------------------------------------------------------------------
-    # 12. ask_user (renamed from ask_user_question)
+    # 12. ask_user
     # ------------------------------------------------------------------
 
     @mcp.tool(
         name="ask_user",
+        title="Ask the user",
         description=(
-            "Synchronous, indefinite-blocking call that posts a Slack "
-            "prompt to the Linear assignee and waits for the human's "
-            "answer. Connection is kept alive by MCP progress "
-            "notifications. Returns ``{answer, answered_at, answered_by}``. "
-            "When MCP_LONG_POLL_DISABLED=true, returns ``{question_id, "
-            "wait_with: 'wait_for_answer'}`` immediately so callers can "
-            "poll via ``wait_for_answer``."
+            "Post a Slack question and return "
+            "{question_id, wait_with: 'wait_for_answer'}. Then call "
+            "wait_for_answer. Pass slack_user_email for Linear tickets; "
+            "GitHub-shaped ids (owner/repo#n) resolve via identity links. "
+            "Do not invent an answer."
         ),
-        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+        annotations=_write_ann(title="Ask the user", open_world=True),
     )
     @_tool("ask_user")
     async def ask_user(  # type: ignore[no-untyped-def]
@@ -1842,17 +1874,12 @@ def _build_mcp() -> FastMCP:
         if slack_message_ts:
             await repo.set_slack_message_ts(question_id, slack_message_ts)
 
-        if legacy_orch._long_poll_disabled():
-            return {
-                "question_id": question_id,
-                "wait_with": "wait_for_answer",
-            }
-        return await legacy_orch._block_until_answered(
-            question_id=question_id,
-            ctx=ctx,
-            repo=repo,
-            timeout_seconds=None,
-        )
+        # This server uses json_response=True (no streamed keep-alives),
+        # so always return a handle. wait_for_answer is the poll.
+        return {
+            "question_id": question_id,
+            "wait_with": "wait_for_answer",
+        }
 
     # ------------------------------------------------------------------
     # 13. wait_for_answer
@@ -1860,13 +1887,13 @@ def _build_mcp() -> FastMCP:
 
     @mcp.tool(
         name="wait_for_answer",
+        title="Wait for answer",
         description=(
-            "Bounded-wait companion to ``ask_user``. Re-binds to an "
-            "existing ``question_id`` and either returns the cached "
-            "answer (idempotent), waits up to ``max_wait_seconds`` for a "
-            "fresh answer, or returns ``{status: 'timeout'}`` on expiry."
+            "Poll the database for the human answer to a question_id from "
+            "ask_user. Already-answered questions return immediately. "
+            "Timeout returns {status: 'timeout'}."
         ),
-        annotations={"capabilities": [_CAP_WRITE]},  # type: ignore[arg-type]
+        annotations=_write_ann(title="Wait for answer", idempotent=True, open_world=True),
     )
     @_tool("wait_for_answer")
     async def wait_for_answer(  # type: ignore[no-untyped-def]
@@ -1883,58 +1910,42 @@ def _build_mcp() -> FastMCP:
                 message="``max_wait_seconds`` must be > 0.",
             )
         repo = TicketQuestionRepository(pool)
-        existing = await repo.get(question_id)
-        if existing is None:
-            raise MCPToolError(
-                category="client",
-                code="not_found",
-                message=f"No question with question_id={question_id}.",
-            )
-        if existing.answered_at is not None and existing.answer is not None:
-            return {
-                "answer": existing.answer,
-                "answered_at": existing.answered_at.isoformat(),
-                "answered_by": str(existing.answered_by_user_id or ""),
-            }
-        return await legacy_orch._block_until_answered(
-            question_id=question_id,
-            ctx=ctx,
-            repo=repo,
-            timeout_seconds=max_wait_seconds,
+        return await _poll_question_answer(
+            repo,
+            question_id,
+            max_wait_seconds=max_wait_seconds,
         )
 
     # ------------------------------------------------------------------
-    # 14. ask_company_brain
+    # 14. organizational knowledge
     # ------------------------------------------------------------------
 
     @mcp.tool(
-        name="ask_company_brain",
+        name="ask_neura_agent",
+        title="Ask Neura agent",
         description=(
-            "Ask Neura organizational knowledge a question. Use for "
-            "company context, people, decisions, history, and 'how we do X'. "
-            "Do not use for ticket claim, evidence, or code search. Prefer "
-            "query_company_knowledge when you only need retrieval."
+            "Ask Neura a question that needs synthesis or judgment — "
+            "people, decisions, history, how we do X. Prefer "
+            "query_neura_context for retrieval. Do not use for tickets, "
+            "evidence, or code search."
         ),
-        annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
+        annotations=_read_ann(title="Ask Neura agent", open_world=True),
     )
-    @_tool("ask_company_brain")
-    async def ask_company_brain(
+    @_tool("ask_neura_agent")
+    async def ask_neura_agent(
         question: str,
         session_id: str | None = None,
     ) -> dict[str, Any]:
         return await CompanyAgentClient().ask(question, session_id=session_id)
 
-    # ------------------------------------------------------------------
-    # 15. search_company_knowledge
-    # ------------------------------------------------------------------
-
     @mcp.tool(
         name="search_company_knowledge",
+        title="Search company knowledge",
         description=(
             "Keyword search over organizational knowledge pages. Returns "
             "titles, slugs, and snippets."
         ),
-        annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
+        annotations=_read_ann(title="Search company knowledge", open_world=True),
     )
     @_tool("search_company_knowledge")
     async def search_company_knowledge(
@@ -1943,37 +1954,36 @@ def _build_mcp() -> FastMCP:
     ) -> dict[str, Any]:
         return await KnowledgeStoreClient().search(query, limit=limit)
 
-    # ------------------------------------------------------------------
-    # 16. query_company_knowledge
-    # ------------------------------------------------------------------
-
     @mcp.tool(
-        name="query_company_knowledge",
+        name="query_neura_context",
+        title="Query Neura context",
         description=(
-            "Hybrid question answering over organizational knowledge. "
-            "Prefer this for 'what do we know about X'; use "
-            "ask_company_brain when the question needs synthesis or judgment."
+            "Cited retrieval over organizational knowledge. Use for "
+            "'what do we know about X'. Use ask_neura_agent when the "
+            "question needs synthesis or judgment."
         ),
-        annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
+        annotations=_read_ann(title="Query Neura context", open_world=True),
     )
-    @_tool("query_company_knowledge")
-    async def query_company_knowledge(question: str) -> dict[str, Any]:
+    @_tool("query_neura_context")
+    async def query_neura_context(question: str) -> dict[str, Any]:
         return await KnowledgeStoreClient().query(question)
 
-    # ------------------------------------------------------------------
-    # 17. get_company_page
-    # ------------------------------------------------------------------
-
     @mcp.tool(
-        name="get_company_page",
-        description=(
-            "Fetch one organizational knowledge page by slug returned from search or query."
-        ),
-        annotations={"capabilities": [_CAP_READ]},  # type: ignore[arg-type]
+        name="get_neura_page",
+        title="Get Neura page",
+        description="Fetch one knowledge page by slug from search or query.",
+        annotations=_read_ann(title="Get Neura page", open_world=True),
     )
-    @_tool("get_company_page")
-    async def get_company_page(slug: str) -> dict[str, Any]:
+    @_tool("get_neura_page")
+    async def get_neura_page(slug: str) -> dict[str, Any]:
         return await KnowledgeStoreClient().get_page(slug)
+
+    # Keep large-file / attach helpers importable for tests and CLI.
+    module = sys.modules[__name__]
+    module.create_evidence_upload = create_evidence_upload
+    module.complete_evidence_upload = complete_evidence_upload
+    module.attach_evidence = attach_evidence
+    module.detach_evidence = detach_evidence
 
     return mcp
 
@@ -1993,6 +2003,10 @@ def register_agent_workbench_mcp(app: FastAPI) -> FastMCP:
     """
     mcp = _build_mcp()
     tool_count = len(mcp._tool_manager.list_tools())  # type: ignore[attr-defined]
+    # Fan-out (Slack DM, Linear comment) lives on the orchestrator helpers.
+    # The orchestrator MCP is unmounted, so this server must own the app
+    # pointer or _get_fanout_deps() stays empty in production.
+    legacy_orch._FANOUT_APP = app
 
     @app.get(f"{_MOUNT_PATH}/health", include_in_schema=False)
     async def agent_workbench_mcp_health(request: Request) -> Response:

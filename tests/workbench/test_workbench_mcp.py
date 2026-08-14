@@ -1,4 +1,4 @@
-"""Tool-level tests for ``/mcp/agent-workbench`` (21 tools).
+"""Tool-level tests for ``/mcp/agent-workbench`` (17 tools).
 
 Same harness as the legacy agent_workbench / agent_orchestrator tests:
 pull each tool off the FastMCP instance, invoke its ``fn`` against the
@@ -51,7 +51,7 @@ def mcp(patched_pools: Any, _no_fanout: Any) -> Any:
 # ===========================================================================
 
 
-def test_tool_surface_is_21(mcp: Any) -> None:
+def test_tool_surface_is_17(mcp: Any) -> None:
     names = sorted(t.name for t in mcp._tool_manager.list_tools())
     assert names == sorted(
         [
@@ -60,24 +60,39 @@ def test_tool_surface_is_21(mcp: Any) -> None:
             "release_ticket",
             "record_progress",
             "get_context",
-            "link",
+            "link_ticket",
             "record_learning",
             "search_learnings",
             "upload_evidence",
             "list_evidence",
             "get_evidence",
-            "create_evidence_upload",
-            "complete_evidence_upload",
-            "attach_evidence",
-            "detach_evidence",
             "ask_user",
             "wait_for_answer",
-            "ask_company_brain",
+            "ask_neura_agent",
             "search_company_knowledge",
-            "query_company_knowledge",
-            "get_company_page",
+            "query_neura_context",
+            "get_neura_page",
         ]
     )
+
+
+def test_tools_use_spec_annotations(mcp: Any) -> None:
+    tools = {t.name: t for t in mcp._tool_manager.list_tools()}
+    reads = {
+        "get_context",
+        "search_learnings",
+        "list_evidence",
+        "get_evidence",
+        "search_company_knowledge",
+        "query_neura_context",
+        "get_neura_page",
+        "ask_neura_agent",
+    }
+    for name, tool in tools.items():
+        ann = tool.annotations
+        assert ann is not None, name
+        assert getattr(ann, "readOnlyHint", None) is (name in reads)
+        assert not isinstance(ann, dict) or "capabilities" not in ann
 
 
 # ===========================================================================
@@ -160,12 +175,12 @@ class TestRecordProgress:
 
 class TestLink:
     async def test_ticket_repo_link_idempotent(self, mcp: Any, user_scope: Any) -> None:
-        first = await get_tool_fn(mcp, "link")(
+        first = await get_tool_fn(mcp, "link_ticket")(
             linear_issue_id="NEURA-9200",
             repo="abhirupghosh/neura",
         )
         assert first["pr_number"] is None
-        second = await get_tool_fn(mcp, "link")(
+        second = await get_tool_fn(mcp, "link_ticket")(
             linear_issue_id="NEURA-9200",
             repo="abhirupghosh/neura",
         )
@@ -173,7 +188,7 @@ class TestLink:
         assert second["id"] == first["id"]
 
     async def test_pr_link_carries_metadata(self, mcp: Any, user_scope: Any) -> None:
-        out = await get_tool_fn(mcp, "link")(
+        out = await get_tool_fn(mcp, "link_ticket")(
             linear_issue_id="NEURA-9201",
             repo="abhirupghosh/neura",
             pr_number=42,
@@ -185,7 +200,7 @@ class TestLink:
         assert out["title"] == "feat: thing"
 
     async def test_invalid_repo_rejected(self, mcp: Any, user_scope: Any) -> None:
-        result = await get_tool_fn(mcp, "link")(
+        result = await get_tool_fn(mcp, "link_ticket")(
             linear_issue_id="NEURA-9202",
             repo="not-a-slug",
         )
@@ -218,6 +233,16 @@ class TestLearnings:
         assert "error" not in search
         assert search["ranked_by"] == "ts_rank"
         assert search["total"] >= 1
+
+        future = await get_tool_fn(mcp, "search_learnings")(
+            query="auth token",
+            since="2099-01-01T00:00:00Z",
+        )
+        assert "error" not in future
+        assert future["total"] == 0
+
+        bad_since = await get_tool_fn(mcp, "search_learnings")(since="not-a-date")
+        _assert_error(bad_since, category="client", code="invalid_input")
 
     async def test_recency_fallback_when_no_query(self, mcp: Any, user_scope: Any) -> None:
         await get_tool_fn(mcp, "record_learning")(
@@ -257,7 +282,7 @@ class TestLearnings:
 
 class TestGetContext:
     async def test_ticket_only_path(self, mcp: Any, user_scope: Any) -> None:
-        await get_tool_fn(mcp, "link")(
+        await get_tool_fn(mcp, "link_ticket")(
             linear_issue_id="NEURA-9400",
             repo="abhirupghosh/neura",
         )
@@ -273,7 +298,7 @@ class TestGetContext:
         assert len(out["recent_progress"]) == 1
 
     async def test_pr_only_path_resolves_linked_ticket(self, mcp: Any, user_scope: Any) -> None:
-        await get_tool_fn(mcp, "link")(
+        await get_tool_fn(mcp, "link_ticket")(
             linear_issue_id="NEURA-9401",
             repo="abhirupghosh/neura",
             pr_number=42,
@@ -337,6 +362,24 @@ class TestEvidence:
         assert len(fetched["attachments"]) == 1
         assert fetched["attachments"][0]["kind"] == "github_pr"
         assert fetched["attachments"][0]["pr_number"] == 42
+
+    async def test_upload_defaults_agent_id_from_bearer(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+    ) -> None:
+        out = await get_tool_fn(mcp, "upload_evidence")(
+            kind="video",
+            filename="from-bearer.webm",
+            content_base64=_webm_b64(64),
+            content_type="video/webm",
+            public=True,
+        )
+        assert "error" not in out, out
+        from neura.server import mcp_auth
+
+        assert out["agent_id"] == user_scope[mcp_auth.SCOPE_KEY_AUTH]["email"]
 
     async def test_upload_without_pr(
         self,
@@ -940,6 +983,15 @@ class TestEvidence:
 
 
 class TestAskUser:
+    async def test_ask_user_returns_handle(self, mcp: Any, user_scope: Any) -> None:
+        result = await get_tool_fn(mcp, "ask_user")(
+            linear_issue_id="NEURA-9500",
+            prompt="Which option should we take?",
+        )
+        assert "error" not in result, result
+        assert result["wait_with"] == "wait_for_answer"
+        assert result["question_id"]
+
     async def test_wait_for_answer_unknown_id_404s(self, mcp: Any, user_scope: Any) -> None:
         result = await get_tool_fn(mcp, "wait_for_answer")(
             question_id="00000000-0000-0000-0000-000000000000",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -53,12 +54,204 @@ def test_workbench_registers_four_knowledge_tools() -> None:
     mcp = workbench_mcp._build_mcp()
     names = {tool.name for tool in mcp._tool_manager.list_tools()}
     assert {
-        "ask_company_brain",
+        "ask_neura_agent",
         "search_company_knowledge",
-        "query_company_knowledge",
-        "get_company_page",
+        "query_neura_context",
+        "get_neura_page",
     } <= names
-    assert len(names) == 21
+    assert names == {
+        "claim_ticket",
+        "heartbeat",
+        "release_ticket",
+        "record_progress",
+        "get_context",
+        "link_ticket",
+        "record_learning",
+        "search_learnings",
+        "upload_evidence",
+        "list_evidence",
+        "get_evidence",
+        "ask_user",
+        "wait_for_answer",
+        "ask_neura_agent",
+        "search_company_knowledge",
+        "query_neura_context",
+        "get_neura_page",
+    }
+
+
+def test_tools_use_spec_annotations_not_capability_bags() -> None:
+    mcp = workbench_mcp._build_mcp()
+    reads = {
+        "get_context",
+        "search_learnings",
+        "list_evidence",
+        "get_evidence",
+        "search_company_knowledge",
+        "query_neura_context",
+        "get_neura_page",
+        "ask_neura_agent",
+    }
+    for tool in mcp._tool_manager.list_tools():
+        ann = tool.annotations
+        assert ann is not None, tool.name
+        assert getattr(ann, "readOnlyHint", None) is (tool.name in reads)
+        extra = getattr(ann, "model_extra", None) or {}
+        assert "capabilities" not in extra
+        assert tool.title
+
+
+def test_parse_since_accepts_iso_and_rejects_junk() -> None:
+    parsed = workbench_mcp._parse_since("2026-01-01T00:00:00Z")
+    assert parsed is not None
+    assert parsed.year == 2026
+    with pytest.raises(MCPToolError) as exc:
+        workbench_mcp._parse_since("last week")
+    assert exc.value.code == "invalid_input"
+
+
+def test_resolve_agent_id_prefers_explicit_then_email() -> None:
+    ctx = {"email": "tester@abhirupghosh.com", "user_id": "u-1"}
+    assert workbench_mcp._resolve_agent_id("codex", ctx) == "codex"
+    assert workbench_mcp._resolve_agent_id(None, ctx) == "tester@abhirupghosh.com"
+    assert workbench_mcp._resolve_agent_id(None, {"user_id": "u-1"}) == "u-1"
+
+
+def test_loop_blocked_message_names_live_tools() -> None:
+    token = "loop-token-value"
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    scope = {"headers": [(b"authorization", f"Bearer {token}".encode())]}
+    reset = current_scope_var.set(scope)
+    try:
+        with pytest.raises(MCPToolError) as exc:
+            raise_if_company_agent_loop(_settings(COMPANY_KNOWLEDGE_LOOP_TOKEN_HASH=digest))
+        assert "ask_neura_agent" in exc.value.message
+        assert "query_neura_context" in exc.value.message
+        assert "get_neura_page" in exc.value.message
+        assert "ask_company_brain" not in exc.value.message
+        assert "query_company_knowledge" not in exc.value.message
+        assert "get_company_page" not in exc.value.message
+    finally:
+        current_scope_var.reset(reset)
+
+
+@pytest.mark.asyncio
+async def test_poll_returns_answer_written_mid_wait() -> None:
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    calls = {"n": 0}
+
+    class _Repo:
+        async def get(self, _qid: str) -> Any:
+            calls["n"] += 1
+            if calls["n"] < 2:
+                return SimpleNamespace(answered_at=None, answer=None, answered_by_user_id=None)
+            return SimpleNamespace(
+                answered_at=datetime(2026, 8, 14, tzinfo=UTC),
+                answer="ship it",
+                answered_by_user_id="u-9",
+            )
+
+    out = await workbench_mcp._poll_question_answer(
+        _Repo(),  # type: ignore[arg-type]
+        "qid",
+        max_wait_seconds=1,
+        poll_seconds=0.01,
+    )
+    assert out["answer"] == "ship it"
+    assert out["answered_by"] == "u-9"
+    assert calls["n"] >= 2
+
+
+@pytest.mark.asyncio
+async def test_poll_timeout_rereads_then_returns_status() -> None:
+    from types import SimpleNamespace
+
+    class _Repo:
+        async def get(self, _qid: str) -> Any:
+            return SimpleNamespace(answered_at=None, answer=None, answered_by_user_id=None)
+
+    out = await workbench_mcp._poll_question_answer(
+        _Repo(),  # type: ignore[arg-type]
+        "qid",
+        max_wait_seconds=0,
+        poll_seconds=0.01,
+    )
+    assert out == {"status": "timeout"}
+
+
+@pytest.mark.asyncio
+async def test_poll_unknown_question_404s() -> None:
+    class _Repo:
+        async def get(self, _qid: str) -> Any:
+            return None
+
+    with pytest.raises(MCPToolError) as exc:
+        await workbench_mcp._poll_question_answer(
+            _Repo(),  # type: ignore[arg-type]
+            "missing",
+            max_wait_seconds=1,
+        )
+    assert exc.value.code == "not_found"
+
+
+@pytest.mark.asyncio
+async def test_ask_user_posts_slack_when_client_present(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from neura.agent_orchestrator import orchestrator_mcp as legacy_orch
+    from neura.server import mcp_auth
+
+    posted: dict[str, Any] = {}
+
+    class _Repo:
+        async def create(self, **kwargs: Any) -> None:
+            posted["create"] = kwargs
+
+        async def set_slack_message_ts(self, question_id: str, ts: str) -> None:
+            posted["ts"] = (question_id, ts)
+
+    class _Deps:
+        slack_client = object()
+
+    async def _post(**kwargs: Any) -> str:
+        posted["slack"] = kwargs
+        return "123.456"
+
+    scope = {
+        mcp_auth.SCOPE_KEY_AUTH: {
+            "kind": "user",
+            "client_id": "user:u-1",
+            "user_id": "u-1",
+            "email": "tester@abhirupghosh.com",
+        }
+    }
+    token = mcp_auth.current_scope_var.set(scope)
+    try:
+        monkeypatch.setattr(
+            workbench_mcp,
+            "_check_orchestrator_pool",
+            AsyncMock(return_value=object()),
+        )
+        monkeypatch.setattr(workbench_mcp, "TicketQuestionRepository", lambda _pool: _Repo())
+        monkeypatch.setattr(legacy_orch, "_resolve_assignee_email", AsyncMock(return_value=None))
+        monkeypatch.setattr(legacy_orch, "_get_fanout_deps", lambda: _Deps())
+        monkeypatch.setattr(legacy_orch, "_post_question_to_slack", _post)
+        mcp = workbench_mcp._build_mcp()
+        fn = next(t.fn for t in mcp._tool_manager.list_tools() if t.name == "ask_user")
+        out = await fn(
+            linear_issue_id="NEURA-1",
+            prompt="Which option?",
+            slack_user_email="owner@abhirupghosh.com",
+        )
+    finally:
+        mcp_auth.current_scope_var.reset(token)
+
+    assert out["wait_with"] == "wait_for_answer"
+    assert out["question_id"]
+    assert posted["slack"]["assignee_email"] == "owner@abhirupghosh.com"
+    assert posted["ts"][1] == "123.456"
 
 
 def test_extract_mcp_payload_parses_text_json_array() -> None:
