@@ -66,6 +66,8 @@ PROD_GITHUB_EVENTS = [
     "issues",
     "sub_issues",
     "check_suite",
+    "installation",
+    "installation_repositories",
 ]
 PREVIEW_GITHUB_EVENTS = [
     "pull_request",

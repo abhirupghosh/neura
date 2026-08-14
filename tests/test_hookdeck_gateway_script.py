@@ -197,6 +197,8 @@ def test_prod_github_events_drop_ci_and_push_noise(gateway: Any) -> None:
     assert "check_run" not in gateway.PROD_GITHUB_EVENTS
     assert "workflow_run" not in gateway.PROD_GITHUB_EVENTS
     assert "check_suite" in gateway.PROD_GITHUB_EVENTS
+    assert "installation" in gateway.PROD_GITHUB_EVENTS
+    assert "installation_repositories" in gateway.PROD_GITHUB_EVENTS
     assert "push" not in gateway.PREVIEW_GITHUB_EVENTS
     assert "check_suite" not in gateway.PREVIEW_GITHUB_EVENTS
 
@@ -205,9 +207,7 @@ def test_provision_updates_stale_github_prod_filter(gateway: Any, api: FakeApi) 
     api.add_source("github", "src_gh")
     api.add_source("notion", "src_no")
     api.add_connection("github-prod", "src_gh", "des_prod_gh", rules=[gateway.PROD_RETRY_RULE])
-    api.add_connection(
-        "notion-prod", "src_no", "des_prod_no", rules=[gateway.PROD_RETRY_RULE]
-    )
+    api.add_connection("notion-prod", "src_no", "des_prod_no", rules=[gateway.PROD_RETRY_RULE])
 
     gateway.provision()
 
@@ -295,12 +295,8 @@ def test_provision_is_idempotent(gateway: Any, api: FakeApi) -> None:
 
 def _seed_prod_connections(gateway: Any, api: FakeApi) -> None:
     github = next(p for p in gateway.PROVIDERS if p.key == "github")
-    api.add_connection(
-        "github-prod", "src_gh", "des_prod_gh", rules=gateway._prod_rules(github)
-    )
-    api.add_connection(
-        "notion-prod", "src_no", "des_prod_no", rules=[gateway.PROD_RETRY_RULE]
-    )
+    api.add_connection("github-prod", "src_gh", "des_prod_gh", rules=gateway._prod_rules(github))
+    api.add_connection("notion-prod", "src_no", "des_prod_no", rules=[gateway.PROD_RETRY_RULE])
 
 
 def test_provision_set_verification_applies_notion_auth(
