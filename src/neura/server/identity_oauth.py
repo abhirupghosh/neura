@@ -301,12 +301,7 @@ def _script_safe_json(value: Any) -> str:
     ``json.dumps`` leaves ``<`` / ``>`` / ``&`` intact, so a message of
     ``</script><script>...`` would become unauthenticated XSS.
     """
-    return (
-        json.dumps(value)
-        .replace("<", "\\u003c")
-        .replace(">", "\\u003e")
-        .replace("&", "\\u0026")
-    )
+    return json.dumps(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
 def oauth_error_message(error: str | None) -> str:
