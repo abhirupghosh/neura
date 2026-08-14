@@ -909,6 +909,13 @@ export async function unlinkIdentity(provider: "github" | "slack"): Promise<void
   }
 }
 
+export async function completeIdentityLink(token: string): Promise<IdentityLink> {
+  return apiFetch<IdentityLink>("/api/identities/complete", {
+    method: "POST",
+    body: JSON.stringify({ token }),
+  });
+}
+
 // ---------- Slack ----------
 
 export async function getSlackChannels(): Promise<SlackChannel[]> {

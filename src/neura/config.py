@@ -203,6 +203,11 @@ class Settings(BaseSettings):
     SLACK_OAUTH_CLIENT_ID: str = ""
     SLACK_OAUTH_CLIENT_SECRET: str = ""
     IDENTITY_EMAIL_DOMAIN: str = "abhirupghosh.com"
+    # Public API origin used as the Slack/GitHub OAuth redirect_uri.
+    # Must match the URLs registered on those apps. Do not derive this
+    # from X-Forwarded-Host (the dashboard proxy would make it
+    # neura.abhirupghosh.com and break the handshake).
+    IDENTITY_OAUTH_PUBLIC_BASE: str = "https://api.neura.abhirupghosh.com"
 
     # GitHub App secrets encryption (Fernet, used for client_secret/private_key/webhook_secret)
     GITHUB_TOKEN_ENCRYPTION_KEY: str = ""

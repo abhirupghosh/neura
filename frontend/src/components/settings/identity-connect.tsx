@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { Button } from "@/components/ui/button";
 import {
+  completeIdentityLink,
   listIdentityLinks,
   unlinkIdentity,
   type IdentityLink,
@@ -15,11 +16,7 @@ function isIdentityMessageOrigin(origin: string): boolean {
   if (origin === window.location.origin) return true;
   try {
     const host = new URL(origin).hostname;
-    return (
-      host === "api.neura.abhirupghosh.com" ||
-      host === "127.0.0.1" ||
-      host === "localhost"
-    );
+    return host === "api.neura.abhirupghosh.com";
   } catch {
     return false;
   }
@@ -41,6 +38,44 @@ export function IdentityConnectPanel() {
   const { data, mutate, isLoading } = useSWR<IdentityLink[]>(SWR_KEY, listIdentityLinks);
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState("");
+  const completingRef = useRef(false);
+
+  useEffect(() => {
+    const raw = window.location.hash.startsWith("#")
+      ? window.location.hash.slice(1)
+      : window.location.hash;
+    const token = new URLSearchParams(raw).get("identity_pending");
+    if (!token || completingRef.current) return;
+    completingRef.current = true;
+    setBusy("confirm");
+    void (async () => {
+      try {
+        const link = await completeIdentityLink(token);
+        const text = `Connected ${link.provider} (${link.external_id})`;
+        setMessage(text);
+        await mutate();
+        const url = new URL(window.location.href);
+        url.hash = "";
+        window.history.replaceState({}, "", `${url.pathname}${url.search}`);
+        if (window.opener) {
+          window.opener.postMessage(
+            {
+              source: "neura-identity",
+              provider: link.provider,
+              ok: true,
+              message: text,
+            },
+            window.location.origin,
+          );
+          window.close();
+        }
+      } catch (err) {
+        setMessage(err instanceof Error ? err.message : "Could not finish connecting");
+      } finally {
+        setBusy(null);
+      }
+    })();
+  }, [mutate]);
 
   const onMessage = useCallback(
     (event: MessageEvent) => {
@@ -91,14 +126,14 @@ export function IdentityConnectPanel() {
             <IdentityRow
               label="GitHub"
               connected={github?.external_id}
-              busy={busy === "github"}
+              busy={busy === "github" || busy === "confirm"}
               onConnect={() => openIdentityPopup("github")}
               onDisconnect={() => disconnect("github")}
             />
             <IdentityRow
               label="Slack"
               connected={slack?.external_id}
-              busy={busy === "slack"}
+              busy={busy === "slack" || busy === "confirm"}
               onConnect={() => openIdentityPopup("slack")}
               onDisconnect={() => disconnect("slack")}
             />

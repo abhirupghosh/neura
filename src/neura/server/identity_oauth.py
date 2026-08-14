@@ -25,6 +25,7 @@ logger = structlog.get_logger(__name__)
 _STATE_TTL_SECONDS = 600
 _HTTP_TIMEOUT = 20.0
 _ALLOWED_PROVIDERS = frozenset({"github", "slack"})
+_PENDING_PREFIX = "pending:"
 
 _GITHUB_AUTHORIZE = "https://github.com/login/oauth/authorize"
 _GITHUB_TOKEN = "https://github.com/login/oauth/access_token"
@@ -56,8 +57,23 @@ def _frontend_origin() -> str:
     return (settings.FRONTEND_PUBLIC_URL or settings.APP_PUBLIC_BASE_URL or "").rstrip("/")
 
 
+_OAUTH_COOKIE = "neura_id_oauth"
+
+
+def identity_api_public_base() -> str:
+    """Stable public API origin for OAuth redirect_uri (not X-Forwarded-Host)."""
+    settings = get_settings()
+    base = (settings.IDENTITY_OAUTH_PUBLIC_BASE or "").strip().rstrip("/")
+    return base or "https://api.neura.abhirupghosh.com"
+
+
 def callback_url(request_base: str, provider: str) -> str:
-    return f"{request_base.rstrip('/')}/api/identities/{provider}/callback"
+    del request_base
+    return f"{identity_api_public_base()}/api/identities/{provider}/callback"
+
+
+def launch_url(provider: str, state: str) -> str:
+    return f"{identity_api_public_base()}/api/identities/{provider}/launch?state={state}"
 
 
 def authorize_url(*, provider: str, state: str, redirect_uri: str) -> str:
@@ -66,35 +82,52 @@ def authorize_url(*, provider: str, state: str, redirect_uri: str) -> str:
         client_id = settings.GITHUB_OAUTH_CLIENT_ID.strip()
         if not client_id:
             raise HTTPException(503, "GitHub identity OAuth is not configured")
-        return (
-            f"{_GITHUB_AUTHORIZE}?"
-            + urlencode(
-                {
-                    "client_id": client_id,
-                    "redirect_uri": redirect_uri,
-                    "scope": "read:user user:email",
-                    "state": state,
-                    "allow_signup": "false",
-                }
-            )
+        return f"{_GITHUB_AUTHORIZE}?" + urlencode(
+            {
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "scope": "read:user user:email",
+                "state": state,
+                "allow_signup": "false",
+            }
         )
     if provider == "slack":
         client_id = settings.SLACK_OAUTH_CLIENT_ID.strip()
         if not client_id:
             raise HTTPException(503, "Slack identity OAuth is not configured")
-        return (
-            f"{_SLACK_AUTHORIZE}?"
-            + urlencode(
-                {
-                    "client_id": client_id,
-                    "redirect_uri": redirect_uri,
-                    "response_type": "code",
-                    "scope": "openid email profile",
-                    "state": state,
-                }
-            )
+        return f"{_SLACK_AUTHORIZE}?" + urlencode(
+            {
+                "client_id": client_id,
+                "redirect_uri": redirect_uri,
+                "response_type": "code",
+                "scope": "openid email profile",
+                "state": state,
+            }
         )
     raise HTTPException(404, f"Unknown identity provider {provider}")
+
+
+def is_csrf_handoff_state(state: str) -> bool:
+    """Public launch/callback state must not alias a pending-confirm key."""
+    return bool(state) and not state.startswith(_PENDING_PREFIX)
+
+
+async def store_pending(token: str, payload: dict[str, Any]) -> None:
+    await store_state(f"{_PENDING_PREFIX}{token}", payload)
+
+
+async def peek_pending(token: str) -> dict[str, Any] | None:
+    return await peek_state(f"{_PENDING_PREFIX}{token}")
+
+
+async def consume_pending(token: str) -> dict[str, Any] | None:
+    return await consume_state(f"{_PENDING_PREFIX}{token}")
+
+
+def frontend_confirm_url(token: str) -> str:
+    """Land on Settings with the token in the hash (not query/Referer/logs)."""
+    origin = _frontend_origin() or "https://neura.abhirupghosh.com"
+    return f"{origin}/settings#identity_pending={token}"
 
 
 async def store_state(state: str, payload: dict[str, Any]) -> None:
@@ -109,6 +142,19 @@ async def store_state(state: str, payload: dict[str, Any]) -> None:
         await redis.aclose()
 
 
+async def peek_state(state: str) -> dict[str, Any] | None:
+    from redis.asyncio import Redis
+
+    redis = Redis.from_url(get_settings().REDIS_URL)
+    try:
+        from neura.redis_keys import identity_oauth_state
+
+        raw = await redis.get(identity_oauth_state(state))
+    finally:
+        await redis.aclose()
+    return _decode_state(raw)
+
+
 async def consume_state(state: str) -> dict[str, Any] | None:
     from redis.asyncio import Redis
 
@@ -119,6 +165,10 @@ async def consume_state(state: str) -> dict[str, Any] | None:
         raw = await redis.getdel(identity_oauth_state(state))
     finally:
         await redis.aclose()
+    return _decode_state(raw)
+
+
+def _decode_state(raw: Any) -> dict[str, Any] | None:
     if not raw:
         return None
     if isinstance(raw, bytes):
@@ -132,6 +182,24 @@ async def consume_state(state: str) -> dict[str, Any] | None:
 
 def new_state() -> str:
     return secrets.token_urlsafe(24)
+
+
+def oauth_cookie_name() -> str:
+    return _OAUTH_COOKIE
+
+
+def attach_oauth_cookie(response: Any, state: str) -> None:
+    """Bind the completing browser to ``state`` (login-CSRF guard)."""
+    secure = identity_api_public_base().startswith("https://")
+    response.set_cookie(
+        _OAUTH_COOKIE,
+        state,
+        max_age=_STATE_TTL_SECONDS,
+        httponly=True,
+        secure=secure,
+        samesite="lax",
+        path="/api/identities",
+    )
 
 
 async def exchange_github(code: str, redirect_uri: str) -> tuple[str, str | None]:
@@ -200,16 +268,16 @@ async def exchange_slack(code: str, redirect_uri: str) -> tuple[str, str | None]
     if not body.get("ok"):
         raise HTTPException(400, f"Slack identity exchange failed: {body.get('error')}")
     claims = _jwt_claims(str(body.get("id_token") or ""))
-    ident = (
-        claims.get("https://slack.com/user_id")
-        or body.get("id")
-        or (body.get("user") or {}).get("id")
-    )
-    email = claims.get("email") or body.get("email") or (body.get("user") or {}).get("email")
+    ident = claims.get("https://slack.com/user_id")
+    email = claims.get("email")
     slack_user_id = str(ident or "").strip()
     if not slack_user_id:
         raise HTTPException(400, "Slack did not return a user id")
-    return slack_user_id, str(email).strip().lower() if email else None
+    if not email:
+        raise HTTPException(400, "Slack did not return an email")
+    if claims.get("email_verified") is not True:
+        raise HTTPException(403, "Slack email is not verified")
+    return slack_user_id, str(email).strip().lower()
 
 
 def _jwt_claims(token: str) -> dict[str, Any]:
@@ -227,9 +295,32 @@ def _jwt_claims(token: str) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _script_safe_json(value: Any) -> str:
+    """JSON that cannot close a surrounding ``<script>`` tag.
+
+    ``json.dumps`` leaves ``<`` / ``>`` / ``&`` intact, so a message of
+    ``</script><script>...`` would become unauthenticated XSS.
+    """
+    return (
+        json.dumps(value)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
+
+
+def oauth_error_message(error: str | None) -> str:
+    """Map a provider ``?error=`` code to a fixed string. Never echo the query."""
+    if (error or "").strip().lower() == "access_denied":
+        return "Authorization was cancelled"
+    if error:
+        return "Authorization failed"
+    return "Authorization was cancelled"
+
+
 def popup_html(*, provider: str, ok: bool, message: str) -> str:
     origin = html.escape(_frontend_origin() or "*", quote=True)
-    payload = json.dumps(
+    payload = _script_safe_json(
         {
             "source": "neura-identity",
             "provider": provider,
