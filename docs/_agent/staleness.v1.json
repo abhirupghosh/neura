@@ -236,7 +236,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "6c86394ffb63546dfa0314947ca5bcfe559d079b546dc91a05fa3e2f2b1c3d06",
+      "content_hash": "147feeee1a42009917ba0a2151650fe5f7df8564db6aa7e6233ee3d78ba5da03",
       "doc_id": "api.me",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -763,7 +763,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "83d536a2f5d334f07311cdb711be3ff2420229a7ef9a576e09f5531f0af24ab7",
+      "content_hash": "c8f7fcca92994743ac9e9a2eff6c2c86b84712c38a9fa27537040c9a48d3eb98",
       "doc_id": "decisions.0004-better-auth-and-per-user-tokens",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1899,7 +1899,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "99c4e6570526c90d12082dde51bc10028a6cb912bd6058e594b8303a6802ade5",
+      "content_hash": "542a793a3beb046467e51ab180da599541a9bb7f0118d80989866a44b16c5c99",
       "doc_id": "encyclopedia.db.users",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2945,7 +2945,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "e5a70608654bf47c0ce06bfc2b635a48c927564a13bb6ede9aab9a32169d19bc",
+      "content_hash": "eb3073a38c426d0ad4959211e0370d40918375181c7579f6e4ef0101d3f1a581",
       "doc_id": "reference.scripts",
       "embedding_coverage": {
         "expected_chunks": 1,

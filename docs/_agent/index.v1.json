@@ -940,9 +940,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/api.me.jsonl",
       "chunk_hashes": [
-        "766b6a039d23a8050987eace5681c8f3d371957de3b086c4198c0188a37ecdc8"
+        "e6a7ac7cd3ff2d477498cd810b0e962a549f323b6c9169cac70a4ac30adf4cf1"
       ],
-      "content_hash": "6c86394ffb63546dfa0314947ca5bcfe559d079b546dc91a05fa3e2f2b1c3d06",
+      "content_hash": "147feeee1a42009917ba0a2151650fe5f7df8564db6aa7e6233ee3d78ba5da03",
       "disclosure_group": "reference",
       "doc_id": "api.me",
       "doc_kind": "api_reference",
@@ -950,10 +950,10 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Me Router \u2014 /api/me Companion HTML: Per user account surface. Today this is the API token state, mint, and revoke. The per user token returned here is what hosted MCP write surfaces require for mutations \u2014 distinct from the shared API AUTH TOKEN. Mount Field Value Prefix /api/me Source [src/neura/server/api me.py][src] Auth per user session ONLY ( require per user session) Audience engineer Routes Method Path Auth So",
+      "excerpt": "Me Router \u2014 /api/me Companion HTML: Per user account surface. Today this is the API token collection: list, mint, and per token revoke. Any of the user's live tokens can authenticate hosted MCP write surfaces \u2014 distinct from the shared API AUTH TOKEN. Mount Field Value Prefix /api/me Source [src/neura/server/api me.py][src] Auth per user session ONLY ( require per user session) Audience engineer Routes Method Path Au",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
-      "machine_summary": "FastAPI router at /api/me; per-user session auth; mints + revokes opaque API tokens stored hashed in the users table; bearer is the per-user token used by hosted MCP write tools.",
+      "machine_summary": "FastAPI router at /api/me; per-user session auth; mints + revokes opaque API tokens stored hashed in user_api_tokens; bearer is a per-user token used by hosted MCP write tools.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -3037,7 +3037,7 @@
       "chunk_hashes": [
         "5764d882437650728a91c9fb26f1fc60f50d55d6ad96fb272136c7c91aa19075"
       ],
-      "content_hash": "83d536a2f5d334f07311cdb711be3ff2420229a7ef9a576e09f5531f0af24ab7",
+      "content_hash": "c8f7fcca92994743ac9e9a2eff6c2c86b84712c38a9fa27537040c9a48d3eb98",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0004-better-auth-and-per-user-tokens",
       "doc_kind": "adr_madr",
@@ -7360,9 +7360,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/encyclopedia.db.users.jsonl",
       "chunk_hashes": [
-        "fe731f07eda14cf5ab878955ec8092fb79289303d64af8eb5da554e9bf3c7a97"
+        "945f15485389db9141511081d6deae9b412b887ded6036770cafe35a6943b2d1"
       ],
-      "content_hash": "99c4e6570526c90d12082dde51bc10028a6cb912bd6058e594b8303a6802ade5",
+      "content_hash": "542a793a3beb046467e51ab180da599541a9bb7f0118d80989866a44b16c5c99",
       "disclosure_group": "reference",
       "doc_id": "encyclopedia.db.users",
       "doc_kind": "encyclopedia_concept",
@@ -7373,7 +7373,7 @@
       "excerpt": "users table Companion HTML: Authoritative user records. One row per human or agent identity. Holds Better Auth password material, the rotating per user API token (stored as a SHA 256 fingerprint when minted via /api/me/api token), and the role enum that gates admin endpoints. agent slot distinguishes ambient agent identities from human users. Source of truth Migration: [004 users.py][mig] ORM model: not yet a SQLAlch",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
-      "machine_summary": "Migration 004 creates the users table. Holds email + bcrypt password_hash + opaque rotating api_token (SHA-256 fingerprint stored, not plaintext); role enum (admin/agent/member); agent_slot for default-bound agent identity.",
+      "machine_summary": "Migration 004 creates the users table. Holds email + bcrypt password_hash + legacy api_token column (new tokens live in user_api_tokens); role enum (admin/agent/member); agent_slot for default-bound agent identity.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -11361,7 +11361,7 @@
       "chunk_hashes": [
         "59677ebbc7609ceb62936fbe1c09b316c94a00ff3404b5bdf4aacc746e849464"
       ],
-      "content_hash": "e5a70608654bf47c0ce06bfc2b635a48c927564a13bb6ede9aab9a32169d19bc",
+      "content_hash": "eb3073a38c426d0ad4959211e0370d40918375181c7579f6e4ef0101d3f1a581",
       "disclosure_group": "reference",
       "doc_id": "reference.scripts",
       "doc_kind": "api_reference",
