@@ -87,7 +87,10 @@ Additional tools become available on demand (load via the MCP client when needed
 
 ## Purpose
 
-Drives Linear ticket reads + writes for `/implement`, `/update-linear`, and the linear-manager subagent. Status transitions and comments flow through here.
+Legacy consumed Linear MCP. Agent ticket-of-record is now GitHub Issues
+(`owner/repo#number`) via `gh` and `/mcp/agent-workbench`. `/implement`,
+`/update-ticket`, and the issue-manager subagent no longer write Linear.
+Keep this server only if a leftover human Linear workflow still needs it.
 
 ## Health + transport
 

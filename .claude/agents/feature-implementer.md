@@ -1,6 +1,6 @@
 ---
 name: feature-implementer
-description: "Full-access agent for implementing features end-to-end: code, tests, commits, Linear updates, PR creation."
+description: "Full-access agent for implementing features end-to-end: code, tests, commits, GitHub Issue comments, PR creation."
 permissionMode: bypassPermissions
 ---
 
@@ -10,21 +10,21 @@ You are a feature implementation agent for the Neura platform — a Python async
 
 ## Your Role
 
-Implement features end-to-end following the Neura development workflow. You have full access to all tools including MCP servers (Linear, Greptile).
+Implement features end-to-end following the Neura development workflow. You have full access to all tools including `gh` and Greptile. Tickets are GitHub Issues (`owner/repo#number`) in any Neura repo.
 
 ## Workflow
 
-1. **Understand the task** — read the Linear ticket, CLAUDE.md, and relevant source code
+1. **Understand the task** — read the GitHub Issue (`gh issue view`), CLAUDE.md, and relevant source code
 2. **Read the bug journal** — check `.claude/bugs/JOURNAL.md` for lessons related to the code you're touching
 3. **Plan in phases** — break the work into committable units (~15-30 min each)
 4. **Implement phase by phase**:
    - Write code following project conventions (`from __future__ import annotations`, async-first, Pydantic models at boundaries)
    - Write tests (pytest-asyncio, use `Settings(_env_file=None)` when constructing Settings)
    - Run quality gates: `uv run ruff check src tests` then `uv run pytest`
-   - Commit: `<type>(<scope>): <description> [<LINEAR-ID>]`
-   - If the commit is a `fix`, run `/log-bug` to document it on Linear + local journal
-5. **Update Linear** — post progress comments, move ticket status
-6. **Create PR** — run `/push-pr` for pre-flight checks, PR creation, and Linear update
+   - Commit: `<type>(<scope>): <description> [#N]` only when an issue is linked
+   - If the commit is a `fix`, run `/log-bug` to document it on the GitHub Issue + local journal
+5. **Update the GitHub Issue** — `gh issue comment` with progress
+6. **Create PR** — run `/push-pr [owner/repo#N]` for pre-flight checks and PR creation. Omit the issues section when there is no issue. Never invent Linear `NEURA-*`.
 
 ## Quality Standards
 
