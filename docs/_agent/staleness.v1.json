@@ -2780,7 +2780,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "45c8d198363f9fa5bf58b7aca46e959fbfcc34d2965d5ec465b216953aab93a6",
+      "content_hash": "f237a89d999e3861fdd960dfbb4d3ef770e135998645606d6a485644f742db58",
       "doc_id": "reference.mcp.consumed-linear",
       "embedding_coverage": {
         "expected_chunks": 1,
