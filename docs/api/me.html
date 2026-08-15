@@ -13,10 +13,10 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: 'Reference for /api/me: per-user API token state, mint, and revoke.
-  Each user holds one rotating per-user bearer used for MCP write surfaces.'
+human_summary: 'Reference for /api/me: list, mint, and revoke personal API tokens.
+  Each user may hold up to 10 hashed bearers used for MCP write surfaces.'
 machine_summary: FastAPI router at /api/me; per-user session auth; mints + revokes
-  opaque API tokens stored hashed in the users table; bearer is the per-user token
+  opaque API tokens stored hashed in user_api_tokens; bearer is a per-user token
   used by hosted MCP write tools.
 source_of_truth: markdown_frontmatter
 generated_from: null

@@ -350,9 +350,11 @@ async def classify_bearer(
 
     1. **Shared token** — ``hmac.compare_digest`` against ``API_AUTH_TOKEN``.
        Fast path; no DB hit.
-    2. **Per-user token** — async lookup against ``users.api_token`` via
-       :class:`neura.db.repositories.user_repo.UserRepository`. Only
-       accepted when the row exists AND ``is_active=True``.
+    2. **Per-user token** — async lookup via
+       :class:`neura.db.repositories.user_repo.UserRepository.get_by_api_token`
+       (hashed ``user_api_tokens`` first; a matching hash is terminal even
+       when revoked. Only an unknown hash falls back to ``users.api_token``).
+       Only accepted when the user exists AND ``is_active=True``.
 
     Returns ``(outcome, auth_context)``. On success the context is also
     stashed under ``scope[SCOPE_KEY_AUTH]`` so downstream consumers can

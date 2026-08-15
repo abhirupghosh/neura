@@ -13,10 +13,10 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
-human_summary: 'Reference for /api/me: per-user API token state, mint, and revoke.
-  Each user holds one rotating per-user bearer used for MCP write surfaces.'
+human_summary: 'Reference for /api/me: list, mint, and revoke personal API tokens.
+  Each user may hold up to 10 hashed bearers used for MCP write surfaces.'
 machine_summary: FastAPI router at /api/me; per-user session auth; mints + revokes
-  opaque API tokens stored hashed in the users table; bearer is the per-user token
+  opaque API tokens stored hashed in user_api_tokens; bearer is a per-user token
   used by hosted MCP write tools.
 source_of_truth: markdown_frontmatter
 generated_from: null
@@ -69,9 +69,9 @@ changelog:
 
 > **Companion HTML:** [me.html](me.html)
 
-Per-user account surface. Today this is the API-token state, mint, and revoke. The
-per-user token returned here is what hosted MCP write surfaces require for
-mutations — distinct from the shared `API_AUTH_TOKEN`.
+Per-user account surface. Today this is the API-token collection: list, mint,
+and per-token revoke. Any of the user's live tokens can authenticate hosted MCP
+write surfaces — distinct from the shared `API_AUTH_TOKEN`.
 
 ## Mount
 
@@ -86,24 +86,36 @@ mutations — distinct from the shared `API_AUTH_TOKEN`.
 
 | Method | Path | Auth | Source |
 |---|---|---|---|
-| `GET` | `/api/me/api-token` | session | [`get_api_token_state`][r1] |
-| `POST` | `/api/me/api-token` | session | [`mint_api_token`][r2] |
-| `DELETE` | `/api/me/api-token` | session | [`revoke_api_token`][r3] |
+| `GET` | `/api/me/api-tokens` | session | [`list_api_tokens`][r4] |
+| `POST` | `/api/me/api-tokens` | session | [`mint_api_tokens`][r5] |
+| `DELETE` | `/api/me/api-tokens/{token_id}` | session | [`revoke_one_api_token`][r6] |
+| `GET` | `/api/me/api-token` | session | [`get_api_token_state`][r1] (deprecated) |
+| `POST` | `/api/me/api-token` | session | [`mint_api_token`][r2] (deprecated) |
+| `DELETE` | `/api/me/api-token` | session | [`revoke_api_token`][r3] (deprecated) |
 
-Mint returns the **plaintext token once** and persists only the SHA-256 fingerprint
-(`_fingerprint`) in the users row. Subsequent `GET` calls return state metadata
-(issued_at, last_used_at, fingerprint prefix) — never the token.
+Mint returns the **plaintext token once** and persists only the SHA-256 hash
+in `user_api_tokens`. Subsequent `GET` calls return metadata (name, fingerprint,
+issued_at, last_used_at) — never the token. Cap is 10 active tokens per user.
+
+Deprecated singular `POST` mints an *additional* token (it no longer replaces
+the previous one). Singular `DELETE` revokes every active token and clears
+`users.api_token`. Per-id `DELETE` also clears that leftover column when it
+holds the same secret as the revoked hash — otherwise a pre-migration MCP
+bearer would keep working after Settings revoke.
 
 ## Schemas
 
-- `ApiTokenStateResponse` — `has_token`, `fingerprint_prefix`, `issued_at`, `last_used_at`.
-- `ApiTokenMintResponse` — `token` (plaintext, single-use), `fingerprint_prefix`, `issued_at`.
+- `ApiTokenListResponse` — `tokens[]` (`id`, `name`, `fingerprint`, `issued_at`, `last_used_at`), `max_tokens`.
+- `ApiTokenMintResponse` — `token` (plaintext, single-use), `id`, `name`, `fingerprint`, `issued_at`.
 - `ApiTokenRevokeResponse` — `revoked` (bool).
+- `ApiTokenStateResponse` — deprecated singleton view of the newest token (`exists`, `fingerprint`, `issued_at`).
 
 ## Failure modes
 
 - `401` — no session cookie OR bearer-only auth (must be session-authenticated).
-- `409` — mint called when a token already exists (caller must revoke first or pass `rotate=true` depending on source).
+- `403` — shared-token caller with no per-user session.
+- `404` — `DELETE /api-tokens/{id}` when the id is missing or owned by another user.
+- `409` — mint when the user already holds 10 active tokens.
 
 ## Governing decisions
 
@@ -115,7 +127,10 @@ Mint returns the **plaintext token once** and persists only the SHA-256 fingerpr
 - [Hosted PR-evidence MCP](../reference/mcp/hosted-pr-evidence.md), [Hosted agent-memory MCP](../reference/mcp/hosted-agent-memory.md) — same model.
 
 [src]: ../../src/neura/server/api_me.py
-[r1]: ../../src/neura/server/api_me.py#L108
-[r2]: ../../src/neura/server/api_me.py#L123
-[r3]: ../../src/neura/server/api_me.py#L144
+[r1]: ../../src/neura/server/api_me.py
+[r2]: ../../src/neura/server/api_me.py
+[r3]: ../../src/neura/server/api_me.py
+[r4]: ../../src/neura/server/api_me.py
+[r5]: ../../src/neura/server/api_me.py
+[r6]: ../../src/neura/server/api_me.py
 

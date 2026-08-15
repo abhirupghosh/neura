@@ -164,9 +164,13 @@ Three seed users land via Alembic migration `005_seed_users` (see `CLAUDE.md` §
 5. Migrations: `004_users` creates the users table with `api_token`; `005_seed_users` inserts the three bootstrap accounts; subsequent migrations add columns (role, slot, etc.) but never remove `api_token`.
 6. Tests at `tests/test_auth_routes.py`, `tests/agent_workbench/test_auth.py`, `tests/server/test_mcp_auth.py` cover both shared-token and per-user-token paths.
 
+## Superseding note (2026-08)
+
+Self-serve mint/revoke shipped on `/api/me/api-token` (PR #86). That surface is now a collection: hashed rows in `user_api_tokens` (migration `071_user_api_tokens`), up to 10 live tokens per user, listed at `GET /api/me/api-tokens`. `users.api_token` remains a legacy fallback so existing bearers keep working. JWT-only is still rejected for the same revocation reason.
+
 ## Open questions
 
-- Rotating a user's API token today requires running `scripts/seed_users.py --reset` (admin) or a manual SQL update. A self-serve rotation endpoint (`POST /api/auth/rotate-token`) is tracked as a follow-up.
+- Per-token scopes and expiry are still out of scope.
 - OAuth provider integration for the auth-server (GitHub, Google) would let team members join without password setup; out of scope for this ADR.
 
 [auth-client]: ../../frontend/src/lib/auth/client.ts

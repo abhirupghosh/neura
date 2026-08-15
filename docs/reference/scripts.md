@@ -105,7 +105,7 @@ Operational scripts under [`scripts/`][dir]. Most assume an Infisical-injected e
 | [`seed_users.py`][seed-users] | Insert/reset the seed users (admin, test, agent). See [CLAUDE.md](../../CLAUDE.md#seed-users-railway--production-database). |
 | [`seed-agent-user.py`][seed-agent] | Insert an agent slot user. |
 | [`reset_password.py`][reset-pwd] | Reset a user's bcrypt password. |
-| [`user-api-token.py`][user-token] | Mint a per-user API token from the CLI. |
+| [`user-api-token.py`][user-token] | List, create, or revoke a user's personal API tokens. |
 | [`seed-preview-postgres-from-production.sh`][seed-preview] | Bootstrap a preview DB from prod snapshot. |
 | [`backfill.py`][backfill] | Ad-hoc backfill helpers. |
 | [`sync-secrets-to-railway.sh`][sync-secrets] | Push Infisical secrets to Railway env variables. |

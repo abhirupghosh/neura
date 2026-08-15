@@ -53,6 +53,7 @@ class AppContext:
     task_repo: Any | None = None
     repo_config_repo: Any | None = None
     user_repo: Any | None = None
+    user_api_token_repo: Any | None = None
 
     # MCP — populated when MCP servers are configured (NEURA-276)
     mcp_manager: Any | None = None
@@ -222,6 +223,7 @@ def create_app_context(settings: Settings) -> AppContext:
 
     # 11. Browser test DB repositories (when Postgres is configured)
     user_repo = None
+    user_api_token_repo = None
     db_pool = None
     project_repo = None
     task_repo = None
@@ -278,6 +280,7 @@ def create_app_context(settings: Settings) -> AppContext:
             from neura.db.repositories.project_member_repo import ProjectMemberRepository
             from neura.db.repositories.project_repo import ProjectRepository
             from neura.db.repositories.tasks import TaskRepository
+            from neura.db.repositories.user_api_token_repo import UserApiTokenRepository
             from neura.db.repositories.user_github_installations_repo import (
                 UserGithubInstallationsRepo,
             )
@@ -298,6 +301,7 @@ def create_app_context(settings: Settings) -> AppContext:
                 connect_retry_delay=settings.DB_CONNECT_RETRY_DELAY_SECONDS,
             )
             user_repo = UserRepository(db_pool)
+            user_api_token_repo = UserApiTokenRepository(db_pool)
 
             project_repo = ProjectRepository(db_pool)
             task_repo = TaskRepository(db_pool)
@@ -482,6 +486,7 @@ def create_app_context(settings: Settings) -> AppContext:
         queue_manager=queue_manager,
         db_pool=db_pool,
         user_repo=user_repo,
+        user_api_token_repo=user_api_token_repo,
         project_repo=project_repo,
         task_repo=task_repo,
         project_integration_repo=project_integration_repo,
