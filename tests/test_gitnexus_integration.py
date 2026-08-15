@@ -267,8 +267,10 @@ class TestSessionStartHook:
     def test_original_pr_check_preserved(self, hook_content: str) -> None:
         assert "gh pr view" in hook_content, "Original PR check missing"
 
-    def test_original_linear_ticket_preserved(self, hook_content: str) -> None:
-        assert "SAI|ENG|DEV" in hook_content, "Original Linear ticket extraction missing"
+    def test_github_issue_ticket_extracted(self, hook_content: str) -> None:
+        assert "GitHub Issue" in hook_content, "GitHub Issue extraction missing"
+        assert "(^|/)[0-9]+" in hook_content, "Branch numeric ticket pattern missing"
+        assert "SAI|ENG|DEV" not in hook_content, "Linear NEURA-* must not be treated as a ticket id"
 
 
 class TestPrePRReviewer:
