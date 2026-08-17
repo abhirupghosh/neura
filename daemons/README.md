@@ -15,5 +15,4 @@ git submodule update --init --recursive
 ```
 
 Daemon tests run in [abhirupghosh/code-telemetry](https://github.com/abhirupghosh/code-telemetry)
-CI. Neura CI cannot clone that private repo with `GITHUB_TOKEN` or the
-harness PAT.
+CI and in Neura's `code-telemetry` job (private clone via `HARNESS_REPO_TOKEN`).
