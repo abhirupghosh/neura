@@ -15,34 +15,6 @@ env:
   GITHUB_WEBHOOK_SECRET: ci-test-secret
 
 jobs:
-  code-telemetry:
-    name: Code telemetry daemon
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    defaults:
-      run:
-        working-directory: daemons/code-telemetry
-    steps:
-      - uses: actions/checkout@v4
-      - name: Init private submodule
-        working-directory: .
-        env:
-          HARNESS_REPO_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
-        run: |
-          # code-telemetry is a private repo; GITHUB_TOKEN cannot clone it.
-          # Same org PAT used to fetch axon-harness. This step must run
-          # from the repo root — the job default cwd is the submodule.
-          # checkout@v4 stamps GITHUB_TOKEN on http.extraheader; that
-          # header wins over URL-embedded credentials and 403s the clone.
-          git config --local --unset-all http.https://github.com/.extraheader || true
-          git config --global url."https://x-access-token:${HARNESS_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
-          git submodule update --init --recursive daemons/code-telemetry
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.25.x"
-          cache-dependency-path: daemons/code-telemetry/go.sum
-      - name: Go test
-        run: go test ./... -count=1
-
   lint:
     name: Lint
     runs-on: blacksmith-4vcpu-ubuntu-2404
