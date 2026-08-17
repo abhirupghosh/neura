@@ -24,11 +24,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Init private submodule
+        working-directory: .
         env:
           HARNESS_REPO_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
         run: |
           # code-telemetry is a private repo; GITHUB_TOKEN cannot clone it.
-          # Same org PAT used to fetch axon-harness.
+          # Same org PAT used to fetch axon-harness. This step must run
+          # from the repo root — the job default cwd is the submodule.
           git config --global url."https://x-access-token:${HARNESS_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
           git submodule update --init --recursive daemons/code-telemetry
       - uses: actions/setup-go@v5
