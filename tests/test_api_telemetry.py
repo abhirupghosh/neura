@@ -21,6 +21,8 @@ Coverage:
 
 from __future__ import annotations
 
+import gzip
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -40,6 +42,7 @@ from neura.server.api_auth import (
     read_rate_limit_dependency,
 )
 from neura.server.api_telemetry import telemetry_read_router, telemetry_router
+from neura.server.middleware import GzipRequestMiddleware
 
 
 @dataclass
@@ -228,6 +231,46 @@ def _ev(
         "idempotency_key": key + "-" + "0" * (32 - len(key) - 1),
         "payload": payload or {},
     }
+
+
+class TestGzipUpload:
+    def test_gzipped_event_batch_inflates(self) -> None:
+        sessions = AsyncMock()
+        sessions.upsert.return_value = {
+            "id": "internal-A",
+            "user_id": "user-1",
+            "tool": "codex",
+            "external_session_id": "sess-A",
+        }
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+        app = FastAPI()
+        app.add_middleware(GzipRequestMiddleware)
+        app.include_router(telemetry_router)
+        app.dependency_overrides[api_auth_dependency] = lambda: "test"
+        app.dependency_overrides[rate_limit_dependency] = lambda: None
+        app.state.ctx = SimpleNamespace(
+            telemetry_session_repo=sessions,
+            telemetry_event_repo=events,
+        )
+
+        # User stamp
+        class UserMiddleware(BaseHTTPMiddleware):
+            async def dispatch(self, request, call_next):
+                request.state.user = _U()
+                return await call_next(request)
+
+        app.add_middleware(UserMiddleware)
+        client = TestClient(app)
+        body = {"events": [_ev("sess-A", "kGZ0", tool="codex")]}
+        raw = gzip.compress(json.dumps(body).encode())
+        r = client.post(
+            "/api/telemetry/events",
+            content=raw,
+            headers={"Content-Type": "application/json", "Content-Encoding": "gzip"},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["accepted"] == 1
 
 
 class TestUploadEvents:
@@ -497,6 +540,46 @@ class TestUploadEvents:
         assert sessions.upsert.await_args.kwargs["external_session_id"] == "payload-session"
         batch_arg = events.insert_batch.await_args.args[0]
         assert batch_arg[0].session_id == "internal-payload"
+
+    def test_codex_payload_id_wins_over_family_session_id(self) -> None:
+        sessions = AsyncMock()
+        sessions.upsert.return_value = {
+            "id": "internal-child",
+            "user_id": "user-1",
+            "tool": "codex",
+            "external_session_id": "child-uuid",
+        }
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+        client = _client(sessions=sessions, events=events)
+        r = client.post(
+            "/api/telemetry/events",
+            json={
+                "events": [
+                    _ev(
+                        "",
+                        "kID0",
+                        tool="codex",
+                        type="session_meta",
+                        payload={
+                            "type": "session_meta",
+                            "payload": {
+                                "id": "child-uuid",
+                                "session_id": "parent-family",
+                                "thread_source": "subagent",
+                                "parent_thread_id": "parent-family",
+                            },
+                        },
+                    )
+                ]
+            },
+        )
+        assert r.status_code == 200, r.text
+        assert sessions.upsert.await_args.kwargs["external_session_id"] == "child-uuid"
+        ident = sessions.upsert.await_args.kwargs["identity"]
+        assert ident["parent_external_id"] == "parent-family"
+        assert ident["kind"] == "spawned_subagent"
+        sessions.upsert_edge.assert_awaited()
 
     def test_valid_external_session_id_wins_over_payload_fallback_in_mixed_batch(self) -> None:
         sessions = AsyncMock()

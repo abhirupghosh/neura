@@ -9,15 +9,18 @@ Provides:
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import hmac
 import ipaddress
 import logging
 import time
 from collections import defaultdict
+from typing import Any
 
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.types import Message
 
 from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.server.hookdeck import request_hookdeck_signatures, verify_hookdeck_signature
@@ -71,6 +74,61 @@ def _forwarded_global_client_ip(request: Request) -> str | None:
         if candidate and _is_global_ip(candidate):
             return candidate
     return None
+
+
+class GzipRequestMiddleware:
+    """Inflate ``Content-Encoding: gzip`` request bodies before routing.
+
+    Pure ASGI (not BaseHTTPMiddleware) so TestClient and uvicorn both see
+    the inflated body. The code-telemetry daemon gzips event batches.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        encoding = b""
+        for key, value in scope.get("headers") or []:
+            if key == b"content-encoding":
+                encoding = value.lower()
+                break
+        if b"gzip" not in encoding:
+            await self.app(scope, receive, send)
+            return
+        raw = bytearray()
+        while True:
+            message = await receive()
+            raw.extend(message.get("body") or b"")
+            if not message.get("more_body"):
+                break
+        try:
+            inflated = gzip.decompress(bytes(raw))
+        except OSError:
+            await Response("invalid gzip body", status_code=400, media_type="text/plain")(
+                scope, receive, send
+            )
+            return
+        headers = [
+            (key, value)
+            for key, value in scope.get("headers") or []
+            if key not in {b"content-encoding", b"content-length"}
+        ]
+        headers.append((b"content-length", str(len(inflated)).encode()))
+        new_scope = dict(scope)
+        new_scope["headers"] = headers
+        sent = False
+
+        async def new_receive() -> Message:
+            nonlocal sent
+            if sent:
+                return {"type": "http.request", "body": b"", "more_body": False}
+            sent = True
+            return {"type": "http.request", "body": inflated, "more_body": False}
+
+        await self.app(new_scope, new_receive, send)
 
 
 class IPAllowlistMiddleware(BaseHTTPMiddleware):

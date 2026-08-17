@@ -1,0 +1,447 @@
+"""Chat-network identity, speaker, git, and edge extraction.
+
+Used at ingest so we never have to re-walk disk to attach a child to a
+parent, stamp git, or tell a human prompt from an injected one.
+Facts remain recomputable from the raw JSONL payload.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any, Literal
+from urllib.parse import urlparse
+
+SessionKind = Literal["human_root", "spawned_subagent", "workflow_run", "workflow_agent"]
+Speaker = Literal["human", "injected", "parent_agent", "teammate", "tool_result", "system"]
+EdgeRel = Literal[
+    "spawned_subagent",
+    "started_workflow",
+    "workflow_spawned",
+    "sidechain",
+    "agent_message",
+]
+
+INJECT_PREFIXES = (
+    "<recommended_plugins>",
+    "<environment_context>",
+    "# AGENTS.md",
+    "<INSTRUCTIONS>",
+    "<permissions",
+    "<collaboration",
+    "<apps_instructions>",
+    "<skills_instructions>",
+    "<manually_attached_skills>",
+    "<skill>",
+    "<system-reminder>",
+    "<command-name>",
+    "<command-message>",
+    "<local-command",
+    "[Request interrupted",
+    "Base directory for this skill:",
+    "Caveat: The messages below",
+    "This session is being continued",
+)
+
+_SOURCE_THREAD_RE = re.compile(r"<source_thread_id>\s*([^<\s]+)\s*</source_thread_id>", re.I)
+_ISSUE_FULL_RE = re.compile(r"\b([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#(\d+)\b")
+_ISSUE_HASH_RE = re.compile(
+    r"(?:github\.com/|issues/)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/(\d+)"
+)
+_BRANCH_ISSUE_RE = re.compile(r"(?:^|/)(?:issues?|sai|ticket)[-_/]?(\d+)\b", re.I)
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def inner_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Codex wraps fields in ``payload.payload``; Claude/Grok do not."""
+    nested = payload.get("payload")
+    return nested if isinstance(nested, dict) else payload
+
+
+def prefer_atomic_session_id(*candidates: Any) -> str | None:
+    """Return the first usable atomic chat id.
+
+    Codex family ``session_id`` is *not* unique per child. Prefer ``id``.
+    """
+    for raw in candidates:
+        if not isinstance(raw, str):
+            continue
+        value = raw.strip()
+        if not value or len(value) > 255:
+            continue
+        if value.lower() in {"none", "null", "undefined", "unknown", "__none__"}:
+            continue
+        return value
+    return None
+
+
+def atomic_id_from_payload(payload: dict[str, Any], submitted: str | None = None) -> str | None:
+    """Resolve the atomic chat id from a raw event payload."""
+    inner = inner_payload(payload)
+    meta = payload.get("session_meta") if isinstance(payload.get("session_meta"), dict) else {}
+    return prefer_atomic_session_id(
+        submitted,
+        inner.get("id"),
+        payload.get("id"),
+        payload.get("agentId"),
+        payload.get("agent_id"),
+        inner.get("agentId"),
+        meta.get("id"),
+        # Family keys last — only if nothing atomic exists.
+        payload.get("sessionId"),
+        payload.get("session_id"),
+        inner.get("sessionId"),
+        inner.get("session_id"),
+        meta.get("sessionId"),
+        meta.get("session_id"),
+    )
+
+
+def family_id_from_payload(payload: dict[str, Any], atomic_id: str | None) -> str | None:
+    inner = inner_payload(payload)
+    fam = prefer_atomic_session_id(
+        payload.get("sessionId"),
+        payload.get("session_id"),
+        inner.get("sessionId"),
+        inner.get("session_id"),
+        inner.get("parent_session_id"),
+    )
+    return fam or atomic_id
+
+
+def parent_id_from_payload(
+    payload: dict[str, Any], atomic_id: str | None
+) -> tuple[str | None, str]:
+    """Return ``(parent_id, via)`` using the locked Codex resolution order."""
+    inner = inner_payload(payload)
+    text = first_user_text(payload)
+
+    def _ok(value: Any) -> str | None:
+        cid = prefer_atomic_session_id(value)
+        if cid and cid != atomic_id:
+            return cid
+        return None
+
+    if found := _ok(inner.get("parent_thread_id") or payload.get("parent_thread_id")):
+        return found, "session_meta.parent_thread_id"
+    if found := _ok(inner.get("forked_from_id") or payload.get("forked_from_id")):
+        return found, "session_meta.forked_from_id"
+    if found := _ok(inner.get("parent_session_id") or payload.get("parent_session_id")):
+        return found, "parent_session_id"
+    if payload.get("isSidechain") and (found := _ok(payload.get("sessionId"))):
+        return found, "claude.isSidechain"
+    if text:
+        match = _SOURCE_THREAD_RE.search(text)
+        if match and (found := _ok(match.group(1))):
+            return found, "source_thread_id"
+    source = inner.get("source") or payload.get("source")
+    if isinstance(source, str) and source.startswith("{"):
+        try:
+            parsed = json.loads(source)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            sub = parsed.get("subagent")
+            spawn = sub if isinstance(sub, dict) else {}
+            thread_spawn = spawn.get("thread_spawn") if isinstance(spawn, dict) else None
+            if isinstance(thread_spawn, dict) and (
+                found := _ok(thread_spawn.get("parent_thread_id"))
+            ):
+                return found, "threads.source.thread_spawn"
+    return None, ""
+
+
+def session_kind_from_payload(payload: dict[str, Any]) -> SessionKind:
+    inner = inner_payload(payload)
+    thread_source = inner.get("thread_source") or payload.get("thread_source")
+    if payload.get("kind") in ("human_root", "spawned_subagent", "workflow_run", "workflow_agent"):
+        return payload["kind"]  # type: ignore[return-value]
+    if inner.get("workflow_id") or payload.get("workflow_id"):
+        return "workflow_agent"
+    if str(payload.get("id") or inner.get("id") or "").startswith("wf_"):
+        return "workflow_run"
+    if thread_source == "subagent" or payload.get("isSidechain") or payload.get("agentId"):
+        return "spawned_subagent"
+    return "human_root"
+
+
+def extract_cwd_git(payload: dict[str, Any]) -> dict[str, str | None]:
+    """cwd, branch, repo_owner, repo_name from Claude, Codex, or Grok shapes."""
+    inner = inner_payload(payload)
+    cwd = _first_str(payload.get("cwd"), inner.get("cwd"))
+    branch = _first_str(
+        payload.get("gitBranch"),
+        inner.get("gitBranch"),
+        inner.get("branch"),
+        payload.get("head_branch"),
+    )
+    git = inner.get("git") if isinstance(inner.get("git"), dict) else None
+    if git is None and isinstance(payload.get("git"), dict):
+        git = payload["git"]
+    repo_url = None
+    if git:
+        repo_url = _first_str(git.get("repository_url"), git.get("url"))
+        branch = branch or _first_str(git.get("branch"))
+    remotes = payload.get("git_remotes") or inner.get("git_remotes")
+    if not repo_url and isinstance(remotes, list) and remotes:
+        first = remotes[0]
+        repo_url = _first_str(first if not isinstance(first, dict) else first.get("url"))
+    owner, name = parse_github_repo_url(repo_url)
+    return {
+        "cwd": cwd,
+        "branch": branch,
+        "repo_owner": owner,
+        "repo_name": name,
+        "repo_url": repo_url,
+    }
+
+
+def parse_github_repo_url(url: str | None) -> tuple[str | None, str | None]:
+    if not url or not isinstance(url, str):
+        return None, None
+    raw = url.strip().removesuffix(".git")
+    if raw.startswith("git@"):
+        # git@github.com:Owner/repo
+        _, _, rest = raw.partition(":")
+        parts = [p for p in rest.split("/") if p]
+        if len(parts) >= 2:
+            return parts[0], parts[1]
+        return None, None
+    parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+    parts = [p for p in parsed.path.split("/") if p]
+    if len(parts) >= 2:
+        return parts[0], parts[1]
+    return None, None
+
+
+def github_issue_from_text(
+    text: str | None,
+    *,
+    repo_owner: str | None = None,
+    repo_name: str | None = None,
+    branch: str | None = None,
+) -> str | None:
+    """Parse ``owner/repo#n`` only. Never invent a repo."""
+    blob = " ".join(x for x in (text, branch) if x)
+    if not blob:
+        return None
+    if match := _ISSUE_FULL_RE.search(blob):
+        return f"{match.group(1)}/{match.group(2)}#{match.group(3)}"
+    if match := _ISSUE_HASH_RE.search(blob):
+        return f"{match.group(1)}/{match.group(2)}#{match.group(3)}"
+    if repo_owner and repo_name:
+        if match := re.search(r"(?:^|[\s(])#(\d+)\b", blob):
+            return f"{repo_owner}/{repo_name}#{match.group(1)}"
+        if branch and (match := _BRANCH_ISSUE_RE.search(branch)):
+            return f"{repo_owner}/{repo_name}#{match.group(1)}"
+    return None
+
+
+def first_user_text(payload: dict[str, Any]) -> str:
+    inner = inner_payload(payload)
+    for candidate in (
+        payload.get("message"),
+        inner.get("message"),
+        inner.get("text"),
+        payload.get("content"),
+        inner.get("content"),
+        payload.get("first_user_message"),
+        payload.get("title"),
+    ):
+        text = _coerce_text(candidate)
+        if text:
+            return text
+    msg = payload.get("message")
+    if isinstance(msg, dict):
+        text = _coerce_text(msg.get("content"))
+        if text:
+            return text
+    return ""
+
+
+def _coerce_text(value: Any) -> str:
+    if isinstance(value, str) and value.strip():
+        return value
+    if isinstance(value, list):
+        for block in value:
+            if isinstance(block, str) and block.strip():
+                return block
+            if isinstance(block, dict):
+                if block.get("type") == "tool_result":
+                    return ""
+                if block.get("text"):
+                    return str(block["text"])
+    return ""
+
+
+def classify_speaker(payload: dict[str, Any], *, kind: SessionKind | None = None) -> Speaker:
+    inner = inner_payload(payload)
+    if payload.get("synthetic_reason") or inner.get("synthetic_reason"):
+        return "injected"
+    if payload.get("isMeta") is True:
+        return "injected"
+    text = first_user_text(payload).lstrip()
+    if not text:
+        content = payload.get("message")
+        if isinstance(content, dict) and isinstance(content.get("content"), list):
+            for block in content["content"]:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    return "tool_result"
+        return "system"
+    if "<teammate-message" in text or payload.get("userType") == "teammate":
+        return "teammate"
+    if "<codex_delegation>" in text or "<source_thread_id>" in text:
+        return "parent_agent"
+    if kind == "spawned_subagent" and (
+        text.lower().startswith("you are ") or "parent is orchestrator" in text.lower()
+    ):
+        return "parent_agent"
+    if text.startswith(INJECT_PREFIXES) or text.startswith(("/clear", "/compact", "/help")):
+        return "injected"
+    user_type = (payload.get("userType") or inner.get("userType") or "").lower()
+    if user_type in {"external", "human", ""}:
+        return "human"
+    if user_type:
+        return "system"
+    return "human"
+
+
+def preview(text: str | None, n: int = 180) -> str:
+    if not text:
+        return ""
+    return " ".join(text.split())[:n]
+
+
+def _first_str(*values: Any) -> str | None:
+    for value in values:
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def nick_from_payload(payload: dict[str, Any]) -> str | None:
+    inner = inner_payload(payload)
+    return _first_str(
+        inner.get("agent_nickname"),
+        payload.get("agent_nickname"),
+        payload.get("agentId"),
+        inner.get("agent_id"),
+        payload.get("subagent_type"),
+    )
+
+
+def originator_from_payload(payload: dict[str, Any]) -> str | None:
+    inner = inner_payload(payload)
+    return _first_str(
+        inner.get("originator"),
+        payload.get("originator"),
+        inner.get("source"),
+        payload.get("source"),
+    )
+
+
+def agent_path_from_payload(payload: dict[str, Any]) -> str | None:
+    inner = inner_payload(payload)
+    return _first_str(inner.get("agent_path"), payload.get("agent_path"))
+
+
+def session_identity_from_payloads(
+    payloads: list[dict[str, Any]],
+    *,
+    atomic_id: str,
+) -> dict[str, Any]:
+    """First-wins merge of identity fields across a batch of raw payloads."""
+    ident: dict[str, Any] = {
+        "family_id": None,
+        "parent_external_id": None,
+        "kind": None,
+        "nick": None,
+        "agent_path": None,
+        "originator": None,
+        "cwd": None,
+        "branch": None,
+        "repo_owner": None,
+        "repo_name": None,
+        "github_issue": None,
+        "first_speaker": None,
+        "first_prompt_preview": None,
+        "workflow_id": None,
+    }
+    for payload in payloads:
+        if not isinstance(payload, dict):
+            continue
+        if ident["kind"] is None:
+            ident["kind"] = session_kind_from_payload(payload)
+        if ident["family_id"] is None:
+            ident["family_id"] = family_id_from_payload(payload, atomic_id)
+        if ident["parent_external_id"] is None:
+            parent, _via = parent_id_from_payload(payload, atomic_id)
+            ident["parent_external_id"] = parent
+        if ident["nick"] is None:
+            ident["nick"] = nick_from_payload(payload)
+        if ident["agent_path"] is None:
+            ident["agent_path"] = agent_path_from_payload(payload)
+        if ident["originator"] is None:
+            orig = originator_from_payload(payload)
+            if orig and not orig.startswith("{"):
+                ident["originator"] = orig
+        git = extract_cwd_git(payload)
+        for key in ("cwd", "branch", "repo_owner", "repo_name"):
+            if ident[key] is None:
+                ident[key] = git.get(key)
+        text = first_user_text(payload)
+        if text and ident["first_prompt_preview"] is None:
+            speaker = classify_speaker(payload, kind=ident["kind"])
+            if speaker in {"human", "parent_agent"}:
+                ident["first_speaker"] = speaker
+                ident["first_prompt_preview"] = preview(text)
+        if ident["github_issue"] is None:
+            ident["github_issue"] = github_issue_from_text(
+                text,
+                repo_owner=ident.get("repo_owner"),
+                repo_name=ident.get("repo_name"),
+                branch=ident.get("branch"),
+            )
+        wf = payload.get("workflow_id") or inner_payload(payload).get("workflow_id")
+        if ident["workflow_id"] is None and isinstance(wf, str):
+            ident["workflow_id"] = wf
+    if ident["kind"] is None:
+        ident["kind"] = "human_root" if not ident["parent_external_id"] else "spawned_subagent"
+    if ident["family_id"] is None:
+        ident["family_id"] = atomic_id
+    return ident
+
+
+def edges_from_payload(
+    payload: dict[str, Any],
+    *,
+    atomic_id: str,
+    tool: str,
+) -> list[dict[str, str]]:
+    """Edges implied by a single raw event. Sqlite edges are supplied separately."""
+    parent, via = parent_id_from_payload(payload, atomic_id)
+    if not parent:
+        return []
+    kind = session_kind_from_payload(payload)
+    rel: EdgeRel
+    if kind == "workflow_run":
+        rel = "started_workflow"
+    elif kind == "workflow_agent":
+        rel = "workflow_spawned"
+    elif payload.get("isSidechain"):
+        rel = "sidechain"
+    else:
+        rel = "spawned_subagent"
+    return [
+        {
+            "src_external_id": parent,
+            "dst_external_id": atomic_id,
+            "tool": tool,
+            "rel": rel,
+            "via": via,
+            "label": nick_from_payload(payload) or "",
+        }
+    ]

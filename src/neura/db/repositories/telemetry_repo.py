@@ -36,6 +36,9 @@ from typing import Any
 import structlog
 
 from neura.db.repositories.base import BaseRepository
+from neura.telemetry.chat_network import (
+    extract_cwd_git,
+)
 from neura.telemetry.derivation import FactEvent, TaxonomyEntry, derive
 from neura.telemetry.repo_derivation import derive_repo_from_cwd
 from neura.telemetry.session_shape import compute_shape_increment, stuck_loop_check
@@ -148,37 +151,16 @@ def _decode_event_row(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _extract_cwd_and_branch(payload: dict[str, Any]) -> tuple[str | None, str | None]:
-    """Extract ``(cwd, gitBranch)`` from a parsed Claude/Codex event payload.
+    """Extract ``(cwd, branch)`` from Claude, Codex, or Grok payloads.
 
-    The two tools nest the same field in slightly different places:
-
-    * Claude Code's JSONL emits ``{cwd, gitBranch, ...}`` at the top of
-      every event payload.
-    * Codex CLI's JSONL wraps the inner shape: ``{type, timestamp,
-      payload: {type, cwd, ...}}``. The daemon preserves the outer
-      envelope, so on this side ``payload.payload.cwd`` is where the
-      working directory lives.
-
-    Be tolerant: if one shape yields a ``cwd`` and the other doesn't,
-    take whatever's non-empty. Branch information only comes from
-    Claude's ``gitBranch`` field — Codex does not surface it in MVP.
-    Returns ``(None, None)`` for any payload that doesn't carry a ``cwd``.
+    Codex git lives on ``payload.payload.git.repository_url`` /
+    ``payload.payload.git.branch`` (session_meta). Claude uses top-level
+    ``cwd`` + ``gitBranch``.
     """
     if not isinstance(payload, dict):
         return (None, None)
-    # Claude Code shape: cwd + gitBranch at the top level.
-    cwd = payload.get("cwd")
-    git_branch = payload.get("gitBranch")
-    if not cwd:
-        # Codex CLI shape: nested ``payload.cwd``.
-        nested = payload.get("payload")
-        if isinstance(nested, dict):
-            cwd = nested.get("cwd")
-            if not git_branch:
-                git_branch = nested.get("gitBranch")
-    cwd_str = cwd if isinstance(cwd, str) and cwd else None
-    branch_str = git_branch if isinstance(git_branch, str) and git_branch else None
-    return (cwd_str, branch_str)
+    meta = extract_cwd_git(payload)
+    return (meta["cwd"], meta["branch"])
 
 
 # Quick-reject check used by ``_sanitize_for_jsonb`` to skip the
@@ -352,17 +334,25 @@ class TelemetrySessionRepository(BaseRepository):
         device_id: str | None = None,
         started_at: datetime | None = None,
         last_event_at: datetime | None = None,
+        identity: dict[str, Any] | None = None,
     ) -> dict:
         """Insert-or-refresh the session row for this (user, tool, ext_id).
 
         ``started_at`` keeps the earliest observed event time and
         ``last_event_at`` advances to the latest observed event time so
         out-of-order batches don't compress the session duration.
+        Identity columns are first-write-wins via ``COALESCE``.
         """
+        ident = identity or {}
         rows = await self._execute(
             f"INSERT INTO {self.TABLE} "
-            "(user_id, tool, external_session_id, device_id, started_at, last_event_at) "
-            "VALUES (%s, %s, %s, %s, %s, %s) "
+            "(user_id, tool, external_session_id, device_id, started_at, last_event_at, "
+            " cwd, repo_owner, repo_name, branch, kind, family_id, parent_external_id, "
+            " workflow_id, nick, agent_path, originator, github_issue, first_speaker, "
+            " first_prompt_preview) "
+            "VALUES ("
+            "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+            "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
             "ON CONFLICT (user_id, tool, external_session_id) DO UPDATE SET "
             "  device_id = COALESCE(EXCLUDED.device_id, telemetry_sessions.device_id), "
             "  started_at = LEAST("
@@ -372,11 +362,73 @@ class TelemetrySessionRepository(BaseRepository):
             "  last_event_at = GREATEST("
             "    telemetry_sessions.last_event_at, "
             "    EXCLUDED.last_event_at"
-            "  ) "
+            "  ), "
+            "  cwd = COALESCE(telemetry_sessions.cwd, EXCLUDED.cwd), "
+            "  repo_owner = COALESCE(telemetry_sessions.repo_owner, EXCLUDED.repo_owner), "
+            "  repo_name = COALESCE(telemetry_sessions.repo_name, EXCLUDED.repo_name), "
+            "  branch = COALESCE(telemetry_sessions.branch, EXCLUDED.branch), "
+            "  kind = COALESCE(telemetry_sessions.kind, EXCLUDED.kind), "
+            "  family_id = COALESCE(telemetry_sessions.family_id, EXCLUDED.family_id), "
+            "  parent_external_id = COALESCE("
+            "    telemetry_sessions.parent_external_id, EXCLUDED.parent_external_id), "
+            "  workflow_id = COALESCE(telemetry_sessions.workflow_id, EXCLUDED.workflow_id), "
+            "  nick = COALESCE(telemetry_sessions.nick, EXCLUDED.nick), "
+            "  agent_path = COALESCE(telemetry_sessions.agent_path, EXCLUDED.agent_path), "
+            "  originator = COALESCE(telemetry_sessions.originator, EXCLUDED.originator), "
+            "  github_issue = COALESCE(telemetry_sessions.github_issue, EXCLUDED.github_issue), "
+            "  first_speaker = COALESCE("
+            "    telemetry_sessions.first_speaker, EXCLUDED.first_speaker), "
+            "  first_prompt_preview = COALESCE("
+            "    telemetry_sessions.first_prompt_preview, EXCLUDED.first_prompt_preview) "
             "RETURNING *",
-            (user_id, tool, external_session_id, device_id, started_at, last_event_at),
+            (
+                user_id,
+                tool,
+                external_session_id,
+                device_id,
+                started_at,
+                last_event_at,
+                ident.get("cwd"),
+                ident.get("repo_owner"),
+                ident.get("repo_name"),
+                ident.get("branch"),
+                ident.get("kind"),
+                ident.get("family_id"),
+                ident.get("parent_external_id"),
+                ident.get("workflow_id"),
+                ident.get("nick"),
+                ident.get("agent_path"),
+                ident.get("originator"),
+                ident.get("github_issue"),
+                ident.get("first_speaker"),
+                ident.get("first_prompt_preview"),
+            ),
         )
         return _decode_session_row(rows[0]) if rows else {}
+
+    async def upsert_edge(
+        self,
+        *,
+        user_id: str,
+        tool: str,
+        src_external_id: str,
+        dst_external_id: str,
+        rel: str,
+        via: str | None = None,
+        label: str | None = None,
+        occurred_at: datetime | None = None,
+    ) -> dict:
+        rows = await self._execute(
+            "INSERT INTO telemetry_session_edges "
+            "(user_id, tool, src_external_id, dst_external_id, rel, via, label, occurred_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT (user_id, tool, src_external_id, dst_external_id, rel) DO UPDATE SET "
+            "  via = COALESCE(EXCLUDED.via, telemetry_session_edges.via), "
+            "  label = COALESCE(EXCLUDED.label, telemetry_session_edges.label) "
+            "RETURNING *",
+            (user_id, tool, src_external_id, dst_external_id, rel, via, label, occurred_at),
+        )
+        return dict(rows[0]) if rows else {}
 
     async def get(self, session_id: str) -> dict | None:
         rows = await self._execute(
@@ -550,6 +602,22 @@ class TelemetryEventRepository(BaseRepository):
     # deploys, not hot patches.
     _taxonomy_cache: dict[tuple[str, str], TaxonomyEntry] | None = None
 
+    async def purge_substrate(self) -> None:
+        """Wipe raw + derived telemetry so a keep-all resync can start clean.
+
+        Devices stay — they are host bindings, not transcript rows.
+        ``telemetry_session_edges`` is optional so this still runs
+        before migration 008.
+        """
+        await self._execute(
+            "TRUNCATE telemetry_events, telemetry_sessions, "
+            "telemetry_fact_events, telemetry_fact_sessions, "
+            "telemetry_fact_parallelism, telemetry_fact_transitions "
+            "CASCADE"
+        )
+        with contextlib.suppress(Exception):
+            await self._execute("TRUNCATE telemetry_session_edges CASCADE")
+
     async def insert_batch(self, events: list[EventInput]) -> BatchResult:
         """Insert a batch and return ``BatchResult(accepted, deduped)``.
 
@@ -693,16 +761,19 @@ class TelemetryEventRepository(BaseRepository):
             #    means existing non-NULL session metadata still wins.
             self._enrich_session_metadata_from_events(events)
             cwd_value, branch_value = self._first_cwd_and_branch(events)
-            if cwd_value is not None:
+            git_owner, git_name = self._first_git_owner_name(events)
+            if cwd_value is not None or git_name is not None:
                 repo_name, derived_branch = derive_repo_from_cwd(cwd_value)
+                repo_name = git_name or repo_name
                 effective_branch = branch_value or derived_branch
                 await cur.execute(
                     "UPDATE telemetry_sessions SET "
                     "  cwd = COALESCE(cwd, %s), "
+                    "  repo_owner = COALESCE(repo_owner, %s), "
                     "  repo_name = COALESCE(repo_name, %s), "
                     "  branch = COALESCE(branch, %s) "
                     "WHERE id = %s",
-                    (cwd_value, repo_name, effective_branch, session_id),
+                    (cwd_value, git_owner, repo_name, effective_branch, session_id),
                 )
                 if session_repo is None:
                     session_repo = repo_name
@@ -776,14 +847,16 @@ class TelemetryEventRepository(BaseRepository):
         return (cwd, branch)
 
     @staticmethod
-    def _enrich_session_metadata_from_events(events: list[EventInput]) -> None:
-        """Placeholder hook for downstream enrichment (no-op today).
+    def _first_git_owner_name(events: list[EventInput]) -> tuple[str | None, str | None]:
+        for ev in events:
+            meta = extract_cwd_git(ev.payload if isinstance(ev.payload, dict) else {})
+            if meta.get("repo_name"):
+                return meta.get("repo_owner"), meta.get("repo_name")
+        return (None, None)
 
-        Kept as a separate method so future extractors (base_commit,
-        repo_owner from git remote, etc.) can plug in without churning
-        the batch-insert critical path. Reserves the seam noted in
-        NEURA-656 for adding ``repo_owner`` once the daemon emits it.
-        """
+    @staticmethod
+    def _enrich_session_metadata_from_events(events: list[EventInput]) -> None:
+        """Hook reserved for extra extractors; identity is applied in upsert."""
         return None
 
     # ------------------------------------------------------------------

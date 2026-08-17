@@ -59,6 +59,11 @@ from neura.server.schemas.telemetry_agg import (
     BucketGrain,
     GroupByKey,
 )
+from neura.telemetry.chat_network import (
+    atomic_id_from_payload,
+    edges_from_payload,
+    session_identity_from_payloads,
+)
 from neura.telemetry.repo_derivation import REPO_KEY_NONE_SENTINEL
 from neura.telemetry.repo_matcher import RegistryIndex, build_registry_index, match
 
@@ -141,9 +146,20 @@ class EventUpload(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
+class SessionEdgeUpload(BaseModel):
+    src_external_id: str = Field(..., min_length=1, max_length=255)
+    dst_external_id: str = Field(..., min_length=1, max_length=255)
+    rel: str = Field(..., min_length=1, max_length=64)
+    tool: str | None = Field(default=None, max_length=32)
+    via: str | None = Field(default=None, max_length=128)
+    label: str | None = Field(default=None, max_length=255)
+    occurred_at: datetime | None = None
+
+
 class EventBatchUpload(BaseModel):
     device_id: str | None = None
     events: list[EventUpload] = Field(..., min_length=1, max_length=MAX_BATCH_SIZE)
+    edges: list[SessionEdgeUpload] = Field(default_factory=list)
 
 
 class BatchUploadResponse(BaseModel):
@@ -174,6 +190,15 @@ class SessionRow(BaseModel):
     branch: str | None
     base_commit: str | None
     created_at: datetime
+    kind: str | None = None
+    family_id: str | None = None
+    parent_external_id: str | None = None
+    workflow_id: str | None = None
+    nick: str | None = None
+    originator: str | None = None
+    github_issue: str | None = None
+    first_speaker: str | None = None
+    first_prompt_preview: str | None = None
     # Read-time canonical-repo enrichment (transcripts-repo-tying). Derived
     # from the cwd-based ``repo_name`` matched against the GitHub App's
     # accessible-repo registry. Additive + nullable: existing consumers
@@ -265,6 +290,11 @@ TelemetryEventType = Literal[
     "patch_apply",
     "reasoning",
     "token_usage",
+    "raw_event",
+    "workflow_started",
+    "phase_changed",
+    "permission_requested",
+    "permission_resolved",
 ]
 _KNOWN_TELEMETRY_EVENT_TYPES = frozenset(get_args(TelemetryEventType))
 _MISSING_EXTERNAL_SESSION_ID_VALUES = {
@@ -497,6 +527,13 @@ def _user_id(request: Request) -> str:
     return user_id
 
 
+def _require_admin(request: Request) -> None:
+    user = getattr(request.state, "user", None)
+    role = user.get("role") if isinstance(user, dict) else getattr(user, "role", None)
+    if role != "admin":
+        raise HTTPException(403, "admin role required")
+
+
 def _encode_cursor(*, last_event_at: datetime | None, row_id: str) -> str:
     payload = {
         "lea": last_event_at.isoformat() if last_event_at else None,
@@ -577,6 +614,15 @@ def _row_to_session(row: dict[str, Any], index: RegistryIndex | None = None) -> 
         branch=row.get("branch"),
         base_commit=row.get("base_commit"),
         created_at=row["created_at"],
+        kind=row.get("kind"),
+        family_id=row.get("family_id"),
+        parent_external_id=row.get("parent_external_id"),
+        workflow_id=row.get("workflow_id"),
+        nick=row.get("nick"),
+        originator=row.get("originator"),
+        github_issue=row.get("github_issue"),
+        first_speaker=row.get("first_speaker"),
+        first_prompt_preview=row.get("first_prompt_preview"),
         repo_full_name=repo_full_name,
         repo_owner_canonical=repo_owner_canonical,
         repo_matched=repo_matched,
@@ -773,45 +819,34 @@ def _clean_external_session_id(value: Any) -> str | None:
 
 
 def _payload_session_id_candidates(payload: dict[str, Any]) -> list[Any]:
-    candidates: list[Any] = [
+    """Atomic-id first. Codex ``session_id`` is the family, not the chat."""
+    nested = payload.get("payload") if isinstance(payload.get("payload"), dict) else {}
+    raw_meta = payload.get("session_meta")
+    session_meta = raw_meta if isinstance(raw_meta, dict) else {}
+    return [
+        nested.get("id"),
+        payload.get("id"),
+        payload.get("agentId"),
+        nested.get("agentId"),
         payload.get("sessionId"),
         payload.get("session_id"),
+        nested.get("sessionId"),
+        nested.get("session_id"),
+        session_meta.get("id"),
+        session_meta.get("sessionId"),
+        session_meta.get("session_id"),
     ]
-
-    nested_payload = payload.get("payload")
-    if isinstance(nested_payload, dict):
-        candidates.extend(
-            [
-                nested_payload.get("sessionId"),
-                nested_payload.get("session_id"),
-            ]
-        )
-
-    session_meta = payload.get("session_meta")
-    if isinstance(session_meta, dict):
-        candidates.extend(
-            [
-                session_meta.get("sessionId"),
-                session_meta.get("session_id"),
-            ]
-        )
-
-    return candidates
 
 
 def _canonicalize_upload_session_id(ev: EventUpload) -> EventUpload:
     submitted = _clean_external_session_id(ev.external_session_id)
-    if submitted is not None:
-        return ev.model_copy(update={"external_session_id": submitted})
-
-    for candidate in _payload_session_id_candidates(ev.payload):
-        recovered = _clean_external_session_id(candidate)
-        if recovered is not None:
-            return ev.model_copy(update={"external_session_id": recovered})
+    recovered = atomic_id_from_payload(ev.payload, submitted)
+    if recovered is not None:
+        return ev.model_copy(update={"external_session_id": recovered})
 
     raise HTTPException(
         status_code=422,
-        detail="external_session_id is required unless payload contains sessionId or session_id",
+        detail="external_session_id is required unless payload contains an atomic session id",
     )
 
 
@@ -907,6 +942,12 @@ async def upload_events(
             (e.occurred_at for e in normalized_events if (e.tool, e.external_session_id) == key),
             default=None,
         )
+        batch_payloads = [
+            e.payload
+            for e in normalized_events
+            if (e.tool, e.external_session_id) == key and isinstance(e.payload, dict)
+        ]
+        identity = session_identity_from_payloads(batch_payloads, atomic_id=external_session_id)
         session_row = await sessions_repo.upsert(
             user_id=user_id,
             tool=ev.tool,
@@ -914,6 +955,7 @@ async def upload_events(
             device_id=device_id,
             started_at=started,
             last_event_at=latest,
+            identity=identity,
         )
         session_mapping[key] = session_row
 
@@ -936,6 +978,55 @@ async def upload_events(
 
     # 3. Insert.
     result = await events_repo.insert_batch(event_inputs)
+
+    # 4. Persist graph edges (payload-derived + daemon-supplied sqlite edges).
+    seen_edges: set[tuple[str, str, str, str]] = set()
+    for ev in normalized_events:
+        if ev.external_session_id is None:
+            continue
+        for edge in edges_from_payload(
+            ev.payload if isinstance(ev.payload, dict) else {},
+            atomic_id=ev.external_session_id,
+            tool=ev.tool,
+        ):
+            key = (ev.tool, edge["src_external_id"], edge["dst_external_id"], edge["rel"])
+            if key in seen_edges:
+                continue
+            seen_edges.add(key)
+            await sessions_repo.upsert_edge(
+                user_id=user_id,
+                tool=edge["tool"],
+                src_external_id=edge["src_external_id"],
+                dst_external_id=edge["dst_external_id"],
+                rel=edge["rel"],
+                via=edge.get("via"),
+                label=edge.get("label") or None,
+                occurred_at=ev.occurred_at,
+            )
+    for edge in body.edges:
+        matched = {
+            edge.src_external_id,
+            edge.dst_external_id,
+        }
+        tool = edge.tool or next(
+            (t for (t, ext) in session_mapping if ext in matched),
+            (normalized_events[0].tool if normalized_events else "codex"),
+        )
+        edge_key = (tool, edge.src_external_id, edge.dst_external_id, edge.rel)
+        if edge_key in seen_edges:
+            continue
+        seen_edges.add(edge_key)
+        await sessions_repo.upsert_edge(
+            user_id=user_id,
+            tool=tool,
+            src_external_id=edge.src_external_id,
+            dst_external_id=edge.dst_external_id,
+            rel=edge.rel,
+            via=edge.via,
+            label=edge.label,
+            occurred_at=edge.occurred_at,
+        )
+
     await _materialize_database_view_telemetry_links(
         request,
         session_ids=[str(session_row["id"]) for session_row in session_mapping.values()],
@@ -965,6 +1056,28 @@ async def upload_events(
             for (tool, ext_id), session_row in session_mapping.items()
         },
     )
+
+
+class TelemetryPurgeRequest(BaseModel):
+    confirm: str
+
+
+@telemetry_router.post(
+    "/admin/purge",
+    summary="Truncate telemetry events/sessions/facts for a keep-all resync.",
+)
+async def purge_telemetry_substrate(
+    body: TelemetryPurgeRequest,
+    request: Request,
+) -> dict[str, str]:
+    _user_id(request)
+    _require_admin(request)
+    if body.confirm != "PURGE_TELEMETRY":
+        raise HTTPException(400, "confirm must be PURGE_TELEMETRY")
+    events_repo = _events_repo(request)
+    await events_repo.purge_substrate()
+    log.warning("telemetry.substrate.purged", actor=_user_id(request))
+    return {"status": "purged"}
 
 
 @telemetry_read_router.get(

@@ -56,6 +56,7 @@ from neura.server.api_website_inquiries import (
 from neura.server.app import router as webhook_router
 from neura.server.auth_routes import auth_router
 from neura.server.middleware import (
+    GzipRequestMiddleware,
     HMACMiddleware,
     IPAllowlistMiddleware,
     RateLimitMiddleware,
@@ -190,6 +191,7 @@ def create_app() -> FastAPI:
         secret=settings.GITHUB_WEBHOOK_SECRET,
         hookdeck_secret=settings.HOOKDECK_SIGNATURE_SECRET,
     )
+    application.add_middleware(GzipRequestMiddleware)
     application.add_middleware(RateLimitMiddleware, max_requests=60, window_seconds=60)
     application.add_middleware(
         IPAllowlistMiddleware,

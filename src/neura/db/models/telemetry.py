@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-TelemetryTool = Literal["claude", "codex"]
+TelemetryTool = Literal["claude", "codex", "grok", "cursor", "devin"]
 
 TelemetryEventType = Literal[
     "user_message",
@@ -45,6 +45,11 @@ TelemetryEventType = Literal[
     "patch_apply",
     "reasoning",
     "token_usage",
+    "raw_event",
+    "workflow_started",
+    "phase_changed",
+    "permission_requested",
+    "permission_resolved",
 ]
 
 
@@ -76,9 +81,9 @@ class TelemetrySession:
     lets the daemon retry registration / replay from byte-0 after a
     fresh install without creating duplicates.
 
-    ``cwd`` + repo metadata are populated by the daemon's cwd-resolver
-    enrichment (followup ticket); they stay ``None`` for sessions
-    registered before enrichment lands.
+    ``cwd`` + repo metadata are populated at ingest from session_meta
+    / Claude cwd / Codex ``git.repository_url``. Graph columns attach
+    each atomic chat to its family and parent (neura#340).
     """
 
     id: str
@@ -94,6 +99,16 @@ class TelemetrySession:
     branch: str | None
     base_commit: str | None
     created_at: datetime
+    kind: str | None = None
+    family_id: str | None = None
+    parent_external_id: str | None = None
+    workflow_id: str | None = None
+    nick: str | None = None
+    agent_path: str | None = None
+    originator: str | None = None
+    github_issue: str | None = None
+    first_speaker: str | None = None
+    first_prompt_preview: str | None = None
 
 
 @dataclass
