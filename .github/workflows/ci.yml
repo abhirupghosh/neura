@@ -23,8 +23,14 @@ jobs:
         working-directory: daemons/code-telemetry
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
+      - name: Init private submodule
+        env:
+          HARNESS_REPO_TOKEN: ${{ secrets.HARNESS_REPO_TOKEN }}
+        run: |
+          # code-telemetry is a private repo; GITHUB_TOKEN cannot clone it.
+          # Same org PAT used to fetch axon-harness.
+          git config --global url."https://x-access-token:${HARNESS_REPO_TOKEN}@github.com/".insteadOf "https://github.com/"
+          git submodule update --init --recursive daemons/code-telemetry
       - uses: actions/setup-go@v5
         with:
           go-version: "1.25.x"
