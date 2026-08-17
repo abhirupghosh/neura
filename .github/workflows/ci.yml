@@ -15,6 +15,23 @@ env:
   GITHUB_WEBHOOK_SECRET: ci-test-secret
 
 jobs:
+  code-telemetry:
+    name: Code telemetry daemon
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    defaults:
+      run:
+        working-directory: daemons/code-telemetry
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache-dependency-path: daemons/code-telemetry/go.sum
+      - name: Go test
+        run: go test ./... -count=1
+
   lint:
     name: Lint
     runs-on: blacksmith-4vcpu-ubuntu-2404

@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-31'
-last_updated: '2026-05-31'
+last_updated: '2026-08-17'
 last_reviewed_at: '2026-05-31'
 review_due_at: '2026-08-30'
 review_cadence: 90d
@@ -35,6 +35,23 @@ and `GET /api/telemetry/health`.
 
 If you are adding a new metric or a new dashboard preset, jump to
 [Section 2](#2-how-to-add-a-new-metric) or [Section 3](#3-how-to-add-a-new-preset).
+
+## 0. Laptop daemon (submodule)
+
+The ingest client is **`daemons/code-telemetry`**, a git submodule of
+this repo (`abhirupghosh/code-telemetry`). One Neura clone is enough:
+
+```bash
+git submodule update --init --recursive
+./scripts/install-code-telemetry.sh
+```
+
+Auth is the **same `API_AUTH_TOKEN`** Infisical already injects for the
+API. The daemon also sends `X-User-Id` + `X-User-Id-Signature`
+(HMAC-SHA256 of the user id with that token) so sessions attribute to a
+real `users.id`. Set `CODE_TELEMETRY_USER_ID` on the host, or
+`TELEMETRY_DAEMON_USER_ID` on the API as a fallback when the header is
+absent. A dedicated `CODE_TELEMETRY_API_KEY` still overrides if present.
 
 ## 1. Substrate map
 

@@ -514,10 +514,17 @@ def _user_id(request: Request) -> str:
        is the proxy-populated user row / dict.
 
     A bare shared-token call (no proxy header) has no user identity to
-    attribute the data to — reject it with 401.
+    attribute the data to — reject it with 401 unless
+    ``TELEMETRY_DAEMON_USER_ID`` is set (the code-telemetry submodule
+    path: one org key, sessions stamped to that user).
     """
     user = getattr(request.state, "user", None)
     if user is None:
+        from neura.config import get_settings
+
+        default = (get_settings().TELEMETRY_DAEMON_USER_ID or "").strip()
+        if default:
+            return default
         raise HTTPException(
             401, "Telemetry requires a per-user identity (use a per-user API token)"
         )

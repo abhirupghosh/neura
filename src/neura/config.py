@@ -347,6 +347,9 @@ class Settings(BaseSettings):
 
     # API Authentication
     API_AUTH_TOKEN: str = ""  # Bearer token for /api/ routes; empty = auth disabled
+    # When the laptop daemon authenticates with API_AUTH_TOKEN and does not
+    # send a signed X-User-Id, attribute sessions to this users.id.
+    TELEMETRY_DAEMON_USER_ID: str = ""
 
     # Logging
     LOG_LEVEL: str = "INFO"
