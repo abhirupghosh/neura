@@ -163,31 +163,6 @@ class TestAuth:
         assert r.status_code == 401
         assert "per-user identity" in r.json()["detail"].lower()
 
-    def test_shared_token_uses_telemetry_daemon_user_id(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from neura.config import get_settings
-
-        monkeypatch.setenv("TELEMETRY_DAEMON_USER_ID", "daemon-user-1")
-        get_settings.cache_clear()
-        devices = AsyncMock()
-        now = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
-        devices.register.return_value = {
-            "id": "dev-uuid-1",
-            "user_id": "daemon-user-1",
-            "hostname": "box",
-            "os": None,
-            "daemon_version": None,
-            "first_seen_at": now,
-            "last_seen_at": now,
-        }
-        client = _client(devices=devices, user=None)
-        r = client.post("/api/telemetry/devices/register", json={"hostname": "box"})
-        assert r.status_code == 200, r.text
-        devices.register.assert_awaited_once()
-        assert devices.register.await_args.kwargs["user_id"] == "daemon-user-1"
-        get_settings.cache_clear()
-
 
 # ---------------------------------------------------------------------------
 # /devices/register

@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Build the code-telemetry submodule and install it next to the user's
-# existing unit. Auth is the shared Neura API_AUTH_TOKEN — set
-# CODE_TELEMETRY_USER_ID (or TELEMETRY_DAEMON_USER_ID on the API) so
-# sessions attribute to a real users.id.
+# existing unit. Auth is YOUR Neura personal API token — the same
+# bearer you use to query /api/telemetry. Mint at /api/me/api-tokens.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -17,5 +16,5 @@ mkdir -p "$(dirname "$BIN")"
 (cd "$SRC" && go build -o "$BIN" ./cmd/code-telemetry)
 chmod 755 "$BIN"
 echo "installed $BIN"
-echo "auth: export API_AUTH_TOKEN from Infisical (or CODE_TELEMETRY_API_KEY)"
-echo "actor: export CODE_TELEMETRY_USER_ID=<your users.id>  # or set TELEMETRY_DAEMON_USER_ID on the API"
+echo "auth: put your Neura personal token in ~/.config/code-telemetry/env"
+echo "      CODE_TELEMETRY_API_KEY=<same token you use to query /api/telemetry>"

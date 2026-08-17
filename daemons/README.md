@@ -1,8 +1,10 @@
 # Neura daemons
 
 Laptop / host agents that talk to this repo's API. They live here as git
-submodules so one clone of `neura` is enough to build and run them,
-and so they share Infisical `API_AUTH_TOKEN`.
+submodules so one clone of `neura` is enough to build and run them.
+The daemon authenticates with **your personal Neura API token** — the same
+key you use to query `/api/telemetry`. Sessions belong to whoever owns that
+token.
 
 | Path | What |
 |---|---|

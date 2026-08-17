@@ -46,12 +46,12 @@ git submodule update --init --recursive
 ./scripts/install-code-telemetry.sh
 ```
 
-Auth is the **same `API_AUTH_TOKEN`** Infisical already injects for the
-API. The daemon also sends `X-User-Id` + `X-User-Id-Signature`
-(HMAC-SHA256 of the user id with that token) so sessions attribute to a
-real `users.id`. Set `CODE_TELEMETRY_USER_ID` on the host, or
-`TELEMETRY_DAEMON_USER_ID` on the API as a fallback when the header is
-absent. A dedicated `CODE_TELEMETRY_API_KEY` still overrides if present.
+Identity is the **bearer token**. The daemon must send the same personal
+Neura API token you use to query `/api/telemetry/*` (`CODE_TELEMETRY_API_KEY`,
+minted at `/api/me/api-tokens`). `user_api_tokens.token_hash` → `users.id`
+is the only mapping. The shared org `API_AUTH_TOKEN` is not an identity
+and is rejected on telemetry writes unless a proxy-signed `X-User-Id` is
+present (dashboard path only).
 
 ## 1. Substrate map
 
