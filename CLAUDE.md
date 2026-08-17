@@ -48,6 +48,7 @@ src/neura/              # Main package (src-layout)
   main.py               # FastAPI app factory, entry point
 tests/                  # Pytest suite (1200+ tests)
 mcp_servers/            # YAML configs for MCP servers (Linear, Greptile, Sentry, GitHub)
+daemons/code-telemetry  # Git submodule: laptop transcript daemon (personal Neura API token)
 ```
 
 > **DB layer is NOT SQLAlchemy ORM.** `db/models/` are plain `@dataclass` row-mirrors (enum-like fields are `typing.Literal`; DB enforces via `TEXT` + `CHECK`, not native PG enums). `db/repositories/` are raw-SQL subclasses of `BaseRepository` (`%s` placeholders, `_encode`/`_decode` helpers, `RETURNING`). Model `automation.py` / `automation_repo.py` are the canonical pattern. Do not introduce `Mapped`/`mapped_column`.

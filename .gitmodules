@@ -1,0 +1,3 @@
+[submodule "daemons/code-telemetry"]
+	path = daemons/code-telemetry
+	url = https://github.com/abhirupghosh/code-telemetry.git

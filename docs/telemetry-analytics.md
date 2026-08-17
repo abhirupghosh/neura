@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-31'
-last_updated: '2026-05-31'
+last_updated: '2026-08-17'
 last_reviewed_at: '2026-05-31'
 review_due_at: '2026-08-30'
 review_cadence: 90d
@@ -35,6 +35,23 @@ and `GET /api/telemetry/health`.
 
 If you are adding a new metric or a new dashboard preset, jump to
 [Section 2](#2-how-to-add-a-new-metric) or [Section 3](#3-how-to-add-a-new-preset).
+
+## 0. Laptop daemon (submodule)
+
+The ingest client is **`daemons/code-telemetry`**, a git submodule of
+this repo (`abhirupghosh/code-telemetry`). One Neura clone is enough:
+
+```bash
+git submodule update --init --recursive
+./scripts/install-code-telemetry.sh
+```
+
+Identity is the **bearer token**. The daemon must send the same personal
+Neura API token you use to query `/api/telemetry/*` (`CODE_TELEMETRY_API_KEY`,
+minted at `/api/me/api-tokens`). `user_api_tokens.token_hash` → `users.id`
+is the only mapping. The shared org `API_AUTH_TOKEN` is not an identity
+and is rejected on telemetry writes unless a proxy-signed `X-User-Id` is
+present (dashboard path only).
 
 ## 1. Substrate map
 

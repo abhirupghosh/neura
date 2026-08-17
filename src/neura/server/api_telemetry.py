@@ -7,7 +7,7 @@ parses events, and POSTs them here keyed by the authenticated
 description for binding context.
 
 Routes (all under bearer-auth via ``api_auth_dependency`` —
-per-user ``users.api_token`` minted via ``/api/me/api-token``):
+per-user token minted at ``/api/me/api-tokens``; the bearer *is* the identity):
 
 * ``POST /api/telemetry/devices/register`` — UPSERT a (user, hostname)
   device binding. Idempotent: subsequent calls refresh ``last_seen_at``
@@ -513,8 +513,10 @@ def _user_id(request: Request) -> str:
     2. Shared token + proxy-signed ``X-User-Id`` header — ``request.state.user``
        is the proxy-populated user row / dict.
 
-    A bare shared-token call (no proxy header) has no user identity to
-    attribute the data to — reject it with 401.
+    A bare shared-token call (no proxy header) has no user identity —
+    reject it with 401. The bearer is the identity: a personal token
+    minted at ``/api/me/api-tokens`` maps to ``users.id``. The laptop
+    daemon must use that same token so ingest and queries see one user.
     """
     user = getattr(request.state, "user", None)
     if user is None:
