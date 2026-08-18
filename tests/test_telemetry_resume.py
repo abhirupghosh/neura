@@ -11,7 +11,9 @@ def test_resolve_tailnet_aliases() -> None:
     assert resolve_tailnet("Mac.attlocal.net") == "dev-laptop"
     assert resolve_tailnet("dev-mbp") == "dev-laptop"
     assert resolve_tailnet("dev-laptop.tail000000.ts.net") == "dev-laptop"
-    assert resolve_tailnet("unknown-laptop") is None
+    assert resolve_tailnet("team-laptop") == "team-laptop"
+    assert resolve_tailnet("devbox-1") == "devbox-1"
+    assert resolve_tailnet("new-hire-laptop") == "new-hire-laptop"
     assert resolve_tailnet(None) is None
 
 
@@ -24,6 +26,11 @@ def test_grok_uuid_local_command() -> None:
     assert got.available is True
     assert got.command == "grok --resume 01a00854-96cc-7481-91a3-4ba2e03ae6fa"
     assert got.tailnet == "dev-linux-1"
+    names = [s.tailnet for s in got.sources]
+    assert "dev-linux-1" in names
+    assert "team-laptop" in names
+    assert "dev-work-laptop" in names
+    assert "devbox-1" in names
     hil = next(s for s in got.sources if s.tailnet == "dev-linux-1")
     assert hil.is_session_host is True
     assert hil.command.startswith("ssh dev-linux-1 -t ")
@@ -85,6 +92,18 @@ def test_codex_quotes_cwd_spaces() -> None:
         "cd '/Users/abhirupghosh/Documents/Codex/my project' "
         "&& codex resume 019feaf8-124c-71f0-9f1a-b1099429455f"
     )
+
+
+def test_new_tailnet_host_is_appended_to_sources() -> None:
+    got = infer_session_resume(
+        tool="grok",
+        external_session_id="01a00854-96cc-7481-91a3-4ba2e03ae6fa",
+        hostname="future-box",
+    )
+    assert got.tailnet == "future-box"
+    names = [s.tailnet for s in got.sources]
+    assert names[-1] == "future-box"
+    assert next(s for s in got.sources if s.tailnet == "future-box").is_session_host is True
 
 
 def test_unknown_tool_rejected() -> None:

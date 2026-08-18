@@ -16,17 +16,31 @@ _UUID_RE = re.compile(
     re.IGNORECASE,
 )
 
-# telemetry_devices.hostname aliases → tailnet MagicDNS host.
-# Keep this list short and explicit until we have a device inventory API.
-TAILNET_SOURCES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("dev-linux-1", ("dev-linux-1", "hil", "neura-hermes")),
-    ("devbox", ("devbox",)),
-    (
-        "dev-laptop",
-        ("dev-laptop", "mac.attlocal.net", "dev-mbp", "dev-laptop.local"),
-    ),
-    ("dev-ubuntu", ("dev-ubuntu", "box")),
+# Org tailnet MagicDNS names (tail000000). Used as `ssh <name>` targets.
+# iOS / phones are omitted — they cannot resume a CLI session.
+# When a new machine joins, it still works: unknown hostnames pass through
+# as their own ssh target and are appended to this roster for that session.
+TAILNET_ROSTER: tuple[str, ...] = (
+    "dev-linux-1",
+    "devbox",
+    "dev-laptop",
+    "dev-ubuntu",
+    "team-laptop",
+    "devbox-2",
+    "dev-work-laptop",
+    "devbox-1",
 )
+
+# telemetry_devices.hostname values that are not already MagicDNS names.
+_TAILNET_SUFFIX = ".tail000000.ts.net"
+HOSTNAME_ALIASES: dict[str, str] = {
+    "hil": "dev-linux-1",
+    "neura-hermes": "dev-linux-1",
+    "mac.attlocal.net": "dev-laptop",
+    "dev-mbp": "dev-laptop",
+    "dev-laptop.local": "dev-laptop",
+    "box": "dev-ubuntu",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,18 +82,33 @@ class SessionResume:
 
 
 def resolve_tailnet(hostname: str | None) -> str | None:
-    """Map a telemetry hostname onto a tailnet MagicDNS name."""
+    """Map a telemetry hostname onto a tailnet MagicDNS ssh target.
+
+    Known aliases remap (``Mac.attlocal.net`` → ``dev-laptop``).
+    Anything else is used as-is so a new laptop on the tailnet does not
+    need a code change.
+    """
     if not hostname:
         return None
     key = hostname.strip().lower()
     if not key:
         return None
-    for tailnet, aliases in TAILNET_SOURCES:
-        if key == tailnet or key in aliases:
-            return tailnet
-        if key.startswith(f"{tailnet}."):
-            return tailnet
+    if key.endswith(_TAILNET_SUFFIX):
+        key = key[: -len(_TAILNET_SUFFIX)]
+    if key in HOSTNAME_ALIASES:
+        return HOSTNAME_ALIASES[key]
+    if key in TAILNET_ROSTER:
+        return key
+    if re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,62}", key):
+        return key
     return None
+
+
+def _source_names(session_tailnet: str | None) -> tuple[str, ...]:
+    names = list(TAILNET_ROSTER)
+    if session_tailnet and session_tailnet not in names:
+        names.append(session_tailnet)
+    return tuple(names)
 
 
 def _id_shape(external_session_id: str) -> str:
@@ -188,7 +217,7 @@ def infer_session_resume(
             is_session_host=name == tailnet,
             command=_ssh_command(name, local),
         )
-        for name, _aliases in TAILNET_SOURCES
+        for name in _source_names(tailnet)
     )
     return SessionResume(
         available=True,

@@ -889,12 +889,10 @@ class TestGetSession:
         assert body["resume"]["command"] == "grok --resume 01a00854-96cc-7481-91a3-4ba2e03ae6fa"
         assert body["resume"]["tailnet"] == "devbox"
         names = [src["tailnet"] for src in body["resume"]["sources"]]
-        assert names == [
-            "dev-linux-1",
-            "devbox",
-            "dev-laptop",
-            "dev-ubuntu",
-        ]
+        assert "devbox" in names
+        assert "team-laptop" in names
+        assert "dev-work-laptop" in names
+        assert "devbox-2" in names
         devbox = next(src for src in body["resume"]["sources"] if src["tailnet"] == "devbox")
         assert devbox["is_session_host"] is True
         assert devbox["command"].startswith("ssh devbox -t ")
