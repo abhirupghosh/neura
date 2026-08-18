@@ -638,7 +638,12 @@ def _set_route_metrics_headers(
     )
 
 
-def _row_to_session(row: dict[str, Any], index: RegistryIndex | None = None) -> SessionRow:
+def _row_to_session(
+    row: dict[str, Any],
+    index: RegistryIndex | None = None,
+    *,
+    include_resume: bool = False,
+) -> SessionRow:
     """Project a session row → :class:`SessionRow`, optionally enriched.
 
     When ``index`` is provided, the row's cwd-derived ``repo_name`` is
@@ -657,13 +662,17 @@ def _row_to_session(row: dict[str, Any], index: RegistryIndex | None = None) -> 
         repo_owner_canonical = m.repo_owner
         repo_matched = m.matched
     hostname = row.get("hostname")
-    resume = infer_session_resume(
-        tool=row["tool"],
-        external_session_id=row["external_session_id"],
-        cwd=row.get("cwd"),
-        parent_external_id=row.get("parent_external_id"),
-        hostname=hostname,
-    )
+    resume: SessionResumeRow | None = None
+    if include_resume:
+        resume = SessionResumeRow.model_validate(
+            infer_session_resume(
+                tool=row["tool"],
+                external_session_id=row["external_session_id"],
+                cwd=row.get("cwd"),
+                parent_external_id=row.get("parent_external_id"),
+                hostname=hostname,
+            ).as_dict()
+        )
     return SessionRow(
         id=str(row["id"]),
         user_id=row["user_id"],
@@ -671,7 +680,7 @@ def _row_to_session(row: dict[str, Any], index: RegistryIndex | None = None) -> 
         hostname=hostname,
         tool=row["tool"],
         external_session_id=row["external_session_id"],
-        resume=SessionResumeRow.model_validate(resume.as_dict()),
+        resume=resume,
         started_at=row.get("started_at"),
         last_event_at=row.get("last_event_at"),
         cwd=row.get("cwd"),
@@ -1325,7 +1334,7 @@ async def get_session(
     session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
     if not session_row:
         raise HTTPException(404, "Session not found")
-    return _row_to_session(session_row)
+    return _row_to_session(session_row, include_resume=True)
 
 
 @telemetry_read_router.get(

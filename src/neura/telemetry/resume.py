@@ -35,7 +35,6 @@ TAILNET_ROSTER: tuple[str, ...] = (
 _TAILNET_SUFFIX = ".tail000000.ts.net"
 HOSTNAME_ALIASES: dict[str, str] = {
     "hil": "dev-linux-1",
-    "neura-hermes": "dev-linux-1",
     "mac.attlocal.net": "dev-laptop",
     "dev-mbp": "dev-laptop",
     "dev-laptop.local": "dev-laptop",

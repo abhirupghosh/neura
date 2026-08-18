@@ -182,6 +182,7 @@ export function SessionNetworkChrome({
   const startedAt = current?.started_at ? new Date(current.started_at) : null;
   const lastEventAt = current?.last_event_at ? new Date(current.last_event_at) : null;
   const repoLabel = current ? formatRepoOrCwd(current) : null;
+  const resume = session?.resume ?? current?.resume;
 
   useEffect(() => {
     setExpandedId(null);
@@ -284,7 +285,7 @@ export function SessionNetworkChrome({
         )}
       </div>
 
-      {current?.resume && <ResumeCopyControl resume={current.resume} />}
+      {resume && <ResumeCopyControl resume={resume} />}
 
       {treeError ? (
         <div className="text-sm text-destructive" data-testid="session-tree-error">
