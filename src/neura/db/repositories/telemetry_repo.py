@@ -390,13 +390,15 @@ class TelemetrySessionRepository(BaseRepository):
             "    ELSE COALESCE(telemetry_sessions.repo_source, EXCLUDED.repo_source) "
             "  END, "
             "  repo_owner = CASE "
-            "    WHEN telemetry_sessions.repo_owner IS NULL "
+            "    WHEN telemetry_sessions.repo_source IS DISTINCT FROM 'git_remote' "
+            "     AND EXCLUDED.repo_source = 'git_remote' "
             "     AND EXCLUDED.repo_owner IS NOT NULL THEN EXCLUDED.repo_owner "
             "    ELSE COALESCE(telemetry_sessions.repo_owner, EXCLUDED.repo_owner) "
             "  END, "
             "  repo_name = CASE "
-            "    WHEN telemetry_sessions.repo_owner IS NULL "
-            "     AND EXCLUDED.repo_owner IS NOT NULL THEN EXCLUDED.repo_name "
+            "    WHEN telemetry_sessions.repo_source IS DISTINCT FROM 'git_remote' "
+            "     AND EXCLUDED.repo_source = 'git_remote' "
+            "     AND EXCLUDED.repo_name IS NOT NULL THEN EXCLUDED.repo_name "
             "    ELSE COALESCE(telemetry_sessions.repo_name, EXCLUDED.repo_name) "
             "  END "
             "RETURNING *",
@@ -701,7 +703,7 @@ class TelemetryEventRepository(BaseRepository):
             #    derivation step doesn't need a second round-trip per
             #    batch.
             await cur.execute(
-                "SELECT id, user_id, tool, repo_name, branch, started_at "
+                "SELECT id, user_id, tool, repo_name, branch, cwd, started_at "
                 "FROM telemetry_sessions WHERE id = %s FOR UPDATE",
                 (session_id,),
             )
@@ -715,6 +717,7 @@ class TelemetryEventRepository(BaseRepository):
             session_provider = locked["tool"]
             session_repo = locked.get("repo_name")
             session_branch = locked.get("branch")
+            session_cwd = locked.get("cwd")
             session_started_at = locked.get("started_at")
 
             # 2. Pre-fetch existing idempotency_keys so we know which
@@ -791,10 +794,12 @@ class TelemetryEventRepository(BaseRepository):
                     "UPDATE telemetry_sessions SET "
                     "  cwd = COALESCE(cwd, %s), "
                     "  repo_owner = CASE "
-                    "    WHEN repo_owner IS NULL AND %s IS NOT NULL THEN %s "
+                    "    WHEN repo_source IS DISTINCT FROM 'git_remote' "
+                    "     AND %s = 'git_remote' AND %s IS NOT NULL THEN %s "
                     "    ELSE COALESCE(repo_owner, %s) END, "
                     "  repo_name = CASE "
-                    "    WHEN repo_owner IS NULL AND %s IS NOT NULL THEN %s "
+                    "    WHEN repo_source IS DISTINCT FROM 'git_remote' "
+                    "     AND %s = 'git_remote' AND %s IS NOT NULL THEN %s "
                     "    ELSE COALESCE(repo_name, %s) END, "
                     "  branch = COALESCE(branch, %s), "
                     "  repo_source = CASE "
@@ -804,10 +809,12 @@ class TelemetryEventRepository(BaseRepository):
                     "WHERE id = %s",
                     (
                         cwd_value,
+                        incoming_source,
                         git_owner,
                         git_owner,
                         git_owner,
-                        git_owner,
+                        incoming_source,
+                        repo_name,
                         repo_name,
                         repo_name,
                         effective_branch,
@@ -816,7 +823,11 @@ class TelemetryEventRepository(BaseRepository):
                         session_id,
                     ),
                 )
-                if session_repo is None or git_name:
+                if session_cwd is None:
+                    session_cwd = cwd_value
+                if incoming_source == "git_remote" and git_name:
+                    session_repo = git_name
+                elif session_repo is None:
                     session_repo = repo_name
                 if session_branch is None:
                     session_branch = effective_branch
@@ -850,6 +861,7 @@ class TelemetryEventRepository(BaseRepository):
                     user_id=session_user_id,
                     provider=session_provider,
                     repo_name=session_repo,
+                    cwd=session_cwd,
                     accepted_events=accepted_events,
                     key_to_event_id=key_to_event_id,
                 )
@@ -1034,6 +1046,7 @@ class TelemetryEventRepository(BaseRepository):
         user_id: str,
         provider: str,
         repo_name: str | None,
+        cwd: str | None,
         accepted_events: list[EventInput],
         key_to_event_id: dict[str, str],
     ) -> None:
@@ -1054,6 +1067,7 @@ class TelemetryEventRepository(BaseRepository):
                     ev.payload,
                     provider=provider,
                     repo_name=repo_name,
+                    cwd=cwd,
                 )
             except Exception:
                 logger.warning(

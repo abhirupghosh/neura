@@ -166,7 +166,18 @@ def parent_id_from_payload(
     return None, ""
 
 
+_KIND_RANK: dict[SessionKind, int] = {
+    "human_root": 0,
+    "spawned_subagent": 1,
+    "workflow_agent": 2,
+    "workflow_run": 3,
+}
+
+
 def session_kind_from_payload(payload: dict[str, Any]) -> SessionKind:
+    """Session-level kind only. Per-line ``isSidechain`` / ``agentId`` on a
+    parent transcript must not re-kind the whole session.
+    """
     inner = inner_payload(payload)
     thread_source = inner.get("thread_source") or payload.get("thread_source")
     if payload.get("kind") in ("human_root", "spawned_subagent", "workflow_run", "workflow_agent"):
@@ -187,17 +198,22 @@ def session_kind_from_payload(payload: dict[str, Any]) -> SessionKind:
         return "workflow_run"
     if str(payload.get("id") or inner.get("id") or "").startswith("wf_"):
         return "workflow_run"
-    if (
-        thread_source == "subagent"
-        or payload.get("isSidechain")
-        or payload.get("agentId")
-        or payload.get("parentAgentId")
-        or payload.get("agentType")
-        or payload.get("parent_session_id")
-        or payload.get("child_session_id")
-    ):
+    # Sidecar shapes — both parent and child ids, or Codex thread_source.
+    if thread_source == "subagent":
+        return "spawned_subagent"
+    if payload.get("parentAgentId") and payload.get("agentType"):
+        return "spawned_subagent"
+    if payload.get("parent_session_id") and payload.get("child_session_id"):
         return "spawned_subagent"
     return "human_root"
+
+
+def stronger_kind(current: SessionKind | None, incoming: SessionKind) -> SessionKind:
+    if current is None:
+        return incoming
+    if _KIND_RANK[incoming] > _KIND_RANK[current]:
+        return incoming
+    return current
 
 
 def extract_cwd_git(payload: dict[str, Any]) -> dict[str, str | None]:
@@ -253,6 +269,10 @@ def parse_github_repo_url(url: str | None) -> tuple[str | None, str | None]:
         if len(parts) >= 2:
             return parts[0], parts[1]
         return None, None
+    if "://" not in raw and not raw.startswith("git@"):
+        parts = [p for p in raw.split("/") if p]
+        if len(parts) == 2:
+            return parts[0], parts[1]
     parsed = urlparse(raw if "://" in raw else f"https://{raw}")
     parts = [p for p in parsed.path.split("/") if p]
     if len(parts) >= 2:
@@ -422,8 +442,7 @@ def session_identity_from_payloads(
     for payload in payloads:
         if not isinstance(payload, dict):
             continue
-        if ident["kind"] is None:
-            ident["kind"] = session_kind_from_payload(payload)
+        ident["kind"] = stronger_kind(ident["kind"], session_kind_from_payload(payload))
         if ident["family_id"] is None:
             ident["family_id"] = family_id_from_payload(payload, atomic_id)
         if ident["parent_external_id"] is None:

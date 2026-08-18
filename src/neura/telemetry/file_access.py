@@ -60,6 +60,7 @@ def extract_file_accesses(
     provider: str,
     repo_name: str | None = None,
     repo_owner: str | None = None,
+    cwd: str | None = None,
 ) -> list[FileAccess]:
     """Return zero or more file accesses implied by one raw payload."""
     if not isinstance(payload, dict):
@@ -68,7 +69,7 @@ def extract_file_accesses(
     owner = git.get("repo_owner") or repo_owner
     name = git.get("repo_name") or repo_name
     git_root = git.get("git_root")
-    cwd = git.get("cwd")
+    cwd = git.get("cwd") or cwd
     found: list[FileAccess] = []
     seen: set[tuple[str, str]] = set()
 

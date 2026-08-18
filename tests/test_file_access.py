@@ -173,6 +173,22 @@ def test_insight_rollups_from_mixed_host_samples() -> None:
     assert prompts[0].startswith("enable video uploads")
 
 
+def test_codex_abs_path_uses_session_cwd() -> None:
+    payload = {
+        "type": "event_msg",
+        "payload": {
+            "type": "patch_apply_end",
+            "changes": {"/home/abhirup/neura/src/neura/config.py": {"type": "update"}},
+        },
+    }
+    rows = extract_file_accesses(
+        payload,
+        provider="codex",
+        cwd="/home/abhirup/neura",
+    )
+    assert [r.path_rel for r in rows] == ["src/neura/config.py"]
+
+
 def test_ignores_home_dotfiles() -> None:
     payload = {
         "type": "event_msg",

@@ -55,7 +55,7 @@ The homes are live product state. The daemon must stay cheap:
 | Open | Never open |
 |---|---|
 | `*.jsonl` transcripts (`chat_history`, `events`, `hunk_records`, Claude session + `agent-*.jsonl`) | `tool-results/` (Claude oversized bodies) |
-| Snapshots: `summary.json`, `agent-*.meta.json`, `wf_*.json`, `meta.json`, `state.json` | `terminal/`, `compaction*`, `file-history/`, `rewind_points.jsonl` |
+| Snapshots: `summary.json`, `agent-*.meta.json`, `wf_*.json`, `meta.json`, `state.json` | `terminal/`, `compaction*`, `file-history/`, `rewind_points.jsonl`, `updates.jsonl` (ACP replay; huge, duplicates chat_history) |
 | Codex `rollout-*.jsonl` | `prompt_context.json`, locks, `.git`, `node_modules` |
 
 Rules:

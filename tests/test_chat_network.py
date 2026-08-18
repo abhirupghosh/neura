@@ -11,6 +11,7 @@ from neura.telemetry.chat_network import (
     github_issue_from_text,
     parent_id_from_payload,
     parse_github_repo_url,
+    session_identity_from_payloads,
     session_kind_from_payload,
 )
 
@@ -162,7 +163,44 @@ def test_claude_sidechain_edge() -> None:
         "sessionId": "main-uuid",
         "message": {"role": "user", "content": [{"type": "text", "text": "map the repo"}]},
     }
-    assert session_kind_from_payload(payload) == "spawned_subagent"
+    # Per-line isSidechain is an edge, not a session-kind poison pill.
+    assert session_kind_from_payload(payload) == "human_root"
     edges = edges_from_payload(payload, atomic_id="explore-1", tool="claude")
     assert edges[0]["src_external_id"] == "main-uuid"
     assert edges[0]["rel"] == "sidechain"
+
+
+def test_identity_batch_prefers_sidecar_kind_over_first_user_line() -> None:
+    user = {"type": "user", "content": [{"type": "text", "text": "map the repo"}]}
+    meta = {
+        "parent_session_id": "parent-uuid",
+        "child_session_id": "child-uuid",
+        "subagent_type": "explore",
+    }
+    ident = session_identity_from_payloads([user, meta], atomic_id="child-uuid")
+    assert ident["kind"] == "spawned_subagent"
+    assert ident["parent_external_id"] == "parent-uuid"
+
+
+def test_parent_batch_is_not_rekinded_by_sidechain_line() -> None:
+    parent_user = {
+        "type": "user",
+        "sessionId": "main-uuid",
+        "message": {"role": "user", "content": [{"type": "text", "text": "do the work"}]},
+    }
+    leaked = {
+        "type": "assistant",
+        "isSidechain": True,
+        "agentId": "explore-1",
+        "sessionId": "main-uuid",
+        "message": {"role": "assistant", "content": "ok"},
+    }
+    ident = session_identity_from_payloads([leaked, parent_user], atomic_id="main-uuid")
+    assert ident["kind"] == "human_root"
+
+
+def test_mcp_repo_without_scheme() -> None:
+    assert parse_github_repo_url("abhirupghosh/neura") == (
+        "abhirupghosh",
+        "neura",
+    )
