@@ -12,6 +12,7 @@ import {
   listPRs,
 } from "../github";
 import {
+  matchFetchedTelemetryEvent,
   useTelemetryEventPayload,
   useTelemetryEvents,
   useTelemetrySessionFiles,
@@ -213,5 +214,39 @@ describe("payload-efficient API route contracts", () => {
         dedupingInterval: 8000,
       }),
     );
+  });
+
+  it("accepts a fetched payload only when id, seq, and session match", () => {
+    const selected = {
+      id: "event-1",
+      session_id: "session-1",
+      seq: 1,
+      type: "tool_result",
+      payload: { _summary: true },
+      payload_mode: "summary" as const,
+      occurred_at: "2026-06-02T12:01:00Z",
+      ingested_at: "2026-06-02T12:01:01Z",
+    };
+    const full = {
+      ...selected,
+      payload: { output: "full dump" },
+      payload_mode: "full" as const,
+    };
+
+    expect(
+      matchFetchedTelemetryEvent({ events: [full], next_after_seq: null }, selected)?.payload,
+    ).toEqual({ output: "full dump" });
+    expect(
+      matchFetchedTelemetryEvent(
+        { events: [{ ...full, seq: 2, id: "event-2" }], next_after_seq: null },
+        selected,
+      ),
+    ).toBeUndefined();
+    expect(
+      matchFetchedTelemetryEvent(
+        { events: [{ ...full, session_id: "session-2" }], next_after_seq: null },
+        selected,
+      ),
+    ).toBeUndefined();
   });
 });

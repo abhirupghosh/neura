@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronRight, FileText, X } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
+  matchFetchedTelemetryEvent,
   useTelemetryEventPayload,
   useTelemetryEvents,
   useTelemetrySessionFiles,
@@ -86,16 +87,24 @@ export function SessionNetworkChrome({
   sessionId: string;
 }) {
   const pathname = usePathname();
-  const { data: tree } = useTelemetrySessionTree(sessionId);
-  const { data: files } = useTelemetrySessionFiles(sessionId);
+  const { data: tree, error: treeError, isLoading: treeLoading } =
+    useTelemetrySessionTree(sessionId);
+  const { data: files, error: filesError, isLoading: filesLoading } =
+    useTelemetrySessionFiles(sessionId);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const current = tree?.session ?? session;
-  const ancestors = tree?.ancestors ?? [];
-  const children = tree?.children ?? [];
+  const ancestors = treeError ? [] : (tree?.ancestors ?? []);
+  const children = treeError ? [] : (tree?.children ?? []);
+  const expandedChild =
+    children.find((node) => node.session.id === expandedId)?.session ?? null;
   const onAgentPage = pathname?.includes("/transcripts/agents/");
   const startedAt = current?.started_at ? new Date(current.started_at) : null;
   const lastEventAt = current?.last_event_at ? new Date(current.last_event_at) : null;
   const repoLabel = current ? formatRepoOrCwd(current) : null;
+
+  useEffect(() => {
+    setExpandedId(null);
+  }, [sessionId]);
 
   return (
     <div className="space-y-3 rounded-lg border p-4">
@@ -185,7 +194,17 @@ export function SessionNetworkChrome({
         )}
       </div>
 
-      {children.length > 0 && (
+      {treeError ? (
+        <div className="text-sm text-destructive" data-testid="session-tree-error">
+          {treeError.message || "Failed to load session family."}
+        </div>
+      ) : treeLoading && !tree ? (
+        <div className="text-xs text-muted-foreground" data-testid="session-tree-loading">
+          Loading session family…
+        </div>
+      ) : null}
+
+      {!treeError && children.length > 0 && (
         <div className="space-y-1.5">
           <div className="text-[11px] font-medium text-muted-foreground">
             Children · one nested level
@@ -215,24 +234,31 @@ export function SessionNetworkChrome({
         </div>
       )}
 
-      {expandedId && (
-        <ChildPreview
-          childId={expandedId}
-          href={agentHref(children.find((c) => c.session.id === expandedId)!.session)}
-        />
+      {expandedChild && (
+        <ChildPreview childId={expandedChild.id} href={agentHref(expandedChild)} />
       )}
 
-      <FileHotspotChips files={files?.files ?? []} />
+      {filesError ? (
+        <div className="text-sm text-destructive" data-testid="session-files-error">
+          {filesError.message || "Failed to load file hotspots."}
+        </div>
+      ) : filesLoading && !files ? (
+        <div className="text-xs text-muted-foreground" data-testid="session-files-loading">
+          Loading files…
+        </div>
+      ) : (
+        <FileHotspotChips files={files?.files ?? []} />
+      )}
     </div>
   );
 }
 
 function ChildPreview({ childId, href }: { childId: string; href: string }) {
-  const { data, isLoading } = useTelemetryEvents(childId, {
+  const { data, error, isLoading } = useTelemetryEvents(childId, {
     limit: 8,
     payloadMode: "summary",
   });
-  const events = data?.events ?? [];
+  const events = error ? [] : (data?.events ?? []);
   return (
     <div className="rounded-md border bg-muted/20 p-2">
       <div className="mb-1 flex items-center justify-between text-[11px] text-muted-foreground">
@@ -241,15 +267,22 @@ function ChildPreview({ childId, href }: { childId: string; href: string }) {
           Open agent page →
         </Link>
       </div>
-      {isLoading && <div className="text-xs text-muted-foreground">Loading…</div>}
-      <ul className="space-y-1">
-        {events.map((event) => (
-          <li key={event.id} className="truncate font-mono text-[11px]">
-            {event.type}
-            {summaryLine(event) ? ` · ${summaryLine(event)}` : ""}
-          </li>
-        ))}
-      </ul>
+      {error ? (
+        <div className="text-xs text-destructive" data-testid="session-child-events-error">
+          {error.message || "Failed to load child events."}
+        </div>
+      ) : isLoading ? (
+        <div className="text-xs text-muted-foreground">Loading…</div>
+      ) : (
+        <ul className="space-y-1">
+          {events.map((event) => (
+            <li key={event.id} className="truncate font-mono text-[11px]">
+              {event.type}
+              {summaryLine(event) ? ` · ${summaryLine(event)}` : ""}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
@@ -286,12 +319,14 @@ export function EventInspector({
   onClose: () => void;
 }) {
   const enabled = event != null;
-  const { data, isLoading } = useTelemetryEventPayload(
+  const { data, error, isLoading } = useTelemetryEventPayload(
     event?.session_id,
     event?.seq,
     enabled,
   );
-  const payload = data?.events[0]?.payload ?? event?.payload;
+  const matched = event ? matchFetchedTelemetryEvent(data, event) : undefined;
+  const mismatched = Boolean(data?.events[0] && !matched);
+  const payload = matched?.payload ?? event?.payload;
   if (!event) return null;
   return (
     <aside
@@ -310,7 +345,15 @@ export function EventInspector({
         <div className="mb-2 text-[11px] text-muted-foreground">
           {formatRelative(new Date(event.occurred_at))}
         </div>
-        {isLoading ? (
+        {error ? (
+          <div className="text-xs text-destructive" data-testid="event-payload-error">
+            {error.message || "Failed to load full payload."}
+          </div>
+        ) : mismatched ? (
+          <div className="text-xs text-destructive" data-testid="event-payload-mismatch">
+            Full payload did not match this event.
+          </div>
+        ) : isLoading ? (
           <div className="text-xs text-muted-foreground">Loading full payload…</div>
         ) : (
           <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed">

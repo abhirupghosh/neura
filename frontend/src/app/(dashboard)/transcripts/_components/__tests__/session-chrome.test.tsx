@@ -95,6 +95,29 @@ const childSession = {
   first_prompt_preview: "Read the parser.",
 };
 
+const childSessionTwo = {
+  ...rootSession,
+  id: "child-2",
+  external_session_id: "ext-child-2",
+  kind: "workflow_agent" as const,
+  nick: "implementer",
+  parent_external_id: "ext-root",
+  first_prompt_preview: "Write the parser.",
+};
+
+function childEvent(sessionId: string, text: string) {
+  return {
+    id: `${sessionId}-e1`,
+    session_id: sessionId,
+    seq: 1,
+    type: "user_message",
+    payload: { _summary: true, text },
+    payload_mode: "summary" as const,
+    occurred_at: "2026-06-02T12:01:00Z",
+    ingested_at: "2026-06-02T12:01:01Z",
+  };
+}
+
 describe("sessionHref", () => {
   it("sends human roots to the family page and children to the agent page", () => {
     expect(sessionHref(rootSession)).toBe("/transcripts/session-1");
@@ -213,6 +236,256 @@ describe("SessionNetworkChrome", () => {
     expect(container.textContent).toContain("Read the parser.");
     const agentLink = container.querySelector("a[href='/transcripts/agents/child-1']");
     expect(agentLink).toBeTruthy();
+    expect(useTelemetryEventsMock).toHaveBeenCalledWith("child-1", {
+      limit: 8,
+      payloadMode: "summary",
+    });
+  });
+
+  it("shows a child-events error instead of an empty preview list", async () => {
+    useTelemetryEventsMock.mockReturnValue({
+      data: undefined,
+      error: Object.assign(new Error("child events unavailable"), { status: 500 }),
+      isLoading: false,
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<SessionNetworkChrome session={rootSession} sessionId="session-1" />);
+    });
+
+    const chip = [...container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("explore"),
+    );
+    await act(async () => {
+      chip?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(container.querySelector("[data-testid='session-child-events-error']")?.textContent).toContain(
+      "child events unavailable",
+    );
+    expect(container.textContent).toContain("One level of this child");
+    expect(container.textContent).not.toContain("Read the parser.");
+  });
+
+  it("reloads the preview when switching between children", async () => {
+    useTelemetrySessionTreeMock.mockReturnValue({
+      data: {
+        session: rootSession,
+        ancestors: [],
+        children: [
+          { session: childSession, rel: "spawned_subagent" },
+          { session: childSessionTwo, rel: "workflow_agent" },
+        ],
+      },
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetrySessionTree>);
+    useTelemetryEventsMock.mockImplementation((sessionId?: string | null) => {
+      if (sessionId === "child-1") {
+        return {
+          data: { events: [childEvent("child-1", "Read the parser.")], next_after_seq: null },
+          error: undefined,
+          isLoading: false,
+        } as ReturnType<typeof useTelemetryEvents>;
+      }
+      if (sessionId === "child-2") {
+        return {
+          data: { events: [childEvent("child-2", "Write the parser.")], next_after_seq: null },
+          error: undefined,
+          isLoading: false,
+        } as ReturnType<typeof useTelemetryEvents>;
+      }
+      return {
+        data: { events: [], next_after_seq: null },
+        error: undefined,
+        isLoading: false,
+      } as ReturnType<typeof useTelemetryEvents>;
+    });
+
+    await act(async () => {
+      root.render(<SessionNetworkChrome session={rootSession} sessionId="session-1" />);
+    });
+
+    const explore = [...container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("explore"),
+    );
+    await act(async () => {
+      explore?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(useTelemetryEventsMock).toHaveBeenCalledWith("child-1", {
+      limit: 8,
+      payloadMode: "summary",
+    });
+    expect(container.textContent).toContain("Read the parser.");
+    expect(container.textContent).not.toContain("Write the parser.");
+
+    const implementer = [...container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("implementer"),
+    );
+    await act(async () => {
+      implementer?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(useTelemetryEventsMock).toHaveBeenCalledWith("child-2", {
+      limit: 8,
+      payloadMode: "summary",
+    });
+    expect(container.textContent).toContain("Write the parser.");
+    expect(container.textContent).not.toContain("Read the parser.");
+    expect(container.querySelector("a[href='/transcripts/agents/child-2']")).toBeTruthy();
+  });
+
+  it("shows tree and files errors instead of empty family or chips", async () => {
+    useTelemetrySessionTreeMock.mockReturnValue({
+      data: undefined,
+      error: Object.assign(new Error("tree unavailable"), { status: 500 }),
+      isLoading: false,
+    } as ReturnType<typeof useTelemetrySessionTree>);
+    useTelemetrySessionFilesMock.mockReturnValue({
+      data: undefined,
+      error: Object.assign(new Error("files unavailable"), { status: 503 }),
+      isLoading: false,
+    } as ReturnType<typeof useTelemetrySessionFiles>);
+
+    await act(async () => {
+      root.render(<SessionNetworkChrome session={rootSession} sessionId="session-1" />);
+    });
+
+    expect(container.querySelector("[data-testid='session-tree-error']")?.textContent).toContain(
+      "tree unavailable",
+    );
+    expect(container.querySelector("[data-testid='session-files-error']")?.textContent).toContain(
+      "files unavailable",
+    );
+    expect(container.textContent).not.toContain("Children · one nested level");
+    expect(container.textContent).not.toContain("neura/main.py");
+    expect(container.textContent).not.toContain("subagent · explore");
+  });
+
+  it("does not treat an empty files list as a fetch failure", async () => {
+    useTelemetrySessionFilesMock.mockReturnValue({
+      data: { files: [] },
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetrySessionFiles>);
+
+    await act(async () => {
+      root.render(<SessionNetworkChrome session={rootSession} sessionId="session-1" />);
+    });
+
+    expect(container.querySelector("[data-testid='session-files-error']")).toBeNull();
+    expect(container.textContent).not.toContain("neura/main.py");
+    expect(container.textContent).toContain("subagent · explore");
+  });
+
+  it("closes the child preview when the session id changes", async () => {
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "e1",
+            session_id: "child-1",
+            seq: 1,
+            type: "user_message",
+            payload: { _summary: true, text: "Read the parser." },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:00Z",
+            ingested_at: "2026-06-02T12:01:01Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<SessionNetworkChrome session={rootSession} sessionId="session-1" />);
+    });
+
+    const chip = [...container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("explore"),
+    );
+    await act(async () => {
+      chip?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(container.textContent).toContain("One level of this child");
+    expect(useTelemetryEventsMock).toHaveBeenCalledWith("child-1", {
+      limit: 8,
+      payloadMode: "summary",
+    });
+
+    useTelemetryEventsMock.mockClear();
+    useTelemetrySessionTreeMock.mockReturnValue({
+      data: {
+        session: { ...rootSession, id: "session-2" },
+        ancestors: [],
+        children: [],
+      },
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetrySessionTree>);
+
+    await act(async () => {
+      root.render(
+        <SessionNetworkChrome
+          session={{ ...rootSession, id: "session-2" }}
+          sessionId="session-2"
+        />,
+      );
+    });
+
+    expect(container.textContent).not.toContain("One level of this child");
+    expect(container.textContent).not.toContain("Read the parser.");
+    expect(useTelemetryEventsMock).not.toHaveBeenCalled();
+  });
+
+  it("does not throw when a tree error lands after a child was expanded", async () => {
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "e1",
+            session_id: "child-1",
+            seq: 1,
+            type: "user_message",
+            payload: { _summary: true, text: "Read the parser." },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:00Z",
+            ingested_at: "2026-06-02T12:01:01Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<SessionNetworkChrome session={rootSession} sessionId="session-1" />);
+    });
+
+    const chip = [...container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("explore"),
+    );
+    await act(async () => {
+      chip?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(container.textContent).toContain("One level of this child");
+
+    useTelemetryEventsMock.mockClear();
+    useTelemetrySessionTreeMock.mockReturnValue({
+      data: undefined,
+      error: Object.assign(new Error("tree unavailable"), { status: 500 }),
+      isLoading: false,
+    } as ReturnType<typeof useTelemetrySessionTree>);
+
+    await act(async () => {
+      root.render(<SessionNetworkChrome session={rootSession} sessionId="session-1" />);
+    });
+
+    expect(container.querySelector("[data-testid='session-tree-error']")).toBeTruthy();
+    expect(container.textContent).not.toContain("One level of this child");
+    expect(useTelemetryEventsMock).not.toHaveBeenCalled();
   });
 
   it("labels the agent page when opened from /transcripts/agents", async () => {
@@ -293,5 +566,82 @@ describe("EventInspector", () => {
 
     expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeTruthy();
     expect(container.textContent).toContain("full terminal dump");
+  });
+
+  it("shows a payload error instead of the summary as the full event", async () => {
+    useTelemetryEventPayloadMock.mockReturnValue({
+      data: undefined,
+      error: Object.assign(new Error("payload unavailable"), { status: 502 }),
+      isLoading: false,
+    } as ReturnType<typeof useTelemetryEventPayload>);
+
+    await act(async () => {
+      root.render(
+        <EventInspector
+          event={{
+            id: "event-1",
+            session_id: "session-1",
+            seq: 1,
+            type: "tool_result",
+            payload: { _summary: true, text: "truncated" },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:00Z",
+            ingested_at: "2026-06-02T12:01:01Z",
+          }}
+          onClose={() => undefined}
+        />,
+      );
+    });
+
+    expect(container.querySelector("[data-testid='event-payload-error']")?.textContent).toContain(
+      "payload unavailable",
+    );
+    expect(container.textContent).not.toContain("truncated");
+  });
+
+  it("rejects a next-row after_seq payload that does not match the selected event", async () => {
+    useTelemetryEventPayloadMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "event-2",
+            session_id: "session-1",
+            seq: 2,
+            type: "assistant_message",
+            payload: { output: "next row after seq-1" },
+            payload_mode: "full",
+            occurred_at: "2026-06-02T12:02:00Z",
+            ingested_at: "2026-06-02T12:02:01Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetryEventPayload>);
+
+    await act(async () => {
+      root.render(
+        <EventInspector
+          event={{
+            id: "event-1",
+            session_id: "session-1",
+            seq: 1,
+            type: "tool_result",
+            payload: { _summary: true, text: "truncated" },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:00Z",
+            ingested_at: "2026-06-02T12:01:01Z",
+          }}
+          onClose={() => undefined}
+        />,
+      );
+    });
+
+    expect(container.querySelector("[data-testid='event-payload-mismatch']")?.textContent).toContain(
+      "did not match this event",
+    );
+    expect(container.textContent).not.toContain("next row after seq-1");
+    expect(container.textContent).not.toContain("truncated");
   });
 });

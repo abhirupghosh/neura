@@ -368,4 +368,17 @@ export function useTelemetryEventPayload(
   });
 }
 
+/** The after_seq=seq-1 lookup can return the next row; only use an exact match. */
+export function matchFetchedTelemetryEvent(
+  data: EventListResponse | undefined,
+  event: Pick<TelemetryEvent, "id" | "seq" | "session_id">,
+): TelemetryEvent | undefined {
+  const row = data?.events[0];
+  if (!row) return undefined;
+  if (row.id !== event.id || row.seq !== event.seq || row.session_id !== event.session_id) {
+    return undefined;
+  }
+  return row;
+}
+
 export { TelemetryApiError };

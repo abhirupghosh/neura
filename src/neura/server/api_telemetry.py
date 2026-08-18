@@ -759,10 +759,29 @@ def _summarize_content_blocks(blocks: Any) -> str | None:
 
 def _summarize_tool_input(value: Any) -> str | None:
     if isinstance(value, str):
+        trimmed = value.strip()
+        if trimmed.startswith("{") or trimmed.startswith("["):
+            try:
+                decoded = json.loads(trimmed)
+            except json.JSONDecodeError:
+                decoded = None
+            else:
+                if isinstance(decoded, (dict, list)):
+                    return _summarize_tool_input(decoded)
         return _summary_string(value)
     if isinstance(value, dict):
         parts: list[str] = []
-        for key in ("cmd", "command", "path", "file_path", "pattern", "query", "q", "url"):
+        for key in (
+            "cmd",
+            "command",
+            "path",
+            "file_path",
+            "target_file",
+            "pattern",
+            "query",
+            "q",
+            "url",
+        ):
             text = _summary_string(value.get(key))
             if text:
                 parts.append(f"{key}={text}")
@@ -812,6 +831,18 @@ def _summarize_event_payload(event_type: str, payload: dict[str, Any]) -> dict[s
                 tool_name = _summary_string(record.get("name")) or tool_name
                 tool_input = record.get("input")
                 break
+    calls = payload.get("tool_calls")
+    if isinstance(calls, list):
+        for call in calls:
+            record = _summary_record(call)
+            if not record:
+                continue
+            tool_name = _summary_string(record.get("name")) or tool_name
+            if record.get("arguments") is not None:
+                tool_input = record.get("arguments")
+            elif record.get("input") is not None:
+                tool_input = record.get("input")
+            break
     if tool_name:
         summary["name"] = tool_name
     input_summary = _summarize_tool_input(tool_input)
@@ -1336,7 +1367,9 @@ async def list_session_files(
     session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
     if not session_row:
         raise HTTPException(404, "Session not found")
-    rows = await sessions_repo.list_file_hotspots(session_id=session_id, limit=limit)
+    rows = await sessions_repo.list_file_hotspots(
+        session_id=session_id, user_id=user_id, limit=limit
+    )
     return FileHotspotResponse(
         files=[
             FileHotspotRow(

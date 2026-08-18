@@ -984,7 +984,19 @@ class TestListSessionFiles:
         assert file_row["n"] == 4
         assert file_row["lines_added"] == 12
         assert file_row["lines_removed"] == 3
-        sessions.list_file_hotspots.assert_awaited_once_with(session_id="s1", limit=12)
+        sessions.list_file_hotspots.assert_awaited_once_with(
+            session_id="s1", user_id="user-1", limit=12
+        )
+
+    def test_propagates_hotspot_query_failure(self) -> None:
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(id="s1", last_event_at=t0)
+        sessions.list_file_hotspots.side_effect = RuntimeError("timescale timeout")
+        client = _client(sessions=sessions)
+
+        with pytest.raises(RuntimeError, match="timescale timeout"):
+            client.get("/api/telemetry/sessions/s1/files")
 
 
 # ---------------------------------------------------------------------------
@@ -1157,6 +1169,67 @@ class TestListSessionEvents:
             "name": "Bash",
             "input_summary": "cmd=printf hello",
         }
+
+    def test_summary_payload_keeps_grok_tool_calls_and_target_file(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        events.list_for_session.return_value = [
+            {
+                "id": "evt-0",
+                "session_id": "s1",
+                "seq": 0,
+                "idempotency_key": "k0",
+                "type": "tool_call",
+                "payload": {
+                    "type": "assistant",
+                    "tool_calls": [
+                        {
+                            "name": "str_replace",
+                            "arguments": {
+                                "target_file": "src/neura/main.py",
+                                "old_string": "foo",
+                                "new_string": "bar",
+                            },
+                        }
+                    ],
+                },
+                "occurred_at": t0,
+                "ingested_at": t0,
+            },
+            {
+                "id": "evt-1",
+                "session_id": "s1",
+                "seq": 1,
+                "idempotency_key": "k1",
+                "type": "tool_call",
+                "payload": {
+                    "type": "tool_call",
+                    "tool_calls": [
+                        {
+                            "name": "read_file",
+                            "arguments": '{"target_file":"src/neura/config.py"}',
+                        }
+                    ],
+                },
+                "occurred_at": t0,
+                "ingested_at": t0,
+            },
+        ]
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get("/api/telemetry/sessions/s1/events?payload_mode=summary")
+
+        assert r.status_code == 200
+        rows = r.json()["events"]
+        assert rows[0]["payload"]["name"] == "str_replace"
+        assert rows[0]["payload"]["input_summary"] == "target_file=src/neura/main.py"
+        assert rows[0]["payload"]["type"] == "assistant"
+        assert rows[1]["payload"]["name"] == "read_file"
+        assert rows[1]["payload"]["input_summary"] == "target_file=src/neura/config.py"
 
     def test_summary_payload_reduces_serialized_event_bytes(self) -> None:
         sessions = AsyncMock()

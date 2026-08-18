@@ -34,6 +34,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
+  matchFetchedTelemetryEvent,
   useTelemetryEventPayload,
   useTelemetryEvents,
   useTelemetrySession,
@@ -52,7 +53,12 @@ import { EventInspector, SessionNetworkChrome } from "../_components/session-chr
 export default function TranscriptDetailPage() {
   const params = useParams<{ id: string }>();
   const sessionId = params?.id;
+  // App Router reuses this client page across family/agent links. Key the
+  // body so pagination, filters, and EventInspector cannot leak across ids.
+  return <TranscriptDetailBody key={sessionId ?? ""} sessionId={sessionId} />;
+}
 
+function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) {
   // Pull the session row from the list endpoint and pluck the match.
   // Use the exact lookup route so deep sessions are not missed when
   // they are outside the first list page.
@@ -160,7 +166,7 @@ export default function TranscriptDetailPage() {
             </div>
           )}
         </ScrollArea>
-        {selectedEvent && (
+        {selectedEvent && selectedEvent.session_id === sessionId && (
           <EventInspector
             event={selectedEvent}
             onClose={() => setSelectedEvent(null)}
@@ -865,7 +871,7 @@ function extractToolCall(
 ): { name: string | null; input: unknown } {
   if (isSummaryPayload(payload)) {
     return {
-      name: readString(payload, "name", "tool", "tool_name", "type"),
+      name: readString(payload, "name", "tool", "tool_name"),
       input: payload.input_summary,
     };
   }
@@ -1065,14 +1071,21 @@ function CollapsibleJson({
 }) {
   const [open, setOpen] = useState(false);
   const shouldFetchFull = open && event?.payload_mode === "summary";
-  const { data, isLoading } = useTelemetryEventPayload(
+  const { data, error, isLoading } = useTelemetryEventPayload(
     event?.session_id,
     event?.seq,
     shouldFetchFull,
   );
-  const fullPayload = data?.events[0]?.payload;
+  const matched = event ? matchFetchedTelemetryEvent(data, event) : undefined;
+  const mismatched = Boolean(data?.events[0] && !matched);
+  const fullPayload = matched?.payload;
   const displayValue =
     fullPayload && resolveFullValue ? resolveFullValue(fullPayload) : (fullPayload ?? value);
+  const payloadError = error
+    ? error.message || "Failed to load full payload."
+    : mismatched
+      ? "Full payload did not match this event."
+      : null;
 
   return (
     <details
@@ -1083,9 +1096,15 @@ function CollapsibleJson({
         <ChevronDown className="size-3 transition-transform group-open:rotate-180" />
         {label}
       </summary>
-      <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words font-mono">
-        {isLoading ? "Loading full payload..." : prettyJson(displayValue)}
-      </pre>
+      {payloadError ? (
+        <div className="mt-1 text-destructive" data-testid="event-payload-error">
+          {payloadError}
+        </div>
+      ) : (
+        <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words font-mono">
+          {isLoading ? "Loading full payload..." : prettyJson(displayValue)}
+        </pre>
+      )}
     </details>
   );
 }
@@ -1093,12 +1112,19 @@ function CollapsibleJson({
 function RawDetails({ event }: { event: TelemetryEvent }) {
   const [open, setOpen] = useState(false);
   const shouldFetchFull = open && event.payload_mode === "summary";
-  const { data, isLoading } = useTelemetryEventPayload(
+  const { data, error, isLoading } = useTelemetryEventPayload(
     event.session_id,
     event.seq,
     shouldFetchFull,
   );
-  const payload = data?.events[0]?.payload ?? event.payload;
+  const matched = matchFetchedTelemetryEvent(data, event);
+  const mismatched = Boolean(data?.events[0] && !matched);
+  const payload = matched?.payload ?? event.payload;
+  const payloadError = error
+    ? error.message || "Failed to load full payload."
+    : mismatched
+      ? "Full payload did not match this event."
+      : null;
 
   return (
     <details
@@ -1109,9 +1135,15 @@ function RawDetails({ event }: { event: TelemetryEvent }) {
         <ChevronDown className="size-3 transition-transform group-open:rotate-180" />
         Raw payload
       </summary>
-      <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words font-mono">
-        {isLoading ? "Loading full payload..." : prettyJson(payload)}
-      </pre>
+      {payloadError ? (
+        <div className="mt-1 text-destructive" data-testid="event-payload-error">
+          {payloadError}
+        </div>
+      ) : (
+        <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words font-mono">
+          {isLoading ? "Loading full payload..." : prettyJson(payload)}
+        </pre>
+      )}
     </details>
   );
 }

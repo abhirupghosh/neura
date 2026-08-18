@@ -54,15 +54,30 @@ _TOOL_NAME_SQL = (
     "payload#>>'{payload,name}', "
     "payload#>>'{payload,tool}', "
     "payload#>>'{payload,tool_name}', "
-    "payload#>>'{message,content,0,name}'"
+    "payload#>>'{message,content,0,name}', "
+    "payload#>>'{tool_calls,0,name}'"
     "))"
 )
 
 _TOOL_CLASS_NAMES: dict[str, tuple[str, ...]] = {
-    "shell": ("bash", "exec_command", "write_stdin", "send_input"),
-    "file_read": ("read", "view_image"),
-    "file_edit": ("edit", "multiedit", "apply_patch"),
-    "file_write": ("write",),
+    "shell": (
+        "bash",
+        "exec_command",
+        "exec",
+        "run_terminal_command",
+        "write_stdin",
+        "send_input",
+    ),
+    "file_read": ("read", "read_file", "view_image"),
+    "file_edit": (
+        "edit",
+        "multiedit",
+        "apply_patch",
+        "str_replace",
+        "search_replace",
+        "insert",
+    ),
+    "file_write": ("write", "create_file"),
     "search": ("grep", "glob", "tool_search", "search_query", "image_query"),
     "subagent": ("task", "taskcreate", "wait_agent", "close_agent"),
     "plan": ("todowrite", "enterplanmode", "exitplanmode", "update_plan"),
@@ -131,6 +146,15 @@ def _tool_class_clause(tool_class: str) -> tuple[str, list[Any]]:
 # ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
+
+_UNDEFINED_TABLE_SQLSTATE = "42P01"
+
+
+def _is_undefined_table(exc: BaseException) -> bool:
+    """True for Postgres 'relation does not exist' (migration 009 absent)."""
+    if getattr(exc, "sqlstate", None) == _UNDEFINED_TABLE_SQLSTATE:
+        return True
+    return type(exc).__name__ == "UndefinedTableError"
 
 
 def _decode_session_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -488,7 +512,9 @@ class TelemetrySessionRepository(BaseRepository):
         )
         return [_decode_session_row(r) for r in rows]
 
-    async def list_file_hotspots(self, *, session_id: str, limit: int = 24) -> list[dict]:
+    async def list_file_hotspots(
+        self, *, session_id: str, user_id: str, limit: int = 24
+    ) -> list[dict]:
         """Per-path access counts for one session. Empty if 009 is not applied."""
         try:
             rows = await self._execute(
@@ -497,14 +523,26 @@ class TelemetrySessionRepository(BaseRepository):
                 "COALESCE(SUM(lines_added), 0) AS lines_added, "
                 "COALESCE(SUM(lines_removed), 0) AS lines_removed "
                 "FROM telemetry_fact_file_access "
-                "WHERE session_id = %s "
+                "WHERE session_id = %s AND user_id = %s "
                 "GROUP BY path_rel, access "
                 "ORDER BY n DESC, last_at DESC "
                 "LIMIT %s",
-                (session_id, limit),
+                (session_id, user_id, limit),
             )
-        except Exception:
-            return []
+        except Exception as exc:
+            if _is_undefined_table(exc):
+                logger.warning(
+                    "telemetry.files.table_missing",
+                    session_id=session_id,
+                    user_id=user_id,
+                )
+                return []
+            logger.exception(
+                "telemetry.files.query_failed",
+                session_id=session_id,
+                user_id=user_id,
+            )
+            raise
         return [dict(r) for r in rows]
 
     async def list_for_user(
