@@ -54,15 +54,30 @@ _TOOL_NAME_SQL = (
     "payload#>>'{payload,name}', "
     "payload#>>'{payload,tool}', "
     "payload#>>'{payload,tool_name}', "
-    "payload#>>'{message,content,0,name}'"
+    "payload#>>'{message,content,0,name}', "
+    "payload#>>'{tool_calls,0,name}'"
     "))"
 )
 
 _TOOL_CLASS_NAMES: dict[str, tuple[str, ...]] = {
-    "shell": ("bash", "exec_command", "write_stdin", "send_input"),
-    "file_read": ("read", "view_image"),
-    "file_edit": ("edit", "multiedit", "apply_patch"),
-    "file_write": ("write",),
+    "shell": (
+        "bash",
+        "exec_command",
+        "exec",
+        "run_terminal_command",
+        "write_stdin",
+        "send_input",
+    ),
+    "file_read": ("read", "read_file", "view_image"),
+    "file_edit": (
+        "edit",
+        "multiedit",
+        "apply_patch",
+        "str_replace",
+        "search_replace",
+        "insert",
+    ),
+    "file_write": ("write", "create_file"),
     "search": ("grep", "glob", "tool_search", "search_query", "image_query"),
     "subagent": ("task", "taskcreate", "wait_agent", "close_agent"),
     "plan": ("todowrite", "enterplanmode", "exitplanmode", "update_plan"),
@@ -131,6 +146,15 @@ def _tool_class_clause(tool_class: str) -> tuple[str, list[Any]]:
 # ---------------------------------------------------------------------------
 # Shared helpers
 # ---------------------------------------------------------------------------
+
+_UNDEFINED_TABLE_SQLSTATE = "42P01"
+
+
+def _is_undefined_table(exc: BaseException) -> bool:
+    """True for Postgres 'relation does not exist' (migration 009 absent)."""
+    if getattr(exc, "sqlstate", None) == _UNDEFINED_TABLE_SQLSTATE:
+        return True
+    return type(exc).__name__ == "UndefinedTableError"
 
 
 def _decode_session_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -467,6 +491,60 @@ class TelemetrySessionRepository(BaseRepository):
         )
         return _decode_session_row(rows[0]) if rows else None
 
+    async def get_by_external(
+        self, *, user_id: str, tool: str, external_session_id: str
+    ) -> dict | None:
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE} "
+            "WHERE user_id = %s AND tool = %s AND external_session_id = %s",
+            (user_id, tool, external_session_id),
+        )
+        return _decode_session_row(rows[0]) if rows else None
+
+    async def list_children(
+        self, *, user_id: str, tool: str, parent_external_id: str
+    ) -> list[dict]:
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE} "
+            "WHERE user_id = %s AND tool = %s AND parent_external_id = %s "
+            "ORDER BY started_at ASC NULLS LAST, created_at ASC",
+            (user_id, tool, parent_external_id),
+        )
+        return [_decode_session_row(r) for r in rows]
+
+    async def list_file_hotspots(
+        self, *, session_id: str, user_id: str, limit: int = 24
+    ) -> list[dict]:
+        """Per-path access counts for one session. Empty if 009 is not applied."""
+        try:
+            rows = await self._execute(
+                "SELECT path_rel, access, COUNT(*) AS n, "
+                "MAX(occurred_at) AS last_at, "
+                "COALESCE(SUM(lines_added), 0) AS lines_added, "
+                "COALESCE(SUM(lines_removed), 0) AS lines_removed "
+                "FROM telemetry_fact_file_access "
+                "WHERE session_id = %s AND user_id = %s "
+                "GROUP BY path_rel, access "
+                "ORDER BY n DESC, last_at DESC "
+                "LIMIT %s",
+                (session_id, user_id, limit),
+            )
+        except Exception as exc:
+            if _is_undefined_table(exc):
+                logger.warning(
+                    "telemetry.files.table_missing",
+                    session_id=session_id,
+                    user_id=user_id,
+                )
+                return []
+            logger.exception(
+                "telemetry.files.query_failed",
+                session_id=session_id,
+                user_id=user_id,
+            )
+            raise
+        return [dict(r) for r in rows]
+
     async def list_for_user(
         self,
         *,
@@ -516,7 +594,8 @@ class TelemetrySessionRepository(BaseRepository):
         if view == "summary":
             select_columns = (
                 "id, tool, external_session_id, started_at, last_event_at, "
-                "cwd, repo_owner, repo_name, branch"
+                "cwd, repo_owner, repo_name, branch, kind, nick, "
+                "parent_external_id, first_prompt_preview"
             )
         rows = await self._execute(
             f"SELECT {select_columns} "

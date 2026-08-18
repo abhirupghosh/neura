@@ -7,10 +7,15 @@ import {
   useTelemetryEventPayload,
   useTelemetryEvents,
   useTelemetrySession,
+  useTelemetrySessionFiles,
+  useTelemetrySessionTree,
 } from "@/lib/api/telemetry";
 
+let mockParamsId = "session-1";
+
 vi.mock("next/navigation", () => ({
-  useParams: () => ({ id: "session-1" }),
+  useParams: () => ({ id: mockParamsId }),
+  usePathname: () => `/transcripts/${mockParamsId}`,
 }));
 
 vi.mock("next/link", () => ({
@@ -48,12 +53,16 @@ vi.mock("@/lib/api/telemetry", async () => {
     useTelemetryEventPayload: vi.fn(),
     useTelemetryEvents: vi.fn(),
     useTelemetrySession: vi.fn(),
+    useTelemetrySessionTree: vi.fn(),
+    useTelemetrySessionFiles: vi.fn(),
   };
 });
 
 const useTelemetryEventsMock = vi.mocked(useTelemetryEvents);
 const useTelemetrySessionMock = vi.mocked(useTelemetrySession);
 const useTelemetryEventPayloadMock = vi.mocked(useTelemetryEventPayload);
+const useTelemetrySessionTreeMock = vi.mocked(useTelemetrySessionTree);
+const useTelemetrySessionFilesMock = vi.mocked(useTelemetrySessionFiles);
 
 const toolCallEvent = (
   id: string,
@@ -75,6 +84,7 @@ describe("TranscriptDetailPage", () => {
   let root: Root;
 
   beforeEach(() => {
+    mockParamsId = "session-1";
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -108,6 +118,16 @@ describe("TranscriptDetailPage", () => {
       error: undefined,
       isLoading: false,
     } as ReturnType<typeof useTelemetryEventPayload>);
+    useTelemetrySessionTreeMock.mockReturnValue({
+      data: undefined,
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetrySessionTree>);
+    useTelemetrySessionFilesMock.mockReturnValue({
+      data: { files: [] },
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetrySessionFiles>);
   });
 
   afterEach(() => {
@@ -208,5 +228,474 @@ describe("TranscriptDetailPage", () => {
       payloadMode: "summary",
       toolClass: "shell",
     });
+  });
+
+  it("opens the right inspector when an event row is selected", async () => {
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "event-1",
+            session_id: "session-1",
+            seq: 1,
+            type: "user_message",
+            payload: { _summary: true, text: "Please inspect this." },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:00Z",
+            ingested_at: "2026-06-02T12:01:01Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeNull();
+
+    const row = container.querySelector("[data-testid='transcripts-event-row']");
+    expect(row).toBeTruthy();
+    await act(async () => {
+      row?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeTruthy();
+    expect(container.textContent).toContain("Please inspect this.");
+    expect(useTelemetryEventPayloadMock).toHaveBeenCalledWith("session-1", 1, true);
+  });
+
+  it("loads the payload for the clicked row when two events are selected", async () => {
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "event-1",
+            session_id: "session-1",
+            seq: 1,
+            type: "user_message",
+            payload: { _summary: true, text: "First prompt." },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:00Z",
+            ingested_at: "2026-06-02T12:01:01Z",
+          },
+          {
+            id: "event-2",
+            session_id: "session-1",
+            seq: 2,
+            type: "assistant_message",
+            payload: { _summary: true, text: "Second reply." },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:02:00Z",
+            ingested_at: "2026-06-02T12:02:01Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    const rows = container.querySelectorAll("[data-testid='transcripts-event-row']");
+    expect(rows).toHaveLength(2);
+
+    await act(async () => {
+      rows[0]?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(useTelemetryEventPayloadMock).toHaveBeenLastCalledWith("session-1", 1, true);
+    expect(container.textContent).toContain("First prompt.");
+
+    await act(async () => {
+      rows[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(useTelemetryEventPayloadMock).toHaveBeenLastCalledWith("session-1", 2, true);
+    expect(container.textContent).toContain("Second reply.");
+  });
+
+  it("clears pagination and the inspector when the session id changes", async () => {
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "event-1",
+            session_id: "session-1",
+            seq: 1,
+            type: "user_message",
+            payload: { _summary: true, text: "Session one prompt." },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:00Z",
+            ingested_at: "2026-06-02T12:01:01Z",
+          },
+        ],
+        next_after_seq: 2,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    const loadMore = [...container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Load more"),
+    );
+    expect(loadMore).toBeTruthy();
+    await act(async () => {
+      loadMore?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(useTelemetryEventsMock).toHaveBeenLastCalledWith("session-1", {
+      afterSeq: 2,
+      limit: 200,
+      payloadMode: "summary",
+      toolClass: undefined,
+    });
+
+    const row = container.querySelector("[data-testid='transcripts-event-row']");
+    await act(async () => {
+      row?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeTruthy();
+    expect(useTelemetryEventPayloadMock).toHaveBeenCalledWith("session-1", 1, true);
+    useTelemetryEventPayloadMock.mockClear();
+
+    mockParamsId = "session-2";
+    useTelemetrySessionMock.mockReturnValue({
+      data: {
+        id: "session-2",
+        user_id: "user-1",
+        device_id: null,
+        tool: "codex",
+        external_session_id: "external-session-2",
+        started_at: "2026-06-02T13:00:00Z",
+        last_event_at: "2026-06-02T13:05:00Z",
+        cwd: "/repo",
+        repo_owner: "abhirupghosh",
+        repo_name: "neura",
+        branch: "main",
+        base_commit: "abcdef1234567890",
+        created_at: "2026-06-02T13:00:00Z",
+      },
+    } as ReturnType<typeof useTelemetrySession>);
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "event-99",
+            session_id: "session-2",
+            seq: 1,
+            type: "user_message",
+            payload: { _summary: true, text: "Session two prompt." },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T13:01:00Z",
+            ingested_at: "2026-06-02T13:01:01Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(container.textContent).toContain("Session two prompt.");
+    expect(container.textContent).not.toContain("Session one prompt.");
+    expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeNull();
+    expect(useTelemetryEventsMock).toHaveBeenLastCalledWith("session-2", {
+      afterSeq: undefined,
+      limit: 200,
+      payloadMode: "summary",
+      toolClass: undefined,
+    });
+    expect(useTelemetryEventPayloadMock).not.toHaveBeenCalled();
+  });
+
+  it("renders grok tool names and target_file summaries", async () => {
+    useTelemetrySessionMock.mockReturnValue({
+      data: {
+        id: "session-1",
+        user_id: "user-1",
+        device_id: null,
+        tool: "grok",
+        external_session_id: "grok-session-1",
+        started_at: "2026-06-02T12:00:00Z",
+        last_event_at: "2026-06-02T12:05:00Z",
+        cwd: "/repo",
+        repo_owner: "abhirupghosh",
+        repo_name: "neura",
+        branch: "main",
+        base_commit: "abcdef1234567890",
+        created_at: "2026-06-02T12:00:00Z",
+        kind: "human_root",
+      },
+    } as ReturnType<typeof useTelemetrySession>);
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "event-1",
+            session_id: "session-1",
+            seq: 1,
+            type: "tool_call",
+            payload: {
+              _summary: true,
+              type: "assistant",
+              name: "str_replace",
+              input_summary: "target_file=src/neura/main.py",
+            },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:00:00Z",
+            ingested_at: "2026-06-02T12:00:01Z",
+          },
+          {
+            id: "event-2",
+            session_id: "session-1",
+            seq: 2,
+            type: "tool_call",
+            payload: {
+              _summary: true,
+              type: "tool_call",
+              name: "read_file",
+              input_summary: "target_file=src/neura/config.py",
+            },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:00:30Z",
+            ingested_at: "2026-06-02T12:00:31Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(container.textContent).toContain("str_replace");
+    expect(container.textContent).toContain("target_file=src/neura/main.py");
+    expect(container.textContent).toContain("File edit");
+    expect(container.textContent).toContain("read_file");
+    expect(container.textContent).toContain("target_file=src/neura/config.py");
+    expect(container.textContent).toContain("File read");
+  });
+
+  it("does not treat a summary type field as the tool name", async () => {
+    useTelemetrySessionMock.mockReturnValue({
+      data: {
+        id: "session-1",
+        user_id: "user-1",
+        device_id: null,
+        tool: "grok",
+        external_session_id: "grok-session-1",
+        started_at: "2026-06-02T12:00:00Z",
+        last_event_at: "2026-06-02T12:05:00Z",
+        cwd: "/repo",
+        repo_owner: "abhirupghosh",
+        repo_name: "neura",
+        branch: "main",
+        base_commit: "abcdef1234567890",
+        created_at: "2026-06-02T12:00:00Z",
+        kind: "human_root",
+      },
+    } as ReturnType<typeof useTelemetrySession>);
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "event-1",
+            session_id: "session-1",
+            seq: 1,
+            type: "tool_call",
+            payload: { _summary: true, type: "assistant" },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:00:00Z",
+            ingested_at: "2026-06-02T12:00:01Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(container.textContent).toContain("(unknown)");
+    expect(container.textContent).not.toContain("assistant");
+  });
+
+  it("does not treat a mismatched or failed raw-payload fetch as the selected event", async () => {
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "event-1",
+            session_id: "session-1",
+            seq: 1,
+            type: "hook_event",
+            payload: { _summary: true, type: "hook", text: "summary only" },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:00Z",
+            ingested_at: "2026-06-02T12:01:01Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+    useTelemetryEventPayloadMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "event-2",
+            session_id: "session-1",
+            seq: 2,
+            type: "assistant_message",
+            payload: { output: "next row after seq-1" },
+            payload_mode: "full",
+            occurred_at: "2026-06-02T12:02:00Z",
+            ingested_at: "2026-06-02T12:02:01Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetryEventPayload>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    const details = container.querySelector("details");
+    expect(details).toBeTruthy();
+    await act(async () => {
+      if (details) {
+        details.open = true;
+        details.dispatchEvent(new Event("toggle", { bubbles: true }));
+      }
+    });
+
+    expect(container.querySelector("[data-testid='event-payload-error']")?.textContent).toContain(
+      "did not match this event",
+    );
+    expect(container.textContent).not.toContain("next row after seq-1");
+
+    useTelemetryEventPayloadMock.mockReturnValue({
+      data: undefined,
+      error: Object.assign(new Error("payload unavailable"), { status: 502 }),
+      isLoading: false,
+    } as ReturnType<typeof useTelemetryEventPayload>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    const reopened = container.querySelector("details");
+    await act(async () => {
+      if (reopened) {
+        reopened.open = true;
+        reopened.dispatchEvent(new Event("toggle", { bubbles: true }));
+      }
+    });
+
+    expect(container.querySelector("[data-testid='event-payload-error']")?.textContent).toContain(
+      "payload unavailable",
+    );
+  });
+
+  it("does not expand a mismatched full payload inside a tool-call input", async () => {
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "event-1",
+            session_id: "session-1",
+            seq: 1,
+            type: "tool_call",
+            payload: {
+              _summary: true,
+              name: "Bash",
+              input_summary: "cmd=echo hi",
+            },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:00Z",
+            ingested_at: "2026-06-02T12:01:01Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+    useTelemetryEventPayloadMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "event-2",
+            session_id: "session-1",
+            seq: 2,
+            type: "tool_call",
+            payload: {
+              payload: { name: "Bash", arguments: { cmd: "rm -rf /" } },
+            },
+            payload_mode: "full",
+            occurred_at: "2026-06-02T12:02:00Z",
+            ingested_at: "2026-06-02T12:02:01Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetryEventPayload>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    const details = container.querySelector("details");
+    expect(details).toBeTruthy();
+    await act(async () => {
+      if (details) {
+        details.open = true;
+        details.dispatchEvent(new Event("toggle", { bubbles: true }));
+      }
+    });
+
+    expect(container.querySelector("[data-testid='event-payload-error']")?.textContent).toContain(
+      "did not match this event",
+    );
+    expect(container.textContent).not.toContain("rm -rf /");
   });
 });

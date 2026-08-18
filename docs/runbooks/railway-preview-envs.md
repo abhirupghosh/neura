@@ -75,6 +75,16 @@ Every PR opened against `main` triggers Railway to spin up an **ephemeral enviro
 
 `neura-auth` is deliberately **not** replicated — preview envs share the production auth server. Sessions issued by production auth therefore work transparently in any PR preview.
 
+`neura-frontend`, `neura-api`, and `neura-worker` must talk to **this preview's** public hosts, not production. Hardcoded `https://api.neura.abhirupghosh.com` / `https://neura.abhirupghosh.com` get cloned into every PR and make the preview UI call production. `scripts/railway_preview_wire.py` (run from `.github/workflows/preview-webhooks.yml` on every PR) upserts Railway reference variables:
+
+```
+BACKEND_URL=https://${{neura-api.RAILWAY_PUBLIC_DOMAIN}}
+FRONTEND_URL=https://${{neura-frontend.RAILWAY_PUBLIC_DOMAIN}}
+APP_PUBLIC_BASE_URL=https://${{neura-frontend.RAILWAY_PUBLIC_DOMAIN}}
+```
+
+Do **not** put `BACKEND_URL` or `FRONTEND_URL` in Infisical as production hostnames — the Infisical → Railway sync would overwrite the references on the next secret write. Auth stays on production via `AUTH_SERVER_URL`.
+
 Each preview gets a fresh Postgres + Redis with auto-generated credentials. The `Postgres` service mounts a volume and runs `alembic upgrade head` at startup of `neura-api`; PR-specific schema migrations are exercised end-to-end as part of every preview deploy.
 
 ## What works in a preview env
@@ -107,6 +117,26 @@ Railway resolves these at deploy time against **whatever Postgres/Redis service 
 ### Per-PR Postgres provisioning
 
 In Railway, the `Postgres` and `Redis` services have **"Replicate in PR Previews"** enabled. When a PR opens, Railway clones the service definitions into the new env, generates fresh credentials, and triggers an initial deployment. `neura-api`'s docker entrypoint then runs `alembic upgrade head` against the empty DB before the FastAPI lifespan starts.
+
+### Intra-preview service URLs
+
+After Railway clones the environment, `scripts/railway_preview_wire.py --pr N` compares the resolved `BACKEND_URL` / `FRONTEND_URL` against this preview's public domains and, if they still point at production, writes the reference templates and redeploys the changed services. Manual repair:
+
+```bash
+RAILWAY_API_TOKEN=… RAILWAY_PROJECT_ID=8d9d7787-150f-449f-b5b7-df10a367fc41 \
+  python3 scripts/railway_preview_wire.py --pr <N>
+# or every open preview:
+  python3 scripts/railway_preview_wire.py --all-previews
+```
+
+Confirm the frontend is no longer calling production:
+
+```bash
+railway variable list --service neura-frontend --environment neura-pr-<N> --json \
+  | python3 -c 'import json,sys; v=json.load(sys.stdin); v=v.get("variables",v); print(v.get("BACKEND_URL"))'
+```
+
+The value must be `https://neura-api-pr-<N>.up.railway.app`, not `https://api.neura.abhirupghosh.com`.
 
 ### Auth flow
 

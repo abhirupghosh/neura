@@ -1,0 +1,392 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useEffect, useState } from "react";
+import { ChevronRight, FileText, X } from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  matchFetchedTelemetryEvent,
+  useTelemetryEventPayload,
+  useTelemetryEvents,
+  useTelemetrySessionFiles,
+  useTelemetrySessionTree,
+  type TelemetryEvent,
+  type TelemetryFileHotspot,
+  type TelemetrySession,
+  type TelemetrySessionKind,
+  type TelemetrySessionListRow,
+  type TelemetryTool,
+} from "@/lib/api/telemetry";
+import { formatRelative } from "@/lib/format-relative";
+import { cn } from "@/lib/utils";
+
+const KIND_LABEL: Record<string, string> = {
+  human_root: "human",
+  spawned_subagent: "subagent",
+  workflow_run: "workflow",
+  workflow_agent: "wf agent",
+};
+
+const KIND_CLASS: Record<string, string> = {
+  human_root: "border-surface-success-border bg-surface-success text-surface-success-foreground",
+  spawned_subagent: "border-surface-info-border bg-surface-info text-surface-info-foreground",
+  workflow_run: "border-border bg-muted text-muted-foreground",
+  workflow_agent: "border-surface-warning-border bg-surface-warning text-surface-warning-foreground",
+};
+
+export function kindLabel(kind: string | null | undefined): string {
+  if (!kind) return "session";
+  return KIND_LABEL[kind] ?? kind;
+}
+
+export function kindClassName(kind: string | null | undefined): string {
+  if (!kind) return "border-border";
+  return KIND_CLASS[kind] ?? "border-border";
+}
+
+export function isChildSession(
+  session: Pick<TelemetrySessionListRow, "kind" | "parent_external_id">,
+): boolean {
+  if (session.parent_external_id) return true;
+  return (
+    session.kind === "spawned_subagent" ||
+    session.kind === "workflow_run" ||
+    session.kind === "workflow_agent"
+  );
+}
+
+export function sessionHref(
+  session: Pick<TelemetrySessionListRow, "id" | "kind" | "parent_external_id">,
+): string {
+  return isChildSession(session)
+    ? `/transcripts/agents/${session.id}`
+    : `/transcripts/${session.id}`;
+}
+
+export function agentHref(session: Pick<TelemetrySession, "id">): string {
+  return `/transcripts/agents/${session.id}`;
+}
+
+export function toolBadgeClass(tool: TelemetryTool | string): string {
+  if (tool === "claude") return "border-primary/30 bg-primary/10 text-primary";
+  if (tool === "grok") {
+    return "border-surface-warning-border bg-surface-warning text-surface-warning-foreground";
+  }
+  return "border-surface-info-border bg-surface-info text-surface-info-foreground";
+}
+
+export function SessionNetworkChrome({
+  session,
+  sessionId,
+}: {
+  session: TelemetrySession | null;
+  sessionId: string;
+}) {
+  const pathname = usePathname();
+  const { data: tree, error: treeError, isLoading: treeLoading } =
+    useTelemetrySessionTree(sessionId);
+  const { data: files, error: filesError, isLoading: filesLoading } =
+    useTelemetrySessionFiles(sessionId);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const current = tree?.session ?? session;
+  const ancestors = treeError ? [] : (tree?.ancestors ?? []);
+  const children = treeError ? [] : (tree?.children ?? []);
+  const expandedChild =
+    children.find((node) => node.session.id === expandedId)?.session ?? null;
+  const onAgentPage = pathname?.includes("/transcripts/agents/");
+  const startedAt = current?.started_at ? new Date(current.started_at) : null;
+  const lastEventAt = current?.last_event_at ? new Date(current.last_event_at) : null;
+  const repoLabel = current ? formatRepoOrCwd(current) : null;
+
+  useEffect(() => {
+    setExpandedId(null);
+  }, [sessionId]);
+
+  return (
+    <div className="space-y-3 rounded-lg border p-4">
+      <div className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+        {onAgentPage ? "Agent" : "Session family"}
+      </div>
+
+      {ancestors.length > 0 && (
+        <nav
+          className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground"
+          aria-label="Session ancestors"
+        >
+          {ancestors.map((node, i) => (
+            <span key={node.session.id} className="inline-flex items-center gap-1">
+              {i > 0 && <ChevronRight className="size-3" />}
+              <Link href={sessionHref(node.session)} className="hover:text-foreground">
+                {node.session.nick || kindLabel(node.session.kind)}
+              </Link>
+            </span>
+          ))}
+          <ChevronRight className="size-3" />
+          <span className="text-foreground">here</span>
+        </nav>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2">
+        {current && (
+          <Badge
+            variant="outline"
+            className={cn("text-xs capitalize", toolBadgeClass(current.tool))}
+          >
+            {current.tool}
+          </Badge>
+        )}
+        {current?.kind && (
+          <Badge
+            variant="outline"
+            className={cn("text-[10px]", kindClassName(current.kind))}
+          >
+            {kindLabel(current.kind)}
+          </Badge>
+        )}
+        {current?.nick && (
+          <span className="text-sm font-medium">{current.nick}</span>
+        )}
+        <span className="font-mono text-xs text-muted-foreground">
+          {(current?.external_session_id ?? sessionId).slice(0, 24)}
+        </span>
+      </div>
+
+      {current?.first_prompt_preview && (
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          {current.first_prompt_preview}
+        </p>
+      )}
+
+      <div className="grid grid-cols-1 gap-2 text-xs text-muted-foreground sm:grid-cols-2">
+        {repoLabel && (
+          <div>
+            <span className="font-medium text-foreground">Context:</span>{" "}
+            <span className="break-all">{repoLabel}</span>
+          </div>
+        )}
+        {startedAt && (
+          <div>
+            <span className="font-medium text-foreground">Started:</span>{" "}
+            <span title={startedAt.toLocaleString()}>{formatRelative(startedAt)}</span>
+          </div>
+        )}
+        {lastEventAt && (
+          <div>
+            <span className="font-medium text-foreground">Last event:</span>{" "}
+            <span title={lastEventAt.toLocaleString()}>{formatRelative(lastEventAt)}</span>
+          </div>
+        )}
+        {current?.base_commit && (
+          <div>
+            <span className="font-medium text-foreground">Base commit:</span>{" "}
+            <span className="font-mono">{current.base_commit.slice(0, 8)}</span>
+          </div>
+        )}
+        {current?.github_issue && (
+          <div>
+            <span className="font-medium text-foreground">Issue:</span>{" "}
+            <span className="font-mono">{current.github_issue}</span>
+          </div>
+        )}
+      </div>
+
+      {treeError ? (
+        <div className="text-sm text-destructive" data-testid="session-tree-error">
+          {treeError.message || "Failed to load session family."}
+        </div>
+      ) : treeLoading && !tree ? (
+        <div className="text-xs text-muted-foreground" data-testid="session-tree-loading">
+          Loading session family…
+        </div>
+      ) : null}
+
+      {!treeError && children.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-medium text-muted-foreground">
+            Children · one nested level
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {children.map((node) => {
+              const child = node.session;
+              const active = expandedId === child.id;
+              return (
+                <button
+                  key={child.id}
+                  type="button"
+                  onClick={() => setExpandedId(active ? null : child.id)}
+                  className={cn(
+                    "rounded-full border px-2 py-0.5 text-[11px] transition-colors",
+                    active
+                      ? "border-foreground bg-foreground text-background"
+                      : "border-border bg-muted/40 hover:bg-muted",
+                  )}
+                >
+                  {kindLabel(child.kind as TelemetrySessionKind)}
+                  {child.nick ? ` · ${child.nick}` : ""}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {expandedChild && (
+        <ChildPreview childId={expandedChild.id} href={agentHref(expandedChild)} />
+      )}
+
+      {filesError ? (
+        <div className="text-sm text-destructive" data-testid="session-files-error">
+          {filesError.message || "Failed to load file hotspots."}
+        </div>
+      ) : filesLoading && !files ? (
+        <div className="text-xs text-muted-foreground" data-testid="session-files-loading">
+          Loading files…
+        </div>
+      ) : (
+        <FileHotspotChips files={files?.files ?? []} />
+      )}
+    </div>
+  );
+}
+
+function ChildPreview({ childId, href }: { childId: string; href: string }) {
+  const { data, error, isLoading } = useTelemetryEvents(childId, {
+    limit: 8,
+    payloadMode: "summary",
+  });
+  const events = error ? [] : (data?.events ?? []);
+  return (
+    <div className="rounded-md border bg-muted/20 p-2">
+      <div className="mb-1 flex items-center justify-between text-[11px] text-muted-foreground">
+        <span>One level of this child</span>
+        <Link href={href} className="hover:text-foreground">
+          Open agent page →
+        </Link>
+      </div>
+      {error ? (
+        <div className="text-xs text-destructive" data-testid="session-child-events-error">
+          {error.message || "Failed to load child events."}
+        </div>
+      ) : isLoading ? (
+        <div className="text-xs text-muted-foreground">Loading…</div>
+      ) : (
+        <ul className="space-y-1">
+          {events.map((event) => (
+            <li key={event.id} className="truncate font-mono text-[11px]">
+              {event.type}
+              {summaryLine(event) ? ` · ${summaryLine(event)}` : ""}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function FileHotspotChips({ files }: { files: TelemetryFileHotspot[] }) {
+  if (files.length === 0) return null;
+  return (
+    <div className="space-y-1">
+      <div className="text-[11px] font-medium text-muted-foreground">Files</div>
+      <div className="flex flex-wrap gap-1">
+        {files.slice(0, 12).map((file) => (
+          <span
+            key={`${file.path_rel}:${file.access}`}
+            className="inline-flex items-center gap-1 rounded-md border bg-card px-1.5 py-0.5 font-mono text-[10px]"
+            title={`${file.access} ×${file.n}`}
+          >
+            <FileText className="size-2.5" />
+            {file.path_rel.split("/").slice(-2).join("/")}
+            <span className="text-muted-foreground">
+              {file.access} {file.n}
+            </span>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function EventInspector({
+  event,
+  onClose,
+}: {
+  event: TelemetryEvent | null;
+  onClose: () => void;
+}) {
+  const enabled = event != null;
+  const { data, error, isLoading } = useTelemetryEventPayload(
+    event?.session_id,
+    event?.seq,
+    enabled,
+  );
+  const matched = event ? matchFetchedTelemetryEvent(data, event) : undefined;
+  const mismatched = Boolean(data?.events[0] && !matched);
+  const payload = matched?.payload ?? event?.payload;
+  if (!event) return null;
+  return (
+    <aside
+      className="flex h-full min-h-[240px] w-full flex-col rounded-lg border bg-card lg:w-96"
+      data-testid="transcripts-event-inspector"
+    >
+      <header className="flex items-center justify-between border-b px-3 py-2">
+        <div className="text-xs font-medium">
+          {event.type} <span className="font-mono text-muted-foreground">#{event.seq}</span>
+        </div>
+        <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={onClose}>
+          <X className="size-3.5" />
+        </Button>
+      </header>
+      <ScrollArea className="flex-1 p-3">
+        <div className="mb-2 text-[11px] text-muted-foreground">
+          {formatRelative(new Date(event.occurred_at))}
+        </div>
+        {error ? (
+          <div className="text-xs text-destructive" data-testid="event-payload-error">
+            {error.message || "Failed to load full payload."}
+          </div>
+        ) : mismatched ? (
+          <div className="text-xs text-destructive" data-testid="event-payload-mismatch">
+            Full payload did not match this event.
+          </div>
+        ) : isLoading ? (
+          <div className="text-xs text-muted-foreground">Loading full payload…</div>
+        ) : (
+          <pre className="overflow-x-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed">
+            {JSON.stringify(payload, null, 2)}
+          </pre>
+        )}
+      </ScrollArea>
+    </aside>
+  );
+}
+
+function formatRepoOrCwd(s: TelemetrySession): string {
+  if (s.repo_matched && s.repo_full_name) {
+    return s.branch ? `${s.repo_full_name}#${s.branch}` : s.repo_full_name;
+  }
+  if (s.repo_owner && s.repo_name) {
+    const base = `${s.repo_owner}/${s.repo_name}`;
+    return s.branch ? `${base}#${s.branch}` : base;
+  }
+  if (s.cwd) {
+    return s.cwd.length > 80 ? "…" + s.cwd.slice(s.cwd.length - 79) : s.cwd;
+  }
+  return "(no repo context)";
+}
+
+function summaryLine(event: TelemetryEvent): string | null {
+  const payload = event.payload;
+  const keys = ["text", "name", "message", "input_summary"];
+  for (const key of keys) {
+    const value = payload[key];
+    if (typeof value === "string" && value.trim()) {
+      return value.trim().slice(0, 80);
+    }
+  }
+  return null;
+}

@@ -23,10 +23,13 @@ import {
 import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
+import { kindClassName, kindLabel, sessionHref, toolBadgeClass } from "./session-chrome";
+
 const TOOL_FILTERS: Array<{ label: string; value: TelemetryTool | "" }> = [
   { label: "All", value: "" },
   { label: "Claude", value: "claude" },
   { label: "Codex", value: "codex" },
+  { label: "Grok", value: "grok" },
 ];
 
 const INSTALL_DOC_URL =
@@ -169,17 +172,35 @@ function SessionRow({ session }: { session: TelemetrySessionListRow }) {
 
   return (
     <Link
-      href={`/transcripts/${session.id}`}
+      href={sessionHref(session)}
       className="flex min-h-[44px] items-center gap-3 rounded-lg border p-3 transition-colors hover:bg-accent/50"
       data-testid="transcripts-session-row"
     >
       <div className="flex-1 min-w-0">
         <div className="mb-1 flex items-center gap-2">
           <ToolBadge tool={session.tool} />
+          {session.kind && (
+            <Badge
+              variant="outline"
+              className={cn("text-[10px]", kindClassName(session.kind))}
+            >
+              {kindLabel(session.kind)}
+            </Badge>
+          )}
+          {session.nick && (
+            <span className="truncate text-xs font-medium text-foreground">
+              {session.nick}
+            </span>
+          )}
           <span className="truncate font-mono text-xs text-muted-foreground">
             {shortId}
           </span>
         </div>
+        {session.first_prompt_preview && (
+          <p className="mb-1 truncate text-sm text-foreground/90">
+            {session.first_prompt_preview}
+          </p>
+        )}
         <div className="flex items-center gap-3 text-xs text-muted-foreground">
           <span className="truncate">{repoLabel}</span>
           {lastEventAt && (
@@ -198,14 +219,8 @@ function SessionRow({ session }: { session: TelemetrySessionListRow }) {
 }
 
 function ToolBadge({ tool }: { tool: TelemetryTool }) {
-  // Colour-code so the eye picks the tool out faster than reading text.
-  // Both colours are pulled from the existing palette so dark mode behaves.
-  const className =
-    tool === "claude"
-      ? "border-primary/30 bg-primary/10 text-primary"
-      : "border-surface-info-border bg-surface-info text-surface-info-foreground";
   return (
-    <Badge variant="outline" className={cn("text-xs capitalize", className)}>
+    <Badge variant="outline" className={cn("text-xs capitalize", toolBadgeClass(tool))}>
       {tool}
     </Badge>
   );
@@ -266,7 +281,7 @@ function EmptyState({
                 code-telemetry
               </code>{" "}
               daemon on your laptop and Neura will start showing your Claude
-              Code and Codex sessions here in real time.
+              Code, Codex, and Grok sessions here in real time.
             </p>
             <a
               href={INSTALL_DOC_URL}

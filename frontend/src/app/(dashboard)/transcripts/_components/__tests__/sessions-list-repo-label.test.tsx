@@ -50,6 +50,12 @@ vi.mock("next/link", () => ({
   ),
 }));
 
+vi.mock("@/components/ui/scroll-area", () => ({
+  ScrollArea: ({ children, className }: { children: React.ReactNode; className?: string }) => (
+    <div className={className}>{children}</div>
+  ),
+}));
+
 import { SessionsList } from "../sessions-list";
 
 // ---------- Helpers ----------
@@ -220,5 +226,42 @@ describe("formatRepoOrCwd (via SessionsList row)", () => {
       branch: "main",
     });
     expect(label).toBe("/home/dev/scratch");
+  });
+
+  it("exposes a Grok filter pill", async () => {
+    mockSessionsResult = {
+      data: { sessions: [makeSession({})], next_cursor: null },
+      error: undefined,
+      isLoading: false,
+    };
+    await mount(<SessionsList />);
+    expect(
+      container.querySelector("[data-testid='transcripts-filter-grok']"),
+    ).toBeTruthy();
+  });
+
+  it("links child sessions to the agent page and shows kind plus prompt", async () => {
+    mockSessionsResult = {
+      data: {
+        sessions: [
+          makeSession({
+            id: "child-1",
+            kind: "spawned_subagent",
+            nick: "explore",
+            parent_external_id: "ext-root",
+            first_prompt_preview: "Read the parser.",
+          }),
+        ],
+        next_cursor: null,
+      },
+      error: undefined,
+      isLoading: false,
+    };
+    await mount(<SessionsList />);
+    const row = container.querySelector("[data-testid='transcripts-session-row']");
+    expect(row?.getAttribute("href")).toBe("/transcripts/agents/child-1");
+    expect(container.textContent).toContain("subagent");
+    expect(container.textContent).toContain("explore");
+    expect(container.textContent).toContain("Read the parser.");
   });
 });

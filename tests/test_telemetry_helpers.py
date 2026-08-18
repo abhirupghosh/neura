@@ -10,9 +10,16 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from neura.db.repositories.telemetry_repo import (
+    _TOOL_CLASS_NAMES,
+    _TOOL_NAME_SQL,
+    TelemetrySessionRepository,
+    _is_undefined_table,
     _payload_for_jsonb,
     _sanitize_for_jsonb,
+    _tool_class_clause,
 )
 
 
@@ -168,3 +175,92 @@ class TestSanitizeForJSONBDataShape:
         twice = _sanitize_for_jsonb(once)
         assert once == payload
         assert twice == payload
+
+
+class _MissingRelationError(Exception):
+    sqlstate = "42P01"
+
+
+class _StubPool:
+    dialect = "postgresql"
+
+    def __init__(
+        self,
+        *,
+        rows: list[dict] | None = None,
+        error: BaseException | None = None,
+    ) -> None:
+        self.rows = rows or []
+        self.error = error
+        self.queries: list[tuple[str, tuple]] = []
+
+    async def execute(self, query: str, args: tuple = ()) -> list[dict]:
+        self.queries.append((query, args))
+        if self.error is not None:
+            raise self.error
+        return self.rows
+
+
+class TestListFileHotspots:
+    def test_undefined_table_sqlstate(self) -> None:
+        class UndefinedTableError(Exception):
+            pass
+
+        assert _is_undefined_table(_MissingRelationError()) is True
+        assert _is_undefined_table(UndefinedTableError()) is True
+        assert _is_undefined_table(RuntimeError("timescale timeout")) is False
+
+    async def test_empty_when_migration_009_missing(self) -> None:
+        pool = _StubPool(error=_MissingRelationError())
+        repo = TelemetrySessionRepository(pool)  # type: ignore[arg-type]
+
+        rows = await repo.list_file_hotspots(session_id="s1", user_id="user-1", limit=12)
+
+        assert rows == []
+        assert pool.queries[0][1] == ("s1", "user-1", 12)
+        assert "user_id = %s" in pool.queries[0][0]
+
+    async def test_reraises_non_missing_table_failure(self) -> None:
+        pool = _StubPool(error=RuntimeError("timescale timeout"))
+        repo = TelemetrySessionRepository(pool)  # type: ignore[arg-type]
+
+        with pytest.raises(RuntimeError, match="timescale timeout"):
+            await repo.list_file_hotspots(session_id="s1", user_id="user-1")
+
+    async def test_filters_by_session_and_user(self) -> None:
+        pool = _StubPool(
+            rows=[
+                {
+                    "path_rel": "src/neura/main.py",
+                    "access": "edit",
+                    "n": 2,
+                    "last_at": None,
+                    "lines_added": 1,
+                    "lines_removed": 0,
+                }
+            ]
+        )
+        repo = TelemetrySessionRepository(pool)  # type: ignore[arg-type]
+
+        rows = await repo.list_file_hotspots(session_id="s1", user_id="user-1", limit=8)
+
+        assert len(rows) == 1
+        assert rows[0]["path_rel"] == "src/neura/main.py"
+        query, args = pool.queries[0]
+        assert "WHERE session_id = %s AND user_id = %s" in query
+        assert args == ("s1", "user-1", 8)
+
+
+class TestToolClassSql:
+    def test_reads_grok_tool_calls_and_ui_file_names(self) -> None:
+        assert "payload#>>'{tool_calls,0,name}'" in _TOOL_NAME_SQL
+        assert "read_file" in _TOOL_CLASS_NAMES["file_read"]
+        assert "str_replace" in _TOOL_CLASS_NAMES["file_edit"]
+
+        read_sql, read_args = _tool_class_clause("file_read")
+        assert "payload#>>'{tool_calls,0,name}'" in read_sql
+        assert "read_file" in read_args
+
+        edit_sql, edit_args = _tool_class_clause("file_edit")
+        assert "payload#>>'{tool_calls,0,name}'" in edit_sql
+        assert "str_replace" in edit_args

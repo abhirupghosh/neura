@@ -818,6 +818,66 @@ class TestEventBatchInsert:
         assert [row["idempotency_key"] for row in plan_rows] == ["k1"]
         assert [row["idempotency_key"] for row in subagent_rows] == ["k2"]
 
+    async def test_list_for_session_filters_grok_tool_calls_by_class(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="grok", external_session_id="s1")
+        sid = str(session["id"])
+        await events_repo.insert_batch(
+            [
+                _ev(
+                    sid,
+                    "k0",
+                    type="tool_call",
+                    payload={
+                        "type": "assistant",
+                        "tool_calls": [
+                            {
+                                "name": "read_file",
+                                "arguments": {"target_file": "src/neura/main.py"},
+                            }
+                        ],
+                    },
+                ),
+                _ev(
+                    sid,
+                    "k1",
+                    type="tool_call",
+                    payload={
+                        "type": "assistant",
+                        "tool_calls": [
+                            {
+                                "name": "str_replace",
+                                "arguments": {"target_file": "src/neura/main.py"},
+                            }
+                        ],
+                    },
+                ),
+                _ev(
+                    sid,
+                    "k2",
+                    type="user_message",
+                    payload={"content": "please inspect this"},
+                ),
+            ]
+        )
+
+        unfiltered = await events_repo.list_for_session(session_id=sid)
+        reads = await events_repo.list_for_session(session_id=sid, tool_class="file_read")
+        edits = await events_repo.list_for_session(session_id=sid, tool_class="file_edit")
+
+        assert [row["idempotency_key"] for row in unfiltered] == ["k0", "k1", "k2"]
+        assert [row["idempotency_key"] for row in reads] == ["k0"]
+        assert [row["idempotency_key"] for row in edits] == ["k1"]
+
 
 class TestEventListPagination:
     async def test_after_seq_skips_already_seen(

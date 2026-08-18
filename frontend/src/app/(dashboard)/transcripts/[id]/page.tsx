@@ -34,6 +34,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
+  matchFetchedTelemetryEvent,
   useTelemetryEventPayload,
   useTelemetryEvents,
   useTelemetrySession,
@@ -47,11 +48,17 @@ import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
 import { GanttChart, type GanttEventInput } from "../_components/charts/gantt";
+import { EventInspector, SessionNetworkChrome } from "../_components/session-chrome";
 
 export default function TranscriptDetailPage() {
   const params = useParams<{ id: string }>();
   const sessionId = params?.id;
+  // App Router reuses this client page across family/agent links. Key the
+  // body so pagination, filters, and EventInspector cannot leak across ids.
+  return <TranscriptDetailBody key={sessionId ?? ""} sessionId={sessionId} />;
+}
 
+function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) {
   // Pull the session row from the list endpoint and pluck the match.
   // Use the exact lookup route so deep sessions are not missed when
   // they are outside the first list page.
@@ -60,6 +67,7 @@ export default function TranscriptDetailPage() {
 
   const [pages, setPages] = useState<EventListResponse[]>([]);
   const [afterSeq, setAfterSeq] = useState<number | undefined>(undefined);
+  const [selectedEvent, setSelectedEvent] = useState<TelemetryEvent | null>(null);
   const [toolClassFilter, setToolClassFilter] = useState<TelemetryToolClass | "all">(
     "all",
   );
@@ -112,7 +120,7 @@ export default function TranscriptDetailPage() {
         Back to transcripts
       </Link>
 
-      <SessionHeader session={session} sessionId={sessionId ?? ""} />
+      <SessionNetworkChrome session={session} sessionId={sessionId ?? ""} />
 
       <SessionGantt events={events} loading={isLoading && events.length === 0} />
 
@@ -123,110 +131,46 @@ export default function TranscriptDetailPage() {
         onChange={handleToolClassFilterChange}
       />
 
-      <ScrollArea className="flex-1">
-        {error ? (
-          <div className="py-12 text-center text-sm text-destructive">
-            {error.message}
-          </div>
-        ) : isLoading && events.length === 0 ? (
-          <div className="py-12 text-center text-sm text-muted-foreground">
-            Loading events…
-          </div>
-        ) : events.length === 0 ? (
-          <div className="py-12 text-center text-sm text-muted-foreground">
-            No events recorded yet.
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {events.map((e) => (
-              <EventRow
-                key={e.id}
-                event={e}
-                tool={session?.tool ?? inferTool(e)}
-              />
-            ))}
-            {nextAfterSeq !== null && (
-              <div className="flex justify-center pt-3">
-                <Button variant="outline" onClick={handleLoadMore}>
-                  Load more
-                </Button>
-              </div>
-            )}
-          </div>
-        )}
-      </ScrollArea>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Header
-// ---------------------------------------------------------------------------
-
-function SessionHeader({
-  session,
-  sessionId,
-}: {
-  session: TelemetrySession | null;
-  sessionId: string;
-}) {
-  const startedAt = session?.started_at ? new Date(session.started_at) : null;
-  const lastEventAt = session?.last_event_at
-    ? new Date(session.last_event_at)
-    : null;
-
-  const repoLabel = session ? formatRepoOrCwd(session) : null;
-
-  return (
-    <div className="rounded-lg border p-4">
-      <div className="mb-2 flex items-center gap-2">
-        {session && (
-          <Badge
-            variant="outline"
-            className={cn(
-              "text-xs capitalize",
-              session.tool === "claude"
-                ? "border-primary/30 bg-primary/10 text-primary"
-                : "border-surface-info-border bg-surface-info text-surface-info-foreground",
-            )}
-          >
-            {session.tool}
-          </Badge>
-        )}
-        <span className="font-mono text-xs text-muted-foreground">
-          {(session?.external_session_id ?? sessionId).slice(0, 24)}
-        </span>
-      </div>
-      <div className="grid grid-cols-1 gap-2 text-xs text-muted-foreground sm:grid-cols-2">
-        {repoLabel && (
-          <div>
-            <span className="font-medium text-foreground">Context:</span>{" "}
-            <span className="break-all">{repoLabel}</span>
-          </div>
-        )}
-        {startedAt && (
-          <div>
-            <span className="font-medium text-foreground">Started:</span>{" "}
-            <span title={startedAt.toLocaleString()}>
-              {formatRelative(startedAt)}
-            </span>
-          </div>
-        )}
-        {lastEventAt && (
-          <div>
-            <span className="font-medium text-foreground">Last event:</span>{" "}
-            <span title={lastEventAt.toLocaleString()}>
-              {formatRelative(lastEventAt)}
-            </span>
-          </div>
-        )}
-        {session?.base_commit && (
-          <div>
-            <span className="font-medium text-foreground">Base commit:</span>{" "}
-            <span className="font-mono">
-              {session.base_commit.slice(0, 8)}
-            </span>
-          </div>
+      <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
+        <ScrollArea className="flex-1">
+          {error ? (
+            <div className="py-12 text-center text-sm text-destructive">
+              {error.message}
+            </div>
+          ) : isLoading && events.length === 0 ? (
+            <div className="py-12 text-center text-sm text-muted-foreground">
+              Loading events…
+            </div>
+          ) : events.length === 0 ? (
+            <div className="py-12 text-center text-sm text-muted-foreground">
+              No events recorded yet.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {events.map((e) => (
+                <EventRow
+                  key={e.id}
+                  event={e}
+                  tool={session?.tool ?? inferTool(e)}
+                  selected={selectedEvent?.id === e.id}
+                  onSelect={() => setSelectedEvent(e)}
+                />
+              ))}
+              {nextAfterSeq !== null && (
+                <div className="flex justify-center pt-3">
+                  <Button variant="outline" onClick={handleLoadMore}>
+                    Load more
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        </ScrollArea>
+        {selectedEvent && selectedEvent.session_id === sessionId && (
+          <EventInspector
+            event={selectedEvent}
+            onClose={() => setSelectedEvent(null)}
+          />
         )}
       </div>
     </div>
@@ -333,13 +277,32 @@ const EVENT_TYPE_LABEL: Record<string, string> = {
 function EventRow({
   event,
   tool,
+  selected,
+  onSelect,
 }: {
   event: TelemetryEvent;
   tool: TelemetryTool | "unknown";
+  selected?: boolean;
+  onSelect?: () => void;
 }) {
   const occurredAt = new Date(event.occurred_at);
   return (
-    <div className="rounded-lg border p-3" data-testid="transcripts-event-row">
+    <div
+      className={cn(
+        "cursor-pointer rounded-lg border p-3",
+        selected && "border-foreground/40 ring-1 ring-foreground/20",
+      )}
+      data-testid="transcripts-event-row"
+      role="button"
+      tabIndex={0}
+      onClick={onSelect}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect?.();
+        }
+      }}
+    >
       <div className="mb-2 flex items-center gap-2 text-xs">
         <Badge variant="secondary" className="text-[10px]">
           {EVENT_TYPE_LABEL[event.type] ?? event.type}
@@ -352,7 +315,7 @@ function EventRow({
           {formatRelative(occurredAt)}
         </span>
       </div>
-      <EventBody event={event} tool={tool} />
+      <EventBody event={event} tool={tool} onInspect={onSelect} />
     </div>
   );
 }
@@ -365,9 +328,11 @@ function EventRow({
 function EventBody({
   event,
   tool,
+  onInspect,
 }: {
   event: TelemetryEvent;
   tool: TelemetryTool | "unknown";
+  onInspect?: () => void;
 }) {
   const { type, payload } = event;
 
@@ -433,7 +398,7 @@ function EventBody({
     case "tool_result": {
       const text = extractToolResult(payload, tool);
       if (text) {
-        return <TruncatedOutput text={text} />;
+        return <TruncatedOutput text={text} onInspect={onInspect} />;
       }
       return <RawDetails event={event} />;
     }
@@ -654,16 +619,27 @@ function classifyToolName(name: string | null): ToolClassInfo {
     raw === "Bash" ||
     lower === "bash" ||
     lower === "exec_command" ||
+    lower === "exec" ||
+    lower === "run_terminal_command" ||
     lower === "write_stdin" ||
     lower === "send_input"
   ) {
     return TOOL_CLASSES.shell;
   }
-  if (lower === "read" || lower === "view_image") return TOOL_CLASSES.file_read;
-  if (lower === "edit" || lower === "multiedit" || lower === "apply_patch") {
+  if (lower === "read" || lower === "read_file" || lower === "view_image") {
+    return TOOL_CLASSES.file_read;
+  }
+  if (
+    lower === "edit" ||
+    lower === "multiedit" ||
+    lower === "apply_patch" ||
+    lower === "str_replace" ||
+    lower === "search_replace" ||
+    lower === "insert"
+  ) {
     return TOOL_CLASSES.file_edit;
   }
-  if (lower === "write") return TOOL_CLASSES.file_write;
+  if (lower === "write" || lower === "create_file") return TOOL_CLASSES.file_write;
   if (
     lower === "grep" ||
     lower === "glob" ||
@@ -759,7 +735,7 @@ function summarizeToolInput(input: unknown, key: ToolClassKey): string | null {
     return readString(record, "command", "cmd", "chars");
   }
   if (key === "file_read" || key === "file_edit" || key === "file_write") {
-    const path = readString(record, "file_path", "path", "filename");
+    const path = readString(record, "file_path", "path", "filename", "target_file", "file");
     const oldString = readString(record, "old_string");
     const newString = readString(record, "new_string", "content");
     if (path && oldString && newString) {
@@ -819,6 +795,7 @@ function inferTool(event: TelemetryEvent): TelemetryTool | "unknown" {
   if (typeof p.sessionId === "string" || typeof p.uuid === "string") {
     return "claude";
   }
+  if (p.git_remotes || p.hunkId || p.tool_calls) return "grok";
   if (p.payload && typeof p.payload === "object") return "codex";
   return "unknown";
 }
@@ -872,6 +849,19 @@ function extractMessageText(
       if (typeof i.content === "string") return i.content;
     }
   }
+  if (tool === "grok" || tool === "unknown") {
+    const content = payload.content;
+    if (typeof content === "string") return content;
+    if (Array.isArray(content)) {
+      const texts = content
+        .filter((block): block is { type?: string; text?: string } =>
+          Boolean(block && typeof block === "object"),
+        )
+        .map((block) => block.text)
+        .filter((text): text is string => typeof text === "string");
+      if (texts.length) return texts.join("\n\n");
+    }
+  }
   return null;
 }
 
@@ -881,7 +871,7 @@ function extractToolCall(
 ): { name: string | null; input: unknown } {
   if (isSummaryPayload(payload)) {
     return {
-      name: readString(payload, "name", "tool", "tool_name", "type"),
+      name: readString(payload, "name", "tool", "tool_name"),
       input: payload.input_summary,
     };
   }
@@ -925,6 +915,22 @@ function extractToolCall(
       return { name, input };
     }
   }
+  if (tool === "grok" || tool === "unknown") {
+    const calls = payload.tool_calls;
+    if (Array.isArray(calls) && calls[0] && typeof calls[0] === "object") {
+      const call = calls[0] as Record<string, unknown>;
+      return {
+        name: typeof call.name === "string" ? call.name : null,
+        input: normalizeToolInput(call.arguments ?? call.input),
+      };
+    }
+    if (typeof payload.tool_name === "string") {
+      return {
+        name: payload.tool_name,
+        input: normalizeToolInput(payload.arguments ?? payload.input),
+      };
+    }
+  }
   return { name: null, input: undefined };
 }
 
@@ -947,6 +953,10 @@ function extractToolResult(
         ].join("");
       }
     }
+  }
+  if (tool === "grok" || tool === "unknown") {
+    const grokOut = readString(payload, "output", "content", "result", "text");
+    if (grokOut) return grokOut;
   }
   if (tool === "claude" || tool === "unknown") {
     // Claude ships tool_result as a user_message; the type was assigned at
@@ -1001,6 +1011,9 @@ function extractMetaLabel(
       if (typeof t === "string") return t;
     }
   }
+  if (tool === "grok" || tool === "unknown") {
+    return readString(payload, "name", "tool_name", "subtype", "type");
+  }
   return null;
 }
 
@@ -1012,25 +1025,33 @@ function isSummaryPayload(payload: Record<string, unknown>): boolean {
 // Small reusable bits
 // ---------------------------------------------------------------------------
 
-const MAX_OUTPUT_LINES = 10;
+const MAX_OUTPUT_LINES = 6;
 
-function TruncatedOutput({ text }: { text: string }) {
-  const [expanded, setExpanded] = useState(false);
+function TruncatedOutput({
+  text,
+  onInspect,
+}: {
+  text: string;
+  onInspect?: () => void;
+}) {
   const lines = text.split("\n");
-  const overflows = lines.length > MAX_OUTPUT_LINES;
-  const visible = expanded || !overflows ? text : lines.slice(0, MAX_OUTPUT_LINES).join("\n");
+  const overflows = lines.length > MAX_OUTPUT_LINES || text.length > 400;
+  const visible = overflows ? lines.slice(0, MAX_OUTPUT_LINES).join("\n") : text;
   return (
     <div className="space-y-1">
-      <pre className="overflow-x-auto rounded-md bg-muted px-2 py-1 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words">
+      <pre className="max-h-32 overflow-hidden rounded-md bg-muted px-2 py-1 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words">
         {visible}
       </pre>
       {overflows && (
         <button
           type="button"
-          onClick={() => setExpanded((v) => !v)}
+          onClick={(e) => {
+            e.stopPropagation();
+            onInspect?.();
+          }}
           className="text-xs text-muted-foreground hover:text-foreground"
         >
-          {expanded ? "Show less" : `Show ${lines.length - MAX_OUTPUT_LINES} more lines`}
+          Inspect {lines.length} lines in sidebar
         </button>
       )}
     </div>
@@ -1050,14 +1071,21 @@ function CollapsibleJson({
 }) {
   const [open, setOpen] = useState(false);
   const shouldFetchFull = open && event?.payload_mode === "summary";
-  const { data, isLoading } = useTelemetryEventPayload(
+  const { data, error, isLoading } = useTelemetryEventPayload(
     event?.session_id,
     event?.seq,
     shouldFetchFull,
   );
-  const fullPayload = data?.events[0]?.payload;
+  const matched = event ? matchFetchedTelemetryEvent(data, event) : undefined;
+  const mismatched = Boolean(data?.events[0] && !matched);
+  const fullPayload = matched?.payload;
   const displayValue =
     fullPayload && resolveFullValue ? resolveFullValue(fullPayload) : (fullPayload ?? value);
+  const payloadError = error
+    ? error.message || "Failed to load full payload."
+    : mismatched
+      ? "Full payload did not match this event."
+      : null;
 
   return (
     <details
@@ -1068,9 +1096,15 @@ function CollapsibleJson({
         <ChevronDown className="size-3 transition-transform group-open:rotate-180" />
         {label}
       </summary>
-      <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words font-mono">
-        {isLoading ? "Loading full payload..." : prettyJson(displayValue)}
-      </pre>
+      {payloadError ? (
+        <div className="mt-1 text-destructive" data-testid="event-payload-error">
+          {payloadError}
+        </div>
+      ) : (
+        <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words font-mono">
+          {isLoading ? "Loading full payload..." : prettyJson(displayValue)}
+        </pre>
+      )}
     </details>
   );
 }
@@ -1078,12 +1112,19 @@ function CollapsibleJson({
 function RawDetails({ event }: { event: TelemetryEvent }) {
   const [open, setOpen] = useState(false);
   const shouldFetchFull = open && event.payload_mode === "summary";
-  const { data, isLoading } = useTelemetryEventPayload(
+  const { data, error, isLoading } = useTelemetryEventPayload(
     event.session_id,
     event.seq,
     shouldFetchFull,
   );
-  const payload = data?.events[0]?.payload ?? event.payload;
+  const matched = matchFetchedTelemetryEvent(data, event);
+  const mismatched = Boolean(data?.events[0] && !matched);
+  const payload = matched?.payload ?? event.payload;
+  const payloadError = error
+    ? error.message || "Failed to load full payload."
+    : mismatched
+      ? "Full payload did not match this event."
+      : null;
 
   return (
     <details
@@ -1094,9 +1135,15 @@ function RawDetails({ event }: { event: TelemetryEvent }) {
         <ChevronDown className="size-3 transition-transform group-open:rotate-180" />
         Raw payload
       </summary>
-      <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words font-mono">
-        {isLoading ? "Loading full payload..." : prettyJson(payload)}
-      </pre>
+      {payloadError ? (
+        <div className="mt-1 text-destructive" data-testid="event-payload-error">
+          {payloadError}
+        </div>
+      ) : (
+        <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words font-mono">
+          {isLoading ? "Loading full payload..." : prettyJson(payload)}
+        </pre>
+      )}
     </details>
   );
 }
@@ -1118,17 +1165,6 @@ function NotFoundState() {
       </Link>
     </div>
   );
-}
-
-function formatRepoOrCwd(s: TelemetrySession): string {
-  if (s.repo_owner && s.repo_name) {
-    const base = `${s.repo_owner}/${s.repo_name}`;
-    return s.branch ? `${base}#${s.branch}` : base;
-  }
-  if (s.cwd) {
-    return s.cwd.length > 80 ? "…" + s.cwd.slice(s.cwd.length - 79) : s.cwd;
-  }
-  return "(no repo context)";
 }
 
 function truncateInline(s: string, max = 120): string {

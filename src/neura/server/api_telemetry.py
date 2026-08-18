@@ -19,6 +19,11 @@ per-user token minted at ``/api/me/api-tokens``; the bearer *is* the identity):
   ``{accepted, deduped, sessions: {external→internal}}``.
 * ``GET /api/telemetry/sessions`` — Paginated list of the authenticated
   user's sessions, newest activity first.
+* ``GET /api/telemetry/sessions/{session_id}`` — One session row.
+* ``GET /api/telemetry/sessions/{session_id}/tree`` — Ancestor chain plus
+  one-level children (subagents and workflow runs).
+* ``GET /api/telemetry/sessions/{session_id}/files`` — Ranked file-access
+  hotspots for the session.
 * ``GET /api/telemetry/sessions/{session_id}/events`` — Paginated event
   stream for one session in ``seq ASC`` order.
 
@@ -220,6 +225,10 @@ class SessionSummaryRow(BaseModel):
     repo_owner: str | None
     repo_name: str | None
     branch: str | None
+    kind: str | None = None
+    nick: str | None = None
+    parent_external_id: str | None = None
+    first_prompt_preview: str | None = None
 
 
 class SessionListResponse(BaseModel):
@@ -241,6 +250,31 @@ class EventRow(BaseModel):
 class EventListResponse(BaseModel):
     events: list[EventRow]
     next_after_seq: int | None
+
+
+class SessionTreeNode(BaseModel):
+    session: SessionRow
+    rel: str | None = None
+    via: str | None = None
+
+
+class SessionTreeResponse(BaseModel):
+    session: SessionRow
+    ancestors: list[SessionTreeNode]
+    children: list[SessionTreeNode]
+
+
+class FileHotspotRow(BaseModel):
+    path_rel: str
+    access: str
+    n: int
+    last_at: datetime | None = None
+    lines_added: int = 0
+    lines_removed: int = 0
+
+
+class FileHotspotResponse(BaseModel):
+    files: list[FileHotspotRow]
 
 
 class RepoSummary(BaseModel):
@@ -642,6 +676,10 @@ def _row_to_session_summary(row: dict[str, Any]) -> SessionSummaryRow:
         repo_owner=row.get("repo_owner"),
         repo_name=row.get("repo_name"),
         branch=row.get("branch"),
+        kind=row.get("kind"),
+        nick=row.get("nick"),
+        parent_external_id=row.get("parent_external_id"),
+        first_prompt_preview=row.get("first_prompt_preview"),
     )
 
 
@@ -721,10 +759,29 @@ def _summarize_content_blocks(blocks: Any) -> str | None:
 
 def _summarize_tool_input(value: Any) -> str | None:
     if isinstance(value, str):
+        trimmed = value.strip()
+        if trimmed.startswith("{") or trimmed.startswith("["):
+            try:
+                decoded = json.loads(trimmed)
+            except json.JSONDecodeError:
+                decoded = None
+            else:
+                if isinstance(decoded, (dict, list)):
+                    return _summarize_tool_input(decoded)
         return _summary_string(value)
     if isinstance(value, dict):
         parts: list[str] = []
-        for key in ("cmd", "command", "path", "file_path", "pattern", "query", "q", "url"):
+        for key in (
+            "cmd",
+            "command",
+            "path",
+            "file_path",
+            "target_file",
+            "pattern",
+            "query",
+            "q",
+            "url",
+        ):
             text = _summary_string(value.get(key))
             if text:
                 parts.append(f"{key}={text}")
@@ -774,6 +831,18 @@ def _summarize_event_payload(event_type: str, payload: dict[str, Any]) -> dict[s
                 tool_name = _summary_string(record.get("name")) or tool_name
                 tool_input = record.get("input")
                 break
+    calls = payload.get("tool_calls")
+    if isinstance(calls, list):
+        for call in calls:
+            record = _summary_record(call)
+            if not record:
+                continue
+            tool_name = _summary_string(record.get("name")) or tool_name
+            if record.get("arguments") is not None:
+                tool_input = record.get("arguments")
+            elif record.get("input") is not None:
+                tool_input = record.get("input")
+            break
     if tool_name:
         summary["name"] = tool_name
     input_summary = _summarize_tool_input(tool_input)
@@ -1227,6 +1296,93 @@ async def get_session(
     if not session_row:
         raise HTTPException(404, "Session not found")
     return _row_to_session(session_row)
+
+
+@telemetry_read_router.get(
+    "/sessions/{session_id}/tree",
+    response_model=SessionTreeResponse,
+    summary="Ancestor chain and children for one session.",
+)
+async def get_session_tree(
+    request: Request,
+    session_id: str,
+) -> SessionTreeResponse:
+    user_id = _user_id(request)
+    sessions_repo = _sessions_repo(request)
+    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
+    if not session_row:
+        raise HTTPException(404, "Session not found")
+
+    ancestors: list[SessionTreeNode] = []
+    seen: set[str] = {str(session_row["id"])}
+    current = session_row
+    for _ in range(8):
+        parent_ext = current.get("parent_external_id")
+        if not parent_ext:
+            break
+        parent = await sessions_repo.get_by_external(
+            user_id=user_id,
+            tool=current["tool"],
+            external_session_id=parent_ext,
+        )
+        if not parent or str(parent["id"]) in seen:
+            break
+        seen.add(str(parent["id"]))
+        ancestors.append(SessionTreeNode(session=_row_to_session(parent)))
+        current = parent
+    ancestors.reverse()
+
+    children_rows = await sessions_repo.list_children(
+        user_id=user_id,
+        tool=session_row["tool"],
+        parent_external_id=session_row["external_session_id"],
+    )
+    children = [
+        SessionTreeNode(
+            session=_row_to_session(row),
+            rel=row.get("kind"),
+        )
+        for row in children_rows
+        if str(row["id"]) not in seen
+    ]
+    return SessionTreeResponse(
+        session=_row_to_session(session_row),
+        ancestors=ancestors,
+        children=children,
+    )
+
+
+@telemetry_read_router.get(
+    "/sessions/{session_id}/files",
+    response_model=FileHotspotResponse,
+    summary="Most-touched files in one session.",
+)
+async def list_session_files(
+    request: Request,
+    session_id: str,
+    limit: int = Query(default=24, ge=1, le=100),
+) -> FileHotspotResponse:
+    user_id = _user_id(request)
+    sessions_repo = _sessions_repo(request)
+    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
+    if not session_row:
+        raise HTTPException(404, "Session not found")
+    rows = await sessions_repo.list_file_hotspots(
+        session_id=session_id, user_id=user_id, limit=limit
+    )
+    return FileHotspotResponse(
+        files=[
+            FileHotspotRow(
+                path_rel=row["path_rel"],
+                access=row["access"],
+                n=int(row["n"]),
+                last_at=row.get("last_at"),
+                lines_added=int(row.get("lines_added") or 0),
+                lines_removed=int(row.get("lines_removed") or 0),
+            )
+            for row in rows
+        ]
+    )
 
 
 @telemetry_read_router.get(
