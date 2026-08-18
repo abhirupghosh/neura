@@ -57,6 +57,7 @@ def taxonomy() -> dict[tuple[str, str], TaxonomyEntry]:
         ("codex", "exec_command"): TaxonomyEntry("shell", "shell"),
         ("codex", "spawn_agent"): TaxonomyEntry("subagent_spawn", "agent"),
         ("codex", "view_image"): TaxonomyEntry("file_read", "filesystem"),
+        ("grok", "read_file"): TaxonomyEntry("file_read", "filesystem"),
     }
 
 
@@ -997,6 +998,29 @@ class TestNewEventClasses:
         assert fact.source_event_id == _EVENT_UUID
         assert fact.gen_ai_system == "openai"
         assert fact.gen_ai_operation_name == "chat"
+
+
+class TestGrok:
+    def test_read_file_tool_call_lifts_target_file(self, taxonomy):
+        fact = _derive(
+            event_type="assistant_message",
+            provider="grok",
+            payload={
+                "type": "assistant",
+                "tool_calls": [
+                    {
+                        "name": "read_file",
+                        "arguments": (
+                            '{"target_file":"/home/abhirup/code/neura/src/foo.py"}'
+                        ),
+                    }
+                ],
+            },
+            taxonomy=taxonomy,
+        )
+        assert fact.tool_name_raw == "read_file"
+        assert fact.tool_name_canonical == "file_read"
+        assert fact.file_path == "/home/abhirup/code/neura/src/foo.py"
 
 
 class TestUnknownProvider:

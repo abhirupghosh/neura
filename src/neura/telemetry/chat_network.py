@@ -82,14 +82,20 @@ def atomic_id_from_payload(payload: dict[str, Any], submitted: str | None = None
     """Resolve the atomic chat id from a raw event payload."""
     inner = inner_payload(payload)
     meta = payload.get("session_meta") if isinstance(payload.get("session_meta"), dict) else {}
+    info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
     return prefer_atomic_session_id(
         submitted,
         inner.get("id"),
         payload.get("id"),
         payload.get("agentId"),
         payload.get("agent_id"),
+        payload.get("child_session_id"),
+        payload.get("subagent_id"),
+        payload.get("runId"),
+        payload.get("run_id"),
         inner.get("agentId"),
         meta.get("id"),
+        info.get("id"),
         # Family keys last — only if nothing atomic exists.
         payload.get("sessionId"),
         payload.get("session_id"),
@@ -108,7 +114,11 @@ def family_id_from_payload(payload: dict[str, Any], atomic_id: str | None) -> st
         inner.get("sessionId"),
         inner.get("session_id"),
         inner.get("parent_session_id"),
+        payload.get("parent_session_id"),
+        payload.get("teamName"),
     )
+    if isinstance(fam, str) and fam.startswith("session-"):
+        fam = fam.removeprefix("session-")
     return fam or atomic_id
 
 
@@ -129,6 +139,8 @@ def parent_id_from_payload(
         return found, "session_meta.parent_thread_id"
     if found := _ok(inner.get("forked_from_id") or payload.get("forked_from_id")):
         return found, "session_meta.forked_from_id"
+    if found := _ok(payload.get("parentAgentId") or inner.get("parentAgentId")):
+        return found, "claude.meta.parentAgentId"
     if found := _ok(inner.get("parent_session_id") or payload.get("parent_session_id")):
         return found, "parent_session_id"
     if payload.get("isSidechain") and (found := _ok(payload.get("sessionId"))):
@@ -159,11 +171,31 @@ def session_kind_from_payload(payload: dict[str, Any]) -> SessionKind:
     thread_source = inner.get("thread_source") or payload.get("thread_source")
     if payload.get("kind") in ("human_root", "spawned_subagent", "workflow_run", "workflow_agent"):
         return payload["kind"]  # type: ignore[return-value]
+    session_kind = payload.get("session_kind") or inner.get("session_kind")
+    if session_kind == "subagent":
+        return "spawned_subagent"
     if inner.get("workflow_id") or payload.get("workflow_id"):
         return "workflow_agent"
+    run_id = payload.get("runId") or payload.get("run_id") or inner.get("run_id")
+    if payload.get("workflowProgress") is not None or (
+        isinstance(run_id, str) and run_id.startswith("wf_")
+    ):
+        return "workflow_run"
+    state = payload.get("state") if isinstance(payload.get("state"), dict) else {}
+    state_run = state.get("run_id")
+    if isinstance(state_run, str) and state_run.startswith("wf_"):
+        return "workflow_run"
     if str(payload.get("id") or inner.get("id") or "").startswith("wf_"):
         return "workflow_run"
-    if thread_source == "subagent" or payload.get("isSidechain") or payload.get("agentId"):
+    if (
+        thread_source == "subagent"
+        or payload.get("isSidechain")
+        or payload.get("agentId")
+        or payload.get("parentAgentId")
+        or payload.get("agentType")
+        or payload.get("parent_session_id")
+        or payload.get("child_session_id")
+    ):
         return "spawned_subagent"
     return "human_root"
 
@@ -189,13 +221,24 @@ def extract_cwd_git(payload: dict[str, Any]) -> dict[str, str | None]:
     if not repo_url and isinstance(remotes, list) and remotes:
         first = remotes[0]
         repo_url = _first_str(first if not isinstance(first, dict) else first.get("url"))
+    git_root = _first_str(
+        payload.get("git_root_dir"),
+        inner.get("git_root_dir"),
+        payload.get("git_root"),
+    )
+    cwd = cwd or git_root
     owner, name = parse_github_repo_url(repo_url)
+    mcp_repo = _first_str(inner.get("repo"), payload.get("repo"))
+    if not owner and mcp_repo and "/" in mcp_repo:
+        owner, name = parse_github_repo_url(mcp_repo)
     return {
         "cwd": cwd,
         "branch": branch,
         "repo_owner": owner,
         "repo_name": name,
         "repo_url": repo_url,
+        "git_root": git_root,
+        "repo_source": ("git_remote" if repo_url else ("mcp" if mcp_repo else None)),
     }
 
 
@@ -327,6 +370,10 @@ def nick_from_payload(payload: dict[str, Any]) -> str | None:
     return _first_str(
         inner.get("agent_nickname"),
         payload.get("agent_nickname"),
+        payload.get("description"),
+        payload.get("name"),
+        payload.get("workflowName"),
+        payload.get("agentType"),
         payload.get("agentId"),
         inner.get("agent_id"),
         payload.get("subagent_type"),
@@ -369,6 +416,8 @@ def session_identity_from_payloads(
         "first_speaker": None,
         "first_prompt_preview": None,
         "workflow_id": None,
+        "repo_source": None,
+        "git_root": None,
     }
     for payload in payloads:
         if not isinstance(payload, dict):
@@ -389,9 +438,17 @@ def session_identity_from_payloads(
             if orig and not orig.startswith("{"):
                 ident["originator"] = orig
         git = extract_cwd_git(payload)
-        for key in ("cwd", "branch", "repo_owner", "repo_name"):
+        for key in ("cwd", "branch", "repo_owner", "repo_name", "git_root"):
             if ident[key] is None:
                 ident[key] = git.get(key)
+        if ident["repo_source"] is None and git.get("repo_source"):
+            ident["repo_source"] = git.get("repo_source")
+        elif ident["repo_source"] != "git_remote" and git.get("repo_source") == "git_remote":
+            ident["repo_source"] = "git_remote"
+            if git.get("repo_owner"):
+                ident["repo_owner"] = git["repo_owner"]
+            if git.get("repo_name"):
+                ident["repo_name"] = git["repo_name"]
         text = first_user_text(payload)
         if text and ident["first_prompt_preview"] is None:
             speaker = classify_speaker(payload, kind=ident["kind"])
@@ -405,9 +462,17 @@ def session_identity_from_payloads(
                 repo_name=ident.get("repo_name"),
                 branch=ident.get("branch"),
             )
-        wf = payload.get("workflow_id") or inner_payload(payload).get("workflow_id")
+        wf = (
+            payload.get("workflow_id")
+            or inner_payload(payload).get("workflow_id")
+            or payload.get("runId")
+            or payload.get("run_id")
+        )
         if ident["workflow_id"] is None and isinstance(wf, str):
             ident["workflow_id"] = wf
+        state = payload.get("state") if isinstance(payload.get("state"), dict) else {}
+        if ident["workflow_id"] is None and isinstance(state.get("run_id"), str):
+            ident["workflow_id"] = state["run_id"]
     if ident["kind"] is None:
         ident["kind"] = "human_root" if not ident["parent_external_id"] else "spawned_subagent"
     if ident["family_id"] is None:

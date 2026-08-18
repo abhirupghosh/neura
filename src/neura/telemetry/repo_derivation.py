@@ -41,13 +41,26 @@ _HOMEDIR_CODE_RE = re.compile(
     r"^(?:/Users|/home)/[^/]+/code/([^/]+)(?:/(.*))?$",
 )
 
+# Devbox / extra clone root: ``~/data/code/<repo>[/<tail>]``.
+_HOMEDIR_DATA_CODE_RE = re.compile(
+    r"^(?:/Users|/home)/[^/]+/data/code/([^/]+)(?:/(.*))?$",
+)
+
+# T3 worktrees: ``~/.t3/worktrees/<repo>/<worktree-id>[/<tail>]``.
+# The last segment is a worktree hash, not the repo name.
+_T3_WORKTREE_RE = re.compile(
+    r"^(?:/Users|/home)/[^/]+/\.t3/worktrees/([^/]+)(?:/([^/]+))?(?:/(.*))?$",
+)
+
 # Matches a bare homedir like ``/home/abhirup`` or ``/Users/abhirup`` (no trailing path).
 _BARE_HOMEDIR_RE = re.compile(r"^(?:/Users|/home)/[^/]+/?$")
 
-# Matches a ``.claude/worktrees/<branch>`` prefix inside a tail path. The
-# branch is the next segment; anything after is "deeper inside the worktree"
-# which still maps to the same (repo, branch) pair.
-_WORKTREE_PREFIX_RE = re.compile(r"^\.claude/worktrees/([^/]+)(?:/.*)?$")
+# In-repo worktree prefixes. Branch is the next segment.
+_WORKTREE_PREFIX_RE = re.compile(r"^(?:\.claude/worktrees|worktrees|\.worktrees)/([^/]+)(?:/.*)?$")
+
+REPO_SOURCE_GIT_REMOTE = "git_remote"
+REPO_SOURCE_CWD = "cwd_heuristic"
+REPO_SOURCE_MCP = "mcp"
 
 
 def derive_repo_from_cwd(cwd: str | None) -> tuple[str | None, str | None]:
@@ -73,17 +86,21 @@ def derive_repo_from_cwd(cwd: str | None) -> tuple[str | None, str | None]:
         # All-slashes input (``"///"``) collapses to root, which has no repo.
         return (None, None)
 
-    # 1. Canonical case: ``~/code/<repo>`` plus optional ``.claude/worktrees/...`` tail.
-    m = _HOMEDIR_CODE_RE.match(normalized)
-    if m:
-        repo_key = m.group(1)
-        tail = m.group(2) or ""
-        branch: str | None = None
-        if tail:
-            worktree_match = _WORKTREE_PREFIX_RE.match(tail)
-            if worktree_match:
-                branch = worktree_match.group(1)
-        return (repo_key, branch)
+    t3 = _T3_WORKTREE_RE.match(normalized)
+    if t3:
+        return (t3.group(1), t3.group(2))
+
+    for pattern in (_HOMEDIR_CODE_RE, _HOMEDIR_DATA_CODE_RE):
+        m = pattern.match(normalized)
+        if m:
+            repo_key = m.group(1)
+            tail = m.group(2) or ""
+            branch: str | None = None
+            if tail:
+                worktree_match = _WORKTREE_PREFIX_RE.match(tail)
+                if worktree_match:
+                    branch = worktree_match.group(1)
+            return (repo_key, branch)
 
     # 2. Bare homedir, e.g. ``/home/abhirup`` — no repo identity.
     if _BARE_HOMEDIR_RE.match(normalized):
@@ -97,3 +114,35 @@ def derive_repo_from_cwd(cwd: str | None) -> tuple[str | None, str | None]:
     if not segments:
         return (None, None)
     return (segments[-1], None)
+
+
+def relativize_repo_path(
+    path: str | None,
+    *,
+    git_root: str | None = None,
+    cwd: str | None = None,
+    repo_name: str | None = None,
+) -> str | None:
+    """Turn an absolute path into a repo-relative path. Pure, no IO."""
+    if not path or not isinstance(path, str):
+        return None
+    raw = path.strip()
+    if not raw:
+        return None
+    for root in (git_root, cwd):
+        if not root:
+            continue
+        prefix = root.rstrip("/") + "/"
+        if raw.startswith(prefix):
+            rel = raw[len(prefix) :]
+            return rel or None
+        if raw.rstrip("/") == root.rstrip("/"):
+            return None
+    if repo_name:
+        marker = f"/{repo_name}/"
+        idx = raw.find(marker)
+        if idx >= 0:
+            return raw[idx + len(marker) :] or None
+    if raw.startswith("/"):
+        return None
+    return raw.lstrip("./") or None

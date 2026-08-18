@@ -98,6 +98,62 @@ def test_speaker_skips_inject_and_teammate() -> None:
     assert classify_speaker(human) == "human"
 
 
+def test_claude_meta_parent_and_kind() -> None:
+    payload = {
+        "agentType": "general-purpose",
+        "parentAgentId": "agreptile-frontend-4d7c96f477995abb",
+        "spawnDepth": 1,
+        "description": "Pre-PR review",
+        "toolUseId": "toolu_01HpHSFobxtUNKLbU7VRW6kw",
+    }
+    assert session_kind_from_payload(payload) == "spawned_subagent"
+    parent, via = parent_id_from_payload(payload, "a150b0229666c760a")
+    assert parent == "agreptile-frontend-4d7c96f477995abb"
+    assert via == "claude.meta.parentAgentId"
+
+
+def test_claude_workflow_run_kind() -> None:
+    payload = {
+        "runId": "wf_83151ccc-357",
+        "workflowName": "p3-drmg-continuation",
+        "status": "completed",
+        "workflowProgress": [{"type": "workflow_phase", "index": 1, "title": "Spike"}],
+    }
+    assert session_kind_from_payload(payload) == "workflow_run"
+    assert atomic_id_from_payload(payload) == "wf_83151ccc-357"
+
+
+def test_grok_summary_git_and_subagent_kind() -> None:
+    payload = {
+        "info": {"id": "019ff9d1-54c6-7010-9bf3-c0fb66a8d69b", "cwd": "/repo"},
+        "session_kind": "subagent",
+        "git_remotes": ["https://github.com/abhirupghosh/neura.git"],
+        "git_root_dir": "/home/abhirup/.t3/worktrees/neura/t3code-10246a35/",
+        "head_branch": "t3code/10246a35",
+        "agent_name": "general-purpose",
+    }
+    assert session_kind_from_payload(payload) == "spawned_subagent"
+    git = extract_cwd_git(payload)
+    assert git["repo_owner"] == "abhirupghosh"
+    assert git["repo_name"] == "neura"
+    assert git["repo_source"] == "git_remote"
+    assert git["branch"] == "t3code/10246a35"
+
+
+def test_grok_child_meta_edge() -> None:
+    payload = {
+        "parent_session_id": "019ff7c0-96be-71a1-bb28-25805976afc0",
+        "child_session_id": "019ff9d1-54c6-7010-9bf3-c0fb66a8d69b",
+        "subagent_type": "general-purpose",
+        "description": "review-2",
+    }
+    edges = edges_from_payload(
+        payload, atomic_id="019ff9d1-54c6-7010-9bf3-c0fb66a8d69b", tool="grok"
+    )
+    assert edges[0]["src_external_id"] == "019ff7c0-96be-71a1-bb28-25805976afc0"
+    assert edges[0]["rel"] == "spawned_subagent"
+
+
 def test_claude_sidechain_edge() -> None:
     payload = {
         "type": "user",
