@@ -119,6 +119,7 @@ CREATE TABLE IF NOT EXISTS public.telemetry_sessions (
     cwd                   TEXT,
     repo_owner            TEXT,
     repo_name             TEXT,
+    repo_source           TEXT,
     branch                TEXT,
     base_commit           TEXT,
     created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -206,6 +207,10 @@ async def pool() -> AsyncIterator[asyncpg.Pool]:
         if not _SCHEMA_INSTALLED:
             async with pg_pool.acquire() as conn:
                 await conn.execute(_BOOTSTRAP_SQL)
+                await conn.execute(
+                    "ALTER TABLE public.telemetry_sessions "
+                    "ADD COLUMN IF NOT EXISTS repo_source TEXT"
+                )
             _SCHEMA_INSTALLED = True
         async with pg_pool.acquire() as conn:
             await conn.execute("TRUNCATE " + ", ".join(_TABLES) + " RESTART IDENTITY CASCADE")
@@ -753,6 +758,30 @@ class TestEventBatchInsert:
         await events_repo.insert_batch([_ev(sid, "k0", type="tool_call", payload=payload)])
         rows = await events_repo.list_for_session(session_id=sid)
         assert rows[0]["payload"] == payload
+
+    async def test_cwd_without_git_remote_does_not_raise(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """Catchup rows often have cwd but no git remote.
+
+        That used to bind Python None as ``$3 IS NOT NULL`` and 500 with
+        ``IndeterminateDatatypeError``.
+        """
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s-cwd")
+        sid = str(session["id"])
+        result = await events_repo.insert_batch(
+            [_ev(sid, "k-cwd", payload={"cwd": "/home/abhirup/code/old-project"})]
+        )
+        assert result.accepted == 1
+        assert result.deduped == 0
 
     async def test_list_for_session_filters_by_tool_class(
         self,

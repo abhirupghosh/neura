@@ -869,22 +869,26 @@ class TelemetryEventRepository(BaseRepository):
                 incoming_source = "git_remote" if git_owner else "cwd_heuristic"
                 repo_name = git_name or repo_name
                 effective_branch = branch_value or derived_branch
+                # Cast every bound text value. Catchup batches often have
+                # cwd but no git remote, so git_owner is None — asyncpg
+                # then raises IndeterminateDatatypeError on
+                # ``AND $3 IS NOT NULL`` (prod 500s from devbox).
                 await cur.execute(
                     "UPDATE telemetry_sessions SET "
-                    "  cwd = COALESCE(cwd, %s), "
+                    "  cwd = COALESCE(cwd, %s::text), "
                     "  repo_owner = CASE "
                     "    WHEN repo_source IS DISTINCT FROM 'git_remote' "
-                    "     AND %s = 'git_remote' AND %s IS NOT NULL THEN %s "
-                    "    ELSE COALESCE(repo_owner, %s) END, "
+                    "     AND %s::text = 'git_remote' AND %s::text IS NOT NULL THEN %s::text "
+                    "    ELSE COALESCE(repo_owner, %s::text) END, "
                     "  repo_name = CASE "
                     "    WHEN repo_source IS DISTINCT FROM 'git_remote' "
-                    "     AND %s = 'git_remote' AND %s IS NOT NULL THEN %s "
-                    "    ELSE COALESCE(repo_name, %s) END, "
-                    "  branch = COALESCE(branch, %s), "
+                    "     AND %s::text = 'git_remote' AND %s::text IS NOT NULL THEN %s::text "
+                    "    ELSE COALESCE(repo_name, %s::text) END, "
+                    "  branch = COALESCE(branch, %s::text), "
                     "  repo_source = CASE "
                     "    WHEN repo_source IS DISTINCT FROM 'git_remote' "
-                    "     AND %s = 'git_remote' THEN 'git_remote' "
-                    "    ELSE COALESCE(repo_source, %s) END "
+                    "     AND %s::text = 'git_remote' THEN 'git_remote' "
+                    "    ELSE COALESCE(repo_source, %s::text) END "
                     "WHERE id = %s",
                     (
                         cwd_value,
