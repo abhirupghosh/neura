@@ -7,10 +7,13 @@ import {
   useTelemetryEventPayload,
   useTelemetryEvents,
   useTelemetrySession,
+  useTelemetrySessionFiles,
+  useTelemetrySessionTree,
 } from "@/lib/api/telemetry";
 
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "session-1" }),
+  usePathname: () => "/transcripts/session-1",
 }));
 
 vi.mock("next/link", () => ({
@@ -48,12 +51,16 @@ vi.mock("@/lib/api/telemetry", async () => {
     useTelemetryEventPayload: vi.fn(),
     useTelemetryEvents: vi.fn(),
     useTelemetrySession: vi.fn(),
+    useTelemetrySessionTree: vi.fn(),
+    useTelemetrySessionFiles: vi.fn(),
   };
 });
 
 const useTelemetryEventsMock = vi.mocked(useTelemetryEvents);
 const useTelemetrySessionMock = vi.mocked(useTelemetrySession);
 const useTelemetryEventPayloadMock = vi.mocked(useTelemetryEventPayload);
+const useTelemetrySessionTreeMock = vi.mocked(useTelemetrySessionTree);
+const useTelemetrySessionFilesMock = vi.mocked(useTelemetrySessionFiles);
 
 const toolCallEvent = (
   id: string,
@@ -108,6 +115,16 @@ describe("TranscriptDetailPage", () => {
       error: undefined,
       isLoading: false,
     } as ReturnType<typeof useTelemetryEventPayload>);
+    useTelemetrySessionTreeMock.mockReturnValue({
+      data: undefined,
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetrySessionTree>);
+    useTelemetrySessionFilesMock.mockReturnValue({
+      data: { files: [] },
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetrySessionFiles>);
   });
 
   afterEach(() => {
@@ -208,5 +225,102 @@ describe("TranscriptDetailPage", () => {
       payloadMode: "summary",
       toolClass: "shell",
     });
+  });
+
+  it("opens the right inspector when an event row is selected", async () => {
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "event-1",
+            session_id: "session-1",
+            seq: 1,
+            type: "user_message",
+            payload: { _summary: true, text: "Please inspect this." },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:00Z",
+            ingested_at: "2026-06-02T12:01:01Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeNull();
+
+    const row = container.querySelector("[data-testid='transcripts-event-row']");
+    expect(row).toBeTruthy();
+    await act(async () => {
+      row?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeTruthy();
+    expect(container.textContent).toContain("Please inspect this.");
+  });
+
+  it("renders grok tool names and target_file summaries", async () => {
+    useTelemetrySessionMock.mockReturnValue({
+      data: {
+        id: "session-1",
+        user_id: "user-1",
+        device_id: null,
+        tool: "grok",
+        external_session_id: "grok-session-1",
+        started_at: "2026-06-02T12:00:00Z",
+        last_event_at: "2026-06-02T12:05:00Z",
+        cwd: "/repo",
+        repo_owner: "abhirupghosh",
+        repo_name: "neura",
+        branch: "main",
+        base_commit: "abcdef1234567890",
+        created_at: "2026-06-02T12:00:00Z",
+        kind: "human_root",
+      },
+    } as ReturnType<typeof useTelemetrySession>);
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "event-1",
+            session_id: "session-1",
+            seq: 1,
+            type: "tool_call",
+            payload: {
+              _summary: true,
+              name: "str_replace",
+              input_summary: JSON.stringify({
+                target_file: "src/neura/main.py",
+                old_string: "foo",
+                new_string: "bar",
+              }),
+            },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:00:00Z",
+            ingested_at: "2026-06-02T12:00:01Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(container.textContent).toContain("str_replace");
+    expect(container.textContent).toContain("src/neura/main.py");
+    expect(container.textContent).toContain("File edit");
   });
 });

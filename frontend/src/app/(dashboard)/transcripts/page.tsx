@@ -56,7 +56,7 @@ export default function TranscriptsPage() {
         <div>
           <h1 className="text-xl font-semibold">Transcripts</h1>
           <p className="text-sm text-muted-foreground">
-            Coding sessions from Claude Code and Codex, grouped by the
+            Coding sessions from Claude Code, Codex, and Grok, grouped by the
             repository they came from.
           </p>
         </div>
@@ -292,9 +292,10 @@ function EmptyState() {
         </div>
         <h2 className="text-base font-semibold">No repos identified yet</h2>
         <p className="max-w-md text-sm text-muted-foreground">
-          Sessions from your Claude and Codex daemons will appear here once the
-          server has enriched them with repo info. If you just installed the
-          daemon, hold tight, new events get repo info on the next ingest.
+          Sessions from your Claude, Codex, and Grok daemons will appear here
+          once the server has enriched them with repo info. If you just
+          installed the daemon, hold tight, new events get repo info on the next
+          ingest.
         </p>
         <div className="flex items-center gap-3 pt-1">
           <Button asChild variant="outline" size="sm">

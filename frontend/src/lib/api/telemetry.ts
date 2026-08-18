@@ -23,7 +23,13 @@ import { fetcherWithRetry } from "./fetcher-with-retry";
 // Types
 // ---------------------------------------------------------------------------
 
-export type TelemetryTool = "claude" | "codex";
+export type TelemetryTool = "claude" | "codex" | "grok" | "cursor" | "devin";
+
+export type TelemetrySessionKind =
+  | "human_root"
+  | "spawned_subagent"
+  | "workflow_run"
+  | "workflow_agent";
 
 export type TelemetryToolClass =
   | "shell"
@@ -91,6 +97,36 @@ export interface TelemetrySession {
   repo_full_name: string | null;
   repo_owner_canonical: string | null;
   repo_matched: boolean;
+  kind?: TelemetrySessionKind | string | null;
+  family_id?: string | null;
+  parent_external_id?: string | null;
+  workflow_id?: string | null;
+  nick?: string | null;
+  originator?: string | null;
+  github_issue?: string | null;
+  first_speaker?: string | null;
+  first_prompt_preview?: string | null;
+}
+
+export interface TelemetrySessionTreeNode {
+  session: TelemetrySession;
+  rel?: string | null;
+  via?: string | null;
+}
+
+export interface TelemetrySessionTree {
+  session: TelemetrySession;
+  ancestors: TelemetrySessionTreeNode[];
+  children: TelemetrySessionTreeNode[];
+}
+
+export interface TelemetryFileHotspot {
+  path_rel: string;
+  access: string;
+  n: number;
+  last_at: string | null;
+  lines_added: number;
+  lines_removed: number;
 }
 
 export interface TelemetrySessionListRow {
@@ -106,6 +142,10 @@ export interface TelemetrySessionListRow {
   repo_full_name?: string | null;
   repo_owner_canonical?: string | null;
   repo_matched?: boolean;
+  kind?: TelemetrySessionKind | string | null;
+  nick?: string | null;
+  parent_external_id?: string | null;
+  first_prompt_preview?: string | null;
 }
 
 export interface TelemetryEvent {
@@ -289,6 +329,24 @@ export function useTelemetryEvents(
 export function useTelemetrySession(sessionId: string | null | undefined) {
   const path = sessionId ? `/api/proxy/telemetry/sessions/${sessionId}` : null;
   return useSWR<TelemetrySession, TelemetryApiError>(path, fetcher, {
+    revalidateOnFocus: false,
+    dedupingInterval: 8000,
+  });
+}
+
+export function useTelemetrySessionTree(sessionId: string | null | undefined) {
+  const path = sessionId ? `/api/proxy/telemetry/sessions/${sessionId}/tree` : null;
+  return useSWR<TelemetrySessionTree, TelemetryApiError>(path, fetcher, {
+    revalidateOnFocus: false,
+    dedupingInterval: 8000,
+  });
+}
+
+export function useTelemetrySessionFiles(sessionId: string | null | undefined) {
+  const path = sessionId
+    ? `/api/proxy/telemetry/sessions/${sessionId}/files?limit=24`
+    : null;
+  return useSWR<{ files: TelemetryFileHotspot[] }, TelemetryApiError>(path, fetcher, {
     revalidateOnFocus: false,
     dedupingInterval: 8000,
   });

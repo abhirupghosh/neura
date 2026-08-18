@@ -14,7 +14,9 @@ import {
 import {
   useTelemetryEventPayload,
   useTelemetryEvents,
+  useTelemetrySessionFiles,
   useTelemetrySessions,
+  useTelemetrySessionTree,
 } from "../telemetry";
 import useSWR from "swr";
 
@@ -158,6 +160,26 @@ describe("payload-efficient API route contracts", () => {
 
     expect(useSWRMock).toHaveBeenLastCalledWith(
       "/api/proxy/telemetry/sessions/session-1/events?after_seq=10&event_type=tool_call&tool_class=shell&payload_mode=summary&limit=200",
+      expect.any(Function),
+      expect.objectContaining({
+        dedupingInterval: 8000,
+      }),
+    );
+  });
+
+  it("fetches session tree and file hotspots by neura session id", () => {
+    useTelemetrySessionTree("session-1");
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      "/api/proxy/telemetry/sessions/session-1/tree",
+      expect.any(Function),
+      expect.objectContaining({
+        dedupingInterval: 8000,
+      }),
+    );
+
+    useTelemetrySessionFiles("session-1");
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      "/api/proxy/telemetry/sessions/session-1/files?limit=24",
       expect.any(Function),
       expect.objectContaining({
         dedupingInterval: 8000,

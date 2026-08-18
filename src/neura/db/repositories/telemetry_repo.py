@@ -467,6 +467,46 @@ class TelemetrySessionRepository(BaseRepository):
         )
         return _decode_session_row(rows[0]) if rows else None
 
+    async def get_by_external(
+        self, *, user_id: str, tool: str, external_session_id: str
+    ) -> dict | None:
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE} "
+            "WHERE user_id = %s AND tool = %s AND external_session_id = %s",
+            (user_id, tool, external_session_id),
+        )
+        return _decode_session_row(rows[0]) if rows else None
+
+    async def list_children(
+        self, *, user_id: str, tool: str, parent_external_id: str
+    ) -> list[dict]:
+        rows = await self._execute(
+            f"SELECT * FROM {self.TABLE} "
+            "WHERE user_id = %s AND tool = %s AND parent_external_id = %s "
+            "ORDER BY started_at ASC NULLS LAST, created_at ASC",
+            (user_id, tool, parent_external_id),
+        )
+        return [_decode_session_row(r) for r in rows]
+
+    async def list_file_hotspots(self, *, session_id: str, limit: int = 24) -> list[dict]:
+        """Per-path access counts for one session. Empty if 009 is not applied."""
+        try:
+            rows = await self._execute(
+                "SELECT path_rel, access, COUNT(*) AS n, "
+                "MAX(occurred_at) AS last_at, "
+                "COALESCE(SUM(lines_added), 0) AS lines_added, "
+                "COALESCE(SUM(lines_removed), 0) AS lines_removed "
+                "FROM telemetry_fact_file_access "
+                "WHERE session_id = %s "
+                "GROUP BY path_rel, access "
+                "ORDER BY n DESC, last_at DESC "
+                "LIMIT %s",
+                (session_id, limit),
+            )
+        except Exception:
+            return []
+        return [dict(r) for r in rows]
+
     async def list_for_user(
         self,
         *,
@@ -516,7 +556,8 @@ class TelemetrySessionRepository(BaseRepository):
         if view == "summary":
             select_columns = (
                 "id, tool, external_session_id, started_at, last_event_at, "
-                "cwd, repo_owner, repo_name, branch"
+                "cwd, repo_owner, repo_name, branch, kind, nick, "
+                "parent_external_id, first_prompt_preview"
             )
         rows = await self._execute(
             f"SELECT {select_columns} "

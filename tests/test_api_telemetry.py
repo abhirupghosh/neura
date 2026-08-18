@@ -773,6 +773,10 @@ class TestListSessions:
             "repo_owner",
             "repo_name",
             "branch",
+            "kind",
+            "nick",
+            "parent_external_id",
+            "first_prompt_preview",
         }
         assert r.headers["x-neura-projection-mode"] == "sessions:summary"
         assert sessions.list_for_user.await_args.kwargs["view"] == "summary"
@@ -874,6 +878,113 @@ class TestGetSession:
         r = client.get("/api/telemetry/sessions/other-uuid")
 
         assert r.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# GET /sessions/{id}/tree
+# ---------------------------------------------------------------------------
+
+
+class TestGetSessionTree:
+    def test_404_when_session_not_owned(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = None
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions/other-uuid/tree")
+
+        assert r.status_code == 404
+        sessions.get_by_external.assert_not_awaited()
+        sessions.list_children.assert_not_awaited()
+
+    def test_walks_ancestors_and_lists_children(self) -> None:
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        root = _session_row(id="root", ext_id="ext-root", last_event_at=t0) | {
+            "kind": "human_root",
+            "nick": None,
+            "parent_external_id": None,
+        }
+        child = _session_row(id="child", ext_id="ext-child", last_event_at=t0) | {
+            "kind": "spawned_subagent",
+            "nick": "explore",
+            "parent_external_id": "ext-root",
+        }
+        grandchild = _session_row(id="gc", ext_id="ext-gc", last_event_at=t0) | {
+            "kind": "workflow_run",
+            "nick": "review",
+            "parent_external_id": "ext-child",
+        }
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = child
+        sessions.get_by_external.return_value = root
+        sessions.list_children.return_value = [grandchild]
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions/child/tree")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["session"]["id"] == "child"
+        assert body["session"]["nick"] == "explore"
+        assert [node["session"]["id"] for node in body["ancestors"]] == ["root"]
+        assert [node["session"]["id"] for node in body["children"]] == ["gc"]
+        assert body["children"][0]["rel"] == "workflow_run"
+        sessions.get_by_external.assert_awaited_once_with(
+            user_id="user-1",
+            tool="claude",
+            external_session_id="ext-root",
+        )
+        sessions.list_children.assert_awaited_once_with(
+            user_id="user-1",
+            tool="claude",
+            parent_external_id="ext-child",
+        )
+
+
+# ---------------------------------------------------------------------------
+# GET /sessions/{id}/files
+# ---------------------------------------------------------------------------
+
+
+class TestListSessionFiles:
+    def test_404_when_session_not_owned(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = None
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions/other-uuid/files")
+
+        assert r.status_code == 404
+        sessions.list_file_hotspots.assert_not_awaited()
+
+    def test_returns_ranked_hotspots(self) -> None:
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(id="s1", last_event_at=t0)
+        sessions.list_file_hotspots.return_value = [
+            {
+                "path_rel": "src/neura/main.py",
+                "access": "edit",
+                "n": 4,
+                "last_at": t0,
+                "lines_added": 12,
+                "lines_removed": 3,
+            }
+        ]
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions/s1/files?limit=12")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert len(body["files"]) == 1
+        file_row = body["files"][0]
+        assert file_row["path_rel"] == "src/neura/main.py"
+        assert file_row["access"] == "edit"
+        assert file_row["n"] == 4
+        assert file_row["lines_added"] == 12
+        assert file_row["lines_removed"] == 3
+        sessions.list_file_hotspots.assert_awaited_once_with(session_id="s1", limit=12)
 
 
 # ---------------------------------------------------------------------------
