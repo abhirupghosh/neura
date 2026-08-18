@@ -664,15 +664,23 @@ def _row_to_session(
     hostname = row.get("hostname")
     resume: SessionResumeRow | None = None
     if include_resume:
-        resume = SessionResumeRow.model_validate(
-            infer_session_resume(
-                tool=row["tool"],
-                external_session_id=row["external_session_id"],
-                cwd=row.get("cwd"),
-                parent_external_id=row.get("parent_external_id"),
+        try:
+            resume = SessionResumeRow.model_validate(
+                infer_session_resume(
+                    tool=row["tool"],
+                    external_session_id=row["external_session_id"],
+                    cwd=row.get("cwd"),
+                    parent_external_id=row.get("parent_external_id"),
+                    hostname=hostname,
+                ).as_dict()
+            )
+        except Exception:
+            log.exception("telemetry.resume_infer_failed", session_id=row.get("id"))
+            resume = SessionResumeRow(
+                available=False,
+                reason="resume command unavailable",
                 hostname=hostname,
-            ).as_dict()
-        )
+            )
     return SessionRow(
         id=str(row["id"]),
         user_id=row["user_id"],

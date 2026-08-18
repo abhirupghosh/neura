@@ -480,7 +480,8 @@ class TelemetrySessionRepository(BaseRepository):
         rows = await self._execute(
             "SELECT s.*, d.hostname AS hostname "
             f"FROM {self.TABLE} s "
-            "LEFT JOIN telemetry_devices d ON d.id = s.device_id "
+            "LEFT JOIN telemetry_devices d "
+            "  ON d.id = s.device_id AND d.user_id = s.user_id "
             "WHERE s.id = %s",
             (session_id,),
         )
@@ -491,7 +492,8 @@ class TelemetrySessionRepository(BaseRepository):
         rows = await self._execute(
             "SELECT s.*, d.hostname AS hostname "
             f"FROM {self.TABLE} s "
-            "LEFT JOIN telemetry_devices d ON d.id = s.device_id "
+            "LEFT JOIN telemetry_devices d "
+            "  ON d.id = s.device_id AND d.user_id = s.user_id "
             "WHERE s.id = %s AND s.user_id = %s",
             (session_id, user_id),
         )

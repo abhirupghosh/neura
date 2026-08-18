@@ -275,11 +275,11 @@ export function SessionNetworkChrome({
             <span className="font-mono">{current.github_issue}</span>
           </div>
         )}
-        {(current?.hostname || current?.resume?.hostname) && (
+        {(resume?.tailnet || resume?.hostname || current?.hostname) && (
           <div>
             <span className="font-medium text-foreground">Host:</span>{" "}
             <span className="font-mono">
-              {current.resume?.tailnet || current.hostname || current.resume?.hostname}
+              {resume?.tailnet || current?.hostname || resume?.hostname}
             </span>
           </div>
         )}

@@ -15,6 +15,17 @@ _UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
     re.IGNORECASE,
 )
+_HEX32_RE = re.compile(r"^[0-9a-f]{32}$", re.IGNORECASE)
+_AGENT_HEX_RE = re.compile(r"^[0-9a-f]{8,31}$", re.IGNORECASE)
+_SAFE_HOST_RE = re.compile(r"^[a-z][a-z0-9-]{1,62}$")
+_GENERIC_HOSTS = frozenset({"mac", "box", "localhost", "local", "host", "laptop", "mbp"})
+_STRIP_SUFFIXES = (
+    ".tail000000.ts.net",
+    ".attlocal.net",
+    ".local",
+    ".lan",
+    ".home",
+)
 
 # Org tailnet MagicDNS names (tail000000). Used as `ssh <name>` targets.
 # iOS / phones are omitted — they cannot resume a CLI session.
@@ -31,14 +42,10 @@ TAILNET_ROSTER: tuple[str, ...] = (
     "devbox-1",
 )
 
-# telemetry_devices.hostname values that are not already MagicDNS names.
-_TAILNET_SUFFIX = ".tail000000.ts.net"
+# Only unique names. Do not map generic DHCP hostnames (Mac.attlocal.net)
+# onto one person's laptop.
 HOSTNAME_ALIASES: dict[str, str] = {
-    "hil": "dev-linux-1",
-    "mac.attlocal.net": "dev-laptop",
     "dev-mbp": "dev-laptop",
-    "dev-laptop.local": "dev-laptop",
-    "box": "dev-ubuntu",
 }
 
 
@@ -92,13 +99,17 @@ def resolve_tailnet(hostname: str | None) -> str | None:
     key = hostname.strip().lower()
     if not key:
         return None
-    if key.endswith(_TAILNET_SUFFIX):
-        key = key[: -len(_TAILNET_SUFFIX)]
+    for suffix in _STRIP_SUFFIXES:
+        if key.endswith(suffix):
+            key = key[: -len(suffix)]
+            break
     if key in HOSTNAME_ALIASES:
         return HOSTNAME_ALIASES[key]
     if key in TAILNET_ROSTER:
         return key
-    if re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,62}", key):
+    if key in _GENERIC_HOSTS:
+        return None
+    if _SAFE_HOST_RE.fullmatch(key):
         return key
     return None
 
@@ -113,20 +124,30 @@ def _source_names(session_tailnet: str | None) -> tuple[str, ...]:
 def _id_shape(external_session_id: str) -> str:
     if external_session_id.startswith("%2F") or external_session_id.startswith("/"):
         return "path"
-    if _UUID_RE.match(external_session_id):
+    if _UUID_RE.match(external_session_id) or _HEX32_RE.match(external_session_id):
         return "uuid"
-    if re.fullmatch(r"[0-9a-f]{8,32}", external_session_id, re.IGNORECASE):
+    if _AGENT_HEX_RE.match(external_session_id):
         return "short_hex"
     return "other"
 
 
+def _safe_resume_id(value: str | None) -> str | None:
+    if not value:
+        return None
+    text = value.strip()
+    if _UUID_RE.match(text) or _HEX32_RE.match(text) or _AGENT_HEX_RE.match(text):
+        return text
+    return None
+
+
 def _inner_command(tool: str, resume_id: str, cwd: str | None) -> str:
+    quoted_id = shlex.quote(resume_id)
     if tool == "grok":
-        cmd = f"grok --resume {resume_id}"
+        cmd = f"grok --resume {quoted_id}"
     elif tool == "codex":
-        cmd = f"codex resume {resume_id}"
+        cmd = f"codex resume {quoted_id}"
     elif tool == "claude":
-        cmd = f"claude --resume {resume_id}"
+        cmd = f"claude --resume {quoted_id}"
     else:
         raise ValueError(f"unsupported tool {tool}")
     if cwd:
@@ -135,7 +156,7 @@ def _inner_command(tool: str, resume_id: str, cwd: str | None) -> str:
 
 
 def _ssh_command(tailnet: str, local_command: str) -> str:
-    return f"ssh {tailnet} -t {shlex.quote(local_command)}"
+    return f"ssh {shlex.quote(tailnet)} -t {shlex.quote(local_command)}"
 
 
 def infer_session_resume(
@@ -188,7 +209,8 @@ def infer_session_resume(
             tailnet=tailnet,
         )
     if tool == "claude" and shape == "short_hex":
-        if not parent_external_id:
+        parent = _safe_resume_id(parent_external_id)
+        if not parent:
             return SessionResume(
                 available=False,
                 reason="claude agent id has no parent session to resume",
@@ -197,7 +219,7 @@ def infer_session_resume(
                 hostname=hostname,
                 tailnet=tailnet,
             )
-        resume_id = parent_external_id
+        resume_id = parent
         reason = "resumes the parent Claude session (this row is a subagent)"
     elif tool == "claude" and shape not in {"uuid", "short_hex"}:
         return SessionResume(
@@ -208,6 +230,18 @@ def infer_session_resume(
             hostname=hostname,
             tailnet=tailnet,
         )
+
+    safe_id = _safe_resume_id(resume_id)
+    if not safe_id:
+        return SessionResume(
+            available=False,
+            reason="resume id is not a session UUID",
+            tool=tool,
+            resume_id=ext,
+            hostname=hostname,
+            tailnet=tailnet,
+        )
+    resume_id = safe_id
 
     local = _inner_command(tool, resume_id, cwd)
     sources = tuple(
