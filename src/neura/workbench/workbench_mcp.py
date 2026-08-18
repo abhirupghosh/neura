@@ -3,7 +3,7 @@
 Single Streamable-HTTP MCP server mounted at ``/mcp/agent-workbench``
 behind :class:`BearerAuthASGIMiddleware`. Replaces the three legacy
 servers (``/mcp/agent-orchestrator``, ``/mcp/pr-evidence``,
-``/mcp/agent-memory``) with one 17-tool surface backed by the unified
+``/mcp/agent-memory``) with one 19-tool surface backed by the unified
 ``agent_workbench.learning`` + ``agent_workbench.link`` tables added by
 migration ``044_workbench_consolidation``.
 
@@ -17,8 +17,11 @@ Context + linkage (2): ``get_context``, ``link_ticket``.
 
 Memory (2): ``record_learning``, ``search_learnings``.
 
-Evidence (3): ``upload_evidence``, ``list_evidence``, ``get_evidence``.
-Large-file presign + attach/detach stay as module helpers, not MCP tools.
+Evidence (5): ``upload_evidence``, ``create_evidence_upload``,
+``complete_evidence_upload``, ``list_evidence``, ``get_evidence``.
+``create_evidence_upload`` returns a curl that POSTs the file to a
+presigned URL so the bytes never enter the MCP payload. Attach/detach
+stay as module helpers.
 
 Ask-user (2): ``ask_user`` returns a ``question_id`` handle;
 ``wait_for_answer`` polls it. Blocking long-poll is off on this
@@ -144,6 +147,13 @@ from neura.workbench.models import (
     _validate_repo,
 )
 from neura.workbench.repositories import LearningRepo, LinkRepo
+from neura.workbench.upload_curl import (
+    PENDING_PR_META_KEY,
+    http_upload_curl_command,
+    large_upload_next_steps,
+    presign_curl_command,
+    token_persist_hint,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -668,6 +678,87 @@ async def _reject_pending_upload(
     await evidence_repo.mark_failed(row.id, error=error)
 
 
+async def _optional_pr_scope(
+    repo: str | None,
+    pr_number: int | None,
+) -> tuple[str, int] | None:
+    """Require ``repo`` and ``pr_number`` together. ``None`` means unscoped."""
+    repo_value = repo.strip() if isinstance(repo, str) else repo
+    has_repo = bool(repo_value)
+    has_pr = pr_number is not None
+    if has_repo != has_pr:
+        raise MCPToolError(
+            category="client",
+            code="invalid_input",
+            message=(
+                "repo and pr_number must be provided together to attach "
+                "a github_pr link (omit both for unscoped evidence)."
+            ),
+        )
+    if not has_repo:
+        return None
+    if pr_number is not None and pr_number < 1:
+        raise MCPToolError(
+            category="client",
+            code="invalid_input",
+            message="pr_number must be >= 1.",
+        )
+    try:
+        _validate_repo(repo_value)
+    except ValueError as exc:
+        raise MCPToolError(
+            category="client",
+            code="invalid_input",
+            message=str(exc),
+        ) from exc
+    assert repo_value is not None and pr_number is not None  # noqa: S101
+    await _assert_repo_writable(repo_value)
+    return repo_value, pr_number
+
+
+async def _attach_pending_pr(
+    evidence_repo: EvidenceRepo,
+    evidence_id: str,
+    metadata: dict[str, Any] | None,
+) -> None:
+    """Attach a github_pr stashed on create, then drop the stash key."""
+    pending = (metadata or {}).get(PENDING_PR_META_KEY)
+    if not isinstance(pending, dict):
+        return
+    repo = pending.get("repo")
+    pr_number = pending.get("pr_number")
+    if not isinstance(repo, str) or not isinstance(pr_number, int):
+        return
+    await evidence_repo.attach_link(
+        evidence_id,
+        kind="github_pr",
+        repo=repo,
+        pr_number=pr_number,
+    )
+    await _maybe_refresh_comment(
+        kind="github_pr",
+        repo=repo,
+        pr_number=pr_number,
+        issue_number=None,
+    )
+    # Shallow merge cannot drop keys; null the stash so the player hides it.
+    await evidence_repo.update_metadata(evidence_id, {PENDING_PR_META_KEY: None})
+
+
+async def _ready_evidence_payload(
+    evidence_repo: EvidenceRepo,
+    row: Any,
+) -> dict[str, Any]:
+    """Attach a pending PR (if any) and return the player payload."""
+    metadata = row.metadata if isinstance(row.metadata, dict) else {}
+    await _attach_pending_pr(evidence_repo, row.id, metadata)
+    refreshed = await evidence_repo.get(row.id)
+    ready = refreshed if refreshed is not None else row
+    payload = ready.model_dump(mode="json")
+    payload["player_url"] = evidence_player_url(ready.id)
+    return payload
+
+
 async def _assert_repo_writable(repo: str) -> None:
     """Reject attach/comment when the GitHub App is known not to cover ``repo``.
 
@@ -688,8 +779,8 @@ async def _assert_repo_writable(repo: str) -> None:
         )
 
 
-# Published by ``_build_mcp`` so tests/CLI can call large-file helpers
-# without registering them as MCP tools.
+# Published by ``_build_mcp`` so tests/CLI can call attach/detach
+# helpers (and the now-public create/complete tools) by name.
 create_evidence_upload: Any
 complete_evidence_upload: Any
 attach_evidence: Any
@@ -739,6 +830,23 @@ Neura identity. Do not invent an answer.
 
 Reads accept the shared service token or a per-user bearer. Writes
 require a per-user bearer.
+
+## Evidence
+
+`upload_evidence` is base64 and only for tiny files. If the file is
+too large for a tool argument (most screenshots, any video), do not
+base64 it:
+
+1. `create_evidence_upload` — returns `curl_command`. Run it with
+   `EVIDENCE_FILE=/path/to/file`. That curl posts to a short-lived
+   storage URL and must **not** include your API token.
+2. `complete_evidence_upload(evidence_id)` to commit the row.
+
+Write token persistence (0600): `~/.config/neura/api-token`, or
+`$NEURA_API_TOKEN` / `$NEURA_BEARER`. Never echo the raw token into
+a transcript. One-shot alternative: `POST /api/evidence` with
+`Authorization: Bearer $(tr -d '\\n' < ~/.config/neura/api-token)`
+(25 MB). Larger files (up to 100 MB) must use the presign curl.
 
 Public setup URL:
 https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup
@@ -1354,9 +1462,14 @@ def _build_mcp() -> MCPServer:
         name="upload_evidence",
         title="Upload evidence",
         description=(
-            "Upload a screenshot, video, or log (base64, max 25 MB). Pass "
-            "repo and pr_number together to attach it to a PR. WebM/MP4/PNG/"
-            "JPEG/WebP preview as-is. agent_id defaults to the bearer."
+            "Upload a tiny screenshot, video, or log as base64 (decoded "
+            "cap 25 MB; MCP context usually fails much earlier). For any "
+            "file too large to paste as content_base64, do NOT call this "
+            "tool — use create_evidence_upload, run the returned "
+            "curl_command with EVIDENCE_FILE set, then "
+            "complete_evidence_upload. Pass repo and pr_number together "
+            "to attach a PR. WebM/MP4/PNG/JPEG/WebP preview as-is. "
+            "agent_id defaults to the bearer."
         ),
         annotations=_write_ann(title="Upload evidence", open_world=True),
     )
@@ -1378,35 +1491,7 @@ def _build_mcp() -> MCPServer:
         pool = await _check_workbench_pool()
         ctx = authorize_write_or_raise()
         agent_id = _resolve_agent_id(agent_id, ctx)
-        repo_value = repo.strip() if isinstance(repo, str) else repo
-        has_repo = bool(repo_value)
-        has_pr = pr_number is not None
-        if has_repo != has_pr:
-            raise MCPToolError(
-                category="client",
-                code="invalid_input",
-                message=(
-                    "repo and pr_number must be provided together to attach "
-                    "a github_pr link (omit both for unscoped evidence)."
-                ),
-            )
-        if has_pr and pr_number is not None and pr_number < 1:
-            raise MCPToolError(
-                category="client",
-                code="invalid_input",
-                message="pr_number must be >= 1.",
-            )
-        if has_repo:
-            try:
-                _validate_repo(repo_value)
-            except ValueError as exc:
-                raise MCPToolError(
-                    category="client",
-                    code="invalid_input",
-                    message=str(exc),
-                ) from exc
-            assert repo_value is not None  # noqa: S101
-            await _assert_repo_writable(repo_value)
+        pr_scope = await _optional_pr_scope(repo, pr_number)
         normalized_content_type = normalize_evidence_content_type(content_type, filename)
         enriched_metadata = renderable_media_metadata(
             filename=filename,
@@ -1451,18 +1536,18 @@ def _build_mcp() -> MCPServer:
             created_by=ctx.get("email"),
             evidence_id=evidence_id,
         )
-        if has_repo and has_pr:
-            assert repo_value is not None and pr_number is not None  # noqa: S101
+        if pr_scope is not None:
+            repo_value, pr_value = pr_scope
             await evidence_repo.attach_link(
                 row.id,
                 kind="github_pr",
                 repo=repo_value,
-                pr_number=pr_number,
+                pr_number=pr_value,
             )
             await _maybe_refresh_comment(
                 kind="github_pr",
                 repo=repo_value,
-                pr_number=pr_number,
+                pr_number=pr_value,
                 issue_number=None,
             )
         await _maybe_enqueue_transcode(row.content_type, row.id, evidence_repo)
@@ -1581,9 +1666,24 @@ def _build_mcp() -> MCPServer:
         return payload
 
     # ------------------------------------------------------------------
-    # Large-file helpers (not MCP tools — 100 MB presign is HTTP/CLI)
+    # Large-file presign (MCP tools — bytes travel via curl, not JSON)
     # ------------------------------------------------------------------
 
+    @mcp.tool(
+        name="create_evidence_upload",
+        title="Create large evidence upload",
+        description=(
+            "Start a large evidence upload (up to 100 MB). Returns "
+            "curl_command — run it with EVIDENCE_FILE set to the local "
+            "path, then call complete_evidence_upload. The curl posts to "
+            "a short-lived storage URL and must not include your API "
+            "token. Persist the write token at ~/.config/neura/api-token "
+            "(mode 0600) or $NEURA_API_TOKEN. Optional repo + pr_number "
+            "attach a PR after complete. Prefer this over upload_evidence "
+            "whenever content_base64 would overflow the tool payload."
+        ),
+        annotations=_write_ann(title="Create large evidence upload", open_world=True),
+    )
     @_tool("create_evidence_upload")
     async def create_evidence_upload(
         kind: EvidenceKind,
@@ -1594,16 +1694,25 @@ def _build_mcp() -> MCPServer:
         description: str | None = None,
         tags: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
+        repo: str | None = None,
+        pr_number: int | None = None,
     ) -> dict[str, Any]:
         pool = await _check_workbench_pool()
         ctx = authorize_write_or_raise()
         agent_id = _resolve_agent_id(agent_id, ctx)
+        pr_scope = await _optional_pr_scope(repo, pr_number)
         normalized_content_type = normalize_evidence_content_type(content_type, filename)
+        incoming_metadata = dict(metadata or {})
+        if pr_scope is not None:
+            incoming_metadata[PENDING_PR_META_KEY] = {
+                "repo": pr_scope[0],
+                "pr_number": pr_scope[1],
+            }
         enriched_metadata = renderable_media_metadata(
             filename=filename,
             content_type=normalized_content_type,
             kind=kind,
-            metadata=metadata or {},
+            metadata=incoming_metadata,
         )
         evidence_id = new_evidence_id()
         r2_key = build_evidence_key(evidence_id, filename)
@@ -1651,8 +1760,29 @@ def _build_mcp() -> MCPServer:
         payload["upload_method"] = "POST"
         payload["expires_at"] = expires_at.isoformat()
         payload["max_bytes"] = max_bytes
+        payload["curl_command"] = presign_curl_command(posted["url"], posted["fields"])
+        payload["http_curl_command"] = http_upload_curl_command(
+            kind=kind,
+            filename=filename,
+            content_type=normalized_content_type,
+            repo=pr_scope[0] if pr_scope else None,
+            pr_number=pr_scope[1] if pr_scope else None,
+            title=title,
+        )
+        payload["next_steps"] = large_upload_next_steps(evidence_id=row.id)
+        payload.update(token_persist_hint())
         return payload
 
+    @mcp.tool(
+        name="complete_evidence_upload",
+        title="Complete large evidence upload",
+        description=(
+            "After running the curl_command from create_evidence_upload, "
+            "commit the object (HEAD + checksum) and optionally attach "
+            "the pending repo/pr_number. Idempotent once status=ready."
+        ),
+        annotations=_write_ann(title="Complete large evidence upload", open_world=True),
+    )
     @_tool("complete_evidence_upload")
     async def complete_evidence_upload(evidence_id: str) -> dict[str, Any]:
         pool = await _check_workbench_pool()
@@ -1668,9 +1798,7 @@ def _build_mcp() -> MCPServer:
         _assert_owns_evidence(row, ctx)
         if row.status == "ready":
             await _maybe_enqueue_transcode(row.content_type, row.id, evidence_repo)
-            payload = row.model_dump(mode="json")
-            payload["player_url"] = evidence_player_url(row.id)
-            return payload
+            return await _ready_evidence_payload(evidence_repo, row)
         if row.status != "pending":
             raise MCPToolError(
                 category="client",
@@ -1744,9 +1872,7 @@ def _build_mcp() -> MCPServer:
         current = await evidence_repo.get(evidence_id)
         if current is not None and current.status == "ready":
             await _maybe_enqueue_transcode(current.content_type, current.id, evidence_repo)
-            payload = current.model_dump(mode="json")
-            payload["player_url"] = evidence_player_url(current.id)
-            return payload
+            return await _ready_evidence_payload(evidence_repo, current)
         # Checksum-scoped key: a losing racer with different bytes cannot
         # overwrite the winner's committed object. Delete staging only
         # after mark_ready wins so a crash can still HEAD the presigned
@@ -1780,9 +1906,7 @@ def _build_mcp() -> MCPServer:
                             error_type=type(exc).__name__,
                         )
                 await _maybe_enqueue_transcode(current.content_type, current.id, evidence_repo)
-                payload = current.model_dump(mode="json")
-                payload["player_url"] = evidence_player_url(current.id)
-                return payload
+                return await _ready_evidence_payload(evidence_repo, current)
             raise MCPToolError(
                 category="client",
                 code="invalid_input",
@@ -1790,9 +1914,7 @@ def _build_mcp() -> MCPServer:
             )
         await storage.delete(row.r2_key)
         await _maybe_enqueue_transcode(ready.content_type, ready.id, evidence_repo)
-        payload = ready.model_dump(mode="json")
-        payload["player_url"] = evidence_player_url(ready.id)
-        return payload
+        return await _ready_evidence_payload(evidence_repo, ready)
 
     @_tool("attach_evidence")
     async def attach_evidence(

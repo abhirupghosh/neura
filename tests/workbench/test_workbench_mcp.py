@@ -1,4 +1,4 @@
-"""Tool-level tests for ``/mcp/agent-workbench`` (17 tools).
+"""Tool-level tests for ``/mcp/agent-workbench`` (19 tools).
 
 Same harness as the legacy agent_workbench / agent_orchestrator tests:
 pull each tool off the MCPServer instance, invoke its ``fn`` against the
@@ -51,7 +51,7 @@ def mcp(patched_pools: Any, _no_fanout: Any) -> Any:
 # ===========================================================================
 
 
-def test_tool_surface_is_17(mcp: Any) -> None:
+def test_tool_surface_is_19(mcp: Any) -> None:
     names = sorted(t.name for t in mcp._tool_manager.list_tools())
     assert names == sorted(
         [
@@ -64,6 +64,8 @@ def test_tool_surface_is_17(mcp: Any) -> None:
             "record_learning",
             "search_learnings",
             "upload_evidence",
+            "create_evidence_upload",
+            "complete_evidence_upload",
             "list_evidence",
             "get_evidence",
             "ask_user",
@@ -509,6 +511,13 @@ class TestEvidence:
         assert created["upload_method"] == "POST"
         assert created["upload_fields"]["key"] == created["r2_key"]
         assert created["max_bytes"] == 100 * 1024 * 1024
+        assert created["curl_command"].startswith("curl -sS -f -X POST ")
+        assert created["r2_key"] in created["curl_command"]
+        assert 'file=@"${EVIDENCE_FILE}"' in created["curl_command"]
+        assert "Bearer" not in created["curl_command"]
+        assert created["token_file"] == "~/.config/neura/api-token"
+        assert "complete_evidence_upload" in created["next_steps"]
+        assert "$HOME/.config/neura/api-token" in created["http_curl_command"]
         key = created["r2_key"]
         payload = _WEBM_EBML_SIGNATURE + b"\x00" * 64
         patched_storage.objects[key] = payload
@@ -522,6 +531,38 @@ class TestEvidence:
         assert done["r2_key"].endswith(f"{done['checksum_sha256'][:16]}-big.webm")
         assert key not in patched_storage.objects
         assert done["player_url"].endswith(f"/evidence/{created['id']}")
+
+    async def test_create_complete_attaches_pending_pr(
+        self,
+        mcp: Any,
+        user_scope: Any,
+        patched_storage: Any,
+    ) -> None:
+        created = await get_tool_fn(mcp, "create_evidence_upload")(
+            agent_id="codex",
+            kind="screenshot",
+            filename="after.png",
+            content_type="image/png",
+            repo="abhirupghosh/neura",
+            pr_number=345,
+        )
+        assert "error" not in created, created
+        assert created["metadata"]["_pending_github_pr"] == {
+            "repo": "abhirupghosh/neura",
+            "pr_number": 345,
+        }
+        key = created["r2_key"]
+        patched_storage.objects[key] = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+        patched_storage.content_types[key] = "image/png"
+        done = await get_tool_fn(mcp, "complete_evidence_upload")(evidence_id=created["id"])
+        assert "error" not in done, done
+        assert done["status"] == "ready"
+        listed = await get_tool_fn(mcp, "list_evidence")(
+            repo="abhirupghosh/neura",
+            pr_number=345,
+        )
+        assert listed["total"] == 1
+        assert listed["items"][0]["id"] == created["id"]
 
     async def test_complete_missing_object(
         self,

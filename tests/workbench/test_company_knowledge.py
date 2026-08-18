@@ -87,6 +87,8 @@ def test_workbench_registers_four_knowledge_tools() -> None:
         "record_learning",
         "search_learnings",
         "upload_evidence",
+        "create_evidence_upload",
+        "complete_evidence_upload",
         "list_evidence",
         "get_evidence",
         "ask_user",

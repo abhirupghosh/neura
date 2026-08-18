@@ -60,7 +60,20 @@ headers = { Authorization = "Bearer \${NEURA_API_TOKEN}" }`;
 // Cursor uses the same shape as Claude Code (.cursor/mcp.json).
 const CURSOR_SNIPPET = CLAUDE_CODE_SNIPPET;
 
-const SHELL_EXPORT_SNIPPET = "export NEURA_API_TOKEN=<the value above>";
+const SHELL_EXPORT_SNIPPET =
+  'export NEURA_API_TOKEN="$(tr -d \'\\n\' < ~/.config/neura/api-token)"';
+
+const TOKEN_FILE_SNIPPET = `umask 077
+mkdir -p ~/.config/neura
+printf '%s\\n' "<paste-token>" > ~/.config/neura/api-token
+export NEURA_API_TOKEN="$(tr -d '\\n' < ~/.config/neura/api-token)"`;
+
+function tokenSaveSnippet(rawToken: string): string {
+  return `umask 077
+mkdir -p ~/.config/neura
+printf '%s\\n' '${rawToken}' > ~/.config/neura/api-token
+export NEURA_API_TOKEN="$(tr -d '\\n' < ~/.config/neura/api-token)"`;
+}
 
 type Toast = { type: "success" | "error"; message: string };
 
@@ -183,8 +196,12 @@ function RevealedTokenDialogContent({
         <DialogHeader>
           <DialogTitle>Your new API token (shown once)</DialogTitle>
           <DialogDescription>
-            Store this somewhere safe. We won&apos;t show it again; only the
-            short fingerprint remains visible after you close this dialog.
+            Save it to{" "}
+            <code className="font-mono text-xs">~/.config/neura/api-token</code>{" "}
+            (mode 0600) or export{" "}
+            <code className="font-mono text-xs">NEURA_API_TOKEN</code>. We
+            won&apos;t show it again; only the short fingerprint remains
+            visible after you close this dialog.
           </DialogDescription>
         </DialogHeader>
 
@@ -199,6 +216,7 @@ function RevealedTokenDialogContent({
             type="button"
             variant="outline"
             size="sm"
+            aria-label="Copy token"
             onClick={handleCopy}
           >
             {copied ? (
@@ -211,6 +229,12 @@ function RevealedTokenDialogContent({
               </>
             )}
           </Button>
+          <CopyableCodeBlock
+            value={tokenSaveSnippet(minted.token)}
+            label="save to ~/.config/neura/api-token"
+            testId="revealed-token-save"
+            language="bash"
+          />
         </div>
 
         <DialogFooter>
@@ -500,8 +524,14 @@ function McpSetupCard({ tokenExists }: { tokenExists: boolean }) {
 
       <div className="space-y-2">
         <p className="text-xs font-medium text-muted-foreground">
-          Then export the token in your shell:
+          Persist the write token once (mode 0600), then export it:
         </p>
+        <CopyableCodeBlock
+          value={TOKEN_FILE_SNIPPET}
+          label="~/.config/neura/api-token"
+          testId="mcp-snippet-token-file"
+          language="bash"
+        />
         <CopyableCodeBlock
           value={SHELL_EXPORT_SNIPPET}
           label="shell"
@@ -803,7 +833,19 @@ export default function ApiKeysSettingsPage() {
             <code className="font-mono text-xs bg-muted px-1.5 py-0.5 rounded">
               /api/*
             </code>{" "}
-            call.
+            call. Large evidence uploads:{" "}
+            <code className="font-mono text-xs bg-muted px-1.5 py-0.5 rounded">
+              POST /api/evidence
+            </code>{" "}
+            with the token read from{" "}
+            <code className="font-mono text-xs bg-muted px-1.5 py-0.5 rounded">
+              ~/.config/neura/api-token
+            </code>
+            , or use the MCP{" "}
+            <code className="font-mono text-xs bg-muted px-1.5 py-0.5 rounded">
+              create_evidence_upload
+            </code>{" "}
+            curl (that curl talks to storage and must not include the token).
           </li>
         </ul>
       </section>

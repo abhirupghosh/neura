@@ -7,8 +7,10 @@ and storage for the 200 paths.
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -97,6 +99,39 @@ class _StubRepo:
     async def list_links(self, evidence_id: str) -> list[EvidenceLink]:
         return list(self.links)
 
+    async def insert(self, input_: Any, **kwargs: Any) -> Evidence:
+        self.inserted = (input_, kwargs)
+        row_id = kwargs.get("evidence_id") or getattr(input_, "id", _EVIDENCE_ID)
+        self.row = _evidence(
+            id=row_id,
+            kind=input_.kind,
+            status="ready",
+            filename=input_.filename,
+            content_type=input_.content_type,
+            size_bytes=kwargs.get("size_bytes", 0),
+            checksum_sha256=kwargs.get("checksum_sha256", "abc"),
+            r2_key=kwargs.get("r2_key", f"evidence/{row_id}/committed/{input_.filename}"),
+            metadata=input_.metadata,
+            created_by=kwargs.get("created_by"),
+        )
+        return self.row
+
+    async def attach_link(self, evidence_id: str, **kwargs: Any) -> EvidenceLink:
+        link = EvidenceLink.model_validate(
+            {
+                "id": "33333333-3333-3333-3333-333333333333",
+                "evidence_id": evidence_id,
+                "kind": kwargs.get("kind", "github_pr"),
+                "repo": kwargs["repo"],
+                "pr_number": kwargs.get("pr_number"),
+                "issue_number": kwargs.get("issue_number"),
+                "branch": kwargs.get("branch"),
+                "created_at": datetime(2026, 8, 13, tzinfo=UTC),
+            }
+        )
+        self.links.append(link)
+        return link
+
     async def merge_transcode(
         self,
         evidence_id: str,
@@ -167,6 +202,23 @@ class _StubStorage:
             start=start_i,
             end=end_i,
             total_size=len(data),
+        )
+
+    async def upload_bytes(
+        self,
+        *,
+        key: str,
+        data: bytes,
+        content_type: str,
+        public: bool = False,
+    ) -> Any:
+        self.blobs[key] = data
+        return SimpleNamespace(
+            r2_key=key,
+            public_url=None,
+            size_bytes=len(data),
+            checksum_sha256=hashlib.sha256(data).hexdigest(),
+            content_type=content_type,
         )
 
 
@@ -698,3 +750,80 @@ class TestMedia:
         _install_stubs(monkeypatch, storage=storage)
         resp = TestClient(_build_app()).get(f"/api/evidence/{_EVIDENCE_ID}/media", headers=_AUTH)
         assert resp.status_code == 502
+
+
+_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+
+
+def _stub_enqueue(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _noop(*_args: object, **_kwargs: object) -> bool:
+        return False
+
+    monkeypatch.setattr("neura.workbench.workbench_mcp._maybe_enqueue_transcode", _noop)
+
+
+class TestHttpUpload:
+    def test_shared_token_without_user_is_rejected(
+        self, _authed, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_stubs(monkeypatch)
+        _stub_enqueue(monkeypatch)
+        resp = TestClient(_build_app()).post(
+            "/api/evidence/",
+            headers=_SHARED_ONLY,
+            files={"file": ("shot.png", _PNG, "image/png")},
+            data={"kind": "screenshot", "filename": "shot.png", "content_type": "image/png"},
+        )
+        assert resp.status_code == 401
+
+    def test_uploads_png_and_attaches_pr(self, _authed, monkeypatch: pytest.MonkeyPatch) -> None:
+        repo, storage = _install_stubs(monkeypatch)
+        _stub_enqueue(monkeypatch)
+        resp = TestClient(_build_app()).post(
+            "/api/evidence/",
+            headers=_AUTH,
+            files={"file": ("shot.png", _PNG, "image/png")},
+            data={
+                "kind": "screenshot",
+                "filename": "shot.png",
+                "content_type": "image/png",
+                "title": "After compress",
+                "repo": "abhirupghosh/neura",
+                "pr_number": "345",
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        body = resp.json()
+        assert body["kind"] == "screenshot"
+        assert body["filename"] == "shot.png"
+        assert body["size_bytes"] == len(_PNG)
+        assert body["status"] == "ready"
+        assert body["attachments"][0]["pr_number"] == 345
+        assert any(key.endswith("shot.png") for key in storage.blobs)
+        assert repo.links[0].repo == "abhirupghosh/neura"
+
+    def test_rejects_invalid_png_magic(self, _authed, monkeypatch: pytest.MonkeyPatch) -> None:
+        _install_stubs(monkeypatch)
+        _stub_enqueue(monkeypatch)
+        resp = TestClient(_build_app()).post(
+            "/api/evidence/",
+            headers=_AUTH,
+            files={"file": ("shot.png", b"not-a-png", "image/png")},
+            data={"kind": "screenshot", "filename": "shot.png", "content_type": "image/png"},
+        )
+        assert resp.status_code == 422
+
+    def test_rejects_oversize(self, _authed, monkeypatch: pytest.MonkeyPatch) -> None:
+        from neura.agent_workbench.config import get_agent_workbench_settings
+
+        monkeypatch.setenv("AGENT_WORKBENCH_MAX_UPLOAD_BYTES", "16")
+        get_agent_workbench_settings.cache_clear()
+        _install_stubs(monkeypatch)
+        _stub_enqueue(monkeypatch)
+        resp = TestClient(_build_app()).post(
+            "/api/evidence/",
+            headers=_AUTH,
+            files={"file": ("shot.png", _PNG, "image/png")},
+            data={"kind": "screenshot", "filename": "shot.png", "content_type": "image/png"},
+        )
+        assert resp.status_code == 413

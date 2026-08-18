@@ -62,7 +62,7 @@ _LIVE_COPY_PATHS = (
 
 
 def test_live_workbench_copy_does_not_advertise_retired_mcp_tools() -> None:
-    """Pin client-facing copy to the 17-tool surface.
+    """Pin client-facing copy to the live workbench surface.
 
     setup.md may still name old tools in the migration table. These files
     are what agents read as the current contract.
