@@ -71,10 +71,29 @@ export type TelemetryEventType =
   | "token_usage"
   | (string & {});
 
+export interface TelemetryResumeSource {
+  tailnet: string;
+  is_session_host: boolean;
+  command: string;
+}
+
+export interface TelemetrySessionResume {
+  available: boolean;
+  reason: string | null;
+  tool: string | null;
+  resume_id: string | null;
+  hostname: string | null;
+  tailnet: string | null;
+  command: string | null;
+  sources: TelemetryResumeSource[];
+}
+
 export interface TelemetrySession {
   id: string;
   user_id: string;
   device_id: string | null;
+  hostname?: string | null;
+  resume?: TelemetrySessionResume | null;
   tool: TelemetryTool;
   external_session_id: string;
   started_at: string | null;

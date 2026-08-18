@@ -478,7 +478,10 @@ class TelemetrySessionRepository(BaseRepository):
 
     async def get(self, session_id: str) -> dict | None:
         rows = await self._execute(
-            f"SELECT * FROM {self.TABLE} WHERE id = %s",
+            "SELECT s.*, d.hostname AS hostname "
+            f"FROM {self.TABLE} s "
+            "LEFT JOIN telemetry_devices d ON d.id = s.device_id "
+            "WHERE s.id = %s",
             (session_id,),
         )
         return _decode_session_row(rows[0]) if rows else None
@@ -486,7 +489,10 @@ class TelemetrySessionRepository(BaseRepository):
     async def get_for_user(self, *, session_id: str, user_id: str) -> dict | None:
         """Authorization-scoped fetch — only returns the row if it belongs to *user_id*."""
         rows = await self._execute(
-            f"SELECT * FROM {self.TABLE} WHERE id = %s AND user_id = %s",
+            "SELECT s.*, d.hostname AS hostname "
+            f"FROM {self.TABLE} s "
+            "LEFT JOIN telemetry_devices d ON d.id = s.device_id "
+            "WHERE s.id = %s AND s.user_id = %s",
             (session_id, user_id),
         )
         return _decode_session_row(rows[0]) if rows else None

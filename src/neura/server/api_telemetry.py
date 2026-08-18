@@ -71,6 +71,7 @@ from neura.telemetry.chat_network import (
 )
 from neura.telemetry.repo_derivation import REPO_KEY_NONE_SENTINEL
 from neura.telemetry.repo_matcher import RegistryIndex, build_registry_index, match
+from neura.telemetry.resume import infer_session_resume
 
 log = structlog.get_logger(__name__)
 
@@ -181,10 +182,28 @@ class BatchUploadResponse(BaseModel):
     session_keys: dict[str, str] = Field(default_factory=dict)
 
 
+class ResumeSourceRow(BaseModel):
+    tailnet: str
+    is_session_host: bool
+    command: str
+
+
+class SessionResumeRow(BaseModel):
+    available: bool
+    reason: str | None = None
+    tool: str | None = None
+    resume_id: str | None = None
+    hostname: str | None = None
+    tailnet: str | None = None
+    command: str | None = None
+    sources: list[ResumeSourceRow] = Field(default_factory=list)
+
+
 class SessionRow(BaseModel):
     id: str
     user_id: str
     device_id: str | None
+    hostname: str | None = None
     tool: str
     external_session_id: str
     started_at: datetime | None
@@ -213,6 +232,7 @@ class SessionRow(BaseModel):
     repo_full_name: str | None = None
     repo_owner_canonical: str | None = None
     repo_matched: bool = False
+    resume: SessionResumeRow | None = None
 
 
 class SessionSummaryRow(BaseModel):
@@ -636,12 +656,22 @@ def _row_to_session(row: dict[str, Any], index: RegistryIndex | None = None) -> 
         repo_full_name = m.repo_full_name
         repo_owner_canonical = m.repo_owner
         repo_matched = m.matched
+    hostname = row.get("hostname")
+    resume = infer_session_resume(
+        tool=row["tool"],
+        external_session_id=row["external_session_id"],
+        cwd=row.get("cwd"),
+        parent_external_id=row.get("parent_external_id"),
+        hostname=hostname,
+    )
     return SessionRow(
         id=str(row["id"]),
         user_id=row["user_id"],
         device_id=str(row["device_id"]) if row.get("device_id") else None,
+        hostname=hostname,
         tool=row["tool"],
         external_session_id=row["external_session_id"],
+        resume=SessionResumeRow.model_validate(resume.as_dict()),
         started_at=row.get("started_at"),
         last_event_at=row.get("last_event_at"),
         cwd=row.get("cwd"),
