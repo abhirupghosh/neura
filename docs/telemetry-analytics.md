@@ -46,6 +46,10 @@ git submodule update --init --recursive
 ./scripts/install-code-telemetry.sh
 ```
 
+Ingest contract (what to open on disk, incremental session updates,
+file-access derivation, how to add a provider shape):
+[docs/telemetry-ingest.md](telemetry-ingest.md).
+
 Identity is the **bearer token**. The daemon must send the same personal
 Neura API token you use to query `/api/telemetry/*` (`CODE_TELEMETRY_API_KEY`,
 minted at `/api/me/api-tokens`). `user_api_tokens.token_hash` → `users.id`

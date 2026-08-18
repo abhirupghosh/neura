@@ -65,7 +65,7 @@ from typing import Any
 # Provider → ``gen_ai.system`` OTEL value. Codex CLI talks to OpenAI's
 # Responses API; Claude Code talks to Anthropic's Messages API. If a
 # third provider lands (Gemini CLI?), add the row here.
-_GEN_AI_SYSTEM = {"claude": "anthropic", "codex": "openai"}
+_GEN_AI_SYSTEM = {"claude": "anthropic", "codex": "openai", "grok": "xai"}
 
 # Bash first-token classification (locked to the ADR-0023 bucket list).
 # The first whitespace-delimited token of the command lands in one of
@@ -232,6 +232,8 @@ def derive(
         _extract_claude(event_type, payload, fact, taxonomy)
     elif provider == "codex":
         _extract_codex(event_type, payload, fact, taxonomy)
+    elif provider == "grok":
+        _extract_grok(event_type, payload, fact, taxonomy)
     # Unknown provider: leave provider-specific columns null. The DB
     # CHECK constraint on ``provider`` will reject the row, surfacing
     # the issue at insert time rather than masquerading as a clean
@@ -579,6 +581,52 @@ def _extract_codex_tool_result(inner: dict[str, Any], fact: FactEvent) -> None:
         fact.error_type = "tool_error"
 
 
+def _extract_grok(
+    event_type: str,
+    payload: dict[str, Any],
+    fact: FactEvent,
+    taxonomy: dict[tuple[str, str], TaxonomyEntry],
+) -> None:
+    """Grok chat_history / events.jsonl / hunk_records / summary.json."""
+    fact.gen_ai_operation_name = "chat"
+    name = payload.get("tool_name") or payload.get("name")
+    if event_type == "tool_call" and isinstance(name, str):
+        fact.tool_name_raw = name
+        entry = taxonomy.get(("grok", name))
+        fact.tool_name_canonical = entry.canonical if entry else _fallback_canonical(name)
+        _apply_file_path_and_bash(fact)
+        return
+    if event_type == "assistant_message":
+        for call in payload.get("tool_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            raw_name = call.get("name")
+            if not isinstance(raw_name, str):
+                continue
+            fact.tool_name_raw = raw_name
+            entry = taxonomy.get(("grok", raw_name))
+            fact.tool_name_canonical = entry.canonical if entry else _fallback_canonical(raw_name)
+            args = call.get("arguments")
+            parsed: dict[str, Any] | None = None
+            if isinstance(args, dict):
+                parsed = args
+            elif isinstance(args, str):
+                try:
+                    decoded = json.loads(args)
+                except (json.JSONDecodeError, ValueError):
+                    decoded = None
+                if isinstance(decoded, dict):
+                    parsed = decoded
+            if parsed:
+                fact._tool_input = parsed
+                _apply_file_path_and_bash(fact)
+            break
+        return
+    if event_type == "patch_apply" and payload.get("filePath"):
+        fact.file_path = str(payload["filePath"])
+        fact.tool_name_canonical = "file_edit"
+
+
 def _codex_message_text(inner: dict[str, Any]) -> str | None:
     """Extract the visible text from a Codex user/assistant message."""
     # ``inner.message`` for event_msg/user_message style payloads.
@@ -661,7 +709,10 @@ def _apply_file_path_and_bash(fact: FactEvent) -> None:
 
     if canonical in _FILE_PATH_CANONICALS:
         file_path = (
-            tool_input.get("file_path") or tool_input.get("path") or tool_input.get("filename")
+            tool_input.get("file_path")
+            or tool_input.get("target_file")
+            or tool_input.get("path")
+            or tool_input.get("filename")
         )
         if isinstance(file_path, str) and file_path:
             fact.file_path = file_path

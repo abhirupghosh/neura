@@ -40,6 +40,7 @@ from neura.telemetry.chat_network import (
     extract_cwd_git,
 )
 from neura.telemetry.derivation import FactEvent, TaxonomyEntry, derive
+from neura.telemetry.file_access import extract_file_accesses
 from neura.telemetry.repo_derivation import derive_repo_from_cwd
 from neura.telemetry.session_shape import compute_shape_increment, stuck_loop_check
 
@@ -349,10 +350,10 @@ class TelemetrySessionRepository(BaseRepository):
             "(user_id, tool, external_session_id, device_id, started_at, last_event_at, "
             " cwd, repo_owner, repo_name, branch, kind, family_id, parent_external_id, "
             " workflow_id, nick, agent_path, originator, github_issue, first_speaker, "
-            " first_prompt_preview) "
+            " first_prompt_preview, repo_source) "
             "VALUES ("
             "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
-            "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+            "%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
             "ON CONFLICT (user_id, tool, external_session_id) DO UPDATE SET "
             "  device_id = COALESCE(EXCLUDED.device_id, telemetry_sessions.device_id), "
             "  started_at = LEAST("
@@ -364,10 +365,13 @@ class TelemetrySessionRepository(BaseRepository):
             "    EXCLUDED.last_event_at"
             "  ), "
             "  cwd = COALESCE(telemetry_sessions.cwd, EXCLUDED.cwd), "
-            "  repo_owner = COALESCE(telemetry_sessions.repo_owner, EXCLUDED.repo_owner), "
-            "  repo_name = COALESCE(telemetry_sessions.repo_name, EXCLUDED.repo_name), "
             "  branch = COALESCE(telemetry_sessions.branch, EXCLUDED.branch), "
-            "  kind = COALESCE(telemetry_sessions.kind, EXCLUDED.kind), "
+            "  kind = CASE "
+            "    WHEN telemetry_sessions.kind = 'human_root' "
+            "     AND EXCLUDED.kind IN "
+            "      ('spawned_subagent','workflow_run','workflow_agent') "
+            "    THEN EXCLUDED.kind "
+            "    ELSE COALESCE(telemetry_sessions.kind, EXCLUDED.kind) END, "
             "  family_id = COALESCE(telemetry_sessions.family_id, EXCLUDED.family_id), "
             "  parent_external_id = COALESCE("
             "    telemetry_sessions.parent_external_id, EXCLUDED.parent_external_id), "
@@ -379,7 +383,24 @@ class TelemetrySessionRepository(BaseRepository):
             "  first_speaker = COALESCE("
             "    telemetry_sessions.first_speaker, EXCLUDED.first_speaker), "
             "  first_prompt_preview = COALESCE("
-            "    telemetry_sessions.first_prompt_preview, EXCLUDED.first_prompt_preview) "
+            "    telemetry_sessions.first_prompt_preview, EXCLUDED.first_prompt_preview), "
+            "  repo_source = CASE "
+            "    WHEN telemetry_sessions.repo_source IS DISTINCT FROM 'git_remote' "
+            "     AND EXCLUDED.repo_source = 'git_remote' THEN 'git_remote' "
+            "    ELSE COALESCE(telemetry_sessions.repo_source, EXCLUDED.repo_source) "
+            "  END, "
+            "  repo_owner = CASE "
+            "    WHEN telemetry_sessions.repo_source IS DISTINCT FROM 'git_remote' "
+            "     AND EXCLUDED.repo_source = 'git_remote' "
+            "     AND EXCLUDED.repo_owner IS NOT NULL THEN EXCLUDED.repo_owner "
+            "    ELSE COALESCE(telemetry_sessions.repo_owner, EXCLUDED.repo_owner) "
+            "  END, "
+            "  repo_name = CASE "
+            "    WHEN telemetry_sessions.repo_source IS DISTINCT FROM 'git_remote' "
+            "     AND EXCLUDED.repo_source = 'git_remote' "
+            "     AND EXCLUDED.repo_name IS NOT NULL THEN EXCLUDED.repo_name "
+            "    ELSE COALESCE(telemetry_sessions.repo_name, EXCLUDED.repo_name) "
+            "  END "
             "RETURNING *",
             (
                 user_id,
@@ -402,6 +423,7 @@ class TelemetrySessionRepository(BaseRepository):
                 ident.get("github_issue"),
                 ident.get("first_speaker"),
                 ident.get("first_prompt_preview"),
+                ident.get("repo_source"),
             ),
         )
         return _decode_session_row(rows[0]) if rows else {}
@@ -681,7 +703,7 @@ class TelemetryEventRepository(BaseRepository):
             #    derivation step doesn't need a second round-trip per
             #    batch.
             await cur.execute(
-                "SELECT id, user_id, tool, repo_name, branch, started_at "
+                "SELECT id, user_id, tool, repo_name, branch, cwd, started_at "
                 "FROM telemetry_sessions WHERE id = %s FOR UPDATE",
                 (session_id,),
             )
@@ -695,6 +717,7 @@ class TelemetryEventRepository(BaseRepository):
             session_provider = locked["tool"]
             session_repo = locked.get("repo_name")
             session_branch = locked.get("branch")
+            session_cwd = locked.get("cwd")
             session_started_at = locked.get("started_at")
 
             # 2. Pre-fetch existing idempotency_keys so we know which
@@ -764,18 +787,47 @@ class TelemetryEventRepository(BaseRepository):
             git_owner, git_name = self._first_git_owner_name(events)
             if cwd_value is not None or git_name is not None:
                 repo_name, derived_branch = derive_repo_from_cwd(cwd_value)
+                incoming_source = "git_remote" if git_owner else "cwd_heuristic"
                 repo_name = git_name or repo_name
                 effective_branch = branch_value or derived_branch
                 await cur.execute(
                     "UPDATE telemetry_sessions SET "
                     "  cwd = COALESCE(cwd, %s), "
-                    "  repo_owner = COALESCE(repo_owner, %s), "
-                    "  repo_name = COALESCE(repo_name, %s), "
-                    "  branch = COALESCE(branch, %s) "
+                    "  repo_owner = CASE "
+                    "    WHEN repo_source IS DISTINCT FROM 'git_remote' "
+                    "     AND %s = 'git_remote' AND %s IS NOT NULL THEN %s "
+                    "    ELSE COALESCE(repo_owner, %s) END, "
+                    "  repo_name = CASE "
+                    "    WHEN repo_source IS DISTINCT FROM 'git_remote' "
+                    "     AND %s = 'git_remote' AND %s IS NOT NULL THEN %s "
+                    "    ELSE COALESCE(repo_name, %s) END, "
+                    "  branch = COALESCE(branch, %s), "
+                    "  repo_source = CASE "
+                    "    WHEN repo_source IS DISTINCT FROM 'git_remote' "
+                    "     AND %s = 'git_remote' THEN 'git_remote' "
+                    "    ELSE COALESCE(repo_source, %s) END "
                     "WHERE id = %s",
-                    (cwd_value, git_owner, repo_name, effective_branch, session_id),
+                    (
+                        cwd_value,
+                        incoming_source,
+                        git_owner,
+                        git_owner,
+                        git_owner,
+                        incoming_source,
+                        repo_name,
+                        repo_name,
+                        repo_name,
+                        effective_branch,
+                        incoming_source,
+                        incoming_source,
+                        session_id,
+                    ),
                 )
-                if session_repo is None:
+                if session_cwd is None:
+                    session_cwd = cwd_value
+                if incoming_source == "git_remote" and git_name:
+                    session_repo = git_name
+                elif session_repo is None:
                     session_repo = repo_name
                 if session_branch is None:
                     session_branch = effective_branch
@@ -800,6 +852,16 @@ class TelemetryEventRepository(BaseRepository):
                     provider=session_provider,
                     repo_name=session_repo,
                     branch=session_branch,
+                    accepted_events=accepted_events,
+                    key_to_event_id=key_to_event_id,
+                )
+                await self._insert_file_accesses(
+                    cur,
+                    session_id=session_id,
+                    user_id=session_user_id,
+                    provider=session_provider,
+                    repo_name=session_repo,
+                    cwd=session_cwd,
                     accepted_events=accepted_events,
                     key_to_event_id=key_to_event_id,
                 )
@@ -975,6 +1037,90 @@ class TelemetryEventRepository(BaseRepository):
         else:
             await cur.execute("RELEASE SAVEPOINT telemetry_fact_insert")
         return facts
+
+    async def _insert_file_accesses(
+        self,
+        cur: Any,
+        *,
+        session_id: str,
+        user_id: str,
+        provider: str,
+        repo_name: str | None,
+        cwd: str | None,
+        accepted_events: list[EventInput],
+        key_to_event_id: dict[str, str],
+    ) -> None:
+        """Append file-access facts for newly accepted events only.
+
+        Deduped / already-ingested events never reach this method, so
+        existing sessions grow incrementally. Failures stay on a
+        savepoint — a missing 009 table or a bad path must not
+        roll back the raw transcript.
+        """
+        rows: list[tuple[Any, ...]] = []
+        for ev in accepted_events:
+            event_id = key_to_event_id.get(ev.idempotency_key)
+            if event_id is None or not isinstance(ev.payload, dict):
+                continue
+            try:
+                accesses = extract_file_accesses(
+                    ev.payload,
+                    provider=provider,
+                    repo_name=repo_name,
+                    cwd=cwd,
+                )
+            except Exception:
+                logger.warning(
+                    "telemetry.file_access.extract_failed",
+                    session_id=session_id,
+                    event_id=event_id,
+                    exc_info=True,
+                )
+                continue
+            for access in accesses:
+                rows.append(
+                    (
+                        event_id,
+                        session_id,
+                        user_id,
+                        provider,
+                        ev.occurred_at,
+                        access.repo_owner,
+                        access.repo_name or repo_name,
+                        access.path_rel,
+                        access.path_abs,
+                        access.access,
+                        access.via,
+                        access.lines_added,
+                        access.lines_removed,
+                    )
+                )
+        if not rows:
+            return
+        placeholders = ",".join(["(" + ", ".join(["%s"] * 13) + ")"] * len(rows))
+        args: list[Any] = [item for row in rows for item in row]
+        await cur.execute("SAVEPOINT telemetry_file_access_insert")
+        try:
+            await cur.execute(
+                "INSERT INTO telemetry_fact_file_access ("
+                "source_event_id, session_id, user_id, provider, occurred_at, "
+                "repo_owner, repo_name, path_rel, path_abs, access, via, "
+                "lines_added, lines_removed) "
+                f"VALUES {placeholders} "
+                "ON CONFLICT (source_event_id, occurred_at, path_rel, access) "
+                "DO NOTHING",
+                tuple(args),
+            )
+        except Exception:
+            await cur.execute("ROLLBACK TO SAVEPOINT telemetry_file_access_insert")
+            logger.warning(
+                "telemetry.file_access.insert_failed",
+                session_id=session_id,
+                count=len(rows),
+                exc_info=True,
+            )
+        else:
+            await cur.execute("RELEASE SAVEPOINT telemetry_file_access_insert")
 
     async def _insert_fact_events(
         self,

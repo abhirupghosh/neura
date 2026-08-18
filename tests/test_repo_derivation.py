@@ -83,6 +83,47 @@ class TestBareHomedir:
         assert derive_repo_from_cwd("/Users/abhirup") == (None, None)
 
 
+class TestT3AndDataCodeWorktrees:
+    def test_t3_worktree_uses_repo_not_hash(self) -> None:
+        assert derive_repo_from_cwd(
+            "/home/abhirup/.t3/worktrees/neura/t3code-10246a35"
+        ) == ("neura", "t3code-10246a35")
+
+    def test_t3_worktree_src_subdir(self) -> None:
+        assert derive_repo_from_cwd(
+            "/home/abhirup/.t3/worktrees/neura/t3code-10246a35/src/neura"
+        ) == ("neura", "t3code-10246a35")
+
+    def test_data_code_clone(self) -> None:
+        assert derive_repo_from_cwd("/home/abhirup/data/code/neura") == (
+            "neura",
+            None,
+        )
+
+    def test_data_code_dot_worktrees(self) -> None:
+        assert derive_repo_from_cwd(
+            "/home/abhirup/data/code/neura/.worktrees/db-unification"
+        ) == ("neura", "db-unification")
+
+
+class TestRelativize:
+    def test_strips_git_root(self) -> None:
+        from neura.telemetry.repo_derivation import relativize_repo_path
+
+        assert (
+            relativize_repo_path(
+                "/home/abhirup/.t3/worktrees/neura/t3code-10246a35/src/foo.ts",
+                git_root="/home/abhirup/.t3/worktrees/neura/t3code-10246a35/",
+            )
+            == "src/foo.ts"
+        )
+
+    def test_drops_paths_outside_repo(self) -> None:
+        from neura.telemetry.repo_derivation import relativize_repo_path
+
+        assert relativize_repo_path("/home/abhirup/.tmux.conf", repo_name="neura") is None
+
+
 class TestAdHocFallback:
     def test_tmp_dir_uses_last_segment(self) -> None:
         assert derive_repo_from_cwd("/tmp/ct-review-pr2") == ("ct-review-pr2", None)
