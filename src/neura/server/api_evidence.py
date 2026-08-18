@@ -1,10 +1,13 @@
 """Bearer-auth player API for generic workbench evidence.
 
-``GET /api/evidence/{id}`` returns JSON metadata for the dashboard
-player. ``GET /api/evidence/{id}/media`` streams the original bytes (or
-the derived MP4 when ``transcode.status=ready`` and ``mp4_r2_key`` is
-set) through this process so the browser never follows a redirect to
-R2. HTTP Range is honored with 206.
+``POST /api/evidence`` accepts a multipart file plus a per-user write
+token (shared ``API_AUTH_TOKEN`` alone is rejected). Use this when MCP
+``upload_evidence`` cannot carry the bytes. ``GET /api/evidence/{id}``
+returns JSON metadata for the dashboard player. ``GET
+/api/evidence/{id}/media`` streams the original bytes (or the derived
+MP4 when ``transcode.status=ready`` and ``mp4_r2_key`` is set) through
+this process so the browser never follows a redirect to R2. HTTP Range
+is honored with 206.
 """
 
 from __future__ import annotations
@@ -12,14 +15,19 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from neura.agent_workbench.config import get_agent_workbench_settings
+from neura.agent_workbench.media import (
+    normalize_evidence_content_type,
+    renderable_media_metadata,
+    validate_renderable_media_bytes,
+)
 from neura.agent_workbench.pool import (
     AgentWorkbenchNotConfiguredError,
 )
@@ -29,17 +37,20 @@ from neura.agent_workbench.pool import (
 from neura.agent_workbench.storage import (
     AgentWorkbenchStorage,
     build_storage_from_settings,
+    committed_evidence_key,
     derived_mp4_key,
 )
 from neura.config import get_settings
 from neura.server.api_auth import (
     api_auth_dependency,
     media_rate_limit_dependency,
+    rate_limit_dependency,
     read_rate_limit_dependency,
 )
 from neura.server.dependencies import get_current_user_id
-from neura.workbench.evidence_repo import EvidenceRepo, evidence_player_url
-from neura.workbench.models import Evidence
+from neura.server.mcp_auth import MCPToolError
+from neura.workbench.evidence_repo import EvidenceRepo, evidence_player_url, new_evidence_id
+from neura.workbench.models import Evidence, EvidenceInput, _validate_repo
 
 log = structlog.get_logger(__name__)
 
@@ -439,6 +450,202 @@ async def get_evidence_metadata(evidence_id: str, request: Request) -> EvidenceD
 
     row = await _maybe_reenqueue_pending_transcode(row, repo)
     links = await repo.list_links(row.id)
+    return EvidenceDetailResponse(
+        id=row.id,
+        kind=row.kind,
+        status=row.status,
+        title=row.title,
+        filename=row.filename,
+        content_type=row.content_type,
+        size_bytes=row.size_bytes,
+        metadata=row.metadata,
+        player_url=evidence_player_url(row.id),
+        attachments=[link.model_dump(mode="json") for link in links],
+        transcode=_transcode_block(row),
+        created_at=row.created_at,
+    )
+
+
+_EVIDENCE_KINDS = frozenset(
+    {"screenshot", "video", "log", "json", "html", "other"},
+)
+_READ_CHUNK = 1024 * 1024
+
+
+def _user_email(request: Request) -> str | None:
+    user = getattr(request.state, "user", None)
+    if user is None:
+        return None
+    email = user.get("email") if isinstance(user, dict) else getattr(user, "email", None)
+    if isinstance(email, str) and email.strip():
+        return email.strip()
+    return None
+
+
+def _parse_tags(raw: str | None) -> list[str]:
+    if not raw or not raw.strip():
+        return []
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+async def _read_upload_capped(upload: UploadFile, max_bytes: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(_READ_CHUNK)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Upload exceeds the {max_bytes}-byte HTTP cap. "
+                "Use create_evidence_upload + curl_command for files up to 100 MB.",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _optional_http_pr_scope(
+    repo: str | None,
+    pr_number: int | None,
+) -> tuple[str, int] | None:
+    repo_value = repo.strip() if isinstance(repo, str) else None
+    has_repo = bool(repo_value)
+    has_pr = pr_number is not None
+    if has_repo != has_pr:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "repo and pr_number must be provided together (omit both for unscoped evidence)."
+            ),
+        )
+    if not has_repo:
+        return None
+    if pr_number is not None and pr_number < 1:
+        raise HTTPException(status_code=422, detail="pr_number must be >= 1.")
+    try:
+        _validate_repo(repo_value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    assert repo_value is not None and pr_number is not None  # noqa: S101
+    return repo_value, pr_number
+
+
+@evidence_router.post(
+    "",
+    response_model=EvidenceDetailResponse,
+    status_code=201,
+    dependencies=[Depends(rate_limit_dependency)],
+)
+@evidence_router.post(
+    "/",
+    response_model=EvidenceDetailResponse,
+    status_code=201,
+    dependencies=[Depends(rate_limit_dependency)],
+    include_in_schema=False,
+)
+async def create_evidence(
+    request: Request,
+    file: Annotated[UploadFile, File()],
+    kind: Annotated[str, Form()],
+    filename: Annotated[str | None, Form()] = None,
+    content_type: Annotated[str | None, Form()] = None,
+    title: Annotated[str | None, Form()] = None,
+    description: Annotated[str | None, Form()] = None,
+    tags: Annotated[str | None, Form()] = None,
+    repo: Annotated[str | None, Form()] = None,
+    pr_number: Annotated[int | None, Form()] = None,
+    agent_id: Annotated[str | None, Form()] = None,
+) -> EvidenceDetailResponse:
+    """One-shot evidence upload for agents that cannot send base64 over MCP.
+
+    Requires a signed-in Neura user (per-user bearer or proxy identity).
+    The shared service token alone is 401. Cap is the 25 MB HTTP upload
+    limit; larger files must use the presigned MCP curl path.
+    """
+    user_id = _require_signed_in_user(request)
+    if kind not in _EVIDENCE_KINDS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"kind must be one of {sorted(_EVIDENCE_KINDS)}.",
+        )
+    pr_scope = _optional_http_pr_scope(repo, pr_number)
+    safe_name = (filename or file.filename or "upload.bin").strip() or "upload.bin"
+    declared_type = (content_type or file.content_type or "application/octet-stream").strip()
+    normalized_content_type = normalize_evidence_content_type(declared_type, safe_name)
+    max_bytes = get_agent_workbench_settings().max_upload_bytes
+    data = await _read_upload_capped(file, max_bytes)
+    if not data:
+        raise HTTPException(status_code=422, detail="file is empty")
+    try:
+        validate_renderable_media_bytes(
+            data,
+            content_type=normalized_content_type,
+            filename=safe_name,
+        )
+    except MCPToolError as exc:
+        raise HTTPException(status_code=422, detail=exc.message) from exc
+    email = _user_email(request)
+    resolved_agent = (agent_id or "").strip() or email or user_id
+    evidence_id = new_evidence_id()
+    try:
+        input_ = EvidenceInput(
+            id=evidence_id,
+            agent_id=resolved_agent,
+            kind=kind,  # type: ignore[arg-type]
+            title=title,
+            description=description,
+            filename=safe_name,
+            content_type=normalized_content_type,
+            tags=_parse_tags(tags),
+            metadata=renderable_media_metadata(
+                filename=safe_name,
+                content_type=normalized_content_type,
+                kind=kind,
+                metadata={},
+            ),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    storage = _storage()
+    key = committed_evidence_key(evidence_id, safe_name)
+    try:
+        outcome = await storage.upload_bytes(
+            key=key,
+            data=data,
+            content_type=normalized_content_type,
+            public=False,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.warning(
+            "api.evidence.upload_failed",
+            evidence_id=evidence_id,
+            error=str(exc),
+            error_type=type(exc).__name__,
+        )
+        raise HTTPException(status_code=502, detail="Failed to store evidence bytes") from exc
+    repo_store = await _repo()
+    row = await repo_store.insert(
+        input_,
+        r2_key=outcome.r2_key,
+        public_url=outcome.public_url,
+        size_bytes=outcome.size_bytes,
+        checksum_sha256=outcome.checksum_sha256,
+        created_by=email,
+        evidence_id=evidence_id,
+    )
+    if pr_scope is not None:
+        await repo_store.attach_link(
+            row.id,
+            kind="github_pr",
+            repo=pr_scope[0],
+            pr_number=pr_scope[1],
+        )
+    from neura.workbench.workbench_mcp import _maybe_enqueue_transcode
+
+    await _maybe_enqueue_transcode(row.content_type, row.id, repo_store)
+    links = await repo_store.list_links(row.id)
     return EvidenceDetailResponse(
         id=row.id,
         kind=row.kind,

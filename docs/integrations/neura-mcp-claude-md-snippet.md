@@ -113,7 +113,7 @@ sessions pick it up automatically.
 | **Discovered a non-obvious root cause / pattern / gotcha** | `record_learning(kind, title, content, tags, severity)` | Future agents on *any* PR can find it via `search_learnings`. |
 | **Before implementing X** | `search_learnings(query="X", tags_any=[…])` | Cross-PR full-text + tag search. |
 | **Need company context / history** | `query_neura_context` or `ask_neura_agent` | Retrieval vs synthesis. `get_neura_page(slug)` for a full page. |
-| **Captured a screenshot, e2e MP4, or log** | `upload_evidence(...)` | Attaches the artifact (25 MB cap, base64 over MCP). |
+| **Captured a screenshot, e2e MP4, or log** | `create_evidence_upload` → curl → `complete_evidence_upload` (tiny files: `upload_evidence`) | Large files must not be base64'd over MCP. |
 | **About to open a PR** | `link_ticket(ticket_id, repo, pr_number, …)` | Records the GitHub Issue↔PR relationship (`ticket_id=owner/repo#number`). |
 | **Composing UI** | `neura-design-system` tools (`search_components`, `get_section`, `add_section_component`, …) | Canonical primitives — no SQL, no hand-rolled enums. |
 
@@ -126,9 +126,15 @@ sessions pick it up automatically.
 - **Prefer `query_neura_context` for retrieval**; use
   `ask_neura_agent` when the question needs judgment. Do not load a
   separate knowledge MCP.
-- **`upload_evidence` is base64-only and capped at 25 MB**. For e2e
-  videos, compress first: `ffmpeg -i in.webm -c:v libx264 -crf 28
-  -preset veryfast -an out.mp4` (≈10× compression).
+- **`upload_evidence` is base64-only and only for tiny files.** If the
+  tool argument would overflow (most screenshots, any video), call
+  `create_evidence_upload`, run the returned `curl_command` with
+  `EVIDENCE_FILE` set (do **not** put the API token in that curl), then
+  `complete_evidence_upload`. Persist the write token at
+  `~/.config/neura/api-token` (mode 0600) or `$NEURA_API_TOKEN`.
+  One-shot alternative: `POST /api/evidence` with
+  `Authorization: Bearer $(tr -d '\n' < ~/.config/neura/api-token)`
+  (25 MB). For e2e videos over 25 MB, use the presign curl (100 MB).
 - **All errors are structured** `{error: {category, code, message,
   retry_after_s?, correlation_id?}}` — always check for `error` on every
   response. Don't retry on `client/*` codes; retry on `external/*` after

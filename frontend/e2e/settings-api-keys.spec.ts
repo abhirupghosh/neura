@@ -207,8 +207,14 @@ test("self-service API key flow: mint two, revoke one", async ({ page }) => {
     state.mints[0].token
   );
 
-  await page.getByRole("button", { name: "Copy" }).click();
+  await page.getByRole("button", { name: "Copy token" }).click();
   await expect(page.getByRole("button", { name: "Copied" })).toBeVisible();
+  await expect(page.getByTestId("revealed-token-save")).toContainText(
+    "~/.config/neura/api-token",
+  );
+  await expect(page.getByTestId("revealed-token-save")).toContainText(
+    state.mints[0].token,
+  );
 
   await page.getByRole("button", { name: "I've copied it" }).click();
   await expect(
@@ -227,6 +233,9 @@ test("self-service API key flow: mint two, revoke one", async ({ page }) => {
   );
   await expect(page.getByTestId("mcp-snippet-claude-code")).toContainText(
     "${NEURA_API_TOKEN}"
+  );
+  await expect(page.getByTestId("mcp-snippet-token-file")).toContainText(
+    "~/.config/neura/api-token",
   );
   const guideLink = page.getByTestId("mcp-setup-guide-link");
   await expect(guideLink).toBeVisible();

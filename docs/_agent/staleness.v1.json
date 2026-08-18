@@ -2058,7 +2058,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "52350147d62cd88fcb8f39daae68a8e10ec3357cb2b1b03a6d15d0db4a9fb6bb",
+      "content_hash": "562d197f7ade8f41d5e7c6287a6804ffe98aa27bee049b15e1b744d558ad50a8",
       "doc_id": "integrations.neura-mcp-claude-md-snippet",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3412,7 +3412,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "67729838536e743808bb568d86aee49e2d433e5aece3e458da26c84489d5b219",
+      "content_hash": "a4d3a47f3454f99b441b5d46e35a5134c578d423b02de57306456714f883e5cc",
       "doc_id": "runbooks.smoke-mcp-tools",
       "embedding_coverage": {
         "expected_chunks": 1,

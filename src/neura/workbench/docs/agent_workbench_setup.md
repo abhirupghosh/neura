@@ -2,7 +2,7 @@
 
 Single MCP server at `/mcp/agent-workbench` that consolidates the legacy
 `/mcp/agent-orchestrator`, `/mcp/pr-evidence`, and `/mcp/agent-memory`
-surfaces into one 17-tool API.
+surfaces into one 19-tool API.
 
 ## Quick start
 
@@ -28,7 +28,18 @@ Mint a bearer:
 - **Writes:** a per-user Better-Auth token. The token's `user.id`
   becomes the `claimed_by_user_id` / `agent_id` / `created_by` stamp.
 
-## Tools (17)
+Persist the write token once (mode `0600`). Never paste the raw value
+into an MCP tool result or a chat transcript:
+
+```bash
+umask 077
+mkdir -p ~/.config/neura
+printf '%s\n' "$NEURA_API_TOKEN" > ~/.config/neura/api-token
+export NEURA_API_TOKEN="$(tr -d '\n' < ~/.config/neura/api-token)"
+# aliases accepted by curl recipes: NEURA_BEARER, NEURA_API_TOKEN_FILE
+```
+
+## Tools (19)
 
 ### Claim lifecycle
 
@@ -69,9 +80,18 @@ Mint a bearer:
 
 - `upload_evidence(kind, filename, content_base64, content_type,
   agent_id?, repo?, pr_number?, …)` — base64 upload, 25 MB decoded cap.
-  `agent_id` defaults to the bearer identity. `repo` + `pr_number`
-  together attach a PR; omit both for unscoped evidence. WebM/MP4/PNG/
-  JPEG/WebP preview as-is.
+  Only for tiny files. If the payload would overflow the MCP tool
+  argument, use `create_evidence_upload` instead. `agent_id` defaults
+  to the bearer identity. `repo` + `pr_number` together attach a PR;
+  omit both for unscoped evidence. WebM/MP4/PNG/JPEG/WebP preview as-is.
+- `create_evidence_upload(kind, filename, content_type, …)` — start a
+  large upload (up to 100 MB). Returns `curl_command` (presigned R2
+  POST; **do not** add your API token), `http_curl_command` (one-shot
+  `POST /api/evidence` that reads `~/.config/neura/api-token`), and
+  `next_steps`. Set `EVIDENCE_FILE` and run the curl, then complete.
+  Optional `repo` + `pr_number` attach after complete.
+- `complete_evidence_upload(evidence_id)` — HEAD + checksum-commit the
+  staged object. Idempotent once `status=ready`.
 - `list_evidence(repo?, pr_number?, issue_number?, branch?, kind?,
   agent_id?, limit=50, offset=0)` — paginated list. Unscoped lists
   require `agent_id`.
@@ -79,8 +99,18 @@ Mint a bearer:
   `player_url`, `attachments`, `transcode`, and a short-lived
   presigned GET URL when private.
 
-Large-file presign (`create_evidence_upload` / `complete_evidence_upload`)
-and attach/detach stay as module helpers, not MCP tools.
+Attach/detach stay as module helpers, not MCP tools.
+
+One-shot HTTP alternative (25 MB, per-user bearer required):
+
+```bash
+curl -sS -f -X POST "${NEURA_API_ORIGIN:-https://api.neura.abhirupghosh.com}/api/evidence/" \
+  -H "Authorization: Bearer $(tr -d '\n' < "${NEURA_API_TOKEN_FILE:-$HOME/.config/neura/api-token}")" \
+  -F kind=screenshot \
+  -F filename=shot.png \
+  -F content_type=image/png \
+  -F file=@"${EVIDENCE_FILE}"
+```
 
 ### Ask the user
 
@@ -164,7 +194,8 @@ Mapping:
 | `query_company_knowledge`                 | `query_neura_context` | Renamed. |
 | `get_company_page`                        | `get_neura_page`  | Renamed. |
 | `link`                                    | `link_ticket`     | Renamed. |
-| `create_evidence_upload` / `complete_evidence_upload` / `attach_evidence` / `detach_evidence` | (not on MCP) | Large-file + attach stay as module helpers. |
+| `create_evidence_upload` / `complete_evidence_upload` | same names | Now MCP tools; return a curl so the file never enters the JSON payload. |
+| `attach_evidence` / `detach_evidence` | (not on MCP) | Attach/detach stay as module helpers. |
 
 The unified Postgres tables backing the new surface are
 `agent_workbench.learning`, `agent_workbench.link`, and

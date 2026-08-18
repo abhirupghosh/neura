@@ -150,11 +150,15 @@ native WebM as-is — you do **not** need to convert to MP4 for preview.
    → { id, r2_key, public_url|null, size_bytes, checksum_sha256, ... }
 ```
 
-**Gotcha:** base64 payloads are capped at **25 MB**. For larger
-recordings (up to **100 MB**) call `create_evidence_upload`, HTTP POST the multipart form (url + fields)
-the bytes to `upload_url`, then `complete_evidence_upload`. Attach to a
-branch or issue with `attach_evidence` before a PR exists. `get_evidence`
-returns `player_url` plus a short-lived presigned GET for the raw bytes.
+**Gotcha:** base64 payloads overflow MCP context long before the 25 MB
+cap. For anything you cannot paste as `content_base64`, call
+`create_evidence_upload`, run the returned `curl_command` with
+`EVIDENCE_FILE` set (presigned POST — no API token), then
+`complete_evidence_upload`. Persist the write token at
+`~/.config/neura/api-token` (mode 0600). One-shot HTTP:
+`POST /api/evidence` with `Authorization: Bearer $(tr -d '\n' < ~/.config/neura/api-token)`
+(25 MB). Presign path is 100 MB. `get_evidence` returns `player_url`
+plus a short-lived presigned GET for the raw bytes.
 
 ### 3.4 Record a learning before opening a PR
 

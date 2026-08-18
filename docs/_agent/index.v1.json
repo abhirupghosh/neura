@@ -7952,7 +7952,7 @@
       "chunk_hashes": [
         "396748541ff6ff74c5a443e9fa01d3c64532f29b2c58a84d3734af55c6d1ba86"
       ],
-      "content_hash": "52350147d62cd88fcb8f39daae68a8e10ec3357cb2b1b03a6d15d0db4a9fb6bb",
+      "content_hash": "562d197f7ade8f41d5e7c6287a6804ffe98aa27bee049b15e1b744d558ad50a8",
       "disclosure_group": "reference",
       "doc_id": "integrations.neura-mcp-claude-md-snippet",
       "doc_kind": "encyclopedia_concept",
@@ -13081,7 +13081,7 @@
       "chunk_hashes": [
         "92b4850db807c2c18dfe4c01b0eb56d03c0c2f7ae2fa93a0fdd7bffcab255ef8"
       ],
-      "content_hash": "67729838536e743808bb568d86aee49e2d433e5aece3e458da26c84489d5b219",
+      "content_hash": "a4d3a47f3454f99b441b5d46e35a5134c578d423b02de57306456714f883e5cc",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.smoke-mcp-tools",
       "doc_kind": "runbook",
@@ -13089,7 +13089,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Runbook \u2014 Smoke MCP Tools Companion HTML: Scope Covers smoke testing Neura's three hosted MCP servers after a deploy or migration: Server Endpoint Backing store Purpose agent workbench POST /mcp/agent workbench Postgres + R2 17 tools \u2014 claim, evidence, learnings, ask user, knowledge todo POST /mcp/todo main app Postgres 5 owner scoped to do tools docs POST /mcp/docs main app Postgres + object storage 5 hosted documen",
+      "excerpt": "Runbook \u2014 Smoke MCP Tools Companion HTML: Scope Covers smoke testing Neura's three hosted MCP servers after a deploy or migration: Server Endpoint Backing store Purpose agent workbench POST /mcp/agent workbench Postgres + R2 19 tools \u2014 claim, evidence, learnings, ask user, knowledge todo POST /mcp/todo main app Postgres 5 owner scoped to do tools docs POST /mcp/docs main app Postgres + object storage 5 hosted documen",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Smoke MCP tools runbook covering /mcp/agent-workbench /ready /mcp/todo /ready /mcp/docs /ready bearer-auth health probes, scripts/smoke-mcp-tools.py, R2 + Postgres dependency interpretation, and dual-shared-token + per-user-token distinction.",
