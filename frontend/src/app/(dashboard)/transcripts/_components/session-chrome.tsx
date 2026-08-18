@@ -24,6 +24,8 @@ import {
 import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
+import { isSentinelDate, looksLikeSystemPrompt } from "./event-stream";
+
 const KIND_LABEL: Record<string, string> = {
   human_root: "human",
   spawned_subagent: "subagent",
@@ -155,7 +157,8 @@ export function SessionNetworkChrome({
         </span>
       </div>
 
-      {current?.first_prompt_preview && (
+      {current?.first_prompt_preview &&
+        !looksLikeSystemPrompt(current.first_prompt_preview) && (
         <p className="text-sm leading-relaxed text-muted-foreground">
           {current.first_prompt_preview}
         </p>
@@ -168,7 +171,7 @@ export function SessionNetworkChrome({
             <span className="break-all">{repoLabel}</span>
           </div>
         )}
-        {startedAt && (
+        {startedAt && !isSentinelDate(startedAt) && (
           <div>
             <span className="font-medium text-foreground">Started:</span>{" "}
             <span title={startedAt.toLocaleString()}>{formatRelative(startedAt)}</span>
