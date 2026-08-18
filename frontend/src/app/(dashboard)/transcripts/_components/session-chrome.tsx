@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
-import { ChevronRight, FileText, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Check, ChevronRight, Copy, FileText, X } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,7 @@ import {
   type TelemetrySession,
   type TelemetrySessionKind,
   type TelemetrySessionListRow,
+  type TelemetrySessionResume,
   type TelemetryTool,
 } from "@/lib/api/telemetry";
 import { formatRelative } from "@/lib/format-relative";
@@ -81,6 +82,84 @@ export function toolBadgeClass(tool: TelemetryTool | string): string {
   return "border-surface-info-border bg-surface-info text-surface-info-foreground";
 }
 
+const LOCAL_COPY_VALUE = "local";
+
+export function ResumeCopyControl({ resume }: { resume: TelemetrySessionResume }) {
+  const [selected, setSelected] = useState(LOCAL_COPY_VALUE);
+  const [copied, setCopied] = useState(false);
+
+  const command = useMemo(() => {
+    if (selected === LOCAL_COPY_VALUE) return resume.command;
+    return resume.sources.find((source) => source.tailnet === selected)?.command ?? null;
+  }, [resume, selected]);
+
+  async function handleCopy() {
+    if (!command) return;
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  if (!resume.available || !resume.command) {
+    return (
+      <div className="text-xs text-muted-foreground" data-testid="resume-copy-unavailable">
+        {resume.reason || "No resume command for this session."}
+      </div>
+    );
+  }
+
+  const hostLabel = resume.tailnet || resume.hostname || "this host";
+
+  return (
+    <div className="space-y-2" data-testid="resume-copy">
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="text-xs font-medium text-foreground" htmlFor="resume-source">
+          Resume
+        </label>
+        <select
+          id="resume-source"
+          aria-label="Resume source"
+          className="h-8 max-w-full rounded-md border bg-background px-2 text-xs"
+          value={selected}
+          onChange={(event) => {
+            setSelected(event.target.value);
+            setCopied(false);
+          }}
+        >
+          <option value={LOCAL_COPY_VALUE}>On {hostLabel}</option>
+          {resume.sources.map((source) => (
+            <option key={source.tailnet} value={source.tailnet}>
+              {source.tailnet}
+              {source.is_session_host ? " · session host" : ""}
+            </option>
+          ))}
+        </select>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-8 gap-1"
+          onClick={() => void handleCopy()}
+          disabled={!command}
+        >
+          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+          {copied ? "Copied" : "Copy"}
+        </Button>
+      </div>
+      {resume.reason && (
+        <p className="text-[11px] text-muted-foreground">{resume.reason}</p>
+      )}
+      <p className="break-all font-mono text-[11px] text-muted-foreground" data-testid="resume-command">
+        {command}
+      </p>
+    </div>
+  );
+}
+
 export function SessionNetworkChrome({
   session,
   sessionId,
@@ -103,6 +182,7 @@ export function SessionNetworkChrome({
   const startedAt = current?.started_at ? new Date(current.started_at) : null;
   const lastEventAt = current?.last_event_at ? new Date(current.last_event_at) : null;
   const repoLabel = current ? formatRepoOrCwd(current) : null;
+  const resume = session?.resume ?? current?.resume;
 
   useEffect(() => {
     setExpandedId(null);
@@ -195,7 +275,17 @@ export function SessionNetworkChrome({
             <span className="font-mono">{current.github_issue}</span>
           </div>
         )}
+        {(resume?.tailnet || resume?.hostname || current?.hostname) && (
+          <div>
+            <span className="font-medium text-foreground">Host:</span>{" "}
+            <span className="font-mono">
+              {resume?.tailnet || current?.hostname || resume?.hostname}
+            </span>
+          </div>
+        )}
       </div>
+
+      {resume && <ResumeCopyControl resume={resume} />}
 
       {treeError ? (
         <div className="text-sm text-destructive" data-testid="session-tree-error">

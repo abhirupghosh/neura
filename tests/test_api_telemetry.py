@@ -870,6 +870,33 @@ class TestGetSession:
         assert r.json()["id"] == "s1"
         sessions.get_for_user.assert_awaited_once_with(session_id="s1", user_id="user-1")
 
+    def test_includes_on_host_resume_and_tailnet_sources(self) -> None:
+        sessions = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        row = _session_row(
+            id="s1", last_event_at=t0, tool="grok", ext_id="01a00854-96cc-7481-91a3-4ba2e03ae6fa"
+        )
+        row["hostname"] = "devbox"
+        sessions.get_for_user.return_value = row
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions/s1")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["hostname"] == "devbox"
+        assert body["resume"]["available"] is True
+        assert body["resume"]["command"] == "grok --resume 01a00854-96cc-7481-91a3-4ba2e03ae6fa"
+        assert body["resume"]["tailnet"] == "devbox"
+        names = [src["tailnet"] for src in body["resume"]["sources"]]
+        assert "devbox" in names
+        assert "team-laptop" in names
+        assert "dev-work-laptop" in names
+        assert "devbox-2" in names
+        devbox = next(src for src in body["resume"]["sources"] if src["tailnet"] == "devbox")
+        assert devbox["is_session_host"] is True
+        assert devbox["command"].startswith("ssh devbox -t ")
+
     def test_404_when_session_not_owned(self) -> None:
         sessions = AsyncMock()
         sessions.get_for_user.return_value = None

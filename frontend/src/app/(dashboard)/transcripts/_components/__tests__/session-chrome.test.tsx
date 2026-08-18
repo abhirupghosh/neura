@@ -11,6 +11,7 @@ import {
 
 import {
   EventInspector,
+  ResumeCopyControl,
   SessionNetworkChrome,
   isChildSession,
   sessionHref,
@@ -530,6 +531,99 @@ describe("SessionNetworkChrome", () => {
 
     expect(container.textContent).toContain("Agent");
     expect(container.textContent).toContain("human");
+  });
+});
+
+describe("ResumeCopyControl", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  const resume = {
+    available: true,
+    reason: null,
+    tool: "grok",
+    resume_id: "01a00854-96cc-7481-91a3-4ba2e03ae6fa",
+    hostname: "dev-linux-1",
+    tailnet: "dev-linux-1",
+    command: "grok --resume 01a00854-96cc-7481-91a3-4ba2e03ae6fa",
+    sources: [
+      {
+        tailnet: "dev-linux-1",
+        is_session_host: true,
+        command: "ssh dev-linux-1 -t 'grok --resume 01a00854-96cc-7481-91a3-4ba2e03ae6fa'",
+      },
+      {
+        tailnet: "devbox",
+        is_session_host: false,
+        command: "ssh devbox -t 'grok --resume 01a00854-96cc-7481-91a3-4ba2e03ae6fa'",
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    });
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it("defaults to the on-host command and can switch to a tailnet SSH copy", async () => {
+    await act(async () => {
+      root.render(<ResumeCopyControl resume={resume} />);
+    });
+
+    expect(container.querySelector("[data-testid='resume-command']")?.textContent).toBe(
+      "grok --resume 01a00854-96cc-7481-91a3-4ba2e03ae6fa",
+    );
+
+    const select = container.querySelector("select") as HTMLSelectElement;
+    expect(select.value).toBe("local");
+    await act(async () => {
+      select.value = "devbox";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(container.querySelector("[data-testid='resume-command']")?.textContent).toBe(
+      "ssh devbox -t 'grok --resume 01a00854-96cc-7481-91a3-4ba2e03ae6fa'",
+    );
+
+    const copy = [...container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Copy"),
+    );
+    await act(async () => {
+      copy?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+      "ssh devbox -t 'grok --resume 01a00854-96cc-7481-91a3-4ba2e03ae6fa'",
+    );
+  });
+
+  it("explains when a session cannot be resumed", async () => {
+    await act(async () => {
+      root.render(
+        <ResumeCopyControl
+          resume={{
+            ...resume,
+            available: false,
+            command: null,
+            reason: "grok id is not a session UUID (old daemon used the cwd path)",
+            sources: [],
+          }}
+        />,
+      );
+    });
+    expect(container.querySelector("[data-testid='resume-copy-unavailable']")?.textContent).toContain(
+      "old daemon",
+    );
   });
 });
 

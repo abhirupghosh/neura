@@ -71,6 +71,7 @@ from neura.telemetry.chat_network import (
 )
 from neura.telemetry.repo_derivation import REPO_KEY_NONE_SENTINEL
 from neura.telemetry.repo_matcher import RegistryIndex, build_registry_index, match
+from neura.telemetry.resume import infer_session_resume
 
 log = structlog.get_logger(__name__)
 
@@ -181,10 +182,28 @@ class BatchUploadResponse(BaseModel):
     session_keys: dict[str, str] = Field(default_factory=dict)
 
 
+class ResumeSourceRow(BaseModel):
+    tailnet: str
+    is_session_host: bool
+    command: str
+
+
+class SessionResumeRow(BaseModel):
+    available: bool
+    reason: str | None = None
+    tool: str | None = None
+    resume_id: str | None = None
+    hostname: str | None = None
+    tailnet: str | None = None
+    command: str | None = None
+    sources: list[ResumeSourceRow] = Field(default_factory=list)
+
+
 class SessionRow(BaseModel):
     id: str
     user_id: str
     device_id: str | None
+    hostname: str | None = None
     tool: str
     external_session_id: str
     started_at: datetime | None
@@ -213,6 +232,7 @@ class SessionRow(BaseModel):
     repo_full_name: str | None = None
     repo_owner_canonical: str | None = None
     repo_matched: bool = False
+    resume: SessionResumeRow | None = None
 
 
 class SessionSummaryRow(BaseModel):
@@ -618,7 +638,12 @@ def _set_route_metrics_headers(
     )
 
 
-def _row_to_session(row: dict[str, Any], index: RegistryIndex | None = None) -> SessionRow:
+def _row_to_session(
+    row: dict[str, Any],
+    index: RegistryIndex | None = None,
+    *,
+    include_resume: bool = False,
+) -> SessionRow:
     """Project a session row → :class:`SessionRow`, optionally enriched.
 
     When ``index`` is provided, the row's cwd-derived ``repo_name`` is
@@ -636,12 +661,34 @@ def _row_to_session(row: dict[str, Any], index: RegistryIndex | None = None) -> 
         repo_full_name = m.repo_full_name
         repo_owner_canonical = m.repo_owner
         repo_matched = m.matched
+    hostname = row.get("hostname")
+    resume: SessionResumeRow | None = None
+    if include_resume:
+        try:
+            resume = SessionResumeRow.model_validate(
+                infer_session_resume(
+                    tool=row["tool"],
+                    external_session_id=row["external_session_id"],
+                    cwd=row.get("cwd"),
+                    parent_external_id=row.get("parent_external_id"),
+                    hostname=hostname,
+                ).as_dict()
+            )
+        except Exception:
+            log.exception("telemetry.resume_infer_failed", session_id=row.get("id"))
+            resume = SessionResumeRow(
+                available=False,
+                reason="resume command unavailable",
+                hostname=hostname,
+            )
     return SessionRow(
         id=str(row["id"]),
         user_id=row["user_id"],
         device_id=str(row["device_id"]) if row.get("device_id") else None,
+        hostname=hostname,
         tool=row["tool"],
         external_session_id=row["external_session_id"],
+        resume=resume,
         started_at=row.get("started_at"),
         last_event_at=row.get("last_event_at"),
         cwd=row.get("cwd"),
@@ -1295,7 +1342,7 @@ async def get_session(
     session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
     if not session_row:
         raise HTTPException(404, "Session not found")
-    return _row_to_session(session_row)
+    return _row_to_session(session_row, include_resume=True)
 
 
 @telemetry_read_router.get(
