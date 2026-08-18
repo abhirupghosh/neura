@@ -3300,7 +3300,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "e1f2b1e1b8f7c52b41bb872bf74857c8984a46dff2828660d4d81e46f73af4f4",
+      "content_hash": "049039f9483385232ff705ac50ef8e80ef216116699540cc55a50227815f124e",
       "doc_id": "runbooks.railway-preview-envs",
       "embedding_coverage": {
         "expected_chunks": 1,
