@@ -143,16 +143,10 @@ describe("TranscriptDetailPage", () => {
       root.render(<TranscriptDetailPage />);
     });
 
+    expect(container.textContent).toContain("All");
     expect(container.textContent).toContain("Shell");
     expect(container.textContent).toContain("File read");
-    expect(container.textContent).toContain("File edit");
-    expect(container.textContent).toContain("File write");
-    expect(container.textContent).toContain("Search");
-    expect(container.textContent).toContain("Subagent");
-    expect(container.textContent).toContain("Plan");
-    expect(container.textContent).toContain("MCP");
-    expect(container.textContent).toContain("Browser");
-    expect(container.textContent).toContain("Network");
+    expect(container.textContent).toContain("Show plumbing");
     expect(container.textContent).toContain("No events recorded yet.");
 
     expect(useTelemetryEventsMock).toHaveBeenLastCalledWith("session-1", {
@@ -228,6 +222,83 @@ describe("TranscriptDetailPage", () => {
       payloadMode: "summary",
       toolClass: "shell",
     });
+  });
+
+  it("collapses plumbing events until the group is expanded", async () => {
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "meta-1",
+            session_id: "session-1",
+            seq: 1,
+            type: "session_meta",
+            payload: { _summary: true, type: "session_meta" },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:00:00Z",
+            ingested_at: "2026-06-02T12:00:01Z",
+          },
+          {
+            id: "reason-1",
+            session_id: "session-1",
+            seq: 2,
+            type: "reasoning",
+            payload: { _summary: true, type: "reasoning" },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:00:01Z",
+            ingested_at: "2026-06-02T12:00:02Z",
+          },
+          {
+            id: "user-1",
+            session_id: "session-1",
+            seq: 3,
+            type: "user_message",
+            payload: { _summary: true, text: "Please inspect this." },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:00Z",
+            ingested_at: "2026-06-02T12:01:01Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(container.querySelectorAll("[data-testid='transcripts-event-row']")).toHaveLength(1);
+    expect(container.querySelector("[data-testid='transcripts-plumbing-group']")).toBeNull();
+    expect(container.textContent).toContain("Show plumbing (2)");
+    expect(container.querySelector("[data-testid='transcripts-event-row']")?.textContent).toContain(
+      "Please inspect this.",
+    );
+
+    const showPlumbing = [...container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Show plumbing"),
+    );
+    await act(async () => {
+      showPlumbing?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    const toggle = container.querySelector("[data-testid='transcripts-plumbing-group-toggle']");
+    expect(toggle).toBeTruthy();
+    await act(async () => {
+      toggle?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(container.querySelectorAll("[data-testid='transcripts-event-row']").length).toBeGreaterThanOrEqual(2);
+    const plumbingRow = [...container.querySelectorAll("[data-testid='transcripts-event-row']")].find(
+      (row) => row.textContent?.includes("#1"),
+    );
+    await act(async () => {
+      plumbingRow?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeTruthy();
+    expect(useTelemetryEventPayloadMock).toHaveBeenCalledWith("session-1", 1, true);
   });
 
   it("opens the right inspector when an event row is selected", async () => {
@@ -546,8 +617,9 @@ describe("TranscriptDetailPage", () => {
       root.render(<TranscriptDetailPage />);
     });
 
-    expect(container.textContent).toContain("(unknown)");
-    expect(container.textContent).not.toContain("assistant");
+    const row = container.querySelector("[data-testid='transcripts-event-row']");
+    expect(row?.textContent).toContain("Inspect payload");
+    expect(row?.textContent).not.toContain("assistant");
   });
 
   it("does not treat a mismatched or failed raw-payload fetch as the selected event", async () => {
@@ -558,8 +630,8 @@ describe("TranscriptDetailPage", () => {
             id: "event-1",
             session_id: "session-1",
             seq: 1,
-            type: "hook_event",
-            payload: { _summary: true, type: "hook", text: "summary only" },
+            type: "user_message",
+            payload: { _summary: true, text: "summary only" },
             payload_mode: "summary",
             occurred_at: "2026-06-02T12:01:00Z",
             ingested_at: "2026-06-02T12:01:01Z",
@@ -596,16 +668,13 @@ describe("TranscriptDetailPage", () => {
       root.render(<TranscriptDetailPage />);
     });
 
-    const details = container.querySelector("details");
-    expect(details).toBeTruthy();
+    const row = container.querySelector("[data-testid='transcripts-event-row']");
+    expect(row).toBeTruthy();
     await act(async () => {
-      if (details) {
-        details.open = true;
-        details.dispatchEvent(new Event("toggle", { bubbles: true }));
-      }
+      row?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
 
-    expect(container.querySelector("[data-testid='event-payload-error']")?.textContent).toContain(
+    expect(container.querySelector("[data-testid='event-payload-mismatch']")?.textContent).toContain(
       "did not match this event",
     );
     expect(container.textContent).not.toContain("next row after seq-1");
@@ -619,12 +688,9 @@ describe("TranscriptDetailPage", () => {
     await act(async () => {
       root.render(<TranscriptDetailPage />);
     });
-    const reopened = container.querySelector("details");
+    const reopened = container.querySelector("[data-testid='transcripts-event-row']");
     await act(async () => {
-      if (reopened) {
-        reopened.open = true;
-        reopened.dispatchEvent(new Event("toggle", { bubbles: true }));
-      }
+      reopened?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
 
     expect(container.querySelector("[data-testid='event-payload-error']")?.textContent).toContain(
@@ -684,16 +750,13 @@ describe("TranscriptDetailPage", () => {
       root.render(<TranscriptDetailPage />);
     });
 
-    const details = container.querySelector("details");
-    expect(details).toBeTruthy();
+    const row = container.querySelector("[data-testid='transcripts-event-row']");
+    expect(row).toBeTruthy();
     await act(async () => {
-      if (details) {
-        details.open = true;
-        details.dispatchEvent(new Event("toggle", { bubbles: true }));
-      }
+      row?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
 
-    expect(container.querySelector("[data-testid='event-payload-error']")?.textContent).toContain(
+    expect(container.querySelector("[data-testid='event-payload-mismatch']")?.textContent).toContain(
       "did not match this event",
     );
     expect(container.textContent).not.toContain("rm -rf /");

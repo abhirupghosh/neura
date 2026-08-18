@@ -34,8 +34,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
-  matchFetchedTelemetryEvent,
-  useTelemetryEventPayload,
   useTelemetryEvents,
   useTelemetrySession,
   type EventListResponse,
@@ -48,6 +46,15 @@ import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
 import { GanttChart, type GanttEventInput } from "../_components/charts/gantt";
+import {
+  compressEventStream,
+  eventDisplayType,
+  humanizeType,
+  isPlumbingEvent,
+  isSentinelDate,
+  plumbingGroupLabel,
+  type StreamItem,
+} from "../_components/event-stream";
 import { EventInspector, SessionNetworkChrome } from "../_components/session-chrome";
 
 export default function TranscriptDetailPage() {
@@ -68,6 +75,8 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
   const [pages, setPages] = useState<EventListResponse[]>([]);
   const [afterSeq, setAfterSeq] = useState<number | undefined>(undefined);
   const [selectedEvent, setSelectedEvent] = useState<TelemetryEvent | null>(null);
+  const [showPlumbing, setShowPlumbing] = useState(false);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [toolClassFilter, setToolClassFilter] = useState<TelemetryToolClass | "all">(
     "all",
   );
@@ -90,6 +99,21 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
     () => buildToolClassCounts(events, session?.tool ?? "unknown"),
     [events, session?.tool],
   );
+  const streamItems = useMemo(
+    () => compressEventStream(events, { showPlumbing }),
+    [events, showPlumbing],
+  );
+  const hiddenPlumbingCount = useMemo(
+    () =>
+      showPlumbing
+        ? 0
+        : streamItems.reduce((sum, item) => {
+            if (item.kind !== "group") return sum;
+            if (!item.events.every(isPlumbingEvent)) return sum;
+            return sum + item.events.length;
+          }, 0),
+    [showPlumbing, streamItems],
+  );
   const nextAfterSeq = data?.next_after_seq ?? null;
 
   function handleLoadMore() {
@@ -103,6 +127,7 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
     setPages([]);
     setAfterSeq(undefined);
     setToolClassFilter(next);
+    setExpandedGroups({});
   }
 
   // 404: session belongs to a different user (or doesn't exist).
@@ -129,6 +154,12 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
         counts={toolClassCounts}
         totalCount={events.length}
         onChange={handleToolClassFilterChange}
+        hiddenPlumbingCount={hiddenPlumbingCount}
+        showPlumbing={showPlumbing}
+        onTogglePlumbing={() => {
+          setShowPlumbing((value) => !value);
+          setExpandedGroups({});
+        }}
       />
 
       <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
@@ -146,16 +177,36 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
               No events recorded yet.
             </div>
           ) : (
-            <div className="space-y-2">
-              {events.map((e) => (
-                <EventRow
-                  key={e.id}
-                  event={e}
-                  tool={session?.tool ?? inferTool(e)}
-                  selected={selectedEvent?.id === e.id}
-                  onSelect={() => setSelectedEvent(e)}
-                />
-              ))}
+            <div className="space-y-1">
+              {streamItems.map((item) =>
+                item.kind === "group" ? (
+                  showPlumbing || !item.events.every(isPlumbingEvent) ? (
+                  <PlumbingGroup
+                    key={item.id}
+                    item={item}
+                    hidden={!showPlumbing && item.events.every(isPlumbingEvent)}
+                    expanded={Boolean(expandedGroups[item.id])}
+                    selectedEventId={selectedEvent?.id ?? null}
+                    tool={session?.tool ?? "unknown"}
+                    onToggle={() =>
+                      setExpandedGroups((current) => ({
+                        ...current,
+                        [item.id]: !current[item.id],
+                      }))
+                    }
+                    onSelect={setSelectedEvent}
+                  />
+                  ) : null
+                ) : (
+                  <EventRow
+                    key={item.event.id}
+                    event={item.event}
+                    tool={session?.tool ?? inferTool(item.event)}
+                    selected={selectedEvent?.id === item.event.id}
+                    onSelect={() => setSelectedEvent(item.event)}
+                  />
+                ),
+              )}
               {nextAfterSeq !== null && (
                 <div className="flex justify-center pt-3">
                   <Button variant="outline" onClick={handleLoadMore}>
@@ -193,7 +244,7 @@ function SessionGantt({
   events: TelemetryEvent[];
   loading: boolean;
 }) {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(true);
 
   const ganttEvents: GanttEventInput[] = useMemo(
     () =>
@@ -286,10 +337,12 @@ function EventRow({
   onSelect?: () => void;
 }) {
   const occurredAt = new Date(event.occurred_at);
+  const displayType = eventDisplayType(event);
+  const summary = compactEventSummary(event, tool);
   return (
     <div
       className={cn(
-        "cursor-pointer rounded-lg border p-3",
+        "flex cursor-pointer items-center gap-2 rounded-md border px-2 py-1.5",
         selected && "border-foreground/40 ring-1 ring-foreground/20",
       )}
       data-testid="transcripts-event-row"
@@ -303,119 +356,79 @@ function EventRow({
         }
       }}
     >
-      <div className="mb-2 flex items-center gap-2 text-xs">
-        <Badge variant="secondary" className="text-[10px]">
-          {EVENT_TYPE_LABEL[event.type] ?? event.type}
-        </Badge>
-        <span className="font-mono text-muted-foreground">#{event.seq}</span>
+      <Badge variant="secondary" className="shrink-0 text-[10px]">
+        {EVENT_TYPE_LABEL[displayType] ?? EVENT_TYPE_LABEL[event.type] ?? humanizeType(displayType)}
+      </Badge>
+      <span className="min-w-0 flex-1 truncate text-sm">
+        {summary || <span className="text-muted-foreground">Inspect payload</span>}
+      </span>
+      <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+        #{event.seq}
+      </span>
+      {!isSentinelDate(occurredAt) && (
         <span
-          className="ml-auto text-muted-foreground"
+          className="hidden shrink-0 text-[10px] text-muted-foreground sm:inline"
           title={occurredAt.toLocaleString()}
         >
           {formatRelative(occurredAt)}
         </span>
-      </div>
-      <EventBody event={event} tool={tool} onInspect={onSelect} />
+      )}
     </div>
   );
 }
 
-/**
- * Per-type rendering. Pragmatic v1: pull the text content out for the
- * messages humans care about, render tool inputs/outputs in collapsibles,
- * and fall back to a pretty-printed raw payload for everything else.
- */
-function EventBody({
-  event,
+function PlumbingGroup({
+  item,
+  hidden,
+  expanded,
+  selectedEventId,
   tool,
-  onInspect,
+  onToggle,
+  onSelect,
 }: {
-  event: TelemetryEvent;
+  item: Extract<StreamItem, { kind: "group" }>;
+  hidden: boolean;
+  expanded: boolean;
+  selectedEventId: string | null;
   tool: TelemetryTool | "unknown";
-  onInspect?: () => void;
+  onToggle: () => void;
+  onSelect: (event: TelemetryEvent) => void;
 }) {
-  const { type, payload } = event;
-
-  switch (type) {
-    case "user_message":
-    case "assistant_message":
-    case "system_message": {
-      const text = extractMessageText(payload, tool);
-      if (text) {
-        return (
-          <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed">
-            {text}
-          </pre>
-        );
-      }
-      return <RawDetails event={event} />;
-    }
-    case "tool_call": {
-      const { name, input } = extractToolCall(payload, tool);
-      const displayInput = normalizeToolInput(input);
-      const toolClass = classifyToolName(name);
-      const summary = summarizeToolInput(displayInput, toolClass.key);
-      return (
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <ToolClassBadge toolClass={toolClass} />
-            <span className="font-mono text-sm">{name ?? "(unknown)"}</span>
-          </div>
-          {summary ? (
-            <div className="rounded-md bg-muted/40 px-2 py-1 font-mono text-xs leading-relaxed text-foreground/90 break-words">
-              {summary}
-            </div>
-          ) : null}
-          {displayInput !== undefined && (
-            <CollapsibleJson
-              label="Input"
-              value={displayInput}
+  return (
+    <div className="rounded-md border border-dashed bg-muted/20" data-testid="transcripts-plumbing-group">
+      <button
+        type="button"
+        className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-xs text-muted-foreground hover:text-foreground"
+        onClick={onToggle}
+        data-testid="transcripts-plumbing-group-toggle"
+      >
+        <ChevronDown
+          aria-hidden
+          className="size-3.5 shrink-0"
+          style={{ transform: expanded ? "rotate(0deg)" : "rotate(-90deg)" }}
+        />
+        <span className="min-w-0 truncate">
+          {plumbingGroupLabel(item.counts, { hidden })}
+        </span>
+        <span className="ml-auto font-mono text-[10px]">
+          #{item.events[0].seq}–{item.events[item.events.length - 1].seq}
+        </span>
+      </button>
+      {expanded && (
+        <div className="space-y-1 border-t px-1 py-1">
+          {item.events.map((event) => (
+            <EventRow
+              key={event.id}
               event={event}
-              resolveFullValue={(fullPayload) =>
-                normalizeToolInput(extractToolCall(fullPayload, tool).input)
-              }
+              tool={tool === "unknown" ? inferTool(event) : tool}
+              selected={selectedEventId === event.id}
+              onSelect={() => onSelect(event)}
             />
-          )}
+          ))}
         </div>
-      );
-    }
-    case "mcp_call":
-    case "exec_command_begin":
-    case "exec_command_end":
-    case "patch_apply": {
-      const name = extractMetaLabel(payload, tool) ?? type;
-      const toolClass = classifyToolName(name);
-      return (
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <ToolClassBadge toolClass={toolClass} />
-            <span className="font-mono text-sm">{name}</span>
-          </div>
-          <RawDetails event={event} />
-        </div>
-      );
-    }
-    case "tool_result": {
-      const text = extractToolResult(payload, tool);
-      if (text) {
-        return <TruncatedOutput text={text} onInspect={onInspect} />;
-      }
-      return <RawDetails event={event} />;
-    }
-    default: {
-      const meta = extractMetaLabel(payload, tool);
-      return (
-        <div className="space-y-1">
-          {meta && (
-            <Badge variant="outline" className="text-[10px]">
-              {meta}
-            </Badge>
-          )}
-          <RawDetails event={event} />
-        </div>
-      );
-    }
-  }
+      )}
+    </div>
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -546,11 +559,17 @@ function ToolClassFilterBar({
   counts,
   totalCount,
   onChange,
+  hiddenPlumbingCount,
+  showPlumbing,
+  onTogglePlumbing,
 }: {
   value: TelemetryToolClass | "all";
   counts: ToolClassCounts;
   totalCount: number;
   onChange: (value: TelemetryToolClass | "all") => void;
+  hiddenPlumbingCount: number;
+  showPlumbing: boolean;
+  onTogglePlumbing: () => void;
 }) {
   return (
     <div
@@ -593,20 +612,17 @@ function ToolClassFilterBar({
           </Button>
         );
       })}
+      <Button
+        type="button"
+        variant={showPlumbing ? "secondary" : "outline"}
+        size="sm"
+        className="ml-auto h-8 px-3 text-xs"
+        onClick={onTogglePlumbing}
+        data-testid="transcripts-show-plumbing"
+      >
+        {showPlumbing ? "Hide plumbing" : `Show plumbing${hiddenPlumbingCount ? ` (${hiddenPlumbingCount})` : ""}`}
+      </Button>
     </div>
-  );
-}
-
-function ToolClassBadge({ toolClass }: { toolClass: ToolClassInfo }) {
-  const Icon = toolClass.Icon;
-  return (
-    <Badge
-      variant="outline"
-      className={cn("gap-1 text-[10px] font-medium", toolClass.className)}
-    >
-      <Icon className="size-3" aria-hidden />
-      {toolClass.label}
-    </Badge>
   );
 }
 
@@ -786,6 +802,48 @@ function readString(
     }
   }
   return null;
+}
+
+function compactEventSummary(
+  event: TelemetryEvent,
+  tool: TelemetryTool | "unknown",
+): string | null {
+  const { type, payload } = event;
+  const display = eventDisplayType(event);
+  if (
+    type === "user_message" ||
+    type === "assistant_message" ||
+    type === "system_message" ||
+    display === "user_message" ||
+    display === "assistant_message"
+  ) {
+    return extractMessageText(payload, tool);
+  }
+  if (type === "tool_call" || display === "tool_call") {
+    const { name, input } = extractToolCall(payload, tool);
+    const displayInput = normalizeToolInput(input);
+    const toolClass = classifyToolName(name);
+    const summary = summarizeToolInput(displayInput, toolClass.key);
+    return [name, summary].filter(Boolean).join(" · ") || null;
+  }
+  if (type === "tool_result" || display === "tool_result") {
+    const text = extractToolResult(payload, tool);
+    return text ? truncateInline(text.replace(/\s+/g, " "), 160) : null;
+  }
+  if (
+    type === "mcp_call" ||
+    type === "exec_command_begin" ||
+    type === "exec_command_end" ||
+    type === "patch_apply" ||
+    type === "subagent_spawn"
+  ) {
+    return extractMetaLabel(payload, tool);
+  }
+  return (
+    extractMessageText(payload, tool) ??
+    extractMetaLabel(payload, tool) ??
+    (typeof payload.input_summary === "string" ? payload.input_summary : null)
+  );
 }
 
 function inferTool(event: TelemetryEvent): TelemetryTool | "unknown" {
@@ -1021,133 +1079,6 @@ function isSummaryPayload(payload: Record<string, unknown>): boolean {
   return payload._summary === true;
 }
 
-// ---------------------------------------------------------------------------
-// Small reusable bits
-// ---------------------------------------------------------------------------
-
-const MAX_OUTPUT_LINES = 6;
-
-function TruncatedOutput({
-  text,
-  onInspect,
-}: {
-  text: string;
-  onInspect?: () => void;
-}) {
-  const lines = text.split("\n");
-  const overflows = lines.length > MAX_OUTPUT_LINES || text.length > 400;
-  const visible = overflows ? lines.slice(0, MAX_OUTPUT_LINES).join("\n") : text;
-  return (
-    <div className="space-y-1">
-      <pre className="max-h-32 overflow-hidden rounded-md bg-muted px-2 py-1 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words">
-        {visible}
-      </pre>
-      {overflows && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onInspect?.();
-          }}
-          className="text-xs text-muted-foreground hover:text-foreground"
-        >
-          Inspect {lines.length} lines in sidebar
-        </button>
-      )}
-    </div>
-  );
-}
-
-function CollapsibleJson({
-  label,
-  value,
-  event,
-  resolveFullValue,
-}: {
-  label: string;
-  value: unknown;
-  event?: TelemetryEvent;
-  resolveFullValue?: (payload: Record<string, unknown>) => unknown;
-}) {
-  const [open, setOpen] = useState(false);
-  const shouldFetchFull = open && event?.payload_mode === "summary";
-  const { data, error, isLoading } = useTelemetryEventPayload(
-    event?.session_id,
-    event?.seq,
-    shouldFetchFull,
-  );
-  const matched = event ? matchFetchedTelemetryEvent(data, event) : undefined;
-  const mismatched = Boolean(data?.events[0] && !matched);
-  const fullPayload = matched?.payload;
-  const displayValue =
-    fullPayload && resolveFullValue ? resolveFullValue(fullPayload) : (fullPayload ?? value);
-  const payloadError = error
-    ? error.message || "Failed to load full payload."
-    : mismatched
-      ? "Full payload did not match this event."
-      : null;
-
-  return (
-    <details
-      className="group rounded-md border bg-muted/30 px-2 py-1 text-xs"
-      onToggle={(e) => setOpen(e.currentTarget.open)}
-    >
-      <summary className="flex cursor-pointer items-center gap-1 text-muted-foreground">
-        <ChevronDown className="size-3 transition-transform group-open:rotate-180" />
-        {label}
-      </summary>
-      {payloadError ? (
-        <div className="mt-1 text-destructive" data-testid="event-payload-error">
-          {payloadError}
-        </div>
-      ) : (
-        <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words font-mono">
-          {isLoading ? "Loading full payload..." : prettyJson(displayValue)}
-        </pre>
-      )}
-    </details>
-  );
-}
-
-function RawDetails({ event }: { event: TelemetryEvent }) {
-  const [open, setOpen] = useState(false);
-  const shouldFetchFull = open && event.payload_mode === "summary";
-  const { data, error, isLoading } = useTelemetryEventPayload(
-    event.session_id,
-    event.seq,
-    shouldFetchFull,
-  );
-  const matched = matchFetchedTelemetryEvent(data, event);
-  const mismatched = Boolean(data?.events[0] && !matched);
-  const payload = matched?.payload ?? event.payload;
-  const payloadError = error
-    ? error.message || "Failed to load full payload."
-    : mismatched
-      ? "Full payload did not match this event."
-      : null;
-
-  return (
-    <details
-      className="group rounded-md border bg-muted/30 px-2 py-1 text-xs"
-      onToggle={(e) => setOpen(e.currentTarget.open)}
-    >
-      <summary className="flex cursor-pointer items-center gap-1 text-muted-foreground">
-        <ChevronDown className="size-3 transition-transform group-open:rotate-180" />
-        Raw payload
-      </summary>
-      {payloadError ? (
-        <div className="mt-1 text-destructive" data-testid="event-payload-error">
-          {payloadError}
-        </div>
-      ) : (
-        <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words font-mono">
-          {isLoading ? "Loading full payload..." : prettyJson(payload)}
-        </pre>
-      )}
-    </details>
-  );
-}
-
 function NotFoundState() {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 py-16 text-center">
@@ -1169,12 +1100,4 @@ function NotFoundState() {
 
 function truncateInline(s: string, max = 120): string {
   return s.length > max ? s.slice(0, max - 1) + "…" : s;
-}
-
-function prettyJson(value: unknown): string {
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
 }

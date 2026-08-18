@@ -199,6 +199,30 @@ describe("SessionNetworkChrome", () => {
     expect(container.textContent).toContain("edit 4");
   });
 
+  it("hides system-prompt previews and unix-epoch start times", async () => {
+    const noisy = {
+      ...rootSession,
+      first_prompt_preview: "You are `/root`, the primary agent in a team",
+      started_at: "1970-01-01T00:00:00Z",
+    };
+    useTelemetrySessionTreeMock.mockReturnValue({
+      data: {
+        session: noisy,
+        ancestors: [],
+        children: [],
+      },
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetrySessionTree>);
+
+    await act(async () => {
+      root.render(<SessionNetworkChrome session={noisy} sessionId="session-1" />);
+    });
+
+    expect(container.textContent).not.toContain("You are `/root`");
+    expect(container.textContent).not.toContain("Started:");
+  });
+
   it("expands one child level and links to the agent page", async () => {
     useTelemetryEventsMock.mockReturnValue({
       data: {
