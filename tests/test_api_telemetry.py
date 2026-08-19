@@ -1117,6 +1117,7 @@ class TestListSessionEvents:
             after_seq=-1,
             event_type="tool_call",
             tool_class=None,
+            speaker=None,
             limit=26,
         )
 
@@ -1137,8 +1138,55 @@ class TestListSessionEvents:
             after_seq=-1,
             event_type=None,
             tool_class="shell",
+            speaker=None,
             limit=26,
         )
+
+    def test_passes_speaker_filter_to_repo(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        events.list_for_session.return_value = []
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get("/api/telemetry/sessions/s1/events?speaker=human&limit=25")
+
+        assert r.status_code == 200
+        events.list_for_session.assert_awaited_once_with(
+            session_id="s1",
+            after_seq=-1,
+            event_type=None,
+            tool_class=None,
+            speaker="human",
+            limit=26,
+        )
+
+    def test_event_row_includes_speaker(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        events.list_for_session.return_value = [
+            {
+                "id": "evt-0",
+                "session_id": "s1",
+                "seq": 0,
+                "idempotency_key": "k0",
+                "type": "user_message",
+                "payload": {"text": "hi"},
+                "occurred_at": t0,
+                "ingested_at": t0,
+                "speaker": "human",
+            }
+        ]
+        client = _client(sessions=sessions, events=events)
+        r = client.get("/api/telemetry/sessions/s1/events?limit=10")
+        assert r.status_code == 200
+        assert r.json()["events"][0]["speaker"] == "human"
 
     def test_rejects_unknown_tool_class(self) -> None:
         sessions = AsyncMock()

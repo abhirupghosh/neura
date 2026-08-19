@@ -99,6 +99,39 @@ def test_speaker_skips_inject_and_teammate() -> None:
     assert classify_speaker(human) == "human"
 
 
+def test_claude_human_user_type_external() -> None:
+    payload = {
+        "userType": "external",
+        "message": {"role": "user", "content": [{"type": "text", "text": "fix the ingest path"}]},
+    }
+    assert classify_speaker(payload) == "human"
+
+
+def test_injected_prefixes_are_not_human() -> None:
+    for prefix in ("<system-reminder>", "<INSTRUCTIONS>", "# AGENTS.md"):
+        assert classify_speaker({"message": f"{prefix} do not leak"}) == "injected"
+
+
+def test_parent_agent_spawn_prompt() -> None:
+    payload = {
+        "message": "You are a pre-PR reviewer. parent is orchestrator.",
+    }
+    assert classify_speaker(payload, kind="spawned_subagent") == "parent_agent"
+
+
+def test_empty_user_type_is_unknown_not_human() -> None:
+    grok = {"content": [{"type": "text", "text": "enable video uploads"}]}
+    assert classify_speaker(grok) == "unknown"
+    codex = {
+        "payload": {"type": "user_message", "message": "look at src/neura/config.py"},
+        "userType": "",
+    }
+    assert classify_speaker(codex) == "unknown"
+    ident = session_identity_from_payloads([grok], atomic_id="g1")
+    assert ident["first_speaker"] is None
+    assert ident["first_prompt_preview"]
+
+
 def test_claude_meta_parent_and_kind() -> None:
     payload = {
         "agentType": "general-purpose",

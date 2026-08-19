@@ -301,6 +301,49 @@ describe("TranscriptDetailPage", () => {
     expect(useTelemetryEventPayloadMock).toHaveBeenCalledWith("session-1", 1, true);
   });
 
+  it("labels human vs A2A user turns from speaker", async () => {
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "human-1",
+            session_id: "session-1",
+            seq: 1,
+            type: "user_message",
+            speaker: "human",
+            payload: { _summary: true, text: "please inspect this" },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:00Z",
+            ingested_at: "2026-06-02T12:01:01Z",
+          },
+          {
+            id: "a2a-1",
+            session_id: "session-1",
+            seq: 2,
+            type: "user_message",
+            speaker: "parent_agent",
+            payload: { _summary: true, text: "You are a reviewer" },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:05Z",
+            ingested_at: "2026-06-02T12:01:06Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    const badges = [...container.querySelectorAll("[data-testid='transcripts-speaker-badge']")];
+    expect(badges.map((badge) => badge.textContent)).toEqual(["human", "A2A"]);
+  });
+
   it("opens the right inspector when an event row is selected", async () => {
     useTelemetryEventsMock.mockReturnValue({
       data: {

@@ -144,7 +144,7 @@ _INSERT_FACT_SQL_HEAD = """
         tool_call_input_hash, skill_name, skill_source, error_type,
         file_path, bash_command_class, subagent_type, slash_command,
         hook_outcome, denied_reason, parent_event_id, is_sidechain,
-        source_event_id
+        source_event_id, speaker
     ) VALUES
 """
 
@@ -162,8 +162,8 @@ def _build_insert_values(facts: list[FactEvent]) -> tuple[str, list[Any]]:
     args: list[Any] = []
     arg_idx = 1
     for f in facts:
-        row_placeholder = "(" + ", ".join(f"${arg_idx + i}" for i in range(31)) + ")"
-        arg_idx += 31
+        row_placeholder = "(" + ", ".join(f"${arg_idx + i}" for i in range(32)) + ")"
+        arg_idx += 32
         placeholders.append(row_placeholder)
         args.extend(
             [
@@ -198,6 +198,7 @@ def _build_insert_values(facts: list[FactEvent]) -> tuple[str, list[Any]]:
                 f.parent_event_id,
                 f.is_sidechain,
                 f.source_event_id,
+                f.speaker,
             ]
         )
     return ",\n".join(placeholders), args

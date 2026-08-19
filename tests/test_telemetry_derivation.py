@@ -846,6 +846,41 @@ class TestCodexUserMessage:
             taxonomy=taxonomy,
         )
         assert fact.slash_command is None
+        assert fact.speaker == "unknown"
+
+
+class TestUserMessageSpeaker:
+    def test_claude_human_stamps_speaker(self, taxonomy):
+        payload = {
+            "userType": "external",
+            "message": {"role": "user", "content": [{"type": "text", "text": "pull main"}]},
+        }
+        fact = _derive(
+            event_type="user_message",
+            provider="claude",
+            payload=payload,
+            taxonomy=taxonomy,
+        )
+        assert fact.speaker == "human"
+
+    def test_empty_user_type_stamps_unknown(self, taxonomy):
+        payload = {"payload": {"type": "user_message", "message": "hello from grok"}}
+        fact = _derive(
+            event_type="user_message",
+            provider="grok",
+            payload=payload,
+            taxonomy=taxonomy,
+        )
+        assert fact.speaker == "unknown"
+
+    def test_assistant_has_no_speaker(self, taxonomy):
+        fact = _derive(
+            event_type="assistant_message",
+            provider="claude",
+            payload={"message": {"content": "ok"}},
+            taxonomy=taxonomy,
+        )
+        assert fact.speaker is None
 
 
 class TestCodexAssistantMessage:

@@ -189,6 +189,175 @@ def test_codex_abs_path_uses_session_cwd() -> None:
     assert [r.path_rel for r in rows] == ["src/neura/config.py"]
 
 
+def test_same_file_two_worktrees_share_locator() -> None:
+    from neura.telemetry.file_access import extract_knowledge_touches
+
+    claude_wt = {
+        "message": {
+            "content": [
+                {
+                    "type": "tool_use",
+                    "name": "Read",
+                    "input": {
+                        "file_path": (
+                            "/home/abhirup/code/neura/.claude/worktrees/"
+                            "feat-x/src/neura/config.py"
+                        )
+                    },
+                }
+            ]
+        }
+    }
+    t3 = {
+        "message": {
+            "content": [
+                {
+                    "type": "tool_use",
+                    "name": "Read",
+                    "input": {
+                        "file_path": (
+                            "/home/abhirup/.t3/worktrees/neura/"
+                            "t3code-10246a35/src/neura/config.py"
+                        )
+                    },
+                }
+            ]
+        }
+    }
+    a = extract_knowledge_touches(claude_wt, provider="claude")
+    b = extract_knowledge_touches(t3, provider="claude")
+    assert a[0].locator == b[0].locator == "src/neura/config.py"
+    assert a[0].repo_name == b[0].repo_name == "neura"
+
+
+def test_session_cwd_a_file_in_clone_b_attributes_b() -> None:
+    from neura.telemetry.file_access import extract_knowledge_touches
+
+    payload = {
+        "cwd": "/home/abhirup/code/repo-a",
+        "message": {
+            "content": [
+                {
+                    "type": "tool_use",
+                    "name": "Read",
+                    "input": {"file_path": "/home/abhirup/code/repo-b/src/foo.py"},
+                }
+            ]
+        },
+    }
+    rows = extract_knowledge_touches(
+        payload, provider="claude", repo_name="repo-a", cwd="/home/abhirup/code/repo-a"
+    )
+    assert len(rows) == 1
+    assert rows[0].repo_name == "repo-b"
+    assert rows[0].locator == "src/foo.py"
+    assert rows[0].namespace == "repo-b"
+
+
+def test_codex_allowlisted_cat_and_rg() -> None:
+    from neura.telemetry.file_access import extract_knowledge_touches
+
+    cat_payload = {
+        "type": "response_item",
+        "payload": {
+            "type": "function_call",
+            "name": "exec_command",
+            "arguments": '{"cmd":"cat src/neura/config.py"}',
+        },
+    }
+    rows = extract_knowledge_touches(cat_payload, provider="codex", repo_name="neura")
+    assert len(rows) == 1
+    assert rows[0].locator == "src/neura/config.py"
+    assert rows[0].action == "read"
+    assert rows[0].via == "codex.exec.cat"
+
+    rg_payload = {
+        "payload": {
+            "type": "exec_command_begin",
+            "command": ["rg", "speaker", "src/neura/telemetry"],
+        }
+    }
+    rg_rows = extract_knowledge_touches(rg_payload, provider="codex", repo_name="neura")
+    assert len(rg_rows) == 1
+    assert rg_rows[0].locator == "src/neura/telemetry"
+    assert rg_rows[0].action == "search"
+    assert rg_rows[0].via == "codex.exec.rg"
+
+
+def test_codex_apply_patch_still_emits_touch() -> None:
+    from neura.telemetry.file_access import extract_knowledge_touches
+
+    payload = {
+        "type": "response_item",
+        "payload": {
+            "type": "function_call",
+            "name": "apply_patch",
+            "arguments": "*** Update File: src/neura/config.py\n@@\n-a\n+b\n",
+        },
+    }
+    rows = extract_knowledge_touches(payload, provider="codex", repo_name="neura")
+    assert [(r.locator, r.action, r.via) for r in rows] == [
+        ("src/neura/config.py", "patch", "codex.apply_patch")
+    ]
+
+
+def test_codex_git_diff_dash_dash_and_add() -> None:
+    from neura.telemetry.file_access import extract_knowledge_touches
+
+    diff_payload = {
+        "payload": {
+            "type": "exec_command_begin",
+            "command": ["git", "diff", "--", "src/neura/config.py"],
+        }
+    }
+    diff_rows = extract_knowledge_touches(
+        diff_payload, provider="codex", repo_name="neura"
+    )
+    assert [(r.locator, r.action, r.via) for r in diff_rows] == [
+        ("src/neura/config.py", "read", "codex.exec.git")
+    ]
+
+    add_payload = {
+        "payload": {
+            "type": "function_call",
+            "name": "exec_command",
+            "arguments": '{"cmd":"git add src/neura/config.py"}',
+        }
+    }
+    add_rows = extract_knowledge_touches(add_payload, provider="codex", repo_name="neura")
+    assert [(r.locator, r.action) for r in add_rows] == [("src/neura/config.py", "edit")]
+
+
+def test_codex_rejects_pipes_eval_and_tool_result_sidecars() -> None:
+    from neura.telemetry.file_access import extract_knowledge_touches
+
+    piped = {
+        "payload": {
+            "type": "function_call",
+            "name": "exec_command",
+            "arguments": '{"cmd":"cat src/foo.py | rg speaker"}',
+        }
+    }
+    assert extract_knowledge_touches(piped, provider="codex", repo_name="neura") == []
+
+    evaled = {
+        "payload": {
+            "type": "exec_command_begin",
+            "command": ["eval", "cat src/foo.py"],
+        }
+    }
+    assert extract_knowledge_touches(evaled, provider="codex", repo_name="neura") == []
+
+    sidecar = {
+        "payload": {
+            "type": "function_call",
+            "name": "exec_command",
+            "arguments": '{"cmd":"cat tool-results/abc.txt"}',
+        }
+    }
+    assert extract_knowledge_touches(sidecar, provider="codex", repo_name="neura") == []
+
+
 def test_ignores_home_dotfiles() -> None:
     payload = {
         "type": "event_msg",

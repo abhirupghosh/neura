@@ -109,6 +109,7 @@ class TelemetrySession:
     github_issue: str | None = None
     first_speaker: str | None = None
     first_prompt_preview: str | None = None
+    repo_source: str | None = None
 
 
 @dataclass

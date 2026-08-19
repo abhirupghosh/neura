@@ -167,6 +167,15 @@ export interface TelemetrySessionListRow {
   first_prompt_preview?: string | null;
 }
 
+export type TelemetrySpeaker =
+  | "human"
+  | "parent_agent"
+  | "teammate"
+  | "injected"
+  | "system"
+  | "tool_result"
+  | "unknown";
+
 export interface TelemetryEvent {
   id: string;
   session_id: string;
@@ -177,6 +186,8 @@ export interface TelemetryEvent {
   payload_mode?: "summary" | "full";
   occurred_at: string;
   ingested_at: string;
+  /** Authorship on user_message facts. Empty userType is unknown, not human. */
+  speaker?: TelemetrySpeaker | null;
 }
 
 export interface SessionListResponse {
@@ -317,6 +328,7 @@ export interface UseTelemetryEventsOptions {
   afterSeq?: number;
   eventType?: TelemetryEventType;
   toolClass?: TelemetryToolClass;
+  speaker?: TelemetrySpeaker;
   limit?: number;
   payloadMode?: "summary" | "full";
 }
@@ -329,11 +341,12 @@ export function useTelemetryEvents(
   sessionId: string | null | undefined,
   opts: UseTelemetryEventsOptions = {},
 ) {
-  const { afterSeq, eventType, toolClass, limit = 200, payloadMode } = opts;
+  const { afterSeq, eventType, toolClass, speaker, limit = 200, payloadMode } = opts;
   const qs = new URLSearchParams();
   if (typeof afterSeq === "number") qs.set("after_seq", String(afterSeq));
   if (eventType) qs.set("event_type", eventType);
   if (toolClass) qs.set("tool_class", toolClass);
+  if (speaker) qs.set("speaker", speaker);
   if (payloadMode) qs.set("payload_mode", payloadMode);
   qs.set("limit", String(limit));
   const path = sessionId

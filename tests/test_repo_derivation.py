@@ -106,6 +106,31 @@ class TestT3AndDataCodeWorktrees:
         ) == ("neura", "db-unification")
 
 
+class TestRepoLocatorFromPath:
+    def test_code_clone_and_t3_worktree_share_locator(self) -> None:
+        from neura.telemetry.repo_derivation import repo_locator_from_path
+
+        assert repo_locator_from_path(
+            "/home/abhirup/code/neura/.claude/worktrees/feat-x/src/foo.py"
+        ) == ("neura", "src/foo.py")
+        assert repo_locator_from_path(
+            "/home/abhirup/.t3/worktrees/neura/t3code-hash/src/foo.py"
+        ) == ("neura", "src/foo.py")
+
+    def test_data_code_clone(self) -> None:
+        from neura.telemetry.repo_derivation import repo_locator_from_path
+
+        assert repo_locator_from_path("/home/abhirup/data/code/other-repo/lib/a.ts") == (
+            "other-repo",
+            "lib/a.ts",
+        )
+
+    def test_unknown_prefix_returns_none(self) -> None:
+        from neura.telemetry.repo_derivation import repo_locator_from_path
+
+        assert repo_locator_from_path("/home/abhirup/.tmux.conf") is None
+
+
 class TestRelativize:
     def test_strips_git_root(self) -> None:
         from neura.telemetry.repo_derivation import relativize_repo_path

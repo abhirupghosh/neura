@@ -99,8 +99,18 @@ TelemetryToolClass = Literal[
     "other",
 ]
 SessionListView = Literal["full", "summary"]
+TelemetrySpeaker = Literal[
+    "human",
+    "parent_agent",
+    "teammate",
+    "injected",
+    "system",
+    "tool_result",
+    "unknown",
+]
 _SessionViewParam = Annotated[SessionListView, Query()]
 _ToolClassParam = Annotated[TelemetryToolClass | None, Query()]
+_SpeakerParam = Annotated[TelemetrySpeaker | None, Query()]
 
 # Write surface (POST /events, POST /devices/register) — strict 100/60s
 # limiter. The daemon batches ≤500 events per call so this is more than
@@ -265,6 +275,7 @@ class EventRow(BaseModel):
     payload_mode: Literal["summary", "full"] = "full"
     occurred_at: datetime
     ingested_at: datetime
+    speaker: TelemetrySpeaker | None = None
 
 
 class EventListResponse(BaseModel):
@@ -738,6 +749,17 @@ def _row_to_event(
     payload = row.get("payload") or {}
     if payload_mode == "summary":
         payload = _summarize_event_payload(row["type"], payload)
+    speaker = row.get("speaker")
+    if speaker not in {
+        "human",
+        "parent_agent",
+        "teammate",
+        "injected",
+        "system",
+        "tool_result",
+        "unknown",
+    }:
+        speaker = None
     return EventRow(
         id=str(row["id"]),
         session_id=str(row["session_id"]),
@@ -747,6 +769,7 @@ def _row_to_event(
         payload_mode=payload_mode,
         occurred_at=row["occurred_at"],
         ingested_at=row["ingested_at"],
+        speaker=speaker,
     )
 
 
@@ -1444,6 +1467,7 @@ async def list_session_events(
     after_seq: int = Query(default=-1, ge=-1),
     event_type: str | None = Query(default=None),
     tool_class: _ToolClassParam = None,
+    speaker: _SpeakerParam = None,
     payload_mode: Literal["summary", "full"] = Query(default="full"),
     limit: int = Query(default=200, ge=1, le=MAX_EVENTS_LIMIT),
 ) -> EventListResponse:
@@ -1462,6 +1486,7 @@ async def list_session_events(
         after_seq=after_seq,
         event_type=event_type,
         tool_class=tool_class,
+        speaker=speaker,
         # Over-fetch one to detect more.
         limit=limit + 1,
     )
