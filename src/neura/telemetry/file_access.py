@@ -123,6 +123,8 @@ def extract_file_accesses(
         repo_owner=repo_owner,
         cwd=cwd,
     ):
+        if touch.kind != "file":
+            continue
         access = _FILE_ACCESS_COMPAT.get(touch.action, touch.action)
         if access not in ("read", "edit", "write", "search", "patch"):
             continue
@@ -194,6 +196,10 @@ def extract_knowledge_touches(
             return
         seen.add(key)
         found.append(touch)
+
+    if payload.get("kind") == "memory_file":
+        touch = _memory_file_touch(payload, provider)
+        return [touch] if touch is not None else []
 
     if provider == "claude":
         _from_claude(payload, add)
@@ -297,6 +303,36 @@ def _resolve_touch(
 def _is_tool_result_sidecar(path: str) -> bool:
     normalized = path.replace("\\", "/")
     return "tool-results/" in normalized
+
+
+def _memory_file_touch(payload: dict[str, Any], provider: str) -> KnowledgeTouch | None:
+    """Growth of a local harness memory store (not a repo file Read)."""
+    rel = str(payload.get("rel") or payload.get("path") or "").strip()
+    if not rel:
+        return None
+    locator = rel.replace("\\", "/").lstrip("/")
+    extras: dict[str, Any] = {
+        "origin": "memory_store",
+        "scope": payload.get("scope"),
+        "store": payload.get("store"),
+        "bytes": payload.get("bytes"),
+        "lines": payload.get("lines"),
+        "sha256": payload.get("sha256"),
+        "hash_capped": payload.get("hash_capped"),
+    }
+    abs_path = payload.get("path") if isinstance(payload.get("path"), str) else None
+    if abs_path:
+        extras["path_abs"] = abs_path
+    via = f"{provider}.memory"
+    return KnowledgeTouch(
+        kind="memory",
+        namespace=f"memory/{provider}",
+        locator=locator,
+        action="write",
+        via=via,
+        extras={k: v for k, v in extras.items() if v is not None},
+        path_abs=abs_path,
+    )
 
 
 def _from_claude(payload: dict[str, Any], add: Any) -> None:

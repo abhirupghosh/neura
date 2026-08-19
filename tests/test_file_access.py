@@ -328,6 +328,30 @@ def test_codex_git_diff_dash_dash_and_add() -> None:
     assert [(r.locator, r.action) for r in add_rows] == [("src/neura/config.py", "edit")]
 
 
+def test_memory_file_growth_is_memory_kind_not_repo_read() -> None:
+    from neura.telemetry.file_access import extract_file_accesses, extract_knowledge_touches
+
+    payload = {
+        "kind": "memory_file",
+        "path": "/home/a/.grok/memory/MEMORY.md",
+        "rel": "MEMORY.md",
+        "bytes": 240,
+        "lines": 12,
+        "sha256": "abc",
+        "scope": "global",
+        "store": "markdown",
+    }
+    rows = extract_knowledge_touches(payload, provider="grok", repo_name="neura")
+    assert len(rows) == 1
+    assert rows[0].kind == "memory"
+    assert rows[0].namespace == "memory/grok"
+    assert rows[0].locator == "MEMORY.md"
+    assert rows[0].action == "write"
+    assert rows[0].via == "grok.memory"
+    assert rows[0].extras.get("bytes") == 240
+    assert extract_file_accesses(payload, provider="grok") == []
+
+
 def test_claude_nested_memory_is_inject_not_read() -> None:
     from neura.telemetry.file_access import extract_knowledge_touches
 
