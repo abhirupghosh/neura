@@ -37,10 +37,11 @@ import structlog
 
 from neura.db.repositories.base import BaseRepository
 from neura.telemetry.chat_network import (
+    classify_speaker,
     extract_cwd_git,
 )
 from neura.telemetry.derivation import FactEvent, TaxonomyEntry, derive
-from neura.telemetry.file_access import extract_file_accesses
+from neura.telemetry.file_access import extract_knowledge_touches
 from neura.telemetry.repo_derivation import derive_repo_from_cwd
 from neura.telemetry.session_shape import compute_shape_increment, stuck_loop_check
 
@@ -450,7 +451,59 @@ class TelemetrySessionRepository(BaseRepository):
                 ident.get("repo_source"),
             ),
         )
-        return _decode_session_row(rows[0]) if rows else {}
+        decoded = _decode_session_row(rows[0]) if rows else {}
+        if decoded.get("id") and decoded.get("repo_name"):
+            await self.upsert_session_repo(
+                session_id=str(decoded["id"]),
+                repo_name=decoded.get("repo_name"),
+                repo_owner=decoded.get("repo_owner"),
+                role="primary",
+                source=decoded.get("repo_source"),
+                first_seen=decoded.get("started_at"),
+            )
+        return decoded
+
+    async def upsert_session_repo(
+        self,
+        *,
+        session_id: str,
+        repo_name: str | None,
+        repo_owner: str | None = None,
+        role: str = "extra",
+        source: str | None = None,
+        first_seen: datetime | None = None,
+    ) -> None:
+        """Record a primary or extra repo for a session. First-seen wins.
+
+        Scalar session ``repo_*`` stays launch/first-wins. This table is
+        how ``/sessions?repo_key=B`` finds extras without overwriting
+        the launch repo. Missing 011 is a no-op.
+        """
+        name = (repo_name or "").strip()
+        if not name:
+            return
+        owner = (repo_owner or "").strip()
+        try:
+            await self._execute(
+                "INSERT INTO telemetry_session_repos "
+                "(session_id, repo_owner, repo_name, role, source, first_seen) "
+                "VALUES (%s, %s, %s, %s, %s, COALESCE(%s, CURRENT_TIMESTAMP)) "
+                "ON CONFLICT (session_id, repo_name) DO UPDATE SET "
+                "  role = CASE "
+                "    WHEN telemetry_session_repos.role = 'primary' "
+                "      OR EXCLUDED.role = 'primary' THEN 'primary' "
+                "    ELSE telemetry_session_repos.role END, "
+                "  repo_owner = CASE "
+                "    WHEN telemetry_session_repos.repo_owner <> '' "
+                "    THEN telemetry_session_repos.repo_owner "
+                "    ELSE EXCLUDED.repo_owner END, "
+                "  source = COALESCE(telemetry_session_repos.source, EXCLUDED.source)",
+                (session_id, owner, name, role, source, first_seen),
+            )
+        except Exception as exc:
+            if _is_undefined_table(exc):
+                return
+            raise
 
     async def upsert_edge(
         self,
@@ -553,6 +606,146 @@ class TelemetrySessionRepository(BaseRepository):
             raise
         return [dict(r) for r in rows]
 
+    async def list_space_touches(
+        self,
+        *,
+        user_id: str,
+        session_id: str | None = None,
+        repo_name: str | None = None,
+        limit: int = 8000,
+    ) -> list[dict]:
+        """Raw file/memory touches for the 3D space reconstruction."""
+        clauses = ["t.user_id = %s", "t.kind IN ('file', 'memory')"]
+        args: list[Any] = [user_id]
+        if session_id is not None:
+            clauses.append("t.session_id = %s")
+            args.append(session_id)
+        if repo_name is not None:
+            clauses.append(
+                "(t.namespace = %s OR t.namespace LIKE %s OR t.session_id IN ("
+                "SELECT id FROM telemetry_sessions WHERE user_id = %s "
+                "AND repo_name = %s))"
+            )
+            args.extend([repo_name, f"%/{repo_name}", user_id, repo_name])
+        args.append(limit)
+        try:
+            rows = await self._execute(
+                "SELECT t.locator, t.kind, t.action, t.occurred_at, t.session_id "
+                "FROM telemetry_fact_knowledge_touch t "
+                f"WHERE {' AND '.join(clauses)} "
+                "ORDER BY t.occurred_at ASC "
+                "LIMIT %s",
+                tuple(args),
+            )
+        except Exception as exc:
+            if _is_undefined_table(exc):
+                return []
+            raise
+        return [dict(r) for r in rows]
+
+    async def list_session_memory(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        provider: str,
+        cwd: str | None,
+        repo_name: str | None,
+        limit: int = 80,
+    ) -> list[dict]:
+        """Memory files on this agent's path (loaded index + reads + tree)."""
+        from neura.telemetry.memory_files import claude_project_key, merge_memory_rows
+
+        project_key = claude_project_key(cwd)
+        repo_like = f"{repo_name}-%" if repo_name else None
+        try:
+            rows = await self._execute(
+                "SELECT t.locator, t.action, t.via, t.extras, t.occurred_at, "
+                "t.session_id, t.kind, "
+                "e.payload->>'content' AS content, "
+                "COALESCE(t.extras->>'role', e.payload->>'role') AS role, "
+                "COALESCE(t.extras->>'project_key', e.payload->>'project_key') "
+                "AS project_key, "
+                "COALESCE(t.extras->>'scope', e.payload->>'scope') AS scope, "
+                "COALESCE((t.extras->>'bytes')::bigint, NULL) AS bytes, "
+                "COALESCE((t.extras->>'lines')::int, NULL) AS lines "
+                "FROM telemetry_fact_knowledge_touch t "
+                "LEFT JOIN telemetry_events e ON e.id = t.source_event_id "
+                "WHERE t.user_id = %s AND t.provider = %s AND t.kind = 'memory' "
+                "AND ("
+                " t.session_id = %s "
+                " OR COALESCE(t.extras->>'scope', '') = 'global' "
+                " OR (%s IS NOT NULL AND COALESCE(t.extras->>'project_key', '') = %s) "
+                " OR (%s IS NOT NULL AND %s LIKE "
+                "(COALESCE(t.extras->>'project_key', '') || '-%%')) "
+                " OR (%s IS NOT NULL AND COALESCE(t.extras->>'project_key', '') LIKE %s)"
+                ") "
+                "ORDER BY t.occurred_at DESC "
+                "LIMIT %s",
+                (
+                    user_id,
+                    provider,
+                    session_id,
+                    project_key,
+                    project_key,
+                    project_key,
+                    project_key,
+                    repo_like,
+                    repo_like,
+                    limit,
+                ),
+            )
+        except Exception as exc:
+            if _is_undefined_table(exc):
+                logger.warning(
+                    "telemetry.memory.table_missing",
+                    session_id=session_id,
+                    user_id=user_id,
+                )
+                return []
+            logger.exception(
+                "telemetry.memory.query_failed",
+                session_id=session_id,
+                user_id=user_id,
+            )
+            raise
+        return merge_memory_rows(session_id=session_id, rows=[dict(r) for r in rows])
+
+    async def list_memory_files(
+        self, *, user_id: str, provider: str | None = None, limit: int = 200
+    ) -> list[dict]:
+        """Latest snapshot of each harness memory file for audit."""
+        clauses = ["t.user_id = %s", "t.kind = 'memory'"]
+        args: list[Any] = [user_id]
+        if provider is not None:
+            clauses.append("t.provider = %s")
+            args.append(provider)
+        args.append(limit)
+        try:
+            rows = await self._execute(
+                "SELECT DISTINCT ON (t.namespace, t.locator) "
+                "t.locator, t.action, t.via, t.extras, t.occurred_at, "
+                "t.session_id, t.provider, "
+                "e.payload->>'content' AS content, "
+                "COALESCE(t.extras->>'role', e.payload->>'role') AS role, "
+                "COALESCE(t.extras->>'project_key', e.payload->>'project_key') "
+                "AS project_key, "
+                "COALESCE(t.extras->>'scope', e.payload->>'scope') AS scope, "
+                "COALESCE((t.extras->>'bytes')::bigint, NULL) AS bytes, "
+                "COALESCE((t.extras->>'lines')::int, NULL) AS lines "
+                "FROM telemetry_fact_knowledge_touch t "
+                "LEFT JOIN telemetry_events e ON e.id = t.source_event_id "
+                f"WHERE {' AND '.join(clauses)} "
+                "ORDER BY t.namespace, t.locator, t.occurred_at DESC "
+                "LIMIT %s",
+                tuple(args),
+            )
+        except Exception as exc:
+            if _is_undefined_table(exc):
+                return []
+            raise
+        return [dict(r) for r in rows]
+
     async def list_for_user(
         self,
         *,
@@ -582,16 +775,22 @@ class TelemetrySessionRepository(BaseRepository):
         * ``repo_name_is_null=True`` → only sessions where the cwd-based
           derivation couldn't recover a repo (the "unsorted" bucket).
         """
-        clauses = ["user_id = %s"]
-        args: list[Any] = [user_id]
+        clauses = ["user_id = %s", "external_session_id NOT LIKE %s"]
+        args: list[Any] = [user_id, "memory:%"]
         if tool is not None:
             clauses.append("tool = %s")
             args.append(tool)
+        extras_filter = False
         if repo_name_is_null:
             clauses.append("repo_name IS NULL")
         elif repo_name is not None:
-            clauses.append("repo_name = %s")
-            args.append(repo_name)
+            extras_filter = True
+            clauses.append(
+                "(repo_name = %s OR id IN ("
+                "SELECT session_id FROM telemetry_session_repos WHERE repo_name = %s"
+                "))"
+            )
+            args.extend([repo_name, repo_name])
         if before_last_event_at is not None and before_id is not None:
             # Keyset: rows strictly older than the cursor.
             clauses.append("(last_event_at, id) < (%s, %s)")
@@ -605,9 +804,59 @@ class TelemetrySessionRepository(BaseRepository):
                 "cwd, repo_owner, repo_name, branch, kind, nick, "
                 "parent_external_id, first_prompt_preview"
             )
+        try:
+            rows = await self._execute(
+                f"SELECT {select_columns} "
+                f"FROM {self.TABLE} WHERE {where} "
+                "ORDER BY last_event_at DESC NULLS LAST, id DESC "
+                "LIMIT %s",
+                tuple(args),
+            )
+        except Exception as exc:
+            if extras_filter and repo_name is not None and _is_undefined_table(exc):
+                return await self._list_for_user_scalar(
+                    user_id=user_id,
+                    tool=tool,
+                    repo_name=repo_name,
+                    before_last_event_at=before_last_event_at,
+                    before_id=before_id,
+                    view=view,
+                    limit=limit,
+                )
+            raise
+        return [_decode_session_row(r) for r in rows]
+
+    async def _list_for_user_scalar(
+        self,
+        *,
+        user_id: str,
+        tool: str | None,
+        repo_name: str,
+        before_last_event_at: datetime | None,
+        before_id: str | None,
+        view: str,
+        limit: int,
+    ) -> list[dict]:
+        """Fallback when ``telemetry_session_repos`` is not migrated yet."""
+        clauses = ["user_id = %s", "repo_name = %s", "external_session_id NOT LIKE %s"]
+        args: list[Any] = [user_id, repo_name, "memory:%"]
+        if tool is not None:
+            clauses.append("tool = %s")
+            args.append(tool)
+        if before_last_event_at is not None and before_id is not None:
+            clauses.append("(last_event_at, id) < (%s, %s)")
+            args.extend([before_last_event_at, before_id])
+        select_columns = "*"
+        if view == "summary":
+            select_columns = (
+                "id, tool, external_session_id, started_at, last_event_at, "
+                "cwd, repo_owner, repo_name, branch, kind, nick, "
+                "parent_external_id, first_prompt_preview"
+            )
+        args.append(limit)
         rows = await self._execute(
             f"SELECT {select_columns} "
-            f"FROM {self.TABLE} WHERE {where} "
+            f"FROM {self.TABLE} WHERE {' AND '.join(clauses)} "
             "ORDER BY last_event_at DESC NULLS LAST, id DESC "
             "LIMIT %s",
             tuple(args),
@@ -626,17 +875,39 @@ class TelemetrySessionRepository(BaseRepository):
         employee touches and aren't expected to exceed single-digit
         hundreds; if that ever changes, a cursor here is a follow-up.
         """
-        rows = await self._execute(
-            f"SELECT COALESCE(repo_name, '__none__') AS repo_key, "
-            "       COUNT(*)::int AS session_count, "
+        extras_sql = (
+            "SELECT repo_key, COUNT(*)::int AS session_count, "
             "       MAX(last_event_at) AS last_event_at, "
             "       ARRAY_AGG(DISTINCT tool) AS tools "
-            f"FROM {self.TABLE} "
-            "WHERE user_id = %s "
-            "GROUP BY COALESCE(repo_name, '__none__') "
-            "ORDER BY MAX(last_event_at) DESC NULLS LAST",
-            (user_id,),
+            "FROM ("
+            "  SELECT COALESCE(s.repo_name, '__none__') AS repo_key, "
+            "         s.last_event_at, s.tool, s.id "
+            f"  FROM {self.TABLE} s WHERE s.user_id = %s "
+            "  UNION "
+            "  SELECT r.repo_name AS repo_key, s.last_event_at, s.tool, s.id "
+            "  FROM telemetry_session_repos r "
+            f"  JOIN {self.TABLE} s ON s.id = r.session_id "
+            "  WHERE s.user_id = %s AND r.role = 'extra'"
+            ") x "
+            "GROUP BY repo_key "
+            "ORDER BY MAX(last_event_at) DESC NULLS LAST"
         )
+        try:
+            rows = await self._execute(extras_sql, (user_id, user_id))
+        except Exception as exc:
+            if not _is_undefined_table(exc):
+                raise
+            rows = await self._execute(
+                f"SELECT COALESCE(repo_name, '__none__') AS repo_key, "
+                "       COUNT(*)::int AS session_count, "
+                "       MAX(last_event_at) AS last_event_at, "
+                "       ARRAY_AGG(DISTINCT tool) AS tools "
+                f"FROM {self.TABLE} "
+                "WHERE user_id = %s "
+                "GROUP BY COALESCE(repo_name, '__none__') "
+                "ORDER BY MAX(last_event_at) DESC NULLS LAST",
+                (user_id,),
+            )
         return [dict(r) for r in rows]
 
 
@@ -726,6 +997,10 @@ class TelemetryEventRepository(BaseRepository):
         )
         with contextlib.suppress(Exception):
             await self._execute("TRUNCATE telemetry_session_edges CASCADE")
+        with contextlib.suppress(Exception):
+            await self._execute("TRUNCATE telemetry_fact_knowledge_touch CASCADE")
+        with contextlib.suppress(Exception):
+            await self._execute("TRUNCATE telemetry_session_repos CASCADE")
 
     async def insert_batch(self, events: list[EventInput]) -> BatchResult:
         """Insert a batch and return ``BatchResult(accepted, deduped)``.
@@ -946,7 +1221,10 @@ class TelemetryEventRepository(BaseRepository):
                     accepted_events=accepted_events,
                     key_to_event_id=key_to_event_id,
                 )
-                await self._insert_file_accesses(
+                key_to_seq = {
+                    ev.idempotency_key: next_seq + offset for offset, ev in enumerate(new_events)
+                }
+                await self._insert_knowledge_touches(
                     cur,
                     session_id=session_id,
                     user_id=session_user_id,
@@ -955,6 +1233,7 @@ class TelemetryEventRepository(BaseRepository):
                     cwd=session_cwd,
                     accepted_events=accepted_events,
                     key_to_event_id=key_to_event_id,
+                    key_to_seq=key_to_seq,
                 )
 
             # ------------------------------------------------------------
@@ -1129,7 +1408,7 @@ class TelemetryEventRepository(BaseRepository):
             await cur.execute("RELEASE SAVEPOINT telemetry_fact_insert")
         return facts
 
-    async def _insert_file_accesses(
+    async def _insert_knowledge_touches(
         self,
         cur: Any,
         *,
@@ -1140,21 +1419,24 @@ class TelemetryEventRepository(BaseRepository):
         cwd: str | None,
         accepted_events: list[EventInput],
         key_to_event_id: dict[str, str],
+        key_to_seq: dict[str, int] | None = None,
     ) -> None:
-        """Append file-access facts for newly accepted events only.
+        """Append knowledge-touch facts for newly accepted events only.
 
-        Deduped / already-ingested events never reach this method, so
-        existing sessions grow incrementally. Failures stay on a
-        savepoint — a missing 009 table or a bad path must not
-        roll back the raw transcript.
+        Deduped / already-ingested events never reach this method.
+        Failures stay on a savepoint — a missing 011 table must not
+        roll back the raw transcript. Extra repos are recorded without
+        overwriting the session's launch ``repo_*``.
         """
+        seq_map = key_to_seq or {}
         rows: list[tuple[Any, ...]] = []
+        extras: list[tuple[str | None, str | None]] = []
         for ev in accepted_events:
             event_id = key_to_event_id.get(ev.idempotency_key)
             if event_id is None or not isinstance(ev.payload, dict):
                 continue
             try:
-                accesses = extract_file_accesses(
+                touches = extract_knowledge_touches(
                     ev.payload,
                     provider=provider,
                     repo_name=repo_name,
@@ -1162,13 +1444,16 @@ class TelemetryEventRepository(BaseRepository):
                 )
             except Exception:
                 logger.warning(
-                    "telemetry.file_access.extract_failed",
+                    "telemetry.knowledge_touch.extract_failed",
                     session_id=session_id,
                     event_id=event_id,
                     exc_info=True,
                 )
                 continue
-            for access in accesses:
+            event_seq = seq_map.get(ev.idempotency_key)
+            for touch in touches:
+                extras.append((touch.repo_owner, touch.repo_name))
+                extras_json = json.dumps(touch.extras) if touch.extras else None
                 rows.append(
                     (
                         event_id,
@@ -1176,42 +1461,70 @@ class TelemetryEventRepository(BaseRepository):
                         user_id,
                         provider,
                         ev.occurred_at,
-                        access.repo_owner,
-                        access.repo_name or repo_name,
-                        access.path_rel,
-                        access.path_abs,
-                        access.access,
-                        access.via,
-                        access.lines_added,
-                        access.lines_removed,
+                        touch.kind,
+                        touch.namespace,
+                        touch.locator,
+                        touch.action,
+                        event_seq,
+                        touch.via,
+                        touch.from_locator,
+                        extras_json,
                     )
                 )
-        if not rows:
-            return
-        placeholders = ",".join(["(" + ", ".join(["%s"] * 13) + ")"] * len(rows))
-        args: list[Any] = [item for row in rows for item in row]
-        await cur.execute("SAVEPOINT telemetry_file_access_insert")
-        try:
-            await cur.execute(
-                "INSERT INTO telemetry_fact_file_access ("
-                "source_event_id, session_id, user_id, provider, occurred_at, "
-                "repo_owner, repo_name, path_rel, path_abs, access, via, "
-                "lines_added, lines_removed) "
-                f"VALUES {placeholders} "
-                "ON CONFLICT (source_event_id, occurred_at, path_rel, access) "
-                "DO NOTHING",
-                tuple(args),
-            )
-        except Exception:
-            await cur.execute("ROLLBACK TO SAVEPOINT telemetry_file_access_insert")
-            logger.warning(
-                "telemetry.file_access.insert_failed",
-                session_id=session_id,
-                count=len(rows),
-                exc_info=True,
-            )
-        else:
-            await cur.execute("RELEASE SAVEPOINT telemetry_file_access_insert")
+        if rows:
+            placeholders = ",".join(["(" + ", ".join(["%s"] * 13) + ")"] * len(rows))
+            args: list[Any] = [item for row in rows for item in row]
+            await cur.execute("SAVEPOINT telemetry_knowledge_touch_insert")
+            try:
+                await cur.execute(
+                    "INSERT INTO telemetry_fact_knowledge_touch ("
+                    "source_event_id, session_id, user_id, provider, occurred_at, "
+                    "kind, namespace, locator, action, seq, via, from_locator, extras) "
+                    f"VALUES {placeholders} "
+                    "ON CONFLICT (source_event_id, occurred_at, namespace, locator, action) "
+                    "DO NOTHING",
+                    tuple(args),
+                )
+            except Exception:
+                await cur.execute("ROLLBACK TO SAVEPOINT telemetry_knowledge_touch_insert")
+                logger.warning(
+                    "telemetry.knowledge_touch.insert_failed",
+                    session_id=session_id,
+                    count=len(rows),
+                    exc_info=True,
+                )
+            else:
+                await cur.execute("RELEASE SAVEPOINT telemetry_knowledge_touch_insert")
+
+        seen_extra: set[tuple[str, str]] = set()
+        for owner, name in extras:
+            repo = (name or "").strip()
+            if not repo or repo == (repo_name or ""):
+                continue
+            key = ((owner or "").strip(), repo)
+            if key in seen_extra:
+                continue
+            seen_extra.add(key)
+            await cur.execute("SAVEPOINT telemetry_session_repo_extra")
+            try:
+                await cur.execute(
+                    "INSERT INTO telemetry_session_repos "
+                    "(session_id, repo_owner, repo_name, role, source) "
+                    "VALUES (%s, %s, %s, 'extra', 'path_prefix') "
+                    "ON CONFLICT (session_id, repo_name) DO UPDATE SET "
+                    "  role = CASE "
+                    "    WHEN telemetry_session_repos.role = 'primary' THEN 'primary' "
+                    "    ELSE telemetry_session_repos.role END, "
+                    "  repo_owner = CASE "
+                    "    WHEN telemetry_session_repos.repo_owner <> '' "
+                    "    THEN telemetry_session_repos.repo_owner "
+                    "    ELSE EXCLUDED.repo_owner END",
+                    (session_id, key[0], repo),
+                )
+            except Exception:
+                await cur.execute("ROLLBACK TO SAVEPOINT telemetry_session_repo_extra")
+            else:
+                await cur.execute("RELEASE SAVEPOINT telemetry_session_repo_extra")
 
     async def _insert_fact_events(
         self,
@@ -1228,11 +1541,11 @@ class TelemetryEventRepository(BaseRepository):
         a fact row violates those, the whole INSERT raises and the
         caller's catch-all logs it.
         """
-        # 31 columns per row — listed once in the ``columns`` string
+        # 32 columns per row — listed once in the ``columns`` string
         # below and once in the values builder below; both lists must
         # stay aligned. The dataclass attribute order intentionally
         # mirrors this column order for grep-ability.
-        row_placeholder = "(" + ", ".join(["%s"] * 31) + ")"
+        row_placeholder = "(" + ", ".join(["%s"] * 32) + ")"
         placeholders: list[str] = []
         args: list[Any] = []
         for f in facts:
@@ -1270,6 +1583,7 @@ class TelemetryEventRepository(BaseRepository):
                     f.parent_event_id,
                     f.is_sidechain,
                     f.source_event_id,
+                    f.speaker,
                 ]
             )
 
@@ -1282,7 +1596,7 @@ class TelemetryEventRepository(BaseRepository):
             "tool_call_input_hash, skill_name, skill_source, error_type, "
             "file_path, bash_command_class, subagent_type, slash_command, "
             "hook_outcome, denied_reason, parent_event_id, is_sidechain, "
-            "source_event_id"
+            "source_event_id, speaker"
         )
         await cur.execute(
             f"INSERT INTO {self.FACT_TABLE} ({columns}) "
@@ -1682,12 +1996,15 @@ class TelemetryEventRepository(BaseRepository):
         after_seq: int = -1,
         event_type: str | None = None,
         tool_class: str | None = None,
+        speaker: str | None = None,
         limit: int = 200,
     ) -> list[dict]:
         """Return a session's events ordered by ``seq ASC``.
 
         ``after_seq`` is the keyset cursor — pass the last row's ``seq``
         to get the next page. Default ``-1`` returns from seq 0.
+        ``speaker`` filters user_message authorship after classifying
+        from the payload (and the fact-table stamp when present).
         """
         clauses = ["session_id = %s", "seq > %s"]
         args: list[Any] = [session_id, after_seq]
@@ -1699,9 +2016,26 @@ class TelemetryEventRepository(BaseRepository):
             clauses.append(f"({clause})")
             args.extend(clause_args)
         where = " AND ".join(clauses)
-        args.append(limit)
+        fetch_limit = limit
+        if speaker:
+            fetch_limit = min(max(limit * 4, limit), 2000)
+        args.append(fetch_limit)
         rows = await self._execute(
             f"SELECT * FROM {self.TABLE} WHERE {where} ORDER BY seq ASC LIMIT %s",
             tuple(args),
         )
-        return [_decode_event_row(r) for r in rows]
+        decoded = [_decode_event_row(r) for r in rows]
+        out: list[dict] = []
+        for row in decoded:
+            payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+            stamped = row.get("speaker")
+            if row.get("type") == "user_message":
+                row["speaker"] = stamped or classify_speaker(payload)
+            elif not stamped:
+                row["speaker"] = None
+            if speaker and row.get("speaker") != speaker:
+                continue
+            out.append(row)
+            if len(out) >= limit:
+                break
+        return out

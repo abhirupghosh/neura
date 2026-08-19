@@ -148,6 +148,23 @@ export interface TelemetryFileHotspot {
   lines_removed: number;
 }
 
+export interface TelemetryMemoryFile {
+  locator: string;
+  role?: string | null;
+  scope?: string | null;
+  project_key?: string | null;
+  action?: string | null;
+  via?: string | null;
+  on_path?: string | null;
+  bytes?: number | null;
+  lines?: number | null;
+  sha256?: string | null;
+  content?: string | null;
+  occurred_at?: string | null;
+  path_abs?: string | null;
+  provider?: string | null;
+}
+
 export interface TelemetrySessionListRow {
   id: string;
   tool: TelemetryTool;
@@ -167,6 +184,15 @@ export interface TelemetrySessionListRow {
   first_prompt_preview?: string | null;
 }
 
+export type TelemetrySpeaker =
+  | "human"
+  | "parent_agent"
+  | "teammate"
+  | "injected"
+  | "system"
+  | "tool_result"
+  | "unknown";
+
 export interface TelemetryEvent {
   id: string;
   session_id: string;
@@ -177,6 +203,8 @@ export interface TelemetryEvent {
   payload_mode?: "summary" | "full";
   occurred_at: string;
   ingested_at: string;
+  /** Authorship on user_message facts. Empty userType is unknown, not human. */
+  speaker?: TelemetrySpeaker | null;
 }
 
 export interface SessionListResponse {
@@ -317,6 +345,7 @@ export interface UseTelemetryEventsOptions {
   afterSeq?: number;
   eventType?: TelemetryEventType;
   toolClass?: TelemetryToolClass;
+  speaker?: TelemetrySpeaker;
   limit?: number;
   payloadMode?: "summary" | "full";
 }
@@ -329,11 +358,12 @@ export function useTelemetryEvents(
   sessionId: string | null | undefined,
   opts: UseTelemetryEventsOptions = {},
 ) {
-  const { afterSeq, eventType, toolClass, limit = 200, payloadMode } = opts;
+  const { afterSeq, eventType, toolClass, speaker, limit = 200, payloadMode } = opts;
   const qs = new URLSearchParams();
   if (typeof afterSeq === "number") qs.set("after_seq", String(afterSeq));
   if (eventType) qs.set("event_type", eventType);
   if (toolClass) qs.set("tool_class", toolClass);
+  if (speaker) qs.set("speaker", speaker);
   if (payloadMode) qs.set("payload_mode", payloadMode);
   qs.set("limit", String(limit));
   const path = sessionId
@@ -366,6 +396,57 @@ export function useTelemetrySessionFiles(sessionId: string | null | undefined) {
     ? `/api/proxy/telemetry/sessions/${sessionId}/files?limit=24`
     : null;
   return useSWR<{ files: TelemetryFileHotspot[] }, TelemetryApiError>(path, fetcher, {
+    revalidateOnFocus: false,
+    dedupingInterval: 8000,
+  });
+}
+
+export interface TelemetrySpaceNode {
+  name: string;
+  path: string;
+  kind: "dir" | "file";
+  weight: number;
+  bursts: number;
+  sessions: number;
+  reads: number;
+  edits: number;
+  injects: number;
+  writes: number;
+  children: TelemetrySpaceNode[];
+}
+
+export interface TelemetrySpace {
+  burst_gap_seconds: number;
+  files: number;
+  memory_files: number;
+  code: TelemetrySpaceNode;
+  memory: TelemetrySpaceNode;
+}
+
+export function useTelemetrySessionSpace(sessionId: string | null | undefined) {
+  const path = sessionId ? `/api/proxy/telemetry/sessions/${sessionId}/space` : null;
+  return useSWR<TelemetrySpace, TelemetryApiError>(path, fetcher, {
+    revalidateOnFocus: false,
+    dedupingInterval: 8000,
+  });
+}
+
+export function useTelemetryRepoSpace(repoKey: string | null | undefined) {
+  const path =
+    repoKey && repoKey !== "__none__"
+      ? `/api/proxy/telemetry/repos/${encodeURIComponent(repoKey)}/space`
+      : null;
+  return useSWR<TelemetrySpace, TelemetryApiError>(path, fetcher, {
+    revalidateOnFocus: false,
+    dedupingInterval: 8000,
+  });
+}
+
+export function useTelemetrySessionMemory(sessionId: string | null | undefined) {
+  const path = sessionId
+    ? `/api/proxy/telemetry/sessions/${sessionId}/memory?limit=80`
+    : null;
+  return useSWR<{ files: TelemetryMemoryFile[] }, TelemetryApiError>(path, fetcher, {
     revalidateOnFocus: false,
     dedupingInterval: 8000,
   });

@@ -55,6 +55,7 @@ import {
   plumbingGroupLabel,
   type StreamItem,
 } from "../_components/event-stream";
+import { CodeSpace3D } from "../_components/code-space-3d";
 import { EventInspector, SessionNetworkChrome } from "../_components/session-chrome";
 
 export default function TranscriptDetailPage() {
@@ -146,6 +147,8 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
       </Link>
 
       <SessionNetworkChrome session={session} sessionId={sessionId ?? ""} />
+
+      <CodeSpace3D sessionId={sessionId} />
 
       <SessionGantt events={events} loading={isLoading && events.length === 0} />
 
@@ -299,6 +302,25 @@ function SessionGantt({
 // Event row
 // ---------------------------------------------------------------------------
 
+const SPEAKER_LABEL: Record<string, string> = {
+  human: "human",
+  parent_agent: "A2A",
+  teammate: "teammate",
+  injected: "injected",
+  system: "system",
+  tool_result: "tool",
+  unknown: "unknown",
+};
+
+function speakerBadgeLabel(event: TelemetryEvent): string | null {
+  if (event.type !== "user_message" && eventDisplayType(event) !== "user_message") {
+    return null;
+  }
+  const speaker = event.speaker;
+  if (!speaker) return null;
+  return SPEAKER_LABEL[speaker] ?? speaker;
+}
+
 const EVENT_TYPE_LABEL: Record<string, string> = {
   user_message: "user",
   assistant_message: "assistant",
@@ -359,6 +381,15 @@ function EventRow({
       <Badge variant="secondary" className="shrink-0 text-[10px]">
         {EVENT_TYPE_LABEL[displayType] ?? EVENT_TYPE_LABEL[event.type] ?? humanizeType(displayType)}
       </Badge>
+      {speakerBadgeLabel(event) ? (
+        <Badge
+          variant="outline"
+          className="shrink-0 text-[10px]"
+          data-testid="transcripts-speaker-badge"
+        >
+          {speakerBadgeLabel(event)}
+        </Badge>
+      ) : null}
       <span className="min-w-0 flex-1 truncate text-sm">
         {summary || <span className="text-muted-foreground">Inspect payload</span>}
       </span>

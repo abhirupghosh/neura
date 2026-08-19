@@ -8,6 +8,8 @@ import {
   useTelemetryEvents,
   useTelemetrySession,
   useTelemetrySessionFiles,
+  useTelemetrySessionMemory,
+  useTelemetrySessionSpace,
   useTelemetrySessionTree,
 } from "@/lib/api/telemetry";
 
@@ -55,6 +57,8 @@ vi.mock("@/lib/api/telemetry", async () => {
     useTelemetrySession: vi.fn(),
     useTelemetrySessionTree: vi.fn(),
     useTelemetrySessionFiles: vi.fn(),
+    useTelemetrySessionMemory: vi.fn(),
+    useTelemetrySessionSpace: vi.fn(),
   };
 });
 
@@ -63,6 +67,8 @@ const useTelemetrySessionMock = vi.mocked(useTelemetrySession);
 const useTelemetryEventPayloadMock = vi.mocked(useTelemetryEventPayload);
 const useTelemetrySessionTreeMock = vi.mocked(useTelemetrySessionTree);
 const useTelemetrySessionFilesMock = vi.mocked(useTelemetrySessionFiles);
+const useTelemetrySessionMemoryMock = vi.mocked(useTelemetrySessionMemory);
+const useTelemetrySessionSpaceMock = vi.mocked(useTelemetrySessionSpace);
 
 const toolCallEvent = (
   id: string,
@@ -128,6 +134,16 @@ describe("TranscriptDetailPage", () => {
       error: undefined,
       isLoading: false,
     } as ReturnType<typeof useTelemetrySessionFiles>);
+    useTelemetrySessionMemoryMock.mockReturnValue({
+      data: { files: [] },
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetrySessionMemory>);
+    useTelemetrySessionSpaceMock.mockReturnValue({
+      data: undefined,
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetrySessionSpace>);
   });
 
   afterEach(() => {
@@ -299,6 +315,49 @@ describe("TranscriptDetailPage", () => {
     });
     expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeTruthy();
     expect(useTelemetryEventPayloadMock).toHaveBeenCalledWith("session-1", 1, true);
+  });
+
+  it("labels human vs A2A user turns from speaker", async () => {
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "human-1",
+            session_id: "session-1",
+            seq: 1,
+            type: "user_message",
+            speaker: "human",
+            payload: { _summary: true, text: "please inspect this" },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:00Z",
+            ingested_at: "2026-06-02T12:01:01Z",
+          },
+          {
+            id: "a2a-1",
+            session_id: "session-1",
+            seq: 2,
+            type: "user_message",
+            speaker: "parent_agent",
+            payload: { _summary: true, text: "You are a reviewer" },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:05Z",
+            ingested_at: "2026-06-02T12:01:06Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    const badges = [...container.querySelectorAll("[data-testid='transcripts-speaker-badge']")];
+    expect(badges.map((badge) => badge.textContent)).toEqual(["human", "A2A"]);
   });
 
   it("opens the right inspector when an event row is selected", async () => {

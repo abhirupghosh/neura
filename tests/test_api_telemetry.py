@@ -1026,6 +1026,101 @@ class TestListSessionFiles:
             client.get("/api/telemetry/sessions/s1/files")
 
 
+class TestListSessionMemory:
+    def test_404_when_session_not_owned(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = None
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions/other-uuid/memory")
+
+        assert r.status_code == 404
+        sessions.list_session_memory.assert_not_awaited()
+
+    def test_returns_memory_files_on_agent_path(self) -> None:
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        sessions = AsyncMock()
+        row = _session_row(id="s1", last_event_at=t0, tool="claude")
+        row["cwd"] = "/home/a/data/code/neura"
+        sessions.get_for_user.return_value = row
+        sessions.list_session_memory.return_value = [
+            {
+                "locator": "-home-a-data-code-neura/MEMORY.md",
+                "role": "index",
+                "on_path": "loaded",
+                "content": "# Memory Index",
+                "bytes": 16,
+            }
+        ]
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions/s1/memory")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["files"][0]["on_path"] == "loaded"
+        assert body["files"][0]["content"] == "# Memory Index"
+        sessions.list_session_memory.assert_awaited_once()
+
+
+class TestListMemoryFiles:
+    def test_audit_list(self) -> None:
+        sessions = AsyncMock()
+        sessions.list_memory_files.return_value = [
+            {
+                "locator": "MEMORY.md",
+                "provider": "grok",
+                "role": "index",
+                "scope": "global",
+                "content": "prefs",
+            }
+        ]
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/memory?tool=grok")
+        assert r.status_code == 200
+        assert r.json()["files"][0]["provider"] == "grok"
+        sessions.list_memory_files.assert_awaited_once_with(
+            user_id="user-1", provider="grok", limit=200
+        )
+
+
+class TestSessionSpace:
+    def test_404_when_session_not_owned(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = None
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/sessions/other-uuid/space")
+        assert r.status_code == 404
+
+    def test_builds_twin_trees(self) -> None:
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(id="s1", last_event_at=t0)
+        sessions.list_space_touches.return_value = [
+            {
+                "locator": "src/main.py",
+                "kind": "file",
+                "action": "edit",
+                "occurred_at": t0,
+                "session_id": "s1",
+            },
+            {
+                "locator": "proj/MEMORY.md",
+                "kind": "memory",
+                "action": "inject",
+                "occurred_at": t0,
+                "session_id": "s1",
+            },
+        ]
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/sessions/s1/space")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["files"] == 1
+        assert body["memory_files"] == 1
+        assert body["code"]["children"][0]["name"] == "src"
+
+
 # ---------------------------------------------------------------------------
 # GET /sessions/{id}/events
 # ---------------------------------------------------------------------------
@@ -1117,6 +1212,7 @@ class TestListSessionEvents:
             after_seq=-1,
             event_type="tool_call",
             tool_class=None,
+            speaker=None,
             limit=26,
         )
 
@@ -1137,8 +1233,55 @@ class TestListSessionEvents:
             after_seq=-1,
             event_type=None,
             tool_class="shell",
+            speaker=None,
             limit=26,
         )
+
+    def test_passes_speaker_filter_to_repo(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        events.list_for_session.return_value = []
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get("/api/telemetry/sessions/s1/events?speaker=human&limit=25")
+
+        assert r.status_code == 200
+        events.list_for_session.assert_awaited_once_with(
+            session_id="s1",
+            after_seq=-1,
+            event_type=None,
+            tool_class=None,
+            speaker="human",
+            limit=26,
+        )
+
+    def test_event_row_includes_speaker(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        events.list_for_session.return_value = [
+            {
+                "id": "evt-0",
+                "session_id": "s1",
+                "seq": 0,
+                "idempotency_key": "k0",
+                "type": "user_message",
+                "payload": {"text": "hi"},
+                "occurred_at": t0,
+                "ingested_at": t0,
+                "speaker": "human",
+            }
+        ]
+        client = _client(sessions=sessions, events=events)
+        r = client.get("/api/telemetry/sessions/s1/events?limit=10")
+        assert r.status_code == 200
+        assert r.json()["events"][0]["speaker"] == "human"
 
     def test_rejects_unknown_tool_class(self) -> None:
         sessions = AsyncMock()

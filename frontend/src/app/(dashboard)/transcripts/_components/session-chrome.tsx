@@ -13,9 +13,11 @@ import {
   useTelemetryEventPayload,
   useTelemetryEvents,
   useTelemetrySessionFiles,
+  useTelemetrySessionMemory,
   useTelemetrySessionTree,
   type TelemetryEvent,
   type TelemetryFileHotspot,
+  type TelemetryMemoryFile,
   type TelemetrySession,
   type TelemetrySessionKind,
   type TelemetrySessionListRow,
@@ -172,6 +174,8 @@ export function SessionNetworkChrome({
     useTelemetrySessionTree(sessionId);
   const { data: files, error: filesError, isLoading: filesLoading } =
     useTelemetrySessionFiles(sessionId);
+  const { data: memory, error: memoryError, isLoading: memoryLoading } =
+    useTelemetrySessionMemory(sessionId);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const current = tree?.session ?? session;
   const ancestors = treeError ? [] : (tree?.ancestors ?? []);
@@ -342,6 +346,18 @@ export function SessionNetworkChrome({
       ) : (
         <FileHotspotChips files={files?.files ?? []} />
       )}
+
+      {memoryError ? (
+        <div className="text-sm text-destructive" data-testid="session-memory-error">
+          {memoryError.message || "Failed to load memory files."}
+        </div>
+      ) : memoryLoading && !memory ? (
+        <div className="text-xs text-muted-foreground" data-testid="session-memory-loading">
+          Loading memory…
+        </div>
+      ) : (
+        <MemoryFileRail files={memory?.files ?? []} />
+      )}
     </div>
   );
 }
@@ -376,6 +392,53 @@ function ChildPreview({ childId, href }: { childId: string; href: string }) {
           ))}
         </ul>
       )}
+    </div>
+  );
+}
+
+function memoryPathLabel(onPath: string | null | undefined): string {
+  if (onPath === "loaded") return "loaded";
+  if (onPath === "read") return "read";
+  if (onPath === "available") return "available";
+  return onPath || "memory";
+}
+
+function MemoryFileRail({ files }: { files: TelemetryMemoryFile[] }) {
+  const [open, setOpen] = useState<string | null>(null);
+  if (files.length === 0) return null;
+  return (
+    <div className="space-y-1" data-testid="session-memory-rail">
+      <div className="text-[11px] font-medium text-muted-foreground">
+        Memory · {files.length}
+      </div>
+      <div className="flex flex-col gap-1">
+        {files.map((file) => {
+          const active = open === file.locator;
+          return (
+            <div key={file.locator} className="rounded-md border bg-card">
+              <button
+                type="button"
+                className="flex w-full items-center gap-1.5 px-1.5 py-1 text-left font-mono text-[10px]"
+                onClick={() => setOpen(active ? null : file.locator)}
+              >
+                <FileText className="size-2.5 shrink-0" />
+                <span className="min-w-0 flex-1 truncate">
+                  {file.locator.split("/").slice(-2).join("/")}
+                </span>
+                <span className="text-muted-foreground">
+                  {memoryPathLabel(file.on_path)}
+                  {file.role ? ` · ${file.role}` : ""}
+                </span>
+              </button>
+              {active && (
+                <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t px-2 py-1.5 font-mono text-[10px] leading-relaxed">
+                  {file.content || "(no body — size/hash only)"}
+                </pre>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

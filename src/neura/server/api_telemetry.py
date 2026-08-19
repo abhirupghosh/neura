@@ -24,6 +24,14 @@ per-user token minted at ``/api/me/api-tokens``; the bearer *is* the identity):
   one-level children (subagents and workflow runs).
 * ``GET /api/telemetry/sessions/{session_id}/files`` — Ranked file-access
   hotspots for the session.
+* ``GET /api/telemetry/sessions/{session_id}/memory`` — Harness memory
+  files on this agent's path (loaded index, available topics, reads).
+* ``GET /api/telemetry/memory`` — Latest snapshot of each memory file
+  for audit.
+* ``GET /api/telemetry/sessions/{session_id}/space`` — Burst-weighted
+  code + memory trees for the 3D reconstruction.
+* ``GET /api/telemetry/repos/{repo_key}/space`` — Same trees rolled up
+  across sessions in a repo.
 * ``GET /api/telemetry/sessions/{session_id}/events`` — Paginated event
   stream for one session in ``seq ASC`` order.
 
@@ -64,6 +72,7 @@ from neura.server.schemas.telemetry_agg import (
     BucketGrain,
     GroupByKey,
 )
+from neura.telemetry.attention import build_space, touches_from_rows
 from neura.telemetry.chat_network import (
     atomic_id_from_payload,
     edges_from_payload,
@@ -99,8 +108,18 @@ TelemetryToolClass = Literal[
     "other",
 ]
 SessionListView = Literal["full", "summary"]
+TelemetrySpeaker = Literal[
+    "human",
+    "parent_agent",
+    "teammate",
+    "injected",
+    "system",
+    "tool_result",
+    "unknown",
+]
 _SessionViewParam = Annotated[SessionListView, Query()]
 _ToolClassParam = Annotated[TelemetryToolClass | None, Query()]
+_SpeakerParam = Annotated[TelemetrySpeaker | None, Query()]
 
 # Write surface (POST /events, POST /devices/register) — strict 100/60s
 # limiter. The daemon batches ≤500 events per call so this is more than
@@ -265,6 +284,7 @@ class EventRow(BaseModel):
     payload_mode: Literal["summary", "full"] = "full"
     occurred_at: datetime
     ingested_at: datetime
+    speaker: TelemetrySpeaker | None = None
 
 
 class EventListResponse(BaseModel):
@@ -295,6 +315,49 @@ class FileHotspotRow(BaseModel):
 
 class FileHotspotResponse(BaseModel):
     files: list[FileHotspotRow]
+
+
+class MemoryFileRow(BaseModel):
+    locator: str
+    role: str | None = None
+    scope: str | None = None
+    project_key: str | None = None
+    action: str | None = None
+    via: str | None = None
+    on_path: str | None = None
+    bytes: int | None = None
+    lines: int | None = None
+    sha256: str | None = None
+    content: str | None = None
+    occurred_at: datetime | None = None
+    path_abs: str | None = None
+    provider: str | None = None
+
+
+class MemoryFileListResponse(BaseModel):
+    files: list[MemoryFileRow]
+
+
+class SpaceNodeRow(BaseModel):
+    name: str
+    path: str
+    kind: str
+    weight: float
+    bursts: int
+    sessions: int
+    reads: int
+    edits: int
+    injects: int
+    writes: int
+    children: list[SpaceNodeRow] = Field(default_factory=list)
+
+
+class SpaceResponse(BaseModel):
+    burst_gap_seconds: float
+    files: int
+    memory_files: int
+    code: SpaceNodeRow
+    memory: SpaceNodeRow
 
 
 class RepoSummary(BaseModel):
@@ -738,6 +801,17 @@ def _row_to_event(
     payload = row.get("payload") or {}
     if payload_mode == "summary":
         payload = _summarize_event_payload(row["type"], payload)
+    speaker = row.get("speaker")
+    if speaker not in {
+        "human",
+        "parent_agent",
+        "teammate",
+        "injected",
+        "system",
+        "tool_result",
+        "unknown",
+    }:
+        speaker = None
     return EventRow(
         id=str(row["id"]),
         session_id=str(row["session_id"]),
@@ -747,6 +821,7 @@ def _row_to_event(
         payload_mode=payload_mode,
         occurred_at=row["occurred_at"],
         ingested_at=row["ingested_at"],
+        speaker=speaker,
     )
 
 
@@ -1432,6 +1507,101 @@ async def list_session_files(
     )
 
 
+def _memory_row(row: dict[str, Any], *, include_provider: bool = False) -> MemoryFileRow:
+    return MemoryFileRow(
+        locator=str(row.get("locator") or ""),
+        role=row.get("role"),
+        scope=row.get("scope"),
+        project_key=row.get("project_key"),
+        action=row.get("action"),
+        via=row.get("via"),
+        on_path=row.get("on_path"),
+        bytes=int(row["bytes"]) if row.get("bytes") is not None else None,
+        lines=int(row["lines"]) if row.get("lines") is not None else None,
+        sha256=row.get("sha256"),
+        content=row.get("content"),
+        occurred_at=row.get("occurred_at"),
+        path_abs=row.get("path_abs"),
+        provider=row.get("provider") if include_provider else None,
+    )
+
+
+@telemetry_read_router.get(
+    "/sessions/{session_id}/memory",
+    response_model=MemoryFileListResponse,
+    summary="Harness memory files on this agent's path.",
+)
+async def list_session_memory(
+    request: Request,
+    session_id: str,
+    limit: int = Query(default=80, ge=1, le=200),
+) -> MemoryFileListResponse:
+    user_id = _user_id(request)
+    sessions_repo = _sessions_repo(request)
+    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
+    if not session_row:
+        raise HTTPException(404, "Session not found")
+    rows = await sessions_repo.list_session_memory(
+        session_id=session_id,
+        user_id=user_id,
+        provider=str(session_row.get("tool") or ""),
+        cwd=session_row.get("cwd"),
+        repo_name=session_row.get("repo_name"),
+        limit=limit,
+    )
+    return MemoryFileListResponse(files=[_memory_row(row) for row in rows])
+
+
+@telemetry_read_router.get(
+    "/memory",
+    response_model=MemoryFileListResponse,
+    summary="Latest snapshot of each harness memory file for audit.",
+)
+async def list_memory_files(
+    request: Request,
+    tool: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=500),
+) -> MemoryFileListResponse:
+    user_id = _user_id(request)
+    sessions_repo = _sessions_repo(request)
+    rows = await sessions_repo.list_memory_files(user_id=user_id, provider=tool, limit=limit)
+    return MemoryFileListResponse(files=[_memory_row(row, include_provider=True) for row in rows])
+
+
+def _space_payload(rows: list[dict[str, Any]]) -> SpaceResponse:
+    return SpaceResponse.model_validate(build_space(touches_from_rows(rows)))
+
+
+@telemetry_read_router.get(
+    "/sessions/{session_id}/space",
+    response_model=SpaceResponse,
+    summary="Burst-weighted code + memory trees for one session.",
+)
+async def get_session_space(request: Request, session_id: str) -> SpaceResponse:
+    user_id = _user_id(request)
+    sessions_repo = _sessions_repo(request)
+    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
+    if not session_row:
+        raise HTTPException(404, "Session not found")
+    rows = await sessions_repo.list_space_touches(user_id=user_id, session_id=session_id)
+    return _space_payload(rows)
+
+
+@telemetry_read_router.get(
+    "/repos/{repo_key}/space",
+    response_model=SpaceResponse,
+    summary="Burst-weighted code + memory trees across a repo.",
+)
+async def get_repo_space(request: Request, repo_key: str) -> SpaceResponse:
+    user_id = _user_id(request)
+    sessions_repo = _sessions_repo(request)
+    key = repo_key.strip()
+    if not key or key in {"__none__", "unattributed"}:
+        return _space_payload([])
+    rows = await sessions_repo.list_space_touches(user_id=user_id, repo_name=key)
+    return _space_payload(rows)
+
+
 @telemetry_read_router.get(
     "/sessions/{session_id}/events",
     response_model=EventListResponse,
@@ -1444,6 +1614,7 @@ async def list_session_events(
     after_seq: int = Query(default=-1, ge=-1),
     event_type: str | None = Query(default=None),
     tool_class: _ToolClassParam = None,
+    speaker: _SpeakerParam = None,
     payload_mode: Literal["summary", "full"] = Query(default="full"),
     limit: int = Query(default=200, ge=1, le=MAX_EVENTS_LIMIT),
 ) -> EventListResponse:
@@ -1462,6 +1633,7 @@ async def list_session_events(
         after_seq=after_seq,
         event_type=event_type,
         tool_class=tool_class,
+        speaker=speaker,
         # Over-fetch one to detect more.
         limit=limit + 1,
     )

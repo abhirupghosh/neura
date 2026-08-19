@@ -13,7 +13,24 @@ from typing import Any, Literal
 from urllib.parse import urlparse
 
 SessionKind = Literal["human_root", "spawned_subagent", "workflow_run", "workflow_agent"]
-Speaker = Literal["human", "injected", "parent_agent", "teammate", "tool_result", "system"]
+Speaker = Literal[
+    "human",
+    "parent_agent",
+    "teammate",
+    "injected",
+    "system",
+    "tool_result",
+    "unknown",
+]
+EVENT_SPEAKERS: tuple[Speaker, ...] = (
+    "human",
+    "parent_agent",
+    "teammate",
+    "injected",
+    "system",
+    "tool_result",
+    "unknown",
+)
 EdgeRel = Literal[
     "spawned_subagent",
     "started_workflow",
@@ -364,12 +381,15 @@ def classify_speaker(payload: dict[str, Any], *, kind: SessionKind | None = None
         return "parent_agent"
     if text.startswith(INJECT_PREFIXES) or text.startswith(("/clear", "/compact", "/help")):
         return "injected"
-    user_type = (payload.get("userType") or inner.get("userType") or "").lower()
-    if user_type in {"external", "human", ""}:
+    # Empty userType (Grok / Cursor / Codex, and some Claude lines) is
+    # unknown — never default to human. Claude humans arrive as
+    # userType=external (or the explicit "human" label).
+    user_type = (payload.get("userType") or inner.get("userType") or "").strip().lower()
+    if user_type in {"external", "human"}:
         return "human"
-    if user_type:
-        return "system"
-    return "human"
+    if not user_type:
+        return "unknown"
+    return "system"
 
 
 def preview(text: str | None, n: int = 180) -> str:
@@ -471,8 +491,12 @@ def session_identity_from_payloads(
         text = first_user_text(payload)
         if text and ident["first_prompt_preview"] is None:
             speaker = classify_speaker(payload, kind=ident["kind"])
+            # first_speaker CHECK is not widened in this slice — only
+            # persist values the 008 constraint already accepts.
             if speaker in {"human", "parent_agent"}:
                 ident["first_speaker"] = speaker
+                ident["first_prompt_preview"] = preview(text)
+            elif speaker == "unknown":
                 ident["first_prompt_preview"] = preview(text)
         if ident["github_issue"] is None:
             ident["github_issue"] = github_issue_from_text(

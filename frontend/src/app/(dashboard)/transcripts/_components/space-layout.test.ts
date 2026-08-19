@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+
+import { layoutForest, towerHeight, type SpaceForest } from "./space-layout";
+
+const forest: SpaceForest = {
+  burst_gap_seconds: 90,
+  files: 2,
+  memory_files: 1,
+  code: {
+    name: "code",
+    path: "",
+    kind: "dir",
+    weight: 3,
+    bursts: 3,
+    sessions: 1,
+    reads: 1,
+    edits: 2,
+    injects: 0,
+    writes: 0,
+    children: [
+      {
+        name: "src",
+        path: "src",
+        kind: "dir",
+        weight: 3,
+        bursts: 3,
+        sessions: 1,
+        reads: 1,
+        edits: 2,
+        injects: 0,
+        writes: 0,
+        children: [
+          {
+            name: "main.py",
+            path: "src/main.py",
+            kind: "file",
+            weight: 2,
+            bursts: 2,
+            sessions: 1,
+            reads: 0,
+            edits: 2,
+            injects: 0,
+            writes: 0,
+            children: [],
+          },
+        ],
+      },
+    ],
+  },
+  memory: {
+    name: "memory",
+    path: "",
+    kind: "dir",
+    weight: 1,
+    bursts: 1,
+    sessions: 1,
+    reads: 0,
+    edits: 0,
+    injects: 1,
+    writes: 0,
+    children: [
+      {
+        name: "MEMORY.md",
+        path: "MEMORY.md",
+        kind: "file",
+        weight: 1,
+        bursts: 1,
+        sessions: 1,
+        reads: 0,
+        edits: 0,
+        injects: 1,
+        writes: 0,
+        children: [],
+      },
+    ],
+  },
+};
+
+describe("space layout", () => {
+  it("puts code and memory on separate islands", () => {
+    const boxes = layoutForest(forest);
+    const files = boxes.filter((box) => box.kind === "file");
+    expect(files.some((box) => box.island === "code" && box.path === "src/main.py")).toBe(true);
+    expect(files.some((box) => box.island === "memory" && box.name === "MEMORY.md")).toBe(true);
+    const code = files.find((box) => box.island === "code")!;
+    const memory = files.find((box) => box.island === "memory")!;
+    expect(code.x + code.w).toBeLessThan(memory.x);
+  });
+
+  it("makes repeated bursts taller than a single burst", () => {
+    expect(towerHeight(3)).toBeGreaterThan(towerHeight(1));
+  });
+});

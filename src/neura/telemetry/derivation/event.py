@@ -58,6 +58,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
+from neura.telemetry.chat_network import classify_speaker, session_kind_from_payload
+
 # ---------------------------------------------------------------------------
 # Module-level constants
 # ---------------------------------------------------------------------------
@@ -173,6 +175,7 @@ class FactEvent:
     slash_command: str | None = None
     hook_outcome: str | None = None
     denied_reason: str | None = None
+    speaker: str | None = None
     # ----- internal scratch (not persisted) -----
     _tool_input: dict[str, Any] | None = field(default=None, repr=False)
 
@@ -238,6 +241,9 @@ def derive(
     # CHECK constraint on ``provider`` will reject the row, surfacing
     # the issue at insert time rather than masquerading as a clean
     # fact row.
+
+    if event_type == "user_message":
+        fact.speaker = classify_speaker(payload, kind=session_kind_from_payload(payload))
 
     # Clear the scratch field before returning — we don't want callers
     # to depend on it leaking through.
