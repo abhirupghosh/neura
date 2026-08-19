@@ -34,6 +34,7 @@ import {
 import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
+import { CodeSpace3D } from "./_components/code-space-3d";
 import { TranscriptsTabs } from "./_components/transcripts-tabs";
 
 const INSTALL_DOC_URL =
@@ -69,6 +70,8 @@ export default function TranscriptsPage() {
       </div>
 
       <TranscriptsTabs />
+
+      {repos[0] && <CodeSpace3D repoKey={repos[0].repo_key} />}
 
       <ScrollArea className="flex-1">
         {error ? (
