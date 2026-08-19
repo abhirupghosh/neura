@@ -1120,6 +1120,20 @@ class TestSessionSpace:
         assert body["memory_files"] == 1
         assert body["code"]["children"][0]["name"] == "src"
 
+    def test_empty_touches_still_return_twin_payload(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        sessions.list_space_touches.return_value = []
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/sessions/s1/space")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["files"] == 0
+        assert body["memory_files"] == 0
+        assert body["burst_gap_seconds"] == 90
+
 
 # ---------------------------------------------------------------------------
 # GET /sessions/{id}/events

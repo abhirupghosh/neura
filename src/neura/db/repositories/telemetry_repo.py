@@ -41,7 +41,10 @@ from neura.telemetry.chat_network import (
     extract_cwd_git,
 )
 from neura.telemetry.derivation import FactEvent, TaxonomyEntry, derive
-from neura.telemetry.file_access import extract_knowledge_touches
+from neura.telemetry.file_access import (
+    extract_knowledge_touches,
+    space_rows_from_event_payloads,
+)
 from neura.telemetry.repo_derivation import derive_repo_from_cwd
 from neura.telemetry.session_shape import compute_shape_increment, stuck_loop_check
 
@@ -149,6 +152,9 @@ def _tool_class_clause(tool_class: str) -> tuple[str, list[Any]]:
 # ---------------------------------------------------------------------------
 
 _UNDEFINED_TABLE_SQLSTATE = "42P01"
+# Scan this many raw events when fact tables are empty. Touches are
+# capped separately at the caller ``limit`` (default 8000).
+_SPACE_EVENT_SCAN_CAP = 12000
 
 
 def _is_undefined_table(exc: BaseException) -> bool:
@@ -617,15 +623,21 @@ class TelemetrySessionRepository(BaseRepository):
         """Raw file/memory touches for the 3D space reconstruction.
 
         Prefer ``telemetry_fact_knowledge_touch`` (file + memory). If that
-        table is not migrated yet, fall back to ``telemetry_fact_file_access``
-        so the city still fills from existing file-hotspot data.
+        table is missing or empty, try ``telemetry_fact_file_access``. If
+        both are empty — the production case when 009/011 never backfilled
+        existing transcripts — derive the same rows from ``telemetry_events``.
         """
         rows = await self._space_from_knowledge_touch(
             user_id=user_id, session_id=session_id, repo_name=repo_name, limit=limit
         )
         if rows:
             return rows
-        return await self._space_from_file_access(
+        rows = await self._space_from_file_access(
+            user_id=user_id, session_id=session_id, repo_name=repo_name, limit=limit
+        )
+        if rows:
+            return rows
+        return await self._space_from_events(
             user_id=user_id, session_id=session_id, repo_name=repo_name, limit=limit
         )
 
@@ -724,6 +736,57 @@ class TelemetrySessionRepository(BaseRepository):
                 return []
             raise
         return [dict(r) for r in rows]
+
+    async def _space_from_events(
+        self,
+        *,
+        user_id: str,
+        session_id: str | None,
+        repo_name: str | None,
+        limit: int,
+    ) -> list[dict]:
+        """Recompute space rows from the raw transcript (SoT).
+
+        Fact tables only fill on *new* ingest after 009/011. Historical
+        sessions that already edited code still have ``telemetry_events``.
+        """
+        clauses = ["s.user_id = %s"]
+        args: list[Any] = [user_id]
+        if session_id is not None:
+            clauses.append("e.session_id = %s")
+            args.append(session_id)
+        if repo_name is not None:
+            clauses.append("s.repo_name = %s")
+            args.append(repo_name)
+        scan_cap = min(max(limit * 4, 4000), _SPACE_EVENT_SCAN_CAP)
+        args.append(scan_cap)
+        try:
+            rows = await self._execute(
+                "SELECT e.payload, e.occurred_at, e.session_id, e.seq, "
+                "s.tool AS provider, s.repo_name, s.cwd "
+                "FROM telemetry_events e "
+                "JOIN telemetry_sessions s ON s.id = e.session_id "
+                f"WHERE {' AND '.join(clauses)} "
+                "ORDER BY e.occurred_at ASC, e.seq ASC "
+                "LIMIT %s",
+                tuple(args),
+            )
+        except Exception as exc:
+            if _is_undefined_table(exc):
+                return []
+            raise
+        events = [_decode_event_row(r) for r in rows]
+        out = space_rows_from_event_payloads(events, limit=limit)
+        if out:
+            logger.info(
+                "telemetry.space.from_events",
+                user_id=user_id,
+                session_id=session_id,
+                repo_name=repo_name,
+                events_scanned=len(events),
+                touches=len(out),
+            )
+        return out
 
     async def list_session_memory(
         self,
