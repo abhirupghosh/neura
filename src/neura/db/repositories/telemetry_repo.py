@@ -614,26 +614,108 @@ class TelemetrySessionRepository(BaseRepository):
         repo_name: str | None = None,
         limit: int = 8000,
     ) -> list[dict]:
-        """Raw file/memory touches for the 3D space reconstruction."""
-        clauses = ["t.user_id = %s", "t.kind IN ('file', 'memory')"]
+        """Raw file/memory touches for the 3D space reconstruction.
+
+        Prefer ``telemetry_fact_knowledge_touch`` (file + memory). If that
+        table is not migrated yet, fall back to ``telemetry_fact_file_access``
+        so the city still fills from existing file-hotspot data.
+        """
+        rows = await self._space_from_knowledge_touch(
+            user_id=user_id, session_id=session_id, repo_name=repo_name, limit=limit
+        )
+        if rows:
+            return rows
+        return await self._space_from_file_access(
+            user_id=user_id, session_id=session_id, repo_name=repo_name, limit=limit
+        )
+
+    def _space_where(
+        self,
+        *,
+        alias: str,
+        user_id: str,
+        session_id: str | None,
+        repo_name: str | None,
+        extra_clauses: list[str] | None = None,
+    ) -> tuple[str, list[Any]]:
+        clauses = [f"{alias}.user_id = %s"]
         args: list[Any] = [user_id]
+        if extra_clauses:
+            clauses.extend(extra_clauses)
         if session_id is not None:
-            clauses.append("t.session_id = %s")
+            clauses.append(f"{alias}.session_id = %s")
             args.append(session_id)
         if repo_name is not None:
             clauses.append(
-                "(t.namespace = %s OR t.namespace LIKE %s OR t.session_id IN ("
+                f"({alias}.session_id IN ("
                 "SELECT id FROM telemetry_sessions WHERE user_id = %s "
                 "AND repo_name = %s))"
             )
-            args.extend([repo_name, f"%/{repo_name}", user_id, repo_name])
+            args.extend([user_id, repo_name])
+        return " AND ".join(clauses), args
+
+    async def _space_from_knowledge_touch(
+        self,
+        *,
+        user_id: str,
+        session_id: str | None,
+        repo_name: str | None,
+        limit: int,
+    ) -> list[dict]:
+        where, args = self._space_where(
+            alias="t",
+            user_id=user_id,
+            session_id=session_id,
+            repo_name=repo_name,
+            extra_clauses=["t.kind IN ('file', 'memory')"],
+        )
+        if repo_name is not None:
+            where = (
+                f"({where}) OR (t.user_id = %s AND t.kind IN ('file', 'memory') "
+                "AND (t.namespace = %s OR t.namespace LIKE %s))"
+            )
+            args.extend([user_id, repo_name, f"%/{repo_name}"])
         args.append(limit)
         try:
             rows = await self._execute(
                 "SELECT t.locator, t.kind, t.action, t.occurred_at, t.session_id "
                 "FROM telemetry_fact_knowledge_touch t "
-                f"WHERE {' AND '.join(clauses)} "
+                f"WHERE {where} "
                 "ORDER BY t.occurred_at ASC "
+                "LIMIT %s",
+                tuple(args),
+            )
+        except Exception as exc:
+            if _is_undefined_table(exc):
+                return []
+            raise
+        return [dict(r) for r in rows]
+
+    async def _space_from_file_access(
+        self,
+        *,
+        user_id: str,
+        session_id: str | None,
+        repo_name: str | None,
+        limit: int,
+    ) -> list[dict]:
+        where, args = self._space_where(
+            alias="f",
+            user_id=user_id,
+            session_id=session_id,
+            repo_name=repo_name,
+        )
+        if repo_name is not None:
+            where = f"({where}) OR (f.user_id = %s AND f.repo_name = %s)"
+            args.extend([user_id, repo_name])
+        args.append(limit)
+        try:
+            rows = await self._execute(
+                "SELECT f.path_rel AS locator, 'file' AS kind, f.access AS action, "
+                "f.occurred_at, f.session_id "
+                "FROM telemetry_fact_file_access f "
+                f"WHERE {where} "
+                "ORDER BY f.occurred_at ASC "
                 "LIMIT %s",
                 tuple(args),
             )

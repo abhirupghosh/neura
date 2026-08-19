@@ -42,6 +42,16 @@ vi.mock("@/lib/api/telemetry", async (importOriginal) => {
   return {
     ...actual,
     useTelemetryRepos: () => mockReposResult,
+    useTelemetryRepoSpace: () => ({
+      data: undefined,
+      error: undefined,
+      isLoading: false,
+    }),
+    useTelemetrySessionSpace: () => ({
+      data: undefined,
+      error: undefined,
+      isLoading: false,
+    }),
   };
 });
 

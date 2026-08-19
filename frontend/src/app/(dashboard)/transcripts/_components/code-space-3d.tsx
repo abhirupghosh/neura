@@ -30,6 +30,38 @@ export function CodeSpace3D({
   const error = sessionId ? session.error : repo.error;
   const loading = sessionId ? session.isLoading : repo.isLoading;
 
+  const empty: TelemetrySpace = {
+    burst_gap_seconds: 90,
+    files: 0,
+    memory_files: 0,
+    code: {
+      name: "code",
+      path: "",
+      kind: "dir",
+      weight: 0,
+      bursts: 0,
+      sessions: 0,
+      reads: 0,
+      edits: 0,
+      injects: 0,
+      writes: 0,
+      children: [],
+    },
+    memory: {
+      name: "memory",
+      path: "",
+      kind: "dir",
+      weight: 0,
+      bursts: 0,
+      sessions: 0,
+      reads: 0,
+      edits: 0,
+      injects: 0,
+      writes: 0,
+      children: [],
+    },
+  };
+
   if (error) {
     return (
       <div className="rounded-lg border p-4 text-sm text-destructive" data-testid="code-space-error">
@@ -44,10 +76,7 @@ export function CodeSpace3D({
       </div>
     );
   }
-  if (!data || (data.files === 0 && data.memory_files === 0)) {
-    return null;
-  }
-  return <SpaceCanvas forest={data} />;
+  return <SpaceCanvas forest={data ?? empty} />;
 }
 
 function SpaceCanvas({ forest }: { forest: TelemetrySpace }) {
@@ -127,6 +156,16 @@ function SpaceCanvas({ forest }: { forest: TelemetrySpace }) {
           <span>gap {forest.burst_gap_seconds}s</span>
         </div>
       </div>
+      {forest.files === 0 && forest.memory_files === 0 && (
+        <div
+          className="border-b border-white/10 px-3 py-2 text-[12px] text-white/70"
+          data-testid="code-space-empty"
+        >
+          No file or memory path in this view yet. Open a session that edited
+          code — towers appear from telemetry file touches (a burst of edits
+          counts as one).
+        </div>
+      )}
       <div className="relative">
         <canvas
           ref={canvasRef}
