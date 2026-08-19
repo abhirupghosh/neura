@@ -606,6 +606,109 @@ class TelemetrySessionRepository(BaseRepository):
             raise
         return [dict(r) for r in rows]
 
+    async def list_session_memory(
+        self,
+        *,
+        session_id: str,
+        user_id: str,
+        provider: str,
+        cwd: str | None,
+        repo_name: str | None,
+        limit: int = 80,
+    ) -> list[dict]:
+        """Memory files on this agent's path (loaded index + reads + tree)."""
+        from neura.telemetry.memory_files import claude_project_key, merge_memory_rows
+
+        project_key = claude_project_key(cwd)
+        repo_like = f"{repo_name}-%" if repo_name else None
+        try:
+            rows = await self._execute(
+                "SELECT t.locator, t.action, t.via, t.extras, t.occurred_at, "
+                "t.session_id, t.kind, "
+                "e.payload->>'content' AS content, "
+                "COALESCE(t.extras->>'role', e.payload->>'role') AS role, "
+                "COALESCE(t.extras->>'project_key', e.payload->>'project_key') "
+                "AS project_key, "
+                "COALESCE(t.extras->>'scope', e.payload->>'scope') AS scope, "
+                "COALESCE((t.extras->>'bytes')::bigint, NULL) AS bytes, "
+                "COALESCE((t.extras->>'lines')::int, NULL) AS lines "
+                "FROM telemetry_fact_knowledge_touch t "
+                "LEFT JOIN telemetry_events e ON e.id = t.source_event_id "
+                "WHERE t.user_id = %s AND t.provider = %s AND t.kind = 'memory' "
+                "AND ("
+                " t.session_id = %s "
+                " OR COALESCE(t.extras->>'scope', '') = 'global' "
+                " OR (%s IS NOT NULL AND COALESCE(t.extras->>'project_key', '') = %s) "
+                " OR (%s IS NOT NULL AND %s LIKE "
+                "(COALESCE(t.extras->>'project_key', '') || '-%%')) "
+                " OR (%s IS NOT NULL AND COALESCE(t.extras->>'project_key', '') LIKE %s)"
+                ") "
+                "ORDER BY t.occurred_at DESC "
+                "LIMIT %s",
+                (
+                    user_id,
+                    provider,
+                    session_id,
+                    project_key,
+                    project_key,
+                    project_key,
+                    project_key,
+                    repo_like,
+                    repo_like,
+                    limit,
+                ),
+            )
+        except Exception as exc:
+            if _is_undefined_table(exc):
+                logger.warning(
+                    "telemetry.memory.table_missing",
+                    session_id=session_id,
+                    user_id=user_id,
+                )
+                return []
+            logger.exception(
+                "telemetry.memory.query_failed",
+                session_id=session_id,
+                user_id=user_id,
+            )
+            raise
+        return merge_memory_rows(session_id=session_id, rows=[dict(r) for r in rows])
+
+    async def list_memory_files(
+        self, *, user_id: str, provider: str | None = None, limit: int = 200
+    ) -> list[dict]:
+        """Latest snapshot of each harness memory file for audit."""
+        clauses = ["t.user_id = %s", "t.kind = 'memory'"]
+        args: list[Any] = [user_id]
+        if provider is not None:
+            clauses.append("t.provider = %s")
+            args.append(provider)
+        args.append(limit)
+        try:
+            rows = await self._execute(
+                "SELECT DISTINCT ON (t.namespace, t.locator) "
+                "t.locator, t.action, t.via, t.extras, t.occurred_at, "
+                "t.session_id, t.provider, "
+                "e.payload->>'content' AS content, "
+                "COALESCE(t.extras->>'role', e.payload->>'role') AS role, "
+                "COALESCE(t.extras->>'project_key', e.payload->>'project_key') "
+                "AS project_key, "
+                "COALESCE(t.extras->>'scope', e.payload->>'scope') AS scope, "
+                "COALESCE((t.extras->>'bytes')::bigint, NULL) AS bytes, "
+                "COALESCE((t.extras->>'lines')::int, NULL) AS lines "
+                "FROM telemetry_fact_knowledge_touch t "
+                "LEFT JOIN telemetry_events e ON e.id = t.source_event_id "
+                f"WHERE {' AND '.join(clauses)} "
+                "ORDER BY t.namespace, t.locator, t.occurred_at DESC "
+                "LIMIT %s",
+                tuple(args),
+            )
+        except Exception as exc:
+            if _is_undefined_table(exc):
+                return []
+            raise
+        return [dict(r) for r in rows]
+
     async def list_for_user(
         self,
         *,
@@ -635,8 +738,8 @@ class TelemetrySessionRepository(BaseRepository):
         * ``repo_name_is_null=True`` → only sessions where the cwd-based
           derivation couldn't recover a repo (the "unsorted" bucket).
         """
-        clauses = ["user_id = %s"]
-        args: list[Any] = [user_id]
+        clauses = ["user_id = %s", "external_session_id NOT LIKE %s"]
+        args: list[Any] = [user_id, "memory:%"]
         if tool is not None:
             clauses.append("tool = %s")
             args.append(tool)
@@ -698,8 +801,8 @@ class TelemetrySessionRepository(BaseRepository):
         limit: int,
     ) -> list[dict]:
         """Fallback when ``telemetry_session_repos`` is not migrated yet."""
-        clauses = ["user_id = %s", "repo_name = %s"]
-        args: list[Any] = [user_id, repo_name]
+        clauses = ["user_id = %s", "repo_name = %s", "external_session_id NOT LIKE %s"]
+        args: list[Any] = [user_id, repo_name, "memory:%"]
         if tool is not None:
             clauses.append("tool = %s")
             args.append(tool)

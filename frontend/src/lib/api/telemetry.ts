@@ -148,6 +148,23 @@ export interface TelemetryFileHotspot {
   lines_removed: number;
 }
 
+export interface TelemetryMemoryFile {
+  locator: string;
+  role?: string | null;
+  scope?: string | null;
+  project_key?: string | null;
+  action?: string | null;
+  via?: string | null;
+  on_path?: string | null;
+  bytes?: number | null;
+  lines?: number | null;
+  sha256?: string | null;
+  content?: string | null;
+  occurred_at?: string | null;
+  path_abs?: string | null;
+  provider?: string | null;
+}
+
 export interface TelemetrySessionListRow {
   id: string;
   tool: TelemetryTool;
@@ -379,6 +396,16 @@ export function useTelemetrySessionFiles(sessionId: string | null | undefined) {
     ? `/api/proxy/telemetry/sessions/${sessionId}/files?limit=24`
     : null;
   return useSWR<{ files: TelemetryFileHotspot[] }, TelemetryApiError>(path, fetcher, {
+    revalidateOnFocus: false,
+    dedupingInterval: 8000,
+  });
+}
+
+export function useTelemetrySessionMemory(sessionId: string | null | undefined) {
+  const path = sessionId
+    ? `/api/proxy/telemetry/sessions/${sessionId}/memory?limit=80`
+    : null;
+  return useSWR<{ files: TelemetryMemoryFile[] }, TelemetryApiError>(path, fetcher, {
     revalidateOnFocus: false,
     dedupingInterval: 8000,
   });

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from neura.telemetry.chat_network import extract_cwd_git, inner_payload
+from neura.telemetry.memory_files import is_harness_memory_path
 from neura.telemetry.repo_derivation import relativize_repo_path, repo_locator_from_path
 
 AccessKind = Literal["read", "edit", "write", "search", "patch"]
@@ -175,7 +176,11 @@ def extract_knowledge_touches(
         removed: int | None = None,
         from_path: str | None = None,
         extra: dict[str, Any] | None = None,
+        kind: str = "file",
     ) -> None:
+        touch_kind = "memory" if is_harness_memory_path(path) else kind
+        if touch_kind == "memory":
+            extra = {**(extra or {}), "origin": (extra or {}).get("origin") or "memory_read"}
         touch = _resolve_touch(
             path,
             action,
@@ -188,6 +193,7 @@ def extract_knowledge_touches(
             removed=removed,
             from_path=from_path,
             extra=extra,
+            kind=touch_kind,
         )
         if touch is None:
             return
@@ -236,6 +242,7 @@ def _resolve_touch(
     removed: int | None,
     from_path: str | None,
     extra: dict[str, Any] | None = None,
+    kind: str = "file",
 ) -> KnowledgeTouch | None:
     if not path or not isinstance(path, str):
         return None
@@ -243,16 +250,22 @@ def _resolve_touch(
     if not raw or _is_tool_result_sidecar(raw):
         return None
     abs_path = raw if raw.startswith("/") else None
-    prefixed = repo_locator_from_path(raw)
-    if prefixed:
-        repo_name, locator = prefixed
-        repo_owner = session_owner if session_name == repo_name else None
+    if kind == "memory" or is_harness_memory_path(raw):
+        kind = "memory"
+        locator = _memory_locator(raw)
+        repo_name = None
+        repo_owner = None
     else:
-        locator = relativize_repo_path(raw, git_root=git_root, cwd=cwd, repo_name=session_name)
-        if not locator or _is_tool_result_sidecar(locator):
-            return None
-        repo_name = session_name
-        repo_owner = session_owner
+        prefixed = repo_locator_from_path(raw)
+        if prefixed:
+            repo_name, locator = prefixed
+            repo_owner = session_owner if session_name == repo_name else None
+        else:
+            locator = relativize_repo_path(raw, git_root=git_root, cwd=cwd, repo_name=session_name)
+            if not locator or _is_tool_result_sidecar(locator):
+                return None
+            repo_name = session_name
+            repo_owner = session_owner
     if not locator:
         return None
     from_locator = None
@@ -284,9 +297,17 @@ def _resolve_touch(
     extras["depth"] = 0 if locator in {"CLAUDE.md", "AGENTS.md"} else locator.count("/")
     if extra:
         extras.update({k: v for k, v in extra.items() if v is not None})
+    namespace = file_namespace(repo_owner, repo_name)
+    if kind == "memory":
+        via_provider = (via or "").split(".", 1)[0]
+        namespace = (
+            f"memory/{via_provider}"
+            if via_provider in {"claude", "codex", "grok"}
+            else "memory/harness"
+        )
     return KnowledgeTouch(
-        kind="file",
-        namespace=file_namespace(repo_owner, repo_name),
+        kind=kind,
+        namespace=namespace,
         locator=locator,
         action=action,
         via=via,
@@ -305,6 +326,22 @@ def _is_tool_result_sidecar(path: str) -> bool:
     return "tool-results/" in normalized
 
 
+def _memory_locator(path: str) -> str:
+    """Stable locator: ``<project_key>/MEMORY.md`` or ExtraRoot-relative."""
+    normalized = path.replace("\\", "/").rstrip("/")
+    for marker in ("/memory/", "/memories/"):
+        idx = normalized.rfind(marker)
+        if idx < 0:
+            continue
+        rest = normalized[idx + len(marker) :]
+        parent = normalized[:idx]
+        project = parent.rsplit("/", 1)[-1] if parent else ""
+        if project and project not in {"memory", "memories"}:
+            return f"{project}/{rest}" if rest else project
+        return rest or normalized.rsplit("/", 1)[-1]
+    return normalized.rsplit("/", 1)[-1]
+
+
 def _memory_file_touch(payload: dict[str, Any], provider: str) -> KnowledgeTouch | None:
     """Growth of a local harness memory store (not a repo file Read)."""
     rel = str(payload.get("rel") or payload.get("path") or "").strip()
@@ -314,6 +351,8 @@ def _memory_file_touch(payload: dict[str, Any], provider: str) -> KnowledgeTouch
     extras: dict[str, Any] = {
         "origin": "memory_store",
         "scope": payload.get("scope"),
+        "role": payload.get("role"),
+        "project_key": payload.get("project_key"),
         "store": payload.get("store"),
         "bytes": payload.get("bytes"),
         "lines": payload.get("lines"),

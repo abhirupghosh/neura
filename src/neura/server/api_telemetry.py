@@ -24,6 +24,10 @@ per-user token minted at ``/api/me/api-tokens``; the bearer *is* the identity):
   one-level children (subagents and workflow runs).
 * ``GET /api/telemetry/sessions/{session_id}/files`` — Ranked file-access
   hotspots for the session.
+* ``GET /api/telemetry/sessions/{session_id}/memory`` — Harness memory
+  files on this agent's path (loaded index, available topics, reads).
+* ``GET /api/telemetry/memory`` — Latest snapshot of each memory file
+  for audit.
 * ``GET /api/telemetry/sessions/{session_id}/events`` — Paginated event
   stream for one session in ``seq ASC`` order.
 
@@ -306,6 +310,27 @@ class FileHotspotRow(BaseModel):
 
 class FileHotspotResponse(BaseModel):
     files: list[FileHotspotRow]
+
+
+class MemoryFileRow(BaseModel):
+    locator: str
+    role: str | None = None
+    scope: str | None = None
+    project_key: str | None = None
+    action: str | None = None
+    via: str | None = None
+    on_path: str | None = None
+    bytes: int | None = None
+    lines: int | None = None
+    sha256: str | None = None
+    content: str | None = None
+    occurred_at: datetime | None = None
+    path_abs: str | None = None
+    provider: str | None = None
+
+
+class MemoryFileListResponse(BaseModel):
+    files: list[MemoryFileRow]
 
 
 class RepoSummary(BaseModel):
@@ -1453,6 +1478,67 @@ async def list_session_files(
             for row in rows
         ]
     )
+
+
+def _memory_row(row: dict[str, Any], *, include_provider: bool = False) -> MemoryFileRow:
+    return MemoryFileRow(
+        locator=str(row.get("locator") or ""),
+        role=row.get("role"),
+        scope=row.get("scope"),
+        project_key=row.get("project_key"),
+        action=row.get("action"),
+        via=row.get("via"),
+        on_path=row.get("on_path"),
+        bytes=int(row["bytes"]) if row.get("bytes") is not None else None,
+        lines=int(row["lines"]) if row.get("lines") is not None else None,
+        sha256=row.get("sha256"),
+        content=row.get("content"),
+        occurred_at=row.get("occurred_at"),
+        path_abs=row.get("path_abs"),
+        provider=row.get("provider") if include_provider else None,
+    )
+
+
+@telemetry_read_router.get(
+    "/sessions/{session_id}/memory",
+    response_model=MemoryFileListResponse,
+    summary="Harness memory files on this agent's path.",
+)
+async def list_session_memory(
+    request: Request,
+    session_id: str,
+    limit: int = Query(default=80, ge=1, le=200),
+) -> MemoryFileListResponse:
+    user_id = _user_id(request)
+    sessions_repo = _sessions_repo(request)
+    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
+    if not session_row:
+        raise HTTPException(404, "Session not found")
+    rows = await sessions_repo.list_session_memory(
+        session_id=session_id,
+        user_id=user_id,
+        provider=str(session_row.get("tool") or ""),
+        cwd=session_row.get("cwd"),
+        repo_name=session_row.get("repo_name"),
+        limit=limit,
+    )
+    return MemoryFileListResponse(files=[_memory_row(row) for row in rows])
+
+
+@telemetry_read_router.get(
+    "/memory",
+    response_model=MemoryFileListResponse,
+    summary="Latest snapshot of each harness memory file for audit.",
+)
+async def list_memory_files(
+    request: Request,
+    tool: str | None = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=500),
+) -> MemoryFileListResponse:
+    user_id = _user_id(request)
+    sessions_repo = _sessions_repo(request)
+    rows = await sessions_repo.list_memory_files(user_id=user_id, provider=tool, limit=limit)
+    return MemoryFileListResponse(files=[_memory_row(row, include_provider=True) for row in rows])
 
 
 @telemetry_read_router.get(

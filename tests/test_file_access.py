@@ -352,6 +352,34 @@ def test_memory_file_growth_is_memory_kind_not_repo_read() -> None:
     assert extract_file_accesses(payload, provider="grok") == []
 
 
+def test_claude_read_of_auto_memory_is_memory_kind() -> None:
+    from neura.telemetry.file_access import extract_file_accesses, extract_knowledge_touches
+
+    payload = {
+        "type": "assistant",
+        "message": {
+            "content": [
+                {
+                    "type": "tool_use",
+                    "name": "Read",
+                    "input": {
+                        "file_path": (
+                            "/home/abhirup/.claude/projects/"
+                            "-home-abhirup-data-code-neura/memory/MEMORY.md"
+                        )
+                    },
+                }
+            ]
+        },
+    }
+    rows = extract_knowledge_touches(payload, provider="claude", repo_name="neura")
+    assert len(rows) == 1
+    assert rows[0].kind == "memory"
+    assert rows[0].action == "read"
+    assert rows[0].locator.endswith("MEMORY.md")
+    assert extract_file_accesses(payload, provider="claude") == []
+
+
 def test_claude_nested_memory_is_inject_not_read() -> None:
     from neura.telemetry.file_access import extract_knowledge_touches
 

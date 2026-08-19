@@ -6,6 +6,7 @@ import {
   useTelemetryEvents,
   useTelemetryEventPayload,
   useTelemetrySessionFiles,
+  useTelemetrySessionMemory,
   useTelemetrySessionTree,
 } from "@/lib/api/telemetry";
 
@@ -53,6 +54,7 @@ vi.mock("@/lib/api/telemetry", async () => {
     useTelemetryEventPayload: vi.fn(),
     useTelemetrySessionTree: vi.fn(),
     useTelemetrySessionFiles: vi.fn(),
+    useTelemetrySessionMemory: vi.fn(),
   };
 });
 
@@ -60,6 +62,7 @@ const useTelemetryEventsMock = vi.mocked(useTelemetryEvents);
 const useTelemetryEventPayloadMock = vi.mocked(useTelemetryEventPayload);
 const useTelemetrySessionTreeMock = vi.mocked(useTelemetrySessionTree);
 const useTelemetrySessionFilesMock = vi.mocked(useTelemetrySessionFiles);
+const useTelemetrySessionMemoryMock = vi.mocked(useTelemetrySessionMemory);
 
 let mockPathname = "/transcripts/session-1";
 
@@ -178,6 +181,11 @@ describe("SessionNetworkChrome", () => {
       error: undefined,
       isLoading: false,
     } as ReturnType<typeof useTelemetrySessionFiles>);
+    useTelemetrySessionMemoryMock.mockReturnValue({
+      data: { files: [] },
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetrySessionMemory>);
   });
 
   afterEach(() => {
@@ -198,6 +206,37 @@ describe("SessionNetworkChrome", () => {
     expect(container.textContent).toContain("subagent · explore");
     expect(container.textContent).toContain("neura/main.py");
     expect(container.textContent).toContain("edit 4");
+  });
+
+  it("renders harness memory files on the agent path", async () => {
+    useTelemetrySessionMemoryMock.mockReturnValue({
+      data: {
+        files: [
+          {
+            locator: "-home-a-data-code-neura/MEMORY.md",
+            role: "index",
+            on_path: "loaded",
+            content: "# Memory Index\n- workbench split-brain",
+          },
+          {
+            locator: "-home-a-data-code-neura/workbench-mcp-split-brain.md",
+            role: "topic",
+            on_path: "available",
+            content: "tables in wrong DB",
+          },
+        ],
+      },
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetrySessionMemory>);
+
+    await act(async () => {
+      root.render(<SessionNetworkChrome session={rootSession} sessionId="session-1" />);
+    });
+
+    expect(container.textContent).toContain("Memory · 2");
+    expect(container.textContent).toContain("MEMORY.md");
+    expect(container.textContent).toContain("loaded");
   });
 
   it("hides system-prompt previews and unix-epoch start times", async () => {

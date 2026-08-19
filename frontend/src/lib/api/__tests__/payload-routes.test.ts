@@ -16,6 +16,7 @@ import {
   useTelemetryEventPayload,
   useTelemetryEvents,
   useTelemetrySessionFiles,
+  useTelemetrySessionMemory,
   useTelemetrySessions,
   useTelemetrySessionTree,
 } from "../telemetry";
@@ -181,6 +182,15 @@ describe("payload-efficient API route contracts", () => {
     useTelemetrySessionFiles("session-1");
     expect(useSWRMock).toHaveBeenLastCalledWith(
       "/api/proxy/telemetry/sessions/session-1/files?limit=24",
+      expect.any(Function),
+      expect.objectContaining({
+        dedupingInterval: 8000,
+      }),
+    );
+
+    useTelemetrySessionMemory("session-1");
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      "/api/proxy/telemetry/sessions/session-1/memory?limit=80",
       expect.any(Function),
       expect.objectContaining({
         dedupingInterval: 8000,
