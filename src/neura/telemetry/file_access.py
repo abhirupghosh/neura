@@ -10,6 +10,7 @@ so a file in clone B is attributed to B instead of being dropped.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shlex
@@ -29,6 +30,7 @@ KnowledgeAction = Literal[
     "create",
     "delete",
     "rename",
+    "inject",
 ]
 
 _CLAUDE_ACCESS: dict[str, KnowledgeAction] = {
@@ -47,6 +49,7 @@ _CODEX_ACCESS: dict[str, KnowledgeAction] = {
     "view_image": "read",
     "apply_patch": "patch",
 }
+_CMD_JSON_RE = re.compile(r'"cmd"\s*:\s*"((?:\\.|[^"\\])*)"')
 _PATCH_FILE_RE = re.compile(
     r"^\*\*\* (?:Update|Add|Delete) File: (.+)$",
     re.MULTILINE,
@@ -121,6 +124,8 @@ def extract_file_accesses(
         cwd=cwd,
     ):
         access = _FILE_ACCESS_COMPAT.get(touch.action, touch.action)
+        if access not in ("read", "edit", "write", "search", "patch"):
+            continue
         key = (touch.locator, access)
         if key in seen:
             continue
@@ -167,6 +172,7 @@ def extract_knowledge_touches(
         added: int | None = None,
         removed: int | None = None,
         from_path: str | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         touch = _resolve_touch(
             path,
@@ -179,6 +185,7 @@ def extract_knowledge_touches(
             added=added,
             removed=removed,
             from_path=from_path,
+            extra=extra,
         )
         if touch is None:
             return
@@ -222,6 +229,7 @@ def _resolve_touch(
     added: int | None,
     removed: int | None,
     from_path: str | None,
+    extra: dict[str, Any] | None = None,
 ) -> KnowledgeTouch | None:
     if not path or not isinstance(path, str):
         return None
@@ -267,6 +275,9 @@ def _resolve_touch(
         extras["repo_owner"] = repo_owner
     if repo_name:
         extras["repo_name"] = repo_name
+    extras["depth"] = 0 if locator in {"CLAUDE.md", "AGENTS.md"} else locator.count("/")
+    if extra:
+        extras.update({k: v for k, v in extra.items() if v is not None})
     return KnowledgeTouch(
         kind="file",
         namespace=file_namespace(repo_owner, repo_name),
@@ -289,6 +300,16 @@ def _is_tool_result_sidecar(path: str) -> bool:
 
 
 def _from_claude(payload: dict[str, Any], add: Any) -> None:
+    att = payload.get("attachment") if payload.get("type") == "attachment" else None
+    if isinstance(att, dict) and att.get("type") == "nested_memory":
+        path = att.get("path") or att.get("filename")
+        add(
+            path,
+            "inject",
+            "claude.nested_memory",
+            extra={"origin": "injected_nested"},
+        )
+        return
     message = payload.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     if isinstance(content, list):
@@ -312,6 +333,18 @@ def _from_claude(payload: dict[str, Any], add: Any) -> None:
 def _from_codex(payload: dict[str, Any], add: Any) -> None:
     inner = inner_payload(payload)
     ptype = inner.get("type") or payload.get("type")
+    amd = _codex_agents_md(payload, inner)
+    if amd is not None:
+        directory = str(amd.get("directory") or "").rstrip("/")
+        text = amd.get("text") if isinstance(amd.get("text"), str) else ""
+        path = f"{directory}/CLAUDE.md" if directory else "CLAUDE.md"
+        extra: dict[str, Any] = {
+            "origin": "injected_root",
+            "bytes": len(text) if text else None,
+            "content_hash": _sha256_text(text) if text else None,
+        }
+        add(path, "inject", "codex.world_state.agents_md", extra=extra)
+        return
     if ptype == "patch_apply_end":
         changes = inner.get("changes")
         if isinstance(changes, dict):
@@ -354,11 +387,33 @@ def _from_codex_exec(inner: dict[str, Any], payload: dict[str, Any], add: Any) -
         parsed = _parse_tool_args(inner.get("arguments") or inner.get("input"))
         if parsed:
             command = parsed.get("command") or parsed.get("cmd")
+        elif isinstance(inner.get("input"), str) and "exec_command" in inner["input"]:
+            for cmd_str in _CMD_JSON_RE.findall(inner["input"]):
+                _from_codex_exec({**inner, "cmd": _decode_json_str(cmd_str)}, payload, add)
+            return
     for path, action, from_path, cmd in _allowlisted_codex_paths(command):
         add(path, action, f"codex.exec.{cmd}", from_path=from_path)
 
 
 def _from_grok(payload: dict[str, Any], add: Any) -> None:
+    pack = payload.get("agents_md_files")
+    if isinstance(pack, list) and pack:
+        for doc in pack:
+            if not isinstance(doc, dict):
+                continue
+            path = doc.get("file_path") or doc.get("file_name")
+            content = doc.get("content") if isinstance(doc.get("content"), str) else ""
+            add(
+                path,
+                "inject",
+                "grok.agents_md_files",
+                extra={
+                    "origin": "injected_root",
+                    "bytes": len(content) if content else None,
+                    "content_hash": _sha256_text(content) if content else None,
+                },
+            )
+        return
     if payload.get("hunkId") and payload.get("filePath"):
         event = str(payload.get("eventType") or "edit")
         access: KnowledgeAction = "create" if event == "added" else "edit"
@@ -392,6 +447,31 @@ def _from_grok(payload: dict[str, Any], add: Any) -> None:
         return
 
 
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _decode_json_str(raw: str) -> str:
+    try:
+        decoded = json.loads(f'"{raw}"')
+    except json.JSONDecodeError:
+        return raw.replace('\\"', '"')
+    return decoded if isinstance(decoded, str) else raw
+
+
+def _codex_agents_md(payload: dict[str, Any], inner: dict[str, Any]) -> dict[str, Any] | None:
+    if payload.get("type") != "world_state" and inner.get("type") != "world_state":
+        return None
+    state = inner.get("state") if isinstance(inner.get("state"), dict) else None
+    if state is None and isinstance(payload.get("payload"), dict):
+        nested = payload["payload"].get("state")
+        state = nested if isinstance(nested, dict) else None
+    if not isinstance(state, dict):
+        return None
+    amd = state.get("agents_md")
+    return amd if isinstance(amd, dict) else None
+
+
 def _parse_tool_args(args: Any) -> dict[str, Any] | None:
     if isinstance(args, dict):
         return args
@@ -416,10 +496,10 @@ def _allowlisted_codex_paths(
     if cmd == "git":
         return _git_allowlisted_paths(rest)
     if cmd == "sed":
-        if not any(token == "-i" or token.startswith("-i") for token in rest):
-            return []
+        inplace = any(token == "-i" or token.startswith("-i") for token in rest)
         files = [token for token in rest if _is_pathish(token)]
-        return [(path, "edit", None, cmd) for path in files[-1:]]
+        action: KnowledgeAction = "edit" if inplace else "read"
+        return [(path, action, None, cmd) for path in files[-1:]]
     if cmd == "mv":
         files = [token for token in rest if _is_pathish(token)]
         if len(files) >= 2:
