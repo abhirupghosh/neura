@@ -606,6 +606,43 @@ class TelemetrySessionRepository(BaseRepository):
             raise
         return [dict(r) for r in rows]
 
+    async def list_space_touches(
+        self,
+        *,
+        user_id: str,
+        session_id: str | None = None,
+        repo_name: str | None = None,
+        limit: int = 8000,
+    ) -> list[dict]:
+        """Raw file/memory touches for the 3D space reconstruction."""
+        clauses = ["t.user_id = %s", "t.kind IN ('file', 'memory')"]
+        args: list[Any] = [user_id]
+        if session_id is not None:
+            clauses.append("t.session_id = %s")
+            args.append(session_id)
+        if repo_name is not None:
+            clauses.append(
+                "(t.namespace = %s OR t.namespace LIKE %s OR t.session_id IN ("
+                "SELECT id FROM telemetry_sessions WHERE user_id = %s "
+                "AND repo_name = %s))"
+            )
+            args.extend([repo_name, f"%/{repo_name}", user_id, repo_name])
+        args.append(limit)
+        try:
+            rows = await self._execute(
+                "SELECT t.locator, t.kind, t.action, t.occurred_at, t.session_id "
+                "FROM telemetry_fact_knowledge_touch t "
+                f"WHERE {' AND '.join(clauses)} "
+                "ORDER BY t.occurred_at ASC "
+                "LIMIT %s",
+                tuple(args),
+            )
+        except Exception as exc:
+            if _is_undefined_table(exc):
+                return []
+            raise
+        return [dict(r) for r in rows]
+
     async def list_session_memory(
         self,
         *,

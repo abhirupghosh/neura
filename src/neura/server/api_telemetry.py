@@ -28,6 +28,10 @@ per-user token minted at ``/api/me/api-tokens``; the bearer *is* the identity):
   files on this agent's path (loaded index, available topics, reads).
 * ``GET /api/telemetry/memory`` — Latest snapshot of each memory file
   for audit.
+* ``GET /api/telemetry/sessions/{session_id}/space`` — Burst-weighted
+  code + memory trees for the 3D reconstruction.
+* ``GET /api/telemetry/repos/{repo_key}/space`` — Same trees rolled up
+  across sessions in a repo.
 * ``GET /api/telemetry/sessions/{session_id}/events`` — Paginated event
   stream for one session in ``seq ASC`` order.
 
@@ -68,6 +72,7 @@ from neura.server.schemas.telemetry_agg import (
     BucketGrain,
     GroupByKey,
 )
+from neura.telemetry.attention import build_space, touches_from_rows
 from neura.telemetry.chat_network import (
     atomic_id_from_payload,
     edges_from_payload,
@@ -331,6 +336,28 @@ class MemoryFileRow(BaseModel):
 
 class MemoryFileListResponse(BaseModel):
     files: list[MemoryFileRow]
+
+
+class SpaceNodeRow(BaseModel):
+    name: str
+    path: str
+    kind: str
+    weight: float
+    bursts: int
+    sessions: int
+    reads: int
+    edits: int
+    injects: int
+    writes: int
+    children: list[SpaceNodeRow] = Field(default_factory=list)
+
+
+class SpaceResponse(BaseModel):
+    burst_gap_seconds: float
+    files: int
+    memory_files: int
+    code: SpaceNodeRow
+    memory: SpaceNodeRow
 
 
 class RepoSummary(BaseModel):
@@ -1539,6 +1566,40 @@ async def list_memory_files(
     sessions_repo = _sessions_repo(request)
     rows = await sessions_repo.list_memory_files(user_id=user_id, provider=tool, limit=limit)
     return MemoryFileListResponse(files=[_memory_row(row, include_provider=True) for row in rows])
+
+
+def _space_payload(rows: list[dict[str, Any]]) -> SpaceResponse:
+    return SpaceResponse.model_validate(build_space(touches_from_rows(rows)))
+
+
+@telemetry_read_router.get(
+    "/sessions/{session_id}/space",
+    response_model=SpaceResponse,
+    summary="Burst-weighted code + memory trees for one session.",
+)
+async def get_session_space(request: Request, session_id: str) -> SpaceResponse:
+    user_id = _user_id(request)
+    sessions_repo = _sessions_repo(request)
+    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
+    if not session_row:
+        raise HTTPException(404, "Session not found")
+    rows = await sessions_repo.list_space_touches(user_id=user_id, session_id=session_id)
+    return _space_payload(rows)
+
+
+@telemetry_read_router.get(
+    "/repos/{repo_key}/space",
+    response_model=SpaceResponse,
+    summary="Burst-weighted code + memory trees across a repo.",
+)
+async def get_repo_space(request: Request, repo_key: str) -> SpaceResponse:
+    user_id = _user_id(request)
+    sessions_repo = _sessions_repo(request)
+    key = repo_key.strip()
+    if not key or key in {"__none__", "unattributed"}:
+        return _space_payload([])
+    rows = await sessions_repo.list_space_touches(user_id=user_id, repo_name=key)
+    return _space_payload(rows)
 
 
 @telemetry_read_router.get(

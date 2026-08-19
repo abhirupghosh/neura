@@ -9,6 +9,7 @@ import {
   useTelemetrySession,
   useTelemetrySessionFiles,
   useTelemetrySessionMemory,
+  useTelemetrySessionSpace,
   useTelemetrySessionTree,
 } from "@/lib/api/telemetry";
 
@@ -57,6 +58,7 @@ vi.mock("@/lib/api/telemetry", async () => {
     useTelemetrySessionTree: vi.fn(),
     useTelemetrySessionFiles: vi.fn(),
     useTelemetrySessionMemory: vi.fn(),
+    useTelemetrySessionSpace: vi.fn(),
   };
 });
 
@@ -66,6 +68,7 @@ const useTelemetryEventPayloadMock = vi.mocked(useTelemetryEventPayload);
 const useTelemetrySessionTreeMock = vi.mocked(useTelemetrySessionTree);
 const useTelemetrySessionFilesMock = vi.mocked(useTelemetrySessionFiles);
 const useTelemetrySessionMemoryMock = vi.mocked(useTelemetrySessionMemory);
+const useTelemetrySessionSpaceMock = vi.mocked(useTelemetrySessionSpace);
 
 const toolCallEvent = (
   id: string,
@@ -136,6 +139,11 @@ describe("TranscriptDetailPage", () => {
       error: undefined,
       isLoading: false,
     } as ReturnType<typeof useTelemetrySessionMemory>);
+    useTelemetrySessionSpaceMock.mockReturnValue({
+      data: undefined,
+      error: undefined,
+      isLoading: false,
+    } as ReturnType<typeof useTelemetrySessionSpace>);
   });
 
   afterEach(() => {

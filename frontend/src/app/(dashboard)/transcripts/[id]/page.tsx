@@ -55,6 +55,7 @@ import {
   plumbingGroupLabel,
   type StreamItem,
 } from "../_components/event-stream";
+import { CodeSpace3D } from "../_components/code-space-3d";
 import { EventInspector, SessionNetworkChrome } from "../_components/session-chrome";
 
 export default function TranscriptDetailPage() {
@@ -146,6 +147,8 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
       </Link>
 
       <SessionNetworkChrome session={session} sessionId={sessionId ?? ""} />
+
+      <CodeSpace3D sessionId={sessionId} />
 
       <SessionGantt events={events} loading={isLoading && events.length === 0} />
 

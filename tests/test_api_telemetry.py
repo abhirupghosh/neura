@@ -1084,6 +1084,43 @@ class TestListMemoryFiles:
         )
 
 
+class TestSessionSpace:
+    def test_404_when_session_not_owned(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = None
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/sessions/other-uuid/space")
+        assert r.status_code == 404
+
+    def test_builds_twin_trees(self) -> None:
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(id="s1", last_event_at=t0)
+        sessions.list_space_touches.return_value = [
+            {
+                "locator": "src/main.py",
+                "kind": "file",
+                "action": "edit",
+                "occurred_at": t0,
+                "session_id": "s1",
+            },
+            {
+                "locator": "proj/MEMORY.md",
+                "kind": "memory",
+                "action": "inject",
+                "occurred_at": t0,
+                "session_id": "s1",
+            },
+        ]
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/sessions/s1/space")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["files"] == 1
+        assert body["memory_files"] == 1
+        assert body["code"]["children"][0]["name"] == "src"
+
+
 # ---------------------------------------------------------------------------
 # GET /sessions/{id}/events
 # ---------------------------------------------------------------------------

@@ -15,6 +15,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { UNATTRIBUTED_REPO_KEY, useTelemetryRepos } from "@/lib/api/telemetry";
 
+import { CodeSpace3D } from "../../_components/code-space-3d";
 import { SessionsList } from "../../_components/sessions-list";
 
 export default function RepoTranscriptsPage() {
@@ -104,6 +105,7 @@ export default function RepoTranscriptsPage() {
             : "Telemetry sessions for this repo, newest first."}
         </p>
       </div>
+      {!isUnattributed && <CodeSpace3D repoKey={repoKey} />}
       <SessionsList
         repoKey={repoKey}
         emptyHeading="No sessions yet on this repo"

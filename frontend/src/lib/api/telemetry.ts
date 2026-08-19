@@ -401,6 +401,47 @@ export function useTelemetrySessionFiles(sessionId: string | null | undefined) {
   });
 }
 
+export interface TelemetrySpaceNode {
+  name: string;
+  path: string;
+  kind: "dir" | "file" | string;
+  weight: number;
+  bursts: number;
+  sessions: number;
+  reads: number;
+  edits: number;
+  injects: number;
+  writes: number;
+  children: TelemetrySpaceNode[];
+}
+
+export interface TelemetrySpace {
+  burst_gap_seconds: number;
+  files: number;
+  memory_files: number;
+  code: TelemetrySpaceNode;
+  memory: TelemetrySpaceNode;
+}
+
+export function useTelemetrySessionSpace(sessionId: string | null | undefined) {
+  const path = sessionId ? `/api/proxy/telemetry/sessions/${sessionId}/space` : null;
+  return useSWR<TelemetrySpace, TelemetryApiError>(path, fetcher, {
+    revalidateOnFocus: false,
+    dedupingInterval: 8000,
+  });
+}
+
+export function useTelemetryRepoSpace(repoKey: string | null | undefined) {
+  const path =
+    repoKey && repoKey !== "__none__"
+      ? `/api/proxy/telemetry/repos/${encodeURIComponent(repoKey)}/space`
+      : null;
+  return useSWR<TelemetrySpace, TelemetryApiError>(path, fetcher, {
+    revalidateOnFocus: false,
+    dedupingInterval: 8000,
+  });
+}
+
 export function useTelemetrySessionMemory(sessionId: string | null | undefined) {
   const path = sessionId
     ? `/api/proxy/telemetry/sessions/${sessionId}/memory?limit=80`
