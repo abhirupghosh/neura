@@ -404,7 +404,7 @@ export function useTelemetrySessionFiles(sessionId: string | null | undefined) {
 export interface TelemetrySpaceNode {
   name: string;
   path: string;
-  kind: "dir" | "file" | string;
+  kind: "dir" | "file";
   weight: number;
   bursts: number;
   sessions: number;

@@ -8,10 +8,14 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { useTelemetryRepoSpace, useTelemetrySessionSpace } from "@/lib/api/telemetry";
+import {
+  useTelemetryRepoSpace,
+  useTelemetrySessionSpace,
+  type TelemetrySpace,
+} from "@/lib/api/telemetry";
 import { cn } from "@/lib/utils";
 
-import { boxColor, layoutForest, type CityBox, type SpaceForest } from "./space-layout";
+import { boxColor, layoutForest, type CityBox } from "./space-layout";
 
 export function CodeSpace3D({
   sessionId,
@@ -46,7 +50,7 @@ export function CodeSpace3D({
   return <SpaceCanvas forest={data} />;
 }
 
-function SpaceCanvas({ forest }: { forest: SpaceForest }) {
+function SpaceCanvas({ forest }: { forest: TelemetrySpace }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const boxes = useMemo(() => layoutForest(forest), [forest]);
   const [yaw, setYaw] = useState(-0.62);
