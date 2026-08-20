@@ -46,6 +46,9 @@ _CLAUDE_ACCESS: dict[str, KnowledgeAction] = {
 _GROK_ACCESS: dict[str, KnowledgeAction] = {
     "read_file": "read",
     "grep": "search",
+    "search_replace": "edit",
+    "str_replace": "edit",
+    "write": "write",
 }
 _CODEX_ACCESS: dict[str, KnowledgeAction] = {
     "view_image": "read",

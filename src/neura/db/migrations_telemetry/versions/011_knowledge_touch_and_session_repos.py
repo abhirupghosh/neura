@@ -142,7 +142,10 @@ def upgrade() -> None:
         """
     )
 
-    op.drop_table("telemetry_fact_file_access")
+    # Timescale hypertable: plain DROP TABLE without CASCADE leaves
+    # chunk/compression leftovers and fails upgrade. 011 has not been
+    # applied in production (head is still 009).
+    op.execute("DROP TABLE IF EXISTS telemetry_fact_file_access CASCADE")
     op.execute(
         """
         CREATE VIEW telemetry_fact_file_access AS
