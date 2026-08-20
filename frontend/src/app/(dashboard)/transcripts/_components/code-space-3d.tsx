@@ -18,10 +18,12 @@ import { cn } from "@/lib/utils";
 
 import {
   boxColor,
+  computeFit,
   emptyForest,
   flattenFiles,
   forestFromHotspots,
   layoutForest,
+  worldProject,
   type CityBox,
 } from "./space-layout";
 
@@ -70,8 +72,9 @@ function SpaceCanvas({ forest }: { forest: TelemetrySpace }) {
   const boxes = useMemo(() => layoutForest(forest), [forest]);
   const [yaw, setYaw] = useState(-0.62);
   const [pitch, setPitch] = useState(0.52);
-  const [scale, setScale] = useState(42);
+  const [zoom, setZoom] = useState(1);
   const [hover, setHover] = useState<CityBox | null>(null);
+  const view = useRef({ scale: 42, cx: 0, cy: 0 });
   const drag = useRef<{ x: number; y: number; yaw: number; pitch: number; moved: boolean } | null>(
     null,
   );
@@ -82,7 +85,8 @@ function SpaceCanvas({ forest }: { forest: TelemetrySpace }) {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     const draw = () => {
-      paintCity(ctx, canvas, boxes, yaw, pitch, scale, hover);
+      const fitted = paintCity(ctx, canvas, boxes, yaw, pitch, zoom, hover);
+      view.current = fitted;
     };
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
@@ -100,7 +104,7 @@ function SpaceCanvas({ forest }: { forest: TelemetrySpace }) {
       ro.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [boxes, yaw, pitch, scale, hover]);
+  }, [boxes, yaw, pitch, zoom, hover]);
 
   function hit(clientX: number, clientY: number): CityBox | null {
     const canvas = canvasRef.current;
@@ -108,8 +112,7 @@ function SpaceCanvas({ forest }: { forest: TelemetrySpace }) {
     const rect = canvas.getBoundingClientRect();
     const px = clientX - rect.left;
     const py = clientY - rect.top;
-    const cx = rect.width / 2;
-    const cy = rect.height * 0.62;
+    const { scale, cx, cy } = view.current;
     let best: { box: CityBox; z: number } | null = null;
     for (const box of boxes) {
       if (box.kind !== "file") continue;
@@ -194,7 +197,7 @@ function SpaceCanvas({ forest }: { forest: TelemetrySpace }) {
           }}
           onWheel={(event) => {
             event.preventDefault();
-            setScale((value) => Math.max(22, Math.min(90, value * (event.deltaY > 0 ? 0.94 : 1.06))));
+            setZoom((value) => Math.max(0.45, Math.min(2.8, value * (event.deltaY > 0 ? 0.94 : 1.06))));
           }}
         />
         <div className="pointer-events-none absolute left-3 top-3 space-y-1 text-[10px] font-medium tracking-wide text-white/70">
@@ -234,16 +237,8 @@ function project(
   cx: number,
   cy: number,
 ): [number, number, number] {
-  const cos = Math.cos(yaw);
-  const sin = Math.sin(yaw);
-  const xr = x * cos - z * sin;
-  const zr = x * sin + z * cos;
-  const cp = Math.cos(pitch);
-  const sp = Math.sin(pitch);
-  const yp = y * cp - zr * sp;
-  const zp = y * sp + zr * cp;
-  const persp = 520 / (520 + zp * 18);
-  return [cx + xr * scale * persp, cy - yp * scale * persp, zp];
+  const [wx, wy, zp] = worldProject(x, y, z, yaw, pitch);
+  return [cx + wx * scale, cy - wy * scale, zp];
 }
 
 function paintCity(
@@ -252,9 +247,9 @@ function paintCity(
   boxes: CityBox[],
   yaw: number,
   pitch: number,
-  scale: number,
+  zoom: number,
   hover: CityBox | null,
-) {
+): { scale: number; cx: number; cy: number } {
   const width = canvas.clientWidth || canvas.width;
   const height = canvas.clientHeight || canvas.height;
   ctx.clearRect(0, 0, width, height);
@@ -264,46 +259,84 @@ function paintCity(
   ctx.fillStyle = grod;
   ctx.fillRect(0, 0, width, height);
 
-  const cx = width / 2;
-  const cy = height * 0.62;
+  const fitted = computeFit(boxes, yaw, pitch, width, height, zoom);
+  const { scale, cx, cy } = fitted;
   const sorted = [...boxes].sort((a, b) => {
     const az = project(a.x + a.w / 2, a.y, a.z + a.d / 2, yaw, pitch, scale, cx, cy)[2];
     const bz = project(b.x + b.w / 2, b.y, b.z + b.d / 2, yaw, pitch, scale, cx, cy)[2];
     return az - bz;
   });
 
-  drawGround(ctx, yaw, pitch, scale, cx, cy);
+  drawGround(ctx, boxes, yaw, pitch, scale, cx, cy);
 
   for (const box of sorted) {
     const colors = boxColor(box, hover?.path === box.path && hover?.island === box.island);
     drawBox(ctx, box, yaw, pitch, scale, cx, cy, colors);
   }
+
+  const labels = sorted
+    .filter((box) => box.kind === "file")
+    .sort((a, b) => b.h - a.h)
+    .slice(0, 8);
+  ctx.font = "11px ui-monospace, SFMono-Regular, Menlo, monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "bottom";
+  for (const box of labels) {
+    const [sx, sy] = project(
+      box.x + box.w / 2,
+      box.y + box.h,
+      box.z + box.d / 2,
+      yaw,
+      pitch,
+      scale,
+      cx,
+      cy,
+    );
+    ctx.fillStyle = "rgba(0,0,0,0.55)";
+    const name = box.name.length > 22 ? `${box.name.slice(0, 20)}…` : box.name;
+    const tw = ctx.measureText(name).width;
+    ctx.fillRect(sx - tw / 2 - 4, sy - 14, tw + 8, 16);
+    ctx.fillStyle = box.island === "memory" ? "#fde68a" : "#a5f3fc";
+    ctx.fillText(name, sx, sy - 2);
+  }
+  return fitted;
 }
 
 function drawGround(
   ctx: CanvasRenderingContext2D,
+  boxes: CityBox[],
   yaw: number,
   pitch: number,
   scale: number,
   cx: number,
   cy: number,
 ) {
-  ctx.strokeStyle = "rgba(255,255,255,0.05)";
-  ctx.lineWidth = 1;
-  for (let i = -6; i <= 6; i++) {
-    const a = project(-8, 0, i, yaw, pitch, scale, cx, cy);
-    const b = project(8, 0, i, yaw, pitch, scale, cx, cy);
-    ctx.beginPath();
-    ctx.moveTo(a[0], a[1]);
-    ctx.lineTo(b[0], b[1]);
-    ctx.stroke();
-    const c = project(i, 0, -8, yaw, pitch, scale, cx, cy);
-    const d = project(i, 0, 8, yaw, pitch, scale, cx, cy);
-    ctx.beginPath();
-    ctx.moveTo(c[0], c[1]);
-    ctx.lineTo(d[0], d[1]);
-    ctx.stroke();
+  let x0 = -6;
+  let x1 = 6;
+  let z0 = -6;
+  let z1 = 6;
+  if (boxes.length > 0) {
+    x0 = Math.min(...boxes.map((box) => box.x)) - 0.6;
+    x1 = Math.max(...boxes.map((box) => box.x + box.w)) + 0.6;
+    z0 = Math.min(...boxes.map((box) => box.z)) - 0.6;
+    z1 = Math.max(...boxes.map((box) => box.z + box.d)) + 0.6;
   }
+  const pad = (x: number, y: number, z: number) =>
+    project(x, y, z, yaw, pitch, scale, cx, cy);
+  const a = pad(x0, 0, z0);
+  const b = pad(x1, 0, z0);
+  const c = pad(x1, 0, z1);
+  const d = pad(x0, 0, z1);
+  ctx.beginPath();
+  ctx.moveTo(a[0], a[1]);
+  ctx.lineTo(b[0], b[1]);
+  ctx.lineTo(c[0], c[1]);
+  ctx.lineTo(d[0], d[1]);
+  ctx.closePath();
+  ctx.fillStyle = "rgba(255,255,255,0.04)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,0.08)";
+  ctx.stroke();
 }
 
 function drawBox(

@@ -110,11 +110,81 @@ function layoutNode(
 
 export function layoutForest(forest: SpaceForest): CityBox[] {
   const boxes: CityBox[] = [];
-  const codeSpan = Math.max(3.2, footprint(forest.code) * 2.4);
-  const memSpan = Math.max(2.4, footprint(forest.memory) * 2.2);
-  layoutNode(forest.code, "code", -codeSpan - 0.6, -codeSpan / 2, codeSpan, codeSpan, 0, boxes);
-  layoutNode(forest.memory, "memory", 0.8, -memSpan / 2, memSpan, memSpan, 0, boxes);
+  // Cap island size so a busy session/repo is not laid out off-canvas.
+  const codeSpan = Math.min(5.4, Math.max(3.2, footprint(forest.code) * 1.35));
+  const memSpan = Math.min(4.2, Math.max(2.4, footprint(forest.memory) * 1.25));
+  layoutNode(forest.code, "code", -codeSpan - 0.55, -codeSpan / 2, codeSpan, codeSpan, 0, boxes);
+  layoutNode(forest.memory, "memory", 0.55, -memSpan / 2, memSpan, memSpan, 0, boxes);
   return boxes;
+}
+
+export function worldProject(
+  x: number,
+  y: number,
+  z: number,
+  yaw: number,
+  pitch: number,
+): [number, number, number] {
+  const cos = Math.cos(yaw);
+  const sin = Math.sin(yaw);
+  const xr = x * cos - z * sin;
+  const zr = x * sin + z * cos;
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+  const yp = y * cp - zr * sp;
+  const zp = y * sp + zr * cp;
+  const persp = 520 / (520 + zp * 18);
+  return [xr * persp, yp * persp, zp];
+}
+
+function boxCorners(box: CityBox): [number, number, number][] {
+  const x1 = box.x + box.w;
+  const z1 = box.z + box.d;
+  const y1 = box.y + box.h;
+  return [
+    [box.x, box.y, box.z],
+    [x1, box.y, box.z],
+    [box.x, box.y, z1],
+    [x1, box.y, z1],
+    [box.x, y1, box.z],
+    [x1, y1, box.z],
+    [box.x, y1, z1],
+    [x1, y1, z1],
+  ];
+}
+
+export function computeFit(
+  boxes: CityBox[],
+  yaw: number,
+  pitch: number,
+  width: number,
+  height: number,
+  zoom = 1,
+): { scale: number; cx: number; cy: number } {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  const source = boxes.length > 0 ? boxes : [{ x: -4, y: 0, z: -4, w: 8, d: 8, h: 1 } as CityBox];
+  for (const box of source) {
+    for (const [x, y, z] of boxCorners(box)) {
+      const [wx, wy] = worldProject(x, y, z, yaw, pitch);
+      minX = Math.min(minX, wx);
+      maxX = Math.max(maxX, wx);
+      minY = Math.min(minY, wy);
+      maxY = Math.max(maxY, wy);
+    }
+  }
+  const bw = Math.max(0.001, maxX - minX);
+  const bh = Math.max(0.001, maxY - minY);
+  const scale = Math.min((width * 0.9) / bw, (height * 0.82) / bh) * zoom;
+  const mx = (minX + maxX) / 2;
+  const my = (minY + maxY) / 2;
+  return {
+    scale,
+    cx: width / 2 - mx * scale,
+    cy: height / 2 + my * scale,
+  };
 }
 
 export function emptyForest(): SpaceForest {

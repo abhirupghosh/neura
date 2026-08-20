@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  computeFit,
   flattenFiles,
   forestFromHotspots,
   layoutForest,
@@ -108,5 +109,21 @@ describe("space layout", () => {
     expect(names).toContain("app/app/[[...slug]]/page.tsx");
     const boxes = layoutForest(built);
     expect(boxes.some((box) => box.path.includes("[[...slug]]"))).toBe(true);
+  });
+
+  it("keeps a heavy forest on a compact island and fits the canvas", () => {
+    const heavy: SpaceForest = {
+      ...forest,
+      files: 40,
+      code: { ...forest.code, weight: 400, bursts: 400 },
+    };
+    const boxes = layoutForest(heavy);
+    const minX = Math.min(...boxes.map((box) => box.x));
+    const maxX = Math.max(...boxes.map((box) => box.x + box.w));
+    expect(maxX - minX).toBeLessThan(12);
+    const fit = computeFit(boxes, -0.62, 0.52, 800, 420, 1);
+    const xs = boxes.flatMap((box) => [box.x, box.x + box.w]);
+    expect(fit.scale).toBeGreaterThan(20);
+    expect(xs.every((x) => Number.isFinite(x))).toBe(true);
   });
 });
