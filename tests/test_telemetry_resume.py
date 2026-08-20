@@ -60,6 +60,7 @@ def test_claude_subagent_resumes_parent() -> None:
     )
     assert got.available is True
     assert got.resume_id == "314871f8-e7ea-4ca7-be07-ff38efd38d1e"
+    assert got.reason and "subagent" in got.reason
     assert got.command == (
         "cd /home/abhirup/.t3/worktrees/neura-website/t3code-1f78e9ee/app "
         "&& claude --resume 314871f8-e7ea-4ca7-be07-ff38efd38d1e"

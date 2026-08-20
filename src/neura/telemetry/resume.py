@@ -220,7 +220,7 @@ def infer_session_resume(
                 tailnet=tailnet,
             )
         resume_id = parent
-        reason = "resumes the parent Claude session (this row is a subagent)"
+        reason = "This row is a Claude subagent — the command resumes the parent session"
     elif tool == "claude" and shape not in {"uuid", "short_hex"}:
         return SessionResume(
             available=False,

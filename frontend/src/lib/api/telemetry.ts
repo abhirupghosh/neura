@@ -263,10 +263,27 @@ export const UNATTRIBUTED_REPO_KEY = "__none__";
  * status by attaching it to the thrown Error — SWR's `error` will then
  * carry `{ status: 404 }` for the page to branch on.
  */
+function proxyErrorMessage(body: string): string {
+  const trimmed = body.trim();
+  if (!trimmed) return "Request failed";
+  try {
+    const parsed = JSON.parse(trimmed) as { error?: unknown; detail?: unknown };
+    if (typeof parsed.error === "string" && parsed.error.trim()) {
+      return parsed.error;
+    }
+    if (typeof parsed.detail === "string" && parsed.detail.trim()) {
+      return parsed.detail;
+    }
+  } catch {
+    /* raw body */
+  }
+  return trimmed;
+}
+
 class TelemetryApiError extends Error {
   status: number;
   constructor(status: number, message: string) {
-    super(message);
+    super(proxyErrorMessage(message));
     this.status = status;
     this.name = "TelemetryApiError";
   }

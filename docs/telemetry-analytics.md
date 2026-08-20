@@ -267,10 +267,14 @@ instance, disaster-recovery scenario), here's the runbook in order.
    ```bash
    infisical run -- uv run alembic -c alembic_telemetry.ini upgrade head
    ```
-   This creates `telemetry_events` (hypertable), `telemetry_sessions`,
+   Production `neura-api` now runs this at container start when
+   `TELEMETRY_DATABASE_URL` is set (head ≥ `012`). This creates
+   `telemetry_events` (hypertable), `telemetry_sessions`,
    `telemetry_devices`, `telemetry_fact_events`, `telemetry_fact_sessions`,
-   `telemetry_fact_parallelism`, `telemetry_fact_transitions`, the
-   five `agg_*_hourly` CAGGs, the CAGG refresh policies, and the
+   `telemetry_fact_parallelism`, `telemetry_fact_transitions`,
+   `telemetry_fact_knowledge_touch` (011; `telemetry_fact_file_access`
+   becomes a view), speaker on fact events (010), `inject` actions (012),
+   the five `agg_*_hourly` CAGGs, the CAGG refresh policies, and the
    seed `tool_taxonomy` rows.
 4. **Cut over the daemon.** Roll out the new
    `TELEMETRY_DATABASE_URL` to the daemon hosts via the agent-skills
@@ -287,6 +291,8 @@ instance, disaster-recovery scenario), here's the runbook in order.
      'cd /app && infisical run -- uv run python scripts/backfill_fact_transitions.py'
    railway ssh --service neura-api -- bash -c \
      'cd /app && infisical run -- uv run python scripts/backfill_fact_parallelism.py'
+   railway ssh --service neura-api -- bash -c \
+     'cd /app && python scripts/backfill_knowledge_touch.py'
    ```
    The first two are batched cursor scans; the third reads
    `fact_events` directly; the fourth aggregates per-user-per-day from

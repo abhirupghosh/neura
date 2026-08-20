@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from neura.telemetry.file_access import extract_file_accesses
 
 
@@ -523,6 +525,36 @@ def test_ignores_home_dotfiles() -> None:
         },
     }
     assert extract_file_accesses(payload, provider="codex", repo_name="neura") == []
+
+
+def test_grok_write_and_search_replace_are_file_touches() -> None:
+    from neura.telemetry.file_access import extract_knowledge_touches
+
+    payload = {
+        "tool_calls": [
+            {
+                "name": "read_file",
+                "arguments": json.dumps(
+                    {"target_file": "/home/abhirup/neura/src/neura/config.py"}
+                ),
+            },
+            {
+                "name": "search_replace",
+                "arguments": json.dumps(
+                    {"file_path": "/home/abhirup/neura/src/neura/config.py"}
+                ),
+            },
+            {
+                "name": "write",
+                "arguments": json.dumps({"file_path": "/home/abhirup/neura/docs/new.md"}),
+            },
+        ]
+    }
+    rows = extract_knowledge_touches(payload, provider="grok", repo_name="neura")
+    kinds = {(r.locator, r.action) for r in rows}
+    assert ("src/neura/config.py", "read") in kinds
+    assert ("src/neura/config.py", "edit") in kinds
+    assert ("docs/new.md", "write") in kinds
 
 
 def test_space_rows_from_event_payloads_rebuilds_city_input() -> None:

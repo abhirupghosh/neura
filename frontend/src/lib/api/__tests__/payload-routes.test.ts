@@ -13,6 +13,7 @@ import {
 } from "../github";
 import {
   matchFetchedTelemetryEvent,
+  TelemetryApiError,
   useTelemetryEventPayload,
   useTelemetryEvents,
   useTelemetrySessionFiles,
@@ -278,5 +279,16 @@ describe("payload-efficient API route contracts", () => {
         selected,
       ),
     ).toBeUndefined();
+  });
+});
+
+describe("TelemetryApiError", () => {
+  it("unwraps proxy JSON error bodies", () => {
+    const unauthorized = new TelemetryApiError(401, '{"error":"Unauthorized"}');
+    expect(unauthorized.message).toBe("Unauthorized");
+    expect(unauthorized.status).toBe(401);
+
+    const down = new TelemetryApiError(502, '{"error":"Backend unavailable"}');
+    expect(down.message).toBe("Backend unavailable");
   });
 });
