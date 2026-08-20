@@ -4,7 +4,7 @@ import { usePathname } from "next/navigation";
 import { Sidebar } from "@/components/sidebar";
 import { cn } from "@/lib/utils";
 
-const FULL_BLEED_PATTERNS = [/\/chat(\/|$)/];
+const FULL_BLEED_PATTERNS = [/\/chat(\/|$)/, /\/transcripts(\/.*)?\/graph$/];
 
 export default function DashboardLayout({
   children,
