@@ -153,8 +153,22 @@ def _tool_class_clause(tool_class: str) -> tuple[str, list[Any]]:
 
 _UNDEFINED_TABLE_SQLSTATE = "42P01"
 # Scan this many raw events when fact tables are empty. Touches are
-# capped separately at the caller ``limit`` (default 8000).
-_SPACE_EVENT_SCAN_CAP = 12000
+# capped separately at the caller ``limit`` (default 8000). Keep this
+# small: a 12k JSONB scan stalled the API and the frontend proxy
+# returned ``Backend unavailable`` (ECONNRESET) for sibling requests.
+_SPACE_EVENT_SCAN_CAP = 1500
+_SPACE_EVENT_PAYLOAD_BYTES = 128 * 1024
+_SPACE_EVENT_TYPES = (
+    "assistant_message",
+    "tool_call",
+    "event_msg",
+    "response_item",
+    "patch_apply",
+    "exec_command_begin",
+    "attachment",
+    "session_meta",
+    "turn_context",
+)
 
 
 def _is_undefined_table(exc: BaseException) -> bool:
@@ -750,15 +764,20 @@ class TelemetrySessionRepository(BaseRepository):
         Fact tables only fill on *new* ingest after 009/011. Historical
         sessions that already edited code still have ``telemetry_events``.
         """
-        clauses = ["s.user_id = %s"]
-        args: list[Any] = [user_id]
+        type_placeholders = ", ".join(["%s"] * len(_SPACE_EVENT_TYPES))
+        clauses = [
+            "s.user_id = %s",
+            f"e.type IN ({type_placeholders})",
+            "pg_column_size(e.payload) < %s",
+        ]
+        args: list[Any] = [user_id, *_SPACE_EVENT_TYPES, _SPACE_EVENT_PAYLOAD_BYTES]
         if session_id is not None:
             clauses.append("e.session_id = %s")
             args.append(session_id)
         if repo_name is not None:
             clauses.append("s.repo_name = %s")
             args.append(repo_name)
-        scan_cap = min(max(limit * 4, 4000), _SPACE_EVENT_SCAN_CAP)
+        scan_cap = min(max(limit, 400), _SPACE_EVENT_SCAN_CAP)
         args.append(scan_cap)
         try:
             rows = await self._execute(
@@ -767,14 +786,20 @@ class TelemetrySessionRepository(BaseRepository):
                 "FROM telemetry_events e "
                 "JOIN telemetry_sessions s ON s.id = e.session_id "
                 f"WHERE {' AND '.join(clauses)} "
-                "ORDER BY e.occurred_at ASC, e.seq ASC "
+                "ORDER BY e.occurred_at DESC, e.seq DESC "
                 "LIMIT %s",
                 tuple(args),
             )
         except Exception as exc:
             if _is_undefined_table(exc):
                 return []
-            raise
+            logger.exception(
+                "telemetry.space.events_failed",
+                user_id=user_id,
+                session_id=session_id,
+                repo_name=repo_name,
+            )
+            return []
         events = [_decode_event_row(r) for r in rows]
         out = space_rows_from_event_payloads(events, limit=limit)
         if out:

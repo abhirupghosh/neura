@@ -85,7 +85,9 @@ async def test_space_falls_back_to_raw_events_when_facts_empty() -> None:
     assert rows[0]["locator"] == "src/neura/config.py"
     assert rows[0]["kind"] == "file"
     assert rows[0]["action"] == "read"
-    assert any("telemetry_events" in q for q in pool.queries)
+    events_sql = next(q for q in pool.queries if "telemetry_events" in q)
+    assert "pg_column_size" in events_sql
+    assert "e.type IN" in events_sql
 
 
 async def test_space_skips_event_scan_when_knowledge_touch_has_rows() -> None:
