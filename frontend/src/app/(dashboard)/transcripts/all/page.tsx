@@ -28,7 +28,15 @@ export default function AllTranscriptsPage() {
           <span aria-hidden>›</span>
           <span className="text-foreground">All sessions</span>
         </nav>
-        <h1 className="text-sm font-medium text-foreground">All runs</h1>
+        <div className="flex items-center gap-3">
+          <h1 className="text-sm font-medium text-foreground">All runs</h1>
+          <Link
+            href="/transcripts/graph"
+            className="text-xs font-medium text-primary underline-offset-4 hover:underline"
+          >
+            Graph
+          </Link>
+        </div>
       </header>
       <DatabaseViewSurface
         resourceFamilies={EXECUTION_RESOURCE_FAMILIES}

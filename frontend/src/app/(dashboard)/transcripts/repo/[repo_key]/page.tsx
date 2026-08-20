@@ -9,13 +9,12 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useMemo } from "react";
-import { ArrowLeft, ExternalLink } from "lucide-react";
+import { ArrowLeft, Boxes, ExternalLink } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { UNATTRIBUTED_REPO_KEY, useTelemetryRepos } from "@/lib/api/telemetry";
 
-import { CodeSpace3D } from "../../_components/code-space-3d";
 import { SessionsList } from "../../_components/sessions-list";
 
 export default function RepoTranscriptsPage() {
@@ -104,12 +103,18 @@ export default function RepoTranscriptsPage() {
             ? "Sessions where we couldn't identify the repo."
             : "Telemetry sessions for this repo, newest first."}
         </p>
+        {!isUnattributed ? (
+          <Button asChild variant="outline" size="sm" className="mt-3 h-8 gap-1.5">
+            <Link
+              href={`/transcripts/repo/${encodeURIComponent(repoKey)}/graph`}
+              data-testid="open-repo-graph"
+            >
+              <Boxes className="size-3.5" />
+              Graph
+            </Link>
+          </Button>
+        ) : null}
       </div>
-      {!isUnattributed && (
-        <div className="shrink-0">
-          <CodeSpace3D repoKey={repoKey} />
-        </div>
-      )}
       <SessionsList
         repoKey={repoKey}
         emptyHeading="No sessions yet on this repo"

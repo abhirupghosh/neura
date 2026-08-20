@@ -30,9 +30,11 @@ import {
 export function CodeSpace3D({
   sessionId,
   repoKey,
+  fill = false,
 }: {
   sessionId?: string;
   repoKey?: string;
+  fill?: boolean;
 }) {
   const session = useTelemetrySessionSpace(sessionId);
   const repo = useTelemetryRepoSpace(repoKey);
@@ -52,22 +54,34 @@ export function CodeSpace3D({
 
   if (error && forest.files === 0 && forest.memory_files === 0) {
     return (
-      <div className="rounded-lg border p-4 text-sm text-destructive" data-testid="code-space-error">
+      <div
+        className={cn(
+          "rounded-lg border p-4 text-sm text-destructive",
+          fill && "h-full",
+        )}
+        data-testid="code-space-error"
+      >
         {error.message || "Failed to load space reconstruction."}
       </div>
     );
   }
   if (loading && !spaceData && !hotspots.data) {
     return (
-      <div className="rounded-lg border p-6 text-sm text-muted-foreground" data-testid="code-space-loading">
+      <div
+        className={cn(
+          "rounded-lg border p-6 text-sm text-muted-foreground",
+          fill && "h-full",
+        )}
+        data-testid="code-space-loading"
+      >
         Reconstructing the agent’s path…
       </div>
     );
   }
-  return <SpaceCanvas forest={forest} />;
+  return <SpaceCanvas forest={forest} fill={fill} />;
 }
 
-function SpaceCanvas({ forest }: { forest: TelemetrySpace }) {
+function SpaceCanvas({ forest, fill }: { forest: TelemetrySpace; fill?: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const boxes = useMemo(() => layoutForest(forest), [forest]);
@@ -131,7 +145,10 @@ function SpaceCanvas({ forest }: { forest: TelemetrySpace }) {
 
   return (
     <div
-      className="shrink-0 overflow-hidden rounded-lg border bg-[#0c1014]"
+      className={cn(
+        "overflow-hidden rounded-lg border bg-[#0c1014]",
+        fill ? "flex h-full min-h-0 flex-col" : "shrink-0",
+      )}
       data-testid="code-space-3d"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-2">
@@ -179,7 +196,13 @@ function SpaceCanvas({ forest }: { forest: TelemetrySpace }) {
             ))}
         </ul>
       )}
-      <div ref={frameRef} className="relative h-[420px] w-full shrink-0">
+      <div
+        ref={frameRef}
+        className={cn(
+          "relative w-full",
+          fill ? "min-h-0 flex-1" : "h-[420px] shrink-0",
+        )}
+      >
         <canvas
           ref={canvasRef}
           className="absolute inset-0 block h-full w-full cursor-grab active:cursor-grabbing"

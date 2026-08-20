@@ -16,6 +16,7 @@ import Link from "next/link";
 import {
   Activity,
   ArrowRight,
+  Boxes,
   ExternalLink,
   FolderGit2,
   MessageSquareText,
@@ -34,7 +35,6 @@ import {
 import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
-import { CodeSpace3D } from "./_components/code-space-3d";
 import { TranscriptsTabs } from "./_components/transcripts-tabs";
 
 const INSTALL_DOC_URL =
@@ -61,21 +61,24 @@ export default function TranscriptsPage() {
             repository they came from.
           </p>
         </div>
-        <Link
-          href="/transcripts/all"
-          className="text-sm font-medium text-primary underline-offset-4 hover:underline"
-        >
-          View all sessions →
-        </Link>
+        <div className="flex items-center gap-3">
+          <Link
+            href="/transcripts/graph"
+            className="inline-flex items-center gap-1 text-sm font-medium text-primary underline-offset-4 hover:underline"
+          >
+            <Boxes className="size-3.5" />
+            Graph
+          </Link>
+          <Link
+            href="/transcripts/all"
+            className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+          >
+            View all sessions →
+          </Link>
+        </div>
       </div>
 
       <TranscriptsTabs />
-
-      {repos[0] && (
-        <div className="shrink-0">
-          <CodeSpace3D repoKey={repos[0].repo_key} />
-        </div>
-      )}
 
       <ScrollArea className="flex-1">
         {error ? (

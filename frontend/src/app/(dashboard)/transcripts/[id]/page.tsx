@@ -13,9 +13,10 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, usePathname } from "next/navigation";
 import {
   ArrowLeft,
+  Boxes,
   Bot,
   ChevronDown,
   FileText,
@@ -55,7 +56,6 @@ import {
   plumbingGroupLabel,
   type StreamItem,
 } from "../_components/event-stream";
-import { CodeSpace3D } from "../_components/code-space-3d";
 import { EventInspector, SessionNetworkChrome } from "../_components/session-chrome";
 
 export default function TranscriptDetailPage() {
@@ -67,6 +67,10 @@ export default function TranscriptDetailPage() {
 }
 
 function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) {
+  const pathname = usePathname() ?? "";
+  const graphHref = pathname.includes("/agents/")
+    ? `/transcripts/agents/${sessionId}/graph`
+    : `/transcripts/${sessionId}/graph`;
   // Pull the session row from the list endpoint and pluck the match.
   // Use the exact lookup route so deep sessions are not missed when
   // they are outside the first list page.
@@ -138,19 +142,23 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
 
   return (
     <div className="flex h-full flex-col gap-4">
-      <Link
-        href="/transcripts"
-        className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-      >
-        <ArrowLeft className="size-3" />
-        Back to transcripts
-      </Link>
+      <div className="flex items-center justify-between gap-3">
+        <Link
+          href="/transcripts"
+          className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+        >
+          <ArrowLeft className="size-3" />
+          Back to transcripts
+        </Link>
+        <Button asChild variant="outline" size="sm" className="h-8 gap-1.5">
+          <Link href={graphHref} data-testid="open-session-graph">
+            <Boxes className="size-3.5" />
+            Graph
+          </Link>
+        </Button>
+      </div>
 
       <SessionNetworkChrome session={session} sessionId={sessionId ?? ""} />
-
-      <div className="shrink-0">
-        <CodeSpace3D sessionId={sessionId} />
-      </div>
 
       <SessionGantt events={events} loading={isLoading && events.length === 0} />
 
