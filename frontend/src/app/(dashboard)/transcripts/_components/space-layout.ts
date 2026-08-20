@@ -117,13 +117,131 @@ export function layoutForest(forest: SpaceForest): CityBox[] {
   return boxes;
 }
 
+export function emptyForest(): SpaceForest {
+  const dir = (name: string): SpaceNode => ({
+    name,
+    path: "",
+    kind: "dir",
+    weight: 0,
+    bursts: 0,
+    sessions: 0,
+    reads: 0,
+    edits: 0,
+    injects: 0,
+    writes: 0,
+    children: [],
+  });
+  return {
+    burst_gap_seconds: 90,
+    files: 0,
+    memory_files: 0,
+    code: dir("code"),
+    memory: dir("memory"),
+  };
+}
+
+export function forestFromHotspots(
+  files: { path_rel: string; access: string; n: number }[],
+): SpaceForest {
+  const forest = emptyForest();
+  const seen = new Set<string>();
+  for (const file of files) {
+    const locator = file.path_rel.replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!locator || seen.has(locator)) continue;
+    seen.add(locator);
+    const n = Math.max(1, file.n || 1);
+    const stats = {
+      weight: n,
+      bursts: 1,
+      sessions: 1,
+      reads: file.access === "read" || file.access === "search" ? n : 0,
+      edits: file.access === "edit" || file.access === "patch" ? n : 0,
+      injects: file.access === "inject" ? n : 0,
+      writes: file.access === "write" || file.access === "create" ? n : 0,
+    };
+    insertPath(forest.code, locator, stats);
+  }
+  forest.files = seen.size;
+  rollup(forest.code);
+  return forest;
+}
+
+function insertPath(
+  root: SpaceNode,
+  locator: string,
+  stats: {
+    weight: number;
+    bursts: number;
+    sessions: number;
+    reads: number;
+    edits: number;
+    injects: number;
+    writes: number;
+  },
+) {
+  const parts = locator.split("/").filter(Boolean);
+  let node = root;
+  const prefix: string[] = [];
+  parts.forEach((part, index) => {
+    prefix.push(part);
+    const path = prefix.join("/");
+    const isLeaf = index === parts.length - 1;
+    let child = node.children.find((item) => item.name === part);
+    if (!child) {
+      child = {
+        name: part,
+        path,
+        kind: isLeaf ? "file" : "dir",
+        weight: 0,
+        bursts: 0,
+        sessions: 0,
+        reads: 0,
+        edits: 0,
+        injects: 0,
+        writes: 0,
+        children: [],
+      };
+      node.children.push(child);
+    }
+    if (isLeaf) {
+      child.kind = "file";
+      child.weight = stats.weight;
+      child.bursts = stats.bursts;
+      child.sessions = stats.sessions;
+      child.reads = stats.reads;
+      child.edits = stats.edits;
+      child.injects = stats.injects;
+      child.writes = stats.writes;
+    }
+    node = child;
+  });
+}
+
+function rollup(node: SpaceNode): void {
+  if (node.kind === "file" && node.children.length === 0) return;
+  for (const child of node.children) rollup(child);
+  node.weight = node.children.reduce((sum, child) => sum + child.weight, 0);
+  node.bursts = node.children.reduce((sum, child) => sum + child.bursts, 0);
+  node.sessions = Math.max(0, ...node.children.map((child) => child.sessions));
+  node.reads = node.children.reduce((sum, child) => sum + child.reads, 0);
+  node.edits = node.children.reduce((sum, child) => sum + child.edits, 0);
+  node.injects = node.children.reduce((sum, child) => sum + child.injects, 0);
+  node.writes = node.children.reduce((sum, child) => sum + child.writes, 0);
+  node.children.sort((a, b) => b.weight - a.weight || a.name.localeCompare(b.name));
+}
+
+export function flattenFiles(node: SpaceNode): SpaceNode[] {
+  if (node.kind === "file" && node.children.length === 0) return [node];
+  return node.children.flatMap(flattenFiles);
+}
+
 export function boxColor(box: CityBox, hover: boolean): { top: string; left: string; right: string } {
   const total = box.reads + box.edits + box.injects + box.writes || 1;
   const inject = box.injects / total;
   const edit = (box.edits + box.writes) / total;
   let hue = 198;
-  let sat = 42;
-  let lit = box.kind === "dir" ? 18 : 28 + Math.min(28, box.weight * 4);
+  let sat = 58;
+  let lit = box.kind === "dir" ? 28 : 48 + Math.min(22, box.weight * 4);
   if (box.island === "memory") {
     hue = 46;
     sat = 55;

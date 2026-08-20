@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { layoutForest, towerHeight, type SpaceForest } from "./space-layout";
+import {
+  flattenFiles,
+  forestFromHotspots,
+  layoutForest,
+  towerHeight,
+  type SpaceForest,
+} from "./space-layout";
 
 const forest: SpaceForest = {
   burst_gap_seconds: 90,
@@ -89,5 +95,18 @@ describe("space layout", () => {
 
   it("makes repeated bursts taller than a single burst", () => {
     expect(towerHeight(3)).toBeGreaterThan(towerHeight(1));
+  });
+
+  it("builds a city from file hotspot chips when /space is empty", () => {
+    const built = forestFromHotspots([
+      { path_rel: "docs/seo-geo-playbook-2026-08-16.md", access: "write", n: 2 },
+      { path_rel: "app/app/[[...slug]]/page.tsx", access: "edit", n: 4 },
+    ]);
+    expect(built.files).toBe(2);
+    const names = flattenFiles(built.code).map((file) => file.path);
+    expect(names).toContain("docs/seo-geo-playbook-2026-08-16.md");
+    expect(names).toContain("app/app/[[...slug]]/page.tsx");
+    const boxes = layoutForest(built);
+    expect(boxes.some((box) => box.path.includes("[[...slug]]"))).toBe(true);
   });
 });

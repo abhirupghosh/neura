@@ -10,12 +10,20 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   useTelemetryRepoSpace,
+  useTelemetrySessionFiles,
   useTelemetrySessionSpace,
   type TelemetrySpace,
 } from "@/lib/api/telemetry";
 import { cn } from "@/lib/utils";
 
-import { boxColor, layoutForest, type CityBox } from "./space-layout";
+import {
+  boxColor,
+  emptyForest,
+  flattenFiles,
+  forestFromHotspots,
+  layoutForest,
+  type CityBox,
+} from "./space-layout";
 
 export function CodeSpace3D({
   sessionId,
@@ -26,57 +34,35 @@ export function CodeSpace3D({
 }) {
   const session = useTelemetrySessionSpace(sessionId);
   const repo = useTelemetryRepoSpace(repoKey);
-  const data = sessionId ? session.data : repo.data;
+  const hotspots = useTelemetrySessionFiles(sessionId);
+  const spaceData = sessionId ? session.data : repo.data;
   const error = sessionId ? session.error : repo.error;
   const loading = sessionId ? session.isLoading : repo.isLoading;
 
-  const empty: TelemetrySpace = {
-    burst_gap_seconds: 90,
-    files: 0,
-    memory_files: 0,
-    code: {
-      name: "code",
-      path: "",
-      kind: "dir",
-      weight: 0,
-      bursts: 0,
-      sessions: 0,
-      reads: 0,
-      edits: 0,
-      injects: 0,
-      writes: 0,
-      children: [],
-    },
-    memory: {
-      name: "memory",
-      path: "",
-      kind: "dir",
-      weight: 0,
-      bursts: 0,
-      sessions: 0,
-      reads: 0,
-      edits: 0,
-      injects: 0,
-      writes: 0,
-      children: [],
-    },
-  };
+  const forest: TelemetrySpace = (() => {
+    if (spaceData && (spaceData.files > 0 || spaceData.memory_files > 0)) {
+      return spaceData;
+    }
+    const rows = hotspots.data?.files ?? [];
+    if (rows.length > 0) return forestFromHotspots(rows);
+    return spaceData ?? emptyForest();
+  })();
 
-  if (error) {
+  if (error && forest.files === 0 && forest.memory_files === 0) {
     return (
       <div className="rounded-lg border p-4 text-sm text-destructive" data-testid="code-space-error">
         {error.message || "Failed to load space reconstruction."}
       </div>
     );
   }
-  if (loading && !data) {
+  if (loading && !spaceData && !hotspots.data) {
     return (
       <div className="rounded-lg border p-6 text-sm text-muted-foreground" data-testid="code-space-loading">
         Reconstructing the agent’s path…
       </div>
     );
   }
-  return <SpaceCanvas forest={data ?? empty} />;
+  return <SpaceCanvas forest={forest} />;
 }
 
 function SpaceCanvas({ forest }: { forest: TelemetrySpace }) {
@@ -165,6 +151,24 @@ function SpaceCanvas({ forest }: { forest: TelemetrySpace }) {
           code — towers appear from telemetry file touches (a burst of edits
           counts as one).
         </div>
+      )}
+      {forest.files > 0 && (
+        <ul
+          className="flex flex-wrap gap-1.5 border-b border-white/10 px-3 py-2 font-mono text-[10px] text-white/70"
+          data-testid="code-space-file-list"
+        >
+          {flattenFiles(forest.code)
+            .slice(0, 16)
+            .map((file) => (
+              <li
+                key={file.path}
+                className="rounded-md bg-white/5 px-1.5 py-0.5 text-cyan-100"
+                title={file.path}
+              >
+                {file.path.split("/").slice(-2).join("/")}
+              </li>
+            ))}
+        </ul>
       )}
       <div className="relative">
         <canvas
