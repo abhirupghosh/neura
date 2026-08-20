@@ -523,3 +523,92 @@ def test_ignores_home_dotfiles() -> None:
         },
     }
     assert extract_file_accesses(payload, provider="codex", repo_name="neura") == []
+
+
+def test_space_rows_from_event_payloads_rebuilds_city_input() -> None:
+    from datetime import UTC, datetime
+
+    from neura.telemetry.file_access import space_rows_from_event_payloads
+
+    t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+    payload = {
+        "type": "assistant",
+        "cwd": "/home/abhirup/data/code/neura",
+        "message": {
+            "content": [
+                {
+                    "type": "tool_use",
+                    "name": "Read",
+                    "input": {
+                        "file_path": ("/home/abhirup/data/code/neura/src/neura/config.py")
+                    },
+                },
+                {
+                    "type": "tool_use",
+                    "name": "Edit",
+                    "input": {
+                        "file_path": ("/home/abhirup/data/code/neura/src/neura/config.py"),
+                        "old_string": "a",
+                        "new_string": "b",
+                    },
+                },
+            ]
+        },
+    }
+    rows = space_rows_from_event_payloads(
+        [
+            {
+                "payload": payload,
+                "occurred_at": t0,
+                "session_id": "s1",
+                "provider": "claude",
+                "repo_name": "neura",
+                "cwd": "/home/abhirup/data/code/neura",
+            }
+        ]
+    )
+    kinds = {(r["locator"], r["action"], r["kind"]) for r in rows}
+    assert ("src/neura/config.py", "read", "file") in kinds
+    assert ("src/neura/config.py", "edit", "file") in kinds
+    assert all(r["session_id"] == "s1" for r in rows)
+
+
+def test_space_rows_from_event_payloads_keeps_memory_kind() -> None:
+    from datetime import UTC, datetime
+
+    from neura.telemetry.file_access import space_rows_from_event_payloads
+
+    t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+    payload = {
+        "type": "assistant",
+        "cwd": "/home/abhirup/data/code/neura",
+        "message": {
+            "content": [
+                {
+                    "type": "tool_use",
+                    "name": "Read",
+                    "input": {
+                        "file_path": (
+                            "/home/abhirup/.claude/projects/"
+                            "-home-abhirup-data-code-neura/memory/MEMORY.md"
+                        )
+                    },
+                }
+            ]
+        },
+    }
+    rows = space_rows_from_event_payloads(
+        [
+            {
+                "payload": payload,
+                "occurred_at": t0,
+                "session_id": "s1",
+                "provider": "claude",
+                "repo_name": "neura",
+            }
+        ]
+    )
+    assert len(rows) == 1
+    assert rows[0]["kind"] == "memory"
+    assert rows[0]["action"] == "read"
+    assert rows[0]["locator"].endswith("MEMORY.md")

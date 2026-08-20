@@ -14,6 +14,7 @@ import hashlib
 import json
 import re
 import shlex
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -146,6 +147,50 @@ def extract_file_accesses(
             )
         )
     return found
+
+
+def space_rows_from_event_payloads(
+    events: Iterable[dict[str, Any]],
+    *,
+    limit: int = 8000,
+) -> list[dict[str, Any]]:
+    """Turn stored transcript events into twin-city rows.
+
+    Used when ``telemetry_fact_knowledge_touch`` was never backfilled.
+    Each event needs ``payload``, ``occurred_at``, and ``session_id``;
+    ``provider`` / ``repo_name`` / ``cwd`` come from the session join.
+    """
+    out: list[dict[str, Any]] = []
+    for event in events:
+        payload = event.get("payload")
+        occurred_at = event.get("occurred_at")
+        session_id = event.get("session_id")
+        if not isinstance(payload, dict) or occurred_at is None or not session_id:
+            continue
+        try:
+            touches = extract_knowledge_touches(
+                payload,
+                provider=str(event.get("provider") or ""),
+                repo_name=event.get("repo_name"),
+                cwd=event.get("cwd"),
+            )
+        except Exception:
+            continue
+        for touch in touches:
+            if touch.kind not in ("file", "memory") or not touch.locator:
+                continue
+            out.append(
+                {
+                    "locator": touch.locator,
+                    "kind": touch.kind,
+                    "action": touch.action,
+                    "occurred_at": occurred_at,
+                    "session_id": str(session_id),
+                }
+            )
+            if len(out) >= limit:
+                return out
+    return out
 
 
 def extract_knowledge_touches(
