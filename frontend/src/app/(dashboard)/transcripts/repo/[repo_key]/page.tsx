@@ -105,7 +105,11 @@ export default function RepoTranscriptsPage() {
             : "Telemetry sessions for this repo, newest first."}
         </p>
       </div>
-      {!isUnattributed && <CodeSpace3D repoKey={repoKey} />}
+      {!isUnattributed && (
+        <div className="shrink-0">
+          <CodeSpace3D repoKey={repoKey} />
+        </div>
+      )}
       <SessionsList
         repoKey={repoKey}
         emptyHeading="No sessions yet on this repo"

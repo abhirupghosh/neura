@@ -41,14 +41,14 @@ export function CodeSpace3D({
   const error = sessionId ? session.error : repo.error;
   const loading = sessionId ? session.isLoading : repo.isLoading;
 
-  const forest: TelemetrySpace = (() => {
+  const forest = useMemo<TelemetrySpace>(() => {
     if (spaceData && (spaceData.files > 0 || spaceData.memory_files > 0)) {
       return spaceData;
     }
     const rows = hotspots.data?.files ?? [];
     if (rows.length > 0) return forestFromHotspots(rows);
     return spaceData ?? emptyForest();
-  })();
+  }, [hotspots.data?.files, spaceData]);
 
   if (error && forest.files === 0 && forest.memory_files === 0) {
     return (
@@ -69,6 +69,7 @@ export function CodeSpace3D({
 
 function SpaceCanvas({ forest }: { forest: TelemetrySpace }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
   const boxes = useMemo(() => layoutForest(forest), [forest]);
   const [yaw, setYaw] = useState(-0.62);
   const [pitch, setPitch] = useState(0.52);
@@ -81,28 +82,30 @@ function SpaceCanvas({ forest }: { forest: TelemetrySpace }) {
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    const frame = frameRef.current;
+    if (!canvas || !frame) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    const draw = () => {
-      const fitted = paintCity(ctx, canvas, boxes, yaw, pitch, zoom, hover);
+    const draw = (cssWidth: number, cssHeight: number) => {
+      const fitted = paintCity(ctx, boxes, yaw, pitch, zoom, hover, cssWidth, cssHeight);
       view.current = fitted;
     };
     const resize = () => {
-      const rect = canvas.getBoundingClientRect();
+      const rect = frame.getBoundingClientRect();
+      const cssWidth = Math.max(1, rect.width);
+      const cssHeight = Math.max(1, rect.height);
+      if (cssWidth < 8 || cssHeight < 8) return;
       const dpr = Math.min(2, window.devicePixelRatio || 1);
-      canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-      canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+      canvas.width = Math.max(1, Math.floor(cssWidth * dpr));
+      canvas.height = Math.max(1, Math.floor(cssHeight * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      draw();
+      draw(cssWidth, cssHeight);
     };
     resize();
     const ro = new ResizeObserver(resize);
-    ro.observe(canvas);
-    const frame = requestAnimationFrame(draw);
+    ro.observe(frame);
     return () => {
       ro.disconnect();
-      cancelAnimationFrame(frame);
     };
   }, [boxes, yaw, pitch, zoom, hover]);
 
@@ -127,7 +130,10 @@ function SpaceCanvas({ forest }: { forest: TelemetrySpace }) {
   }
 
   return (
-    <div className="overflow-hidden rounded-lg border bg-[#0c1014]" data-testid="code-space-3d">
+    <div
+      className="shrink-0 overflow-hidden rounded-lg border bg-[#0c1014]"
+      data-testid="code-space-3d"
+    >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3 py-2">
         <div>
           <div className="text-[11px] font-medium uppercase tracking-wide text-white/50">
@@ -173,10 +179,10 @@ function SpaceCanvas({ forest }: { forest: TelemetrySpace }) {
             ))}
         </ul>
       )}
-      <div className="relative">
+      <div ref={frameRef} className="relative h-[420px] w-full shrink-0">
         <canvas
           ref={canvasRef}
-          className="h-[420px] w-full cursor-grab active:cursor-grabbing"
+          className="absolute inset-0 block h-full w-full cursor-grab active:cursor-grabbing"
           onPointerDown={(event) => {
             drag.current = { x: event.clientX, y: event.clientY, yaw, pitch, moved: false };
             event.currentTarget.setPointerCapture(event.pointerId);
@@ -243,15 +249,14 @@ function project(
 
 function paintCity(
   ctx: CanvasRenderingContext2D,
-  canvas: HTMLCanvasElement,
   boxes: CityBox[],
   yaw: number,
   pitch: number,
   zoom: number,
   hover: CityBox | null,
+  width: number,
+  height: number,
 ): { scale: number; cx: number; cy: number } {
-  const width = canvas.clientWidth || canvas.width;
-  const height = canvas.clientHeight || canvas.height;
   ctx.clearRect(0, 0, width, height);
   const grod = ctx.createLinearGradient(0, 0, 0, height);
   grod.addColorStop(0, "#10161c");

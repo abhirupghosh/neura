@@ -148,7 +148,9 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
 
       <SessionNetworkChrome session={session} sessionId={sessionId ?? ""} />
 
-      <CodeSpace3D sessionId={sessionId} />
+      <div className="shrink-0">
+        <CodeSpace3D sessionId={sessionId} />
+      </div>
 
       <SessionGantt events={events} loading={isLoading && events.length === 0} />
 

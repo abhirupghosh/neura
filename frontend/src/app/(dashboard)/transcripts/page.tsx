@@ -71,7 +71,11 @@ export default function TranscriptsPage() {
 
       <TranscriptsTabs />
 
-      {repos[0] && <CodeSpace3D repoKey={repos[0].repo_key} />}
+      {repos[0] && (
+        <div className="shrink-0">
+          <CodeSpace3D repoKey={repos[0].repo_key} />
+        </div>
+      )}
 
       <ScrollArea className="flex-1">
         {error ? (
