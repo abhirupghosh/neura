@@ -132,3 +132,18 @@ async def test_space_falls_back_to_events_when_fact_tables_missing() -> None:
     )
     rows = await _sessions(pool).list_space_touches(user_id="u1", session_id="s1")
     assert rows[0]["locator"] == "src/neura/config.py"
+
+
+async def test_session_memory_null_keys_cast_text_params() -> None:
+    pool = _FakePool({"knowledge_touch": [], "file_access": [], "events": []})
+    rows = await _sessions(pool).list_session_memory(
+        session_id="s1",
+        user_id="u1",
+        provider="claude",
+        cwd=None,
+        repo_name=None,
+    )
+    assert rows == []
+    sql = next(q for q in pool.queries if "kind = 'memory'" in q)
+    assert "%s::text IS NOT NULL" in sql
+    assert pool.queries  # typed nulls, not a 500

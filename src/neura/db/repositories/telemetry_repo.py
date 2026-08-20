@@ -845,10 +845,12 @@ class TelemetrySessionRepository(BaseRepository):
                 "AND ("
                 " t.session_id = %s "
                 " OR COALESCE(t.extras->>'scope', '') = 'global' "
-                " OR (%s IS NOT NULL AND COALESCE(t.extras->>'project_key', '') = %s) "
-                " OR (%s IS NOT NULL AND %s LIKE "
+                " OR (%s::text IS NOT NULL "
+                "AND COALESCE(t.extras->>'project_key', '') = %s::text) "
+                " OR (%s::text IS NOT NULL AND %s::text LIKE "
                 "(COALESCE(t.extras->>'project_key', '') || '-%%')) "
-                " OR (%s IS NOT NULL AND COALESCE(t.extras->>'project_key', '') LIKE %s)"
+                " OR (%s::text IS NOT NULL "
+                "AND COALESCE(t.extras->>'project_key', '') LIKE %s::text)"
                 ") "
                 "ORDER BY t.occurred_at DESC "
                 "LIMIT %s",
@@ -878,7 +880,7 @@ class TelemetrySessionRepository(BaseRepository):
                 session_id=session_id,
                 user_id=user_id,
             )
-            raise
+            return []
         return merge_memory_rows(session_id=session_id, rows=[dict(r) for r in rows])
 
     async def list_memory_files(
