@@ -37,11 +37,18 @@ let mockReposResult: {
   isLoading: boolean;
 };
 
+let mockMessageSearchResult: {
+  data?: import("@/lib/api/telemetry").SessionMessageSearchResponse;
+  error?: TelemetryApiError;
+  isLoading: boolean;
+};
+
 vi.mock("@/lib/api/telemetry", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api/telemetry")>();
   return {
     ...actual,
     useTelemetryRepos: () => mockReposResult,
+    useTelemetryMessageSearch: () => mockMessageSearchResult,
     useTelemetryRepoSpace: () => ({
       data: undefined,
       error: undefined,
@@ -69,6 +76,12 @@ vi.mock("next/link", () => ({
 // TranscriptsTabs (rendered by the page) calls usePathname.
 vi.mock("next/navigation", () => ({
   usePathname: () => "/transcripts",
+}));
+
+vi.mock("@/components/ui/scroll-area", () => ({
+  ScrollArea: ({ children, className }: { children: React.ReactNode; className?: string }) => (
+    <div className={className}>{children}</div>
+  ),
 }));
 
 import TranscriptsPage from "../page";
@@ -100,6 +113,7 @@ async function mount(element: React.ReactElement): Promise<void> {
 
 beforeEach(() => {
   mockReposResult = { data: undefined, error: undefined, isLoading: false };
+  mockMessageSearchResult = { data: undefined, error: undefined, isLoading: false };
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -258,5 +272,94 @@ describe("RepoCard — unattributed", () => {
     // The unattributed bucket is split out of the repo grid, so it must
     // not render as a normal repo card.
     expect(repoCard()).toBeNull();
+  });
+});
+
+async function typeMessageSearch(value: string): Promise<void> {
+  const input = container.querySelector(
+    "[data-testid='transcripts-message-search']",
+  ) as HTMLInputElement | null;
+  expect(input).toBeTruthy();
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      "value",
+    )?.set;
+    setter?.call(input, value);
+    input?.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  });
+}
+
+describe("cross-session message search", () => {
+  it("renders the search field on the landing page", async () => {
+    await renderWithRepos([makeRepo({ repo_key: "neura" })]);
+    const input = container.querySelector(
+      "[data-testid='transcripts-message-search']",
+    ) as HTMLInputElement | null;
+    expect(input).toBeTruthy();
+    expect(input?.getAttribute("placeholder")).toBe("Search messages across sessions…");
+  });
+
+  it("replaces the repo grid with message hits", async () => {
+    mockMessageSearchResult = {
+      data: {
+        hits: [
+          {
+            session: {
+              id: "s1",
+              tool: "claude",
+              external_session_id: "ext-1",
+              started_at: "2026-06-02T12:00:00Z",
+              last_event_at: "2026-06-02T12:05:00Z",
+              cwd: "/repo",
+              repo_owner: "abhirupghosh",
+              repo_name: "neura",
+              branch: "main",
+              kind: "human_root",
+              nick: null,
+              parent_external_id: null,
+            },
+            event_id: "e1",
+            seq: 3,
+            event_type: "user_message",
+            occurred_at: "2026-06-02T12:01:00Z",
+            snippet: "please inspect this payload",
+            match_count: 2,
+          },
+        ],
+        next_cursor: null,
+      },
+      error: undefined,
+      isLoading: false,
+    };
+    await renderWithRepos([makeRepo({ repo_key: "neura" })]);
+    expect(repoCard()).toBeTruthy();
+
+    await typeMessageSearch("inspect");
+
+    expect(container.querySelector("[data-testid='transcripts-message-search-hit']")?.textContent).toContain(
+      "please inspect this payload",
+    );
+    expect(container.querySelector("mark")?.textContent).toBe("inspect");
+    expect(
+      container.querySelector("[data-testid='transcripts-message-search-hit']")?.getAttribute("href"),
+    ).toBe("/transcripts/s1?q=inspect");
+    expect(repoCard()).toBeNull();
+  });
+
+  it("shows an empty state when no messages match", async () => {
+    mockMessageSearchResult = {
+      data: { hits: [], next_cursor: null },
+      error: undefined,
+      isLoading: false,
+    };
+    await renderWithRepos([makeRepo({ repo_key: "neura" })]);
+    await typeMessageSearch("xyzzy");
+    expect(container.querySelector("[data-testid='transcripts-message-search-empty']")?.textContent).toContain(
+      "No messages match “xyzzy”.",
+    );
   });
 });

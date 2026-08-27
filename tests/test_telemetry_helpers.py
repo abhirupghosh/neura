@@ -16,10 +16,12 @@ from neura.db.repositories.telemetry_repo import (
     _TOOL_CLASS_NAMES,
     _TOOL_NAME_SQL,
     TelemetrySessionRepository,
+    _ilike_contains_pattern,
     _is_undefined_table,
     _payload_for_jsonb,
     _sanitize_for_jsonb,
     _tool_class_clause,
+    message_snippet,
 )
 
 
@@ -264,3 +266,19 @@ class TestToolClassSql:
         edit_sql, edit_args = _tool_class_clause("file_edit")
         assert "payload#>>'{tool_calls,0,name}'" in edit_sql
         assert "str_replace" in edit_args
+
+
+class TestMessageSearchHelpers:
+    def test_ilike_pattern_escapes_wildcards(self) -> None:
+        assert _ilike_contains_pattern("a%b_c") == r"%a\%b\_c%"
+        assert _ilike_contains_pattern(r"path\file") == r"%path\\file%"
+
+    def test_snippet_windows_around_the_first_hit(self) -> None:
+        text = "please inspect this payload and then inspect again"
+        snippet = message_snippet(text, "INSPECT", radius=8)
+        assert "inspect" in snippet.lower()
+        assert snippet.startswith("please") or snippet.startswith("…")
+
+    def test_snippet_collapses_whitespace(self) -> None:
+        snippet = message_snippet("hello\n\n  world", "world")
+        assert "hello world" in snippet or snippet.endswith("world")

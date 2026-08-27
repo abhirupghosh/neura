@@ -19,6 +19,8 @@ per-user token minted at ``/api/me/api-tokens``; the bearer *is* the identity):
   ``{accepted, deduped, sessions: {external→internal}}``.
 * ``GET /api/telemetry/sessions`` — Paginated list of the authenticated
   user's sessions, newest activity first.
+* ``GET /api/telemetry/sessions/search`` — Substring search over
+  user/assistant message text across the caller's sessions.
 * ``GET /api/telemetry/sessions/{session_id}`` — One session row.
 * ``GET /api/telemetry/sessions/{session_id}/tree`` — Ancestor chain plus
   one-level children (subagents and workflow runs).
@@ -272,6 +274,21 @@ class SessionSummaryRow(BaseModel):
 
 class SessionListResponse(BaseModel):
     sessions: list[SessionRow | SessionSummaryRow]
+    next_cursor: str | None
+
+
+class SessionMessageSearchHit(BaseModel):
+    session: SessionSummaryRow
+    event_id: str
+    seq: int
+    event_type: str
+    occurred_at: datetime | None = None
+    snippet: str
+    match_count: int = 1
+
+
+class SessionMessageSearchResponse(BaseModel):
+    hits: list[SessionMessageSearchHit]
     next_cursor: str | None
 
 
@@ -677,7 +694,7 @@ def _decode_cursor(cursor: str) -> tuple[datetime | None, str]:
 
 def _set_route_metrics_headers(
     http_response: Response,
-    body: SessionListResponse | EventListResponse,
+    body: SessionListResponse | EventListResponse | SessionMessageSearchResponse,
     *,
     started_at: float,
     row_count: int,
@@ -772,6 +789,18 @@ def _row_to_session(
         repo_full_name=repo_full_name,
         repo_owner_canonical=repo_owner_canonical,
         repo_matched=repo_matched,
+    )
+
+
+def _row_to_message_search_hit(row: dict[str, Any]) -> SessionMessageSearchHit:
+    return SessionMessageSearchHit(
+        session=_row_to_session_summary(row),
+        event_id=str(row["event_id"]),
+        seq=int(row["seq"]),
+        event_type=str(row.get("event_type") or "user_message"),
+        occurred_at=row.get("occurred_at"),
+        snippet=str(row.get("snippet") or ""),
+        match_count=int(row.get("match_count") or 1),
     )
 
 
@@ -1354,6 +1383,58 @@ async def list_sessions(
         started_at=started_at,
         row_count=len(page),
         projection_mode=f"sessions:{view}",
+        cursor_present=next_cursor is not None,
+    )
+    return body
+
+
+@telemetry_read_router.get(
+    "/sessions/search",
+    response_model=SessionMessageSearchResponse,
+    summary="Search user/assistant message text across the caller's sessions.",
+)
+async def search_session_messages(
+    request: Request,
+    response: Response,
+    q: str = Query(default="", max_length=200),
+    cursor: str | None = Query(default=None),
+    limit: int = Query(default=30, ge=1, le=MAX_SESSIONS_LIMIT),
+) -> SessionMessageSearchResponse:
+    started_at = perf_counter()
+    user_id = _user_id(request)
+    events_repo = _events_repo(request)
+
+    before_lea: datetime | None = None
+    before_id: str | None = None
+    if cursor:
+        before_lea, before_id = _decode_cursor(cursor)
+
+    rows = await events_repo.search_messages_for_user(
+        user_id=user_id,
+        query=q,
+        before_last_event_at=before_lea,
+        before_id=before_id,
+        limit=limit + 1,
+    )
+    has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cursor: str | None = None
+    if has_more and page:
+        last = page[-1]
+        next_cursor = _encode_cursor(
+            last_event_at=last.get("last_event_at"),
+            row_id=str(last["id"]),
+        )
+    body = SessionMessageSearchResponse(
+        hits=[_row_to_message_search_hit(r) for r in page],
+        next_cursor=next_cursor,
+    )
+    _set_route_metrics_headers(
+        response,
+        body,
+        started_at=started_at,
+        row_count=len(page),
+        projection_mode="sessions:message_search",
         cursor_present=next_cursor is not None,
     )
     return body

@@ -63,6 +63,69 @@ _TOOL_NAME_SQL = (
     "))"
 )
 
+_MESSAGE_EVENT_TYPES = ("user_message", "assistant_message")
+
+# Pulls only the spoken/written message body — never tool names, paths, or
+# raw JSON keys — so cross-session search stays "messages only".
+_MESSAGE_TEXT_LATERAL = """
+LEFT JOIN LATERAL (
+  SELECT COALESCE(
+    NULLIF(e.payload->>'text', ''),
+    CASE
+      WHEN jsonb_typeof(e.payload->'message'->'content') = 'string'
+      THEN NULLIF(e.payload#>>'{message,content}', '')
+    END,
+    NULLIF(e.payload#>>'{payload,text}', ''),
+    NULLIF(e.payload#>>'{payload,message}', ''),
+    NULLIF(e.payload#>>'{payload,content}', ''),
+    CASE
+      WHEN jsonb_typeof(e.payload->'content') = 'string'
+      THEN NULLIF(e.payload->>'content', '')
+    END,
+    (
+      SELECT string_agg(block->>'text', ' ')
+      FROM jsonb_array_elements(
+        CASE
+          WHEN jsonb_typeof(e.payload->'message'->'content') = 'array'
+            THEN e.payload->'message'->'content'
+          WHEN jsonb_typeof(e.payload->'content') = 'array'
+            THEN e.payload->'content'
+          ELSE '[]'::jsonb
+        END
+      ) AS block
+      WHERE COALESCE(block->>'text', '') <> ''
+        AND COALESCE(block->>'type', 'text') = 'text'
+    )
+  ) AS message_text
+) msg ON TRUE
+"""
+
+
+def _ilike_contains_pattern(query: str) -> str:
+    """Turn a user query into an ESCAPE-'\\\\' ILIKE '%query%' pattern."""
+    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def message_snippet(text: str, query: str, *, radius: int = 80) -> str:
+    """Collapse whitespace and clip a window around the first case-insensitive hit."""
+    collapsed = " ".join(text.split())
+    if not collapsed:
+        return ""
+    needle = " ".join(query.split())
+    idx = collapsed.lower().find(needle.lower())
+    if idx < 0:
+        return collapsed[: radius * 2] + ("…" if len(collapsed) > radius * 2 else "")
+    start = max(0, idx - radius)
+    end = min(len(collapsed), idx + len(needle) + radius)
+    snippet = collapsed[start:end]
+    if start > 0:
+        snippet = "…" + snippet
+    if end < len(collapsed):
+        snippet = snippet + "…"
+    return snippet
+
+
 _TOOL_CLASS_NAMES: dict[str, tuple[str, ...]] = {
     "shell": (
         "bash",
@@ -2210,4 +2273,73 @@ class TelemetryEventRepository(BaseRepository):
             out.append(row)
             if len(out) >= limit:
                 break
+        return out
+
+    async def search_messages_for_user(
+        self,
+        *,
+        user_id: str,
+        query: str,
+        before_last_event_at: datetime | None = None,
+        before_id: str | None = None,
+        limit: int = 50,
+    ) -> list[dict]:
+        """Find sessions whose user/assistant messages contain ``query``.
+
+        One row per matching session (the first matching message by
+        ``seq``), newest session activity first. Tool calls and system
+        prompts are out of scope — only ``user_message`` /
+        ``assistant_message`` text bodies are searched.
+        """
+        needle = query.strip()
+        if len(needle) < 2:
+            return []
+
+        type_placeholders = ", ".join(["%s"] * len(_MESSAGE_EVENT_TYPES))
+        clauses = [
+            "s.user_id = %s",
+            "s.external_session_id NOT LIKE %s",
+            f"e.type IN ({type_placeholders})",
+            "msg.message_text ILIKE %s ESCAPE '\\'",
+        ]
+        args: list[Any] = [
+            user_id,
+            "memory:%",
+            *_MESSAGE_EVENT_TYPES,
+            _ilike_contains_pattern(needle),
+        ]
+        inner = (
+            "SELECT DISTINCT ON (s.id) "
+            "s.id, s.tool, s.external_session_id, s.started_at, "
+            "s.last_event_at, s.cwd, s.repo_owner, s.repo_name, s.branch, "
+            "s.kind, s.nick, s.parent_external_id, s.first_prompt_preview, "
+            "e.id AS event_id, e.seq, e.type AS event_type, e.occurred_at, "
+            "msg.message_text, "
+            "COUNT(*) OVER (PARTITION BY s.id) AS match_count "
+            "FROM telemetry_events e "
+            "JOIN telemetry_sessions s ON s.id = e.session_id "
+            f"{_MESSAGE_TEXT_LATERAL} "
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY s.id, e.seq ASC"
+        )
+        cursor_sql = ""
+        if before_last_event_at is not None and before_id is not None:
+            cursor_sql = "WHERE (last_event_at, id) < (%s, %s)"
+            args.extend([before_last_event_at, before_id])
+        args.append(limit)
+        rows = await self._execute(
+            f"SELECT * FROM ({inner}) hits {cursor_sql} "
+            "ORDER BY last_event_at DESC NULLS LAST, id DESC "
+            "LIMIT %s",
+            tuple(args),
+        )
+        out: list[dict] = []
+        for raw in rows:
+            row = dict(raw)
+            text = row.pop("message_text", "") or ""
+            row["id"] = str(row["id"])
+            row["event_id"] = str(row["event_id"])
+            row["snippet"] = message_snippet(str(text), needle)
+            row["match_count"] = int(row.get("match_count") or 1)
+            out.append(row)
         return out

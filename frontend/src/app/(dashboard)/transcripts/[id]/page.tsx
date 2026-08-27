@@ -21,7 +21,7 @@ import {
   type RefObject,
 } from "react";
 import Link from "next/link";
-import { useParams, usePathname } from "next/navigation";
+import { useParams, usePathname, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   Boxes,
@@ -77,6 +77,7 @@ export default function TranscriptDetailPage() {
 
 function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) {
   const pathname = usePathname() ?? "";
+  const searchParams = useSearchParams();
   const graphHref = pathname.includes("/agents/")
     ? `/transcripts/agents/${sessionId}/graph`
     : `/transcripts/${sessionId}/graph`;
@@ -94,7 +95,9 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
   const [toolClassFilter, setToolClassFilter] = useState<TelemetryToolClass | "all">(
     "all",
   );
-  const [eventQuery, setEventQuery] = useState("");
+  const [eventQuery, setEventQuery] = useState(
+    () => searchParams?.get("q") ?? "",
+  );
   const searchRef = useRef<HTMLInputElement>(null);
   const { data, error, isLoading } = useTelemetryEvents(sessionId, {
     afterSeq,

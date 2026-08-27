@@ -853,6 +853,100 @@ class TestListSessions:
 
 
 # ---------------------------------------------------------------------------
+# GET /sessions/search
+# ---------------------------------------------------------------------------
+
+
+class TestSearchSessionMessages:
+    def test_returns_hits_and_does_not_collide_with_session_id(self) -> None:
+        events = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        events.search_messages_for_user.return_value = [
+            {
+                "id": "s1",
+                "tool": "claude",
+                "external_session_id": "ext-1",
+                "started_at": t0,
+                "last_event_at": t0,
+                "cwd": "/repo",
+                "repo_owner": "abhirupghosh",
+                "repo_name": "neura",
+                "branch": "main",
+                "kind": "human_root",
+                "nick": None,
+                "parent_external_id": None,
+                "first_prompt_preview": "please inspect this",
+                "event_id": "e1",
+                "seq": 3,
+                "event_type": "user_message",
+                "occurred_at": t0,
+                "snippet": "please inspect this",
+                "match_count": 2,
+            }
+        ]
+        client = _client(events=events)
+
+        r = client.get("/api/telemetry/sessions/search?q=inspect&limit=10")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["next_cursor"] is None
+        assert len(body["hits"]) == 1
+        hit = body["hits"][0]
+        assert hit["session"]["id"] == "s1"
+        assert hit["snippet"] == "please inspect this"
+        assert hit["match_count"] == 2
+        assert hit["event_type"] == "user_message"
+        assert r.headers["x-neura-projection-mode"] == "sessions:message_search"
+        assert events.search_messages_for_user.await_args.kwargs["query"] == "inspect"
+        assert events.search_messages_for_user.await_args.kwargs["limit"] == 11
+
+    def test_emits_next_cursor_when_over_fetch_returns_more(self) -> None:
+        events = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        events.search_messages_for_user.return_value = [
+            {
+                "id": f"s{i}",
+                "tool": "claude",
+                "external_session_id": f"ext-{i}",
+                "started_at": t0,
+                "last_event_at": t0 - timedelta(minutes=i),
+                "cwd": None,
+                "repo_owner": None,
+                "repo_name": None,
+                "branch": None,
+                "kind": None,
+                "nick": None,
+                "parent_external_id": None,
+                "first_prompt_preview": None,
+                "event_id": f"e{i}",
+                "seq": 1,
+                "event_type": "assistant_message",
+                "occurred_at": t0,
+                "snippet": "hello world",
+                "match_count": 1,
+            }
+            for i in range(3)
+        ]
+        client = _client(events=events)
+
+        r = client.get("/api/telemetry/sessions/search?q=hello&limit=2")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert len(body["hits"]) == 2
+        assert body["next_cursor"] is not None
+
+        r2 = client.get(
+            f"/api/telemetry/sessions/search?q=hello&limit=2&cursor={body['next_cursor']}"
+        )
+        assert r2.status_code == 200
+        kwargs = events.search_messages_for_user.await_args.kwargs
+        assert kwargs["before_id"] == "s1"
+        assert kwargs["before_last_event_at"] is not None
+
+
+# ---------------------------------------------------------------------------
 # GET /sessions/{id}
 # ---------------------------------------------------------------------------
 

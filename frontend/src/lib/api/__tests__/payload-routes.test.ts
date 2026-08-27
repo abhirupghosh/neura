@@ -19,6 +19,7 @@ import {
   useTelemetrySessionFiles,
   useTelemetrySessionMemory,
   useTelemetrySessionSpace,
+  useTelemetryMessageSearch,
   useTelemetrySessions,
   useTelemetrySessionTree,
   useTelemetryRepoSpace,
@@ -136,6 +137,29 @@ describe("payload-efficient API route contracts", () => {
     );
   });
 
+
+  it("pins cross-session message search to the sessions/search route", () => {
+    useTelemetryMessageSearch("inspect this", { cursor: "cursor-9", limit: 30 });
+
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      "/api/proxy/telemetry/sessions/search?q=inspect+this&cursor=cursor-9&limit=30",
+      expect.any(Function),
+      expect.objectContaining({
+        dedupingInterval: 8000,
+      }),
+    );
+  });
+
+  it("does not fetch message search for queries shorter than two characters", () => {
+    useTelemetryMessageSearch("a");
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      null,
+      expect.any(Function),
+      expect.objectContaining({
+        dedupingInterval: 8000,
+      }),
+    );
+  });
 
   it("pins telemetry sessions to summary list pages", () => {
     useTelemetrySessions({
