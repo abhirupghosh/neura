@@ -23,30 +23,37 @@ export interface SearchFieldProps
  * search affordance (the views `ViewBar`, the data-sources `FilesHeaderBar`,
  * the ticket queue rail) so search reads identically across the platform.
  */
-export function SearchField({
-  value,
-  onValueChange,
-  className,
-  placeholder = "Search…",
-  ...props
-}: SearchFieldProps) {
-  return (
-    <div
-      data-slot="search-field"
-      className={cn(
-        "flex h-8 items-center gap-2 rounded-md border border-border-default bg-bg-surface px-2.5 text-body-sm text-text-secondary focus-within:border-border-focus",
-        className,
-      )}
-    >
-      <Search size={14} className="shrink-0 text-text-tertiary" aria-hidden />
-      <Input
-        variant="unstyled"
-        value={value}
-        onChange={(e) => onValueChange(e.target.value)}
-        placeholder={placeholder}
-        className="h-full min-w-0 flex-1 p-0 text-body-sm"
-        {...props}
-      />
-    </div>
-  )
-}
+export const SearchField = React.forwardRef<HTMLInputElement, SearchFieldProps>(
+  function SearchField(
+    {
+      value,
+      onValueChange,
+      className,
+      placeholder = "Search…",
+      ...props
+    },
+    ref,
+  ) {
+    return (
+      <div
+        data-slot="search-field"
+        className={cn(
+          "flex h-8 items-center gap-2 rounded-md border border-border-default bg-bg-surface px-2.5 text-body-sm text-text-secondary focus-within:border-border-focus",
+          className,
+        )}
+      >
+        <Search size={14} className="shrink-0 text-text-tertiary" aria-hidden />
+        <Input
+          variant="unstyled"
+          value={value}
+          onChange={(e) => onValueChange(e.target.value)}
+          placeholder={placeholder}
+          className="h-full min-w-0 flex-1 p-0 text-body-sm"
+          {...props}
+          ref={ref}
+        />
+      </div>
+    )
+  },
+)
+SearchField.displayName = "SearchField"

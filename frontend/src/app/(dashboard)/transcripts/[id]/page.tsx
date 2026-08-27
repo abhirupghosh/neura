@@ -5,13 +5,21 @@
  * (NEURA-651). The header surfaces session-level metadata; the body is a
  * chronological stream of the events the daemon shipped, rendered with a
  * permissive type-aware fallback so even unknown shapes are inspectable.
+ * The filter strip searches the loaded summaries in-page (⌘/Ctrl+F).
  *
  * The backend already returns events ordered by `seq` ascending. The
  * "Load more" pagination collects pages client-side; the SWR key is the
  * `after_seq` watermark so each page is cached independently.
  */
 
-import { useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import Link from "next/link";
 import { useParams, usePathname } from "next/navigation";
 import {
@@ -34,6 +42,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { SearchField } from "@/components/ui/search-field";
 import {
   useTelemetryEvents,
   useTelemetrySession,
@@ -85,6 +94,8 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
   const [toolClassFilter, setToolClassFilter] = useState<TelemetryToolClass | "all">(
     "all",
   );
+  const [eventQuery, setEventQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
   const { data, error, isLoading } = useTelemetryEvents(sessionId, {
     afterSeq,
     limit: 200,
@@ -100,26 +111,60 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
     return collected;
   }, [pages, data]);
 
+  const tool = session?.tool ?? "unknown";
+  const normalizedQuery = eventQuery.trim();
+  const searching = normalizedQuery.length > 0;
   const toolClassCounts = useMemo(
-    () => buildToolClassCounts(events, session?.tool ?? "unknown"),
-    [events, session?.tool],
+    () => buildToolClassCounts(events, tool),
+    [events, tool],
   );
-  const streamItems = useMemo(
+  const matchedEvents = useMemo(() => {
+    if (!searching) return events;
+    return events.filter((event) => eventMatchesQuery(event, normalizedQuery, tool));
+  }, [events, searching, normalizedQuery, tool]);
+  const streamItemsAll = useMemo(
     () => compressEventStream(events, { showPlumbing }),
     [events, showPlumbing],
+  );
+  const streamItems = useMemo(
+    () =>
+      searching
+        ? compressEventStream(matchedEvents, { showPlumbing: true })
+        : streamItemsAll,
+    [searching, matchedEvents, streamItemsAll],
   );
   const hiddenPlumbingCount = useMemo(
     () =>
       showPlumbing
         ? 0
-        : streamItems.reduce((sum, item) => {
+        : streamItemsAll.reduce((sum, item) => {
             if (item.kind !== "group") return sum;
             if (!item.events.every(isPlumbingEvent)) return sum;
             return sum + item.events.length;
           }, 0),
-    [showPlumbing, streamItems],
+    [showPlumbing, streamItemsAll],
   );
   const nextAfterSeq = data?.next_after_seq ?? null;
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "f") {
+        return;
+      }
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        target.closest("[data-testid='transcripts-event-inspector']")
+      ) {
+        return;
+      }
+      event.preventDefault();
+      searchRef.current?.focus();
+      searchRef.current?.select();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   function handleLoadMore() {
     if (!data || data.next_after_seq == null) return;
@@ -173,6 +218,12 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
           setShowPlumbing((value) => !value);
           setExpandedGroups({});
         }}
+        query={eventQuery}
+        onQueryChange={setEventQuery}
+        searchRef={searchRef}
+        matchCount={matchedEvents.length}
+        searching={searching}
+        hasMore={nextAfterSeq !== null}
       />
 
       <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
@@ -189,22 +240,40 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
             <div className="py-12 text-center text-sm text-muted-foreground">
               No events recorded yet.
             </div>
+          ) : searching && matchedEvents.length === 0 ? (
+            <div className="space-y-3">
+              <div
+                className="py-12 text-center text-sm text-muted-foreground"
+                data-testid="transcripts-event-search-empty"
+              >
+                No events match “{normalizedQuery}”.
+                {nextAfterSeq !== null ? " Load more to search further." : ""}
+              </div>
+              {nextAfterSeq !== null && (
+                <div className="flex justify-center">
+                  <Button variant="outline" onClick={handleLoadMore}>
+                    Load more
+                  </Button>
+                </div>
+              )}
+            </div>
           ) : (
             <div className="space-y-1">
               {streamItems.map((item) =>
                 item.kind === "group" ? (
-                  showPlumbing || !item.events.every(isPlumbingEvent) ? (
+                  searching || showPlumbing || !item.events.every(isPlumbingEvent) ? (
                   <PlumbingGroup
                     key={item.id}
                     item={item}
-                    hidden={!showPlumbing && item.events.every(isPlumbingEvent)}
-                    expanded={Boolean(expandedGroups[item.id])}
+                    hidden={!searching && !showPlumbing && item.events.every(isPlumbingEvent)}
+                    expanded={expandedGroups[item.id] ?? searching}
                     selectedEventId={selectedEvent?.id ?? null}
-                    tool={session?.tool ?? "unknown"}
+                    tool={tool}
+                    query={normalizedQuery}
                     onToggle={() =>
                       setExpandedGroups((current) => ({
                         ...current,
-                        [item.id]: !current[item.id],
+                        [item.id]: !(current[item.id] ?? searching),
                       }))
                     }
                     onSelect={setSelectedEvent}
@@ -214,8 +283,9 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
                   <EventRow
                     key={item.event.id}
                     event={item.event}
-                    tool={session?.tool ?? inferTool(item.event)}
+                    tool={tool === "unknown" ? inferTool(item.event) : tool}
                     selected={selectedEvent?.id === item.event.id}
+                    query={normalizedQuery}
                     onSelect={() => setSelectedEvent(item.event)}
                   />
                 ),
@@ -361,11 +431,13 @@ function EventRow({
   event,
   tool,
   selected,
+  query,
   onSelect,
 }: {
   event: TelemetryEvent;
   tool: TelemetryTool | "unknown";
   selected?: boolean;
+  query?: string;
   onSelect?: () => void;
 }) {
   const occurredAt = new Date(event.occurred_at);
@@ -401,7 +473,11 @@ function EventRow({
         </Badge>
       ) : null}
       <span className="min-w-0 flex-1 truncate text-sm">
-        {summary || <span className="text-muted-foreground">Inspect payload</span>}
+        {summary ? (
+          highlightMatch(summary, query)
+        ) : (
+          <span className="text-muted-foreground">Inspect payload</span>
+        )}
       </span>
       <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
         #{event.seq}
@@ -424,6 +500,7 @@ function PlumbingGroup({
   expanded,
   selectedEventId,
   tool,
+  query,
   onToggle,
   onSelect,
 }: {
@@ -432,6 +509,7 @@ function PlumbingGroup({
   expanded: boolean;
   selectedEventId: string | null;
   tool: TelemetryTool | "unknown";
+  query?: string;
   onToggle: () => void;
   onSelect: (event: TelemetryEvent) => void;
 }) {
@@ -463,6 +541,7 @@ function PlumbingGroup({
               event={event}
               tool={tool === "unknown" ? inferTool(event) : tool}
               selected={selectedEventId === event.id}
+              query={query}
               onSelect={() => onSelect(event)}
             />
           ))}
@@ -603,6 +682,12 @@ function ToolClassFilterBar({
   hiddenPlumbingCount,
   showPlumbing,
   onTogglePlumbing,
+  query,
+  onQueryChange,
+  searchRef,
+  matchCount,
+  searching,
+  hasMore,
 }: {
   value: TelemetryToolClass | "all";
   counts: ToolClassCounts;
@@ -611,58 +696,98 @@ function ToolClassFilterBar({
   hiddenPlumbingCount: number;
   showPlumbing: boolean;
   onTogglePlumbing: () => void;
+  query: string;
+  onQueryChange: (value: string) => void;
+  searchRef: RefObject<HTMLInputElement | null>;
+  matchCount: number;
+  searching: boolean;
+  hasMore: boolean;
 }) {
+  const matchLabel =
+    matchCount === 0
+      ? "No matches"
+      : `${matchCount} match${matchCount === 1 ? "" : "es"}`;
   return (
-    <div
-      className="flex flex-wrap items-center gap-2 border-b pb-3"
-      aria-label="Filter events by tool class"
-    >
-      <Button
-        type="button"
-        variant={value === "all" ? "secondary" : "outline"}
-        size="sm"
-        className="h-8 gap-1.5 px-3 text-xs"
-        onClick={() => onChange("all")}
+    <div className="space-y-2 border-b pb-3">
+      <div
+        className="flex flex-wrap items-center gap-2"
+        aria-label="Filter events by tool class"
       >
-        <span>All</span>
-        <span className="min-w-4 rounded bg-muted px-1 font-mono text-[10px] text-muted-foreground">
-          {totalCount}
-        </span>
-      </Button>
-      {FILTER_TOOL_CLASS_KEYS.map((key) => {
-        const toolClass = TOOL_CLASSES[key];
-        const Icon = toolClass.Icon;
-        const count = counts[key];
-        return (
-          <Button
-            key={key}
-            type="button"
-            variant={value === key ? "secondary" : "outline"}
-            size="sm"
-            className={cn(
-              "h-8 gap-1.5 px-2.5 text-xs",
-              value === key && toolClass.className,
-            )}
-            onClick={() => onChange(key)}
+        <Button
+          type="button"
+          variant={value === "all" ? "secondary" : "outline"}
+          size="sm"
+          className="h-8 gap-1.5 px-3 text-xs"
+          onClick={() => onChange("all")}
+        >
+          <span>All</span>
+          <span className="min-w-4 rounded bg-muted px-1 font-mono text-[10px] text-muted-foreground">
+            {totalCount}
+          </span>
+        </Button>
+        {FILTER_TOOL_CLASS_KEYS.map((key) => {
+          const toolClass = TOOL_CLASSES[key];
+          const Icon = toolClass.Icon;
+          const count = counts[key];
+          return (
+            <Button
+              key={key}
+              type="button"
+              variant={value === key ? "secondary" : "outline"}
+              size="sm"
+              className={cn(
+                "h-8 gap-1.5 px-2.5 text-xs",
+                value === key && toolClass.className,
+              )}
+              onClick={() => onChange(key)}
+            >
+              <Icon className="size-3" aria-hidden />
+              <span>{toolClass.label}</span>
+              <span className="min-w-4 rounded bg-muted px-1 font-mono text-[10px] text-muted-foreground">
+                {count}
+              </span>
+            </Button>
+          );
+        })}
+        <Button
+          type="button"
+          variant={showPlumbing ? "secondary" : "outline"}
+          size="sm"
+          className="ml-auto h-8 px-3 text-xs"
+          onClick={onTogglePlumbing}
+          data-testid="transcripts-show-plumbing"
+        >
+          {showPlumbing ? "Hide plumbing" : `Show plumbing${hiddenPlumbingCount ? ` (${hiddenPlumbingCount})` : ""}`}
+        </Button>
+      </div>
+      <div className="flex flex-wrap items-center gap-2" role="search">
+        <SearchField
+          ref={searchRef}
+          aria-label="Search events"
+          placeholder="Search events…"
+          value={query}
+          onValueChange={onQueryChange}
+          data-testid="transcripts-event-search"
+          className="w-full max-w-sm"
+          type="search"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              onQueryChange("");
+            }
+          }}
+        />
+        {searching ? (
+          <span
+            className="text-xs text-muted-foreground"
+            data-testid="transcripts-event-search-count"
+            aria-live="polite"
           >
-            <Icon className="size-3" aria-hidden />
-            <span>{toolClass.label}</span>
-            <span className="min-w-4 rounded bg-muted px-1 font-mono text-[10px] text-muted-foreground">
-              {count}
-            </span>
-          </Button>
-        );
-      })}
-      <Button
-        type="button"
-        variant={showPlumbing ? "secondary" : "outline"}
-        size="sm"
-        className="ml-auto h-8 px-3 text-xs"
-        onClick={onTogglePlumbing}
-        data-testid="transcripts-show-plumbing"
-      >
-        {showPlumbing ? "Hide plumbing" : `Show plumbing${hiddenPlumbingCount ? ` (${hiddenPlumbingCount})` : ""}`}
-      </Button>
+            {matchLabel}
+            {hasMore ? " in loaded events" : ""}
+          </span>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -843,6 +968,53 @@ function readString(
     }
   }
   return null;
+}
+
+function eventMatchesQuery(
+  event: TelemetryEvent,
+  query: string,
+  tool: TelemetryTool | "unknown",
+): boolean {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  const payload = event.payload ?? {};
+  let payloadBlob = "";
+  try {
+    payloadBlob = JSON.stringify(payload);
+  } catch {
+    payloadBlob = "";
+  }
+  const haystack = [
+    event.type,
+    eventDisplayType(event),
+    EVENT_TYPE_LABEL[event.type] ?? "",
+    humanizeType(eventDisplayType(event)),
+    String(event.seq),
+    `#${event.seq}`,
+    event.speaker ?? "",
+    speakerBadgeLabel(event) ?? "",
+    compactEventSummary(event, tool) ?? "",
+    payloadBlob,
+  ]
+    .join("\n")
+    .toLowerCase();
+  return haystack.includes(needle);
+}
+
+function highlightMatch(text: string, query: string | undefined): ReactNode {
+  const needle = query?.trim() ?? "";
+  if (!needle) return text;
+  const index = text.toLowerCase().indexOf(needle.toLowerCase());
+  if (index < 0) return text;
+  return (
+    <>
+      {text.slice(0, index)}
+      <mark className="rounded-sm bg-primary/20 text-foreground">
+        {text.slice(index, index + needle.length)}
+      </mark>
+      {text.slice(index + needle.length)}
+    </>
+  );
 }
 
 function compactEventSummary(
