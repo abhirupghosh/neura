@@ -88,6 +88,21 @@ const toolCallEvent = (
   ingested_at: "2026-06-02T12:00:01Z",
 });
 
+async function typeEventSearch(container: HTMLElement, value: string): Promise<void> {
+  const input = container.querySelector(
+    "[data-testid='transcripts-event-search']",
+  ) as HTMLInputElement | null;
+  expect(input).toBeTruthy();
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      "value",
+    )?.set;
+    setter?.call(input, value);
+    input?.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
 describe("TranscriptDetailPage", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -246,6 +261,165 @@ describe("TranscriptDetailPage", () => {
       payloadMode: "summary",
       toolClass: "shell",
     });
+  });
+
+  it("filters loaded events by search query and surfaces match count", async () => {
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          toolCallEvent("event-1", 1, "Bash"),
+          toolCallEvent("event-2", 2, "edit"),
+          {
+            id: "event-3",
+            session_id: "session-1",
+            seq: 3,
+            type: "user_message",
+            payload: { _summary: true, text: "Please inspect this." },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:00Z",
+            ingested_at: "2026-06-02T12:01:01Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(container.querySelectorAll("[data-testid='transcripts-event-row']")).toHaveLength(3);
+    expect(container.querySelector("[data-testid='transcripts-event-search']")).toBeTruthy();
+
+    await typeEventSearch(container, "inspect");
+
+    const rows = [...container.querySelectorAll("[data-testid='transcripts-event-row']")];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.textContent).toContain("Please inspect this.");
+    expect(container.querySelector("mark")?.textContent).toBe("inspect");
+    expect(
+      container.querySelector("[data-testid='transcripts-event-search-count']")?.textContent,
+    ).toBe("1 match");
+    expect(useTelemetryEventsMock).toHaveBeenLastCalledWith("session-1", {
+      afterSeq: undefined,
+      limit: 200,
+      payloadMode: "summary",
+      toolClass: undefined,
+    });
+  });
+
+  it("shows an empty state when no loaded events match", async () => {
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "event-1",
+            session_id: "session-1",
+            seq: 1,
+            type: "user_message",
+            payload: { _summary: true, text: "Please inspect this." },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:00Z",
+            ingested_at: "2026-06-02T12:01:01Z",
+          },
+        ],
+        next_after_seq: 2,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    await typeEventSearch(container, "xyzzy");
+
+    expect(container.querySelector("[data-testid='transcripts-event-search-empty']")?.textContent).toContain(
+      "No events match “xyzzy”.",
+    );
+    expect(container.querySelector("[data-testid='transcripts-event-search-empty']")?.textContent).toContain(
+      "Load more to search further.",
+    );
+    expect(
+      container.querySelector("[data-testid='transcripts-event-search-count']")?.textContent,
+    ).toBe("No matches in loaded events");
+    expect(container.querySelectorAll("[data-testid='transcripts-event-row']")).toHaveLength(0);
+  });
+
+  it("focuses the search field on ⌘/Ctrl+F", async () => {
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    const input = container.querySelector(
+      "[data-testid='transcripts-event-search']",
+    ) as HTMLInputElement;
+    expect(input).toBeTruthy();
+    const focus = vi.spyOn(input, "focus");
+
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "f",
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+
+    expect(focus).toHaveBeenCalled();
+  });
+
+  it("clears the search query on Escape", async () => {
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          toolCallEvent("event-1", 1, "Bash"),
+          {
+            id: "event-2",
+            session_id: "session-1",
+            seq: 2,
+            type: "user_message",
+            payload: { _summary: true, text: "Please inspect this." },
+            payload_mode: "summary",
+            occurred_at: "2026-06-02T12:01:00Z",
+            ingested_at: "2026-06-02T12:01:01Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    await typeEventSearch(container, "Bash");
+    expect(container.querySelectorAll("[data-testid='transcripts-event-row']")).toHaveLength(1);
+
+    const input = container.querySelector(
+      "[data-testid='transcripts-event-search']",
+    ) as HTMLInputElement;
+    await act(async () => {
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+
+    expect(container.querySelectorAll("[data-testid='transcripts-event-row']")).toHaveLength(2);
+    expect(container.querySelector("[data-testid='transcripts-event-search-count']")).toBeNull();
   });
 
   it("collapses plumbing events until the group is expanded", async () => {
