@@ -10,8 +10,12 @@
  * one row per derived repo for the caller. When that endpoint isn't
  * deployed yet we render a friendly "rolling out" state pointing at the
  * flat list.
+ *
+ * The header search bar queries user/assistant message text across
+ * every session for the caller and replaces the repo grid with hits.
  */
 
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
   Activity,
@@ -26,15 +30,20 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { SearchField } from "@/components/ui/search-field";
 import {
   UNATTRIBUTED_REPO_KEY,
+  useTelemetryMessageSearch,
   useTelemetryRepos,
+  type SessionMessageSearchResponse,
+  type TelemetryMessageSearchHit,
   type TelemetryRepo,
   type TelemetryTool,
 } from "@/lib/api/telemetry";
 import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
+import { sessionHref, toolBadgeClass } from "./_components/session-chrome";
 import { TranscriptsTabs } from "./_components/transcripts-tabs";
 
 const INSTALL_DOC_URL =
@@ -42,6 +51,15 @@ const INSTALL_DOC_URL =
 
 export default function TranscriptsPage() {
   const { data, error, isLoading } = useTelemetryRepos();
+  const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+
+  useEffect(() => {
+    const handle = window.setTimeout(() => setDebouncedQuery(query.trim()), 250);
+    return () => window.clearTimeout(handle);
+  }, [query]);
+
+  const searching = debouncedQuery.length >= 2;
 
   // Split out the unattributed bucket so it doesn't clutter the grid.
   const allRepos = data?.repos ?? [];
@@ -78,32 +96,202 @@ export default function TranscriptsPage() {
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center gap-2" role="search">
+        <SearchField
+          aria-label="Search messages across sessions"
+          placeholder="Search messages across sessions…"
+          value={query}
+          onValueChange={setQuery}
+          data-testid="transcripts-message-search"
+          className="w-full max-w-xl"
+          type="search"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              setQuery("");
+            }
+          }}
+        />
+      </div>
+
       <TranscriptsTabs />
 
-      <ScrollArea className="flex-1">
-        {error ? (
-          error.status === 404 ? (
-            <RolloutState />
+      {searching ? (
+        <MessageSearchResults key={debouncedQuery} query={debouncedQuery} />
+      ) : (
+        <ScrollArea className="flex-1">
+          {error ? (
+            error.status === 404 ? (
+              <RolloutState />
+            ) : (
+              <ErrorState message={error.message} />
+            )
+          ) : isLoading ? (
+            <GridSkeleton />
+          ) : repos.length === 0 && !unattributed ? (
+            <EmptyState />
           ) : (
-            <ErrorState message={error.message} />
-          )
-        ) : isLoading ? (
-          <GridSkeleton />
-        ) : repos.length === 0 && !unattributed ? (
-          <EmptyState />
-        ) : (
-          <div className="space-y-6">
-            {repos.length > 0 && (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {repos.map((repo) => (
-                  <RepoCard key={repo.repo_key} repo={repo} />
-                ))}
-              </div>
-            )}
-            {unattributed && <UnattributedCard repo={unattributed} />}
-          </div>
+            <div className="space-y-6">
+              {repos.length > 0 && (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {repos.map((repo) => (
+                    <RepoCard key={repo.repo_key} repo={repo} />
+                  ))}
+                </div>
+              )}
+              {unattributed && <UnattributedCard repo={unattributed} />}
+            </div>
+          )}
+        </ScrollArea>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Cross-session message search
+// ---------------------------------------------------------------------------
+
+function MessageSearchResults({ query }: { query: string }) {
+  const [pages, setPages] = useState<SessionMessageSearchResponse[]>([]);
+  const [cursor, setCursor] = useState<string | undefined>(undefined);
+  const { data, error, isLoading } = useTelemetryMessageSearch(query, {
+    cursor,
+    limit: 30,
+  });
+
+  const hits: TelemetryMessageSearchHit[] = useMemo(() => {
+    const collected = pages.flatMap((page) => page.hits);
+    if (data && (pages.length === 0 || pages[pages.length - 1] !== data)) {
+      return [...collected, ...data.hits];
+    }
+    return collected;
+  }, [pages, data]);
+
+  const nextCursor = data?.next_cursor ?? null;
+
+  function handleLoadMore() {
+    if (!data || !data.next_cursor) return;
+    setPages((prev) => [...prev, data]);
+    setCursor(data.next_cursor);
+  }
+
+  return (
+    <ScrollArea className="flex-1">
+      {error ? (
+        <ErrorState message={error.message} />
+      ) : isLoading && hits.length === 0 ? (
+        <ListSkeleton />
+      ) : hits.length === 0 ? (
+        <div
+          className="py-12 text-center text-sm text-muted-foreground"
+          data-testid="transcripts-message-search-empty"
+        >
+          No messages match “{query}”.
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <p
+            className="text-xs text-muted-foreground"
+            data-testid="transcripts-message-search-count"
+          >
+            {hits.length} {hits.length === 1 ? "session" : "sessions"}
+            {nextCursor ? " in this page" : ""}
+          </p>
+          {hits.map((hit) => (
+            <MessageSearchHitRow key={hit.session.id} hit={hit} query={query} />
+          ))}
+          {nextCursor && (
+            <div className="flex justify-center pt-3">
+              <Button variant="outline" onClick={handleLoadMore}>
+                Load more
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </ScrollArea>
+  );
+}
+
+function MessageSearchHitRow({
+  hit,
+  query,
+}: {
+  hit: TelemetryMessageSearchHit;
+  query: string;
+}) {
+  const { session } = hit;
+  const href = `${sessionHref(session)}?q=${encodeURIComponent(query)}`;
+  const lastEventAt = session.last_event_at
+    ? new Date(session.last_event_at)
+    : null;
+  const repoLabel =
+    session.repo_owner && session.repo_name
+      ? `${session.repo_owner}/${session.repo_name}`
+      : session.cwd || "unattributed";
+
+  return (
+    <Link
+      href={href}
+      className="flex min-h-[44px] items-center gap-3 rounded-lg border p-3 transition-colors hover:bg-accent/50"
+      data-testid="transcripts-message-search-hit"
+    >
+      <div className="min-w-0 flex-1">
+        <div className="mb-1 flex items-center gap-2">
+          <Badge
+            variant="outline"
+            className={cn("text-xs capitalize", toolBadgeClass(session.tool))}
+          >
+            {session.tool}
+          </Badge>
+          <Badge variant="secondary" className="text-[10px]">
+            {hit.event_type === "assistant_message" ? "assistant" : "user"}
+          </Badge>
+          {hit.match_count > 1 ? (
+            <span className="text-[10px] text-muted-foreground">
+              {hit.match_count} matches
+            </span>
+          ) : null}
+          <span className="truncate text-xs text-muted-foreground">{repoLabel}</span>
+        </div>
+        <p className="truncate text-sm">{highlightMatch(hit.snippet, query)}</p>
+        {lastEventAt && (
+          <p className="mt-1 text-[10px] text-muted-foreground" title={lastEventAt.toLocaleString()}>
+            {formatRelative(lastEventAt)}
+          </p>
         )}
-      </ScrollArea>
+      </div>
+      <ArrowRight className="size-4 shrink-0 text-muted-foreground" />
+    </Link>
+  );
+}
+
+function highlightMatch(text: string, query: string): ReactNode {
+  const needle = query.trim();
+  if (!needle) return text;
+  const index = text.toLowerCase().indexOf(needle.toLowerCase());
+  if (index < 0) return text;
+  return (
+    <>
+      {text.slice(0, index)}
+      <mark className="rounded-sm bg-primary/20 text-foreground">
+        {text.slice(index, index + needle.length)}
+      </mark>
+      {text.slice(index + needle.length)}
+    </>
+  );
+}
+
+function ListSkeleton() {
+  return (
+    <div className="space-y-2">
+      {Array.from({ length: 6 }).map((_, i) => (
+        <div key={i} className="rounded-lg border p-3">
+          <div className="mb-2 h-4 w-32 animate-pulse rounded bg-muted" />
+          <div className="h-3 w-64 animate-pulse rounded bg-muted" />
+        </div>
+      ))}
     </div>
   );
 }

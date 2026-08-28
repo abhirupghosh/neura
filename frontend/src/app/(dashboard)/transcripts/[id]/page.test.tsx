@@ -19,6 +19,7 @@ let mockParamsId = "session-1";
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: mockParamsId }),
   usePathname: () => `/transcripts/${mockParamsId}`,
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 vi.mock("next/link", () => ({

@@ -212,6 +212,21 @@ export interface SessionListResponse {
   next_cursor: string | null;
 }
 
+export interface TelemetryMessageSearchHit {
+  session: TelemetrySessionListRow;
+  event_id: string;
+  seq: number;
+  event_type: string;
+  occurred_at: string | null;
+  snippet: string;
+  match_count: number;
+}
+
+export interface SessionMessageSearchResponse {
+  hits: TelemetryMessageSearchHit[];
+  next_cursor: string | null;
+}
+
 export interface EventListResponse {
   events: TelemetryEvent[];
   next_after_seq: number | null;
@@ -354,6 +369,36 @@ export function useTelemetryRepos() {
   return useSWR<TelemetryReposResponse, TelemetryApiError>(path, fetcher, {
     revalidateOnFocus: false,
     refreshInterval: 30000,
+    dedupingInterval: 8000,
+  });
+}
+
+export interface UseTelemetryMessageSearchOptions {
+  cursor?: string;
+  limit?: number;
+}
+
+/**
+ * Substring search over user/assistant message text across the caller's
+ * sessions. Short-circuits (no fetch) until ``q`` has two non-space
+ * characters so a focused empty field does not scan the event log.
+ */
+export function useTelemetryMessageSearch(
+  q: string | null | undefined,
+  opts: UseTelemetryMessageSearchOptions = {},
+) {
+  const { cursor, limit = 30 } = opts;
+  const query = q?.trim() ?? "";
+  const qs = new URLSearchParams();
+  qs.set("q", query);
+  if (cursor) qs.set("cursor", cursor);
+  qs.set("limit", String(limit));
+  const path =
+    query.length >= 2
+      ? `/api/proxy/telemetry/sessions/search?${qs.toString()}`
+      : null;
+  return useSWR<SessionMessageSearchResponse, TelemetryApiError>(path, fetcher, {
+    revalidateOnFocus: false,
     dedupingInterval: 8000,
   });
 }
