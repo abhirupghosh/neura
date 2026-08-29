@@ -1,0 +1,361 @@
+"""Unit tests for workbench artifact + transcript helpers (no Postgres)."""
+
+from __future__ import annotations
+
+import contextlib
+import uuid
+from collections.abc import Iterator
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from neura.server import mcp_auth
+from neura.workbench.workbench_mcp import (
+    _build_mcp,
+    _child_session,
+    _resolve_artifact_project,
+    _transcript_url,
+)
+
+
+@pytest.fixture(autouse=True)
+def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    from neura.config import get_settings
+
+    monkeypatch.setenv("GITHUB_WEBHOOK_SECRET", "test-secret")
+    monkeypatch.setenv("APP_PUBLIC_BASE_URL", "https://neura.abhirupghosh.com")
+    monkeypatch.setenv("PUBLIC_DOCS_BASE_URL", "https://share.neura.abhirupghosh.com")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+def test_tool_names_include_artifact_and_transcript_search() -> None:
+    names = {t.name for t in _build_mcp()._tool_manager.list_tools()}
+    assert {
+        "publish_artifact",
+        "list_artifacts",
+        "get_artifact",
+        "search_transcripts",
+    } <= names
+
+
+def test_transcript_url_uses_agents_path_for_child_sessions() -> None:
+    assert _child_session("spawned_subagent", None) is True
+    assert _child_session("human_root", None) is False
+    assert _child_session("human_root", "parent-ext") is True
+    url = _transcript_url("sess-1", kind="spawned_subagent", parent_external_id=None)
+    assert url.endswith("/transcripts/agents/sess-1")
+    root = _transcript_url("sess-2", kind="human_root", parent_external_id=None)
+    assert root.endswith("/transcripts/sess-2")
+
+
+# ---------------------------------------------------------------------------
+# Fakes for hosted-HTML artifacts (same store as /mcp/docs)
+# ---------------------------------------------------------------------------
+
+
+class _FakeDbPool:
+    pool = object()
+
+    def __init__(self, rows: list[dict] | None = None) -> None:
+        self._rows = rows or []
+        self.calls: list[tuple[str, tuple]] = []
+
+    async def execute(self, query: str, args: tuple = ()) -> list[dict]:
+        self.calls.append((query, args))
+        return self._rows
+
+
+class _FakeStored:
+    def __init__(self, storage_key: str, size_bytes: int) -> None:
+        self.storage_key = storage_key
+        self.size_bytes = size_bytes
+        self.checksum_sha256 = "sha"
+
+
+class _FakeStorage:
+    def __init__(self) -> None:
+        self.uploaded: list[dict[str, Any]] = []
+
+    async def upload(
+        self, *, storage_key: str, data: bytes, content_type: str, public: bool
+    ) -> _FakeStored:
+        self.uploaded.append(
+            {
+                "storage_key": storage_key,
+                "content_type": content_type,
+                "public": public,
+                "n": len(data),
+            }
+        )
+        return _FakeStored(storage_key, len(data))
+
+
+class _FakeMemberRepo:
+    def __init__(self, role: str | None) -> None:
+        self.role = role
+
+    async def get_role(self, project_id: str, user_id: str) -> str | None:
+        return self.role
+
+
+class _FakeDocRepo:
+    def __init__(self) -> None:
+        self.rows: dict[str, dict[str, Any]] = {}
+        self._seq = 0
+
+    async def create(self, **kw: Any) -> dict[str, Any]:
+        self._seq += 1
+        doc_id = str(uuid.uuid4())
+        row = {"id": doc_id, "share_token": f"tok{self._seq}", "metadata": {}, **kw}
+        self.rows[doc_id] = row
+        return dict(row)
+
+    async def get(self, doc_id: str) -> dict[str, Any] | None:
+        row = self.rows.get(doc_id)
+        return dict(row) if row else None
+
+    async def list_for_project(self, project_id: str) -> list[dict[str, Any]]:
+        return [dict(r) for r in self.rows.values() if r["project_id"] == project_id]
+
+    async def list_for_owner(
+        self,
+        owner_user_id: str,
+        *,
+        query: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        needle = (query or "").strip().lower()
+        out = [
+            dict(r)
+            for r in self.rows.values()
+            if r.get("owner_user_id") == owner_user_id
+            and (not needle or needle in str(r.get("name") or "").lower())
+        ]
+        return out[:limit]
+
+
+class _FakeCtx:
+    def __init__(
+        self,
+        *,
+        db_pool: Any,
+        storage: Any,
+        member_repo: Any,
+        events: Any = None,
+    ) -> None:
+        self.db_pool = db_pool
+        self.s3_storage = storage
+        self.project_member_repo = member_repo
+        self.telemetry_event_repo = events
+
+
+class _FakeApp:
+    def __init__(self, ctx: Any) -> None:
+        self.state = type("S", (), {"ctx": ctx})()
+
+
+@contextlib.contextmanager
+def _install_scope(*, auth: dict[str, Any] | None, ctx: Any) -> Iterator[None]:
+    scope: dict[str, Any] = {"app": _FakeApp(ctx)}
+    if auth is not None:
+        scope[mcp_auth.SCOPE_KEY_AUTH] = auth
+    token = mcp_auth.current_scope_var.set(scope)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(ValueError):
+            mcp_auth.current_scope_var.reset(token)
+
+
+def _user_auth(user_id: str = "user-1") -> dict[str, Any]:
+    return {
+        "kind": "user",
+        "client_id": f"user:{user_id}",
+        "user_id": user_id,
+        "email": "a@x.ai",
+    }
+
+
+def _ctx(*, db_rows=None, role="editor", events=None) -> _FakeCtx:
+    return _FakeCtx(
+        db_pool=_FakeDbPool(db_rows),
+        storage=_FakeStorage(),
+        member_repo=_FakeMemberRepo(role),
+        events=events,
+    )
+
+
+def _tool(mcp: Any, name: str) -> Any:
+    for t in mcp._tool_manager.list_tools():
+        if t.name == name:
+            return t.fn
+    raise AssertionError(f"tool not registered: {name}")
+
+
+@pytest.fixture()
+def mcp() -> Any:
+    return _build_mcp()
+
+
+async def test_resolve_artifact_project_uses_explicit_id() -> None:
+    ctx = _ctx()
+    pid = await _resolve_artifact_project(ctx, project_id="proj-x", repo=None, user_id="user-1")
+    assert pid == "proj-x"
+    assert ctx.db_pool.calls == []
+
+
+async def test_resolve_artifact_project_defaults_to_editor_membership() -> None:
+    ctx = _ctx(db_rows=[{"project_id": "default-proj"}])
+    pid = await _resolve_artifact_project(ctx, project_id=None, repo=None, user_id="user-1")
+    assert pid == "default-proj"
+    assert ctx.db_pool.calls
+    assert ctx.db_pool.calls[0][1] == ("user-1",)
+
+
+async def test_resolve_artifact_project_errors_when_user_has_no_project() -> None:
+    ctx = _ctx(db_rows=[])
+    with pytest.raises(mcp_auth.MCPToolError) as exc:
+        await _resolve_artifact_project(ctx, project_id=None, repo=None, user_id="user-1")
+    assert exc.value.code == "not_found"
+
+
+async def test_publish_artifact_hosts_html_and_returns_share_url(mcp: Any) -> None:
+    fake = _FakeDocRepo()
+    ctx = _ctx(role="editor")
+    fn = _tool(mcp, "publish_artifact")
+    html = "<html><body><h1>hello</h1></body></html>"
+    with (
+        _install_scope(auth=_user_auth(), ctx=ctx),
+        patch(
+            "neura.db.repositories.document_repo.DocumentRepository",
+            lambda _pool: fake,
+        ),
+    ):
+        result = await fn(name="Hello", content=html, project_id="p")
+    assert "error" not in result, result
+    assert result["doc_type"] == "html"
+    assert result["name"] == "Hello"
+    assert result["share_url"].startswith("https://neura.abhirupghosh.com/d/")
+    assert ctx.s3_storage.uploaded
+    assert ctx.s3_storage.uploaded[0]["content_type"].startswith("text/html")
+
+
+async def test_publish_artifact_rejects_both_content_forms(mcp: Any) -> None:
+    fn = _tool(mcp, "publish_artifact")
+    with _install_scope(auth=_user_auth(), ctx=_ctx()):
+        result = await fn(
+            name="Hello",
+            content="<p>x</p>",
+            content_base64="PGgxPnk8L2gxPg==",
+            project_id="p",
+        )
+    assert result["error"]["code"] == "invalid_input"
+
+
+async def test_search_transcripts_rejects_short_query(mcp: Any) -> None:
+    fn = _tool(mcp, "search_transcripts")
+    with _install_scope(auth=_user_auth(), ctx=_ctx(events=AsyncMock())):
+        result = await fn(query="x")
+    assert result["error"]["code"] == "invalid_input"
+
+
+async def test_publish_artifact_rejects_empty_name(mcp: Any) -> None:
+    fn = _tool(mcp, "publish_artifact")
+    with _install_scope(auth=_user_auth(), ctx=_ctx()):
+        result = await fn(name="  ", content="<p>x</p>", project_id="p")
+    assert result["error"]["code"] == "invalid_input"
+
+
+async def test_publish_artifact_rejects_non_html_filename(mcp: Any) -> None:
+    fn = _tool(mcp, "publish_artifact")
+    with _install_scope(auth=_user_auth(), ctx=_ctx()):
+        result = await fn(name="logo", content="x", filename="logo.png", project_id="p")
+    assert result["error"]["code"] == "invalid_input"
+
+
+async def test_list_artifacts_returns_owned_docs(mcp: Any) -> None:
+    fake = _FakeDocRepo()
+    await fake.create(
+        project_id="p",
+        owner_user_id="user-1",
+        name="Hello",
+        doc_type="html",
+        visibility="project",
+    )
+    fn = _tool(mcp, "list_artifacts")
+    with (
+        _install_scope(auth=_user_auth(), ctx=_ctx()),
+        patch(
+            "neura.db.repositories.document_repo.DocumentRepository",
+            lambda _pool: fake,
+        ),
+    ):
+        result = await fn()
+    assert result["count"] == 1
+    assert result["items"][0]["name"] == "Hello"
+    assert "share_url" in result["items"][0]
+
+
+def test_bootstrap_ctx_survives_inner_app_overwrite() -> None:
+    """Mounted MCP Starlette apps replace scope['app']; tools must still see ctx."""
+    from neura.server.mcp_auth import SCOPE_KEY_CTX, bootstrap_ctx
+
+    class _Ctx:
+        telemetry_event_repo = object()
+
+    class _Root:
+        state = type("S", (), {"ctx": _Ctx()})()
+
+    class _Inner:
+        state = type("S", (), {})()
+
+    scope: dict[str, Any] = {"app": _Root()}
+    token = mcp_auth.current_scope_var.set(scope)
+    try:
+        assert bootstrap_ctx(scope).telemetry_event_repo is _Ctx.telemetry_event_repo
+        scope[SCOPE_KEY_CTX] = scope["app"].state.ctx
+        scope["app"] = _Inner()
+        assert bootstrap_ctx().telemetry_event_repo is _Ctx.telemetry_event_repo
+    finally:
+        with contextlib.suppress(ValueError):
+            mcp_auth.current_scope_var.reset(token)
+
+
+async def test_search_transcripts_includes_hostname_and_url(mcp: Any) -> None:
+    events = AsyncMock()
+    events.search_messages_for_user.return_value = [
+        {
+            "id": "s1",
+            "tool": "claude",
+            "external_session_id": "ext-1",
+            "started_at": None,
+            "last_event_at": None,
+            "cwd": "/repo",
+            "repo_owner": "abhirupghosh",
+            "repo_name": "neura",
+            "branch": "main",
+            "kind": "human_root",
+            "nick": None,
+            "parent_external_id": None,
+            "first_prompt_preview": "please inspect this",
+            "event_id": "e1",
+            "seq": 3,
+            "event_type": "user_message",
+            "occurred_at": None,
+            "snippet": "please inspect this",
+            "match_count": 2,
+            "hostname": "dev-mbp",
+        }
+    ]
+    fn = _tool(mcp, "search_transcripts")
+    with _install_scope(auth=_user_auth(), ctx=_ctx(events=events)):
+        result = await fn(query="inspect")
+    assert "error" not in result, result
+    assert result["hits"][0]["hostname"] == "dev-mbp"
+    assert result["hits"][0]["url"].endswith("/transcripts/s1")
+    kwargs = events.search_messages_for_user.await_args.kwargs
+    assert kwargs["user_id"] == "user-1"
+    assert kwargs["query"] == "inspect"

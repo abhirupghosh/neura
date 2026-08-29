@@ -1,4 +1,4 @@
-"""Tool-level tests for ``/mcp/agent-workbench`` (19 tools).
+"""Tool-level tests for ``/mcp/agent-workbench`` (23 tools).
 
 Same harness as the legacy agent_workbench / agent_orchestrator tests:
 pull each tool off the MCPServer instance, invoke its ``fn`` against the
@@ -51,7 +51,7 @@ def mcp(patched_pools: Any, _no_fanout: Any) -> Any:
 # ===========================================================================
 
 
-def test_tool_surface_is_19(mcp: Any) -> None:
+def test_tool_surface_is_23(mcp: Any) -> None:
     names = sorted(t.name for t in mcp._tool_manager.list_tools())
     assert names == sorted(
         [
@@ -74,6 +74,10 @@ def test_tool_surface_is_19(mcp: Any) -> None:
             "search_company_knowledge",
             "query_neura_context",
             "get_neura_page",
+            "publish_artifact",
+            "list_artifacts",
+            "get_artifact",
+            "search_transcripts",
         ]
     )
 
@@ -89,6 +93,9 @@ def test_tools_use_spec_annotations(mcp: Any) -> None:
         "query_neura_context",
         "get_neura_page",
         "ask_neura_agent",
+        "list_artifacts",
+        "get_artifact",
+        "search_transcripts",
     }
     for name, tool in tools.items():
         ann = tool.annotations

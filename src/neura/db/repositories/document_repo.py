@@ -142,6 +142,31 @@ class DocumentRepository(BaseRepository):
         )
         return [_decode(row) for row in rows]
 
+    async def list_for_owner(
+        self,
+        owner_user_id: str,
+        *,
+        query: str | None = None,
+        limit: int = 50,
+    ) -> list[dict]:
+        """Hosted HTML/markdown docs owned by one user, newest first."""
+        clauses = ["owner_user_id = %s"]
+        args: list[Any] = [owner_user_id]
+        needle = (query or "").strip()
+        if needle:
+            escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            clauses.append("name ILIKE %s ESCAPE '\\'")
+            args.append(f"%{escaped}%")
+        args.append(max(1, min(limit, 200)))
+        rows = await self._execute(
+            f"SELECT {_COLS} FROM {self.TABLE} "
+            f"WHERE {' AND '.join(clauses)} "
+            "ORDER BY created_at DESC, id DESC "
+            "LIMIT %s",
+            tuple(args),
+        )
+        return [_decode(row) for row in rows]
+
     async def update_meta(
         self,
         doc_id: str,

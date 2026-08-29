@@ -328,6 +328,7 @@ describe("cross-session message search", () => {
             occurred_at: "2026-06-02T12:01:00Z",
             snippet: "please inspect this payload",
             match_count: 2,
+            hostname: "dev-mbp",
           },
         ],
         next_cursor: null,
@@ -342,6 +343,9 @@ describe("cross-session message search", () => {
 
     expect(container.querySelector("[data-testid='transcripts-message-search-hit']")?.textContent).toContain(
       "please inspect this payload",
+    );
+    expect(container.querySelector("[data-testid='transcripts-message-search-hit']")?.textContent).toContain(
+      "dev-mbp",
     );
     expect(container.querySelector("mark")?.textContent).toBe("inspect");
     expect(

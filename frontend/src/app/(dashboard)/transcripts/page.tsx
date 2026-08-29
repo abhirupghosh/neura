@@ -253,6 +253,11 @@ function MessageSearchHitRow({
               {hit.match_count} matches
             </span>
           ) : null}
+          {hit.hostname ? (
+            <span className="truncate font-mono text-[10px] text-muted-foreground">
+              {hit.hostname}
+            </span>
+          ) : null}
           <span className="truncate text-xs text-muted-foreground">{repoLabel}</span>
         </div>
         <p className="truncate text-sm">{highlightMatch(hit.snippet, query)}</p>

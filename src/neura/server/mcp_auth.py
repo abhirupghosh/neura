@@ -173,6 +173,14 @@ Centralised so the middleware, the instrumentation decorator, tests, and
 every register_*_mcp body agree on it.
 """
 
+SCOPE_KEY_CTX = "neura.mcp.bootstrap_ctx"
+"""Bootstrap ``app.state.ctx`` snapshot.
+
+Starlette's inner MCP app overwrites ``scope["app"]`` after this
+middleware authenticates. Tools that need ``db_pool`` / ``s3_storage`` /
+``telemetry_event_repo`` must read this key, not ``scope["app"]``.
+"""
+
 
 current_scope_var: contextvars.ContextVar[Scope | None] = contextvars.ContextVar(
     "neura_mcp_request_scope", default=None
@@ -182,6 +190,25 @@ current_scope_var: contextvars.ContextVar[Scope | None] = contextvars.ContextVar
 def current_scope() -> Scope | None:
     """Return the in-flight ASGI scope, or ``None`` outside a request."""
     return current_scope_var.get()
+
+
+def bootstrap_ctx(scope: Scope | None = None) -> Any | None:
+    """Return the Neura bootstrap context for the in-flight MCP request.
+
+    Prefers the snapshot the auth middleware stashed under
+    :data:`SCOPE_KEY_CTX` (survives the inner MCP app replacing
+    ``scope["app"]``). Falls back to ``scope["app"].state.ctx`` for
+    unit tests that install a fake app on the scope directly.
+    """
+    if scope is None:
+        scope = current_scope()
+    if not isinstance(scope, dict):
+        return None
+    if SCOPE_KEY_CTX in scope:
+        return scope[SCOPE_KEY_CTX]
+    app = scope.get("app")
+    state = getattr(app, "state", None)
+    return getattr(state, "ctx", None) if state is not None else None
 
 
 def scope_key_auth() -> str:
@@ -523,6 +550,13 @@ class BearerAuthASGIMiddleware:
                 path=scope.get("path"),
             )
 
+        if SCOPE_KEY_CTX not in scope:
+            app = scope.get("app")
+            state = getattr(app, "state", None)
+            boot = getattr(state, "ctx", None) if state is not None else None
+            if boot is not None:
+                scope[SCOPE_KEY_CTX] = boot
+
         token_var = current_scope_var.set(scope)
         try:
             await self.app(scope, receive, send)
@@ -681,7 +715,9 @@ __all__ = [
     "ErrorCategory",
     "MCPToolError",
     "SCOPE_KEY_AUTH",
+    "SCOPE_KEY_CTX",
     "authorize_write_or_raise",
+    "bootstrap_ctx",
     "check_bearer_token",
     "classify_bearer",
     "client_id_from_scope",

@@ -2,7 +2,7 @@
 
 Single MCP server at `/mcp/agent-workbench` that consolidates the legacy
 `/mcp/agent-orchestrator`, `/mcp/pr-evidence`, and `/mcp/agent-memory`
-surfaces into one 19-tool API.
+surfaces into one 23-tool API.
 
 ## Quick start
 
@@ -39,7 +39,7 @@ export NEURA_API_TOKEN="$(tr -d '\n' < ~/.config/neura/api-token)"
 # aliases accepted by curl recipes: NEURA_BEARER, NEURA_API_TOKEN_FILE
 ```
 
-## Tools (19)
+## Tools (23)
 
 ### Claim lifecycle
 
@@ -136,6 +136,16 @@ curl -sS -f -X POST "${NEURA_API_ORIGIN:-https://api.neura.abhirupghosh.com}/api
 - `query_neura_context(question)` — hybrid question answering with
   `{answer, citations}`.
 - `get_neura_page(slug)` — fetch one page by slug from search/query.
+
+### Hosted artifacts (Claude Artifact replacement)
+
+- `publish_artifact(name, content, filename?, repo?, project_id?, visibility?)` — host HTML/Markdown on the same store as `/mcp/docs`; returns `share_url`. `repo` / `project_id` optional.
+- `list_artifacts(query?, repo?, project_id?)` — list the caller's artifacts, or a project's.
+- `get_artifact(document_id)` — metadata + `share_url`.
+
+### Transcripts
+
+- `search_transcripts(query, limit=20, cursor?)` — search the caller's coding-session messages across every host. First-prompt preview is all-time; later message bodies are scanned for the last 14 days only when preview hits do not fill the page. Returns snippets, hostname, and a Neura URL.
 
 ## Protocol notes (MCP 2026-07-28, dual-era)
 

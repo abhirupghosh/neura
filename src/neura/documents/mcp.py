@@ -63,7 +63,6 @@ from neura.server.mcp_auth import (
     MCPToolError,
     authorize_write_or_raise,
     check_bearer_token,
-    current_scope,
     instrumented,
     now_iso,
     unauthorized_response,
@@ -98,12 +97,9 @@ def _tool(name: str) -> Any:
 
 
 def _scope_ctx() -> Any | None:
-    scope = current_scope()
-    if not isinstance(scope, dict):
-        return None
-    app = scope.get("app")
-    state = getattr(app, "state", None)
-    return getattr(state, "ctx", None) if state is not None else None
+    from neura.server.mcp_auth import bootstrap_ctx
+
+    return bootstrap_ctx()
 
 
 def _require_db_pool(ctx: Any) -> Any:

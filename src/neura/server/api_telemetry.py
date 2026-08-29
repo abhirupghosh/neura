@@ -279,12 +279,13 @@ class SessionListResponse(BaseModel):
 
 class SessionMessageSearchHit(BaseModel):
     session: SessionSummaryRow
-    event_id: str
+    event_id: str | None = None
     seq: int
     event_type: str
     occurred_at: datetime | None = None
     snippet: str
     match_count: int = 1
+    hostname: str | None = None
 
 
 class SessionMessageSearchResponse(BaseModel):
@@ -795,12 +796,13 @@ def _row_to_session(
 def _row_to_message_search_hit(row: dict[str, Any]) -> SessionMessageSearchHit:
     return SessionMessageSearchHit(
         session=_row_to_session_summary(row),
-        event_id=str(row["event_id"]),
+        event_id=str(row["event_id"]) if row.get("event_id") else None,
         seq=int(row["seq"]),
         event_type=str(row.get("event_type") or "user_message"),
         occurred_at=row.get("occurred_at"),
         snippet=str(row.get("snippet") or ""),
         match_count=int(row.get("match_count") or 1),
+        hostname=row.get("hostname"),
     )
 
 
@@ -1392,6 +1394,11 @@ async def list_sessions(
     "/sessions/search",
     response_model=SessionMessageSearchResponse,
     summary="Search user/assistant message text across the caller's sessions.",
+    description=(
+        "Matches first_prompt_preview first. Later user/assistant message "
+        "bodies from the last 14 days are scanned only when preview hits "
+        "do not fill the page. Tool calls are out of scope."
+    ),
 )
 async def search_session_messages(
     request: Request,
@@ -1414,6 +1421,7 @@ async def search_session_messages(
         query=q,
         before_last_event_at=before_lea,
         before_id=before_id,
+        since=datetime.now(UTC) - timedelta(days=14),
         limit=limit + 1,
     )
     has_more = len(rows) > limit

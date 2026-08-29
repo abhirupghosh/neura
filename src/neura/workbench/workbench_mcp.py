@@ -3,7 +3,7 @@
 Single Streamable-HTTP MCP server mounted at ``/mcp/agent-workbench``
 behind :class:`BearerAuthASGIMiddleware`. Replaces the three legacy
 servers (``/mcp/agent-orchestrator``, ``/mcp/pr-evidence``,
-``/mcp/agent-memory``) with one 19-tool surface backed by the unified
+``/mcp/agent-memory``) with one 23-tool surface backed by the unified
 ``agent_workbench.learning`` + ``agent_workbench.link`` tables added by
 migration ``044_workbench_consolidation``.
 
@@ -30,6 +30,13 @@ transport (``json_response=True``).
 Organizational knowledge (4): ``ask_neura_agent``,
 ``search_company_knowledge``, ``query_neura_context``,
 ``get_neura_page``.
+
+Hosted artifacts (3): ``publish_artifact``, ``list_artifacts``,
+``get_artifact`` — drop-in for Claude Code's hosted-HTML Artifact
+tool. Same store as ``/mcp/docs`` (share.neura.abhirupghosh.com).
+
+Transcripts (1): ``search_transcripts`` — substring search over the
+caller's own coding-session messages across every host.
 
 Auth
 ----
@@ -227,6 +234,67 @@ def _write_ann(
         idempotentHint=idempotent,
         openWorldHint=open_world,
     )
+
+
+def _app_ctx() -> Any | None:
+    from neura.server.mcp_auth import bootstrap_ctx
+
+    return bootstrap_ctx()
+
+
+def _child_session(kind: str | None, parent_external_id: str | None) -> bool:
+    if parent_external_id:
+        return True
+    return kind in {"spawned_subagent", "workflow_run", "workflow_agent"}
+
+
+def _transcript_url(session_id: str, *, kind: str | None, parent_external_id: str | None) -> str:
+    from neura.config import get_settings
+
+    base = (get_settings().APP_PUBLIC_BASE_URL or "https://neura.abhirupghosh.com").rstrip("/")
+    path = (
+        f"/transcripts/agents/{session_id}"
+        if _child_session(kind, parent_external_id)
+        else f"/transcripts/{session_id}"
+    )
+    return f"{base}{path}"
+
+
+async def _resolve_artifact_project(
+    ctx: Any,
+    *,
+    project_id: str | None,
+    repo: str | None,
+    user_id: str,
+) -> str:
+    """Pick the documents-store project for a hosted HTML artifact.
+
+    Claude's Artifact tool takes HTML and returns a URL — no repo. When
+    neither ``repo`` nor ``project_id`` is passed, use the caller's newest
+    editor/owner project. Do not special-case the company slug.
+    """
+    from neura.documents import mcp as docs_mcp
+
+    if project_id or repo:
+        return await docs_mcp._resolve_project_id(ctx, project_id=project_id, repo=repo)
+    pool = docs_mcp._require_db_pool(ctx)
+    rows = await pool.execute(
+        "SELECT p.project_id FROM projects p "
+        "JOIN project_members pm ON pm.project_id = p.project_id "
+        "WHERE pm.user_id = %s AND pm.role IN ('owner', 'editor') "
+        "ORDER BY p.created_at DESC "
+        "LIMIT 1",
+        (user_id,),
+    )
+    if not rows:
+        raise MCPToolError(
+            category="client",
+            code="not_found",
+            message=(
+                "No editable Neura project for this user. Pass repo (owner/name) or project_id."
+            ),
+        )
+    return str(rows[0]["project_id"])
 
 
 def _resolve_agent_id(explicit: str | None, ctx: dict[str, Any]) -> str:
@@ -847,6 +915,29 @@ Write token persistence (0600): `~/.config/neura/api-token`, or
 a transcript. One-shot alternative: `POST /api/evidence` with
 `Authorization: Bearer $(tr -d '\\n' < ~/.config/neura/api-token)`
 (25 MB). Larger files (up to 100 MB) must use the presign curl.
+
+## Hosted artifacts (Claude Artifact replacement)
+
+Publish a self-contained HTML or Markdown page and get a shareable
+Neura URL — the same hosted-document path as `/mcp/docs`. Prefer these
+tools over Claude Code's built-in Artifact when the page should live
+on Neura (share.neura.abhirupghosh.com / `/d/{token}`).
+
+- `publish_artifact(name, content, filename?, repo?, project_id?, visibility?)`
+  Hosted HTML/Markdown on the same store as `/mcp/docs`. `repo` /
+  `project_id` optional — defaults to the caller's newest editor
+  project (not a hardcoded company project). Pass `repo` when the
+  page belongs to a specific codebase. `visibility=public` publishes
+  to share.neura.abhirupghosh.com.
+- `list_artifacts(query?, repo?, project_id?)`
+- `get_artifact(document_id)`
+
+## Transcripts
+
+- `search_transcripts(query)` — find the caller's own past coding
+  sessions (Claude / Codex / Grok, every host). First-prompt preview
+  is all-time; later message bodies (last 14 days) are scanned only
+  when preview hits do not fill the page. Returns snippets + `url`.
 
 Public setup URL:
 https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup
@@ -2180,6 +2271,307 @@ def _build_mcp() -> MCPServer:
     module.complete_evidence_upload = complete_evidence_upload
     module.attach_evidence = attach_evidence
     module.detach_evidence = detach_evidence
+
+    # ------------------------------------------------------------------
+    # Hosted artifacts — Claude Code Artifact drop-in (same store as /mcp/docs)
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="publish_artifact",
+        title="Publish artifact",
+        description=(
+            "Host a self-contained HTML or Markdown page on Neura and return "
+            "its share_url. Same store as /mcp/docs (share.neura.abhirupghosh.com "
+            "/ /d/{token}) — drop-in for Claude Code's hosted-HTML Artifact. "
+            "Pass the page as ``content`` (UTF-8 HTML) or ``content_base64``, "
+            "plus ``name``. ``filename`` defaults to artifact.html "
+            "(.html / .md). ``repo`` / ``project_id`` are optional; omitted, "
+            "the caller's newest editor project is used. visibility "
+            "'project' (default, members only) or 'public' "
+            "(share.neura.abhirupghosh.com). Requires a per-user bearer."
+        ),
+        annotations=_write_ann(title="Publish artifact", open_world=True),
+    )
+    @_tool("publish_artifact")
+    async def publish_artifact(
+        name: str,
+        content: str | None = None,
+        content_base64: str | None = None,
+        filename: str = "artifact.html",
+        repo: str | None = None,
+        project_id: str | None = None,
+        visibility: str = "project",
+    ) -> dict[str, Any]:
+        import base64
+        import binascii
+
+        from neura.config import get_settings
+        from neura.db.repositories.document_repo import DocumentRepository
+        from neura.documents import mcp as docs_mcp
+        from neura.documents.service import CONTENT_TYPE, infer_doc_type, make_storage_key
+
+        ctx_auth = authorize_write_or_raise()
+        user_id = str(ctx_auth["user_id"])
+        ctx = _app_ctx()
+        name = (name or "").strip()
+        filename = (filename or "").strip() or "artifact.html"
+        if not name or len(name) > 500:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="name must be 1–500 characters.",
+            )
+        if len(filename) > 300:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="filename must be at most 300 characters.",
+            )
+        target_project = await _resolve_artifact_project(
+            ctx, project_id=project_id, repo=repo, user_id=user_id
+        )
+        await docs_mcp._require_project_role(ctx, target_project, user_id, "editor")
+
+        doc_type = infer_doc_type(filename, None)
+        if doc_type is None:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="filename must end in .html or .md.",
+            )
+        if visibility not in ("project", "public"):
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="visibility must be 'project' or 'public'.",
+            )
+        if content_base64 and content:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="Pass content or content_base64, not both.",
+            )
+        if content_base64:
+            try:
+                data = base64.b64decode(content_base64, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise MCPToolError(
+                    category="client",
+                    code="invalid_base64",
+                    message="content_base64 is not valid base64.",
+                ) from exc
+        elif content:
+            data = content.encode("utf-8")
+        else:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="Pass content (UTF-8 HTML/Markdown) or content_base64.",
+            )
+        if not data:
+            raise MCPToolError(
+                category="client", code="invalid_input", message="Artifact is empty."
+            )
+        max_bytes = get_settings().DOCUMENTS_MAX_BYTES
+        if len(data) > max_bytes:
+            raise MCPToolError(
+                category="client",
+                code="payload_too_large",
+                message=f"Artifact {len(data)} bytes exceeds the {max_bytes}-byte cap.",
+            )
+        storage = docs_mcp._require_storage(ctx)
+        storage_key = make_storage_key(target_project, filename)
+        canonical_type = CONTENT_TYPE[doc_type]
+        stored = await storage.upload(
+            storage_key=storage_key,
+            data=data,
+            content_type=canonical_type,
+            public=False,
+        )
+        repo_obj = DocumentRepository(docs_mcp._require_db_pool(ctx))
+        row = await repo_obj.create(
+            project_id=target_project,
+            owner_user_id=user_id,
+            name=name,
+            doc_type=doc_type,
+            storage_key=stored.storage_key,
+            content_type=canonical_type,
+            size_bytes=stored.size_bytes,
+            checksum_sha256=stored.checksum_sha256,
+            repo_full_name=repo,
+            visibility=visibility,  # type: ignore[arg-type]
+        )
+        return docs_mcp._doc_dump(ctx, row)
+
+    @mcp.tool(
+        name="list_artifacts",
+        title="List artifacts",
+        description=(
+            "List hosted HTML/Markdown artifacts. With ``repo`` or "
+            "``project_id``, lists that project's docs (viewer). Otherwise "
+            "lists artifacts the caller owns. Optional ``query`` substring "
+            "filters by name. Returns share_url on each row."
+        ),
+        annotations=_read_ann(title="List artifacts"),
+    )
+    @_tool("list_artifacts")
+    async def list_artifacts(
+        query: str | None = None,
+        repo: str | None = None,
+        project_id: str | None = None,
+        limit: LimitInt = 50,
+    ) -> dict[str, Any]:
+        from neura.db.repositories.document_repo import DocumentRepository
+        from neura.documents import mcp as docs_mcp
+
+        ctx_auth = authorize_write_or_raise()
+        user_id = str(ctx_auth["user_id"])
+        ctx = _app_ctx()
+        repo_obj = DocumentRepository(docs_mcp._require_db_pool(ctx))
+        if repo or project_id:
+            target_project = await docs_mcp._resolve_project_id(
+                ctx, project_id=project_id, repo=repo
+            )
+            await docs_mcp._require_project_role(ctx, target_project, user_id, "viewer")
+            rows = await repo_obj.list_for_project(target_project)
+            needle = (query or "").strip().lower()
+            if needle:
+                rows = [r for r in rows if needle in str(r.get("name") or "").lower()]
+        else:
+            rows = await repo_obj.list_for_owner(user_id, query=query, limit=limit)
+        return {
+            "items": [docs_mcp._doc_dump(ctx, r) for r in rows[: max(1, min(limit, 200))]],
+            "count": min(len(rows), max(1, min(limit, 200))),
+        }
+
+    @mcp.tool(
+        name="get_artifact",
+        title="Get artifact",
+        description=(
+            "Fetch one hosted artifact's metadata and share_url by document id. "
+            "Requires viewer rights on its project."
+        ),
+        annotations=_read_ann(title="Get artifact"),
+    )
+    @_tool("get_artifact")
+    async def get_artifact(document_id: str) -> dict[str, Any]:
+        from neura.db.repositories.document_repo import DocumentRepository
+        from neura.documents import mcp as docs_mcp
+
+        ctx_auth = authorize_write_or_raise()
+        user_id = str(ctx_auth["user_id"])
+        ctx = _app_ctx()
+        document_id = docs_mcp._normalize_doc_id(document_id)
+        repo_obj = DocumentRepository(docs_mcp._require_db_pool(ctx))
+        row = await repo_obj.get(document_id)
+        if row is None:
+            raise MCPToolError(
+                category="client",
+                code="not_found",
+                message=f"No artifact with id={document_id}.",
+            )
+        await docs_mcp._require_project_role(ctx, str(row["project_id"]), user_id, "viewer")
+        return docs_mcp._doc_dump(ctx, row)
+
+    # ------------------------------------------------------------------
+    # Transcript search — caller's own sessions, every host
+    # ------------------------------------------------------------------
+
+    @mcp.tool(
+        name="search_transcripts",
+        title="Search transcripts",
+        description=(
+            "Search the calling user's coding-session transcripts across every "
+            "host (Claude Code, Codex, Grok). Case-insensitive substring in "
+            "user/assistant messages only — not tool calls. First matches "
+            "session first-prompt previews; later message bodies in the last "
+            "14 days are scanned only if preview hits do not fill the page. "
+            "Returns one hit per session with snippet, hostname, repo, and a "
+            "Neura URL. Requires a per-user bearer."
+        ),
+        annotations=_read_ann(title="Search transcripts"),
+    )
+    @_tool("search_transcripts")
+    async def search_transcripts(
+        query: str,
+        limit: SmallLimitInt = 20,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        from fastapi import HTTPException
+
+        from neura.server.api_telemetry import _decode_cursor, _row_to_message_search_hit
+
+        ctx_auth = authorize_write_or_raise()
+        user_id = str(ctx_auth["user_id"])
+        needle = (query or "").strip()
+        if len(needle) < 2:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="query must be at least 2 characters.",
+            )
+        if len(needle) > 200:
+            raise MCPToolError(
+                category="client",
+                code="invalid_input",
+                message="query must be at most 200 characters.",
+            )
+        ctx = _app_ctx()
+        events_repo = getattr(ctx, "telemetry_event_repo", None) if ctx is not None else None
+        if events_repo is None:
+            raise MCPToolError(
+                category="external",
+                code="telemetry_unavailable",
+                message="Telemetry is not configured on this deployment.",
+                retry_after_s=5,
+            )
+        before_lea = None
+        before_id = None
+        if cursor:
+            try:
+                before_lea, before_id = _decode_cursor(cursor)
+            except HTTPException as exc:
+                raise MCPToolError(
+                    category="client",
+                    code="invalid_input",
+                    message=f"Invalid cursor: {exc.detail}",
+                ) from exc
+        cap = max(1, min(limit, 50))
+        rows = await events_repo.search_messages_for_user(
+            user_id=user_id,
+            query=needle,
+            before_last_event_at=before_lea,
+            before_id=before_id,
+            since=datetime.now(UTC) - timedelta(days=14),
+            limit=cap + 1,
+        )
+        has_more = len(rows) > cap
+        page = rows[:cap]
+        next_cursor = None
+        if has_more and page:
+            from neura.server.api_telemetry import _encode_cursor
+
+            last = page[-1]
+            next_cursor = _encode_cursor(
+                last_event_at=last.get("last_event_at"),
+                row_id=str(last["id"]),
+            )
+        hits = []
+        for row in page:
+            hit = _row_to_message_search_hit(row).model_dump(mode="json")
+            session = hit["session"]
+            hits.append(
+                {
+                    **hit,
+                    "hostname": row.get("hostname"),
+                    "url": _transcript_url(
+                        session["id"],
+                        kind=session.get("kind"),
+                        parent_external_id=session.get("parent_external_id"),
+                    ),
+                }
+            )
+        return {"hits": hits, "next_cursor": next_cursor, "query": needle}
 
     return mcp
 
