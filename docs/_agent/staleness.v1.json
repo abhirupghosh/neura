@@ -3412,7 +3412,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "a4d3a47f3454f99b441b5d46e35a5134c578d423b02de57306456714f883e5cc",
+      "content_hash": "c0312d881bf1a0c7b80b4fe7266074bfc113e30a9b9d23d4703e258e92de0fe9",
       "doc_id": "runbooks.smoke-mcp-tools",
       "embedding_coverage": {
         "expected_chunks": 1,
