@@ -266,6 +266,18 @@ def _is_database_configured(settings: Any) -> bool:
     )
 
 
+async def process_gitnexus_nightly(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Nightly GitNexus analyze for GitHub App repos.
+
+    No-ops unless ``GITNEXUS_NIGHTLY_ENABLED``. Clone/analyze wiring lands
+    with the worker volume; this entry exists so the cron is registered.
+    """
+    settings = get_settings()
+    if not settings.GITNEXUS_NIGHTLY_ENABLED:
+        return {"status": "disabled"}
+    return {"status": "disabled", "reason": "indexer_not_wired"}
+
+
 class WorkerSettings:
     """arq worker configuration.
 
@@ -284,6 +296,7 @@ class WorkerSettings:
         process_evidence_transcode,
         process_evidence_github_comment,
         sweep_failed_github_comments,
+        process_gitnexus_nightly,
     ]
     # Nightly telemetry rollups (NEURA-651). Two arq cron entries fire on
     # UTC daily schedules — 04:00 for parallelism, 04:30 for
@@ -326,6 +339,13 @@ class WorkerSettings:
         cron(
             sweep_failed_github_comments,
             minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55},
+            run_at_startup=False,
+            keep_result=300,
+        ),
+        cron(
+            process_gitnexus_nightly,
+            hour={5},
+            minute={0},
             run_at_startup=False,
             keep_result=300,
         ),

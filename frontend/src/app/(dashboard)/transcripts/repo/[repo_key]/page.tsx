@@ -104,15 +104,27 @@ export default function RepoTranscriptsPage() {
             : "Telemetry sessions for this repo, newest first."}
         </p>
         {!isUnattributed ? (
-          <Button asChild variant="outline" size="sm" className="mt-3 h-8 gap-1.5">
-            <Link
-              href={`/transcripts/repo/${encodeURIComponent(repoKey)}/graph`}
-              data-testid="open-repo-graph"
-            >
-              <Boxes className="size-3.5" />
-              Graph
-            </Link>
-          </Button>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {isCanonical && canonicalName ? (
+              <Button asChild variant="outline" size="sm" className="h-8 gap-1.5">
+                <Link
+                  href={`/repos/${canonicalName.split("/").map(encodeURIComponent).join("/")}`}
+                  data-testid="open-repo-hub"
+                >
+                  Repository view
+                </Link>
+              </Button>
+            ) : null}
+            <Button asChild variant="outline" size="sm" className="h-8 gap-1.5">
+              <Link
+                href={`/transcripts/repo/${encodeURIComponent(repoKey)}/graph`}
+                data-testid="open-repo-graph"
+              >
+                <Boxes className="size-3.5" />
+                Session space
+              </Link>
+            </Button>
+          </div>
         ) : null}
       </div>
       <SessionsList

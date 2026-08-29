@@ -1,0 +1,249 @@
+"use client";
+
+/**
+ * Per-repo hub: coding transcripts, GitNexus graph (nightly snapshot),
+ * and PRs for one owner/name.
+ */
+
+import { Suspense, useMemo } from "react";
+import Link from "next/link";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { Boxes, ExternalLink, GitPullRequest, MessageSquareText } from "lucide-react";
+import useSWR from "swr";
+
+import { Badge } from "@/components/ui/badge";
+import { getRepoHub, listAllPRs } from "@/lib/api/github";
+import { useTelemetryRepos } from "@/lib/api/telemetry";
+import { cn } from "@/lib/utils";
+import { RepoPRList } from "@/components/github/repo-pr-list";
+import { SessionsList } from "../../../transcripts/_components/sessions-list";
+import type { GitnexusSnapshot, RepoHub } from "@/lib/types";
+
+type HubTab = "transcripts" | "graph" | "prs";
+
+const TABS: { id: HubTab; label: string; icon: typeof MessageSquareText }[] = [
+  { id: "transcripts", label: "Transcripts", icon: MessageSquareText },
+  { id: "graph", label: "Graph", icon: Boxes },
+  { id: "prs", label: "PRs", icon: GitPullRequest },
+];
+
+function parseTab(raw: string | null): HubTab {
+  if (raw === "graph" || raw === "prs" || raw === "transcripts") return raw;
+  return "transcripts";
+}
+
+export default function RepoHubPage() {
+  return (
+    <Suspense fallback={<div className="h-24 animate-pulse rounded-md bg-muted/40" />}>
+      <RepoHubPageInner />
+    </Suspense>
+  );
+}
+
+function RepoHubPageInner() {
+  const params = useParams<{ owner: string; name: string }>();
+  const owner = decodeURIComponent(params?.owner ?? "");
+  const name = decodeURIComponent(params?.name ?? "");
+  const fullName = `${owner}/${name}`;
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const tab = parseTab(searchParams.get("tab"));
+
+  const { data: hub, error: hubError, isLoading } = useSWR<RepoHub>(
+    owner && name ? ["repo-hub", fullName] : null,
+    () => getRepoHub(owner, name),
+  );
+  const { data: telemetryRepos } = useTelemetryRepos();
+  const telemetry = telemetryRepos?.repos.find(
+    (row) => row.repo_full_name === fullName || row.repo_key === fullName,
+  );
+
+  const setTab = (next: HubTab) => {
+    const paramsNext = new URLSearchParams(searchParams.toString());
+    if (next === "transcripts") paramsNext.delete("tab");
+    else paramsNext.set("tab", next);
+    const qs = paramsNext.toString();
+    router.replace(qs ? `/repos/${owner}/${name}?${qs}` : `/repos/${owner}/${name}`, {
+      scroll: false,
+    });
+  };
+
+  const htmlUrl = hub?.repo.html_url || `https://github.com/${fullName}`;
+
+  return (
+    <div className="flex h-full flex-col gap-4">
+      <div>
+        <nav className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Link href="/repos" className="hover:text-foreground hover:underline underline-offset-4">
+            Repositories
+          </Link>
+          <span aria-hidden>›</span>
+          <span className="truncate text-foreground">{fullName}</span>
+        </nav>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="truncate text-xl font-semibold">{name || fullName}</h1>
+          <a
+            href={htmlUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`Open ${fullName} on GitHub`}
+            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <ExternalLink className="size-4" aria-hidden />
+          </a>
+        </div>
+        <p className="text-sm text-muted-foreground">
+          {hub?.repo.description || "Coding sessions, GitNexus graph, and PRs for this repository."}
+        </p>
+        <div className="mt-2 flex flex-wrap gap-2 text-xs text-muted-foreground">
+          {telemetry ? (
+            <span>
+              {telemetry.session_count}{" "}
+              {telemetry.session_count === 1 ? "session" : "sessions"}
+            </span>
+          ) : null}
+          {hub?.repo.open_pr_count != null ? (
+            <span>{hub.repo.open_pr_count} open PRs</span>
+          ) : null}
+          {hub?.gitnexus ? (
+            <span>
+              GitNexus {hub.gitnexus.stats.communities ?? hub.gitnexus.clusters.length} clusters
+            </span>
+          ) : (
+            <span>GitNexus index pending</span>
+          )}
+        </div>
+      </div>
+
+      {hubError ? (
+        <div className="rounded-md border px-3 py-2 text-sm text-muted-foreground">
+          Could not load this repository from the GitHub App list. Transcripts below still
+          filter by {fullName}.
+        </div>
+      ) : isLoading ? (
+        <div className="h-8 animate-pulse rounded-md bg-muted/40" />
+      ) : null}
+
+      <div className="flex items-center gap-1 border-b text-sm" role="tablist" aria-label="Repository sections">
+        {TABS.map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              data-testid={`repo-hub-tab-${item.id}`}
+              onClick={() => setTab(item.id)}
+              className={cn(
+                "relative inline-flex h-10 items-center gap-1.5 px-4 font-medium",
+                active ? "text-foreground" : "text-muted-foreground hover:text-foreground/80",
+              )}
+            >
+              <Icon className="size-3.5" aria-hidden />
+              {item.label}
+              <span
+                aria-hidden
+                className="absolute -bottom-px left-3 right-3 h-0.5 rounded-full bg-foreground"
+                style={{ opacity: active ? 1 : 0 }}
+              />
+            </button>
+          );
+        })}
+      </div>
+
+      {tab === "transcripts" ? (
+        <SessionsList
+          repoKey={fullName}
+          emptyHeading="No coding sessions on this repo yet"
+          emptyBody={
+            <p>
+              Sessions the telemetry daemon tags with {fullName} will show up here, from every
+              host.
+            </p>
+          }
+        />
+      ) : null}
+      {tab === "graph" ? <GitnexusPanel snapshot={hub?.gitnexus ?? null} repo={fullName} /> : null}
+      {tab === "prs" ? <RepoPrsPanel repo={fullName} /> : null}
+    </div>
+  );
+}
+
+function GitnexusPanel({
+  snapshot,
+  repo,
+}: {
+  snapshot: GitnexusSnapshot | null;
+  repo: string;
+}) {
+  if (!snapshot) {
+    return (
+      <div
+        className="rounded-lg border border-dashed px-4 py-12 text-center"
+        data-testid="repo-hub-gitnexus-empty"
+      >
+        <p className="text-sm font-medium">No GitNexus index yet</p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Neura indexes each GitHub App repo overnight. {repo} will show clusters and
+          execution flows here after the first successful run.
+        </p>
+      </div>
+    );
+  }
+
+  const clusters = snapshot.clusters.slice(0, 80);
+  return (
+    <div className="space-y-4" data-testid="repo-hub-gitnexus">
+      <p className="text-xs text-muted-foreground">
+        Indexed {new Date(snapshot.indexed_at).toLocaleString()}
+        {snapshot.last_commit ? ` · ${snapshot.last_commit.slice(0, 7)}` : ""}
+        {typeof snapshot.stats.nodes === "number" ? ` · ${snapshot.stats.nodes} symbols` : ""}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {clusters.map((cluster) => (
+          <Badge
+            key={String(cluster.name ?? cluster.id ?? JSON.stringify(cluster))}
+            variant="outline"
+            className="max-w-full truncate font-normal"
+          >
+            {String(cluster.name ?? "cluster")}
+            {cluster.size != null ? ` · ${cluster.size}` : ""}
+          </Badge>
+        ))}
+      </div>
+      {snapshot.processes.length > 0 ? (
+        <div>
+          <h2 className="mb-2 text-sm font-medium">Processes</h2>
+          <ul className="space-y-1 text-sm text-muted-foreground">
+            {snapshot.processes.slice(0, 40).map((proc) => (
+              <li key={String(proc.name)}>{String(proc.name)}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function RepoPrsPanel({ repo }: { repo: string }) {
+  const { data, error, isLoading, mutate } = useSWR(["repo-hub-prs", repo], () =>
+    listAllPRs({ repo, state: "open", view: "summary", limit: 20 }),
+  );
+  const prs = useMemo(() => data?.prs ?? [], [data]);
+  return (
+    <RepoPRList
+      prs={prs}
+      loading={isLoading}
+      loadingMore={false}
+      hasMore={Boolean(data?.next_cursor)}
+      onLoadMore={() => undefined}
+      error={error instanceof Error ? error.message : null}
+      onRetry={() => {
+        void mutate();
+      }}
+      emptyLabel={`No open PRs in ${repo}`}
+    />
+  );
+}

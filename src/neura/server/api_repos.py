@@ -21,6 +21,7 @@ Powers the cross-project "Repositories" tab in the frontend.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any
 
@@ -48,6 +49,8 @@ from neura.server.api_github import (
 )
 
 logger = structlog.get_logger(__name__)
+
+_REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 
 repos_router = APIRouter(
@@ -80,6 +83,24 @@ class RepoSummary(BaseModel):
     linked_project_ids: list[str] = []
     html_url: str | None = None
     description: str | None = None
+
+
+class GitnexusSnapshotResponse(BaseModel):
+    """Nightly GitNexus summary for one repo (clusters + processes, not the raw graph)."""
+
+    repo_full_name: str
+    indexed_at: datetime
+    last_commit: str | None = None
+    stats: dict[str, Any] = {}
+    clusters: list[dict[str, Any]] = []
+    processes: list[dict[str, Any]] = []
+
+
+class RepoHubResponse(BaseModel):
+    """Per-repo home: GitHub rollup plus GitNexus snapshot freshness."""
+
+    repo: RepoSummary
+    gitnexus: GitnexusSnapshotResponse | None = None
 
 
 class RepoListResponse(BaseModel):
@@ -206,6 +227,30 @@ def _negate_iso(iso: str) -> str:
     return "".join(chr(0x7E - ord(c)) for c in iso)
 
 
+def _validate_repo_slug(part: str, *, label: str) -> str:
+    if not _REPO_SLUG_RE.match(part):
+        raise HTTPException(404, f"Unknown {label}")
+    return part
+
+
+def _repo_full_name(owner: str, name: str) -> str:
+    return f"{_validate_repo_slug(owner, label='owner')}/{_validate_repo_slug(name, label='repo')}"
+
+
+def _snapshot_to_response(row: dict[str, Any]) -> GitnexusSnapshotResponse:
+    indexed = row.get("indexed_at")
+    return GitnexusSnapshotResponse(
+        repo_full_name=str(row.get("repo_full_name") or ""),
+        indexed_at=indexed
+        if isinstance(indexed, datetime)
+        else datetime.fromisoformat(str(indexed)),
+        last_commit=row.get("last_commit"),
+        stats=row.get("stats") if isinstance(row.get("stats"), dict) else {},
+        clusters=row.get("clusters") if isinstance(row.get("clusters"), list) else [],
+        processes=row.get("processes") if isinstance(row.get("processes"), list) else [],
+    )
+
+
 async def _maybe_get_redis(ctx: Any) -> Any | None:
     """Return a Redis client from the app context, or build one from settings.
 
@@ -257,6 +302,11 @@ async def list_repos(request: Request) -> RepoListResponse:
     "no App, no repos to show" so a fresh deploy without an App still
     serves the page.
     """
+    merged = await _load_merged_repos(request)
+    return RepoListResponse(repos=merged)
+
+
+async def _load_merged_repos(request: Request) -> list[RepoSummary]:
     ctx = _ctx(request)
     pr_repo = getattr(ctx, "github_pr_repo", None)
     if pr_repo is None:
@@ -276,8 +326,7 @@ async def list_repos(request: Request) -> RepoListResponse:
         app_repos = []
 
     rollups = await pr_repo.list_repos_summary()
-    merged = _merge_app_repos_with_rollups(app_repos, rollups)
-    return RepoListResponse(repos=merged)
+    return _merge_app_repos_with_rollups(app_repos, rollups)
 
 
 @repos_router.get("/prs", response_model=RepoPRListResponse | RepoPRSummaryListResponse)
@@ -328,3 +377,33 @@ async def list_repo_prs(
             next_cursor=next_cursor,
         )
     return RepoPRListResponse(prs=[_pr_row_to_response(r) for r in page], next_cursor=next_cursor)
+
+
+@repos_router.get("/{owner}/{name}", response_model=RepoHubResponse)
+async def get_repo_hub(owner: str, name: str, request: Request) -> RepoHubResponse:
+    """One repository view: GitHub rollup plus GitNexus snapshot if indexed."""
+    full_name = _repo_full_name(owner, name)
+    merged = await _load_merged_repos(request)
+    repo = next((row for row in merged if row.repo_full_name == full_name), None)
+    if repo is None:
+        raise HTTPException(404, "Repository not found")
+    snapshot = None
+    snap_repo = getattr(_ctx(request), "gitnexus_snapshot_repo", None)
+    if snap_repo is not None:
+        row = await snap_repo.get(full_name)
+        if row is not None:
+            snapshot = _snapshot_to_response(row)
+    return RepoHubResponse(repo=repo, gitnexus=snapshot)
+
+
+@repos_router.get("/{owner}/{name}/gitnexus", response_model=GitnexusSnapshotResponse)
+async def get_repo_gitnexus(owner: str, name: str, request: Request) -> GitnexusSnapshotResponse:
+    """Nightly GitNexus cluster/process snapshot for a repo."""
+    full_name = _repo_full_name(owner, name)
+    snap_repo = getattr(_ctx(request), "gitnexus_snapshot_repo", None)
+    if snap_repo is None:
+        raise HTTPException(503, "GitNexus snapshots are not available")
+    row = await snap_repo.get(full_name)
+    if row is None:
+        raise HTTPException(404, "No GitNexus snapshot yet")
+    return _snapshot_to_response(row)

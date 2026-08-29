@@ -594,10 +594,26 @@ export interface RepoSummary {
   total_pr_count: number;
   last_activity_at: string | null;
   linked_project_ids: string[];
+  html_url?: string | null;
+  description?: string | null;
 }
 
 export interface RepoListResponse {
   repos: RepoSummary[];
+}
+
+export interface GitnexusSnapshot {
+  repo_full_name: string;
+  indexed_at: string;
+  last_commit: string | null;
+  stats: Record<string, unknown>;
+  clusters: Array<Record<string, unknown> & { name?: string; size?: number; id?: string }>;
+  processes: Array<Record<string, unknown> & { name?: string }>;
+}
+
+export interface RepoHub {
+  repo: RepoSummary;
+  gitnexus: GitnexusSnapshot | null;
 }
 
 export interface GitHubAppInstallation {

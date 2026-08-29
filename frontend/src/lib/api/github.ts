@@ -30,6 +30,7 @@ import type {
   GitHubPRState,
   RepoSummary,
   RepoListResponse,
+  RepoHub,
 } from "@/lib/types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
@@ -220,6 +221,12 @@ export async function getIssueComments(
 export async function listRepos(): Promise<RepoSummary[]> {
   const res = await ghFetch<RepoListResponse>(`/api/repos`);
   return res.repos;
+}
+
+export async function getRepoHub(owner: string, name: string): Promise<RepoHub> {
+  return ghFetch<RepoHub>(
+    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`,
+  );
 }
 
 export interface ListAllPRsOptions {

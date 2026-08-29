@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     NEURA_SCHEDULE_RECONCILIATION_ENABLED: bool = False
     NEURA_SCHEDULE_ADOPTION_ENABLED: bool = False
     NEURA_SCHEDULE_HANDOFF_ENABLED: bool = False
+    GITNEXUS_NIGHTLY_ENABLED: bool = False
+    GITNEXUS_INDEX_ROOT: str = "/var/lib/neura/gitnexus"
     NEURA_MEMORY_QUERY_ENABLED: bool = True
     NEURA_MEMORY_CREDENTIALS_ENABLED: bool = False
     NEURA_MEMORY_CREDENTIAL_ENCRYPTION_KEY: str = ""
