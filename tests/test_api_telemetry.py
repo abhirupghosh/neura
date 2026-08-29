@@ -882,6 +882,7 @@ class TestSearchSessionMessages:
                 "occurred_at": t0,
                 "snippet": "please inspect this",
                 "match_count": 2,
+                "hostname": "dev-mbp",
             }
         ]
         client = _client(events=events)
@@ -895,6 +896,7 @@ class TestSearchSessionMessages:
         hit = body["hits"][0]
         assert hit["session"]["id"] == "s1"
         assert hit["snippet"] == "please inspect this"
+        assert hit["hostname"] == "dev-mbp"
         assert hit["match_count"] == 2
         assert hit["event_type"] == "user_message"
         assert r.headers["x-neura-projection-mode"] == "sessions:message_search"

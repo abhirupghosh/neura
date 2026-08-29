@@ -97,6 +97,10 @@ def test_workbench_registers_four_knowledge_tools() -> None:
         "search_company_knowledge",
         "query_neura_context",
         "get_neura_page",
+        "publish_artifact",
+        "list_artifacts",
+        "get_artifact",
+        "search_transcripts",
     }
 
 
@@ -111,6 +115,9 @@ def test_tools_use_spec_annotations_not_capability_bags() -> None:
         "query_neura_context",
         "get_neura_page",
         "ask_neura_agent",
+        "list_artifacts",
+        "get_artifact",
+        "search_transcripts",
     }
     for tool in mcp._tool_manager.list_tools():
         ann = tool.annotations

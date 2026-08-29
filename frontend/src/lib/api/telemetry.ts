@@ -214,12 +214,13 @@ export interface SessionListResponse {
 
 export interface TelemetryMessageSearchHit {
   session: TelemetrySessionListRow;
-  event_id: string;
+  event_id: string | null;
   seq: number;
   event_type: string;
   occurred_at: string | null;
   snippet: string;
   match_count: number;
+  hostname?: string | null;
 }
 
 export interface SessionMessageSearchResponse {

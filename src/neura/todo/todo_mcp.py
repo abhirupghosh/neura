@@ -78,7 +78,6 @@ from neura.server.mcp_auth import (
     MCPToolError,
     authorize_write_or_raise,
     check_bearer_token,
-    current_scope,
     instrumented,
     now_iso,
     unauthorized_response,
@@ -166,12 +165,9 @@ def _scope_main_db_pool() -> Any | None:
     test that mounts the MCP server on a bare FastAPI app, or a
     deployment that failed to connect the pool).
     """
-    scope = current_scope()
-    if not isinstance(scope, dict):
-        return None
-    app = scope.get("app")
-    state = getattr(app, "state", None)
-    ctx = getattr(state, "ctx", None) if state is not None else None
+    from neura.server.mcp_auth import bootstrap_ctx
+
+    ctx = bootstrap_ctx()
     return getattr(ctx, "db_pool", None) if ctx is not None else None
 
 

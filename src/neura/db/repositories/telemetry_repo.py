@@ -30,7 +30,7 @@ import contextlib
 import json
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import structlog
@@ -2282,6 +2282,7 @@ class TelemetryEventRepository(BaseRepository):
         query: str,
         before_last_event_at: datetime | None = None,
         before_id: str | None = None,
+        since: datetime | None = None,
         limit: int = 50,
     ) -> list[dict]:
         """Find sessions whose user/assistant messages contain ``query``.
@@ -2290,55 +2291,110 @@ class TelemetryEventRepository(BaseRepository):
         ``seq``), newest session activity first. Tool calls and system
         prompts are out of scope — only ``user_message`` /
         ``assistant_message`` text bodies are searched.
+
+        Fast path: ``telemetry_sessions.first_prompt_preview ILIKE``.
+        Event-body scan runs only when ``since`` is set AND the preview
+        path returned fewer than ``limit`` rows, so a common substring
+        that already fills the page will not search later messages.
         """
         needle = query.strip()
         if len(needle) < 2:
             return []
 
-        type_placeholders = ", ".join(["%s"] * len(_MESSAGE_EVENT_TYPES))
-        clauses = [
+        pattern = _ilike_contains_pattern(needle)
+        preview_clauses = [
             "s.user_id = %s",
             "s.external_session_id NOT LIKE %s",
-            f"e.type IN ({type_placeholders})",
-            "msg.message_text ILIKE %s ESCAPE '\\'",
+            "s.first_prompt_preview ILIKE %s ESCAPE '\\'",
         ]
-        args: list[Any] = [
-            user_id,
-            "memory:%",
-            *_MESSAGE_EVENT_TYPES,
-            _ilike_contains_pattern(needle),
-        ]
-        inner = (
-            "SELECT DISTINCT ON (s.id) "
-            "s.id, s.tool, s.external_session_id, s.started_at, "
+        preview_args: list[Any] = [user_id, "memory:%", pattern]
+        if before_last_event_at is not None and before_id is not None:
+            preview_clauses.append("(s.last_event_at, s.id) < (%s, %s)")
+            preview_args.extend([before_last_event_at, before_id])
+        preview_args.append(limit)
+        preview_rows = await self._execute(
+            "SELECT s.id, s.tool, s.external_session_id, s.started_at, "
             "s.last_event_at, s.cwd, s.repo_owner, s.repo_name, s.branch, "
             "s.kind, s.nick, s.parent_external_id, s.first_prompt_preview, "
-            "e.id AS event_id, e.seq, e.type AS event_type, e.occurred_at, "
-            "msg.message_text, "
-            "COUNT(*) OVER (PARTITION BY s.id) AS match_count "
-            "FROM telemetry_events e "
-            "JOIN telemetry_sessions s ON s.id = e.session_id "
-            f"{_MESSAGE_TEXT_LATERAL} "
-            f"WHERE {' AND '.join(clauses)} "
-            "ORDER BY s.id, e.seq ASC"
-        )
-        cursor_sql = ""
-        if before_last_event_at is not None and before_id is not None:
-            cursor_sql = "WHERE (last_event_at, id) < (%s, %s)"
-            args.extend([before_last_event_at, before_id])
-        args.append(limit)
-        rows = await self._execute(
-            f"SELECT * FROM ({inner}) hits {cursor_sql} "
-            "ORDER BY last_event_at DESC NULLS LAST, id DESC "
+            "d.hostname AS hostname, "
+            "NULL::uuid AS event_id, 0 AS seq, 'user_message' AS event_type, "
+            "s.started_at AS occurred_at, s.first_prompt_preview AS message_text, "
+            "1 AS match_count "
+            "FROM telemetry_sessions s "
+            "LEFT JOIN telemetry_devices d "
+            "  ON d.id = s.device_id AND d.user_id = s.user_id "
+            f"WHERE {' AND '.join(preview_clauses)} "
+            "ORDER BY s.last_event_at DESC NULLS LAST, s.id DESC "
             "LIMIT %s",
-            tuple(args),
+            tuple(preview_args),
         )
+
+        event_rows: list[Any] = []
+        if since is not None and len(preview_rows) < limit:
+            type_placeholders = ", ".join(["%s"] * len(_MESSAGE_EVENT_TYPES))
+            event_clauses = [
+                "s.user_id = %s",
+                "s.external_session_id NOT LIKE %s",
+                f"e.type IN ({type_placeholders})",
+                "msg.message_text ILIKE %s ESCAPE '\\'",
+                "s.last_event_at >= %s",
+                "e.occurred_at >= %s",
+            ]
+            event_args: list[Any] = [
+                user_id,
+                "memory:%",
+                *_MESSAGE_EVENT_TYPES,
+                pattern,
+                since,
+                since,
+            ]
+            if before_last_event_at is not None and before_id is not None:
+                event_clauses.append("(s.last_event_at, s.id) < (%s, %s)")
+                event_args.extend([before_last_event_at, before_id])
+            event_args.append(limit)
+            event_rows = await self._execute(
+                "SELECT * FROM ("
+                "SELECT DISTINCT ON (s.id) "
+                "s.id, s.tool, s.external_session_id, s.started_at, "
+                "s.last_event_at, s.cwd, s.repo_owner, s.repo_name, s.branch, "
+                "s.kind, s.nick, s.parent_external_id, s.first_prompt_preview, "
+                "d.hostname AS hostname, "
+                "e.id AS event_id, e.seq, e.type AS event_type, e.occurred_at, "
+                "msg.message_text, "
+                "COUNT(*) OVER (PARTITION BY s.id) AS match_count "
+                "FROM telemetry_events e "
+                "JOIN telemetry_sessions s ON s.id = e.session_id "
+                "LEFT JOIN telemetry_devices d "
+                "  ON d.id = s.device_id AND d.user_id = s.user_id "
+                f"{_MESSAGE_TEXT_LATERAL} "
+                f"WHERE {' AND '.join(event_clauses)} "
+                "ORDER BY s.id, e.seq ASC"
+                ") hits ORDER BY last_event_at DESC NULLS LAST, id DESC LIMIT %s",
+                tuple(event_args),
+            )
+
+        merged: dict[str, dict] = {}
+        for raw in [*preview_rows, *event_rows]:
+            row = dict(raw)
+            sid = str(row["id"])
+            existing = merged.get(sid)
+            if existing is None or int(row.get("seq") or 0) > int(existing.get("seq") or 0):
+                merged[sid] = row
+        rows = sorted(
+            merged.values(),
+            key=lambda r: (
+                r.get("last_event_at") is not None,
+                r.get("last_event_at") or datetime.min.replace(tzinfo=UTC),
+                str(r["id"]),
+            ),
+            reverse=True,
+        )[:limit]
         out: list[dict] = []
         for raw in rows:
             row = dict(raw)
             text = row.pop("message_text", "") or ""
             row["id"] = str(row["id"])
-            row["event_id"] = str(row["event_id"])
+            row["event_id"] = str(row["event_id"]) if row.get("event_id") else None
             row["snippet"] = message_snippet(str(text), needle)
             row["match_count"] = int(row.get("match_count") or 1)
             out.append(row)
