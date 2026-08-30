@@ -19,6 +19,7 @@ set -euo pipefail
 # Default matches the Railway volume mount path documented in
 # src/neura/design_system/docs/shotgun_storage_durability.md.
 PROTOTYPE_ASSET_DIR="${prototype_asset_dir:-/app/var/prototype-assets}"
+GITNEXUS_INDEX_ROOT="${GITNEXUS_INDEX_ROOT:-/var/lib/neura/gitnexus}"
 TARGET_USER="neura"
 TARGET_GROUP="neura"
 
@@ -29,6 +30,27 @@ log() {
 }
 
 current_uid="$(id -u)"
+
+chown_mount_root() {
+    local path="$1"
+    local label="$2"
+    if [[ ! -d "$path" ]]; then
+        printf 'docker-entrypoint event=volume_chown path=%s uid=%s action=skipped_missing_dir\n' \
+            "$path" "$(id -u)" >&2
+        return 0
+    fi
+    printf 'docker-entrypoint event=%s path=%s uid=%s action=start\n' \
+        "$label" "$path" "$(id -u)" >&2
+    if chown "${TARGET_USER}:${TARGET_GROUP}" "$path"; then
+        printf 'docker-entrypoint event=%s path=%s uid=%s action=ok\n' \
+            "$label" "$path" "$(id -u)" >&2
+    else
+        printf 'docker-entrypoint event=%s path=%s uid=%s action=failed\n' \
+            "$label" "$path" "$(id -u)" >&2
+        echo "docker-entrypoint: chown failed on $path" >&2
+        exit 1
+    fi
+}
 
 if [[ "$current_uid" -eq 0 ]]; then
     if [[ -d "$PROTOTYPE_ASSET_DIR" ]]; then
@@ -56,6 +78,7 @@ if [[ "$current_uid" -eq 0 ]]; then
     else
         log volume_chown skipped_missing_dir
     fi
+    chown_mount_root "$GITNEXUS_INDEX_ROOT" gitnexus_volume_chown
 else
     # Already non-root — usually local `docker run --user` or a dev shell.
     # We cannot chown, but we also don't need to: the host bind mount is

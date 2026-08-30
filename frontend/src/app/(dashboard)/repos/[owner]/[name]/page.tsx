@@ -32,6 +32,11 @@ function parseTab(raw: string | null): HubTab {
   return "transcripts";
 }
 
+function gitnexusClusterCount(snapshot: GitnexusSnapshot): number {
+  const raw = snapshot.stats.communities;
+  return typeof raw === "number" ? raw : snapshot.clusters.length;
+}
+
 export default function RepoHubPage() {
   return (
     <Suspense fallback={<div className="h-24 animate-pulse rounded-md bg-muted/40" />}>
@@ -107,7 +112,7 @@ function RepoHubPageInner() {
           ) : null}
           {hub?.gitnexus ? (
             <span>
-              GitNexus {hub.gitnexus.stats.communities ?? hub.gitnexus.clusters.length} clusters
+              GitNexus {gitnexusClusterCount(hub.gitnexus)} clusters
             </span>
           ) : (
             <span>GitNexus index pending</span>
