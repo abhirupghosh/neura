@@ -17,6 +17,7 @@ from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.events.normalized import NormalizedEvent
 from neura.ingest.event_processor import EventProcessor
 from neura.queue.jobs.evidence_transcode import process_evidence_transcode
+from neura.queue.jobs.gitnexus_nightly import run_gitnexus_nightly
 from neura.queue.jobs.telemetry_rollups import (
     process_parallelism_rollup,
     process_transitions_rollup,
@@ -212,6 +213,9 @@ async def _on_startup(ctx: dict[str, Any]) -> None:
             from neura.db.repositories.github_app_installations_repo import (
                 GitHubAppInstallationsRepo,
             )
+            from neura.db.repositories.gitnexus_snapshot_repo import (
+                GitnexusSnapshotRepository,
+            )
             from neura.ingest.repository import IngestEventRepository
 
             db_pool = DatabasePool(
@@ -230,6 +234,7 @@ async def _on_startup(ctx: dict[str, Any]) -> None:
             github_app_installations_repo = GitHubAppInstallationsRepo(db_pool)
             ctx["github_app_config_repo"] = github_app_config_repo
             ctx["github_app_installations_repo"] = github_app_installations_repo
+            ctx["gitnexus_snapshot_repo"] = GitnexusSnapshotRepository(db_pool)
 
             from neura.github.app_auth import (
                 set_config_repo_getter,
@@ -266,6 +271,15 @@ def _is_database_configured(settings: Any) -> bool:
     )
 
 
+async def process_gitnexus_nightly(ctx: dict[str, Any]) -> dict[str, Any]:
+    """Nightly GitNexus analyze for GitHub App repos.
+
+    No-ops unless ``GITNEXUS_NIGHTLY_ENABLED``. Clone, analyze, and upsert
+    snapshots when the flag is on; LadybugDB lives under ``GITNEXUS_INDEX_ROOT``.
+    """
+    return await run_gitnexus_nightly(ctx)
+
+
 class WorkerSettings:
     """arq worker configuration.
 
@@ -284,6 +298,7 @@ class WorkerSettings:
         process_evidence_transcode,
         process_evidence_github_comment,
         sweep_failed_github_comments,
+        process_gitnexus_nightly,
     ]
     # Nightly telemetry rollups (NEURA-651). Two arq cron entries fire on
     # UTC daily schedules — 04:00 for parallelism, 04:30 for
@@ -328,6 +343,15 @@ class WorkerSettings:
             minute={0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55},
             run_at_startup=False,
             keep_result=300,
+        ),
+        cron(
+            process_gitnexus_nightly,
+            hour={5},
+            minute={0},
+            run_at_startup=False,
+            keep_result=300,
+            timeout=7200,
+            max_tries=1,
         ),
     ]
     queue_name = _get_queue_name()

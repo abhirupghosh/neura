@@ -40,13 +40,16 @@ def _make_settings() -> Settings:
 @dataclass
 class MockCtx:
     github_pr_repo: Any = None
+    gitnexus_snapshot_repo: Any = None
     redis: Any = None
     rows: list[dict[str, Any]] = field(default_factory=list)
 
 
 @pytest.fixture
 def mock_ctx() -> MockCtx:
-    return MockCtx(github_pr_repo=AsyncMock())
+    snap = AsyncMock()
+    snap.get = AsyncMock(return_value=None)
+    return MockCtx(github_pr_repo=AsyncMock(), gitnexus_snapshot_repo=snap)
 
 
 @pytest.fixture(autouse=True)
@@ -644,3 +647,45 @@ class TestRepoLayer:
         sql, args = mock_db.execute.call_args.args
         assert "project_id IS NULL" in sql
         assert args == ("o/r", 7)
+
+
+class TestRepoHub:
+    @pytest.mark.app_repos([_app_repo("abhirupghosh/neura")])
+    def test_returns_hub_without_gitnexus(self, client: TestClient, mock_ctx: MockCtx) -> None:
+        mock_ctx.github_pr_repo.list_repos_summary.return_value = []
+        r = client.get("/api/repos/abhirupghosh/neura")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["repo"]["repo_full_name"] == "abhirupghosh/neura"
+        assert body["gitnexus"] is None
+
+    @pytest.mark.app_repos([_app_repo("abhirupghosh/neura")])
+    def test_includes_gitnexus_snapshot(self, client: TestClient, mock_ctx: MockCtx) -> None:
+        mock_ctx.github_pr_repo.list_repos_summary.return_value = []
+        mock_ctx.gitnexus_snapshot_repo.get.return_value = {
+            "repo_full_name": "abhirupghosh/neura",
+            "indexed_at": datetime(2026, 8, 29, 5, 0, tzinfo=UTC),
+            "last_commit": "abc123",
+            "stats": {"nodes": 10, "communities": 2},
+            "clusters": [{"name": "auth", "size": 4}],
+            "processes": [{"name": "login"}],
+        }
+        r = client.get("/api/repos/abhirupghosh/neura")
+        assert r.status_code == 200
+        gn = r.json()["gitnexus"]
+        assert gn["last_commit"] == "abc123"
+        assert gn["clusters"][0]["name"] == "auth"
+
+    def test_unknown_repo_404(self, client: TestClient, mock_ctx: MockCtx) -> None:
+        mock_ctx.github_pr_repo.list_repos_summary.return_value = []
+        r = client.get("/api/repos/nope/missing")
+        assert r.status_code == 404
+
+    def test_invalid_slug_404(self, client: TestClient) -> None:
+        r = client.get("/api/repos/bad owner/name")
+        assert r.status_code == 404
+
+    @pytest.mark.app_repos([_app_repo("abhirupghosh/neura")])
+    def test_gitnexus_endpoint_404_when_empty(self, client: TestClient, mock_ctx: MockCtx) -> None:
+        r = client.get("/api/repos/abhirupghosh/neura/gitnexus")
+        assert r.status_code == 404

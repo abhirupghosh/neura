@@ -193,8 +193,19 @@ function ReposPageInner() {
       <header className="space-y-1">
         <h1 className="text-2xl font-semibold tracking-tight">Repositories</h1>
         <p className="text-sm text-muted-foreground">
-          PRs across all linked repos.
+          PRs across all linked repos. Open a repository to see coding transcripts
+          and its GitNexus graph.
         </p>
+        {repoFilter ? (
+          <p className="pt-2">
+            <a
+              href={`/repos/${repoFilter.split("/").map(encodeURIComponent).join("/")}`}
+              className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+            >
+              Open {repoFilter} repository view
+            </a>
+          </p>
+        ) : null}
       </header>
 
       {/*

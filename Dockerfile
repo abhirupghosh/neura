@@ -30,7 +30,7 @@ COPY alembic_telemetry.ini ./
 COPY scripts/ scripts/
 RUN uv sync --no-dev --no-editable
 
-# ---- runtime: no token, no git, no build toolchain ----
+# ---- runtime: no GH_TOKEN. git + gitnexus CLI are required for nightly analyze. ----
 FROM node:20-slim AS node
 FROM python:3.12-slim AS base
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
@@ -40,10 +40,11 @@ WORKDIR /app
 # gosu lets the entrypoint drop privileges from root -> neura after fixing
 # Railway-volume ownership. See scripts/docker-entrypoint.sh.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends gosu ffmpeg \
+    && apt-get install -y --no-install-recommends gosu ffmpeg git python3 make g++ ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
-    && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+    && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && npm install -g gitnexus@1.6.10
 
 # Bring over the fully-built app (venv + source) from the builder. The token that
 # fetched the private dependency lived only in the builder stage and is absent here.
@@ -51,8 +52,10 @@ COPY --from=builder /app /app
 
 # Create non-root user — Claude CLI refuses --dangerously-skip-permissions as root
 RUN groupadd --gid 1000 neura && useradd --uid 1000 --gid neura --create-home neura \
-    && chown -R neura:neura /app /tmp \
-    && chmod -R a+rx /app/.venv/bin
+    && mkdir -p /var/lib/neura/gitnexus \
+    && chown -R neura:neura /app /tmp /var/lib/neura \
+    && chmod -R a+rx /app/.venv/bin \
+    && chmod +x /app/scripts/git-askpass-github.sh
 
 # Entrypoint fixes the Railway volume mount root then drops privileges via gosu.
 COPY scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh

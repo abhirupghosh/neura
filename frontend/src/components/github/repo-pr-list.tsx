@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { ExternalLink } from "lucide-react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -208,9 +209,13 @@ function PRRow({ pr }: PRRowProps) {
   return (
     <tr className="border-b [transition:background-color_150ms_ease-out] hover:bg-accent/50">
       <td className="px-4 py-2 text-sm text-muted-foreground">
-        <span className="feel-tabular" title={pr.repo_full_name}>
+        <Link
+          href={`/repos/${pr.repo_full_name.split("/").map(encodeURIComponent).join("/")}`}
+          className="feel-tabular hover:text-foreground hover:underline"
+          title={pr.repo_full_name}
+        >
           {shortRepo}
-        </span>
+        </Link>
       </td>
       <td className="px-4 py-2 text-sm text-muted-foreground feel-tabular">
         <a
