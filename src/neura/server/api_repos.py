@@ -379,9 +379,15 @@ async def list_repo_prs(
     return RepoPRListResponse(prs=[_pr_row_to_response(r) for r in page], next_cursor=next_cursor)
 
 
+@repos_router.get("/{owner}/{name}/hub", response_model=RepoHubResponse)
 @repos_router.get("/{owner}/{name}", response_model=RepoHubResponse)
 async def get_repo_hub(owner: str, name: str, request: Request) -> RepoHubResponse:
-    """One repository view: GitHub rollup plus GitNexus snapshot if indexed."""
+    """One repository view: GitHub rollup plus GitNexus snapshot if indexed.
+
+    ``/hub`` is the public path. Bare ``/{owner}/{name}`` is shadowed in
+    production by ``api_router``'s in-memory repo-config stub, which is
+    why the frontend must call ``/hub``.
+    """
     full_name = _repo_full_name(owner, name)
     merged = await _load_merged_repos(request)
     repo = next((row for row in merged if row.repo_full_name == full_name), None)

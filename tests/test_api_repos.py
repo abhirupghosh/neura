@@ -653,7 +653,7 @@ class TestRepoHub:
     @pytest.mark.app_repos([_app_repo("abhirupghosh/neura")])
     def test_returns_hub_without_gitnexus(self, client: TestClient, mock_ctx: MockCtx) -> None:
         mock_ctx.github_pr_repo.list_repos_summary.return_value = []
-        r = client.get("/api/repos/abhirupghosh/neura")
+        r = client.get("/api/repos/abhirupghosh/neura/hub")
         assert r.status_code == 200
         body = r.json()
         assert body["repo"]["repo_full_name"] == "abhirupghosh/neura"
@@ -670,7 +670,7 @@ class TestRepoHub:
             "clusters": [{"name": "auth", "size": 4}],
             "processes": [{"name": "login"}],
         }
-        r = client.get("/api/repos/abhirupghosh/neura")
+        r = client.get("/api/repos/abhirupghosh/neura/hub")
         assert r.status_code == 200
         gn = r.json()["gitnexus"]
         assert gn["last_commit"] == "abc123"
