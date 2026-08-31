@@ -661,7 +661,6 @@
         "encyclopedia.db.linear-oauth-config",
         "encyclopedia.db.linear-teams",
         "encyclopedia.db.linear-workflow-states",
-        "reference.mcp.consumed-linear",
         "reference.webhooks"
       ],
       "id": "fa09c6c3e3d9a421",
@@ -697,7 +696,6 @@
         "reference.mcp.consumed-design-system",
         "reference.mcp.consumed-github",
         "reference.mcp.consumed-greptile",
-        "reference.mcp.consumed-linear",
         "reference.mcp.consumed-notion",
         "reference.mcp.consumed-pr-evidence",
         "reference.mcp.consumed-sentry",
@@ -2367,13 +2365,6 @@
       ],
       "id": "25d616ef0c39a25a",
       "question": "Explain Consumed MCP \u2014 Greptile."
-    },
-    {
-      "doc_ids": [
-        "reference.mcp.consumed-linear"
-      ],
-      "id": "a450ca1b9d7e753a",
-      "question": "Explain Consumed MCP \u2014 Linear."
     },
     {
       "doc_ids": [

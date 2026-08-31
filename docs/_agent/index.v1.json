@@ -878,7 +878,7 @@
       "chunk_hashes": [
         "b6b43f4680d98015cd01452b88fb2d6b42e17c33fc8ff476d952595acec34b7c"
       ],
-      "content_hash": "c4079f1bc37adc299868e55079c34e519507b451615adf911258c41518606ff3",
+      "content_hash": "82c298e5bbfb8ef4525fb1c146291c7aab3f7a737a08b6ce821cd34faa64ebb8",
       "disclosure_group": "reference",
       "doc_id": "api.linear",
       "doc_kind": "api_reference",
@@ -911,8 +911,7 @@
         "governed_by": [],
         "implements": [],
         "related_to": [
-          "api.webhook-linear",
-          "reference.mcp.consumed-linear"
+          "api.webhook-linear"
         ],
         "superseded_by": [],
         "supersedes": [],
@@ -2084,7 +2083,7 @@
       "chunk_hashes": [
         "e4d981ef9e8bc5645bc0ef32bd822a3c8fa4ba1690e4fb7bed81b7e738594453"
       ],
-      "content_hash": "8388ed65d2af58c90166c05bd447807b267a74033600685622015254432928f8",
+      "content_hash": "89f00460627e9f4b63ed4c0c7dc92292bea45a49cddf4ec37c62df4042bd07ce",
       "disclosure_group": "reference",
       "doc_id": "architecture.org-brain",
       "doc_kind": "architecture_overview",
@@ -2474,7 +2473,7 @@
       "chunk_hashes": [
         "41792f0d826c68a8ea6f526847b3372e943f7d4fdcffc1133697468b20b1627a"
       ],
-      "content_hash": "af1fffdb38fa5630613cd1865c1590043f04172dc5691e6dbadad69e5a4b6850",
+      "content_hash": "6cec1b827e4358cbcd2555f1169842a0b03448b869d215f1e3a4a651582449d5",
       "disclosure_group": "overview",
       "doc_id": "architecture.tasks-linear-sync-stacked-prs",
       "doc_kind": "architecture_detail",
@@ -2852,9 +2851,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/decisions.0001-agent-workbench-mcp.jsonl",
       "chunk_hashes": [
-        "de66a27eccce578d374dbcdc9ff0c220414b888ff4d7bfb50d38e40e04b8ca40"
+        "42587978f0ea642facdd9ff38815c72477742fc262c2e8f9c51eaa4b95e37bfe"
       ],
-      "content_hash": "6bb94cf194a8417ece27c938af1be97c62015579e60a581e52007bd1d4281c2d",
+      "content_hash": "e8fc1d421028361c3a6e7183bb4474da2f69d02fb080e8785c01754a3b7dcdae",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0001-agent-workbench-mcp",
       "doc_kind": "adr_madr",
@@ -2862,7 +2861,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0001 Agent Workbench MCP Status: Accepted Date: 2026 05 18 Deciders: @abhirup Linear: Shipped surface: src/neura/agent workbench/ Decision Neura exposes PR workflow state through two separate Streamable HTTP FastMCP servers: /mcp/pr evidence stores PR to Linear links and binary evidence metadata. /mcp/agent memory stores durable agent learnings, gotchas, root causes, decisions, and references. Both endpoints are moun",
+      "excerpt": "0001 Agent Workbench MCP Status: Accepted Date: 2026 05 18 Deciders: @abhirup Historical ticket: SAI 535 Shipped surface: src/neura/agent workbench/ Decision Neura exposes PR workflow state through two separate Streamable HTTP FastMCP servers: /mcp/pr evidence stores PR to Linear links and binary evidence metadata. /mcp/agent memory stores durable agent learnings, gotchas, root causes, decisions, and references. Both",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Accepted Agent Workbench ADR for /mcp/pr-evidence and /mcp/agent-memory, documenting shipped FastMCP tools, bearer-token auth, Postgres agent_workbench schema, R2 upload semantics, and tsvector learning search.",
@@ -2916,7 +2915,7 @@
       "chunk_hashes": [
         "e88d33c2267993598384b802407d4be167526e746feebcda60347e4b66e64037"
       ],
-      "content_hash": "ae4de04d09554539c35ab79a6a96e6bf0374f9397c3d4dbce8cf897a7c4b68ce",
+      "content_hash": "712f20776f4167554149aa2aded0b52fbdb4fbc9c8ce1c816aaa1fe0ad70c6cb",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0002-agent-backend-choice",
       "doc_kind": "adr_madr",
@@ -2924,7 +2923,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0002. Agent Backend Choice (Claude SDK / Claude CLI / Codex / OpenRouter proxy) Companion HTML: Status: accepted Decision date: 2025 12 (initial backend landing); ratified retroactively 2026 05 23 Deciders: @abhirup Linear: none (pre Linear scaffold) Context Neura's agent platform must execute coding tasks across heterogeneous task classes \u2014 PR review (streaming, tool heavy), interactive Slack mentions (low latency, ",
+      "excerpt": "0002. Agent Backend Choice (Claude SDK / Claude CLI / Codex / OpenRouter proxy) Companion HTML: Status: accepted Decision date: 2025 12 (initial backend landing); ratified retroactively 2026 05 23 Deciders: @abhirup Historical ticket: none (predates ticket tracking) Context Neura's agent platform must execute coding tasks across heterogeneous task classes \u2014 PR review (streaming, tool heavy), interactive Slack mention",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Four-backend strategy for agent execution. ClaudeSDKProvider is the default for coding tasks via the providers registry; ClaudeCLIAgent (anthropic-claude-code subprocess) handles streaming sub-agents inside flows; CodexProvider handles tasks needing OAuth-bearer providers; OpenRouterProxy is mounted in main.py to translate Anthropic-shaped tool results to OpenAI-shaped strings so Claude-via-OpenRouter accepts Anthropic MCP tool calls.",
@@ -2976,7 +2975,7 @@
       "chunk_hashes": [
         "3683160f26a3384b5de67d15bcc380e9f1146bc76bc9e73b528f3ff6acd3ec1e"
       ],
-      "content_hash": "c88ca679e282ed68eb054e6dbba7890e0ab8c65c3920b20e97ca58aab5a9a656",
+      "content_hash": "eed5eb0af2344a83d4678389b71c9278c40d194b2063f2588175377ba3fdff7b",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0003-mcp-transport-streamable-http",
       "doc_kind": "adr_madr",
@@ -2984,7 +2983,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0003. MCP Transport \u2014 Streamable HTTP via FastMCP Companion HTML: Status: accepted Decision date: 2026 04 (design system MCP landing); reaffirmed 2026 05 (agent workbench MCPs, SAI 540) Deciders: @abhirup Linear: (alignment fix) Shipped surface: src/neura/design system/mcp server.py, src/neura/agent workbench/evidence mcp.py, src/neura/agent workbench/memory mcp.py Context The MCP protocol supports two transports: st",
+      "excerpt": "0003. MCP Transport \u2014 Streamable HTTP via FastMCP Companion HTML: Status: accepted Decision date: 2026 04 (design system MCP landing); reaffirmed 2026 05 (agent workbench MCPs, SAI 540) Deciders: @abhirup Historical ticket: SAI 540 (alignment fix) Shipped surface: src/neura/design system/mcp server.py, src/neura/agent workbench/evidence mcp.py, src/neura/agent workbench/memory mcp.py Context The MCP protocol supports",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "FastMCP servers mounted as FastAPI sub-apps via streamable_http_app(). Each MCP instance constructed with streamable_http_path='/' and stateless_http=True so every JSON-RPC request is self-contained. Session manager lifecycle threaded into app.state.mcp_session_starters and entered by FastAPI lifespan before first request.",
@@ -3037,7 +3036,7 @@
       "chunk_hashes": [
         "5764d882437650728a91c9fb26f1fc60f50d55d6ad96fb272136c7c91aa19075"
       ],
-      "content_hash": "c8f7fcca92994743ac9e9a2eff6c2c86b84712c38a9fa27537040c9a48d3eb98",
+      "content_hash": "5802deb27d79c944d464716c47666da9b617d9fec41d2ef39133a45700b66fb3",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0004-better-auth-and-per-user-tokens",
       "doc_kind": "adr_madr",
@@ -3045,7 +3044,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0004. Better Auth + Per User Tokens Companion HTML: Status: accepted Decision date: 2025 12 (per user API tokens, commit cd3c0dc); Better Auth landed Q1 2026 Deciders: @abhirup Linear: none (pre Linear) Shipped surface: src/neura/server/auth routes.py, src/neura/server/mcp auth.py, auth server/ (standalone Next.js), frontend/src/lib/auth/ Context Neura has three categories of callers that need to prove identity: 1. H",
+      "excerpt": "0004. Better Auth + Per User Tokens Companion HTML: Status: accepted Decision date: 2025 12 (per user API tokens, commit cd3c0dc); Better Auth landed Q1 2026 Deciders: @abhirup Historical ticket: none (predates ticket tracking) Shipped surface: src/neura/server/auth routes.py, src/neura/server/mcp auth.py, auth server/ (standalone Next.js), frontend/src/lib/auth/ Context Neura has three categories of callers that nee",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Two-track auth. Track 1 \u2014 Better Auth on auth-server (Next.js subapp) handles browser sessions via magic link and credentials; cookies proxied through frontend /api/auth/*. Track 2 \u2014 per-user API tokens stored on users.api_token; bearer middleware (src/neura/server/mcp_auth.py) accepts shared API_AUTH_TOKEN (reads) or per-user token (writes). Login endpoint POST /api/auth/login returns api_token alongside session.",
@@ -3098,7 +3097,7 @@
       "chunk_hashes": [
         "1c51a02d1b06749811dc1bd8ee819ce9a3836d44d8a9546ff3a5a0bd686334ef"
       ],
-      "content_hash": "be50edc76d1e87b374c2fda472b3f7a3a8639cb85f38b4a78138c3845b0a4d01",
+      "content_hash": "8602578fb85d9ea290a8891174cd85c66dd1d1f1e615c1659d46133238d4f178",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0005-postgres-with-rls-for-multitenancy",
       "doc_kind": "adr_madr",
@@ -3106,7 +3105,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0005. Postgres + RLS for Multi Tenancy Companion HTML: Status: accepted Decision date: 2026 Q1 (Postgres cutover, see ) Deciders: @abhirup Linear: none (carried forward from the Postgres cutover PRs 66\u2013 69) Shipped surface: src/neura/db/tenant context.py, every migration touching tenant scoped tables Context Neura's data model is multi tenant by design even though v1 ships as single tenant (one shared tenant id = 'sa",
+      "excerpt": "0005. Postgres + RLS for Multi Tenancy Companion HTML: Status: accepted Decision date: 2026 Q1 (Postgres cutover, see ) Deciders: @abhirup Historical ticket: none (carried forward from the Postgres cutover PRs 66\u2013 69) Shipped surface: src/neura/db/tenant context.py, every migration touching tenant scoped tables Context Neura's data model is multi tenant by design even though v1 ships as single tenant (one shared tena",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Tenant-scoped tables carry tenant_id column and an RLS policy keyed on the app.current_tenant_id GUC. neura.db.tenant_context.tenant_scope() asyncpg helper sets the GUC via SET LOCAL inside an active transaction so it auto-clears on commit/rollback. v1 is single-tenant ('platform') but the signature is multi-tenant-ready. Personal-tier tables additionally use app.current_owner_user_id for per-user encryption.",
@@ -3159,7 +3158,7 @@
       "chunk_hashes": [
         "de1fa6372c0ba98e7a63f63f707e7704a7934720a141078b62b197af57a5a24e"
       ],
-      "content_hash": "b43a5531439dd5f27aa5eeba7691d7a52692c552dd10b7a3f54b72cbbd80e26d",
+      "content_hash": "a5bdb09f0ebd94adc839fd1ab0d2f6baa811f68a2715659dbfac3515c558c7cf",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0006-paired-md-html-docs",
       "doc_kind": "adr_madr",
@@ -3167,7 +3166,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0006. Paired MD/HTML Docs + .docs pairs.yaml Manifest Companion HTML: Status: accepted Decision date: 2026 Q1 (docs platform inception, adopted from pepper exemplar) Deciders: @abhirup Linear: tracked under project 012 (this overhaul) and pepper's docs enhancements exemplar Shipped surface: src/neura/docs cli.py, .docs pairs.yaml, /.claude/skills/md doc author/SKILL.md Context Docs that serve both humans and agents m",
+      "excerpt": "0006. Paired MD/HTML Docs + .docs pairs.yaml Manifest Companion HTML: Status: accepted Decision date: 2026 Q1 (docs platform inception, adopted from pepper exemplar) Deciders: @abhirup Historical ticket: tracked under project 012 (this overhaul) and pepper's docs enhancements exemplar Shipped surface: src/neura/docs cli.py, .docs pairs.yaml, /.claude/skills/md doc author/SKILL.md Context Docs that serve both humans a",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "docs/ tree maintains 1:1 MD\u2194HTML pairing tracked by .docs-pairs.yaml. neura.docs_cli validates Pair records (md_path + html_path), parses YAML frontmatter as DocMetadata (Pydantic), and runs check/index/plan/explain/read commands. doc_id is the stable canonical identifier (format area.slug); related_docs uses typed sub-keys (implements, depends_on, governed_by, verified_by, supersedes, superseded_by, related_to).",
@@ -3217,7 +3216,7 @@
       "chunk_hashes": [
         "4b2416748ee4d7d7e86b13b80ddfafa6763acad1e7c9cc520788fd75b2ba8d05"
       ],
-      "content_hash": "e410c69e716eec744d7b8a65bf37f5d060e01d75820404fff65778ddee8a02d6",
+      "content_hash": "9ef783e8f6a7bf3b5719722b6b9fcf9745df7bdddfc9744f3d70e46fb1a7bcd2",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0007-langfuse-observability-and-chat-feedback",
       "doc_kind": "adr_madr",
@@ -3225,7 +3224,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0007. Langfuse Observability + Chat Feedback Companion HTML: Status: accepted Decision date: 2026 Q2 (commit c0300fe \u2014 \"feat(observability): add Langfuse tracing and chat feedback\") Deciders: @abhirup Linear: none Shipped surface: src/neura/observability/langfuse.py, src/neura/slack/feedback.py, chat message storage Context Agent runs need observability that goes beyond structured logs: Trace structure. A single agen",
+      "excerpt": "0007. Langfuse Observability + Chat Feedback Companion HTML: Status: accepted Decision date: 2026 Q2 (commit c0300fe \u2014 \"feat(observability): add Langfuse tracing and chat feedback\") Deciders: @abhirup Historical ticket: none Shipped surface: src/neura/observability/langfuse.py, src/neura/slack/feedback.py, chat message storage Context Agent runs need observability that goes beyond structured logs: Trace structure. A ",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Langfuse client is instantiated lazily via get_langfuse_client(settings) and cached per (public_key, host) tuple. Outbound payloads pass through a redaction layer (REDACTION_PLACEHOLDER, MAX_REDACTION_DEPTH=8, _SAFE_KEY_NAMES allowlist). User thumbs Slack reactions invoke submit_langfuse_user_thumbs_score with the trace_id and observation_id persisted on the message row.",
@@ -3276,7 +3275,7 @@
       "chunk_hashes": [
         "8ec966e64ef8fc19286f0ba7bbb261397d1c35a6e442ab5c8e4380ffe743727a"
       ],
-      "content_hash": "eb6a51bb27532524ea41bdbdcd9d757301311d9de5b24f44910894d5c81242c8",
+      "content_hash": "03841f7cdb7569fad04691a92af765188a5ae73524df355038c9da35df2bcaa8",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0008-cloudflare-r2-for-agent-evidence",
       "doc_kind": "adr_madr",
@@ -3284,7 +3283,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0008. Cloudflare R2 Evidence Storage (agent workbench) Companion HTML: Status: accepted Decision date: 2026 05 18 (alongside ) Deciders: @abhirup Linear: Shipped surface: src/neura/agent workbench/storage.py, src/neura/storage/s3.py Context Coding agents produce binary evidence artifacts that must outlive the local session and surface on PRs across machines: Screenshots from QA / design review runs. E2E test videos (",
+      "excerpt": "0008. Cloudflare R2 Evidence Storage (agent workbench) Companion HTML: Status: accepted Decision date: 2026 05 18 (alongside ) Deciders: @abhirup Historical ticket: SAI 535 Shipped surface: src/neura/agent workbench/storage.py, src/neura/storage/s3.py Context Coding agents produce binary evidence artifacts that must outlive the local session and surface on PRs across machines: Screenshots from QA / design review runs",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "agent_workbench evidence storage backed by Cloudflare R2 via the S3-compatible API. AgentWorkbenchStorage facade (storage.py) wraps S3Storage, decodes base64, sanitizes filenames (alphanum/._-, 200 char cap, .. stripped, UUID prefix), enforces AGENT_WORKBENCH_MAX_UPLOAD_BYTES (default 25 MiB), and persists to a single bucket. R2 key template \u2014 agents/{repo}/{pr_number}/{agent_id}/{kind}/{uuid}-{filename}. Private rows mint presigned GET URLs with 600s default TTL, 1h ceiling.",
@@ -3337,7 +3336,7 @@
       "chunk_hashes": [
         "404a57fc36470d754723303b7f37639323333aa9a8994943c3c34b09b9efb2cc"
       ],
-      "content_hash": "e884bbf442a39a01124b97c60d66ae80baad0283851e0f2cf634fb498802156f",
+      "content_hash": "26d11f41c786302a00f1ef52540c4182247f010dabacb0f1e55afcb5b76ac9c3",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0009-fastmcp-mounted-inside-fastapi",
       "doc_kind": "adr_madr",
@@ -3345,7 +3344,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0009. FastMCP Mounts Inside FastAPI Companion HTML: Status: accepted Decision date: 2026 Q2 (design system MCP landing; reaffirmed by agent workbench MCPs) Deciders: @abhirup Linear: , Shipped surface: src/neura/main.py (lifespan + mount calls), src/neura/design system/mcp server.py, src/neura/agent workbench/{evidence mcp,memory mcp}.py Context settles the transport (Streamable HTTP); this ADR settles the deployment",
+      "excerpt": "0009. FastMCP Mounts Inside FastAPI Companion HTML: Status: accepted Decision date: 2026 Q2 (design system MCP landing; reaffirmed by agent workbench MCPs) Deciders: @abhirup Historical ticket: SAI 535, SAI 540 Shipped surface: src/neura/main.py (lifespan + mount calls), src/neura/design system/mcp server.py, src/neura/agent workbench/{evidence mcp,memory mcp}.py Context settles the transport (Streamable HTTP); this ",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Each MCP server exposes a register_*_mcp(app) helper called from create_app() in main.py. Helper builds the FastMCP instance, registers tools/resources, mounts via app.mount('/mcp/<name>', mcp.streamable_http_app()), and appends mcp.session_manager.run to app.state.mcp_session_starters which the lifespan iterates via AsyncExitStack before first request.",
@@ -3400,7 +3399,7 @@
       "chunk_hashes": [
         "94da57c5e06b765241175a405c6d2f87909862979dd224d29d8d67aff44de04a"
       ],
-      "content_hash": "cf55625b49ffcfd309a9b2c4c1bca4280d9137c97cf2f15f2fea118dc44b34d1",
+      "content_hash": "65730dc985744eff70417b349bc02aa9f3c23c85bd37153b2adb20c565ec5a59",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0010-design-system-nested-sections",
       "doc_kind": "adr_madr",
@@ -3408,7 +3407,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0010. Design System Schema v2 \u2014 Nested Sections Companion HTML: Status: accepted Decision date: 2026 05 22 (commit 42d173c, PR 164 \u2014 \"feat(design system): nested sections \u2014 DB foundations + set children dupe fix\") Deciders: @abhirup, @jordan Linear: PR 164 (nested sections + dupe fix), companion dss side prep in abhirupghosh/state based section overrides Shipped surface: src/neura/design system/models.py, src/neura/design ",
+      "excerpt": "0010. Design System Schema v2 \u2014 Nested Sections Companion HTML: Status: accepted Decision date: 2026 05 22 (commit 42d173c, PR 164 \u2014 \"feat(design system): nested sections \u2014 DB foundations + set children dupe fix\") Deciders: @abhirup, @jordan Historical ticket: PR 164 (nested sections + dupe fix), companion dss side prep in abhirupghosh/state based section overrides Shipped surface: src/neura/design system/models.py, src/ne",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Section table gains parent_id (self-FK), enabling sub-sections under sections. The shotgun and design-system writers retain primary block insertion semantics; nested children are surfaced via set_children which now uses list-valued grouping (not dict comprehension) over current_by_slug so duplicate slugs survive the read step and the position rewrite picks the lowest-positioned representative.",
@@ -3460,7 +3459,7 @@
       "chunk_hashes": [
         "65e706425b07cd3df4fa140e78b3497cd110975b120bd26848a72d615d05ca77"
       ],
-      "content_hash": "84a00c4b930df025a73a4b5349049940b363560de46d0821b11a38a88f42fdba",
+      "content_hash": "c447c8c66429157d1d42a5e2724bef5c2493de65563e1749bac1e3f8452524c6",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0011-prd-to-pr-orchestrator-subprocess",
       "doc_kind": "adr_madr",
@@ -3468,7 +3467,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0011. PRD to PR Orchestrator \u2014 Subprocess Pipeline Companion HTML: Status: accepted Decision date: 2026 Q2 (commit fc69f0b \u2014 \"feat(orchestrator): add autonomous PRD to PR pipeline with live streaming\") Deciders: @abhirup Linear: none Shipped surface: scripts/run prd.sh, src/neura/orchestrator/prd runner.py Context The /run prd workflow turns a Markdown PRD into a merged PR with no human in the loop steps: parse the P",
+      "excerpt": "0011. PRD to PR Orchestrator \u2014 Subprocess Pipeline Companion HTML: Status: accepted Decision date: 2026 Q2 (commit fc69f0b \u2014 \"feat(orchestrator): add autonomous PRD to PR pipeline with live streaming\") Deciders: @abhirup Historical ticket: none Shipped surface: scripts/run prd.sh, src/neura/orchestrator/prd runner.py Context The /run prd workflow turns a Markdown PRD into a merged PR with no human in the loop steps: ",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "scripts/run-prd.sh creates a worktree at feat/prd-<slug>, copies the PRD in, and invokes src/neura/orchestrator/prd_runner.py which spawns claude code via asyncio.create_subprocess_exec with --output-format stream-json. Each stdout line is parsed as an event and persisted to the orchestrator_runs table. GRACEFUL_SHUTDOWN_SECONDS=0.2 SIGTERM grace; SIGKILL on timeout. PRDResult dataclass returns session_id + success.",
@@ -3519,7 +3518,7 @@
       "chunk_hashes": [
         "89265c01d0963c38648409f0b02545dd4ecdbeb2134bcb98813b774281d774cd"
       ],
-      "content_hash": "a6e83909d63920b5b25410e6968619049e699d0efb8cd0e8019f79072f977acc",
+      "content_hash": "84757805b9ac7260a27e9e116283fd105cf536c20dcad419ca1b5f6a6dce4cd1",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0012-three-layer-docs-schema-rule",
       "doc_kind": "adr_madr",
@@ -3527,7 +3526,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0012. Three Layer Docs Schema Rule Companion HTML: Status: accepted Decision date: 2026 05 23 (this overhaul; codified in md doc author skill \u00a74) Deciders: @abhirup Linear: project 012 (this overhaul) Shipped surface: /.claude/skills/md doc author/SKILL.md \u00a74, src/neura/docs cli.py, per model docstrings going forward Context The audit run at the start of project 012 found that schema documentation in docs/ was system",
+      "excerpt": "0012. Three Layer Docs Schema Rule Companion HTML: Status: accepted Decision date: 2026 05 23 (this overhaul; codified in md doc author skill \u00a74) Deciders: @abhirup Historical ticket: project 012 (this overhaul) Shipped surface: /.claude/skills/md doc author/SKILL.md \u00a74, src/neura/docs cli.py, per model docstrings going forward Context The audit run at the start of project 012 found that schema documentation in docs/",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Three-layer docs rule for DB changes \u2014 (1) source-of-truth annotations on mapped_column(comment=...) and docstrings naming ADR + \u00a7Decision references, (2) generated reference under docs/architecture/schema or docs/reference/db, (3) domain index entry under docs/encyclopedia/. Migration header includes Tenant scope -- Yes or No. neura docs check fails if any of the three drift. Documented in ~/.claude/skills/md-doc-author/SKILL.md \u00a74.",
@@ -3579,7 +3578,7 @@
       "chunk_hashes": [
         "d58b3edb044ea783e83d0085eedcbad85ac4b0990d688a9ad4166896157d4d93"
       ],
-      "content_hash": "c020f75bac5ac3c588d3452bc6c33ef000ec0e743628810368fa40a747b2a2d2",
+      "content_hash": "00dbc863aa27f781bbca0cd874690ab7945430721bdac4e9f6d55feb0a9a8cd2",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0013-postgres-cutover-from-mysql",
       "doc_kind": "adr_madr",
@@ -3587,7 +3586,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0013. Postgres Cutover (from MySQL) Companion HTML: Status: accepted Decision date: 2026 Q1 (cutover PRs 66\u2013 69; hardening 72) Deciders: @abhirup Linear: none (pre Linear tracking) Shipped surface: src/neura/config.py, src/neura/db/, all Alembic migrations after 70 Companion docs: [docs/architecture/postgres cutover.md][cutover doc], [docs/projects/001 postgres cutover/spec.md][cutover project] Context Neura v0 ran o",
+      "excerpt": "0013. Postgres Cutover (from MySQL) Companion HTML: Status: accepted Decision date: 2026 Q1 (cutover PRs 66\u2013 69; hardening 72) Deciders: @abhirup Historical ticket: none (predates ticket tracking) Shipped surface: src/neura/config.py, src/neura/db/, all Alembic migrations after 70 Companion docs: [docs/architecture/postgres cutover.md][cutover doc], [docs/projects/001 postgres cutover/spec.md][cutover project] Contex",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Postgres cutover landed via PRs 66 through 69 with hardening in 72. Drivers \u2014 RLS for tenant isolation (ADR-0005), pgvector for chat/agent embeddings, JSONB for design-system block trees, asyncpg's first-class async story. Compat layer (sql_dialect.py, _dialects.py) supported MySQL-style fallbacks during cutover; deprecated. AsyncPG DatabasePool, Alembic with SSL handling, Better Auth migration off Drizzle-MySQL.",
@@ -3641,7 +3640,7 @@
       "chunk_hashes": [
         "1ece9d28afb0dd5012c4909e9db41fdf508245c026be99044977d8d7eef85cba"
       ],
-      "content_hash": "01f473aefda3f1da33ddc45bbb8d263c05ccdc3beeb4a0bcf54731c341f33aa6",
+      "content_hash": "cf8495d4a88872ab3871bd22f0431fc8e7d38e25a14fe383a82c539e5ba7fbf5",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0014-infisical-secrets-management",
       "doc_kind": "adr_madr",
@@ -3649,7 +3648,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0014. Infisical Secrets Management Companion HTML: Status: accepted Decision date: 2026 Q1 (commit aac1f47 \u2014 \"chore(secrets): adopt Infisical as single source of truth\") Deciders: @abhirup Linear: none Shipped surface: .infisical.json, scripts/sync secrets to railway.sh, CLAUDE.md \u00a7 Environment Variables Context Neura's pre Infisical secret management was a hand managed .env file with secrets sprinkled into Railway v",
+      "excerpt": "0014. Infisical Secrets Management Companion HTML: Status: accepted Decision date: 2026 Q1 (commit aac1f47 \u2014 \"chore(secrets): adopt Infisical as single source of truth\") Deciders: @abhirup Historical ticket: none Shipped surface: .infisical.json, scripts/sync secrets to railway.sh, CLAUDE.md \u00a7 Environment Variables Context Neura's pre Infisical secret management was a hand managed .env file with secrets sprinkled int",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Infisical adopted as single source of truth for secrets. .infisical.json at repo root pins workspaceId and defaultEnvironment=prod. dev/staging environments use secret-imports from prod so values resolve via one canonical environment. Read \u2014 `infisical secrets get <KEY> --env=prod --plain`. Write \u2014 `infisical secrets set --env=prod KEY=value`. Sync to Railway via scripts/sync-secrets-to-railway.sh. CI uses machine-identity auth.",
@@ -3699,7 +3698,7 @@
       "chunk_hashes": [
         "ef8e4b20bed56d16c83c5d52ad69cd03eef9d490f8778eec4a28a3ab9a7d9811"
       ],
-      "content_hash": "1fd273a6c23561516e384c12afba57ade42f6df3bcd29c8f321973a91dba11b3",
+      "content_hash": "e6aca50501add524d453329c86ab6c3a18ea4064a743c9b283ceb8f2e3cac84d",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0015-slack-socket-mode-opt-in",
       "doc_kind": "adr_madr",
@@ -3707,7 +3706,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0015. Slack Socket Mode (opt in via SLACK APP TOKEN) Companion HTML: Status: accepted Decision date: 2026 Q1 (initial Slack integration, commit f44ef20 \u2014 \"feat: wire Slack @mentions through Claude Agent SDK + OpenRouter\") Deciders: @abhirup Linear: none Shipped surface: src/neura/server/slack.py, src/neura/main.py (Slack startup wiring) Context Slack event delivery has two transport modes: 1. HTTP webhooks. Slack POS",
+      "excerpt": "0015. Slack Socket Mode (opt in via SLACK APP TOKEN) Companion HTML: Status: accepted Decision date: 2026 Q1 (initial Slack integration, commit f44ef20 \u2014 \"feat: wire Slack @mentions through Claude Agent SDK + OpenRouter\") Deciders: @abhirup Historical ticket: none Shipped surface: src/neura/server/slack.py, src/neura/main.py (Slack startup wiring) Context Slack event delivery has two transport modes: 1. HTTP webhooks",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "Slack Bolt mounted by src/neura/server/slack.py via mount_slack(app, bolt). Socket Mode handler started additionally when settings.SLACK_APP_TOKEN (or DB-sourced workspace app_token) is set, via start_socket_mode(bolt, app_token) returning an AsyncSocketModeHandler. Bot token + signing secret required for both modes; app token (xapp-...) gates socket. Both modes share the same Bolt event/reaction callbacks.",
@@ -3756,7 +3755,7 @@
       "chunk_hashes": [
         "de6bb19f404ef95cf6fec74de66dbd238a96886039a34191af50a36c786a5372"
       ],
-      "content_hash": "e54dc30bbc9bae72db15dbe97be4b83906dba3d397198f5a23a5fb310b086762",
+      "content_hash": "4123a33169397c78bab8f4f863c821d32bbb3c2321a3ea8469269e23ad87eb71",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0016-github-app-auth-model",
       "doc_kind": "adr_madr",
@@ -3764,7 +3763,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0016. GitHub App Auth Model (vs PAT) Companion HTML: Status: accepted Decision date: 2026 Q2 (commit b927228 \u2014 \"feat(github app): migrate from OAuth App to GitHub App (SAI 485)\", PR 53) Deciders: @abhirup Linear: Shipped surface: src/neura/github/app auth.py, src/neura/github/client.py, src/neura/github/installation webhook.py Context Neura's GitHub integration started with a personal access token (PAT) belonging to ",
+      "excerpt": "0016. GitHub App Auth Model (vs PAT) Companion HTML: Status: accepted Decision date: 2026 Q2 (commit b927228 \u2014 \"feat(github app): migrate from OAuth App to GitHub App (SAI 485)\", PR 53) Deciders: @abhirup Historical ticket: SAI 485 Shipped surface: src/neura/github/app auth.py, src/neura/github/client.py, src/neura/github/installation webhook.py Context Neura's GitHub integration started with a personal access token ",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
       "machine_summary": "github/app_auth.py implements GitHub App auth \u2014 encrypted GITHUB_APP_PRIVATE_KEY decrypted at use site, signed RS256 JWT (10-min lifetime) exchanged for an installation token via POST /app/installations/{id}/access_tokens. Installation tokens cached in Redis via github_app_install_token key with TTL slightly under 1 hour. Two repos abstract config \u2014 github_app_config_repo (registered config providers) and github_app_installations_repo (DB-backed installation lookup).",
@@ -3815,7 +3814,7 @@
       "chunk_hashes": [
         "2d703c44101e027b955e69bd21baf10f0a8d56ef30da741298cd22051b505191"
       ],
-      "content_hash": "4068ae37f2e975d696d0daadd15d6f0391730560a10f6a5bd5004db0152ccdb8",
+      "content_hash": "8bf7775463cc55b7ae6740c852e13540f375d8c85f4a9b48c295e2eb7e820e66",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0019-automation-run-is-a-chat",
       "doc_kind": "adr_madr",
@@ -3823,7 +3822,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0019. Automation Run = Chat Companion HTML: Status: proposed Decision date: 2026 05 27 Deciders: @abhirup Linear: (project 014 epic) Shipped surface: src/neura/automations/runner.py, automation runs.chat id, chats.automation run id Context introduces the Automations primitive \u2014 scheduled, agent driven workflows that produce a rich brief. The user facing artifact is not a static document: the user must be able to repl",
+      "excerpt": "0019. Automation Run = Chat Companion HTML: Status: proposed Decision date: 2026 05 27 Deciders: @abhirup Historical ticket: SAI 611 (project 014 epic) Shipped surface: src/neura/automations/runner.py, automation runs.chat id, chats.automation run id Context introduces the Automations primitive \u2014 scheduled, agent driven workflows that produce a rich brief. The user facing artifact is not a static document: the user m",
       "last_reviewed_at": "2026-05-27",
       "last_updated": "2026-05-27",
       "machine_summary": "ADR for project 014 (automations). Decision automation_runs.chat_id REFERENCES chats(id); chats.automation_run_id + chats.automation_id back-refs added (additive nullable). Worker creates Chat on pickup, writes tool_use/tool_result/assistant messages via existing ChatHandle to the linked thread. Final brief is one assistant message content_type='structured_brief' validated against Brief discriminated-union per (kind, kind_version). Langfuse trace=chat_id, tags={automation_id, automation_kind, kind_version, automation_run_id, scope, owner_user_id, fan_out_person_id, phase}. Follow-up chat reuses src/neura/agents/chat_agent.py with no new agent path; trace extends with phase='follow_up'. Rejected alternatives - separate automation_run_events table (forfeits continuation), Langfuse-only (hard dep, no DB SoR for replay), markdown-only briefs (no typed rendering).",
@@ -3878,7 +3877,7 @@
       "chunk_hashes": [
         "0f999fa452dade6a99afbc63e51c5e80716c5a3f49053148f2e4a61e0434c54d"
       ],
-      "content_hash": "c04cff9945c6cf469eee2cdb1f38ab86017569de591aa9f1509a482e9d71ae88",
+      "content_hash": "488ab4fb2e34cf7ee87cad5106902bf1a493388b2ace803f350ee6f9c5556a40",
       "disclosure_group": "decisions",
       "doc_id": "decisions.0020-hybrid-automation-recipe-storage",
       "doc_kind": "adr_madr",
@@ -3886,7 +3885,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "0020. Hybrid Automation Recipe Storage Companion HTML: Status: proposed Decision date: 2026 05 27 Deciders: @abhirup Linear: (project 014 epic) Shipped surface: src/neura/automations/base.py, src/neura/automations/registry.py, src/neura/automations/kinds/, automations table Context needs to answer a question for every Automation: where does the recipe live, and who can change it? \"Recipe\" here means the union of (a) ",
+      "excerpt": "0020. Hybrid Automation Recipe Storage Companion HTML: Status: proposed Decision date: 2026 05 27 Deciders: @abhirup Historical ticket: SAI 611 (project 014 epic) Shipped surface: src/neura/automations/base.py, src/neura/automations/registry.py, src/neura/automations/kinds/, automations table Context needs to answer a question for every Automation: where does the recipe live, and who can change it? \"Recipe\" here mean",
       "last_reviewed_at": "2026-05-27",
       "last_updated": "2026-05-27",
       "machine_summary": "ADR for project 014 (automations). Decision AutomationKind ABC in src/neura/automations/base.py declares name (str), version (int), inputs_schema (type[BaseModel]), block_types (list[type[BriefBlock]]), default_model_config, default_tool_grants, default_schedule_cron, default_schedule_tz, async run(ctx) -> Brief. Kinds register themselves in src/neura/automations/registry.py at import. Per-row table automations(kind, kind_version, inputs jsonb, model_config jsonb, tool_grants jsonb, schedule_cron, schedule_tz, fan_out jsonb, paused, owner_user_id, scope). Worker resolves (kind, kind_version) to class, validates inputs via inputs_schema, executes run(ctx). Breaking recipe changes bump version; historical rows pin kind_version. UI form for create/edit generated from inputs_schema JSON schema. Rejected (alternatives): data-only prompts in DB (untyped, untestable, prompt drift), code-only one-class-per-automation (every change is a deploy, no operator-facing config).",
@@ -4055,7 +4054,7 @@
       "chunk_hashes": [
         "1111de775214e488f5ab90acdbf03308112a2dec2f2f5e1fc065811535508943"
       ],
-      "content_hash": "1c69f866fae8c3759d0229bac24144da153dff8af1bcfb7f2bd171092b87b85a",
+      "content_hash": "97961f7dff94ff17843de699cb081cfb54dae83c704ac0c887cfffd87fb78b3d",
       "disclosure_group": "reference",
       "doc_id": "docs.architecture.coding-harness",
       "doc_kind": "reference",
@@ -4063,7 +4062,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Coding Harness A background coding agent hosted in Neura (SAI 636). A trigger \u2014 a Linear issue assigned to / labelled for the agent, a Slack mention, or a cron \u2014 dispatches an arq job that runs a coding agent inside a Modal sandbox . The sandbox claims its Linear ticket through the existing agent orchestrator MCP as a client (the orchestrator itself is never modified), writes code, opens a PR, and moves the ticket to",
+      "excerpt": "Coding Harness A background coding agent hosted in Neura (SAI 636). A trigger \u2014 a Linear issue assigned to / labelled for the agent, a Slack mention, or a cron \u2014 dispatches an arq job that runs a coding agent inside a Modal sandbox . The sandbox claims its GitHub Issue through the existing agent orchestrator MCP as a client (the orchestrator itself is never modified), writes code, opens a PR, and moves the ticket to ",
       "last_reviewed_at": "2026-05-29",
       "last_updated": "2026-05-29",
       "machine_summary": "Components: flows/coding_session.CodingSessionFlow (matches linear issue assigned/labelled, default-off) -> queue/jobs/coding_session.process_coding_session (arq) -> sandbox/providers/modal.ModalSandboxProvider (modal imported lazily; runs codex exec --json) + sandbox/orchestrator_client.OrchestratorClient (httpx MCP client to /mcp/agent-orchestrator; tool names isolated for the NEURA-619 rename). State in code_sessions + code_session_events (dataclass row-mirrors + raw-SQL CodeSessionRepository, migration 050). Lifecycle: pending -> dispatched(claim_token) -> running(record_progress) -> in_review(pr_url)+release, or failed. Orchestrator never modified (sandbox is a client). Codex auth model: ~/.codex/auth.json auth_mode=chatgpt tokens.{access_token,refresh_token,account_id}; per-user store is P2 via neura codex connect. Governed by ADR 0022.",
@@ -7952,7 +7951,7 @@
       "chunk_hashes": [
         "396748541ff6ff74c5a443e9fa01d3c64532f29b2c58a84d3734af55c6d1ba86"
       ],
-      "content_hash": "562d197f7ade8f41d5e7c6287a6804ffe98aa27bee049b15e1b744d558ad50a8",
+      "content_hash": "680acca8999e1fccd2afbb0d56e460e0d52254ebcea70a51056e7d1b09b920e4",
       "disclosure_group": "reference",
       "doc_id": "integrations.neura-mcp-claude-md-snippet",
       "doc_kind": "encyclopedia_concept",
@@ -8079,7 +8078,7 @@
       "chunk_hashes": [
         "519312f61caa524878358f1937f249663e31b277858ff5624d7b176ea506e41a"
       ],
-      "content_hash": "f27a1d218ddd75c76cd5822aaf998ac26a463dab1eb873978a19580ca2a94f0f",
+      "content_hash": "439d496572df991f9f793b4152d1310c0bc3a0c8754f5954b66be1c077fb9200",
       "disclosure_group": "overview",
       "doc_id": "projects.001-postgres-cutover",
       "doc_kind": "project_spec",
@@ -8590,7 +8589,7 @@
       "chunk_hashes": [
         "2f8c2b587ec35041d5b9dcf5bf990a9493bfa6c850dedaf4afb9a8fa802e7d6b"
       ],
-      "content_hash": "ddc75f980e6c7325bd7b5029c247a07e76873225afe7bdc9e17119c45a7d409a",
+      "content_hash": "fd937faa1a323e39bb3b32c37c02814bf3127d732d0dead4b65371e33ff6a055",
       "disclosure_group": "overview",
       "doc_id": "projects.008-compliance-audit",
       "doc_kind": "project_spec",
@@ -8890,9 +8889,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/projects.014-automations.jsonl",
       "chunk_hashes": [
-        "6ac317b1435b637a243bb880c32fe48348d6cb20e76087e249f6aeba7b35b8eb"
+        "70e4ecd58eaf174e73b816097805c36fc4015677f8d82f9ccf2aadd3ddd3ddd3"
       ],
-      "content_hash": "60eba0c62065c8063cd4b00e8feaa5ae0074b05b7a894e64ba22d13756ed51e1",
+      "content_hash": "f491baac1aeffd5bac57663fc6bded7506adb84545747cd0157527b7a2d01da7",
       "disclosure_group": "overview",
       "doc_id": "projects.014-automations",
       "doc_kind": "project_spec",
@@ -8900,7 +8899,7 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "014 \u2014 Automations Primitive Companion HTML: Governing ADRs: , Linear epic: \u2014 child phase tickets , , , Problem The team needs repeatable, scheduled, agent driven workflows that produce useful daily artifacts and surface them in Neura. Today every such workflow is hand rolled \u2014 there is no shared primitive for \"run an agent on a cron, with a configurable model, against a configurable set of tools, and render the outpu",
+      "excerpt": "014 \u2014 Automations Primitive Companion HTML: Governing ADRs: , Historical epic: SAI 611 \u2014 child phase tickets SAI 612, SAI 613, SAI 614, SAI 615 Problem The team needs repeatable, scheduled, agent driven workflows that produce useful daily artifacts and surface them in Neura. Today every such workflow is hand rolled \u2014 there is no shared primitive for \"run an agent on a cron, with a configurable model, against a config",
       "last_reviewed_at": "2026-05-27",
       "last_updated": "2026-05-27",
       "machine_summary": "Automations data model: automations(id, kind, scope, owner_user_id, schedule_cron, schedule_tz, next_run_at, inputs jsonb, model_config jsonb, tool_grants jsonb, fan_out jsonb, kind_version int, paused bool); automation_runs(id, automation_id, parent_run_id, scheduled_for, started_at, finished_at, status, chat_id FK, langfuse_trace_id, inputs_resolved jsonb, fan_out_context jsonb, cost_usd, error jsonb, UNIQUE(automation_id, scheduled_for, fan_out_key)). Execution: Railway cron -> POST /automations/tick (HMAC) -> select automations WHERE next_run_at <= now() AND NOT paused -> advance next_run_at via croniter in schedule_tz -> XADD to Redis stream 'automations:queue'. Worker: new Railway service running neura.automations.worker:main, XREADGROUP loop, instantiates AutomationKind subclass, executes ctx.run() which streams messages to the linked Chat, validates final assistant message as Brief (Pydantic discriminated union per kind), persists structured_brief content_type. Brief blocks declared per kind via AutomationKind.block_types ClassVar; frontend BriefBlockRegistry keyed by (kind, version, type) renders with unknown-block fallback. Langfuse trace per chat with tags automation_id, automation_kind, kind_version, automation_run_id, scope, owner_user_id, fan_out_person_id, phase. Canary kind: GitHubShipBrief in src/neura/automations/kinds/github_ship_brief.py, inputs ShipBriefInputs(repos: list[str], lookback_hours: int=24), default tool grants {mcp_servers: ['github'], dollar_cap: 1.0}, GitHub App installation auth via existing src/neura/github/ client.",
@@ -10719,64 +10718,6 @@
         "agent"
       ],
       "chunk_count": 1,
-      "chunk_file": "chunks/reference.mcp.consumed-linear.jsonl",
-      "chunk_hashes": [
-        "d9df2c40fa77c48e9d1d9931a40ecfb7fda768c7ebc0f90a1599569b02251e70"
-      ],
-      "content_hash": "f237a89d999e3861fdd960dfbb4d3ef770e135998645606d6a485644f742db58",
-      "disclosure_group": "reference",
-      "doc_id": "reference.mcp.consumed-linear",
-      "doc_kind": "api_reference",
-      "embedding_coverage": {
-        "expected_chunks": 1,
-        "stored_chunks": 1
-      },
-      "excerpt": "Consumed MCP \u2014 Linear MCP Companion HTML: External MCP server neura consumes. Configured in [mcp servers/linear.yaml][cfg]. Endpoint Field Value Name linear Transport http URL / command https://mcp.linear.app/mcp Auth Authorization: Bearer ${LINEAR API KEY} Categories issue tracking Always loaded tools list issues get issue save issue list issue statuses Additional tools become available on demand (load via the MCP c",
-      "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
-      "machine_summary": "MCP config in mcp_servers/linear.yaml; transport http; bearer LINEAR_API_KEY; always-loaded tools list_issues, get_issue, save_issue, list_issue_statuses.",
-      "metadata_quality": {
-        "inferred_from": [],
-        "review_required_fields": [],
-        "state": "human_reviewed"
-      },
-      "owners": [
-        {
-          "team": "platform"
-        }
-      ],
-      "related_docs": {
-        "depends_on": [],
-        "governed_by": [],
-        "implements": [],
-        "related_to": [
-          "api.linear",
-          "api.webhook-linear"
-        ],
-        "superseded_by": [],
-        "supersedes": [],
-        "verified_by": []
-      },
-      "review_due_at": "2026-06-23",
-      "section": "reference",
-      "source_paths": {
-        "html": "docs/reference/mcp/consumed-linear.html",
-        "md": "docs/reference/mcp/consumed-linear.md"
-      },
-      "status": "current",
-      "systems": [
-        "mcp",
-        "linear-integration"
-      ],
-      "title": "Consumed MCP \u2014 Linear",
-      "type": "module"
-    },
-    {
-      "audiences": [
-        "engineer",
-        "agent"
-      ],
-      "chunk_count": 1,
       "chunk_file": "chunks/reference.mcp.consumed-notion.jsonl",
       "chunk_hashes": [
         "06964f941546b900ab953d7987850d25dc02f2550211aa0266eed2c1ea1e8be9"
@@ -11194,7 +11135,7 @@
       "chunk_hashes": [
         "e5822a68efd81e2859f17c9ab9840f54a76ac4b22d8d0b19f3f4b266aef5a6d6"
       ],
-      "content_hash": "028f4f3656a21d91381d70c042529b9e622779bcb4956487aa4fa25ba93c50dd",
+      "content_hash": "eed56dfac749e9c6c7f9f5a3ba0eecd4e7a7602331b235cc373ac4ac9b5e52fc",
       "disclosure_group": "reference",
       "doc_id": "reference.mcp.router",
       "doc_kind": "encyclopedia_index",
@@ -12169,7 +12110,7 @@
       "chunk_hashes": [
         "4df6b78b567d57405d2e3fc3c3515cf376f34712a02d5db682993917578677f0"
       ],
-      "content_hash": "fa7fca498cf914d84c482be9f5ff533724d0c173ee13937fcbf15bceeb59ebab",
+      "content_hash": "26398227ad586244168c1f83645b1ecdf3521736341af5568caf6a9f6524cf15",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.greptile-review-loop",
       "doc_kind": "runbook",
@@ -12287,7 +12228,7 @@
       "chunk_hashes": [
         "10e9932f938e21f340ea59576241d5df78774ade6c9ab26603e8daf1dc788428"
       ],
-      "content_hash": "7ee11e960f0bab4c33960b9b294b6874a6c6b2e1452a014934820ca50bf9503d",
+      "content_hash": "5436b03539ec9c017d1a6442a7d5983b0ac4c7bf2fabee3af634f5ca9d69d06b",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.langfuse-debugging",
       "doc_kind": "runbook",
@@ -12346,7 +12287,7 @@
       "chunk_hashes": [
         "01223aeef007d5becad8c85f246f6c6faf58b09a6956671b6d50326bbaef721c"
       ],
-      "content_hash": "5b280a6be720ec7b0197d491dbbffe0cc16635b9a3a1ca9a8332235f3d79a55b",
+      "content_hash": "d5957c493c792b2f832ee26f4832b6ade765b3a818970d9d55557451efa22ad7",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.migration-rollback",
       "doc_kind": "runbook",
@@ -12408,7 +12349,7 @@
       "chunk_hashes": [
         "edc64391123f7258f883b651b8bdc6249e63b7e5fe570f74dce1923363541383"
       ],
-      "content_hash": "fa483a1a7b257de5051ac57acc0594f8fe0025cace73c6abf5ce80478d520c03",
+      "content_hash": "f2fab5c4ae600fb5973861fde5687786d055119bd238eff4adfe6292f7d03250",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.mobile-e2e-execution",
       "doc_kind": "runbook",
@@ -12531,7 +12472,7 @@
       "chunk_hashes": [
         "7b3c23cfc102b3eb4ecdc25e1eebf68a5dabcc0599b4764b5696adf75b020f6b"
       ],
-      "content_hash": "f5d4a3eee1baba9760609bc90bb6ff5c83fe0e06646a000e8707403d88c27a8c",
+      "content_hash": "9562a2668221e391de120d0eb6ce4721025adab31677220edf21551f453ce54b",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.production-rollback",
       "doc_kind": "runbook",
@@ -12842,7 +12783,7 @@
       "chunk_hashes": [
         "699fa9c887201ff6effa36184e57e948583de386eb8e00935ffd1ad667ba2588"
       ],
-      "content_hash": "8b021c119c832b8bf23fd871c43ca13aba440754a1ddedc2bb5f8ad7742cc17f",
+      "content_hash": "0d184badb6ceb67c2d9fb79c02695290385f2c32eb40637a1455e31a3fcfe539",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.rls-verification",
       "doc_kind": "runbook",
@@ -12903,7 +12844,7 @@
       "chunk_hashes": [
         "aeae225ecc8bf808cb34e7fe5137f23a2628cb5a58cea4733db9efe6abe6aa4c"
       ],
-      "content_hash": "17a738b0115fca87623303ee369eb9993cc398fe782e2dc36a5acd060803bbde",
+      "content_hash": "536d36ff0d290818e18a9a9c3fe777c8e113e6db9c96b8d5e719f688d7ece094",
       "disclosure_group": "reference",
       "doc_id": "runbooks.router",
       "doc_kind": "encyclopedia_index",
@@ -13281,7 +13222,7 @@
     "path": "docs/_agent/embeddings.v1.jsonl",
     "provider": "ollama",
     "status": "ready",
-    "stored_rows": 219
+    "stored_rows": 218
   },
   "schema": "neura.docs.agent-index.v1",
   "version": 1
