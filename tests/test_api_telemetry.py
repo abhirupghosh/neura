@@ -902,6 +902,18 @@ class TestSearchSessionMessages:
         assert r.headers["x-neura-projection-mode"] == "sessions:message_search"
         assert events.search_messages_for_user.await_args.kwargs["query"] == "inspect"
         assert events.search_messages_for_user.await_args.kwargs["limit"] == 11
+        age = datetime.now(UTC) - events.search_messages_for_user.await_args.kwargs["since"]
+        assert timedelta(days=89) < age < timedelta(days=91)
+        assert body["body_scan"] == "complete"
+
+    def test_forwards_days_window(self) -> None:
+        events = AsyncMock()
+        events.search_messages_for_user.return_value = []
+        client = _client(events=events)
+        r = client.get("/api/telemetry/sessions/search?q=drogo&days=30")
+        assert r.status_code == 200
+        age = datetime.now(UTC) - events.search_messages_for_user.await_args.kwargs["since"]
+        assert timedelta(days=29) < age < timedelta(days=31)
 
     def test_emits_next_cursor_when_over_fetch_returns_more(self) -> None:
         events = AsyncMock()

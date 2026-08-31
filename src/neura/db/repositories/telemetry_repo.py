@@ -65,6 +65,13 @@ _TOOL_NAME_SQL = (
 
 _MESSAGE_EVENT_TYPES = ("user_message", "assistant_message")
 
+# Preview ILIKE is all-time. Body scan used to be 14 days and still timed
+# out on JSONB extraction from ``telemetry_events``. Session-first join
+# plus a statement timeout lets us cover ~90 days without hanging MCP.
+MESSAGE_SEARCH_BODY_DAYS = 90
+MESSAGE_SEARCH_BODY_TIMEOUT_MS = 8_000
+MESSAGE_SEARCH_BODY_DAYS_MAX = 365
+
 # Pulls only the spoken/written message body — never tool names, paths, or
 # raw JSON keys — so cross-session search stays "messages only".
 _MESSAGE_TEXT_LATERAL = """
@@ -99,6 +106,37 @@ LEFT JOIN LATERAL (
   ) AS message_text
 ) msg ON TRUE
 """
+
+
+def _is_query_canceled(exc: BaseException) -> bool:
+    """True when Postgres canceled the statement (statement_timeout)."""
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        name = type(cur).__name__
+        if name in {"QueryCanceledError", "QueryCanceled"}:
+            return True
+        msg = str(cur).lower()
+        if "statement timeout" in msg or "canceling statement" in msg:
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+@dataclass
+class MessageSearchResult:
+    """Rows plus whether the event-body scan finished."""
+
+    rows: list[dict]
+    body_scan: str  # "complete" | "timed_out" | "skipped"
+
+
+def unpack_message_search(found: MessageSearchResult | list[dict]) -> MessageSearchResult:
+    """Accept the dataclass or a bare list (tests still mock a list)."""
+    if isinstance(found, MessageSearchResult):
+        return found
+    return MessageSearchResult(rows=found, body_scan="complete")
 
 
 def _ilike_contains_pattern(query: str) -> str:
@@ -2275,6 +2313,15 @@ class TelemetryEventRepository(BaseRepository):
                 break
         return out
 
+    async def _execute_timed(self, query: str, args: tuple = (), *, timeout_ms: int) -> list[dict]:
+        """SELECT with ``SET LOCAL statement_timeout`` so a body scan cannot hang."""
+        async with self._transaction() as (conn, cur):
+            await conn.execute(  # type: ignore[attr-defined]
+                f"SET LOCAL statement_timeout = '{int(timeout_ms)}ms'"
+            )
+            await cur.execute(query, args)
+            return await cur.fetchall()
+
     async def search_messages_for_user(
         self,
         *,
@@ -2284,7 +2331,8 @@ class TelemetryEventRepository(BaseRepository):
         before_id: str | None = None,
         since: datetime | None = None,
         limit: int = 50,
-    ) -> list[dict]:
+        body_scan_timeout_ms: int = MESSAGE_SEARCH_BODY_TIMEOUT_MS,
+    ) -> MessageSearchResult:
         """Find sessions whose user/assistant messages contain ``query``.
 
         One row per matching session (the first matching message by
@@ -2292,14 +2340,17 @@ class TelemetryEventRepository(BaseRepository):
         prompts are out of scope — only ``user_message`` /
         ``assistant_message`` text bodies are searched.
 
-        Fast path: ``telemetry_sessions.first_prompt_preview ILIKE``.
-        Event-body scan runs only when ``since`` is set AND the preview
-        path returned fewer than ``limit`` rows, so a common substring
-        that already fills the page will not search later messages.
+        Fast path: ``telemetry_sessions.first_prompt_preview ILIKE``
+        (all-time). Event-body scan runs when ``since`` is set AND the
+        preview path returned fewer than ``limit`` rows. The body scan
+        starts from ``telemetry_sessions`` (indexed by user + recency)
+        so it does not seq-scan the events hypertable. A statement
+        timeout aborts a slow scan and returns preview hits rather
+        than hanging the MCP tool.
         """
         needle = query.strip()
         if len(needle) < 2:
-            return []
+            return MessageSearchResult(rows=[], body_scan="skipped")
 
         pattern = _ilike_contains_pattern(needle)
         preview_clauses = [
@@ -2330,7 +2381,9 @@ class TelemetryEventRepository(BaseRepository):
         )
 
         event_rows: list[Any] = []
+        body_scan = "skipped"
         if since is not None and len(preview_rows) < limit:
+            body_scan = "complete"
             type_placeholders = ", ".join(["%s"] * len(_MESSAGE_EVENT_TYPES))
             event_clauses = [
                 "s.user_id = %s",
@@ -2348,11 +2401,17 @@ class TelemetryEventRepository(BaseRepository):
                 since,
                 since,
             ]
+            if preview_rows:
+                id_placeholders = ", ".join(["%s"] * len(preview_rows))
+                event_clauses.append(f"s.id NOT IN ({id_placeholders})")
+                event_args.extend(str(r["id"]) for r in preview_rows)
             if before_last_event_at is not None and before_id is not None:
                 event_clauses.append("(s.last_event_at, s.id) < (%s, %s)")
                 event_args.extend([before_last_event_at, before_id])
             event_args.append(limit)
-            event_rows = await self._execute(
+            # Session-first: ``ix_telemetry_sessions_user_last_event`` then
+            # ``ix_telemetry_events_session_seq``. Do not scan events first.
+            event_sql = (
                 "SELECT * FROM ("
                 "SELECT DISTINCT ON (s.id) "
                 "s.id, s.tool, s.external_session_id, s.started_at, "
@@ -2362,16 +2421,31 @@ class TelemetryEventRepository(BaseRepository):
                 "e.id AS event_id, e.seq, e.type AS event_type, e.occurred_at, "
                 "msg.message_text, "
                 "COUNT(*) OVER (PARTITION BY s.id) AS match_count "
-                "FROM telemetry_events e "
-                "JOIN telemetry_sessions s ON s.id = e.session_id "
+                "FROM telemetry_sessions s "
+                "JOIN telemetry_events e ON e.session_id = s.id "
                 "LEFT JOIN telemetry_devices d "
                 "  ON d.id = s.device_id AND d.user_id = s.user_id "
                 f"{_MESSAGE_TEXT_LATERAL} "
                 f"WHERE {' AND '.join(event_clauses)} "
                 "ORDER BY s.id, e.seq ASC"
-                ") hits ORDER BY last_event_at DESC NULLS LAST, id DESC LIMIT %s",
-                tuple(event_args),
+                ") hits ORDER BY last_event_at DESC NULLS LAST, id DESC LIMIT %s"
             )
+            try:
+                event_rows = await self._execute_timed(
+                    event_sql,
+                    tuple(event_args),
+                    timeout_ms=body_scan_timeout_ms,
+                )
+            except Exception as exc:
+                if not _is_query_canceled(exc):
+                    raise
+                logger.warning(
+                    "telemetry.search.body_scan_timeout",
+                    user_id=user_id,
+                    timeout_ms=body_scan_timeout_ms,
+                )
+                body_scan = "timed_out"
+                event_rows = []
 
         merged: dict[str, dict] = {}
         for raw in [*preview_rows, *event_rows]:
@@ -2398,4 +2472,4 @@ class TelemetryEventRepository(BaseRepository):
             row["snippet"] = message_snippet(str(text), needle)
             row["match_count"] = int(row.get("match_count") or 1)
             out.append(row)
-        return out
+        return MessageSearchResult(rows=out, body_scan=body_scan)

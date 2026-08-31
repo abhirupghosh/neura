@@ -186,6 +186,7 @@ _TRANSCODE_STALE_AFTER = timedelta(minutes=16)
 LimitInt = Annotated[int, Field(default=50, ge=1, le=_MAX_LIMIT)]
 ProgressLimitInt = Annotated[int, Field(default=_DEFAULT_PROGRESS_LIMIT, ge=1, le=_MAX_LIMIT)]
 SmallLimitInt = Annotated[int, Field(default=5, ge=1, le=50)]
+SearchDaysInt = Annotated[int, Field(default=90, ge=1, le=365)]
 OffsetInt = Annotated[int, Field(default=0, ge=0)]
 TTLInt = Annotated[int, Field(default=1800, ge=60, le=24 * 3600)]
 PresignInt = Annotated[
@@ -934,10 +935,11 @@ on Neura (share.neura.abhirupghosh.com / `/d/{token}`).
 
 ## Transcripts
 
-- `search_transcripts(query)` — find the caller's own past coding
-  sessions (Claude / Codex / Grok, every host). First-prompt preview
-  is all-time; later message bodies (last 14 days) are scanned only
-  when preview hits do not fill the page. Returns snippets + `url`.
+- `search_transcripts(query, days=90)` — find the caller's own past
+  coding sessions (Claude / Codex / Grok, every host). First-prompt
+  preview is all-time; later message bodies in the last ``days`` days
+  (default 90, max 365) are scanned when preview hits do not fill the
+  page. Body scan is timeout-bounded. Returns snippets + `url`.
 
 Public setup URL:
 https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup
@@ -2483,11 +2485,14 @@ def _build_mcp() -> MCPServer:
         description=(
             "Search the calling user's coding-session transcripts across every "
             "host (Claude Code, Codex, Grok). Case-insensitive substring in "
-            "user/assistant messages only — not tool calls. First matches "
-            "session first-prompt previews; later message bodies in the last "
-            "14 days are scanned only if preview hits do not fill the page. "
-            "Returns one hit per session with snippet, hostname, repo, and a "
-            "Neura URL. Requires a per-user bearer."
+            "user/assistant messages only — not tool calls. First-prompt "
+            "previews are all-time. Later message bodies in the last `days` "
+            "days (default 90, max 365) are scanned when preview hits do not "
+            "fill the page. Use days=90 or more for sessions older than two "
+            "weeks. Body scan is timeout-bounded; body_scan=timed_out means "
+            "retry with a smaller days window or a cursor. Returns one hit "
+            "per session with snippet, hostname, repo, and a Neura URL. "
+            "Requires a per-user bearer."
         ),
         annotations=_read_ann(title="Search transcripts"),
     )
@@ -2496,6 +2501,7 @@ def _build_mcp() -> MCPServer:
         query: str,
         limit: SmallLimitInt = 20,
         cursor: str | None = None,
+        days: SearchDaysInt = 90,
     ) -> dict[str, Any]:
         from fastapi import HTTPException
 
@@ -2537,14 +2543,23 @@ def _build_mcp() -> MCPServer:
                     message=f"Invalid cursor: {exc.detail}",
                 ) from exc
         cap = max(1, min(limit, 50))
-        rows = await events_repo.search_messages_for_user(
-            user_id=user_id,
-            query=needle,
-            before_last_event_at=before_lea,
-            before_id=before_id,
-            since=datetime.now(UTC) - timedelta(days=14),
-            limit=cap + 1,
+        from neura.db.repositories.telemetry_repo import (
+            MESSAGE_SEARCH_BODY_DAYS_MAX,
+            unpack_message_search,
         )
+
+        window = max(1, min(int(days), MESSAGE_SEARCH_BODY_DAYS_MAX))
+        found = unpack_message_search(
+            await events_repo.search_messages_for_user(
+                user_id=user_id,
+                query=needle,
+                before_last_event_at=before_lea,
+                before_id=before_id,
+                since=datetime.now(UTC) - timedelta(days=window),
+                limit=cap + 1,
+            )
+        )
+        rows = found.rows
         has_more = len(rows) > cap
         page = rows[:cap]
         next_cursor = None
@@ -2571,7 +2586,13 @@ def _build_mcp() -> MCPServer:
                     ),
                 }
             )
-        return {"hits": hits, "next_cursor": next_cursor, "query": needle}
+        return {
+            "hits": hits,
+            "next_cursor": next_cursor,
+            "query": needle,
+            "days": window,
+            "body_scan": found.body_scan,
+        }
 
     return mcp
 
