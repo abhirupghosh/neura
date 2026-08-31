@@ -33,8 +33,9 @@ function parseTab(raw: string | null): HubTab {
 }
 
 function gitnexusClusterCount(snapshot: GitnexusSnapshot): number {
-  const raw = snapshot.stats.communities;
-  return typeof raw === "number" ? raw : snapshot.clusters.length;
+  const raw = snapshot.stats?.communities;
+  const clusters = Array.isArray(snapshot.clusters) ? snapshot.clusters : [];
+  return typeof raw === "number" ? raw : clusters.length;
 }
 
 export default function RepoHubPage() {
@@ -73,7 +74,8 @@ function RepoHubPageInner() {
     });
   };
 
-  const htmlUrl = hub?.repo.html_url || `https://github.com/${fullName}`;
+  const htmlUrl = hub?.repo?.html_url || `https://github.com/${fullName}`;
+  const openPrCount = hub?.repo?.open_pr_count;
 
   return (
     <div className="flex h-full flex-col gap-4">
@@ -98,7 +100,7 @@ function RepoHubPageInner() {
           </a>
         </div>
         <p className="text-sm text-muted-foreground">
-          {hub?.repo.description || "Coding sessions, GitNexus graph, and PRs for this repository."}
+          {hub?.repo?.description || "Coding sessions, GitNexus graph, and PRs for this repository."}
         </p>
         <div className="mt-2 flex flex-wrap gap-2 text-xs text-muted-foreground">
           {telemetry ? (
@@ -107,9 +109,7 @@ function RepoHubPageInner() {
               {telemetry.session_count === 1 ? "session" : "sessions"}
             </span>
           ) : null}
-          {hub?.repo.open_pr_count != null ? (
-            <span>{hub.repo.open_pr_count} open PRs</span>
-          ) : null}
+          {openPrCount != null ? <span>{openPrCount} open PRs</span> : null}
           {hub?.gitnexus ? (
             <span>
               GitNexus {gitnexusClusterCount(hub.gitnexus)} clusters
@@ -198,13 +198,15 @@ function GitnexusPanel({
     );
   }
 
-  const clusters = snapshot.clusters.slice(0, 80);
+  const clusters = Array.isArray(snapshot.clusters) ? snapshot.clusters.slice(0, 80) : [];
+  const processes = Array.isArray(snapshot.processes) ? snapshot.processes : [];
+  const nodeCount = snapshot.stats?.nodes;
   return (
     <div className="space-y-4" data-testid="repo-hub-gitnexus">
       <p className="text-xs text-muted-foreground">
         Indexed {new Date(snapshot.indexed_at).toLocaleString()}
         {snapshot.last_commit ? ` · ${snapshot.last_commit.slice(0, 7)}` : ""}
-        {typeof snapshot.stats.nodes === "number" ? ` · ${snapshot.stats.nodes} symbols` : ""}
+        {typeof nodeCount === "number" ? ` · ${nodeCount} symbols` : ""}
       </p>
       <div className="flex flex-wrap gap-2">
         {clusters.map((cluster) => (
@@ -218,11 +220,11 @@ function GitnexusPanel({
           </Badge>
         ))}
       </div>
-      {snapshot.processes.length > 0 ? (
+      {processes.length > 0 ? (
         <div>
           <h2 className="mb-2 text-sm font-medium">Processes</h2>
           <ul className="space-y-1 text-sm text-muted-foreground">
-            {snapshot.processes.slice(0, 40).map((proc) => (
+            {processes.slice(0, 40).map((proc) => (
               <li key={String(proc.name)}>{String(proc.name)}</li>
             ))}
           </ul>

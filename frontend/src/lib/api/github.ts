@@ -224,9 +224,18 @@ export async function listRepos(): Promise<RepoSummary[]> {
 }
 
 export async function getRepoHub(owner: string, name: string): Promise<RepoHub> {
-  return ghFetch<RepoHub>(
+  const data = await ghFetch<RepoHub>(
     `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`,
   );
+  // A 200 with a missing `repo` used to crash the hub page (`hub.repo.html_url`).
+  // Normalize so the UI can still render transcripts for this owner/name.
+  if (!data || typeof data !== "object") {
+    return { repo: null, gitnexus: null };
+  }
+  return {
+    repo: data.repo && typeof data.repo === "object" ? data.repo : null,
+    gitnexus: data.gitnexus && typeof data.gitnexus === "object" ? data.gitnexus : null,
+  };
 }
 
 export interface ListAllPRsOptions {

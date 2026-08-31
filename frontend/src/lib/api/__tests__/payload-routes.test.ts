@@ -7,6 +7,7 @@ import {
   getIssue,
   getPR,
   getPRComments,
+  getRepoHub,
   listAllPRs,
   listIssues,
   listPRs,
@@ -79,6 +80,18 @@ describe("payload-efficient API route contracts", () => {
     expect(lastFetchUrl()).toBe(
       "/api/proxy/repos/prs?state=all&repo=platform%2Fneura&author=octo&cursor=cursor-2&limit=20&view=summary",
     );
+  });
+
+  it("normalizes a repo hub payload that omits repo", async () => {
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ gitnexus: null }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const hub = await getRepoHub("abhirupghosh", "platform");
+    expect(lastFetchUrl()).toBe("/api/proxy/repos/abhirupghosh/platform");
+    expect(hub).toEqual({ repo: null, gitnexus: null });
   });
 
   it("pins GitHub comment calls to active-tab cursor pages", async () => {
