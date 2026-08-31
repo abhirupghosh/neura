@@ -28,10 +28,10 @@ if git rev-parse --is-inside-work-tree &> /dev/null 2>&1; then
 fi
 
 # Extract a GitHub Issue number from the branch name if present (feat/123-… or
-# feat/owner-repo-123-…). Linear NEURA-* is not a ticket id.
+# feat/owner-repo-123-…). Ticket ids are GitHub Issue refs.
 if echo "$BRANCH" | grep -qE '(^|/)[0-9]+(-|$)'; then
   TICKET_NUM=$(echo "$BRANCH" | grep -oE '(^|/)[0-9]+' | head -1 | tr -d '/')
-  CONTEXT="$CONTEXT\n## Active Ticket\n- **GitHub Issue**: #$TICKET_NUM (this repo unless the branch encodes owner-repo)\n- Comment the issue as you work. Do not file or update Linear NEURA-* tickets.\n"
+  CONTEXT="$CONTEXT\n## Active Ticket\n- **GitHub Issue**: #$TICKET_NUM (this repo unless the branch encodes owner-repo)\n- Comment the issue as you work; the GitHub Issue is the ticket of record.\n"
 fi
 
 # GitNexus graph freshness check and context loading

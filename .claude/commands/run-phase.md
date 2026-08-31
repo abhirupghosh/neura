@@ -50,7 +50,7 @@ if [ ! -f "$STATE_FILE" ]; then
     "named_activation_request": false
   },
   "kill_switch": false,
-  "linear_epic": null,
+  "tracking_issue": null,
   "slack_alert_channel": "#neura-orchestrator"
 }
 EOF
@@ -65,7 +65,7 @@ Read `current_phase`, `current_subphase`, `current_todos_completed[]`, `current_
 ### Step 2 — Check kill switches (any one halts)
 
 1. **File-based:** if `.context/orchestrator-kill` exists, halt immediately. Post Slack DM via `mcp__slack__slack_send_message` (or backend Slack helper): `"Loop halted by file kill switch."` Exit.
-2. **Linear-based:** call `mcp__linear__list_issues` filtered to current `linear_epic`. If any returned issue has label `halt`, halt and Slack DM. Exit.
+2. **Issue-based:** call `gh issue list --label halt` scoped to the current phase's tracking GitHub Issue. If any match, halt and Slack DM. Exit.
 3. **State-based:** if `kill_switch: true` in state file, halt and Slack DM. Exit.
 
 ### Step 3 — Check prerequisites
@@ -109,7 +109,7 @@ If `len(current_todos_completed) < len(plan_todos)`:
    ```
 5. Add the TODO ID to `current_todos_in_flight[]` in state.
 6. After subagent returns: move from in_flight to completed, capture commit SHA in state.
-7. Update Linear epic via `mcp__linear__save_comment`: "TODO #{K} completed by orchestrator. Commit: {SHA}."
+7. Comment the tracking GitHub Issue via `gh issue comment`: "TODO #{K} completed by orchestrator. Commit: {SHA}."
 8. Write state, exit (next tick picks up from here).
 
 **Subagent failure:** if subagent returns error or no commit, retry once with fresh worktree. After 2 failures, pause loop + Slack DM.
@@ -145,7 +145,7 @@ If E2E passed AND `current_pr_url is None`:
    ```
 2. Open PR via `gh pr create`:
    - Title: `feat(neura): Phase {N} — {theme from plan}`
-   - Body: link to plan section, list TODOs completed, link MP4 evidence path, list Linear tickets resolved.
+   - Body: link to plan section, list TODOs completed, link MP4 evidence path, list resolved GitHub Issues as `Resolves owner/repo#N`.
 3. Capture PR URL into state `current_pr_url`.
 4. Spawn `pre-pr-reviewer` subagent: `"Run /review on PR {URL}. Report findings."`
 5. **On /review CLEAR:** advance to Step 5D.
@@ -178,7 +178,7 @@ If Greptile passed AND no merge recorded:
 2. Wait for human merge — DO NOT auto-merge.
 3. Each subsequent tick checks PR status via `gh pr view {URL} --json state -q .state`:
    - `OPEN` → exit, wait next tick.
-   - `MERGED` → advance state: `current_phase += 1`, reset `current_todos_completed/in_flight/[]`, `current_pr_url = null`, `review_attempts = 0`, `e2e_attempts = 0`. Create next phase Linear epic via `mcp__linear__save_project`. Slack DM `"Phase {N} merged. Advancing to Phase {N+1}."` Exit.
+   - `MERGED` → advance state: `current_phase += 1`, reset `current_todos_completed/in_flight/[]`, `current_pr_url = null`, `review_attempts = 0`, `e2e_attempts = 0`. Open the next phase's tracking GitHub Issue via `gh issue create`. Slack DM `"Phase {N} merged. Advancing to Phase {N+1}."` Exit.
    - `CLOSED` (without merge): PAUSE, Slack DM `"Phase {N} PR closed without merge. Investigate."` Exit.
 
 **PR merge stall:** if PR has been `OPEN` for >24h since first opened, send a nudge Slack DM. After 72h, PAUSE loop.
@@ -246,7 +246,7 @@ The `/loop` skill fires you again in 30 min. Done.
     "named_activation_request": false
   },
   "kill_switch": false,
-  "linear_epic": "NEURA-PHASE-0",
+  "tracking_issue": "NEURA-PHASE-0",
   "slack_alert_channel": "#neura-orchestrator",
   "phase_history": [
     {"phase": -1, "completed_at": "2026-05-10T13:00:00Z", "pr_url": null, "note": "bootstrap"}
@@ -308,7 +308,7 @@ To resume after a pause:
 On first invocation:
 
 1. Verify `scripts/check-prerequisites.sh` exists. If not, this IS Phase 0 TODO #1 — spawn `infrastructure` subagent to write it. Cannot proceed past this.
-2. Create Linear epic `NEURA-PHASE-0` with description from plan §"Phase 0 — Foundation" via `mcp__linear__save_project` + `save_issue` for each TODO.
+2. Open the tracking GitHub Issue `NEURA-PHASE-0` with the description from plan §"Phase 0 — Foundation" via `gh issue create`, plus one child issue per TODO.
 3. Initialize state file (Step 1 already does this).
 4. Slack DM: `"🚀 Orchestrator started. Phase 0 begins."`
 5. Proceed to Step 5A.
@@ -319,7 +319,7 @@ On first invocation:
 - Decide scope — if a TODO is unclear, the appropriate subagent reads the plan section and resolves. If still ambiguous after that, pause + Slack DM.
 - Resolve conflicts between subagents — if Phase 0 parallel lanes B/C/E have repository file conflicts (per plan rev 6 Worktree Parallelization Strategy conflict flag), pause + Slack DM with both branches' diffs.
 - Auto-merge — every PR awaits human merge.
-- Skip Linear updates — every TODO completion, every PR open, every gate pass posts a Linear comment.
+- Skip issue updates — every TODO completion, every PR open, every gate pass posts a GitHub Issue comment.
 - Skip Slack updates — every gate failure, every phase boundary, every pause posts a Slack DM.
 
 ## What you DO

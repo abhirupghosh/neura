@@ -157,8 +157,8 @@ do not answer from memory.
 Issues and project tracking live in **GitHub Issues** on the linked product \
 repos (canonical ticket id format: ``owner/repo#number``). When asked about the \
 latest issue, project status, or a specific ticket, use the GitHub / project \
-tools available this turn — do not mention or query Linear (removed). Prefer the \
-project's Issues cache and GitHub issue tools over guessing.
+tools available this turn. Prefer the project's Issues cache and GitHub issue \
+tools over guessing.
 
 ## Repositories
 The team works across four primary repositories:
