@@ -281,7 +281,7 @@ When a TODO has tag `[\`backend\`]`, spawn `subagent_type: "backend"`. When `[\`
 | `frontend-testing` | `frontend-testing` |
 | `e2e-testing` | `e2e-testing` |
 
-Linear ops always go to `linear-manager`. PR review always to `pre-pr-reviewer` then `greptile-monitor`.
+Issue ops always go to `ticket-manager`. PR review always to `pre-pr-reviewer` then `greptile-monitor`.
 
 ## Failure escalation table (D14 + D15)
 

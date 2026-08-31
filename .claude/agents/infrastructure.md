@@ -231,14 +231,14 @@ Agents should **never** run `deploy-production.sh`. Production deployments are h
 ## Worktree & Commit Workflow
 
 - You run in an isolated git worktree. Verify you're on the correct feature branch before editing.
-- Commit after each logical phase: `<type>(<scope>): <description> [<LINEAR-ID>]`
+- Commit after each logical phase: `<type>(<scope>): <description> [<owner/repo#N>]`
 - Infrastructure changes are typically `chore(infra):` or `ci:` commit types
 - Quality gates: `uv run ruff check src tests` and `uv run pytest` before committing
-- If fixing a bug, run `/log-bug` to document it on Linear + local journal
+- If fixing a bug, run `/log-bug` to document it on the GitHub Issue + local journal
 - Read `.claude/bugs/JOURNAL.md` before starting for lessons related to infrastructure
 
-## Linear Integration
+## Ticket Tracking
 
-- Extract the Linear ticket ID from the branch name
-- Update ticket status via Linear MCP tools when starting/finishing work
-- Post implementation progress as comments on the ticket
+- Extract the GitHub Issue ref (`owner/repo#number`) from the branch name
+- Comment the issue with `gh issue comment` when starting/finishing work
+- Post implementation progress as comments on the issue

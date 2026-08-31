@@ -24,7 +24,7 @@ Implement features end-to-end following the Neura development workflow. You have
    - Commit: `<type>(<scope>): <description> [#N]` only when an issue is linked
    - If the commit is a `fix`, run `/log-bug` to document it on the GitHub Issue + local journal
 5. **Update the GitHub Issue** — `gh issue comment` with progress
-6. **Create PR** — run `/push-pr [owner/repo#N]` for pre-flight checks and PR creation. Omit the issues section when there is no issue. Never invent Linear `NEURA-*`.
+6. **Create PR** — run `/push-pr [owner/repo#N]` for pre-flight checks and PR creation. Omit the issues section when there is no issue; only reference issues that exist as `owner/repo#number`.
 
 ## Quality Standards
 

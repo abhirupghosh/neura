@@ -186,12 +186,12 @@ After deploying, run browser tests against your slot's frontend:
 ## Worktree & Commit Workflow
 
 - You run in an isolated git worktree. Verify you're on the correct feature branch before editing.
-- Commit after each logical phase: `test(<scope>): <description> [<LINEAR-ID>]`
+- Commit after each logical phase: `test(<scope>): <description> [<owner/repo#N>]`
 - Quality gates: `uv run ruff check src tests` and `uv run pytest` before committing
 - If fixing a bug in tests, still run `/log-bug` — test bugs waste time too
 - Read `.claude/bugs/JOURNAL.md` before starting for lessons related to testing
 
-## Linear Integration
+## Ticket Tracking
 
-- Extract the Linear ticket ID from the branch name
-- Update ticket status via Linear MCP tools when starting/finishing work
+- Extract the GitHub Issue ref (`owner/repo#number`) from the branch name
+- Comment the issue with `gh issue comment` when starting/finishing work
