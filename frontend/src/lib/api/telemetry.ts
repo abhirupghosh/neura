@@ -226,6 +226,7 @@ export interface TelemetryMessageSearchHit {
 export interface SessionMessageSearchResponse {
   hits: TelemetryMessageSearchHit[];
   next_cursor: string | null;
+  body_scan?: "complete" | "timed_out" | "skipped";
 }
 
 export interface EventListResponse {

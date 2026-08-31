@@ -291,6 +291,7 @@ class SessionMessageSearchHit(BaseModel):
 class SessionMessageSearchResponse(BaseModel):
     hits: list[SessionMessageSearchHit]
     next_cursor: str | None
+    body_scan: str = "complete"
 
 
 class EventRow(BaseModel):
@@ -1395,9 +1396,11 @@ async def list_sessions(
     response_model=SessionMessageSearchResponse,
     summary="Search user/assistant message text across the caller's sessions.",
     description=(
-        "Matches first_prompt_preview first. Later user/assistant message "
-        "bodies from the last 14 days are scanned only when preview hits "
-        "do not fill the page. Tool calls are out of scope."
+        "Matches first_prompt_preview first (all-time). Later user/assistant "
+        "message bodies from the last ``days`` days (default 90) are scanned "
+        "only when preview hits do not fill the page. Tool calls are out of "
+        "scope. Body scan is statement-timeout-bounded; ``body_scan`` is "
+        "``timed_out`` when that scan is aborted."
     ),
 )
 async def search_session_messages(
@@ -1406,6 +1409,7 @@ async def search_session_messages(
     q: str = Query(default="", max_length=200),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=30, ge=1, le=MAX_SESSIONS_LIMIT),
+    days: int = Query(default=90, ge=1, le=365),
 ) -> SessionMessageSearchResponse:
     started_at = perf_counter()
     user_id = _user_id(request)
@@ -1416,14 +1420,22 @@ async def search_session_messages(
     if cursor:
         before_lea, before_id = _decode_cursor(cursor)
 
-    rows = await events_repo.search_messages_for_user(
-        user_id=user_id,
-        query=q,
-        before_last_event_at=before_lea,
-        before_id=before_id,
-        since=datetime.now(UTC) - timedelta(days=14),
-        limit=limit + 1,
+    from neura.db.repositories.telemetry_repo import (
+        MESSAGE_SEARCH_BODY_DAYS_MAX,
+        unpack_message_search,
     )
+
+    found = unpack_message_search(
+        await events_repo.search_messages_for_user(
+            user_id=user_id,
+            query=q,
+            before_last_event_at=before_lea,
+            before_id=before_id,
+            since=datetime.now(UTC) - timedelta(days=min(days, MESSAGE_SEARCH_BODY_DAYS_MAX)),
+            limit=limit + 1,
+        )
+    )
+    rows = found.rows
     has_more = len(rows) > limit
     page = rows[:limit]
     next_cursor: str | None = None
@@ -1436,6 +1448,7 @@ async def search_session_messages(
     body = SessionMessageSearchResponse(
         hits=[_row_to_message_search_hit(r) for r in page],
         next_cursor=next_cursor,
+        body_scan=found.body_scan,
     )
     _set_route_metrics_headers(
         response,

@@ -145,7 +145,7 @@ curl -sS -f -X POST "${NEURA_API_ORIGIN:-https://api.neura.abhirupghosh.com}/api
 
 ### Transcripts
 
-- `search_transcripts(query, limit=20, cursor?)` — search the caller's coding-session messages across every host. First-prompt preview is all-time; later message bodies are scanned for the last 14 days only when preview hits do not fill the page. Returns snippets, hostname, and a Neura URL.
+- `search_transcripts(query, limit=20, cursor?, days=90)` — search the caller's coding-session messages across every host. First-prompt preview is all-time; later message bodies in the last `days` days (default 90, max 365) are scanned when preview hits do not fill the page. Body scan is timeout-bounded (`body_scan=timed_out` if aborted). Returns snippets, hostname, and a Neura URL.
 
 ## Protocol notes (MCP 2026-07-28, dual-era)
 

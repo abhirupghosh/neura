@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -359,3 +360,19 @@ async def test_search_transcripts_includes_hostname_and_url(mcp: Any) -> None:
     kwargs = events.search_messages_for_user.await_args.kwargs
     assert kwargs["user_id"] == "user-1"
     assert kwargs["query"] == "inspect"
+    age = datetime.now(UTC) - kwargs["since"]
+    assert timedelta(days=89) < age < timedelta(days=91)
+    assert result["days"] == 90
+    assert result["body_scan"] == "complete"
+
+
+async def test_search_transcripts_forwards_days_window(mcp: Any) -> None:
+    events = AsyncMock()
+    events.search_messages_for_user.return_value = []
+    fn = _tool(mcp, "search_transcripts")
+    with _install_scope(auth=_user_auth(), ctx=_ctx(events=events)):
+        result = await fn(query="drogo", days=30)
+    assert "error" not in result, result
+    age = datetime.now(UTC) - events.search_messages_for_user.await_args.kwargs["since"]
+    assert timedelta(days=29) < age < timedelta(days=31)
+    assert result["days"] == 30
