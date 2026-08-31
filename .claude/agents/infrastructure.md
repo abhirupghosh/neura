@@ -32,7 +32,7 @@ src/neura/config.py         # Pydantic Settings (reads .env)
 src/neura/main.py           # FastAPI app factory, lifespan events
 src/neura/bootstrap.py      # AppContext wiring (DB pool, Redis, MCP, services)
 src/neura/db/migrations/    # Alembic migration scripts
-mcp_servers/                # YAML configs for MCP servers (Linear, Greptile, Sentry, GitHub)
+mcp_servers/                # YAML configs for MCP servers (Greptile, Sentry, GitHub, Codex, agent-workbench)
 ```
 
 ## Environment Variables
@@ -47,7 +47,7 @@ SLACK_SIGNING_SECRET        # Slack request verification
 
 ### Optional
 ```bash
-LINEAR_API_KEY              # Linear MCP + webhooks
+LINEAR_API_KEY              # Linear webhook ingest (integration source)
 LINEAR_WEBHOOK_SECRET       # Linear webhook HMAC
 GREPTILE_API_KEY            # Greptile MCP
 SENTRY_AUTH_TOKEN           # Sentry MCP
