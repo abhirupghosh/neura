@@ -100,7 +100,7 @@ Run mobile E2E:
 * **Triggered** — a customer reports a layout bug on a specific
   device class; reproduce with the matching project.
 * **Backfilling evidence** — a previously-skipped auth-gated mobile
-  spec needs a video attached to a Linear ticket per the
+  spec needs a video attached to its GitHub Issue per the
   "Lessons from wave 2" item 6 in `docs/agent-e2e-testing.md`.
 
 Operator-side signals:
@@ -159,7 +159,8 @@ real; a CI skip on an auth-gated spec is expected.
 3. **Fix the spec or the underlying frontend code.** Submit in the
    same PR; re-push triggers CI to rerun.
 4. **If the spec is genuinely flaky** (passes 3 of 5 reruns):
-   * Add a `test.fixme()` annotation with a Linear ticket reference.
+   * Add a `test.fixme()` annotation citing the GitHub Issue
+     (`owner/repo#number`).
    * Do NOT silence with `test.skip()` — `skip` is reserved for
      auth-gated specs in the unauthed harness.
 
@@ -199,8 +200,10 @@ and every auth-gated spec auto-skips.
      ffmpeg -y -i "$webm" -movflags +faststart -pix_fmt yuv420p "$mp4"
    done
    ```
-6. **Attach to the relevant NEURA-### ticket** via the Linear MCP
-   three-step upload flow. Do NOT commit videos or screenshots —
+6. **Attach to the relevant GitHub Issue** (`owner/repo#number`) via
+   the agent-workbench evidence upload flow (`create_evidence_upload`
+   → presigned curl → `complete_evidence_upload`). Do NOT commit
+   videos or screenshots —
    `.gitignore` already excludes `/tmp/neura-e2e/`, but be careful
    not to copy artifacts into the repo tree.
 

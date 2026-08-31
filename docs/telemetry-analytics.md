@@ -411,6 +411,6 @@ someone else's substrate slice.
 ## Related
 
 - ADR-0023 ([`docs/decisions/0023-telemetry-analytics-substrate.md`](decisions/0023-telemetry-analytics-substrate.md)) — substrate architecture decisions (statuses, alternatives, tradeoffs)
-- Epic [NEURA-645](https://linear.app/platform/issue/NEURA-645) — phase ledger + cleanup tickets
+- Epic NEURA-645 — phase ledger + cleanup tickets
 - Daemon: [github.com/abhirupghosh/code-telemetry](https://github.com/abhirupghosh/code-telemetry)
 - Dashboards: `/transcripts/analytics`

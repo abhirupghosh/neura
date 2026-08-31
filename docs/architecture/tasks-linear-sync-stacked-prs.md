@@ -316,4 +316,4 @@ The whole feature is **DONE** when:
 - All five PRs (1–5) are open against their stacked bases, green in CI, `/review` clean, Greptile ≥ 4/5.
 - The Playwright run for PR 4 demonstrates both push (Neura→Linear) and pull (webhook→Neura) directions against the local stack.
 - This document's tracking table shows DONE for every row including PR 0.
-- A Linear ticket recording the feature exists (orchestrator opens it via `linear-manager` agent if not present).
+- A GitHub Issue recording the feature exists on `abhirupghosh/neura` (the orchestrator opens it via the `ticket-manager` agent if not present).

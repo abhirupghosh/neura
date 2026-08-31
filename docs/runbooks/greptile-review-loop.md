@@ -169,7 +169,7 @@ Operator-side signals:
 4. **Commit and push the addressed comments:**
    ```bash
    git add -A
-   git commit -m "fix(review): address Greptile feedback [<LINEAR-ID>]"
+   git commit -m "fix(review): address Greptile feedback [<owner/repo#N>]"
    git push
    ```
 5. **Wait for Greptile to re-review** (~15 min). The loop's next
@@ -227,8 +227,8 @@ returning a score below 4/5. Usually one of:
      decision and tag a human reviewer. Greptile score isn't
      hard-required for merge if the human approves.
    * **Pause** — if you genuinely need more time (e.g. a refactor
-     surfaces new tests that need writing), update Linear and
-     come back later.
+     surfaces new tests that need writing), comment the GitHub Issue
+     and come back later.
 4. **Add a bug-journal entry** if a recurring Greptile pattern is
    showing up across PRs (e.g. "Greptile keeps flagging X but our
    convention is Y"). This helps future agents calibrate.

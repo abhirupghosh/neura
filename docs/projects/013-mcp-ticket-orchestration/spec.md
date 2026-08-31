@@ -230,9 +230,9 @@ These are not optional. Each lands inside the PR that introduces the surface.
 - Transport: [ADR-0003](../../decisions/0003-mcp-transport-streamable-http.md), [ADR-0009](../../decisions/0009-fastmcp-mounted-inside-fastapi.md)
 - Auth: [ADR-0004](../../decisions/0004-better-auth-and-per-user-tokens.md)
 - New ADRs landing in this project: [0017](../../decisions/0017-ticket-claim-ownership.md), [0018](../../decisions/0018-long-running-mcp-tools.md)
-- Linear: [NEU-1 — MCP Ticket Orchestration (epic)](https://linear.app/platform/issue/NEU-1)
-  - [NEU-2 — Phase 1: Schema + repos](https://linear.app/platform/issue/NEU-2)
-  - [NEU-3 — Phase 2: FastMCP server (DB-only)](https://linear.app/platform/issue/NEU-3)
-  - [NEU-4 — Phase 3: Linear + Slack fan-out](https://linear.app/platform/issue/NEU-4)
-  - [NEU-5 — Phase 4: `ask_user_question` + Slack interactivity + ADRs accepted](https://linear.app/platform/issue/NEU-5)
-  - [NEU-6 — Phase 5: Kanban + docs + feature flag flip](https://linear.app/platform/issue/NEU-6)
+- Historical epic: NEU-1 — MCP Ticket Orchestration
+  - NEU-2 — Phase 1: Schema + repos
+  - NEU-3 — Phase 2: FastMCP server (DB-only)
+  - NEU-4 — Phase 3: Linear + Slack fan-out
+  - NEU-5 — Phase 4: `ask_user_question` + Slack interactivity + ADRs accepted
+  - NEU-6 — Phase 5: Kanban + docs + feature flag flip

@@ -67,7 +67,7 @@ summary: Automations primitive — hybrid AutomationKind code+config, Railway-cr
 
 > **Companion HTML:** [spec.html](spec.html)
 > **Governing ADRs:** [0019 — Run = Chat](../../decisions/0019-automation-run-is-a-chat.md), [0020 — Hybrid recipe storage](../../decisions/0020-hybrid-automation-recipe-storage.md)
-> **Linear epic:** [NEURA-611](https://linear.app/platform/issue/NEURA-611) — child phase tickets [NEURA-612](https://linear.app/platform/issue/NEURA-612), [NEURA-613](https://linear.app/platform/issue/NEURA-613), [NEURA-614](https://linear.app/platform/issue/NEURA-614), [NEURA-615](https://linear.app/platform/issue/NEURA-615)
+> **Historical epic:** NEURA-611 — child phase tickets NEURA-612, NEURA-613, NEURA-614, NEURA-615
 
 ## Problem
 
@@ -371,7 +371,7 @@ class AuthorTally(BriefBlock):
 - [ ] Phase 4 ships `MeetingBrief` against the Notion "Product Meetings" database with fan-out per attendee; per-employee briefs land in each user's chat list.
 - [ ] [ADR-0019](../../decisions/0019-automation-run-is-a-chat.md) and [ADR-0020](../../decisions/0020-hybrid-automation-recipe-storage.md) merged with `status: accepted`.
 - [ ] Encyclopedia entries for `automations`, `automation_runs`; reference doc for `AutomationKind` interface.
-- [ ] Linear epic + four phase tickets exist with this spec linked.
+- [ ] Tracking GitHub Issue + four phase issues exist on `abhirupghosh/neura` with this spec linked.
 
 ## Open questions (deferred — not blocking v1)
 

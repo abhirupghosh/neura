@@ -81,7 +81,7 @@ summary: Architecture decision — Neura authenticates to GitHub as a GitHub App
 - Status: accepted
 - Decision date: 2026-Q2 (commit `b927228` — "feat(github-app): migrate from OAuth App to GitHub App (NEURA-485)", PR #53)
 - Deciders: @abhirup
-- Linear: [NEURA-485](https://linear.app/platform/issue/NEURA-485)
+- Historical ticket: NEURA-485
 - Shipped surface: `src/neura/github/app_auth.py`, `src/neura/github/client.py`, `src/neura/github/installation_webhook.py`
 
 ## Context

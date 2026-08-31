@@ -64,7 +64,7 @@ summary: Architecture decision — every AutomationRun is backed by a Chat row; 
 - Status: proposed
 - Decision date: 2026-05-27
 - Deciders: @abhirup
-- Linear: [NEURA-611](https://linear.app/platform/issue/NEURA-611) (project 014 epic)
+- Historical ticket: NEURA-611 (project 014 epic)
 - Shipped surface: `src/neura/automations/runner.py`, `automation_runs.chat_id`, `chats.automation_run_id`
 
 ## Context

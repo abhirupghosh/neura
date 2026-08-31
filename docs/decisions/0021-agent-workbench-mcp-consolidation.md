@@ -209,7 +209,7 @@ keep working. After 4 weeks a follow-up PR:
 
 ## Related
 
-- [NEURA-617 — lazy fan-out deps](https://linear.app/platform/issue/NEURA-617)
-- [NEURA-618 — claim-history endpoint](https://linear.app/platform/issue/NEURA-618)
+- NEURA-617 — lazy fan-out deps
+- NEURA-618 — claim-history endpoint
 - ADR-0017 — ticket-claim ownership (atomic single-active enforcement).
 - ADR-0018 — long-running MCP tools (ask-user keep-alive contract).

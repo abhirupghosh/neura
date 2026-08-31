@@ -79,7 +79,7 @@ summary: Architecture decision — schema changes ship three docs layers (column
 - Status: accepted
 - Decision date: 2026-05-23 (this overhaul; codified in md-doc-author skill §4)
 - Deciders: @abhirup
-- Linear: project 012 (this overhaul)
+- Historical ticket: project 012 (this overhaul)
 - Shipped surface: `~/.claude/skills/md-doc-author/SKILL.md` §4, `src/neura/docs_cli.py`, per-model docstrings going forward
 
 ## Context

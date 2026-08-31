@@ -79,7 +79,7 @@ summary: Architecture decision — design-system sections support nesting via pa
 - Status: accepted
 - Decision date: 2026-05-22 (commit `42d173c`, PR #164 — "feat(design-system): nested sections — DB foundations + set_children dupe-fix")
 - Deciders: @abhirup, @jordan
-- Linear: PR #164 (nested sections + dupe-fix), companion dss-side prep in `abhirupghosh/state-based-section-overrides`
+- Historical ticket: PR #164 (nested sections + dupe-fix), companion dss-side prep in `abhirupghosh/state-based-section-overrides`
 - Shipped surface: `src/neura/design_system/models.py`, `src/neura/design_system/writers.py`, `src/neura/design_system/mcp_server.py` (`set_children` tool)
 
 ## Context

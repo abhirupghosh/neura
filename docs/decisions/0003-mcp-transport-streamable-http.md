@@ -79,7 +79,7 @@ summary: Architecture decision — Neura's hosted MCP servers use FastMCP Stream
 - Status: accepted
 - Decision date: 2026-04 (design-system MCP landing); reaffirmed 2026-05 (agent-workbench MCPs, NEURA-540)
 - Deciders: @abhirup
-- Linear: [NEURA-540](https://linear.app/platform/issue/NEURA-540) (alignment fix)
+- Historical ticket: NEURA-540 (alignment fix)
 - Shipped surface: `src/neura/design_system/mcp_server.py`, `src/neura/agent_workbench/evidence_mcp.py`, `src/neura/agent_workbench/memory_mcp.py`
 
 ## Context

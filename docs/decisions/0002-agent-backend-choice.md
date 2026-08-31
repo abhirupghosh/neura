@@ -81,7 +81,7 @@ summary: Architecture decision — Neura runs four agent backends (Claude SDK, C
 - Status: accepted
 - Decision date: 2025-12 (initial backend landing); ratified retroactively 2026-05-23
 - Deciders: @abhirup
-- Linear: none (pre-Linear scaffold)
+- Historical ticket: none (predates ticket tracking)
 
 ## Context
 

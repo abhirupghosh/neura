@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Date: 2026-07-31
-- Ticket: [NEURA-703](https://linear.app/platform/issue/NEURA-703)
+- Historical ticket: NEURA-703
 - Deciders: Abhirup Ghosh
 
 ## Context and Problem Statement

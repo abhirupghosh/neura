@@ -13,7 +13,7 @@ last_updated: '2026-05-29'
 last_reviewed_at: '2026-05-29'
 review_due_at: '2026-06-28'
 review_cadence: 30d
-human_summary: Background coding harness architecture — a trigger (Linear assign, Slack, cron) dispatches an arq job that runs a coding agent (Codex CLI by default, authed by a ChatGPT-account OAuth) in a Modal sandbox; the sandbox claims its Linear ticket through the existing agent-orchestrator MCP as a client, opens a PR, and moves the ticket to In Review for a human merge. Cloudflare/D1 deliberately not adopted — Neura's FastAPI + Postgres + arq/Redis are the control plane. Whole path is default-off behind CODING_HARNESS_ENABLED.
+human_summary: Background coding harness architecture — a trigger (Linear assign, Slack, cron) dispatches an arq job that runs a coding agent (Codex CLI by default, authed by a ChatGPT-account OAuth) in a Modal sandbox; the sandbox claims its GitHub Issue through the existing agent-orchestrator MCP as a client, opens a PR, and moves the ticket to In Review for a human merge. Cloudflare/D1 deliberately not adopted — Neura's FastAPI + Postgres + arq/Redis are the control plane. Whole path is default-off behind CODING_HARNESS_ENABLED.
 machine_summary: "Components: flows/coding_session.CodingSessionFlow (matches linear issue assigned/labelled, default-off) -> queue/jobs/coding_session.process_coding_session (arq) -> sandbox/providers/modal.ModalSandboxProvider (modal imported lazily; runs codex exec --json) + sandbox/orchestrator_client.OrchestratorClient (httpx MCP client to /mcp/agent-orchestrator; tool names isolated for the NEURA-619 rename). State in code_sessions + code_session_events (dataclass row-mirrors + raw-SQL CodeSessionRepository, migration 050). Lifecycle: pending -> dispatched(claim_token) -> running(record_progress) -> in_review(pr_url)+release, or failed. Orchestrator never modified (sandbox is a client). Codex auth model: ~/.codex/auth.json auth_mode=chatgpt tokens.{access_token,refresh_token,account_id}; per-user store is P2 via neura codex connect. Governed by ADR 0022."
 source_of_truth: markdown_frontmatter
 generated_from: null
@@ -68,7 +68,7 @@ summary: Background coding harness — Modal sandboxes running Codex CLI (ChatGP
 A background coding agent hosted in Neura (NEURA-636). A **trigger** — a Linear issue
 assigned to / labelled for the agent, a Slack mention, or a cron — dispatches an
 **arq job** that runs a coding agent inside a **Modal sandbox**. The sandbox
-**claims its Linear ticket through the existing `agent-orchestrator` MCP as a
+**claims its GitHub Issue through the existing `agent-orchestrator` MCP as a
 client** (the orchestrator itself is never modified), writes code, opens a PR, and
 moves the ticket to **In Review** — a human merges and closes. Patterns are adopted
 from [ColeMurray/background-agents](https://github.com/ColeMurray/background-agents)
@@ -87,7 +87,7 @@ Governed by [ADR 0022](../decisions/0022-modal-sandbox-coding-harness.md); plann
 | `process_coding_session` | arq job driving one session through its lifecycle behind the provider + client seams | `src/neura/queue/jobs/coding_session.py` |
 | `SandboxProvider` / `SandboxConfig` / `SandboxRunResult` | Provider contract; `run_session` returns events that mirror `codex exec --json` | `src/neura/sandbox/providers/base.py` |
 | `ModalSandboxProvider` | Runs the validated P0 recipe (Node 22 + pinned `@openai/codex`, inject ChatGPT `auth.json`, `codex exec --json`). **Imports `modal` lazily** so the module loads without creds and stays test-mockable | `src/neura/sandbox/providers/modal.py` |
-| `OrchestratorClient` | Async httpx MCP client to `/mcp/agent-orchestrator` (`claim_ticket`/`heartbeat`/`record_progress`→`post_progress`/`release`). Canonical tool names isolated in module constants so the [NEURA-619](https://linear.app/platform/issue/NEURA-619) `/mcp/agent-workbench` rename is a one-line change | `src/neura/sandbox/orchestrator_client.py` |
+| `OrchestratorClient` | Async httpx MCP client to `/mcp/agent-orchestrator` (`claim_ticket`/`heartbeat`/`record_progress`→`post_progress`/`release`). Canonical tool names isolated in module constants so the NEURA-619 `/mcp/agent-workbench` rename is a one-line change | `src/neura/sandbox/orchestrator_client.py` |
 | `code_sessions` / `code_session_events` | Session state + append-only event log. Dataclass row-mirrors + raw-SQL `CodeSessionRepository` (the automations pattern — **not** SQLAlchemy ORM); enums are `TEXT`+`CHECK` | `src/neura/db/models/code_session.py`, `src/neura/db/repositories/code_session_repo.py`, migration `050_code_session.py` |
 
 ## Data flow
@@ -101,7 +101,7 @@ trigger (Linear assign | Slack | cron)
         → ModalSandboxProvider.run_session          (codex exec --json in the sandbox)
         → OrchestratorClient.record_progress        (mirrors to Linear/Slack)
         → open PR → set status=in_review → release
-   → human merges PR & closes the Linear issue
+   → human merges PR & closes the GitHub Issue
 ```
 
 ## Lifecycle (`code_sessions.status`)

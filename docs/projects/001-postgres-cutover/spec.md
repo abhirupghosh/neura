@@ -163,5 +163,5 @@ Ship a Postgres-only runtime across the application backend, Alembic migration c
 - Architecture: [architecture/tenant-context-propagation.md](../../architecture/tenant-context-propagation.md) — how `tenant_scope` propagates RLS GUCs.
 - Companion artifact: [changelog.md](changelog.md) — Phase 0a PR-by-PR history with current-state correction table.
 - Related project: [008-compliance-audit/spec.md](../008-compliance-audit/spec.md) — the audit that surfaced the cutover as critical-path.
-- Linear: NEURA-### epic (postgres-cutover; specific issue ID inherited from PR #66–#69 set).
+- Historical ticket: NEURA-### epic (postgres-cutover; specific issue ID inherited from PR #66–#69 set).
 - Source: `src/neura/config.py`, `src/neura/db/`, `auth-server/src/`.

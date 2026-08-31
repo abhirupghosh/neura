@@ -289,7 +289,7 @@ code could leak cross-tenant data.
 * **SEV-1 trigger**: partial-apply state, OR any rollback that
   requires direct SQL against production, OR an RLS migration
   rollback that's been live >1 hour. Page Abhirup, post in
-  `#eng-incidents`, Linear ticket within 1 hour.
+  `#eng-incidents`, GitHub Issue within 1 hour.
 * **SEV-2 trigger**: clean downgrade of a single revision needed to
   restore service. Notify the PR author who introduced the migration.
 * **Code ownership**: the migration's PR author. Find via

@@ -81,7 +81,7 @@ summary: Architecture decision — Cloudflare R2 stores agent-workbench evidence
 - Status: accepted
 - Decision date: 2026-05-18 (alongside [ADR-0001](0001-agent-workbench-mcp.md))
 - Deciders: @abhirup
-- Linear: [NEURA-535](https://linear.app/platform/issue/NEURA-535)
+- Historical ticket: NEURA-535
 - Shipped surface: `src/neura/agent_workbench/storage.py`, `src/neura/storage/s3.py`
 
 ## Context
