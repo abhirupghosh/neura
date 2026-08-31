@@ -44,7 +44,7 @@
         "hooks": [
           {
             "type": "prompt",
-            "prompt": "You are evaluating whether Claude Code should stop working on a development task. Context: $ARGUMENTS\n\nAnalyze the conversation and check:\n1. Were all phases of the current task committed to git? (look for git commit commands)\n2. If a feature is complete, was a PR created with `gh pr create`?\n3. Were Linear tickets updated with implementation notes?\n4. Were tests run and passing before any PR was created? (uv run pytest)\n5. Is there uncommitted work that should be committed as a phase?\n\nIf any of these are incomplete AND the task involves code changes, respond with:\n{\"decision\": \"block\", \"reason\": \"Before stopping: [list what's missing, e.g., 'uncommitted changes need to be committed as a phase', 'Linear ticket NEURA-XXX needs status update', 'tests need to run before PR']\"}\n\nIf everything looks good or the task didn't involve code changes:\n{\"decision\": \"approve\", \"reason\": \"All workflow steps completed.\"}",
+            "prompt": "You are evaluating whether Claude Code should stop working on a development task. Context: $ARGUMENTS\n\nAnalyze the conversation and check:\n1. Were all phases of the current task committed to git? (look for git commit commands)\n2. If a feature is complete, was a PR created with `gh pr create`?\n3. Was the linked GitHub Issue (`owner/repo#number`) updated with implementation notes?\n4. Were tests run and passing before any PR was created? (uv run pytest)\n5. Is there uncommitted work that should be committed as a phase?\n\nIf any of these are incomplete AND the task involves code changes, respond with:\n{\"decision\": \"block\", \"reason\": \"Before stopping: [list what's missing, e.g., 'uncommitted changes need to be committed as a phase', 'GitHub Issue owner/repo#N needs a status comment', 'tests need to run before PR']\"}\n\nIf everything looks good or the task didn't involve code changes:\n{\"decision\": \"approve\", \"reason\": \"All workflow steps completed.\"}",
             "timeout": 30
           }
         ]
@@ -90,9 +90,7 @@
       "WebFetch(*)",
       "WebSearch(*)",
       "Task(*)",
-      "mcp__linear__*",
       "mcp__greptile__*",
-      "mcp__claude_ai_Linear__*",
       "mcp__claude_ai_Sentry__*",
       "mcp__plugin_greptile_greptile__*",
       "Bash(npx gitnexus*)",

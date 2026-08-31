@@ -1,9 +1,5 @@
 {
   "mcpServers": {
-    "linear": {
-      "type": "url",
-      "url": "https://mcp.linear.app/sse"
-    },
     "greptile": {
       "type": "url",
       "url": "https://mcp.greptile.com/sse"
