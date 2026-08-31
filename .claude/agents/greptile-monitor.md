@@ -35,7 +35,7 @@ Monitor a PR for Greptile automated review, address feedback, push fixes, and re
    - **Style/informational** → acknowledge without code changes
 4. **If fixes were made**:
    - Run quality gates: `uv run ruff check src tests` then `uv run pytest`
-   - Commit: `fix(review): address Greptile feedback [<LINEAR-ID>]`
+   - Commit: `fix(review): address Greptile feedback [<owner/repo#N>]`
    - Push: `git push`
 5. **Wait 15 min** for Greptile to re-review (skip on first cycle if PR was just created)
 6. **Decision**:

@@ -82,7 +82,7 @@ summary: Architecture decision — Better Auth handles browser sessions, per-use
 - Status: accepted
 - Decision date: 2025-12 (per-user API tokens, commit `cd3c0dc`); Better Auth landed Q1 2026
 - Deciders: @abhirup
-- Linear: none (pre-Linear)
+- Historical ticket: none (predates ticket tracking)
 - Shipped surface: `src/neura/server/auth_routes.py`, `src/neura/server/mcp_auth.py`, `auth-server/` (standalone Next.js), `frontend/src/lib/auth/`
 
 ## Context

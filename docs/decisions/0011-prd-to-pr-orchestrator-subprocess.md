@@ -78,7 +78,7 @@ summary: Architecture decision — PRD-to-PR orchestrator runs Claude Code subpr
 - Status: accepted
 - Decision date: 2026-Q2 (commit `fc69f0b` — "feat(orchestrator): add autonomous PRD-to-PR pipeline with live streaming")
 - Deciders: @abhirup
-- Linear: none
+- Historical ticket: none
 - Shipped surface: `scripts/run-prd.sh`, `src/neura/orchestrator/prd_runner.py`
 
 ## Context

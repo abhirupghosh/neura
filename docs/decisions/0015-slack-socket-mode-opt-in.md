@@ -77,7 +77,7 @@ summary: Architecture decision — Slack runs HTTP-webhook by default; Socket Mo
 - Status: accepted
 - Decision date: 2026-Q1 (initial Slack integration, commit `f44ef20` — "feat: wire Slack @mentions through Claude Agent SDK + OpenRouter")
 - Deciders: @abhirup
-- Linear: none
+- Historical ticket: none
 - Shipped surface: `src/neura/server/slack.py`, `src/neura/main.py` (Slack startup wiring)
 
 ## Context

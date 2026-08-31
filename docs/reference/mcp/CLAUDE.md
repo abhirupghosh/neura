@@ -69,7 +69,6 @@ changelog:
 | [consumed-design-system.md](consumed-design-system.md) | Reference for the consumed `design-system` MCP server — configured in mcp_server | draft |
 | [consumed-github.md](consumed-github.md) | Reference for the consumed `github` MCP server — configured in mcp_servers/githu | draft |
 | [consumed-greptile.md](consumed-greptile.md) | Reference for the consumed `greptile` MCP server — configured in mcp_servers/gre | draft |
-| [consumed-linear.md](consumed-linear.md) | Reference for the consumed `linear` MCP server — configured in mcp_servers/linea | draft |
 | [consumed-notion.md](consumed-notion.md) | Reference for the consumed `notion` MCP server — configured in mcp_servers/notio | draft |
 | [consumed-pr-evidence.md](consumed-pr-evidence.md) | Reference for the consumed `pr-evidence` MCP server — configured in mcp_servers/ | draft |
 | [consumed-sentry.md](consumed-sentry.md) | Reference for the consumed `sentry` MCP server — configured in mcp_servers/sentr | draft |

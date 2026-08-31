@@ -355,12 +355,6 @@
       "type": "related_to"
     },
     {
-      "from": "api.linear",
-      "target_state": "known",
-      "to": "reference.mcp.consumed-linear",
-      "type": "related_to"
-    },
-    {
       "from": "api.me",
       "target_state": "known",
       "to": "encyclopedia.db.users",
@@ -3511,18 +3505,6 @@
       "type": "related_to"
     },
     {
-      "from": "reference.mcp.consumed-linear",
-      "target_state": "known",
-      "to": "api.linear",
-      "type": "related_to"
-    },
-    {
-      "from": "reference.mcp.consumed-linear",
-      "target_state": "known",
-      "to": "api.webhook-linear",
-      "type": "related_to"
-    },
-    {
       "from": "reference.mcp.consumed-notion",
       "target_state": "known",
       "to": "reference.flows.project-construct",
@@ -5716,15 +5698,6 @@
         "md": "docs/reference/mcp/consumed-greptile.md"
       },
       "title": "Consumed MCP \u2014 Greptile"
-    },
-    {
-      "doc_id": "reference.mcp.consumed-linear",
-      "section": "reference",
-      "source_paths": {
-        "html": "docs/reference/mcp/consumed-linear.html",
-        "md": "docs/reference/mcp/consumed-linear.md"
-      },
-      "title": "Consumed MCP \u2014 Linear"
     },
     {
       "doc_id": "reference.mcp.consumed-notion",

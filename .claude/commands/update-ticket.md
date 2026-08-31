@@ -5,8 +5,8 @@ Update a GitHub Issue and add implementation notes.
 Arguments format: `<ISSUE-REF> <status> <notes>`
 Example: `abhirupghosh/neura#338 in-progress Added webhook validation`
 
-`$ISSUE-REF` is `owner/repo#number` or `#number` (current repo). Linear
-`NEURA-*` ids are not valid.
+`$ISSUE-REF` is `owner/repo#number` or `#number` (current repo) — that is the
+only valid ticket-id form.
 
 Input: $ARGUMENTS
 
@@ -34,7 +34,7 @@ Input: $ARGUMENTS
       - **Branch**: <current git branch>
       - **Last commit**: <git log --oneline -1>
       ```
-   c. Status mapping (GitHub has no Linear workflow states):
+   c. Status mapping (GitHub Issues are open or closed, so the comment carries the detail):
       - `todo` / `in-progress` / `in-review` → leave the issue open; comment is the record
       - `done` → `gh issue close owner/repo#N --reason completed` after commenting
       - `cancelled` → `gh issue close owner/repo#N --reason not planned` after commenting

@@ -69,7 +69,7 @@ summary: Background coding harness — Modal sandboxes running Codex CLI (ChatGP
 
 > **Companion HTML:** [spec.html](spec.html)
 > **Governing ADR:** [0022 — Modal data plane + orchestrator-as-control-plane](../../decisions/0022-modal-sandbox-coding-harness.md)
-> **Linear epic:** [NEURA-636](https://linear.app/platform/issue/NEURA-636) — phase tickets [NEURA-637](https://linear.app/platform/issue/NEURA-637) (P0), [NEURA-638](https://linear.app/platform/issue/NEURA-638) (P1), [NEURA-639](https://linear.app/platform/issue/NEURA-639) (P2), [NEURA-640](https://linear.app/platform/issue/NEURA-640) (P3), [NEURA-641](https://linear.app/platform/issue/NEURA-641) (P4), [NEURA-642](https://linear.app/platform/issue/NEURA-642) (P5)
+> **Historical epic:** NEURA-636 — phase tickets NEURA-637 (P0), NEURA-638 (P1), NEURA-639 (P2), NEURA-640 (P3), NEURA-641 (P4), NEURA-642 (P5)
 > **Source of patterns:** [ColeMurray/background-agents](https://github.com/ColeMurray/background-agents) (Open-Inspect)
 
 ## Problem
@@ -230,12 +230,12 @@ bootstrap covers Codex / OpenCode / Pi / Claude uniformly. The target repo's own
 
 | Phase | Linear | Outcome |
 |---|---|---|
-| **P0 Spike** | [NEURA-637](https://linear.app/platform/issue/NEURA-637) | Codex CLI + ChatGPT-account login runs headless in a Modal sandbox: clone → edit → push. Documents token persistence/refresh seam. De-risks the chief unknown. |
-| **P1 Vertical slice** | [NEURA-638](https://linear.app/platform/issue/NEURA-638) | Linear assign → arq dispatch → Modal sandbox → Codex codes → claims ticket via orchestrator MCP → opens PR → Linear In Review. One repo, progress-only. **Zero orchestrator changes.** |
-| **P2 Runtime matrix + per-user credentials** | [NEURA-639](https://linear.app/platform/issue/NEURA-639) | OpenCode + Pi imaged; `AgentRuntimeProvider` selectable; Neura in-process flows Codex-capable. **Plus:** per-user encrypted Codex store + `neura codex connect` CLI + actor→token resolution + agent-skills sandbox bootstrap (solves the P0 quota wall — each session runs on the actor's plan). |
-| **P3 Triggers + scheduler** | [NEURA-640](https://linear.app/platform/issue/NEURA-640) | Slack @mention/DM dispatch; cron coding tasks on the 014 primitive with auto-pause + run history. |
-| **P4 Live WS view** | [NEURA-641](https://linear.app/platform/issue/NEURA-641) | Port the WS hub; frontend session view streams sandbox events in real time. |
-| **P5 Autonomy + fan-out** | [NEURA-642](https://linear.app/platform/issue/NEURA-642) | Auto-create tickets from triggers; multi-repo via shared GitHub App; snapshots/warm-pools; sub-task spawning. |
+| **P0 Spike** | NEURA-637 | Codex CLI + ChatGPT-account login runs headless in a Modal sandbox: clone → edit → push. Documents token persistence/refresh seam. De-risks the chief unknown. |
+| **P1 Vertical slice** | NEURA-638 | Linear assign → arq dispatch → Modal sandbox → Codex codes → claims ticket via orchestrator MCP → opens PR → Linear In Review. One repo, progress-only. **Zero orchestrator changes.** |
+| **P2 Runtime matrix + per-user credentials** | NEURA-639 | OpenCode + Pi imaged; `AgentRuntimeProvider` selectable; Neura in-process flows Codex-capable. **Plus:** per-user encrypted Codex store + `neura codex connect` CLI + actor→token resolution + agent-skills sandbox bootstrap (solves the P0 quota wall — each session runs on the actor's plan). |
+| **P3 Triggers + scheduler** | NEURA-640 | Slack @mention/DM dispatch; cron coding tasks on the 014 primitive with auto-pause + run history. |
+| **P4 Live WS view** | NEURA-641 | Port the WS hub; frontend session view streams sandbox events in real time. |
+| **P5 Autonomy + fan-out** | NEURA-642 | Auto-create tickets from triggers; multi-repo via shared GitHub App; snapshots/warm-pools; sub-task spawning. |
 
 ## CONSTITUTION-equivalent checklist
 

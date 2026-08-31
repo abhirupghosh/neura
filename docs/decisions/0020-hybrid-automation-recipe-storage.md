@@ -61,7 +61,7 @@ summary: Architecture decision — automation recipes are hybrid (kinds in code,
 - Status: proposed
 - Decision date: 2026-05-27
 - Deciders: @abhirup
-- Linear: [NEURA-611](https://linear.app/platform/issue/NEURA-611) (project 014 epic)
+- Historical ticket: NEURA-611 (project 014 epic)
 - Shipped surface: `src/neura/automations/base.py`, `src/neura/automations/registry.py`, `src/neura/automations/kinds/`, `automations` table
 
 ## Context

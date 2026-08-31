@@ -221,7 +221,7 @@
       "review_due_at": "2026-07-02"
     },
     {
-      "content_hash": "c4079f1bc37adc299868e55079c34e519507b451615adf911258c41518606ff3",
+      "content_hash": "82c298e5bbfb8ef4525fb1c146291c7aab3f7a737a08b6ce821cd34faa64ebb8",
       "doc_id": "api.linear",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -515,7 +515,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "8388ed65d2af58c90166c05bd447807b267a74033600685622015254432928f8",
+      "content_hash": "89f00460627e9f4b63ed4c0c7dc92292bea45a49cddf4ec37c62df4042bd07ce",
       "doc_id": "architecture.org-brain",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -605,7 +605,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "af1fffdb38fa5630613cd1865c1590043f04172dc5691e6dbadad69e5a4b6850",
+      "content_hash": "6cec1b827e4358cbcd2555f1169842a0b03448b869d215f1e3a4a651582449d5",
       "doc_id": "architecture.tasks-linear-sync-stacked-prs",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -718,7 +718,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "6bb94cf194a8417ece27c938af1be97c62015579e60a581e52007bd1d4281c2d",
+      "content_hash": "e8fc1d421028361c3a6e7183bb4474da2f69d02fb080e8785c01754a3b7dcdae",
       "doc_id": "decisions.0001-agent-workbench-mcp",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -733,7 +733,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "ae4de04d09554539c35ab79a6a96e6bf0374f9397c3d4dbce8cf897a7c4b68ce",
+      "content_hash": "712f20776f4167554149aa2aded0b52fbdb4fbc9c8ce1c816aaa1fe0ad70c6cb",
       "doc_id": "decisions.0002-agent-backend-choice",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -748,7 +748,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "c88ca679e282ed68eb054e6dbba7890e0ab8c65c3920b20e97ca58aab5a9a656",
+      "content_hash": "eed5eb0af2344a83d4678389b71c9278c40d194b2063f2588175377ba3fdff7b",
       "doc_id": "decisions.0003-mcp-transport-streamable-http",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -763,7 +763,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "c8f7fcca92994743ac9e9a2eff6c2c86b84712c38a9fa27537040c9a48d3eb98",
+      "content_hash": "5802deb27d79c944d464716c47666da9b617d9fec41d2ef39133a45700b66fb3",
       "doc_id": "decisions.0004-better-auth-and-per-user-tokens",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -778,7 +778,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "be50edc76d1e87b374c2fda472b3f7a3a8639cb85f38b4a78138c3845b0a4d01",
+      "content_hash": "8602578fb85d9ea290a8891174cd85c66dd1d1f1e615c1659d46133238d4f178",
       "doc_id": "decisions.0005-postgres-with-rls-for-multitenancy",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -793,7 +793,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "b43a5531439dd5f27aa5eeba7691d7a52692c552dd10b7a3f54b72cbbd80e26d",
+      "content_hash": "a5bdb09f0ebd94adc839fd1ab0d2f6baa811f68a2715659dbfac3515c558c7cf",
       "doc_id": "decisions.0006-paired-md-html-docs",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -808,7 +808,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "e410c69e716eec744d7b8a65bf37f5d060e01d75820404fff65778ddee8a02d6",
+      "content_hash": "9ef783e8f6a7bf3b5719722b6b9fcf9745df7bdddfc9744f3d70e46fb1a7bcd2",
       "doc_id": "decisions.0007-langfuse-observability-and-chat-feedback",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -823,7 +823,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "eb6a51bb27532524ea41bdbdcd9d757301311d9de5b24f44910894d5c81242c8",
+      "content_hash": "03841f7cdb7569fad04691a92af765188a5ae73524df355038c9da35df2bcaa8",
       "doc_id": "decisions.0008-cloudflare-r2-for-agent-evidence",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -838,7 +838,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "e884bbf442a39a01124b97c60d66ae80baad0283851e0f2cf634fb498802156f",
+      "content_hash": "26d11f41c786302a00f1ef52540c4182247f010dabacb0f1e55afcb5b76ac9c3",
       "doc_id": "decisions.0009-fastmcp-mounted-inside-fastapi",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -853,7 +853,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "cf55625b49ffcfd309a9b2c4c1bca4280d9137c97cf2f15f2fea118dc44b34d1",
+      "content_hash": "65730dc985744eff70417b349bc02aa9f3c23c85bd37153b2adb20c565ec5a59",
       "doc_id": "decisions.0010-design-system-nested-sections",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -868,7 +868,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "84a00c4b930df025a73a4b5349049940b363560de46d0821b11a38a88f42fdba",
+      "content_hash": "c447c8c66429157d1d42a5e2724bef5c2493de65563e1749bac1e3f8452524c6",
       "doc_id": "decisions.0011-prd-to-pr-orchestrator-subprocess",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -883,7 +883,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "a6e83909d63920b5b25410e6968619049e699d0efb8cd0e8019f79072f977acc",
+      "content_hash": "84757805b9ac7260a27e9e116283fd105cf536c20dcad419ca1b5f6a6dce4cd1",
       "doc_id": "decisions.0012-three-layer-docs-schema-rule",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -898,7 +898,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "c020f75bac5ac3c588d3452bc6c33ef000ec0e743628810368fa40a747b2a2d2",
+      "content_hash": "00dbc863aa27f781bbca0cd874690ab7945430721bdac4e9f6d55feb0a9a8cd2",
       "doc_id": "decisions.0013-postgres-cutover-from-mysql",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -913,7 +913,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "01f473aefda3f1da33ddc45bbb8d263c05ccdc3beeb4a0bcf54731c341f33aa6",
+      "content_hash": "cf8495d4a88872ab3871bd22f0431fc8e7d38e25a14fe383a82c539e5ba7fbf5",
       "doc_id": "decisions.0014-infisical-secrets-management",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -928,7 +928,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "1fd273a6c23561516e384c12afba57ade42f6df3bcd29c8f321973a91dba11b3",
+      "content_hash": "e6aca50501add524d453329c86ab6c3a18ea4064a743c9b283ceb8f2e3cac84d",
       "doc_id": "decisions.0015-slack-socket-mode-opt-in",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -943,7 +943,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "e54dc30bbc9bae72db15dbe97be4b83906dba3d397198f5a23a5fb310b086762",
+      "content_hash": "4123a33169397c78bab8f4f863c821d32bbb3c2321a3ea8469269e23ad87eb71",
       "doc_id": "decisions.0016-github-app-auth-model",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -958,7 +958,7 @@
       "review_due_at": "2026-08-23"
     },
     {
-      "content_hash": "4068ae37f2e975d696d0daadd15d6f0391730560a10f6a5bd5004db0152ccdb8",
+      "content_hash": "8bf7775463cc55b7ae6740c852e13540f375d8c85f4a9b48c295e2eb7e820e66",
       "doc_id": "decisions.0019-automation-run-is-a-chat",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -973,7 +973,7 @@
       "review_due_at": "2026-08-25"
     },
     {
-      "content_hash": "c04cff9945c6cf469eee2cdb1f38ab86017569de591aa9f1509a482e9d71ae88",
+      "content_hash": "488ab4fb2e34cf7ee87cad5106902bf1a493388b2ace803f350ee6f9c5556a40",
       "doc_id": "decisions.0020-hybrid-automation-recipe-storage",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1018,7 +1018,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "1c69f866fae8c3759d0229bac24144da153dff8af1bcfb7f2bd171092b87b85a",
+      "content_hash": "97961f7dff94ff17843de699cb081cfb54dae83c704ac0c887cfffd87fb78b3d",
       "doc_id": "docs.architecture.coding-harness",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2058,7 +2058,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "562d197f7ade8f41d5e7c6287a6804ffe98aa27bee049b15e1b744d558ad50a8",
+      "content_hash": "680acca8999e1fccd2afbb0d56e460e0d52254ebcea70a51056e7d1b09b920e4",
       "doc_id": "integrations.neura-mcp-claude-md-snippet",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2106,7 +2106,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "f27a1d218ddd75c76cd5822aaf998ac26a463dab1eb873978a19580ca2a94f0f",
+      "content_hash": "439d496572df991f9f793b4152d1310c0bc3a0c8754f5954b66be1c077fb9200",
       "doc_id": "projects.001-postgres-cutover",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2234,7 +2234,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "ddc75f980e6c7325bd7b5029c247a07e76873225afe7bdc9e17119c45a7d409a",
+      "content_hash": "fd937faa1a323e39bb3b32c37c02814bf3127d732d0dead4b65371e33ff6a055",
       "doc_id": "projects.008-compliance-audit",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2309,7 +2309,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "60eba0c62065c8063cd4b00e8feaa5ae0074b05b7a894e64ba22d13756ed51e1",
+      "content_hash": "f491baac1aeffd5bac57663fc6bded7506adb84545747cd0157527b7a2d01da7",
       "doc_id": "projects.014-automations",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2780,21 +2780,6 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "f237a89d999e3861fdd960dfbb4d3ef770e135998645606d6a485644f742db58",
-      "doc_id": "reference.mcp.consumed-linear",
-      "embedding_coverage": {
-        "expected_chunks": 1,
-        "stored_chunks": 1
-      },
-      "last_reviewed_at": "2026-05-23",
-      "metadata_quality": {
-        "inferred_from": [],
-        "review_required_fields": [],
-        "state": "human_reviewed"
-      },
-      "review_due_at": "2026-06-23"
-    },
-    {
       "content_hash": "b487d81b711396637765004af139f9f1acac87fce2d98d84cee763a5f7b7ed3c",
       "doc_id": "reference.mcp.consumed-notion",
       "embedding_coverage": {
@@ -2900,7 +2885,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "028f4f3656a21d91381d70c042529b9e622779bcb4956487aa4fa25ba93c50dd",
+      "content_hash": "eed56dfac749e9c6c7f9f5a3ba0eecd4e7a7602331b235cc373ac4ac9b5e52fc",
       "doc_id": "reference.mcp.router",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3180,7 +3165,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "fa7fca498cf914d84c482be9f5ff533724d0c173ee13937fcbf15bceeb59ebab",
+      "content_hash": "26398227ad586244168c1f83645b1ecdf3521736341af5568caf6a9f6524cf15",
       "doc_id": "runbooks.greptile-review-loop",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3210,7 +3195,7 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "7ee11e960f0bab4c33960b9b294b6874a6c6b2e1452a014934820ca50bf9503d",
+      "content_hash": "5436b03539ec9c017d1a6442a7d5983b0ac4c7bf2fabee3af634f5ca9d69d06b",
       "doc_id": "runbooks.langfuse-debugging",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3225,7 +3210,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "5b280a6be720ec7b0197d491dbbffe0cc16635b9a3a1ca9a8332235f3d79a55b",
+      "content_hash": "d5957c493c792b2f832ee26f4832b6ade765b3a818970d9d55557451efa22ad7",
       "doc_id": "runbooks.migration-rollback",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3240,7 +3225,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "fa483a1a7b257de5051ac57acc0594f8fe0025cace73c6abf5ce80478d520c03",
+      "content_hash": "f2fab5c4ae600fb5973861fde5687786d055119bd238eff4adfe6292f7d03250",
       "doc_id": "runbooks.mobile-e2e-execution",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3270,7 +3255,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "f5d4a3eee1baba9760609bc90bb6ff5c83fe0e06646a000e8707403d88c27a8c",
+      "content_hash": "9562a2668221e391de120d0eb6ce4721025adab31677220edf21551f453ce54b",
       "doc_id": "runbooks.production-rollback",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3352,7 +3337,7 @@
       "review_due_at": "2026-07-02"
     },
     {
-      "content_hash": "8b021c119c832b8bf23fd871c43ca13aba440754a1ddedc2bb5f8ad7742cc17f",
+      "content_hash": "0d184badb6ceb67c2d9fb79c02695290385f2c32eb40637a1455e31a3fcfe539",
       "doc_id": "runbooks.rls-verification",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3367,7 +3352,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "17a738b0115fca87623303ee369eb9993cc398fe782e2dc36a5acd060803bbde",
+      "content_hash": "536d36ff0d290818e18a9a9c3fe777c8e113e6db9c96b8d5e719f688d7ece094",
       "doc_id": "runbooks.router",
       "embedding_coverage": {
         "expected_chunks": 1,

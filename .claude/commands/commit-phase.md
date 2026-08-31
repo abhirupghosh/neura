@@ -22,7 +22,7 @@ Phase description: $ARGUMENTS
    - `style` — formatting, whitespace (no logic change)
 8. Extract a GitHub Issue ref from the branch name if present
    (`feat/123-…`, `fix/neura-42-…`, or `owner-repo-123`). Format it as
-   `owner/repo#N` or `#N` for this repo. Do not look for Linear `NEURA-*`.
+   `owner/repo#N` or `#N` for this repo — that is the only ticket-id form.
 9. Commit with message: `<type>(<scope>): $ARGUMENTS`
    Include `[#N]` or `[owner/repo#N]` only when an issue was actually found.
 10. Confirm the commit was successful with `git log --oneline -1`

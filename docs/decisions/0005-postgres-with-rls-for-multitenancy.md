@@ -79,7 +79,7 @@ summary: Architecture decision — tenant isolation enforced at the DB via Postg
 - Status: accepted
 - Decision date: 2026-Q1 (Postgres cutover, see [ADR-0013](0013-postgres-cutover-from-mysql.md))
 - Deciders: @abhirup
-- Linear: none (carried forward from the Postgres cutover PRs #66–#69)
+- Historical ticket: none (carried forward from the Postgres cutover PRs #66–#69)
 - Shipped surface: `src/neura/db/tenant_context.py`, every migration touching tenant-scoped tables
 
 ## Context

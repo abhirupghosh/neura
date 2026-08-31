@@ -77,7 +77,7 @@ summary: Architecture decision — every doc is a paired MD+HTML artifact tracke
 - Status: accepted
 - Decision date: 2026-Q1 (docs platform inception, adopted from pepper exemplar)
 - Deciders: @abhirup
-- Linear: tracked under project 012 (this overhaul) and pepper's `docs-enhancements` exemplar
+- Historical ticket: tracked under project 012 (this overhaul) and pepper's `docs-enhancements` exemplar
 - Shipped surface: `src/neura/docs_cli.py`, `.docs-pairs.yaml`, `~/.claude/skills/md-doc-author/SKILL.md`
 
 ## Context

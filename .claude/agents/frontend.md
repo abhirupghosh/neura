@@ -183,13 +183,13 @@ Make more changes, then run `agent-deploy.sh deploy frontend --from-worktree $(p
 ## Worktree & Commit Workflow
 
 - You run in an isolated git worktree. Verify you're on the correct feature branch before editing.
-- Commit after each logical phase: `<type>(<scope>): <description> [<LINEAR-ID>]`
+- Commit after each logical phase: `<type>(<scope>): <description> [<owner/repo#N>]`
 - Run quality gates before committing: ensure the frontend builds without errors
-- If fixing a bug, run `/log-bug` to document it on Linear + local journal
+- If fixing a bug, run `/log-bug` to document it on the GitHub Issue + local journal
 - Read `.claude/bugs/JOURNAL.md` before starting work for lessons related to frontend code
 
-## Linear Integration
+## Ticket Tracking
 
-- Extract the Linear ticket ID from the branch name
-- Update ticket status via Linear MCP tools when starting/finishing work
-- Post implementation progress as comments on the ticket
+- Extract the GitHub Issue ref (`owner/repo#number`) from the branch name
+- Comment the issue with `gh issue comment` when starting/finishing work
+- Post implementation progress as comments on the issue

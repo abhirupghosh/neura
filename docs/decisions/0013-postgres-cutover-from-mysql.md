@@ -79,7 +79,7 @@ summary: Architecture decision — Neura runs on Postgres (cutover from MySQL in
 - Status: accepted
 - Decision date: 2026-Q1 (cutover PRs #66–#69; hardening #72)
 - Deciders: @abhirup
-- Linear: none (pre-Linear-tracking)
+- Historical ticket: none (predates ticket tracking)
 - Shipped surface: `src/neura/config.py`, `src/neura/db/`, all Alembic migrations after #70
 - Companion docs: [`docs/architecture/postgres-cutover.md`][cutover-doc], [`docs/projects/001-postgres-cutover/spec.md`][cutover-project]
 

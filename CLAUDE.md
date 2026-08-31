@@ -47,7 +47,7 @@ src/neura/              # Main package (src-layout)
   config.py             # Pydantic Settings (reads from .env)
   main.py               # FastAPI app factory, entry point
 tests/                  # Pytest suite (1200+ tests)
-mcp_servers/            # YAML configs for MCP servers (Linear, Greptile, Sentry, GitHub)
+mcp_servers/            # YAML configs for MCP servers (Greptile, Sentry, GitHub, Codex, agent-workbench)
 daemons/code-telemetry  # Git submodule: laptop transcript daemon (personal Neura API token)
 ```
 
@@ -57,7 +57,7 @@ daemons/code-telemetry  # Git submodule: laptop transcript daemon (personal Neur
 
 ## Background Coding Harness (`src/neura/sandbox/`, NEURA-636)
 
-A background coding agent: a trigger (Linear assign/@mention, Slack, cron) dispatches an arq job that runs a coding agent in a **Modal** sandbox, which **claims its Linear ticket through the existing `agent-orchestrator` MCP** (the sandbox is a *client* — the orchestrator is never modified), opens a PR, and moves the ticket to **In Review** (a human merges & closes). Patterns adopted from [ColeMurray/background-agents](https://github.com/ColeMurray/background-agents) (Open-Inspect); Cloudflare/D1 deliberately **not** brought in — Neura's FastAPI + Postgres + arq/Redis are the control plane.
+A background coding agent: a trigger (Linear assign/@mention, Slack, cron) dispatches an arq job that runs a coding agent in a **Modal** sandbox, which **claims its GitHub Issue through the existing `agent-orchestrator` MCP** (the sandbox is a *client* — the orchestrator is never modified), opens a PR, and moves the ticket to **In Review** (a human merges & closes). Patterns adopted from [ColeMurray/background-agents](https://github.com/ColeMurray/background-agents) (Open-Inspect); Cloudflare/D1 deliberately **not** brought in — Neura's FastAPI + Postgres + arq/Redis are the control plane.
 
 - **Default runtime: Codex CLI** authed by a **ChatGPT-account OAuth** (`~/.codex/auth.json`, `auth_mode="chatgpt"`, `tokens.{access_token,refresh_token,account_id}`); `codex exec --json` is headless + streams the event log. OpenCode + [Pi](https://github.com/earendil-works/pi) are P2 alternates. **Per-user auth** (P2): each employee registers via `neura codex connect`; sessions run on the actor's own subscription/limit.
 - **Key files:** `sandbox/providers/base.py` (`SandboxProvider` ABC, `SandboxConfig`/`SandboxRunResult`), `sandbox/providers/modal.py` (**imports `modal` lazily** so the module loads without creds — keeps it test-mockable), `sandbox/orchestrator_client.py` (async httpx MCP client; canonical tool names isolated in module constants so the NEURA-619 `/mcp/agent-workbench` rename is a one-line change), `flows/coding_session.py`, `queue/jobs/coding_session.py`, `db/.../code_session*` + migration `050`.
@@ -115,7 +115,7 @@ Two run modes:
 - **CI / unauthed (default):** spins a local `bun run dev` over HTTP at `127.0.0.1:7894`; auth-gated tests auto-skip via `test.skip(!HAS_AUTH, ...)`.
 - **Local against prod:** spin the HTTPS frontend at `https://localhost:7893` per the runbook, then `E2E_BASE_URL=https://localhost:7893 E2E_AUTH_AVAILABLE=1 bun run e2e:mobile`.
 
-Per-device WebM videos + failure screenshots land in `/tmp/neura-e2e/mobile/` (or `$E2E_MOBILE_OUTPUT_DIR`). Convert WebM → MP4 with the ffmpeg snippet in the runbook, then attach to the relevant NEURA-### ticket via the Linear MCP three-step upload flow. **Do not commit videos or screenshots to the repo.**
+Per-device WebM videos + failure screenshots land in `/tmp/neura-e2e/mobile/` (or `$E2E_MOBILE_OUTPUT_DIR`). Convert WebM → MP4 with the ffmpeg snippet in the runbook, then attach it to the relevant GitHub Issue (`owner/repo#number`) via the agent-workbench evidence upload flow (`create_evidence_upload` → presigned curl → `complete_evidence_upload`). **Do not commit videos or screenshots to the repo.**
 
 When backfilling evidence for an auth-gated spec that previously skipped: see `docs/agent-e2e-testing.md` → "Lessons from wave 2" → item 6.
 
@@ -180,7 +180,7 @@ Required for production:
 
 Optional:
 - `NOTION_TOKEN` — Notion internal connection token for workspace/page ingestion
-- `LINEAR_API_KEY`, `LINEAR_WEBHOOK_SECRET` — Linear MCP + webhooks
+- `LINEAR_API_KEY`, `LINEAR_WEBHOOK_SECRET` — Linear webhook ingest (integration source)
 - `GREPTILE_API_KEY` — Greptile MCP
 - `SENTRY_AUTH_TOKEN` — Sentry MCP
 - `SLACK_APP_TOKEN` — enables Slack Socket Mode
@@ -199,9 +199,9 @@ All agents in this repo (including subagents spawned via the Task tool) operate 
 |---------|---------|
 | `/implement <owner/repo#N>` | End-to-end: fetch GitHub Issue (any Neura repo), plan, branch, implement phase-by-phase, test, PR, comment the issue |
 | `/commit-phase <desc>` | Lint + format + test, then commit current work as an atomic phase |
-| `/push-pr [owner/repo#N]` | Pre-flight checks (pytest, ruff), push, create PR; link GitHub Issues if given — do not invent Linear `NEURA-*` |
+| `/push-pr [owner/repo#N]` | Pre-flight checks (pytest, ruff), push, create PR; link the GitHub Issue when one is given |
 | `/check-pr-loop [PR#]` | Poll Greptile review 4x at 15-min intervals, auto-fix addressable comments |
-| `/update-ticket <owner/repo#N> <status> <notes>` | Comment a GitHub Issue (any repo). `/update-linear` is a stale alias. |
+| `/update-ticket <owner/repo#N> <status> <notes>` | Comment a GitHub Issue (any repo) |
 | `/log-bug [summary]` | Log a bug fix on the linked GitHub Issue + local journal |
 
 ### Active Hooks
@@ -219,7 +219,7 @@ All agents in this repo (including subagents spawned via the Task tool) operate 
 | Agent | Location | MCP Access | Purpose |
 |-------|----------|------------|---------|
 | `feature-implementer` | `.claude/agents/feature-implementer.md` | All (inherits) | Full-access agent for end-to-end feature implementation |
-| `linear-manager` | `.claude/agents/linear-manager.md` | `gh` + workbench | GitHub Issue operations (`owner/repo#number`); filename is leftover |
+| `ticket-manager` | `.claude/agents/ticket-manager.md` | `gh` + workbench | GitHub Issue operations (`owner/repo#number`) |
 | `greptile-monitor` | `.claude/agents/greptile-monitor.md` | Greptile only | PR review monitoring, auto-fix, re-check until >= 4/5 |
 | `pre-pr-reviewer` | `.claude/agents/pre-pr-reviewer.md` | All (inherits) | Branch diff review: correctness, security, testing, architecture |
 
@@ -250,12 +250,12 @@ All agents use `permissionMode: bypassPermissions` (sandboxed environment) and p
 | Full-stack integration tests, webhook pipelines | `e2e-testing` | Knows respx, multi-layer assertions, E2E patterns |
 | Unit tests for src/neura/ modules | `backend-testing` | Knows 1200+ test codebase, fixtures, mocking patterns |
 | CI/CD, Docker, deployment, env config | `infrastructure` | Knows uv, GitHub Actions, Alembic ops, Redis/Postgres config |
-| GitHub Issue management | `linear-manager` | Scoped to `gh issue` + workbench `ticket_id=owner/repo#number` |
+| GitHub Issue management | `ticket-manager` | Scoped to `gh issue` + workbench `ticket_id=owner/repo#number` |
 | Greptile review monitoring | `greptile-monitor` | Scoped to Greptile MCP + file editing for fixes |
 | Internal code review before PR | `pre-pr-reviewer` | Read-only analysis with full context |
 | Log a bug fix | Parent agent via `/log-bug` | Needs current session context |
 
-**MCP access rule**: If a subagent specifies a `tools:` list without MCP entries, it CANNOT access MCP servers. The parent silently falls back to running those calls itself. To grant MCP access, either omit `tools:` entirely (inherits all), use wildcards (`mcp__linear__*`), or list tools explicitly.
+**MCP access rule**: If a subagent specifies a `tools:` list without MCP entries, it CANNOT access MCP servers. The parent silently falls back to running those calls itself. To grant MCP access, either omit `tools:` entirely (inherits all), use wildcards (`mcp__greptile__*`), or list tools explicitly.
 
 ### Skills
 
@@ -288,7 +288,6 @@ Project-scoped MCP servers are available to **all agents including subagents**:
 
 | Server | URL | Purpose |
 |--------|-----|---------|
-| `linear` | `https://mcp.linear.app/sse` | Legacy. Tickets of record are GitHub Issues (`owner/repo#number`) via `gh` and agent-workbench. |
 | `greptile` | `https://mcp.greptile.com/sse` | Greptile PR review (fetch reviews, scores, comments) |
 
 #### Neura also **hosts** an MCP server
@@ -305,7 +304,7 @@ All Claude Code instances run in sandboxed environments. Permissions in `.claude
 - **File operations**: `Read(*)`, `Edit(*)`, `Write(*)`, `Glob(*)`, `Grep(*)`
 - **Web/search**: `WebFetch(*)`, `WebSearch(*)`
 - **Subagents**: `Task(*)`
-- **MCP tools**: `mcp__linear__*`, `mcp__greptile__*`, `mcp__claude_ai_Linear__*`, `mcp__claude_ai_Sentry__*`, `mcp__plugin_greptile_greptile__*`
+- **MCP tools**: `mcp__greptile__*`, `mcp__claude_ai_Sentry__*`, `mcp__plugin_greptile_greptile__*`, `mcp__gitnexus__*`
 
 **Denied**: `git push * main`, `git push * develop`, `rm -rf *`
 
@@ -326,7 +325,7 @@ Run `/wrap-up` at session end to capture reusable learnings; `/recall <topic>` a
 
 ### For Orchestrator / Long-Running Agents
 
-Workflow enforcement is handled by Claude Code hooks and slash commands configured in `.claude/`. On session start, the `session-start-context` hook automatically loads the current git branch, uncommitted file count, recent commits, open PR info, and any GitHub Issue ref (`owner/repo#number`) extracted from the branch name. During work, a `PreToolUse` hook blocks any file edits on `main` or `develop` (agents must create feature branches), a `PostToolUse` hook runs `ruff check` on every edited Python file and blocks on lint errors, and a `post-bash-commit-reminder` hook nudges agents to commit when 5+ files have been uncommitted for 20+ minutes. When stopping, a prompt-based `Stop` hook evaluates whether all phases were committed, tests were run, a PR was created (if the feature is complete), and a claimed GitHub Issue was commented — blocking the stop if anything is missing. Agents have access to these slash commands: `/implement <owner/repo#N>` for end-to-end GitHub-Issue-to-PR workflows (any Neura repo), `/commit-phase <description>` for atomic phase commits with lint and test gates, `/push-pr [owner/repo#N]` for pre-flight-checked PR creation (omit the issue section when there is no issue; never invent Linear `NEURA-*`), `/check-pr-loop` for automated Greptile review monitoring across up to 4 cycles at 15-minute intervals, `/update-ticket <owner/repo#N> <status> <notes>` for issue comments, and `/log-bug [summary]` for documenting fixes with root cause, lesson learned, and reviewer attribution on the GitHub Issue. A `pre-pr-reviewer` agent is available for internal code review before PR creation, scoring changes on correctness, security, testing, code quality, and architecture. The `neura-dev-workflow` skill encodes the golden rules: never commit to main/develop, one commit per logical phase, tests and lint must pass before any PR, linked GitHub Issues stay current, and Greptile must score >= 4/5 before requesting human review. Every bug fix must be logged via `/log-bug` to the GitHub Issue and the local journal so agents learn from past mistakes over time. Agent-facing docs in any Neura repo that still say Linear is the ticket of record are stale — update them to `owner/repo#number`.
+Workflow enforcement is handled by Claude Code hooks and slash commands configured in `.claude/`. On session start, the `session-start-context` hook automatically loads the current git branch, uncommitted file count, recent commits, open PR info, and any GitHub Issue ref (`owner/repo#number`) extracted from the branch name. During work, a `PreToolUse` hook blocks any file edits on `main` or `develop` (agents must create feature branches), a `PostToolUse` hook runs `ruff check` on every edited Python file and blocks on lint errors, and a `post-bash-commit-reminder` hook nudges agents to commit when 5+ files have been uncommitted for 20+ minutes. When stopping, a prompt-based `Stop` hook evaluates whether all phases were committed, tests were run, a PR was created (if the feature is complete), and a claimed GitHub Issue was commented — blocking the stop if anything is missing. Agents have access to these slash commands: `/implement <owner/repo#N>` for end-to-end GitHub-Issue-to-PR workflows (any Neura repo), `/commit-phase <description>` for atomic phase commits with lint and test gates, `/push-pr [owner/repo#N]` for pre-flight-checked PR creation (omit the issue section when there is no issue), `/check-pr-loop` for automated Greptile review monitoring across up to 4 cycles at 15-minute intervals, `/update-ticket <owner/repo#N> <status> <notes>` for issue comments, and `/log-bug [summary]` for documenting fixes with root cause, lesson learned, and reviewer attribution on the GitHub Issue. A `pre-pr-reviewer` agent is available for internal code review before PR creation, scoring changes on correctness, security, testing, code quality, and architecture. The `neura-dev-workflow` skill encodes the golden rules: never commit to main/develop, one commit per logical phase, tests and lint must pass before any PR, linked GitHub Issues stay current, and Greptile must score >= 4/5 before requesting human review. Every bug fix must be logged via `/log-bug` to the GitHub Issue and the local journal so agents learn from past mistakes over time. Work tracking lives in GitHub Issues on the owning Neura repo, so agent-facing docs anywhere in the org name their tickets as `owner/repo#number`.
 
 ## Design system surface — cross-stack at-a-glance (0.3.0)
 

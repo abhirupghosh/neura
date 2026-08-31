@@ -83,7 +83,7 @@ summary: Architecture decision to expose PR evidence artifacts and agent memory 
 - Status: Accepted
 - Date: 2026-05-18
 - Deciders: @abhirup
-- Linear: [NEURA-535](https://linear.app/platform/issue/NEURA-535)
+- Historical ticket: NEURA-535
 - Shipped surface: `src/neura/agent_workbench/`
 
 ## Decision

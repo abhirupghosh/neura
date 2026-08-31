@@ -222,14 +222,14 @@ uv run alembic -c src/neura/db/migrations/alembic.ini current
 ## Worktree & Commit Workflow
 
 - You run in an isolated git worktree. Verify you're on the correct feature branch before editing.
-- Commit after each logical phase: `<type>(<scope>): <description> [<LINEAR-ID>]`
+- Commit after each logical phase: `<type>(<scope>): <description> [<owner/repo#N>]`
 - Migration changes are their own commit: `feat(db): add <table_name> migration [<ID>]`
 - Quality gates: `uv run ruff check src tests` and `uv run pytest` before committing
-- If fixing a bug, run `/log-bug` to document it on Linear + local journal
+- If fixing a bug, run `/log-bug` to document it on the GitHub Issue + local journal
 - Read `.claude/bugs/JOURNAL.md` before starting for lessons related to database code
 
-## Linear Integration
+## Ticket Tracking
 
-- Extract the Linear ticket ID from the branch name
-- Update ticket status via Linear MCP tools when starting/finishing work
-- Post implementation progress as comments on the ticket
+- Extract the GitHub Issue ref (`owner/repo#number`) from the branch name
+- Comment the issue with `gh issue comment` when starting/finishing work
+- Post implementation progress as comments on the issue

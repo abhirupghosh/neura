@@ -34,7 +34,7 @@ Input: $ARGUMENTS
 
 4. **Log to the GitHub Issue** with `gh issue comment`:
    - Find the active issue from the branch name (`feat/123-…`) or an
-     `owner/repo#N` already in play. Do not parse Linear `NEURA-*`.
+     `owner/repo#N` already in play — that is the only ticket-id form.
    - Add a comment with this format:
      ```
      ## Bug Fix: BUG-<NNN> — <one-line summary>
@@ -60,7 +60,6 @@ Input: $ARGUMENTS
      ```
    - If no GitHub Issue is linked, create one in the current repo with
      `gh issue create --title "BUG-<NNN>: …" --label bug` and comment there.
-     Do not file a Linear issue.
 
 5. **Append the entry** to `.claude/bugs/JOURNAL.md` directly below the `<!-- New entries go below this line -->` comment:
    ```

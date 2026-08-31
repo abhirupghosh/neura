@@ -13,7 +13,7 @@ last_updated: '2026-05-29'
 last_reviewed_at: '2026-05-29'
 review_due_at: '2026-06-28'
 review_cadence: 30d
-human_summary: Background coding harness architecture — a trigger (Linear assign, Slack, cron) dispatches an arq job that runs a coding agent (Codex CLI by default, authed by a ChatGPT-account OAuth) in a Modal sandbox; the sandbox claims its Linear ticket through the existing agent-orchestrator MCP as a client, opens a PR, and moves the ticket to In Review for a human merge. Cloudflare/D1 deliberately not adopted — Neura's FastAPI + Postgres + arq/Redis are the control plane. Whole path is default-off behind CODING_HARNESS_ENABLED.
+human_summary: Background coding harness architecture — a trigger (Linear assign, Slack, cron) dispatches an arq job that runs a coding agent (Codex CLI by default, authed by a ChatGPT-account OAuth) in a Modal sandbox; the sandbox claims its GitHub Issue through the existing agent-orchestrator MCP as a client, opens a PR, and moves the ticket to In Review for a human merge. Cloudflare/D1 deliberately not adopted — Neura's FastAPI + Postgres + arq/Redis are the control plane. Whole path is default-off behind CODING_HARNESS_ENABLED.
 machine_summary: "Components: flows/coding_session.CodingSessionFlow (matches linear issue assigned/labelled, default-off) -> queue/jobs/coding_session.process_coding_session (arq) -> sandbox/providers/modal.ModalSandboxProvider (modal imported lazily; runs codex exec --json) + sandbox/orchestrator_client.OrchestratorClient (httpx MCP client to /mcp/agent-orchestrator; tool names isolated for the NEURA-619 rename). State in code_sessions + code_session_events (dataclass row-mirrors + raw-SQL CodeSessionRepository, migration 050). Lifecycle: pending -> dispatched(claim_token) -> running(record_progress) -> in_review(pr_url)+release, or failed. Orchestrator never modified (sandbox is a client). Codex auth model: ~/.codex/auth.json auth_mode=chatgpt tokens.{access_token,refresh_token,account_id}; per-user store is P2 via neura codex connect. Governed by ADR 0022."
 source_of_truth: markdown_frontmatter
 generated_from: null
@@ -67,7 +67,7 @@ summary: Background coding harness — Modal sandboxes running Codex CLI (ChatGP
   <p>A background coding agent hosted in Neura (NEURA-636). A <strong>trigger</strong> — a Linear
     issue assigned to / labelled for the agent, a Slack mention, or a cron — dispatches an
     <strong>arq job</strong> that runs a coding agent inside a <strong>Modal sandbox</strong>. The
-    sandbox <strong>claims its Linear ticket through the existing <code>agent-orchestrator</code> MCP
+    sandbox <strong>claims its GitHub Issue through the existing <code>agent-orchestrator</code> MCP
     as a client</strong> (the orchestrator itself is never modified), writes code, opens a PR, and
     moves the ticket to <strong>In Review</strong> — a human merges and closes. Patterns are adopted
     from <a href="https://github.com/ColeMurray/background-agents">ColeMurray/background-agents</a>
@@ -102,7 +102,7 @@ summary: Background coding harness — Modal sandboxes running Codex CLI (ChatGP
         -&gt; ModalSandboxProvider.run_session          (codex exec --json in the sandbox)
         -&gt; OrchestratorClient.record_progress        (mirrors to Linear/Slack)
         -&gt; open PR -&gt; set status=in_review -&gt; release
-   -&gt; human merges PR &amp; closes the Linear issue</code></pre>
+   -&gt; human merges PR &amp; closes the GitHub Issue</code></pre>
   </section>
 
   <section aria-labelledby="lifecycle">

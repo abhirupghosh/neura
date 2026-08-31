@@ -144,7 +144,7 @@ Neura's operational runbooks. Each follows the 4-section template (Scope / Alert
 
 ## Severity conventions
 
-- **SEV-1** — page on-call (Abhirup), `#eng-incidents`, Linear ticket within 1 hour, postmortem within 7 days. Triggered by data corruption / RLS bypass / both api+auth down / secret confirmed public / partial-apply migration.
+- **SEV-1** — page on-call (Abhirup), `#eng-incidents`, GitHub Issue within 1 hour, postmortem within 7 days. Triggered by data corruption / RLS bypass / both api+auth down / secret confirmed public / partial-apply migration.
 - **SEV-2** — notify the relevant owner (merge author for deploy issues, PR author for migration issues). One critical service degraded.
 - **SEV-3** — fix forward; no paging.
 

@@ -41,7 +41,6 @@ related_docs:
   superseded_by: []
   related_to:
   - api.webhook-linear
-  - reference.mcp.consumed-linear
 disclosure_group: reference
 source_paths:
   md: docs/api/linear.md

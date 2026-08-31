@@ -68,7 +68,6 @@ class TestMCPConfig:
 
     def test_existing_servers_preserved(self, mcp_config: dict) -> None:
         servers = mcp_config["mcpServers"]
-        assert "linear" in servers, "Linear MCP server missing after GitNexus addition"
         assert "greptile" in servers, "Greptile MCP server missing after GitNexus addition"
 
 
@@ -94,7 +93,6 @@ class TestClaudeSettings:
     def test_existing_permissions_preserved(self, settings: dict) -> None:
         allow = settings["permissions"]["allow"]
         assert "Bash(git *)" in allow, "Git permission missing"
-        assert "mcp__linear__*" in allow, "Linear MCP permission missing"
         assert "mcp__greptile__*" in allow, "Greptile MCP permission missing"
 
     def test_reindex_hook_in_post_tool_use(self, settings: dict) -> None:

@@ -78,7 +78,7 @@ summary: Architecture decision — Langfuse is Neura's LLM observability platfor
 - Status: accepted
 - Decision date: 2026-Q2 (commit `c0300fe` — "feat(observability): add Langfuse tracing and chat feedback")
 - Deciders: @abhirup
-- Linear: none
+- Historical ticket: none
 - Shipped surface: `src/neura/observability/langfuse.py`, `src/neura/slack/feedback.py`, chat message storage
 
 ## Context

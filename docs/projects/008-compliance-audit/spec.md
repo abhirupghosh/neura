@@ -150,7 +150,7 @@ The audit captured 10 open questions (see appendix Section 10 below). Notable on
 - Related project: [009-langfuse-integration/spec.md](../009-langfuse-integration/spec.md) — Langfuse integration shipped as part of observability remediation.
 - Architecture: [architecture/deployment.md](../../architecture/deployment.md) — current deployment posture.
 - CI workflow: `.github/workflows/ci.yml` (now exists; Phase 3 of remediation shipped).
-- Linear: NEURA-### — audit-driven backlog items (multiple, individual issues tracked per-phase).
+- Historical ticket: NEURA-### — audit-driven backlog items (multiple, individual issues tracked per-phase).
 
 ---
 

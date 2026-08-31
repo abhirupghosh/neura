@@ -80,7 +80,7 @@ summary: Architecture decision — FastMCP servers run inside the same FastAPI p
 - Status: accepted
 - Decision date: 2026-Q2 (design-system MCP landing; reaffirmed by agent-workbench MCPs)
 - Deciders: @abhirup
-- Linear: [NEURA-535](https://linear.app/platform/issue/NEURA-535), [NEURA-540](https://linear.app/platform/issue/NEURA-540)
+- Historical ticket: NEURA-535, NEURA-540
 - Shipped surface: `src/neura/main.py` (lifespan + mount calls), `src/neura/design_system/mcp_server.py`, `src/neura/agent_workbench/{evidence_mcp,memory_mcp}.py`
 
 ## Context

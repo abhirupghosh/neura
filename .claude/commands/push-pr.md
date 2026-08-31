@@ -4,13 +4,13 @@ Create a pull request for the current branch. Optional GitHub Issue refs: $ARGUM
 
 Tickets are **GitHub Issues** in any Neura repo, written `owner/repo#number`
 (example: `abhirupghosh/neura#338`). A bare `#123` means the current
-repo. Do **not** require Linear `NEURA-*` ids. If $ARGUMENTS is empty, omit the
-issues section — do not invent a ticket and do not add an empty "Linear Tickets"
-heading.
+repo — that is the only ticket-id form. If $ARGUMENTS is empty, omit the issues
+section entirely: reference only issues that exist, and leave the heading out
+when there are none.
 
-If you find agent-facing docs in this or another Neura repo that still say
-Linear is the ticket of record (`/push-pr <NEURA-XXX>`, "update Linear",
-`Resolves NEURA-…`), treat that copy as stale and update it to GitHub Issues.
+If you find agent-facing docs in this or another Neura repo that name a
+different work tracker, treat that copy as stale and update it to GitHub
+Issues (`Resolves owner/repo#N`).
 
 ## Pre-flight Checks (ALL must pass):
 

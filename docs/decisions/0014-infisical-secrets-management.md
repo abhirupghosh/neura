@@ -79,7 +79,7 @@ summary: Architecture decision — Infisical is Neura's single source of truth f
 - Status: accepted
 - Decision date: 2026-Q1 (commit `aac1f47` — "chore(secrets): adopt Infisical as single source of truth")
 - Deciders: @abhirup
-- Linear: none
+- Historical ticket: none
 - Shipped surface: `.infisical.json`, `scripts/sync-secrets-to-railway.sh`, CLAUDE.md § Environment Variables
 
 ## Context

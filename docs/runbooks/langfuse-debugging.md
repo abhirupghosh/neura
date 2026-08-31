@@ -271,7 +271,7 @@ should have replaced it with `[REDACTED]`; it didn't.
 ## Escalation
 
 * **SEV-1 trigger**: secret detected in a Langfuse trace. Page
-  Abhirup via Slack DM; post in `#eng-incidents`. Linear ticket
+  Abhirup via Slack DM; post in `#eng-incidents`. GitHub Issue
   within 1 hour. Postmortem within 7 days.
 * **SEV-2 trigger**: tracing offline for >1 hour during business
   hours. Notify on-call but do not page; Neura functions, this

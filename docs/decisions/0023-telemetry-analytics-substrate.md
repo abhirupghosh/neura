@@ -526,16 +526,16 @@ up from a non-telemetry subsystem — until then, structlog +
 
 ## Links
 
-- Parent epic: [NEURA-645 — Telemetry analytics substrate](https://linear.app/platform/issue/NEURA-645)
-- Phase 1: [NEURA-646 — Migrate telemetry_* to Timescale + multi-DB plumbing](https://linear.app/platform/issue/NEURA-646)
-- Phase 2: [NEURA-647 — fact_events hypertable + EventDerivationService + backfill](https://linear.app/platform/issue/NEURA-647)
-- Phase 3: [NEURA-648 — fact_sessions + SessionShapeService + stuck-loop detection](https://linear.app/platform/issue/NEURA-648)
-- Phase 4: [NEURA-649 — Continuous aggregates + `/api/telemetry/agg/*`](https://linear.app/platform/issue/NEURA-649)
-- Phase 5: [NEURA-651 — fact_parallelism + fact_transitions + endpoints](https://linear.app/platform/issue/NEURA-651)
-- Phase 6: [NEURA-652 — Analytics frontend (composer + presets + Gantt)](https://linear.app/platform/issue/NEURA-652)
-- Phase 7: [NEURA-653 — Observability + docs + epic close](https://linear.app/platform/issue/NEURA-653) **(closes this ADR)**
+- Parent epic: NEURA-645 — Telemetry analytics substrate
+- Phase 1: NEURA-646 — Migrate telemetry_* to Timescale + multi-DB plumbing
+- Phase 2: NEURA-647 — fact_events hypertable + EventDerivationService + backfill
+- Phase 3: NEURA-648 — fact_sessions + SessionShapeService + stuck-loop detection
+- Phase 4: NEURA-649 — Continuous aggregates + `/api/telemetry/agg/*`
+- Phase 5: NEURA-651 — fact_parallelism + fact_transitions + endpoints
+- Phase 6: NEURA-652 — Analytics frontend (composer + presets + Gantt)
+- Phase 7: NEURA-653 — Observability + docs + epic close **(closes this ADR)**
 - Operator runbook: [`docs/telemetry-analytics.md`](../telemetry-analytics.md)
-- Prior context: [NEURA-644 — Telemetry ingestion (the original `053_telemetry_ingestion` migration)](https://linear.app/platform/issue/NEURA-644)
+- Prior context: NEURA-644 — Telemetry ingestion (the original `053_telemetry_ingestion` migration)
 - Daemon: [github.com/abhirupghosh/code-telemetry](https://github.com/abhirupghosh/code-telemetry)
 - ADR-0021 (sibling pattern, separate `agent_workbench` schema on the same instance): `0021-agent-workbench-mcp-consolidation.md`
 

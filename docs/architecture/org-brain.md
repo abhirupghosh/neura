@@ -1716,7 +1716,7 @@ The orchestrator hard-fails at startup if any of these are missing. This is the 
 - [ ] `gh auth status` clean — bot identity preferred over personal PAT for stacked PR creation
 - [ ] `SLACK_BOT_TOKEN` + `SLACK_SIGNING_SECRET` — bot must have DM permission to alert orchestrator user
 - [ ] `GREPTILE_API_KEY` — for /check-pr-loop greptile reviews
-- [ ] `LINEAR_API_KEY` — for ticket management via linear-manager subagent
+- [ ] `gh` auth for the bot identity — ticket management via the `ticket-manager` subagent (GitHub Issues, `owner/repo#number`)
 
 #### Source-system OAuth (Phase 1+ blockers)
 - [ ] **Microsoft Graph**: admin consent for Neura tenant on `User.ReadBasic.All`, `Calendars.Read`, `Mail.Read`, `Chat.Read.All`, `OnlineMeetings.Read`
@@ -1786,7 +1786,7 @@ Each phase's workstreams are delegated to specialized subagents per `.claude/age
 | `backend-testing` | pytest unit tests for src/neura/ modules | 0, 1, 2a, 2b, 3, 4, 5 (every phase) |
 | `frontend-testing` | Browser tests (agent-browser CLI), React component tests | 0 (Admin UI), 2a, 2b, 4 (heavy), 5 |
 | `e2e-testing` | Multi-layer integration tests + the docs/agent-e2e-testing.md harness flows | 0, 1, 2a, 2b, 3, 4, 5 (every phase — owns the gate) |
-| `linear-manager` | Linear ticket status, comments, implementation plans | every phase (status updates) |
+| `ticket-manager` | GitHub Issue status, comments, implementation plans | every phase (status updates) |
 | `greptile-monitor` | PR review monitoring (Greptile MCP) | every phase (post-PR creation) |
 | `pre-pr-reviewer` | Internal /review gate before PR creation | every phase (pre-PR) |
 
@@ -1884,9 +1884,9 @@ Run /review on the phase-0 PR diff. Auto-fix loop per D14 (max 3 retries, then S
 
 `gh-stack push` — Phase 0 PR is the bottom of the stack, base = `main`. Branch name: `feat/neura-phase-0-foundation`.
 
-#### Linear status
+#### Ticket status
 
-Create Linear epic `NEURA-PHASE-0` and child tickets per TODO. Move epic → "In Review" when PR opens; → "Done" on merge. Use linear-manager subagent.
+Open a tracking GitHub Issue `NEURA-PHASE-0` on `abhirupghosh/neura` with child issues per TODO. Comment the tracking issue when the PR opens; close it on merge. Use the `ticket-manager` subagent.
 
 ---
 
@@ -2299,7 +2299,7 @@ The orchestrator is a Claude Code session running `/loop 30m /run-phase` in this
      e2e_attempts, last_tick_ts, kill_switch
 
 2. CHECK kill_switch:
-   - if .context/orchestrator-kill exists OR Linear epic NEURA-PHASE-* has label "halt": HALT loop, post Slack DM "Loop halted by user."
+   - if .context/orchestrator-kill exists OR the NEURA-PHASE-* tracking GitHub Issue carries the label "halt": HALT loop, post Slack DM "Loop halted by user."
    - if state file has kill_switch: true: HALT.
 
 3. CHECK prerequisites:
@@ -2337,7 +2337,7 @@ The orchestrator is a Claude Code session running `/loop 30m /run-phase` in this
 
    e. If Greptile passed AND PR not yet merged:
       - Wait for human merge (orchestrator does NOT auto-merge to main)
-      - On merge: update state file to advance current_phase += 1; reset e2e_attempts, review_attempts; create next phase Linear epic
+      - On merge: update state file to advance current_phase += 1; reset e2e_attempts, review_attempts; open the next phase's tracking GitHub Issue
       - If Phase 0 lanes were parallel: this single-phase-PR shape squashes the parallelism into one PR at phase end
 
 6. WRITE state file with new state.
@@ -2401,7 +2401,7 @@ To resume: remove the kill signal AND run `/loop 30m /run-phase` again.
 
 - Slack DM "heartbeat" every 4 ticks (every ~2 hours) summarizing state
 - Per-tick log to `.context/orchestrator-log.jsonl`
-- Linear epic status transitions tracked
+- Tracking-issue status transitions recorded as GitHub Issue comments
 - E2E MP4 artifacts persisted under `/tmp/neura-e2e/<run-id>/` (NOT committed per docs/agent-e2e-testing.md)
 
 ### Failure escalation

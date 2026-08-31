@@ -165,7 +165,7 @@ sessions pick it up automatically.
 - **Token rotation**: when a developer leaves, rotate their per-user
   token via the `/settings/api-keys` UI (or `scripts/user-api-token.py
   --email <email> --revoke`).
-- **The follow-up [NEURA-536](https://linear.app/platform/issue/NEURA-536)**
+- **A follow-up**
   will ship `/pr-learn`, `/pr-evidence`, `/pr-context` slash commands in
   `agent-skills` so agents have idiomatic call sites for these tools.
   Once that lands, replace the "When to use which" table above with a

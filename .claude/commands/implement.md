@@ -3,10 +3,10 @@
 Implement the feature described in GitHub Issue: $ARGUMENTS
 
 `$ARGUMENTS` is `owner/repo#number` (any Neura repo) or `#number` for this
-repo. Do not treat Linear `NEURA-*` as a ticket id.
+repo. Work tracking lives in GitHub Issues, so that is the only ticket-id form.
 
-If agent-facing docs still say "fetch the Linear ticket" or `/implement <NEURA-XXX>`,
-that copy is stale — update it to GitHub Issues before or with this work.
+If agent-facing docs name any other work tracker, that copy is stale — update it
+to GitHub Issues before or with this work.
 
 ## Workflow — follow these steps IN ORDER:
 
@@ -18,7 +18,7 @@ that copy is stale — update it to GitHub Issues before or with this work.
 - Write a detailed implementation plan broken into phases
 - Each phase should be a "committable" unit of work
 - Comment the plan on the GitHub Issue: `gh issue comment owner/repo#N --body …`
-- Do not invent a Linear status change
+- Record status on the issue itself; the comment is the status record
 
 ### 3. Create Feature Branch
 ```bash

@@ -1079,13 +1079,6 @@ pairs:
   order: 11
   summary: "Reference for the consumed `greptile` MCP server \u2014 configured in\
     \ mcp_servers/greptile.yaml, available to all agents via the project MCP scope."
-- md_path: docs/reference/mcp/consumed-linear.md
-  html_path: docs/reference/mcp/consumed-linear.html
-  section: reference
-  title: "Consumed MCP \u2014 Linear"
-  order: 10
-  summary: "Reference for the consumed `linear` MCP server \u2014 configured in mcp_servers/linear.yaml,\
-    \ available to all agents via the project MCP scope."
 - md_path: docs/reference/mcp/consumed-notion.md
   html_path: docs/reference/mcp/consumed-notion.html
   section: reference

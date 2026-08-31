@@ -1,6 +1,6 @@
 # P0 Spike Findings — Codex CLI + ChatGPT auth, headless in Modal
 
-> **Ticket:** [NEURA-637](https://linear.app/platform/issue/NEURA-637) · **Epic:** [NEURA-636](https://linear.app/platform/issue/NEURA-636) · **Spec:** [015 spec](spec.md) · **ADR:** [0022](../../decisions/0022-modal-sandbox-coding-harness.md)
+> **Ticket:** NEURA-637 · **Epic:** NEURA-636 · **Spec:** [015 spec](spec.md) · **ADR:** [0022](../../decisions/0022-modal-sandbox-coding-harness.md)
 > **Spike code:** `scripts/spikes/p0_codex_modal.py` (throwaway) · **Date:** 2026-05-28
 
 ## Verdict: core unknown PASSES; completion blocked only on account usage quota

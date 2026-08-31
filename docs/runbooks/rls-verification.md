@@ -98,7 +98,7 @@ Run verification:
   `src/neura/db/migrations/versions/`, regardless of whether the
   migration claims to add RLS.
 * **Triggered** — a customer reports seeing data that isn't theirs
-  (tenant bleed-through), or a Linear ticket lands titled "data from
+  (tenant bleed-through), or a GitHub Issue lands titled "data from
   org X visible in org Y".
 * **Pre-merge gate** — any PR that adds a new tenant-scoped table or
   modifies the org-brain schema; the PR author should run this runbook
@@ -258,7 +258,7 @@ than the one pinned. This is active data exposure. **SEV-1.**
 * **SEV-1 trigger**: any cross-tenant read confirmed; any `rls.bypass`
   Sentry event; any `relforcerowsecurity=false` on a table containing
   customer PII. Page Abhirup via Slack DM and post in
-  `#eng-incidents`. Linear ticket within 1 hour. Customer notification
+  `#eng-incidents`. GitHub Issue within 1 hour. Customer notification
   decision within 24 hours.
 * **SEV-2 trigger**: any `relrowsecurity=true` paired with
   `relforcerowsecurity=false`. Fix-forward within 24h; no customer

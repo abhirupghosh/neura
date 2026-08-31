@@ -239,7 +239,7 @@ layer immediately.
 * **SEV-1 triggers**: data corruption, RLS bypass, both `neura-api` and
   `neura-auth` simultaneously down, or any rollback that requires
   point-in-time DB restore. Page Abhirup via Slack DM and post in
-  `#eng-incidents`. Linear ticket required within 1 hour.
+  `#eng-incidents`. GitHub Issue required within 1 hour.
 * **SEV-2 triggers**: single critical service down, hotfix-in-progress.
   Notify the merge author of the failing PR.
 * **Code ownership**: Railway/deploy paths owned by `platform`. Schema
