@@ -2,7 +2,7 @@
 
 A living document where agents log bugs they encounter and fix. Each entry captures the root cause, the fix, the reviewer comment that triggered it (if any), and — critically — the lesson learned so future agents avoid repeating the same mistakes.
 
-This file is a local cache. The source of truth is on Linear (bug entries are added as comments on the relevant ticket). Read this file at the start of any implementation task. When you fix a bug, run `/log-bug` to log it to both Linear and this journal.
+This file is a local cache. The source of truth is the GitHub Issue on `abhirupghosh/neura` (bug entries are added as comments on the relevant issue). Read this file at the start of any implementation task. When you fix a bug, run `/log-bug` to log it to both the GitHub Issue and this journal.
 
 ---
 
@@ -18,7 +18,7 @@ This file is a local cache. The source of truth is on Linear (bug entries are ad
 - **Lesson**: <what to do differently next time>
 - **Triggered by**: <reviewer name + comment summary, or "self-discovered">
 - **Tags**: <e.g., async, pydantic, sqlalchemy, testing, imports>
-- **Linear**: <ticket ID>
+- **Issue**: `owner/repo#number`
 ```
 
 ---
@@ -36,7 +36,7 @@ This file is a local cache. The source of truth is on Linear (bug entries are ad
 - **Lesson**: A retry loop only covers the failure modes routed through it — an error-to-fatal shortcut in a shared helper (`_railway`'s blanket `SystemExit`) silently exempts every later call site from the loop's patience. When an external platform has an eventual-consistency window, classify its "not ready yet" errors at the transport helper and let *every* caller opt into waiting, and make exhaustion messages name what was actually observed.
 - **Triggered by**: self-discovered — `hookdeck-connection` failure on PR #325, plus two adversarial review agents who proved the first fix attempt left the neura-worker path uncovered and the exhaustion message wrong.
 - **Tags**: ci, github-actions, railway, graphql, retries, eventual-consistency, webhooks, hookdeck
-- **Linear**: none (project 028 has no ticket; spec is source of truth)
+- **Issue**: none (project 028 has no ticket; spec is source of truth)
 
 ### BUG-003: Cloudflare 1010 blocked Hookdeck API calls from CI (Python-urllib User-Agent)
 - **Date**: 2026-08-04
@@ -47,7 +47,7 @@ This file is a local cache. The source of truth is on Linear (bug entries are ad
 - **Lesson**: A stdlib-`urllib` script that passes local testing is NOT validated for CI — Cloudflare-fronted APIs commonly block the default Python UA from datacenter IPs. Always set an explicit User-Agent in scripts that call third-party APIs, and treat the first CI execution against the real API as a required validation step, not a formality.
 - **Triggered by**: self-discovered — post-merge verification of the PR #306 workflow run (`gh run view` on the failed `closed` event).
 - **Tags**: ci, github-actions, cloudflare, urllib, user-agent, webhooks, hookdeck
-- **Linear**: none (project 028 has no ticket; spec is source of truth)
+- **Issue**: none (project 028 has no ticket; spec is source of truth)
 
 ### BUG-002: Database views proxy requests returned 401
 - **Date**: 2026-06-04
@@ -58,7 +58,7 @@ This file is a local cache. The source of truth is on Linear (bug entries are ad
 - **Lesson**: Any `/api` router that reads `request.state.user` must declare the auth dependency at router construction time; test-only user middleware can mask missing production auth wiring.
 - **Triggered by**: User report: production `https://neura.abhirupghosh.com/api/proxy/database-views` returned HTTP 401.
 - **Tags**: auth, proxy, fastapi, database-views, testing
-- **Linear**: none
+- **Issue**: none
 
 ### BUG-001: Design-system catalog exhausted shared API rate limit
 - **Date**: 2026-05-19
@@ -69,4 +69,4 @@ This file is a local cache. The source of truth is on Linear (bug entries are ad
 - **Lesson**: Treat mounted list items as active work, not lazy work. When a browser proxy uses a service token, rate-limit by the verified end-user identity after auth populates it.
 - **Triggered by**: User report: production `/api/proxy/design-system/components` returned HTTP 429 after deploying PR #150.
 - **Tags**: frontend, rate-limiting, proxy, swr, design-system
-- **Linear**: NEURA-553
+- **Issue**: none (predates the GitHub Issues cutover)

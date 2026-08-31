@@ -47,7 +47,7 @@ For each cycle (1 through 4):
    - After addressing all comments:
      ```bash
      git add -A
-     git commit -m "fix(review): address Greptile feedback [<LINEAR-ID>]"
+     git commit -m "fix(review): address Greptile feedback [<owner/repo#N>]"
      git push
      ```
    - Continue to next cycle
