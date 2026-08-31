@@ -612,7 +612,7 @@ export interface GitnexusSnapshot {
 }
 
 export interface RepoHub {
-  repo: RepoSummary;
+  repo: RepoSummary | null;
   gitnexus: GitnexusSnapshot | null;
 }
 
