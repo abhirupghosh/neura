@@ -358,5 +358,5 @@ copy of the install instructions for outside-org agents.
 
 - ADR: `docs/decisions/0001-agent-workbench-mcp.md`
 - Ops runbook: `docs/ops/agent-workbench-r2-setup.md`
-- Linear epic: [NEURA-535](https://linear.app/platform/issue/NEURA-535)
-- Follow-up slash commands: [NEURA-536](https://linear.app/platform/issue/NEURA-536)
+- Historical epic: NEURA-535
+- Follow-up slash commands: NEURA-536
