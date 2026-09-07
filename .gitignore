@@ -55,3 +55,6 @@ coverage.xml
 
 # Prototype / shotgun local asset cache (e.g. LocalFilesystemImageStorage root).
 var/
+
+# Rebuilt PR Lens graphs and rendered evidence
+/.pr-lens/

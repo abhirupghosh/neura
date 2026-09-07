@@ -86,3 +86,12 @@ This project is indexed by GitNexus as **neura** (33545 symbols, 59002 relations
 | Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus/gitnexus-cli/SKILL.md` |
 
 <!-- gitnexus:end -->
+
+## PR Lens pre-PR checklist
+
+Before marking any PR ready for review, follow [.github/PR_LENS.md](.github/PR_LENS.md):
+author a graph from the final committed diff, run
+`bash scripts/pr-lens-pre-pr.sh origin/main`, visually inspect the rendered SVGs,
+and attach reviewer-accessible evidence in the PR description. Refresh after
+any commit or base change. Keep a PR draft if attachment is blocked. This adds to
+the existing tests, lint, formatting and independent-review requirements.

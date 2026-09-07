@@ -27,6 +27,18 @@ This file is a local cache. The source of truth is the GitHub Issue on `abhirupg
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-005: PR Lens creation instructions omitted evidence publication
+- **Date**: 2026-09-07
+- **Commit**: `4d165336` (PR #375)
+- **File(s)**: `.claude/commands/push-pr.md`, `scripts/pr-lens/test_pre_pr.py`
+- **Root cause**: The command referenced a body file without creating it or uploading the diagram; the CLI stub recorded only command names, hiding argument regressions.
+- **Fix**: Write the body, attach the manifest-selected diagram, verify its uploaded URL, use one target for validation and creation, and assert complete CLI arguments.
+- **Lesson**: Validate artifact creation, publication, and target selection together; test the arguments that connect each stage.
+- **Triggered by**: Greptile CLI review `881848e1-2a26-4d4f-b2b6-6f0af66b5fb6` (4/5), plus independent target-consistency review.
+- **Tags**: pr-lens, documentation, testing, developer-workflow
+- **Issue**: `abhirupghosh/neura#376`
+
+
 ### BUG-004: preview-webhooks flaked on Railway's env-before-instances provisioning window
 - **Date**: 2026-08-10
 - **Commit**: (this PR)
