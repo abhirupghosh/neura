@@ -42,6 +42,7 @@ def test_share_railway_config_limits_watch_patterns() -> None:
     watch_patterns = set(config["build"]["watchPatterns"])
 
     assert "src/neura/share/**" in watch_patterns
+    assert "src/neura/security_headers.py" in watch_patterns
     assert "Dockerfile.share" in watch_patterns
     assert "requirements-share.txt" in watch_patterns
     assert "src/neura/documents/**" in watch_patterns

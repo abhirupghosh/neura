@@ -292,6 +292,8 @@ module.exports = {
         BROWSER_TEST_ARTIFACTS_DIR: "${worktree}/tmp/neura-work/browser-artifacts",
         AGENT_SLOT: "${slot}",
         BACKEND_PORT: "${be_port}",
+        // Local slots serve Swagger; agent-pre-pr-check.sh curls /docs + /openapi.json.
+        NEURA_API_DOCS_ENABLED: "true",
       },
     },
     {
