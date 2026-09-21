@@ -18,9 +18,9 @@
 import { useId, useState, type ReactNode } from "react";
 
 import { Badge } from "@/components/ui/badge";
-import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
+import { EventTime } from "./event-time";
 import type { ConversationTurn } from "./model";
 
 export function PromptCard({ turn, query }: { turn: ConversationTurn; query?: string }) {
@@ -30,27 +30,27 @@ export function PromptCard({ turn, query }: { turn: ConversationTurn; query?: st
   if (!prompt) return null;
 
   const injected = prompt.injected;
-  const occurredAt = prompt.occurredAt ? new Date(prompt.occurredAt) : null;
-  const timestamp =
-    occurredAt && !Number.isNaN(occurredAt.getTime()) ? occurredAt : null;
 
   return (
     <div
       className={cn(
         "border-l-2 py-1 pl-3",
-        injected ? "border-border bg-muted/20" : "border-primary/60 bg-muted/40",
+        // An injected prompt keeps the indent but not the accent: nobody
+        // typed it, so it should not read as loud as a human turn.
+        injected ? "border-transparent bg-muted/20" : "border-primary/60 bg-muted/40",
       )}
       data-testid="conversation-prompt-card"
     >
       <div className="mb-1 flex items-center gap-2 text-[10px] text-muted-foreground">
         {injected ? (
-          <Badge variant="outline" className="text-[10px]">
+          // `bg-muted/40` so the outline is visible against a dark surface.
+          <Badge variant="outline" className="bg-muted/40 text-[10px]">
             injected by the harness
           </Badge>
-        ) : null}
-        {timestamp ? (
-          <span title={timestamp.toLocaleString()}>{formatRelative(timestamp)}</span>
-        ) : null}
+        ) : (
+          <span>You</span>
+        )}
+        <EventTime iso={prompt.occurredAt} />
         <span className="font-mono">#{prompt.seq}</span>
       </div>
       <p

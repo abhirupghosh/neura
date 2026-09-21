@@ -18,13 +18,35 @@ import { cn } from "@/lib/utils";
 
 import type { ConversationTextBlock, ConversationThinkingBlock } from "./model";
 
-/** Matches MessageBubble's assistant markdown so chat and transcript agree. */
-const MARKDOWN_CLASS =
-  "prose prose-sm max-w-none dark:prose-invert [&_code]:text-xs [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-3 [&_table]:my-2 [&_th]:border [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:px-2 [&_td]:py-1";
+/**
+ * Matches MessageBubble's assistant markdown so chat and transcript agree,
+ * plus heading rules. `prose-sm` renders an `h2` at ~20px — larger than the
+ * 14px page title — so a model that wrote `## Findings` outranked the page it
+ * is quoted on. The headings are pulled back under the page's own scale.
+ */
+export const MARKDOWN_CLASS =
+  "prose prose-sm max-w-none dark:prose-invert [&_code]:text-xs [&_pre]:rounded [&_pre]:bg-muted [&_pre]:p-3 [&_table]:my-2 [&_th]:border [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:px-2 [&_td]:py-1 prose-headings:font-semibold prose-h1:text-base prose-h2:text-[15px] prose-h3:text-sm prose-headings:mt-5 prose-headings:mb-2";
+
+/**
+ * A download button on every fence is noise in a transcript — the reader is
+ * auditing a session, not collecting files — so copy stays and download goes.
+ * The code plugin itself has no such option (`CodePluginOptions` only takes
+ * `themes`); the controls live on Streamdown.
+ */
+const MARKDOWN_CONTROLS = {
+  code: { copy: true, download: false },
+  table: { copy: true, download: false, fullscreen: false },
+  mermaid: false,
+} as const;
 
 export function ConversationMarkdown({ text, className }: { text: string; className?: string }) {
   return (
-    <Streamdown className={cn(MARKDOWN_CLASS, className)} plugins={{ code }} isAnimating={false}>
+    <Streamdown
+      className={cn(MARKDOWN_CLASS, className)}
+      plugins={{ code }}
+      controls={MARKDOWN_CONTROLS}
+      isAnimating={false}
+    >
       {text}
     </Streamdown>
   );
@@ -38,9 +60,26 @@ export const TextBlockView = memo(function TextBlockView({
 }) {
   return (
     <div
-      className="max-w-[72ch] text-sm leading-6 text-foreground"
+      className="group relative max-w-[72ch] text-sm leading-6 text-foreground"
       data-testid="conversation-text-block"
     >
+      {/*
+        The sequence number is how a reader cites a line back — but it is
+        reference material, not content, so it only surfaces on hover or when
+        something inside the row takes focus. A text block carries no
+        timestamp of its own, so there is nothing else to show here.
+
+        Hidden VISUALLY, not structurally: `display:none` removes the seq from
+        the accessibility tree, and a plain prose row usually contains nothing
+        focusable, so `group-focus-within` can never fire — which left the one
+        handle for citing a row available to a mouse and to nothing else.
+      */}
+      <span
+        data-testid="conversation-row-meta"
+        className="absolute right-0 -top-4 font-mono text-[10px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+      >
+        #{block.seq}
+      </span>
       <ConversationMarkdown text={block.text} />
     </div>
   );

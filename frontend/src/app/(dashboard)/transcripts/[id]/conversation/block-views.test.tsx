@@ -21,7 +21,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 import type { TelemetryEvent } from "@/lib/api/telemetry";
 
-import { TextBlockView, ThinkingBlockView } from "./block-views";
+import { MARKDOWN_CLASS, TextBlockView, ThinkingBlockView } from "./block-views";
 import { PromptCard } from "./prompt-card";
 import { InlineMarker } from "./markers";
 import { buildConversation } from "./model";
@@ -137,6 +137,51 @@ describe("TextBlockView", () => {
   it("renders assistant text as markdown", async () => {
     await mount(<TextBlockView block={textBlock("a **bold** claim")} />);
     expect(container.querySelector('[data-streamdown="strong"]')?.textContent).toBe("bold");
+  });
+
+  it("holds model headings below the page's own title size", async () => {
+    // `prose-sm` alone renders an `h2` at ~20px, over the 14px page title.
+    expect(MARKDOWN_CLASS).toContain("prose-h2:text-[15px]");
+    expect(MARKDOWN_CLASS).toContain("prose-h1:text-base");
+
+    await mount(<TextBlockView block={textBlock("## Findings\n\nthe migration is safe")} />);
+    const heading = container.querySelector("h2")!;
+    expect(heading.textContent).toContain("Findings");
+  });
+
+  it("offers copy on a code fence but no download", async () => {
+    await mount(<TextBlockView block={textBlock("```py\nprint(1)\n```")} />);
+    const controls = Array.from(container.querySelectorAll("button, a[download]"));
+    const names = controls.map(
+      (node) =>
+        node.getAttribute("aria-label") ?? node.getAttribute("title") ?? node.textContent ?? "",
+    );
+    expect(names.some((name) => /copy/i.test(name))).toBe(true);
+    expect(names.some((name) => /download/i.test(name))).toBe(false);
+  });
+
+  it("exposes the sequence number as quiet hover/focus metadata", async () => {
+    await mount(<TextBlockView block={textBlock("a claim")} />);
+    const rowMeta = container.querySelector("[data-testid=conversation-row-meta]")!;
+    expect(rowMeta.textContent).toBe("#1");
+    // Quiet until the row is hovered or something inside it takes focus.
+    expect(rowMeta.className).toContain("opacity-0");
+    expect(rowMeta.className).toContain("group-hover:opacity-100");
+    expect(rowMeta.className).toContain("group-focus-within:opacity-100");
+  });
+
+  it("keeps the sequence number in the accessibility tree, not just on hover", async () => {
+    /*
+     * `hidden` is `display:none`, which removes the seq from the a11y tree —
+     * and a plain prose row has nothing focusable in it, so
+     * `group-focus-within` could never fire either. That left the one handle
+     * for citing a row (the same number `?seq=` and the Events view use)
+     * available to a mouse and to nothing else.
+     */
+    await mount(<TextBlockView block={textBlock("a claim")} />);
+    const rowMeta = container.querySelector("[data-testid=conversation-row-meta]")!;
+    expect(rowMeta.className).not.toContain("hidden");
+    expect(rowMeta.className).not.toContain("group-hover:inline");
   });
 });
 
