@@ -5,12 +5,71 @@ the three GitHub surfaces (``issue_comment`` / ``review_comment`` /
 ``review``). Natural key is ``(github_comment_id, kind)`` because
 GitHub does not guarantee that comment IDs are unique across the three
 APIs.
+
+Migration ``073_github_pr_comment_mining`` widened the table into a
+review-feedback corpus (inline anchors, threading, ``reviewer_kind``,
+``reactions_json``). Two consequences for this module: JSONB columns need
+explicit encode/decode, and the GraphQL thread-state pass patches rows
+the REST sync already wrote via :meth:`update_thread_state`.
 """
 
 from __future__ import annotations
 
+import contextlib
+import json
+from datetime import datetime
+from typing import Any
+
 from neura.db.repositories.base import BaseRepository, _validate_column_names
 from neura.db.sql_dialect import upsert_sql
+
+# Columns that arrive as Python dicts and must be serialized before
+# binding into a raw-SQL parameter — asyncpg will not adapt a dict to
+# JSONB on its own. Mirrors the helpers in ``automation_repo``.
+_JSONB_COLUMNS = frozenset({"reactions_json"})
+
+
+def _encode(column: str, value: Any) -> Any:
+    """Encode ``value`` for the given ``column`` if it carries JSON."""
+    if value is None:
+        return None
+    if column in _JSONB_COLUMNS and isinstance(value, dict | list):
+        return json.dumps(value)
+    return value
+
+
+def _as_timestamp(value: Any) -> Any:
+    """Coerce a keyset-cursor timestamp into something asyncpg will bind.
+
+    ``created_at_remote`` is ``timestamptz``; asyncpg binds through a
+    prepared statement and rejects a ``str`` with ``DataError`` (the same
+    class of bug that kept this table empty — see :func:`neura.github.sync._parse_ts`).
+    The API layer hands us a ``datetime`` now, but the cursor is an
+    opaque base64 blob that has historically round-tripped as an ISO
+    string, so accept either shape and let anything unparseable through
+    untouched rather than silently dropping the page boundary.
+    """
+    if not isinstance(value, str) or not value:
+        return value
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return value
+
+
+def _decode_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Decode JSONB columns on a row fetched from the DB.
+
+    asyncpg hands back JSONB as Python dicts already, but the fake-pool
+    test doubles return the raw string. Normalize either shape so callers
+    always see a ``dict``.
+    """
+    out = dict(row)
+    for col in _JSONB_COLUMNS:
+        if col in out and isinstance(out[col], str):
+            with contextlib.suppress(json.JSONDecodeError):
+                out[col] = json.loads(out[col])
+    return out
 
 
 class GitHubPRCommentRepository(BaseRepository):
@@ -46,7 +105,12 @@ class GitHubPRCommentRepository(BaseRepository):
             update_columns=update_cols,
             dialect=self._dialect,
         )
-        vals: list[object] = [github_comment_id, kind, pr_id, *fields.values()]
+        vals: list[object] = [
+            github_comment_id,
+            kind,
+            pr_id,
+            *(_encode(col, val) for col, val in fields.items()),
+        ]
         await self._execute(sql, tuple(vals))
 
         rows = await self._execute(
@@ -54,7 +118,7 @@ class GitHubPRCommentRepository(BaseRepository):
             (github_comment_id, kind),
         )
         if rows:
-            return rows[0]
+            return _decode_row(rows[0])
         return {
             "github_comment_id": github_comment_id,
             "kind": kind,
@@ -67,7 +131,7 @@ class GitHubPRCommentRepository(BaseRepository):
         pr_id: str,
         *,
         kind: str | None = None,
-        after_created_at: str | None = None,
+        after_created_at: str | datetime | None = None,
         after_id: str | None = None,
         limit: int | None = None,
     ) -> list[dict]:
@@ -76,6 +140,10 @@ class GitHubPRCommentRepository(BaseRepository):
         ``created_at_remote ASC`` keeps the thread in posting order; the
         frontend then groups by ``kind`` for the three-section detail
         view.
+
+        ``after_created_at`` is the keyset cursor's timestamp half. It is
+        normalised to a ``datetime`` before binding — see
+        :func:`_as_timestamp`.
         """
         clauses = ["pr_id = %s"]
         args: list[object] = [pr_id]
@@ -87,19 +155,50 @@ class GitHubPRCommentRepository(BaseRepository):
                 clauses.append("created_at_remote IS NULL AND id > %s")
                 args.append(after_id)
             else:
+                after_ts = _as_timestamp(after_created_at)
                 clauses.append(
                     "(created_at_remote > %s OR created_at_remote IS NULL "
                     "OR (created_at_remote = %s AND id > %s))"
                 )
-                args.extend([after_created_at, after_created_at, after_id])
+                args.extend([after_ts, after_ts, after_id])
         limit_sql = ""
         if limit is not None:
             limit_sql = " LIMIT %s"
             args.append(limit)
-        return await self._execute(
+        rows = await self._execute(
             f"SELECT * FROM {self.TABLE} WHERE {' AND '.join(clauses)} "
             "ORDER BY created_at_remote ASC NULLS LAST, id ASC"
             f"{limit_sql}",
+            tuple(args),
+        )
+        return [_decode_row(row) for row in rows]
+
+    async def update_thread_state(
+        self,
+        *,
+        github_comment_id: int,
+        kind: str,
+        **fields: object,
+    ) -> None:
+        """Patch GraphQL-sourced thread state onto an existing comment row.
+
+        The REST backfill cannot see ``thread_id`` / ``is_resolved`` /
+        ``is_outdated`` / ``is_minimized`` — those live only in the
+        GraphQL ``ReviewThread`` type. The GraphQL pass therefore runs
+        second and patches rows already written by REST, addressing them
+        by the same ``(github_comment_id, kind)`` natural key.
+
+        A no-op when ``fields`` is empty.
+        """
+        if not fields:
+            return
+        _validate_column_names(fields.keys())
+
+        assignments = ", ".join(f"{col} = %s" for col in fields)
+        args = [_encode(col, val) for col, val in fields.items()]
+        args.extend([github_comment_id, kind])
+        await self._execute(
+            f"UPDATE {self.TABLE} SET {assignments} WHERE github_comment_id = %s AND kind = %s",
             tuple(args),
         )
 

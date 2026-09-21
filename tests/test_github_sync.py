@@ -8,6 +8,7 @@ SQL itself — that's covered in ``test_github_pr_repo.py``.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -15,7 +16,15 @@ import pytest
 import respx
 
 from neura.github.client import GitHubClient
-from neura.github.sync import GitHubRepoSync, SyncStats, _derive_state, _map_pr_fields
+from neura.github.sync import (
+    GitHubRepoSync,
+    SyncStats,
+    _derive_state,
+    _map_issue_comment_fields,
+    _map_pr_fields,
+    _map_review_comment_fields,
+    _map_review_fields,
+)
 
 # ----------------------------------------------------------------------
 # Fakes
@@ -60,6 +69,16 @@ class _FakeCommentRepo:
 
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
+        self.thread_patches: list[dict[str, Any]] = []
+
+    async def update_thread_state(
+        self,
+        *,
+        github_comment_id: int,
+        kind: str,
+        **fields: Any,
+    ) -> None:
+        self.thread_patches.append({"github_comment_id": github_comment_id, "kind": kind, **fields})
 
     async def upsert(
         self,
@@ -170,6 +189,149 @@ class TestMapPRFields:
         assert mapped["merged_at_remote"] is None
         assert mapped["closed_at_remote"] is None
         assert _map_pr_fields({"updated_at": "not-a-date"})["updated_at_remote"] is None
+
+
+class TestCommentMapperTimestamps:
+    """Project 031: the three comment mappers had the NEURA-621 bug.
+
+    ``_map_pr_fields`` was fixed to emit aware datetimes but the comment
+    mappers kept passing GitHub's raw ISO strings straight into the
+    ``timestamptz`` columns. asyncpg rejects a ``str`` there with
+    ``DataError``, the per-PR handler swallowed it into ``stats.errors``,
+    and ``github_pr_comments`` stayed structurally empty. Every existing
+    comment test used an in-memory fake repo, so nothing caught it.
+    """
+
+    @pytest.mark.parametrize(
+        "mapper",
+        [_map_issue_comment_fields, _map_review_comment_fields],
+    )
+    def test_comment_mappers_emit_datetimes(self, mapper: Any) -> None:
+        mapped = mapper(
+            {
+                "created_at": "2026-02-26T10:00:00Z",
+                "updated_at": "2026-02-27T11:30:00Z",
+            }
+        )
+        assert isinstance(mapped["created_at_remote"], datetime)
+        assert mapped["created_at_remote"].tzinfo is not None
+        assert isinstance(mapped["updated_at_remote"], datetime)
+        assert isinstance(mapped["edited_at"], datetime)
+
+    @pytest.mark.parametrize(
+        "mapper",
+        [_map_issue_comment_fields, _map_review_comment_fields],
+    )
+    def test_comment_mappers_null_out_missing_and_malformed(self, mapper: Any) -> None:
+        assert mapper({})["created_at_remote"] is None
+        assert mapper({"created_at": ""})["created_at_remote"] is None
+        assert mapper({"updated_at": "not-a-date"})["updated_at_remote"] is None
+        # An unedited comment (updated == created) leaves edited_at NULL
+        # rather than claiming an edit at creation time.
+        unedited = mapper(
+            {"created_at": "2026-02-26T10:00:00Z", "updated_at": "2026-02-26T10:00:00Z"}
+        )
+        assert unedited["edited_at"] is None
+
+    def test_review_mapper_emits_datetimes(self) -> None:
+        mapped = _map_review_fields({"submitted_at": "2026-02-26T10:00:00Z", "state": "APPROVED"})
+        assert isinstance(mapped["created_at_remote"], datetime)
+        assert mapped["created_at_remote"].tzinfo is not None
+        assert isinstance(mapped["updated_at_remote"], datetime)
+        assert mapped["state"] == "approved"
+
+    def test_review_mapper_nulls_out_missing_and_malformed(self) -> None:
+        assert _map_review_fields({})["created_at_remote"] is None
+        assert _map_review_fields({"submitted_at": ""})["updated_at_remote"] is None
+        assert _map_review_fields({"submitted_at": "nope"})["created_at_remote"] is None
+        assert _map_review_fields({})["edited_at"] is None
+
+
+class TestCommentMapperMiningColumns:
+    """Project 031 DECISION #9: the review-feedback corpus columns."""
+
+    def test_issue_comment_authorship_and_reactions(self) -> None:
+        mapped = _map_issue_comment_fields(
+            {
+                "body": "nit: rename this",
+                "user": {"login": "greptile-apps[bot]", "type": "Bot"},
+                "reactions": {
+                    "url": "https://api.github.com/x/reactions",
+                    "total_count": 2,
+                    "+1": 2,
+                },
+            }
+        )
+        assert mapped["reviewer_kind"] == "ai_reviewer"
+        assert mapped["is_bot"] is True
+        assert mapped["author_type"] == "Bot"
+        # `url` is stripped; the counts survive as a plain dict for the
+        # repository to json.dumps.
+        assert mapped["reactions_json"] == {"total_count": 2, "+1": 2}
+
+    def test_reactions_absent_or_url_only_is_none(self) -> None:
+        assert _map_issue_comment_fields({})["reactions_json"] is None
+        url_only = _map_issue_comment_fields({"reactions": {"url": "https://x"}})
+        assert url_only["reactions_json"] is None
+
+    def test_review_comment_inline_anchor_and_threading(self) -> None:
+        mapped = _map_review_comment_fields(
+            {
+                "user": {"login": "abhirup", "type": "User"},
+                "path": "src/widget.py",
+                "line": 42,
+                "original_line": 40,
+                "start_line": 38,
+                "original_start_line": 36,
+                "side": "RIGHT",
+                "start_side": "RIGHT",
+                "commit_id": "abc123",
+                "original_commit_id": "def456",
+                "pull_request_review_id": 555,
+                "in_reply_to_id": 777,
+            }
+        )
+        assert mapped["reviewer_kind"] == "human"
+        assert mapped["is_bot"] is False
+        assert mapped["line"] == 42
+        assert mapped["original_line"] == 40
+        assert mapped["start_line"] == 38
+        assert mapped["original_start_line"] == 36
+        assert mapped["side"] == "RIGHT"
+        assert mapped["start_side"] == "RIGHT"
+        assert mapped["commit_id"] == "abc123"
+        assert mapped["original_commit_id"] == "def456"
+        assert mapped["pull_request_review_id"] == 555
+        assert mapped["in_reply_to_id"] == 777
+
+    def test_review_comment_outdated_nulls_coerce_defensively(self) -> None:
+        # GitHub sends null for `line` on outdated comments, and a
+        # string would blow up the INTEGER bind.
+        mapped = _map_review_comment_fields(
+            {
+                "line": None,
+                "start_line": "38",
+                "in_reply_to_id": None,
+                "side": "",
+            }
+        )
+        assert mapped["line"] is None
+        assert mapped["start_line"] is None
+        assert mapped["in_reply_to_id"] is None
+        assert mapped["side"] is None
+
+    def test_review_self_identifies_its_thread_group(self) -> None:
+        mapped = _map_review_fields(
+            {
+                "id": 999,
+                "commit_id": "cafe01",
+                "user": {"login": "github-actions[bot]", "type": "Bot"},
+            }
+        )
+        assert mapped["pull_request_review_id"] == 999
+        assert mapped["commit_id"] == "cafe01"
+        assert mapped["reviewer_kind"] == "ci_bot"
+        assert mapped["is_bot"] is True
 
 
 # ----------------------------------------------------------------------
@@ -468,3 +630,228 @@ class TestSyncProjectFanOut:
         stats = await sync.sync_repo("p1", "o/only")
         assert stats.errors == []
         assert respx.calls.call_count == 1
+
+
+# ----------------------------------------------------------------------
+# GraphQL review-thread overlay (Project 031, item A2)
+# ----------------------------------------------------------------------
+
+
+def _mock_pr_with_two_comment_surfaces() -> None:
+    """One PR (#42) with two inline review comments and one issue comment."""
+    respx.get("https://api.github.com/repos/o/r/pulls").mock(
+        return_value=httpx.Response(200, json=[{"number": 42, "state": "open"}])
+    )
+    respx.get("https://api.github.com/repos/o/r/issues/42/comments").mock(
+        return_value=httpx.Response(
+            200,
+            json=[{"id": 100, "user": {"login": "bob"}, "body": "spam"}],
+        )
+    )
+    respx.get("https://api.github.com/repos/o/r/pulls/42/comments").mock(
+        return_value=httpx.Response(
+            200,
+            json=[
+                {"id": 200, "user": {"login": "carol"}, "body": "nit"},
+                {"id": 201, "user": {"login": "carol"}, "body": "reply"},
+            ],
+        )
+    )
+    respx.get("https://api.github.com/repos/o/r/pulls/42/reviews").mock(
+        return_value=httpx.Response(200, json=[])
+    )
+
+
+def _graphql_payload(threads: list[dict[str, Any]], issue_comments: list[dict[str, Any]]) -> dict:
+    return {
+        "data": {
+            "repository": {
+                "pullRequest": {
+                    "comments": {"nodes": issue_comments},
+                    "reviewThreads": {
+                        "pageInfo": {"endCursor": None, "hasNextPage": False},
+                        "nodes": threads,
+                    },
+                }
+            }
+        }
+    }
+
+
+class TestSyncReviewThreads:
+    """The GraphQL overlay patches resolution state onto REST-written rows.
+
+    ``databaseId`` in GraphQL *is* the REST comment id, which is our
+    ``github_comment_id`` natural key — that is the whole join.
+    """
+
+    @respx.mock
+    async def test_patches_resolution_state_onto_comment_rows(
+        self, github_client: GitHubClient
+    ) -> None:
+        _mock_pr_with_two_comment_surfaces()
+        respx.post("https://api.github.com/graphql").mock(
+            return_value=httpx.Response(
+                200,
+                json=_graphql_payload(
+                    threads=[
+                        {
+                            "id": "PRRT_kw1",
+                            "isResolved": True,
+                            "isOutdated": False,
+                            "resolvedBy": {"login": "alice"},
+                            "comments": {
+                                "nodes": [
+                                    {
+                                        "databaseId": 200,
+                                        "isMinimized": False,
+                                        "minimizedReason": None,
+                                        "replyTo": None,
+                                    },
+                                    {
+                                        "databaseId": 201,
+                                        "isMinimized": True,
+                                        "minimizedReason": "OUTDATED",
+                                        "replyTo": {"databaseId": 200},
+                                    },
+                                ]
+                            },
+                        }
+                    ],
+                    issue_comments=[
+                        {"databaseId": 100, "isMinimized": True, "minimizedReason": "SPAM"}
+                    ],
+                ),
+            )
+        )
+
+        sync, _, comment_repo = _make_sync(
+            {"type": "github", "repo_full_name": "o/r", "repo_id": 1}, github_client
+        )
+        stats = await sync.sync_project("p1")
+
+        assert stats.comments == 3
+        assert stats.threads == 1
+        assert stats.errors == []
+
+        patches = {(p["github_comment_id"], p["kind"]): p for p in comment_repo.thread_patches}
+        assert set(patches) == {
+            (200, "review_comment"),
+            (201, "review_comment"),
+            (100, "issue_comment"),
+        }
+
+        root = patches[(200, "review_comment")]
+        assert root["thread_id"] == "PRRT_kw1"
+        assert root["is_resolved"] is True
+        assert root["is_outdated"] is False
+        assert root["resolved_by"] == "alice"
+        assert root["is_minimized"] is False
+        assert root["in_reply_to_id"] is None
+
+        reply = patches[(201, "review_comment")]
+        assert reply["in_reply_to_id"] == 200
+        assert reply["is_minimized"] is True
+        assert reply["minimized_reason"] == "OUTDATED"
+
+        # Conversation comments carry minimized state but no thread.
+        issue = patches[(100, "issue_comment")]
+        assert issue["is_minimized"] is True
+        assert issue["minimized_reason"] == "SPAM"
+        assert "thread_id" not in issue
+
+    @respx.mock
+    async def test_graphql_rate_limit_leaves_rest_rows_intact(
+        self, github_client: GitHubClient
+    ) -> None:
+        """A 403 from GraphQL is not a PR failure.
+
+        GraphQL needs a token scope REST does not. When it is missing (or
+        the GraphQL budget is exhausted) the REST comment rows must still
+        land and the resolution columns simply stay NULL.
+        """
+        _mock_pr_with_two_comment_surfaces()
+        respx.post("https://api.github.com/graphql").mock(
+            return_value=httpx.Response(
+                200,
+                json={"errors": [{"type": "RATE_LIMITED", "message": "exceeded"}]},
+            )
+        )
+
+        sync, pr_repo, comment_repo = _make_sync(
+            {"type": "github", "repo_full_name": "o/r", "repo_id": 1}, github_client
+        )
+        stats = await sync.sync_project("p1")
+
+        assert stats.prs == 1
+        assert stats.comments == 3
+        assert stats.threads == 0
+        assert stats.errors == []
+        assert sorted(c["github_comment_id"] for c in comment_repo.rows) == [100, 200, 201]
+        # Nothing was patched — the columns stay NULL for a later run.
+        assert comment_repo.thread_patches == []
+        # The PR still counted as synced and was recounted.
+        assert len(pr_repo.recounted) == 1
+
+    @respx.mock
+    async def test_graphql_server_error_is_also_tolerated(
+        self, github_client: GitHubClient
+    ) -> None:
+        """Non-rate-limit GraphQL errors surface as 502 and are swallowed too."""
+        _mock_pr_with_two_comment_surfaces()
+        respx.post("https://api.github.com/graphql").mock(
+            return_value=httpx.Response(
+                200,
+                json={"errors": [{"type": "FORBIDDEN", "message": "no scope"}]},
+            )
+        )
+
+        sync, _, comment_repo = _make_sync(
+            {"type": "github", "repo_full_name": "o/r", "repo_id": 1}, github_client
+        )
+        stats = await sync.sync_project("p1")
+
+        assert stats.comments == 3
+        assert stats.threads == 0
+        assert stats.errors == []
+        assert comment_repo.thread_patches == []
+
+    @respx.mock
+    async def test_comment_node_without_database_id_is_skipped(
+        self, github_client: GitHubClient
+    ) -> None:
+        """No ``databaseId`` means no REST row to join on."""
+        _mock_pr_with_two_comment_surfaces()
+        respx.post("https://api.github.com/graphql").mock(
+            return_value=httpx.Response(
+                200,
+                json=_graphql_payload(
+                    threads=[
+                        {
+                            "id": "PRRT_kw2",
+                            "isResolved": False,
+                            "isOutdated": True,
+                            "resolvedBy": None,
+                            "comments": {
+                                "nodes": [
+                                    {"databaseId": None, "isMinimized": False},
+                                    {"databaseId": 200, "isMinimized": False},
+                                ]
+                            },
+                        }
+                    ],
+                    issue_comments=[{"databaseId": None, "isMinimized": True}],
+                ),
+            )
+        )
+
+        sync, _, comment_repo = _make_sync(
+            {"type": "github", "repo_full_name": "o/r", "repo_id": 1}, github_client
+        )
+        stats = await sync.sync_project("p1")
+
+        # The thread still counts — one of its comments was patchable.
+        assert stats.threads == 1
+        assert [p["github_comment_id"] for p in comment_repo.thread_patches] == [200]
+        assert comment_repo.thread_patches[0]["is_outdated"] is True
+        assert comment_repo.thread_patches[0]["resolved_by"] is None

@@ -10,6 +10,13 @@ The sync is expected to run as a FastAPI background task because large
 repos can take minutes to backfill — the HTTP caller returns
 ``{"status": "queued"}`` immediately and the actual work happens here.
 
+After the three REST fetches a fourth, *optional* pass asks GraphQL for
+``reviewThreads`` and patches thread-resolution state onto the rows REST
+just wrote (see :meth:`GitHubRepoSync._sync_review_threads`). GraphQL
+needs a token scope REST does not, so that pass is strictly best-effort:
+when it fails the REST rows still land and the resolution columns stay
+NULL until a later run fills them in.
+
 Error handling: a single bad PR (e.g. a deleted user causing a 404 on
 its review comments) must not abort the rest of the sync. Per-PR errors
 are caught, logged with the PR number, recorded on the returned
@@ -25,6 +32,8 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from neura.github.client import GitHubAPIError
+from neura.github.reviewer_kind import classify_author
 from neura.projects.integrations import list_github_integrations
 
 if TYPE_CHECKING:
@@ -44,10 +53,17 @@ class SyncStats:
 
     ``errors`` is a list (not a count) so the caller can surface per-PR
     failure context in logs and API responses without a second query.
+
+    ``threads`` counts GraphQL review threads whose state was patched
+    onto already-written comment rows. It stays at 0 whenever the GraphQL
+    pass was unavailable (missing scope, rate limit) — the REST counters
+    are unaffected, which is how the caller tells "no threads" apart from
+    "threads not fetched" when read together with the logs.
     """
 
     prs: int = 0
     comments: int = 0
+    threads: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -87,6 +103,7 @@ class GitHubRepoSync:
             repo_stats = await self.sync_repo(project_id, cfg.repo_full_name)
             total.prs += repo_stats.prs
             total.comments += repo_stats.comments
+            total.threads += repo_stats.threads
             total.errors.extend(repo_stats.errors)
         return total
 
@@ -134,7 +151,7 @@ class GitHubRepoSync:
                             # comments + recount in that case.
                             stats.prs += 1
                             continue
-                        comments_added = await self._sync_comments(
+                        comments_added, threads_patched = await self._sync_comments(
                             pr_id=pr_id,
                             owner=owner,
                             repo=repo,
@@ -143,6 +160,7 @@ class GitHubRepoSync:
                         await self._pr_repo.recount(pr_id)
                         stats.prs += 1
                         stats.comments += comments_added
+                        stats.threads += threads_patched
                     except Exception as exc:  # noqa: BLE001 — per-PR resilience
                         msg = f"PR #{pr_number}: {type(exc).__name__}: {exc}"
                         logger.warning(
@@ -171,9 +189,33 @@ class GitHubRepoSync:
             repo=repo_full_name,
             prs=stats.prs,
             comments=stats.comments,
+            threads=stats.threads,
             errors=len(stats.errors),
         )
         return stats
+
+    async def sync_pr_comments(
+        self,
+        *,
+        pr_id: str,
+        owner: str,
+        repo: str,
+        pr_number: int,
+    ) -> tuple[int, int]:
+        """Public entry point for syncing one PR's comments in isolation.
+
+        ``sync_repo`` walks PRs itself; the standalone comment backfill
+        (``scripts/backfill_github_pr_comments.py``) already knows which
+        ``github_prs`` rows it wants and only needs this half. Same
+        contract as :meth:`_sync_comments`, including the propagated
+        exceptions — the backfill does its own per-PR error accounting.
+        """
+        return await self._sync_comments(
+            pr_id=pr_id,
+            owner=owner,
+            repo=repo,
+            pr_number=pr_number,
+        )
 
     async def _sync_comments(
         self,
@@ -182,13 +224,14 @@ class GitHubRepoSync:
         owner: str,
         repo: str,
         pr_number: int,
-    ) -> int:
+    ) -> tuple[int, int]:
         """Fetch all three comment surfaces for a PR and upsert each.
 
-        Returns the total number of comments persisted across the three
-        kinds. The PR row must already exist (caller upserts before
-        invoking this) so the recount in ``sync_project`` sees a row to
-        update.
+        Returns ``(comments_persisted, threads_patched)`` — the total
+        across the three REST kinds, plus the number of GraphQL review
+        threads whose resolution state was patched on afterwards. The PR
+        row must already exist (caller upserts before invoking this) so
+        the recount in ``sync_project`` sees a row to update.
         """
         total = 0
 
@@ -225,7 +268,107 @@ class GitHubRepoSync:
             )
             total += 1
 
-        return total
+        # GraphQL overlay — runs LAST so every row it patches exists.
+        threads = await self._sync_review_threads(
+            pr_id=pr_id,
+            owner=owner,
+            repo=repo,
+            pr_number=pr_number,
+        )
+
+        return total, threads
+
+    async def _sync_review_threads(
+        self,
+        *,
+        pr_id: str,
+        owner: str,
+        repo: str,
+        pr_number: int,
+    ) -> int:
+        """Patch GraphQL thread-resolution state onto already-synced rows.
+
+        ``thread_id`` / ``is_resolved`` / ``is_outdated`` / ``resolved_by``
+        and the per-comment ``is_minimized`` / ``minimized_reason`` exist
+        only in the GraphQL ``ReviewThread`` type, so REST can never fill
+        them. The join is ``comments.nodes[].databaseId`` → our
+        ``github_comment_id`` natural key.
+
+        **Best-effort by design.** GraphQL requires a token scope the REST
+        endpoints do not, and ``_graphql`` raises ``GitHubAPIError(403)``
+        on a rate limit and ``(502)`` on any other GraphQL error. Every
+        failure mode is swallowed here and reported as 0 threads: the REST
+        comment rows have already landed and the resolution columns simply
+        stay NULL until a later run fills them. A thread failure is
+        explicitly *not* a PR failure, so it never reaches
+        ``SyncStats.errors``.
+
+        Returns the number of threads whose state was patched.
+        """
+        try:
+            result = await self._client.get_review_threads(owner, repo, pr_number)
+        except GitHubAPIError as exc:
+            logger.info(
+                "github.sync_review_threads_unavailable",
+                pr_id=pr_id,
+                repo=f"{owner}/{repo}",
+                pr_number=pr_number,
+                status_code=exc.status_code,
+                error=str(exc),
+            )
+            return 0
+        except Exception:  # noqa: BLE001 — per-PR resilience, same as sync_repo
+            logger.info(
+                "github.sync_review_threads_unavailable",
+                pr_id=pr_id,
+                repo=f"{owner}/{repo}",
+                pr_number=pr_number,
+                exc_info=True,
+            )
+            return 0
+
+        patched = 0
+        for node in result.threads:
+            thread_id = node.get("id")
+            resolved_by = (node.get("resolvedBy") or {}).get("login")
+            comments_node = node.get("comments") or {}
+            nodes = comments_node.get("nodes") if isinstance(comments_node, dict) else None
+            for comment in nodes or []:
+                if not isinstance(comment, dict):
+                    continue
+                database_id = comment.get("databaseId")
+                if database_id is None:
+                    # A comment the viewer cannot see (deleted, or hidden
+                    # by a blocked author) has no REST id to join on.
+                    continue
+                reply_to = comment.get("replyTo") or {}
+                await self._comment_repo.update_thread_state(
+                    github_comment_id=database_id,
+                    kind="review_comment",
+                    thread_id=thread_id,
+                    is_resolved=bool(node.get("isResolved")),
+                    is_outdated=bool(node.get("isOutdated")),
+                    resolved_by=resolved_by,
+                    is_minimized=bool(comment.get("isMinimized")),
+                    minimized_reason=comment.get("minimizedReason"),
+                    in_reply_to_id=reply_to.get("databaseId"),
+                )
+            patched += 1
+
+        # PR-level conversation comments carry minimized state but no
+        # thread — GitHub does not thread the conversation tab.
+        for comment in result.issue_comments:
+            database_id = comment.get("databaseId")
+            if database_id is None:
+                continue
+            await self._comment_repo.update_thread_state(
+                github_comment_id=database_id,
+                kind="issue_comment",
+                is_minimized=bool(comment.get("isMinimized")),
+                minimized_reason=comment.get("minimizedReason"),
+            )
+
+        return patched
 
 
 def _derive_state(pr: dict[str, Any]) -> str:
@@ -306,31 +449,113 @@ def _parse_ts(value: Any) -> datetime | None:
         return None
 
 
+def _coerce_int(value: Any) -> int | None:
+    """Return ``value`` when it is a real int, else ``None``.
+
+    GitHub nulls ``line`` / ``start_line`` on outdated inline comments and
+    ``in_reply_to_id`` on thread roots. ``bool`` is an ``int`` subclass and
+    is never a valid id, so it is rejected explicitly.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _map_reactions(c: dict[str, Any]) -> dict[str, Any] | None:
+    """Project the ``reactions`` sub-object into a JSONB-ready dict.
+
+    Kept as a plain ``dict`` — the repository's ``_encode`` helper does
+    the ``json.dumps`` on the way into asyncpg. ``url`` is dropped: it is
+    a derivable API link rather than a count, and it bloats every row.
+    """
+    reactions = c.get("reactions")
+    if not isinstance(reactions, dict):
+        return None
+    trimmed = {k: v for k, v in reactions.items() if k != "url"}
+    return trimmed or None
+
+
+def _map_edited_at(c: dict[str, Any]) -> datetime | None:
+    """Best-effort edit timestamp for a comment.
+
+    REST carries no explicit "edited" flag on comments — the only signal
+    is ``updated_at`` diverging from ``created_at``. When the two match
+    (or either is missing) we leave the column NULL rather than claim
+    every comment was edited at creation time.
+    """
+    created = c.get("created_at")
+    updated = c.get("updated_at")
+    if not created or not updated or created == updated:
+        return None
+    return _parse_ts(updated)
+
+
+def _map_author_fields(user: dict[str, Any]) -> dict[str, Any]:
+    """Authorship columns shared by all three comment surfaces.
+
+    ``reviewer_kind`` is stamped at ingest (see
+    :mod:`neura.github.reviewer_kind`) so the mined corpus can separate
+    human review feedback from AI reviewers and CI chatter without a
+    query-time login LIKE-list.
+    """
+    login = _user_login(user)
+    raw_type = user.get("type") if isinstance(user, dict) else None
+    user_type = raw_type if isinstance(raw_type, str) else None
+    reviewer_kind, is_bot = classify_author(login, user_type)
+    return {
+        "author_login": login,
+        "author_avatar_url": _user_avatar(user),
+        "author_type": user_type,
+        "is_bot": is_bot,
+        "reviewer_kind": reviewer_kind,
+    }
+
+
 def _map_issue_comment_fields(c: dict[str, Any]) -> dict[str, Any]:
     """Project a raw issue-comment payload into ``github_pr_comments`` columns."""
     user = c.get("user") or {}
     return {
-        "author_login": _user_login(user),
-        "author_avatar_url": _user_avatar(user),
+        **_map_author_fields(user),
         "body": c.get("body") or "",
         "url": c.get("html_url") or "",
-        "created_at_remote": c.get("created_at"),
-        "updated_at_remote": c.get("updated_at"),
+        # timestamptz columns — asyncpg rejects the raw GitHub ISO strings.
+        "created_at_remote": _parse_ts(c.get("created_at")),
+        "updated_at_remote": _parse_ts(c.get("updated_at")),
+        "edited_at": _map_edited_at(c),
+        "reactions_json": _map_reactions(c),
     }
 
 
 def _map_review_comment_fields(c: dict[str, Any]) -> dict[str, Any]:
-    """Project a raw inline-review-comment payload into ``github_pr_comments``."""
+    """Project a raw inline-review-comment payload into ``github_pr_comments``.
+
+    Inline comments are the corpus rows that carry a diff anchor: the
+    ``line`` / ``side`` / ``commit_id`` family lets a mined comment be
+    joined back to the hunk it criticised, and
+    ``pull_request_review_id`` / ``in_reply_to_id`` reconstruct the
+    thread it belongs to.
+    """
     user = c.get("user") or {}
     return {
-        "author_login": _user_login(user),
-        "author_avatar_url": _user_avatar(user),
+        **_map_author_fields(user),
         "body": c.get("body") or "",
         "path": c.get("path") or "",
         "diff_hunk": c.get("diff_hunk") or "",
         "url": c.get("html_url") or "",
-        "created_at_remote": c.get("created_at"),
-        "updated_at_remote": c.get("updated_at"),
+        "line": _coerce_int(c.get("line")),
+        "original_line": _coerce_int(c.get("original_line")),
+        "start_line": _coerce_int(c.get("start_line")),
+        "original_start_line": _coerce_int(c.get("original_start_line")),
+        "side": c.get("side") or None,
+        "start_side": c.get("start_side") or None,
+        "commit_id": c.get("commit_id") or None,
+        "original_commit_id": c.get("original_commit_id") or None,
+        "pull_request_review_id": _coerce_int(c.get("pull_request_review_id")),
+        "in_reply_to_id": _coerce_int(c.get("in_reply_to_id")),
+        "created_at_remote": _parse_ts(c.get("created_at")),
+        "updated_at_remote": _parse_ts(c.get("updated_at")),
+        "edited_at": _map_edited_at(c),
+        "reactions_json": _map_reactions(c),
     }
 
 
@@ -340,18 +565,25 @@ def _map_review_fields(r: dict[str, Any]) -> dict[str, Any]:
     Reviews use ``submitted_at`` instead of ``created_at`` / ``updated_at``
     and their ``state`` is upper-cased (``APPROVED``,
     ``CHANGES_REQUESTED``, …) — we lowercase to match the cached enum.
+
+    ``pull_request_review_id`` is set to the review's *own* id so a review
+    row self-identifies the thread group its inline comments point at.
     """
     user = r.get("user") or {}
-    submitted_at = r.get("submitted_at")
+    submitted_at = _parse_ts(r.get("submitted_at"))
     state = (r.get("state") or "").lower() or None
     # GitHub uses CHANGES_REQUESTED; the cache schema uses
     # changes_requested. Same shape after .lower().
     return {
-        "author_login": _user_login(user),
-        "author_avatar_url": _user_avatar(user),
+        **_map_author_fields(user),
         "body": r.get("body") or "",
         "state": state,
         "url": r.get("html_url") or "",
+        "commit_id": r.get("commit_id") or None,
+        "pull_request_review_id": _coerce_int(r.get("id")),
         "created_at_remote": submitted_at,
         "updated_at_remote": submitted_at,
+        # Reviews have no edit timestamp in REST; a re-submitted review is
+        # a new row with a new id.
+        "edited_at": None,
     }

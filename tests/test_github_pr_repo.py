@@ -7,6 +7,8 @@ a real Postgres.
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -422,11 +424,13 @@ class TestGitHubPRCommentRepo:
         assert "created_at_remote IS NULL" in sql
         assert "created_at_remote = %s AND id > %s" in sql
         assert "LIMIT %s" in sql
+        # The ISO cursor half is normalised to an aware datetime before it
+        # is bound — see test_list_by_pr_binds_an_iso_cursor_as_a_datetime.
         assert args == (
             "pr-1",
             "review_comment",
-            "2026-01-04T00:00:00+00:00",
-            "2026-01-04T00:00:00+00:00",
+            datetime(2026, 1, 4, tzinfo=UTC),
+            datetime(2026, 1, 4, tzinfo=UTC),
             "comment-2",
             3,
         )
@@ -448,3 +452,120 @@ class TestGitHubPRCommentRepo:
         sql, args = mock_db.execute.call_args.args
         assert "WHERE github_comment_id = %s AND kind = %s" in sql
         assert args == (987, "review")
+
+
+class TestGitHubPRCommentRepoJsonbAndThreadState:
+    """Migration 073 added ``reactions_json`` (JSONB) + GraphQL thread state."""
+
+    async def test_upsert_serializes_reactions_json(self, mock_db: AsyncMock) -> None:
+        # asyncpg will not adapt a dict to JSONB — the repo must dumps().
+        repo = GitHubPRCommentRepository(mock_db)
+        mock_db.execute.side_effect = [[], []]
+        await repo.upsert(
+            github_comment_id=1,
+            kind="issue_comment",
+            pr_id="pr-1",
+            reactions_json={"total_count": 2, "+1": 2},
+            reviewer_kind="human",
+        )
+        args = mock_db.execute.call_args_list[0].args[1]
+        assert json.loads(args[3]) == {"total_count": 2, "+1": 2}
+        assert args[4] == "human"
+
+    async def test_upsert_passes_none_reactions_through(self, mock_db: AsyncMock) -> None:
+        repo = GitHubPRCommentRepository(mock_db)
+        mock_db.execute.side_effect = [[], []]
+        await repo.upsert(
+            github_comment_id=1,
+            kind="issue_comment",
+            pr_id="pr-1",
+            reactions_json=None,
+        )
+        assert mock_db.execute.call_args_list[0].args[1][3] is None
+
+    async def test_upsert_decodes_reactions_json_on_the_way_out(self, mock_db: AsyncMock) -> None:
+        repo = GitHubPRCommentRepository(mock_db)
+        mock_db.execute.side_effect = [
+            [],
+            [{"github_comment_id": 1, "kind": "issue_comment", "reactions_json": '{"+1": 3}'}],
+        ]
+        row = await repo.upsert(github_comment_id=1, kind="issue_comment", pr_id="pr-1")
+        assert row["reactions_json"] == {"+1": 3}
+
+    async def test_list_by_pr_decodes_reactions_json(self, mock_db: AsyncMock) -> None:
+        repo = GitHubPRCommentRepository(mock_db)
+        mock_db.execute.return_value = [{"id": "c1", "reactions_json": '{"heart": 1}'}]
+        rows = await repo.list_by_pr("pr-1")
+        assert rows[0]["reactions_json"] == {"heart": 1}
+
+    async def test_update_thread_state_targets_natural_key(self, mock_db: AsyncMock) -> None:
+        repo = GitHubPRCommentRepository(mock_db)
+        await repo.update_thread_state(
+            github_comment_id=42,
+            kind="review_comment",
+            thread_id="PRRT_abc",
+            is_resolved=True,
+        )
+        sql, args = mock_db.execute.call_args.args
+        assert sql.startswith("UPDATE github_pr_comments SET ")
+        assert "thread_id = %s" in sql
+        assert "is_resolved = %s" in sql
+        assert "WHERE github_comment_id = %s AND kind = %s" in sql
+        assert args == ("PRRT_abc", True, 42, "review_comment")
+
+    async def test_update_thread_state_no_fields_is_noop(self, mock_db: AsyncMock) -> None:
+        repo = GitHubPRCommentRepository(mock_db)
+        await repo.update_thread_state(github_comment_id=42, kind="review_comment")
+        mock_db.execute.assert_not_called()
+
+    async def test_update_thread_state_rejects_bad_column_names(self, mock_db: AsyncMock) -> None:
+        repo = GitHubPRCommentRepository(mock_db)
+        with pytest.raises(ValueError, match="Invalid column name"):
+            await repo.update_thread_state(
+                github_comment_id=42,
+                kind="review_comment",
+                **{"thread_id = 1; DROP TABLE x --": "x"},
+            )
+        mock_db.execute.assert_not_called()
+
+    async def test_list_by_pr_binds_an_iso_cursor_as_a_datetime(self, mock_db: AsyncMock) -> None:
+        """``created_at_remote`` is ``timestamptz`` — asyncpg rejects a str.
+
+        The keyset cursor travels as an opaque base64 blob carrying an
+        ISO string, so the repository normalises it rather than trusting
+        the caller. Binding the raw string raises ``DataError`` inside
+        asyncpg and 500s the "load more" request.
+        """
+        repo = GitHubPRCommentRepository(mock_db)
+        mock_db.execute.return_value = []
+        await repo.list_by_pr(
+            "pr-1",
+            after_created_at="2026-01-03T00:00:00+00:00",
+            after_id="c-2",
+            limit=2,
+        )
+        _sql, args = mock_db.execute.call_args.args
+        assert args == (
+            "pr-1",
+            datetime(2026, 1, 3, tzinfo=UTC),
+            datetime(2026, 1, 3, tzinfo=UTC),
+            "c-2",
+            2,
+        )
+
+    async def test_list_by_pr_passes_a_datetime_cursor_through(self, mock_db: AsyncMock) -> None:
+        """The API layer hands us a ``datetime`` already — don't re-parse."""
+        repo = GitHubPRCommentRepository(mock_db)
+        mock_db.execute.return_value = []
+        cursor_ts = datetime(2026, 1, 3, 4, 5, 6, tzinfo=UTC)
+        await repo.list_by_pr("pr-1", after_created_at=cursor_ts, after_id="c-2")
+        _sql, args = mock_db.execute.call_args.args
+        assert args == ("pr-1", cursor_ts, cursor_ts, "c-2")
+
+    async def test_list_by_pr_leaves_an_unparseable_cursor_alone(self, mock_db: AsyncMock) -> None:
+        """Garbage in the cursor must not become a silently-dropped bound."""
+        repo = GitHubPRCommentRepository(mock_db)
+        mock_db.execute.return_value = []
+        await repo.list_by_pr("pr-1", after_created_at="not-a-date", after_id="c-2")
+        _sql, args = mock_db.execute.call_args.args
+        assert args == ("pr-1", "not-a-date", "not-a-date", "c-2")
