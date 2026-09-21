@@ -215,12 +215,12 @@ describe("TranscriptDetailPage", () => {
       data: { files: [] },
       error: undefined,
       isLoading: false,
-    } as ReturnType<typeof useTelemetrySessionFiles>);
+    } as unknown as ReturnType<typeof useTelemetrySessionFiles>);
     useTelemetrySessionMemoryMock.mockReturnValue({
       data: { files: [] },
       error: undefined,
       isLoading: false,
-    } as ReturnType<typeof useTelemetrySessionMemory>);
+    } as unknown as ReturnType<typeof useTelemetrySessionMemory>);
     useTelemetrySessionSpaceMock.mockReturnValue({
       data: undefined,
       error: undefined,
@@ -970,7 +970,7 @@ describe("TranscriptDetailPage", () => {
       },
       error: undefined,
       isLoading: false,
-    } as ReturnType<typeof useTelemetryEventPayload>);
+    } as unknown as ReturnType<typeof useTelemetryEventPayload>);
 
     await act(async () => {
       root.render(<TranscriptDetailPage />);
@@ -1052,7 +1052,7 @@ describe("TranscriptDetailPage", () => {
       },
       error: undefined,
       isLoading: false,
-    } as ReturnType<typeof useTelemetryEventPayload>);
+    } as unknown as ReturnType<typeof useTelemetryEventPayload>);
 
     await act(async () => {
       root.render(<TranscriptDetailPage />);

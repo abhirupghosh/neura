@@ -238,7 +238,7 @@ describe("TeamProductivityPreset parallelism panel honesty", () => {
         batchData.responses[1],
         {
           ...batchData.responses[2],
-          response: { ...batchData.responses[2].response, ...patch },
+          response: { ...(batchData.responses[2].response as Record<string, unknown>), ...patch },
         },
       ],
     } as BatchAggResponse;
