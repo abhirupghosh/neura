@@ -39,6 +39,7 @@ Coverage:
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -291,6 +292,26 @@ async def pool() -> AsyncIterator[asyncpg.Pool]:
                 await conn.execute(
                     "ALTER TABLE public.telemetry_sessions "
                     "ADD COLUMN IF NOT EXISTS repo_source TEXT"
+                )
+                # Bring the table to the shape it has AFTER the operator
+                # contract step. ``_BOOTSTRAP_SQL`` is ``CREATE TABLE IF
+                # NOT EXISTS``, so against a migrated database (the usual
+                # case — ``TELEMETRY_TEST_DATABASE_URL`` normally points
+                # at one) Alembic's table wins, and migration 014 is
+                # expand-only: it adds the session-scoped unique index and
+                # deliberately leaves the old global
+                # ``uq_telemetry_events_idempotency`` in place so the
+                # PREVIOUS release's targeted ``ON CONFLICT
+                # (idempotency_key)`` keeps planning through the rolling
+                # deploy. Dropping it is a separate, later operator action
+                # (docs/telemetry-analytics.md §7.3) — and the cross-user
+                # behaviour the session-scoped tests below assert only
+                # exists once it has run. ``TestExpandPhaseRollbackSafety``
+                # covers the other half: that BOTH statements plan while
+                # both constraints coexist.
+                await conn.execute(
+                    "ALTER TABLE public.telemetry_events "
+                    "DROP CONSTRAINT IF EXISTS uq_telemetry_events_idempotency"
                 )
             _SCHEMA_INSTALLED = True
         async with pg_pool.acquire() as conn:
@@ -1807,42 +1828,103 @@ class TestListLineageSqlShape:
 
 
 class TestMigration014IndexRebuild:
-    """Migration ``014`` must not leave ``telemetry_events`` unprotected.
+    """Migration ``014`` is expand-only and must stay that way.
 
-    ``CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`` followed by an
-    unconditional ``DROP CONSTRAINT`` is a footgun: an interrupted
-    CONCURRENTLY build (lock timeout, deadlock, connection drop, the
-    container killed mid-``alembic upgrade``) leaves an INVALID index
-    under the target name, ``IF NOT EXISTS`` skips the rebuild on the
-    retry, and the DROP then removes the only enforced constraint.
-    ``telemetry_events`` would be left with no idempotency arbiter for
-    ``ON CONFLICT DO NOTHING`` to fire on, and nothing in the schema or
-    the logs would say so.
+    Two hazards, both reproduced by the pre-merge adversarial review
+    (``docs/reviews/2026-09-21-feat-transcripts-1c-ingest-hardening-adversarial.md``):
+
+    1. Dropping ``uq_telemetry_events_idempotency`` in the same release
+       as the code that stops needing it breaks the *previous* release,
+       which still emits the targeted ``ON CONFLICT (idempotency_key)``.
+       Railway serves the old replica until the new one is healthy, so
+       every ingest POST in that window 500s — and a rollback leaves
+       ingest failing indefinitely. The drop is an operator contract
+       step in a later release, never a statement in this file.
+    2. ``CREATE INDEX CONCURRENTLY`` is unbounded in wall time and runs
+       under the container's ``timeout 90``. Without a server-side
+       budget the client is killed while the backend keeps building,
+       orphaning a ``ShareUpdateExclusiveLock`` that the next boot
+       attempt queues behind. So the builds carry ``lock_timeout`` +
+       ``statement_timeout``, and a build that does not fit is logged
+       and skipped rather than failing the deploy — safe precisely
+       because nothing is dropped.
+
+    An interrupted build also leaves an INVALID index under the target
+    name, which ``IF NOT EXISTS`` would then skip; the sweep is what
+    makes the retry real.
     """
 
-    def test_upgrade_drops_an_invalid_index_and_verifies_before_dropping(self) -> None:
-        """Source-level pin of the ordering — runs in CI, no DB needed."""
+    def test_migration_is_expand_only_and_bounded(self) -> None:
+        """Source-level pin of the contract — runs in CI, no DB needed."""
         source = (
             Path(__file__).resolve().parents[1]
             / "src/neura/db/migrations_telemetry/versions/014_scope_event_idempotency.py"
         ).read_text()
+        code = re.sub(r'"""(?:.|\n)*?"""', "", source)
+
+        # (1) Expand-only: the global constraint is never dropped here.
+        assert "DROP CONSTRAINT" not in code
+        assert "ALTER TABLE telemetry_events" not in code
+
+        # (2) Both CONCURRENTLY builds run under a server-side budget, set
+        #     before either of them is issued.
+        lock_timeout = code.index("SET lock_timeout")
+        statement_timeout = code.index("SET statement_timeout")
+        build = code.index("CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS")
+        drift_build = code.index("CREATE INDEX CONCURRENTLY IF NOT EXISTS")
+        assert lock_timeout < build
+        assert statement_timeout < build
+        assert lock_timeout < drift_build
+        assert statement_timeout < drift_build
+
+        # A failed build must not abort the migration.
+        assert "except Exception as exc:  # noqa: BLE001 — deliberately non-fatal" in code
 
         # The invalid-index sweep precedes each CONCURRENTLY build.
         assert "i.indisvalid" in source
         assert "index_validity(name) is False" in source
         assert "DROP INDEX CONCURRENTLY IF EXISTS" in source
-        sweep = source.index("_drop_if_invalid(_INDEX_NAME)")
-        build = source.index("CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS")
-        verify = source.index("if index_validity(_INDEX_NAME) is not True")
-        drop_constraint = source.index("DROP CONSTRAINT IF EXISTS")
-        assert sweep < build < verify < drop_constraint
+        assert code.index("_drop_if_invalid(name)") < code.index("op.execute(ddl)")
 
         # ``DROP INDEX CONCURRENTLY`` is refused inside a ``DO $$`` body
         # (it is a transaction block), so the check must stay client-side.
-        # Strip docstrings first — several of them say "DO $$" while
-        # explaining precisely why none is emitted.
-        code = re.sub(r'"""(?:.|\n)*?"""', "", source)
+        # Docstrings were stripped above — several of them say "DO $$"
+        # while explaining precisely why none is emitted.
         assert "DO $$" not in code
+
+    def test_upgrade_skips_a_build_it_cannot_finish(self, monkeypatch) -> None:  # noqa: ANN001
+        """A timed-out index build is logged, swept and tolerated.
+
+        The alternative — raising — is what turned a slow
+        ``CONCURRENTLY`` into a dead deploy. Safe only because 014 drops
+        nothing: the old global constraint still enforces uniqueness, so
+        a missing replacement index costs a prefetch plan, not a
+        contract.
+        """
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "src/neura/db/migrations_telemetry/versions/014_scope_event_idempotency.py"
+        )
+        # Loaded by path: the module name starts with a digit, so it is
+        # not importable as a dotted name.
+        spec = importlib.util.spec_from_file_location("_mig014", path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        executed: list[str] = []
+
+        def fake_execute(sql: str) -> None:
+            executed.append(sql)
+            if "CONCURRENTLY IF NOT EXISTS" in sql:
+                raise RuntimeError("canceling statement due to statement timeout")
+
+        monkeypatch.setattr(mod.op, "execute", fake_execute)
+        monkeypatch.setattr(mod, "index_validity", lambda _name: None)
+
+        assert mod._build_index("some_idx", "CREATE INDEX CONCURRENTLY IF NOT EXISTS x") is False
+        # The budget is restored and the caller keeps going — no raise.
+        assert any("CONCURRENTLY IF NOT EXISTS" in sql for sql in executed)
 
     @requires_db
     async def test_invalid_index_is_rebuilt_rather_than_skipped(self, pool: asyncpg.Pool) -> None:
@@ -1876,5 +1958,95 @@ class TestMigration014IndexRebuild:
                     f"CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS {name} ON {table}(a)"
                 )
                 assert await conn.fetchval(validity, name) is True
+            finally:
+                await conn.execute(f"DROP TABLE IF EXISTS {table} CASCADE")
+
+
+class TestExpandPhaseRollbackSafety:
+    """The previous release must keep working against the 014 schema.
+
+    ``origin/main``'s ``_insert_session_batch`` emits the *targeted*
+    ``ON CONFLICT (idempotency_key) DO NOTHING``. Postgres has to infer
+    an arbiter index on that column alone, so dropping
+    ``uq_telemetry_events_idempotency`` makes the statement unplannable
+    (SQLSTATE 42P10, ``InvalidColumnReferenceError``) — not a row error,
+    a *planning* error on every single ingest INSERT.
+
+    Railway keeps the previous deployment serving until the new one
+    passes ``/health``, and Alembic runs at new-container start, so the
+    old replica is guaranteed to serve some ingest against the new
+    schema. If 014 dropped the constraint, that window would be 100%
+    5xx — and, worse, redeploying the previous image afterwards would
+    leave ingest failing indefinitely with no automated way back.
+
+    Hence expand/contract: 014 adds, the operator drops later. These
+    tests pin both halves of what makes that safe.
+    """
+
+    def test_migration_014_leaves_the_global_constraint_in_place(self) -> None:
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "src/neura/db/migrations_telemetry/versions/014_scope_event_idempotency.py"
+        ).read_text()
+        code = re.sub(r'"""(?:.|\n)*?"""', "", source)
+        assert "DROP CONSTRAINT" not in code
+
+    def test_shipped_insert_uses_an_untargeted_on_conflict(self) -> None:
+        """Untargeted plans under BOTH schema shapes; targeted does not."""
+        source = (
+            Path(__file__).resolve().parents[1] / "src/neura/db/repositories/telemetry_repo.py"
+        ).read_text()
+        code = re.sub(r'"""(?:.|\n)*?"""', "", source)
+        assert "ON CONFLICT (idempotency_key)" not in code
+        assert "ON CONFLICT DO NOTHING " in code
+
+    @requires_db
+    async def test_both_clauses_plan_while_both_constraints_coexist(
+        self, pool: asyncpg.Pool
+    ) -> None:
+        """The expand-phase schema, reproduced on a throwaway table.
+
+        Asserts the property the rolling deploy depends on: with the
+        session-scoped unique index added and the global constraint still
+        present, the OLD targeted statement and the NEW untargeted one
+        both plan. Then drops the global constraint — the operator
+        contract step — and shows the old statement stops planning, which
+        is exactly why the drop cannot ship in this release.
+        """
+        table = f"t_expand_{uuid.uuid4().hex[:8]}"
+        async with pool.acquire() as conn:
+            await conn.execute(
+                f"CREATE TABLE {table} ("
+                "  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),"
+                "  session_id UUID NOT NULL,"
+                "  idempotency_key TEXT NOT NULL,"
+                "  CONSTRAINT uq_expand_global UNIQUE (idempotency_key),"
+                "  CONSTRAINT uq_expand_scoped UNIQUE (session_id, idempotency_key)"
+                ")"
+            )
+            old_stmt = (
+                f"INSERT INTO {table} (session_id, idempotency_key) VALUES ($1, $2) "
+                "ON CONFLICT (idempotency_key) DO NOTHING"
+            )
+            new_stmt = (
+                f"INSERT INTO {table} (session_id, idempotency_key) VALUES ($1, $2) "
+                "ON CONFLICT DO NOTHING"
+            )
+            sid = str(uuid.uuid4())
+            try:
+                await conn.execute(old_stmt, sid, "k-old")
+                await conn.execute(new_stmt, sid, "k-new")
+                # Replays of both are no-ops, not errors.
+                await conn.execute(old_stmt, sid, "k-old")
+                await conn.execute(new_stmt, sid, "k-new")
+                assert await conn.fetchval(f"SELECT count(*) FROM {table}") == 2
+
+                # The contract step.
+                await conn.execute(f"ALTER TABLE {table} DROP CONSTRAINT uq_expand_global")
+                with pytest.raises(asyncpg.InvalidColumnReferenceError):
+                    await conn.execute(old_stmt, sid, "k-after")
+                # The shipped statement is unaffected.
+                await conn.execute(new_stmt, sid, "k-after")
+                assert await conn.fetchval(f"SELECT count(*) FROM {table}") == 3
             finally:
                 await conn.execute(f"DROP TABLE IF EXISTS {table} CASCADE")
