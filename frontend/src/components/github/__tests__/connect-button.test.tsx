@@ -107,4 +107,37 @@ describe("GitHubConnectButton", () => {
     // happens anywhere on the page, error surface included.
     expect(getInstallUrlMock).toHaveBeenCalledTimes(1);
   });
+
+  it("fetches the install URL when the item is activated by keyboard", async () => {
+    await act(async () => {
+      root.render(<GitHubConnectButton />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    await openMenu();
+
+    const item = Array.from(
+      document.body.querySelectorAll('[data-slot="dropdown-menu-item"]'),
+    ).find((el) => el.textContent?.includes("Add another installation")) as
+      | HTMLElement
+      | undefined;
+    if (!item) throw new Error("menu item not found");
+
+    // Radix's `onSelect` fired for pointer *and* keyboard activation, so the
+    // swap to `onClick` is only safe if Base UI routes Enter through it too.
+    // Without this, moving off `onSelect` would silently cost keyboard a11y.
+    await act(async () => {
+      item.focus();
+      item.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+      item.dispatchEvent(
+        new KeyboardEvent("keyup", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+
+    expect(getInstallUrlMock).toHaveBeenCalledTimes(1);
+  });
 });
