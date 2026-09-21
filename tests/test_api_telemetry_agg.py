@@ -21,7 +21,7 @@ Coverage matrix:
 * :class:`TestAggQueryParams` — bucket grain validation, group_by /
   CAGG compatibility 422, time window resolution.
 * :class:`TestTelemetryCapabilities` — ``/capabilities`` advertises
-  the caller's read scopes from the same server-side role lookup.
+  the caller's read scopes from the same role the gate enforces.
 """
 
 from __future__ import annotations
@@ -63,10 +63,10 @@ _UNSET: Any = object()
 def _fake_user_repo(row: _U | None) -> AsyncMock:
     """A ``ctx.user_repo`` stand-in whose ``get_by_id`` returns ``row``.
 
-    ``_is_org_admin`` resolves the role from here rather than from
-    ``request.state.user`` (on the proxy path an unsigned
-    ``X-User-Role`` header can overwrite that), so the role that
-    decides a cross-user read is whatever this fake returns.
+    Deliberately *not* the role authority. ``_is_org_admin`` reads the role
+    off ``request.state.user``; this fake exists so a test can make the
+    stored row disagree with it and assert that the stored row loses — the
+    shape ``api_auth._drop_admin_on_unverified_email_link`` creates.
     """
     repo = AsyncMock()
     repo.get_by_id.return_value = row
@@ -932,36 +932,48 @@ class TestAggScopeUserAndOrg:
 
 
 class TestAggScopeFailsClosed:
-    def test_missing_user_repo_forbids_scope_org(self) -> None:
-        """No ``ctx.user_repo`` → 403, not 500 and not org-wide data."""
+    """``_is_org_admin`` answers from the authenticated user, nothing else.
+
+    This helper used to re-read ``users.role`` by id through
+    ``ctx.user_repo``, because the unsigned ``X-User-Role`` header could
+    overwrite the in-memory role. ``api_auth`` no longer lets the header
+    anywhere near that role — and it now *demotes*, in memory, an admin row
+    that was adopted by the unsigned ``X-User-Email`` rather than by the
+    signed id (``_drop_admin_on_unverified_email_link``). Against that, a DB
+    re-read is not a defence but a bypass: it returns the stored ``admin``
+    and discards the demotion. So the user on the request is the authority,
+    and ``ctx.user_repo`` is not consulted here at all.
+    """
+
+    def test_the_user_repo_is_never_consulted(self) -> None:
+        """No OLTP lookup backs the role decision — so none can sway it."""
+        repo = _fake_agg_repo()
+        user_repo = _fake_user_repo(_ADMIN)
+        client = _client(agg=repo, user=_ADMIN, user_repo=user_repo)
+        r = client.get("/api/telemetry/agg/sessions?scope=org")
+        assert r.status_code == 200, r.text
+        user_repo.get_by_id.assert_not_awaited()
+
+    def test_missing_user_repo_is_irrelevant_to_scope_org(self) -> None:
+        """An unwired ``ctx.user_repo`` no longer decides anything here."""
         repo = _fake_agg_repo()
         client = _client(agg=repo, user=_ADMIN, user_repo=None)
         r = client.get("/api/telemetry/agg/sessions?scope=org")
-        assert r.status_code == 403
-        repo.query.assert_not_awaited()
+        assert r.status_code == 200, r.text
 
-    def test_user_repo_error_forbids_scope_org(self) -> None:
-        """A raising role lookup degrades to 403, never 500."""
-        repo = _fake_agg_repo()
-        broken = AsyncMock()
-        broken.get_by_id.side_effect = RuntimeError("db down")
-        client = _client(agg=repo, user=_ADMIN, user_repo=broken)
-        r = client.get("/api/telemetry/agg/sessions?scope=org")
-        assert r.status_code == 403
-        repo.query.assert_not_awaited()
+    def test_a_stored_admin_row_cannot_undo_an_in_memory_demotion(self) -> None:
+        """The exploitable shape: DB says admin, the request's user says viewer.
 
-    def test_role_comes_from_db_row_not_request_state(self) -> None:
-        """A header-driven 'admin' on request.state.user buys nothing.
-
-        ``request.state.user`` claims admin (as the unsigned
-        ``X-User-Role`` proxy header could); the DB row says viewer.
-        The DB row wins.
+        That is exactly the state ``_drop_admin_on_unverified_email_link``
+        leaves behind when a signed-but-unknown id names an admin's address.
+        Re-reading ``users.role`` would answer ``admin`` and hand the caller
+        org-wide telemetry.
         """
         repo = _fake_agg_repo()
         client = _client(
             agg=repo,
-            user=_ADMIN,
-            user_repo=_fake_user_repo(_U(id="user-1", role="viewer")),
+            user=_VIEWER,
+            user_repo=_fake_user_repo(_U(id="user-1", role="admin")),
         )
         r = client.get("/api/telemetry/agg/sessions?scope=org")
         assert r.status_code == 403
@@ -969,19 +981,18 @@ class TestAggScopeFailsClosed:
 
     def test_deactivated_admin_is_not_an_admin(self) -> None:
         repo = _fake_agg_repo()
-        client = _client(
-            agg=repo,
-            user=_ADMIN,
-            user_repo=_fake_user_repo(_U(id="user-1", role="admin", is_active=False)),
-        )
+        client = _client(agg=repo, user=_U(id="user-1", role="admin", is_active=False))
         r = client.get("/api/telemetry/agg/sessions?scope=org")
         assert r.status_code == 403
+        repo.query.assert_not_awaited()
 
-    def test_missing_user_row_is_not_an_admin(self) -> None:
+    def test_no_user_on_the_request_is_401(self) -> None:
+        """Fail closed, and ahead of the role question entirely."""
         repo = _fake_agg_repo()
-        client = _client(agg=repo, user=_ADMIN, user_repo=_fake_user_repo(None))
+        client = _client(agg=repo, user=None)
         r = client.get("/api/telemetry/agg/sessions?scope=org")
-        assert r.status_code == 403
+        assert r.status_code == 401
+        repo.query.assert_not_awaited()
 
 
 class TestParallelismAndTransitionsScope:
@@ -1118,9 +1129,9 @@ class TestBatchScope:
 class TestTelemetryCapabilities:
     """``GET /api/telemetry/capabilities`` — advertises the read scopes.
 
-    Same server-side ``users.role`` lookup that *enforces* cross-user
-    reads, so the two can't drift: whatever this endpoint promises,
-    ``_resolve_read_scope`` honours.
+    Same ``_is_org_admin`` call that *enforces* cross-user reads, reading
+    the same authenticated user, so the two can't drift: whatever this
+    endpoint promises, ``_resolve_read_scope`` honours.
     """
 
     _PATH = "/api/telemetry/capabilities"
@@ -1145,26 +1156,28 @@ class TestTelemetryCapabilities:
         assert body["can_read_org"] is False
         assert body["default_scope"] == "self"
 
-    def test_spoofed_admin_header_loses_to_the_db_row(self) -> None:
-        """``request.state.user.role`` is unsigned — the DB row decides.
+    def test_a_stored_admin_row_cannot_undo_an_in_memory_demotion(self) -> None:
+        """``/capabilities`` must agree with the gate, including on demotion.
 
-        A proxy caller setting ``X-User-Role: admin`` lands as an
-        admin on ``request.state.user``; ``users.role`` still says
-        viewer, so the capability answer stays false.
+        The user on the request is a viewer — the state
+        ``api_auth._drop_admin_on_unverified_email_link`` produces from an
+        unsigned ``X-User-Email`` link. A stored ``admin`` row under the
+        same id must not make this endpoint promise an org read that
+        ``_resolve_read_scope`` will then 403.
         """
         client = _client(
             agg=_fake_agg_repo(),
-            user=_ADMIN,
-            user_repo=_fake_user_repo(_VIEWER),
+            user=_VIEWER,
+            user_repo=_fake_user_repo(_ADMIN),
         )
         r = client.get(self._PATH)
         assert r.status_code == 200, r.text
         assert r.json()["is_admin"] is False
         assert r.json()["can_read_org"] is False
 
-    def test_missing_user_repo_fails_closed(self) -> None:
-        """Unwired ``ctx.user_repo`` → not admin, but still a 200."""
-        client = _client(agg=_fake_agg_repo(), user=_ADMIN, user_repo=None)
+    def test_deactivated_admin_cannot_read_org(self) -> None:
+        """Deactivation revokes the capability, not just the data read."""
+        client = _client(agg=_fake_agg_repo(), user=_U(id="user-1", role="admin", is_active=False))
         r = client.get(self._PATH)
         assert r.status_code == 200, r.text
         assert r.json()["is_admin"] is False
@@ -1415,16 +1428,40 @@ class TestAggTruncationFlag:
         assert r.json()["responses"][0]["response"]["truncated"] is True
 
 
-class TestAdminLookupIsResolvedOncePerRequest:
-    """The role cannot change mid-request — so neither should the lookup.
+class TestBatchUsesTheSameRoleAuthority:
+    """Batching must not widen the gate, or cost extra to enforce it.
 
-    A 10-slot batch used to fire ten identical ``users`` reads against
-    the OLTP pool to answer one boolean.
+    This class used to pin a memo: ``_is_org_admin`` issued one ``users``
+    read per sub-query, so a 10-slot batch fired ten identical OLTP
+    round-trips and needed priming before the ``asyncio.gather``. The role
+    now comes off ``request.state.user``, so there is no lookup left to
+    memoise — and, more importantly, no second authority for a sub-query
+    to reach a different answer through.
     """
 
-    def test_batch_resolves_the_role_once(self) -> None:
+    def test_a_batch_issues_no_role_lookups_at_all(self) -> None:
         user_repo = _fake_user_repo(_ADMIN)
         client = _client(agg=_fake_agg_repo(rows=[]), user=_ADMIN, user_repo=user_repo)
+        body = {
+            "queries": [{"primitive": "sessions", "params": {"scope": "org"}} for _ in range(10)]
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200, r.text
+        assert [i["error"] for i in r.json()["responses"]] == [None] * 10
+        assert user_repo.get_by_id.await_count == 0
+
+    def test_every_batch_slot_is_forbidden_for_a_demoted_caller(self) -> None:
+        """A stored admin row must not let one slot through the batch path.
+
+        The batch dispatcher is a second route into ``_resolve_read_scope``;
+        it has to reach the same verdict the GET route does for the
+        in-memory-demoted caller, on every slot.
+        """
+        client = _client(
+            agg=_fake_agg_repo(rows=[]),
+            user=_VIEWER,
+            user_repo=_fake_user_repo(_ADMIN),
+        )
         body = {
             "queries": [
                 {"primitive": "sessions", "params": {"scope": "org"}},
@@ -1434,27 +1471,12 @@ class TestAdminLookupIsResolvedOncePerRequest:
         }
         r = client.post("/api/telemetry/agg/batch", json=body)
         assert r.status_code == 200, r.text
-        assert [i["error"] for i in r.json()["responses"]] == [None, None, None]
-        assert user_repo.get_by_id.await_count == 1
+        assert [i["error"]["code"] for i in r.json()["responses"]] == ["forbidden"] * 3
 
-    def test_a_second_request_re_resolves_it(self) -> None:
-        """Memoisation is per-request state, not a process-wide cache."""
-        user_repo = _fake_user_repo(_ADMIN)
-        client = _client(agg=_fake_agg_repo(rows=[]), user=_ADMIN, user_repo=user_repo)
-        client.get("/api/telemetry/agg/sessions?scope=org")
-        client.get("/api/telemetry/agg/sessions?scope=org")
-        assert user_repo.get_by_id.await_count == 2
-
-    def test_a_failed_lookup_is_not_cached_as_false(self) -> None:
-        """A transient DB blip must not pin the rest of the batch to non-admin.
-
-        The blip now lands on the pre-gather prime, which deliberately
-        does not cache its failure — so the sub-queries re-derive and
-        the batch still answers. Before the prime existed the blip hit
-        slot 0 and that slot alone came back ``forbidden``.
-        """
+    def test_a_broken_user_repo_cannot_fail_a_batch(self) -> None:
+        """The role decision no longer touches the OLTP pool, so a blip is moot."""
         user_repo = AsyncMock()
-        user_repo.get_by_id.side_effect = [RuntimeError("blip"), _ADMIN, _ADMIN]
+        user_repo.get_by_id.side_effect = RuntimeError("db down")
         client = _client(agg=_fake_agg_repo(rows=[]), user=_ADMIN, user_repo=user_repo)
         body = {
             "queries": [
@@ -1463,24 +1485,4 @@ class TestAdminLookupIsResolvedOncePerRequest:
             ]
         }
         r = client.post("/api/telemetry/agg/batch", json=body)
-        items = r.json()["responses"]
-        assert [i["error"] for i in items] == [None, None]
-
-    def test_the_memo_is_primed_before_the_gather(self) -> None:
-        """Regression: ``asyncio.gather`` made the memo structurally useless.
-
-        Every sub-query reached ``get_by_id`` before any of them
-        returned to fill ``request.state``, so a 10-slot batch issued
-        10 identical OLTP lookups per POST while the docstring claimed
-        one. The prime is what makes the claim true — this pins it at
-        the batch size where the old shape was most expensive.
-        """
-        user_repo = _fake_user_repo(_ADMIN)
-        client = _client(agg=_fake_agg_repo(rows=[]), user=_ADMIN, user_repo=user_repo)
-        body = {
-            "queries": [{"primitive": "sessions", "params": {"scope": "org"}} for _ in range(10)]
-        }
-        r = client.post("/api/telemetry/agg/batch", json=body)
-        assert r.status_code == 200, r.text
-        assert [i["error"] for i in r.json()["responses"]] == [None] * 10
-        assert user_repo.get_by_id.await_count == 1
+        assert [i["error"] for i in r.json()["responses"]] == [None, None]

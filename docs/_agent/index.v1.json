@@ -7490,7 +7490,7 @@
       "chunk_hashes": [
         "945f15485389db9141511081d6deae9b412b887ded6036770cafe35a6943b2d1"
       ],
-      "content_hash": "542a793a3beb046467e51ab180da599541a9bb7f0118d80989866a44b16c5c99",
+      "content_hash": "4c70338121f4eab86b7f0f21916b4b3439d334ab8dd5dd6f42de274564b88a9e",
       "disclosure_group": "reference",
       "doc_id": "encyclopedia.db.users",
       "doc_kind": "encyclopedia_concept",
@@ -7500,7 +7500,7 @@
       },
       "excerpt": "users table Companion HTML: Authoritative user records. One row per human or agent identity. Holds Better Auth password material, the rotating per user API token (stored as a SHA 256 fingerprint when minted via /api/me/api token), and the role enum that gates admin endpoints. agent slot distinguishes ambient agent identities from human users. Source of truth Migration: [004 users.py][mig] ORM model: not yet a SQLAlch",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-09-21",
       "machine_summary": "Migration 004 creates the users table. Holds email + bcrypt password_hash + legacy api_token column (new tokens live in user_api_tokens); role enum (admin/agent/member); agent_slot for default-bound agent identity.",
       "metadata_quality": {
         "inferred_from": [],
@@ -11431,7 +11431,7 @@
       "chunk_hashes": [
         "59677ebbc7609ceb62936fbe1c09b316c94a00ff3404b5bdf4aacc746e849464"
       ],
-      "content_hash": "eb3073a38c426d0ad4959211e0370d40918375181c7579f6e4ef0101d3f1a581",
+      "content_hash": "4c52cbf021bb2b1b93bb39fc9c8b717c345cb8d40c873d1e0a9f67a1960be49d",
       "disclosure_group": "reference",
       "doc_id": "reference.scripts",
       "doc_kind": "api_reference",
@@ -11441,7 +11441,7 @@
       },
       "excerpt": "Scripts Companion HTML: Operational scripts under [scripts/][dir]. Most assume an Infisical injected env (infisical run ./scripts/foo.sh) or a populated .env. Deploy / ops Script Purpose [agent deploy.sh][agent deploy] Deploy an agent instance (Railway service per slot). [agent env.sh][agent env] Set up env vars + Redis prefix for an agent slot. [agent pre pr check.sh][agent pre pr] Pre PR gates (ruff, pytest, mypy w",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-06-19",
+      "last_updated": "2026-09-21",
       "machine_summary": "Scripts inventory under scripts/; covers deploy/health/agent-env/agent-pre-pr-check, check-railway-watch-patterns, export-deployment-status-evidence, seed_users/reset_password/user-api-token, smoke-mcp-tools, sync-secrets-to-railway, perf_baseline, backfill, phase3_official_e2e, test-frontend, setup, check-docs-parity, slack-reconsent-url, run-prd, seed-preview-postgres-from-production.",
       "metadata_quality": {
         "inferred_from": [],

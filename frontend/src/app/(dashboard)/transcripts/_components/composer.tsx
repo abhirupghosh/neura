@@ -99,10 +99,15 @@ function Picker<T extends string>({
             const isDisabled = disabledOptions.includes(opt);
             const isSelected = opt === value;
             return (
+              // `onClick`, NOT `onSelect`: `DropdownMenuItem` wraps Base UI's
+              // `Menu.Item`, which has no `onSelect` and spreads unknown props
+              // onto the underlying div — where React binds `onSelect` to the
+              // DOM text-selection event. It type-checks, the menu closes on
+              // click, and the handler never runs.
               <DropdownMenuItem
                 key={opt}
                 disabled={isDisabled}
-                onSelect={() => onChange(opt)}
+                onClick={() => onChange(opt)}
                 className="flex items-center justify-between gap-3 text-sm"
               >
                 <span className={isDisabled ? "opacity-50" : ""}>{optionLabels[opt]}</span>

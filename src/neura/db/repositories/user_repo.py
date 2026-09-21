@@ -176,15 +176,12 @@ class UserRepository(BaseRepository):
             (slot,),
         )
 
-    async def reactivate(self, user_id: str, *, name: str, role: str) -> User | None:
-        """Reactivate a soft-deleted user row and refresh proxy-managed fields."""
-        await self._execute(
-            f"UPDATE {self.TABLE} "
-            "SET name = %s, role = %s, is_active = TRUE, updated_at = NOW() "
-            "WHERE id = %s",
-            (name, role, user_id),
-        )
-        return await self.get_by_id(user_id)
+    # NOTE: there is deliberately no ``reactivate`` here. The proxy
+    # sign-in path used to call one, which let an ``X-User-Is-Active: true``
+    # header undo a local deactivation — including for an admin row, whose
+    # role came back with it. ``is_active`` is now only ever cleared *or*
+    # restored by an operator statement against the database; see
+    # docs/encyclopedia/db/users.md.
 
     async def list_active(self) -> list[dict]:
         """List all active users."""

@@ -1,0 +1,21 @@
+{
+  "event_type": "assistant_message",
+  "provider": "claude",
+  "payload": {
+    "type": "assistant",
+    "uuid": "00000000-0000-0000-0000-0000000000c2",
+    "parentUuid": "4760be90-3eb2-4f49-8264-0e1e5082e208",
+    "message": {
+      "model": "claude-opus-4-7",
+      "usage": {"input_tokens": 128, "output_tokens": 16},
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "toolu_00000000000000000002",
+          "name": "Skill",
+          "input": {"skill": "example-skill", "args": ""}
+        }
+      ]
+    }
+  }
+}

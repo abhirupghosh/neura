@@ -16,7 +16,10 @@ per-user token minted at ``/api/me/api-tokens``; the bearer *is* the identity):
   events) of parsed Claude/Codex events. Server upserts the parent
   session row per (user, tool, external_session_id) on the fly so the
   daemon doesn't need a separate ``session_register`` call. Returns
-  ``{accepted, deduped, sessions: {external→internal}}``.
+  ``{accepted, deduped, truncated, rejected, edges_dropped,
+  sessions: {external→internal}}``.
+  Request/decompressed/edge bounds and the truncate-vs-reject contract:
+  ``docs/telemetry-analytics.md`` §7.2.
 * ``GET /api/telemetry/sessions`` — Paginated list of the authenticated
   user's sessions, newest activity first.
 * ``GET /api/telemetry/sessions/search`` — Substring search over
@@ -49,6 +52,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 from collections import OrderedDict
 from dataclasses import asdict
@@ -60,13 +64,15 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, ValidationError
 
-from neura.db.repositories.telemetry_repo import EventInput
+from neura.config import get_settings
+from neura.db.repositories.telemetry_repo import EventInput, _payload_for_jsonb
 from neura.redis_keys import repos_installation_list
 from neura.server.api_auth import (
     api_auth_dependency,
     rate_limit_dependency,
     read_rate_limit_dependency,
 )
+from neura.server.authz import is_admin, require_admin
 from neura.server.schemas.telemetry_agg import (
     AggBucketRow,
     AggResponse,
@@ -83,6 +89,7 @@ from neura.server.schemas.telemetry_agg import (
 from neura.telemetry.attention import build_space, touches_from_rows
 from neura.telemetry.branching import BranchClassification, classify_branches
 from neura.telemetry.chat_network import (
+    EdgeRel,
     atomic_id_from_payload,
     edges_from_payload,
     session_identity_from_payloads,
@@ -97,11 +104,28 @@ log = structlog.get_logger(__name__)
 # defensive backstop against pathological clients.
 MAX_BATCH_SIZE = 1000
 
+# Each daemon-supplied edge costs one awaited round trip in
+# ``upload_events`` (``sessions_repo.upsert_edge``), so an unbounded
+# ``edges`` list is an unbounded number of sequential queries held open
+# by a single request. 2000 is ~4x the largest plausible batch. Excess
+# edges are DROPPED (reported as ``edges_dropped``), never a 422 — the
+# sidecar's edge set only grows, so rejecting on it would wedge a
+# long-lived laptop's event ingest permanently.
+MAX_EDGES_PER_BATCH = 2000
+
 # Sessions list cap matches the cli-sessions UI poll cadence
 # (≤50 visible rows; SWR refreshes every 5s).
 MAX_SESSIONS_LIMIT = 200
 MAX_EVENTS_LIMIT = 500
 MAX_SUMMARY_TEXT_CHARS = 500
+# Lineage identifiers are UUIDs — 36 characters in every legitimate
+# case. ``EventUpload.payload`` is an unvalidated ``dict[str, Any]``, so
+# without a bound of their own the two lineage keys would be the only
+# raw caller-supplied strings a ``payload_mode=summary`` response
+# carries, and a daemon shipping a 1 MB ``uuid`` would defeat the whole
+# point of the bounded projection. Generous enough to survive a
+# prefixed or namespaced id, far short of a payload.
+MAX_SUMMARY_LINEAGE_CHARS = 128
 
 # Rewind classification cache (Project 031).
 #
@@ -119,14 +143,18 @@ MAX_SUMMARY_TEXT_CHARS = 500
 # hit never substitutes for authorization.
 #
 # Staleness: a rewind that lands within the TTL on a *live* session is
-# missed until the entry expires. Note this does NOT fully self-correct
-# on the next page — pages the browser has already accumulated keep the
-# ``branch`` they were stamped with, so a reader who paged across the
-# expiry sees the pre-rewind stamping on the old pages until they
-# reload. That direction of error shows a little phantom work rather
-# than hiding real work, which is the cheap one (see
-# ``neura.telemetry.branching``); re-stamping retained pages is tracked
-# as a follow-up.
+# missed until the entry expires, and pages the browser has already
+# accumulated keep the ``branch`` they were stamped with. That direction
+# of error shows a little phantom work rather than hiding real work,
+# which is the cheap one (see ``neura.telemetry.branching``) — and it no
+# longer needs a full reload to clear: ``GET /sessions/{id}/branches``
+# answers for the WHOLE session, and the reader re-stamps its retained
+# pages from it. Note what that does and does not buy. This TTL still
+# bounds how fresh any single answer can be, and the reader only learns
+# there is a newer one by asking: it polls that route while the session
+# looks live, and asks immediately when an event page reports a
+# ``branch_version`` it has not applied. A reader that fetches neither
+# keeps the stamps it has.
 _BRANCH_CACHE_TTL_SECONDS = 30.0
 _BRANCH_CACHE_MAX_ENTRIES = 256
 # ...and a second bound, because entry COUNT is a poor proxy for size
@@ -139,6 +167,14 @@ _BRANCH_CACHE_MAX_ENTRIES = 256
 # regardless of how the sessions are shaped.
 _BRANCH_CACHE_MAX_MAPPED_SEQS = 200_000
 _branch_cache: OrderedDict[str, tuple[float, BranchClassification]] = OrderedDict()
+
+# Belt-and-braces bound on the whole-session map served by
+# ``GET /sessions/{id}/branches``. The classifier's honesty guard
+# already caps abandoned seqs at MAX_ABANDONED_FRACTION (0.5) *
+# LINEAGE_MAX_ROWS (25,000) = 12,500, so this never fires today; it is
+# here so a future change to either constant cannot silently turn one
+# response into an unbounded array.
+_MAX_BRANCH_MAP_SEQS = 20_000
 
 
 def _branch_cache_mapped_seqs() -> int:
@@ -259,8 +295,20 @@ class DeviceResponse(BaseModel):
 
 class EventUpload(BaseModel):
     external_session_id: str | None = Field(default=None, max_length=255)
-    tool: str  # validated against telemetry_sessions CHECK at insert time
-    type: str  # known values insert directly; unknown values normalize to event_msg
+    # Deliberately unbounded at the model layer, and deliberately not a
+    # ``Literal``. Either would make ONE bad event a Pydantic 422 that
+    # rejects the whole batch — including the 999 valid events beside
+    # it, from other sessions — and the daemon re-reads that batch from
+    # the same JSONL offset on every retry
+    # (docs/telemetry-analytics.md §7.2). Both fields are handled
+    # per-event in ``upload_events`` instead: an unknown ``tool`` drops
+    # just that event (counted as ``rejected``), and an unknown ``type``
+    # is absorbed into ``event_msg`` by ``_normalize_upload_event``,
+    # which clips the preserved original to
+    # ``_MAX_ORIGINAL_TYPE_CHARS``. Total wire size is already bounded
+    # by ``RequestBodyLimitMiddleware``.
+    tool: str
+    type: str  # unknown values → event_msg
     occurred_at: datetime
     idempotency_key: str = Field(..., min_length=32, max_length=128)
     payload: dict[str, Any] = Field(default_factory=dict)
@@ -277,14 +325,43 @@ class SessionEdgeUpload(BaseModel):
 
 
 class EventBatchUpload(BaseModel):
-    device_id: str | None = None
+    device_id: str | None = Field(default=None, max_length=64)
     events: list[EventUpload] = Field(..., min_length=1, max_length=MAX_BATCH_SIZE)
+    # No ``max_length``: unlike ``events``, the edge list is not data the
+    # daemon can split. ``telemetry_session_edges`` is a first-wins
+    # ``(src, dst, rel)`` set recomputed from the daemon's sqlite sidecar
+    # on every upload (docs/telemetry-ingest.md), so it only grows — a
+    # Pydantic cap would make every batch from a long-lived laptop a
+    # permanent 422 and stop EVENT ingestion for that user outright.
+    # ``upload_events`` persists the first ``MAX_EDGES_PER_BATCH`` and
+    # reports the remainder as ``edges_dropped``.
     edges: list[SessionEdgeUpload] = Field(default_factory=list)
 
 
 class BatchUploadResponse(BaseModel):
     accepted: int
     deduped: int
+    # Events whose payload was over ``TELEMETRY_MAX_EVENT_PAYLOAD_BYTES``
+    # and was replaced by a truncation marker. Still accepted — see
+    # docs/telemetry-analytics.md §7.2 for why one huge event must never
+    # make a batch permanently un-acceptable. Adding a field is
+    # wire-compatible: Go's encoding/json ignores unknown fields.
+    truncated: int = 0
+    # Events dropped because their ``tool`` is not one the substrate can
+    # store. Reported, not 422'd — see the ``EventUpload.tool`` comment.
+    rejected: int = 0
+    # Daemon-supplied edges past ``MAX_EDGES_PER_BATCH`` that were not
+    # persisted this upload. Counted over the edges that are NOT already
+    # stored, so every upload advances by up to the cap in new edges and
+    # a dropped edge is at the front of the queue next time. (Counting it
+    # over the raw request slice instead is why edge 2001 used to be
+    # unreachable — see the ingest-route comment.)
+    edges_dropped: int = 0
+    # Daemon-supplied edges whose ``tool`` or ``rel`` is not one the
+    # substrate can store. Same drop-and-count contract as ``rejected``:
+    # letting one reach asyncpg is a CheckViolation → 500 → a 5xx the
+    # daemon replays forever.
+    edges_rejected: int = 0
     # Maps the daemon's external session UUIDs to the server's internal
     # session UUIDs so the daemon can cache the mapping and short-circuit
     # the session UPSERT on future batches.
@@ -421,6 +498,51 @@ class EventListResponse(BaseModel):
     # can label a fork whose events it has not paged in yet.
     forks: list[ForkSummary] = Field(default_factory=list)
     branching: str = "unavailable"
+    # Digest of the classification these events were stamped from. When
+    # it moves, pages the reader is still holding are stale and can be
+    # re-stamped from ``GET /sessions/{id}/branches``. Empty string for
+    # non-Claude tools and for the degrade path.
+    branch_version: str = ""
+    # Epoch seconds at which that classification was computed — the only
+    # thing that ORDERS it against the one the branch map carries.
+    # ``branch_version`` says whether they differ, never which is newer.
+    # 0.0 for non-Claude tools and for the degrade path.
+    branch_classified_at: float = 0.0
+
+
+class AbandonedSeq(BaseModel):
+    seq: int
+    fork_id: str | None = None
+
+
+class SessionBranchMapResponse(BaseModel):
+    """Whole-session seq → classification map for one session.
+
+    ``abandoned`` is SPARSE and ``seq`` ASC: every seq NOT listed is
+    active, mirroring the sparse contract of
+    :class:`neura.telemetry.branching.BranchClassification`.
+
+    The one exception is ``truncated=True``: the list was clipped at
+    ``_MAX_BRANCH_MAP_SEQS``, so absence from it no longer implies
+    active. A client that re-stamps from a truncated map must treat the
+    seqs past the clip as unknown rather than as active.
+
+    ``branching`` is load-bearing for the client, not decoration:
+    ``"unavailable"`` / ``"degraded"`` here mean *this walk produced no
+    knowledge*, which is NOT the same statement as an empty ``abandoned``
+    list under ``"computed"``. The two are otherwise identical on the
+    wire, so a client that re-stamps without reading ``branching`` turns
+    "we could not tell" into "nothing is abandoned" and erases
+    classification the events route got right.
+    """
+
+    branching: str = "unavailable"
+    branch_version: str = ""
+    # Pairs with ``EventListResponse.branch_classified_at``; see there.
+    branch_classified_at: float = 0.0
+    forks: list[ForkSummary] = Field(default_factory=list)
+    abandoned: list[AbandonedSeq] = Field(default_factory=list)
+    truncated: bool = False
 
 
 class SessionEventSearchHit(BaseModel):
@@ -579,6 +701,24 @@ TelemetryEventType = Literal[
     "permission_resolved",
 ]
 _KNOWN_TELEMETRY_EVENT_TYPES = frozenset(get_args(TelemetryEventType))
+
+# DB-side source of truth is the ``ck_telemetry_sessions_tool`` CHECK in
+# ``db/migrations_telemetry/versions/008_chat_network.py`` (``_TOOLS``).
+# Keep the two in sync: an unlisted value used to reach asyncpg and raise
+# CheckViolation → HTTP 500, which a retrying daemon replays forever.
+TelemetryTool = Literal["claude", "codex", "grok", "cursor", "devin"]
+_KNOWN_TELEMETRY_TOOLS = frozenset(get_args(TelemetryTool))
+
+# Same contract, sibling axis. ``SessionEdgeUpload.rel`` is a free-form
+# client string and the column behind it carries
+# ``ck_telemetry_session_edges_rel`` (``_EDGE_RELS`` in the same
+# migration). Taken from :data:`neura.telemetry.chat_network.EdgeRel`
+# rather than re-typed, so the payload-derived edges and the
+# daemon-supplied ones can never disagree about what is storable — and
+# so widening the set is one edit, not three. Keep it in sync with the
+# CHECK: an unlisted value used to reach asyncpg and raise
+# CheckViolation → HTTP 500, which a retrying daemon replays forever.
+_KNOWN_TELEMETRY_EDGE_RELS = frozenset(get_args(EdgeRel))
 _MISSING_EXTERNAL_SESSION_ID_VALUES = {
     "",
     "none",
@@ -699,6 +839,28 @@ class TelemetryHealthResponse(BaseModel):
     derivation_gap_count: int
     last_fact_ingested_at: datetime | None
     caggs: dict[str, TelemetryCaggHealth]
+    # Vendor schema drift (trailing 24h). The count and the rate are
+    # plumbing aggregates of the same class as ``events_count`` —
+    # org-wide integers carrying NO user_id / session_id / cwd / repo /
+    # branch / payload text, safe for the shared token.
+    unknown_event_count_24h: int
+    unknown_event_rate_24h: float | None
+    # ``unknown_event_types_24h`` is NOT in that class and must not be
+    # treated as if it were. Its keys are ``"<provider>:<type>"`` where
+    # ``<type>`` is a string some *other* tenant's client chose and the
+    # server merely echoed back (``_neura_original_type``). A branch or
+    # project name smuggled into an event type would otherwise be
+    # readable org-wide by anyone holding any per-user token, since
+    # ``api_auth_dependency`` checks no role. So it is ``None`` for
+    # everyone except an org admin, resolved server-side by
+    # ``_is_org_admin`` (DB-backed role read, never a header). Payload
+    # KEY NAMES remain a structured-log field
+    # (``telemetry.ingest.unknown_shape``) and never an HTTP response
+    # field at all.
+    unknown_event_types_24h: dict[str, int] | None
+    # "ok" | "timed_out" — "timed_out" means the unindexed scan was cut
+    # off, NOT that drift is zero.
+    unknown_scan: str
 
 
 # ``REPO_KEY_NONE_SENTINEL`` (``"__none__"``) is re-exported from
@@ -831,75 +993,53 @@ def _user_id(request: Request) -> str:
 
 
 def _require_admin(request: Request) -> None:
-    user = getattr(request.state, "user", None)
-    role = user.get("role") if isinstance(user, dict) else getattr(user, "role", None)
-    if role != "admin":
-        raise HTTPException(403, "admin role required")
+    """Thin delegate to :func:`neura.server.authz.require_admin`.
+
+    The role it reads is the stored ``users.role``, never the unsigned
+    ``X-User-Role`` header (see that module's docstring). The only caller
+    runs :func:`_user_id` first, so the 401 branch is already covered.
+    """
+    require_admin(request)
 
 
 async def _is_org_admin(request: Request) -> bool:
-    """Resolve "is this caller an org admin?" from the database.
+    """Resolve "is this caller an org admin?" from the authenticated user.
 
-    Deliberately NOT :func:`_require_admin`. That helper reads
-    ``request.state.user.role``, and on the dashboard/proxy auth path
-    ``api_auth._populate_user_from_proxy`` overwrites the DB row's role
-    from the **unsigned** ``X-User-Role`` header — only ``X-User-Id``
-    carries an HMAC. Trusting ``request.state.user.role`` for a
-    cross-user data read would therefore let a caller grant themselves
-    admin by setting a header. So we re-read ``users.role`` from the
-    main app DB keyed by the *signed* user id.
+    Delegates to :func:`neura.server.authz.is_admin`, the single helper
+    every admin gate in the app shares, which reads ``role`` (and
+    ``is_active``) off ``request.state.user``.
 
-    That guarantee only holds because the row's role is never written
-    from the header either: ``_populate_user_from_proxy`` provisions a
-    first-login row with a hard-coded ``role="viewer"``. Before that
-    fix, a caller holding the shared ``API_AUTH_TOKEN`` could sign an
-    unseen user id and send ``X-User-Role: admin`` — request one
-    minted an admin row, request two read it straight back here. If
-    that INSERT ever starts trusting the header again, this function
-    stops being a defence.
+    **That value is the authority, and a DB re-read is not.** The user on
+    the request is populated only from the HMAC-signed ``X-User-Id``:
+    ``api_auth._populate_user_from_proxy`` never copies the unsigned
+    ``X-User-Role`` header onto it (it only logs a mismatch), never writes
+    a header-supplied role to ``users``, and pins the no-DB fallback user
+    to ``viewer``.
 
-    Fails closed: no ``user_repo`` on the app context, no row, an
-    inactive row, or a DB error all return False. A telemetry read
-    should degrade to 403, never to a 500 or to somebody else's rows.
+    This helper used to re-read ``users.role`` via ``user_repo.get_by_id``
+    keyed by the signed id, precisely *because* the header used to
+    overwrite the in-memory role. Once the header stopped being authority,
+    that re-read turned from a defence into a bypass. The email-match
+    branch of ``_populate_user_from_proxy`` adopts a ``users`` row chosen
+    by the **unsigned** ``X-User-Email`` whenever the signed id is absent
+    from ``users``, and
+    ``api_auth._drop_admin_on_unverified_email_link`` demotes such a row
+    to ``viewer`` *in memory*. Re-reading the stored role by id discards
+    that demotion, so a caller who signs an unused id and sends an admin's
+    address would get ``scope=org`` and cross-user reads back. Any lookup
+    keyed by something other than the already-verified
+    ``request.state.user`` reintroduces the same hole.
 
-    Memoised on ``request.state`` — the answer cannot change inside a
-    single request, and ``post_telemetry_agg_batch`` resolves the
-    scope once per sub-query (up to ``MAX_BATCH_QUERIES``), which
-    would otherwise be ten identical ``users`` lookups per POST on the
-    OLTP pool.
+    Fails closed: no user on the request (or an inactive one) returns
+    False. A telemetry read should degrade to 403, never to a 500 or to
+    somebody else's rows.
 
-    The memo only helps if something writes it before the sub-queries
-    run. ``post_telemetry_agg_batch`` dispatches them through
-    ``asyncio.gather``, so all ten coroutines reach the ``get_by_id``
-    await before any of them returns to fill the cache — a cold memo
-    every time. It therefore primes this function once, ahead of the
-    gather, and every slot then reads the cached answer.
+    No memo and no OLTP round-trip: the answer is a field read off an
+    object the auth dependency already resolved, so
+    ``post_telemetry_agg_batch``'s ten concurrent sub-queries cost
+    nothing extra.
     """
-    cached = getattr(request.state, "_telemetry_is_org_admin", None)
-    if cached is not None:
-        return cached
-
-    repo = getattr(_ctx(request), "user_repo", None)
-    if repo is None:
-        # Not cached: an unwired context is a property of the app, not
-        # of the request, and re-deriving it costs nothing.
-        return False
-    try:
-        row = await repo.get_by_id(_user_id(request))
-    except Exception as e:
-        log.warning(
-            "telemetry.scope.admin_lookup_failed",
-            exc_type=type(e).__name__,
-            exc_message=str(e),
-        )
-        # Deliberately not cached either — a transient pool blip on
-        # slot 0 of a batch should not pin every later slot to False.
-        return False
-    is_admin = (
-        row is not None and getattr(row, "is_active", True) is not False and row.role == "admin"
-    )
-    request.state._telemetry_is_org_admin = is_admin
-    return is_admin
+    return is_admin(getattr(request.state, "user", None))
 
 
 async def _resolve_read_scope(
@@ -985,6 +1125,7 @@ def _set_route_metrics_headers(
     body: (
         SessionListResponse
         | EventListResponse
+        | SessionBranchMapResponse
         | SessionMessageSearchResponse
         | SessionEventSearchResponse
     ),
@@ -1306,7 +1447,38 @@ def _summarize_event_payload(event_type: str, payload: dict[str, Any]) -> dict[s
     meta = _first_summary_string(payload, "type", "status", "event", "subtype")
     if meta:
         summary.setdefault("type", meta)
+
+    # Lineage identity, carried through summary mode on purpose: the
+    # reader's Gantt threads subagent nesting on parentUuid, and a
+    # summary payload that drops it silently flattens every row to
+    # depth 0. Two UUIDs is ~80 bytes/event, ~16 KB on a 200-event page
+    # — but only because MAX_SUMMARY_LINEAGE_CHARS makes that a bound
+    # rather than a hope about well-formed input.
+    for key in ("uuid", "parentUuid"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            summary[key] = value.strip()[:MAX_SUMMARY_LINEAGE_CHARS]
+
+    # Subagent membership, same deal. It is what tells the Gantt that a
+    # row is subagent work: nesting read off the parentUuid chain alone
+    # cannot, because Claude's main thread is one linear chain, so a
+    # Task spawn would indent every turn that follows it for the rest
+    # of the session instead of just its own subtree. Mirrors
+    # ``neura.telemetry.branching._flag``: JSONB projects booleans to
+    # text, so ``"true"`` counts and anything unrecognised is False.
+    sidechain = payload.get("isSidechain")
+    if sidechain is True or (isinstance(sidechain, str) and sidechain.strip().lower() == "true"):
+        summary["isSidechain"] = True
     return summary
+
+
+# Cap on the preserved ``_neura_original_type`` marker. The raw ``type``
+# is a free-form client string, and this marker is the one place it
+# becomes durable: it is stored in JSONB and it keys the
+# ``unknown_event_types_24h`` breakdown on ``/health``. No real vendor
+# event class is anywhere near this long, so clipping costs nothing and
+# keeps an unbounded client string out of the substrate.
+_MAX_ORIGINAL_TYPE_CHARS = 64
 
 
 def _normalize_upload_event(ev: EventUpload) -> EventUpload:
@@ -1317,14 +1489,199 @@ def _normalize_upload_event(ev: EventUpload) -> EventUpload:
     constraint and reject an otherwise valid batch, so unknown classes
     land as ``event_msg`` with the original class preserved for later
     extractor or backfill work.
+
+    The preserved original is clipped to ``_MAX_ORIGINAL_TYPE_CHARS``.
+    That is the bound on ``type`` — enforced by absorbing, not by
+    rejecting, so an over-long vendor type name cannot 422 the 999 valid
+    events sitting next to it.
     """
     if ev.type in _KNOWN_TELEMETRY_EVENT_TYPES:
         return ev
 
+    original_type = _clip(ev.type, _MAX_ORIGINAL_TYPE_CHARS)
     payload = dict(ev.payload)
-    payload.setdefault("type", ev.type)
-    payload["_neura_original_type"] = ev.type
+    payload.setdefault("type", original_type)
+    payload["_neura_original_type"] = original_type
     return ev.model_copy(update={"type": "event_msg", "payload": payload})
+
+
+# Cap on the key names carried in one drift log record. A pathological
+# payload with thousands of top-level keys must not turn a warning into
+# a log bomb; the hash still fingerprints the *full* key set, so two
+# shapes that differ past the cap remain distinguishable.
+_UNKNOWN_SHAPE_MAX_KEYS = 40
+# Cap on the *length* of each displayed key name, and on the displayed
+# ``provider`` / ``event_type``. Every one of these is a client-chosen
+# string, so without a cap a single event carrying one 500 kB key name
+# writes 500 kB into the structured-log pipeline. The full key set is
+# still fingerprinted by the hash, so a truncated display name costs
+# nothing in distinguishability.
+_UNKNOWN_SHAPE_MAX_KEY_CHARS = 64
+# Cap on how many distinct shapes actually get a log record. Grouping
+# bounds cardinality by *distinct* shapes, but ``type`` is client-chosen
+# and a batch may carry MAX_BATCH_SIZE distinct ones — which is a
+# thousand warning records from one request, and a way to drown the
+# genuine drift signal this exists to surface. Past the cap we emit one
+# summary record instead.
+_UNKNOWN_SHAPE_MAX_GROUPS = 20
+
+
+def _unknown_shape_key_hash(sorted_keys: list[str]) -> str:
+    """Stable 12-hex fingerprint of a payload's full top-level key set."""
+    joined = " ".join(sorted_keys)
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:12]
+
+
+def _clip(value: str, limit: int = _UNKNOWN_SHAPE_MAX_KEY_CHARS) -> str:
+    """Trim a client-supplied string down to a log-safe display length."""
+    return value if len(value) <= limit else value[:limit] + "…"
+
+
+def _log_unknown_shapes(events: list[EventUpload], *, user_id: str | None) -> None:
+    """Emit one drift warning per distinct ``(provider, type, key-set)``.
+
+    ``_normalize_upload_event`` absorbs an unrecognised ``type`` into a
+    generic ``event_msg`` so one vendor JSONL change cannot reject an
+    otherwise valid batch. That is the right ingest behaviour and it is
+    deliberately silent — which means without this, a Claude Code /
+    Codex / Grok schema change lands with no operator-visible signal at
+    all.
+
+    Grouping is per *shape*, not per event: a 500-event batch of one new
+    class produces one record carrying ``count=500``.
+
+    Grouping alone is not a bound, though. ``type`` and ``tool`` are
+    client-chosen, so a hostile (or merely broken) daemon can mint
+    ``MAX_BATCH_SIZE`` distinct shapes in one request. Two hard caps
+    make the log output per request O(1) regardless of input:
+
+    * at most ``_UNKNOWN_SHAPE_MAX_GROUPS`` shape records, ordered by
+      count descending so the loudest real drift is the part that
+      survives, plus one ``telemetry.ingest.unknown_shape_suppressed``
+      summary carrying the shapes and events that did not fit;
+    * every client-supplied string in the record —
+      ``provider``, ``event_type`` and each key name — clipped to
+      ``_UNKNOWN_SHAPE_MAX_KEY_CHARS``.
+
+    Key *names* only — no values. A payload value can hold prompt text,
+    paths or secrets; a key name is schema, which is exactly what an
+    operator needs to see to write the extractor.
+    """
+    groups: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for ev in events:
+        if ev.type in _KNOWN_TELEMETRY_EVENT_TYPES:
+            continue
+        payload = ev.payload if isinstance(ev.payload, dict) else {}
+        sorted_keys = sorted(str(k) for k in payload)
+        key_hash = _unknown_shape_key_hash(sorted_keys)
+        group_key = (ev.tool, ev.type, key_hash)
+        group = groups.get(group_key)
+        if group is None:
+            groups[group_key] = {
+                "top_level_keys": [_clip(k) for k in sorted_keys[:_UNKNOWN_SHAPE_MAX_KEYS]],
+                "count": 1,
+            }
+        else:
+            group["count"] += 1
+
+    ranked = sorted(groups.items(), key=lambda item: item[1]["count"], reverse=True)
+    for (provider, original_type, key_hash), group in ranked[:_UNKNOWN_SHAPE_MAX_GROUPS]:
+        log.warning(
+            "telemetry.ingest.unknown_shape",
+            provider=_clip(provider),
+            event_type=_clip(original_type),
+            top_level_keys=group["top_level_keys"],
+            top_level_keys_hash=key_hash,
+            count=group["count"],
+            user_id=user_id,
+        )
+
+    suppressed = ranked[_UNKNOWN_SHAPE_MAX_GROUPS:]
+    if suppressed:
+        log.warning(
+            "telemetry.ingest.unknown_shape_suppressed",
+            suppressed_shapes=len(suppressed),
+            suppressed_events=sum(group["count"] for _key, group in suppressed),
+            logged_shapes=_UNKNOWN_SHAPE_MAX_GROUPS,
+            user_id=user_id,
+        )
+
+
+# Keys a truncation marker must carry through: without them
+# ``neura.telemetry.branching`` (uuid/parentUuid/isSidechain) and the repo
+# derivation (cwd/gitBranch) stop working on the truncated event.
+_TRUNCATION_PRESERVED_KEYS = (
+    "type",
+    "_neura_original_type",
+    "cwd",
+    "gitBranch",
+    "uuid",
+    "parentUuid",
+    "isSidechain",
+)
+_TRUNCATION_PREVIEW_CHARS = 4096
+# A short scalar is cheap to copy; anything longer is exactly the bloat we
+# are trying to shed, so it does not survive into the marker.
+_TRUNCATION_PRESERVED_MAX_CHARS = 512
+
+
+def _bound_event_payload(ev: EventUpload, *, limit: int) -> tuple[EventUpload, int, str | None]:
+    """Replace an oversized payload with a truncation marker.
+
+    Returns ``(event, original_bytes, payload_json)``. ``original_bytes``
+    is 0 when the payload was under *limit* and the event is returned
+    unchanged. ``payload_json`` is the encoding of the *returned*
+    event's payload, threaded onto :class:`EventInput` so
+    ``_payload_for_jsonb`` in the repository can bind it straight to the
+    ``jsonb`` parameter instead of serializing the identical dict a
+    second time. Measuring and storing used to be two independent
+    ``json.dumps`` passes over the same data, which doubled JSON work on
+    the hottest ingest path — synchronously, on the event loop, with no
+    thread offload — for a batch that may carry tens of megabytes.
+
+    The encoder is :func:`_payload_for_jsonb` itself, not a bare
+    ``json.dumps``: it is what actually lands in the column (it strips
+    NULs and lone surrogates first), so measuring with it makes the
+    limit check agree with the stored size, and makes the reused string
+    byte-identical to what the repo would have produced.
+
+    Over-limit events are never rejected. One huge event must not make a
+    whole batch permanently un-acceptable, because the daemon re-reads it
+    from the same JSONL offset on every retry (docs/telemetry-analytics.md §7.2).
+
+    A payload the encoder refuses is treated as over-limit (with
+    ``original_bytes`` reported as ``-1``) rather than allowed to raise
+    mid-handler. Nothing arriving over HTTP reaches that branch — it
+    already survived a JSON decode, and ``json.dumps`` escapes lone
+    surrogates instead of raising — but a marker plus a log line beats a
+    500.
+    """
+    try:
+        encoded: str | None = _payload_for_jsonb(ev.payload)
+    except (TypeError, ValueError):
+        encoded = None
+    else:
+        if encoded is not None and len(encoded) <= limit:
+            return ev, 0, encoded
+
+    marker: dict[str, Any] = {}
+    for key in _TRUNCATION_PRESERVED_KEYS:
+        value = ev.payload.get(key)
+        if isinstance(value, bool) or (
+            isinstance(value, str) and len(value) <= _TRUNCATION_PRESERVED_MAX_CHARS
+        ):
+            marker[key] = value
+    marker["_neura_truncated"] = True
+    marker["_neura_original_bytes"] = len(encoded) if encoded is not None else -1
+    marker["_neura_truncated_at"] = limit
+    marker["_neura_truncated_preview"] = (
+        encoded[:_TRUNCATION_PREVIEW_CHARS] if encoded is not None else ""
+    )
+    return (
+        ev.model_copy(update={"payload": marker}),
+        marker["_neura_original_bytes"],
+        _payload_for_jsonb(marker),
+    )
 
 
 def _clean_external_session_id(value: Any) -> str | None:
@@ -1416,16 +1773,64 @@ async def upload_events(
     user_id = _user_id(request)
     sessions_repo = _sessions_repo(request)
     events_repo = _events_repo(request)
+    # Clipped and count-capped for the same reason as the drift record
+    # below: ``type`` is a client-chosen string with no model-layer
+    # bound, so a batch of 1000 distinct 500 kB types would otherwise
+    # land whole in one structured-log field. The count beside it stays
+    # exact.
     unknown_event_types = sorted(
-        {ev.type for ev in body.events if ev.type not in _KNOWN_TELEMETRY_EVENT_TYPES}
-    )
+        {_clip(ev.type) for ev in body.events if ev.type not in _KNOWN_TELEMETRY_EVENT_TYPES}
+    )[:_UNKNOWN_SHAPE_MAX_GROUPS]
     unknown_event_type_count = sum(
         1 for ev in body.events if ev.type not in _KNOWN_TELEMETRY_EVENT_TYPES
     )
-    canonicalized_events = [_canonicalize_upload_session_id(ev) for ev in body.events]
+    _log_unknown_shapes(body.events, user_id=user_id)
+
+    # Drop events with an unknown ``tool`` — per event, never per batch,
+    # and BEFORE anything that can raise a batch-level 4xx.
+    #
+    # Left to asyncpg an unknown tool trips ``ck_telemetry_sessions_tool``
+    # and surfaces as a 500, which a retrying daemon replays byte-for-byte
+    # forever. But a whole-batch 422 is not the fix either: when a daemon
+    # build starts emitting a runtime the server has not been widened for
+    # yet (CLAUDE.md names OpenCode and Pi as P2 runtimes), every mixed
+    # batch would take 999 perfectly valid claude/codex events down with
+    # it, and per §7.2 a conforming client does not replay a 4xx — so those
+    # siblings would be lost outright. Drop the offenders, ingest the rest,
+    # and report the count.
+    #
+    # Ordering is load-bearing and was a review finding: this filter used
+    # to run *after* ``_canonicalize_upload_session_id``, which raises 422
+    # for the whole batch when an event has neither a usable
+    # ``external_session_id`` nor a recoverable one in its payload. One
+    # ``tool="aider"`` event with a missing session id therefore 422'd the
+    # 999 valid events beside it — permanently, since the daemon does not
+    # replay a 4xx — even though the offender was going to be dropped
+    # anyway. Unsupported events must be counted out of the batch before
+    # any per-event step that can reject the batch.
+    rejected_tool_counts: dict[str, int] = {}
+    ingestable_events: list[EventUpload] = []
+    for ev in body.events:
+        if ev.tool in _KNOWN_TELEMETRY_TOOLS:
+            ingestable_events.append(ev)
+        else:
+            display = _clip(ev.tool)
+            rejected_tool_counts[display] = rejected_tool_counts.get(display, 0) + 1
+    rejected_event_count = sum(rejected_tool_counts.values())
+    if rejected_tool_counts:
+        log.warning(
+            "telemetry.ingest.unknown_tool",
+            user_id=user_id,
+            tools=sorted(rejected_tool_counts),
+            rejected=rejected_event_count,
+            ingested=len(ingestable_events),
+            allowed=sorted(_KNOWN_TELEMETRY_TOOLS),
+        )
+
+    canonicalized_events = [_canonicalize_upload_session_id(ev) for ev in ingestable_events]
     recovered_session_id_count = sum(
         1
-        for original, canonicalized in zip(body.events, canonicalized_events, strict=True)
+        for original, canonicalized in zip(ingestable_events, canonicalized_events, strict=True)
         if _clean_external_session_id(original.external_session_id) is None
         and canonicalized.external_session_id is not None
     )
@@ -1480,19 +1885,44 @@ async def upload_events(
         session_mapping[key] = session_row
 
     # 2. Build EventInput list with internal session_id stamped in.
+    #
+    #    Payload truncation happens HERE and nowhere earlier. Everything that
+    #    reads the *whole* payload has already run against the original:
+    #    ``_canonicalize_upload_session_id`` (needs all eleven session-id
+    #    candidate keys), ``_normalize_upload_event`` (stamps
+    #    ``_neura_original_type``) and ``session_identity_from_payloads``
+    #    above; ``edges_from_payload`` in step 4 below still iterates
+    #    ``normalized_events``, i.e. the untruncated payloads. Only storage
+    #    and fact derivation see the marker. Truncate any earlier and session
+    #    identity silently collapses.
+    payload_limit = get_settings().TELEMETRY_MAX_EVENT_PAYLOAD_BYTES
     event_inputs: list[EventInput] = []
+    truncated_event_count = 0
     for ev in normalized_events:
         external_session_id = ev.external_session_id
         if external_session_id is None:
             raise HTTPException(422, "external_session_id could not be resolved")
         session_row = session_mapping[(ev.tool, external_session_id)]
+        stored, original_bytes, payload_json = _bound_event_payload(ev, limit=payload_limit)
+        if original_bytes:
+            truncated_event_count += 1
+            log.warning(
+                "telemetry.ingest.payload_truncated",
+                user_id=user_id,
+                event_type=stored.type,
+                original_bytes=original_bytes,
+                limit=payload_limit,
+            )
         event_inputs.append(
             EventInput(
                 session_id=str(session_row["id"]),
-                type=ev.type,
-                payload=ev.payload,
-                occurred_at=ev.occurred_at,
-                idempotency_key=ev.idempotency_key,
+                type=stored.type,
+                payload=stored.payload,
+                occurred_at=stored.occurred_at,
+                idempotency_key=stored.idempotency_key,
+                # Already encoded during the size check above; handing it
+                # over saves the repository a second identical dumps.
+                payload_json=payload_json,
             )
         )
 
@@ -1523,6 +1953,29 @@ async def upload_events(
                 label=edge.get("label") or None,
                 occurred_at=ev.occurred_at,
             )
+    # Daemon-supplied sidecar edges.
+    #
+    # Two things have to happen before the cap, and both were review
+    # findings:
+    #
+    # a. ``SessionEdgeUpload.tool`` and ``.rel`` are free-form client
+    #    strings, and the columns behind them carry
+    #    ``ck_telemetry_session_edges_tool`` / ``..._rel``. Handed
+    #    straight to ``upsert_edge`` an unrecognised value is an
+    #    unhandled CheckViolation → HTTP 500 → a 5xx the daemon replays
+    #    forever, which permanently wedges that user's whole event queue
+    #    (§7.2). This is the same hazard ``EventUpload.tool`` validation
+    #    exists for, on the sibling axis. Same contract: drop and count,
+    #    never 4xx the batch and never let it reach asyncpg.
+    # b. The cap must be applied to the edges that are NOT yet stored.
+    #    The sidecar recomputes the full set on every upload and that set
+    #    only grows, so slicing the raw request re-sends the same leading
+    #    ``MAX_EDGES_PER_BATCH`` every time and edge 2001 is never
+    #    reached — permanent loss, not the transient "it reappears next
+    #    upload" the old comment claimed. Subtracting the already-stored
+    #    links makes each upload advance by up to the cap in *new* edges.
+    candidate_edges: list[tuple[tuple[str, str, str, str], SessionEdgeUpload]] = []
+    rejected_edge_counts: dict[str, int] = {}
     for edge in body.edges:
         matched = {
             edge.src_external_id,
@@ -1532,10 +1985,49 @@ async def upload_events(
             (t for (t, ext) in session_mapping if ext in matched),
             (normalized_events[0].tool if normalized_events else "codex"),
         )
+        if tool not in _KNOWN_TELEMETRY_TOOLS or edge.rel not in _KNOWN_TELEMETRY_EDGE_RELS:
+            display = f"{_clip(tool)}:{_clip(edge.rel)}"
+            rejected_edge_counts[display] = rejected_edge_counts.get(display, 0) + 1
+            continue
         edge_key = (tool, edge.src_external_id, edge.dst_external_id, edge.rel)
         if edge_key in seen_edges:
             continue
         seen_edges.add(edge_key)
+        candidate_edges.append((edge_key, edge))
+
+    rejected_edge_count = sum(rejected_edge_counts.values())
+    if rejected_edge_counts:
+        log.warning(
+            "telemetry.ingest.unknown_edge",
+            user_id=user_id,
+            edges=sorted(rejected_edge_counts)[:_UNKNOWN_SHAPE_MAX_GROUPS],
+            rejected=rejected_edge_count,
+            allowed_tools=sorted(_KNOWN_TELEMETRY_TOOLS),
+            allowed_rels=sorted(_KNOWN_TELEMETRY_EDGE_RELS),
+        )
+
+    already_stored = await sessions_repo.existing_edge_keys(
+        user_id=user_id,
+        src_external_ids=[key[1] for key, _ in candidate_edges],
+    )
+    pending_edges = [(key, edge) for key, edge in candidate_edges if key not in already_stored]
+
+    # Each edge costs one awaited round trip, so the cap is real work
+    # control. What is dropped here is genuinely transient: the sidecar
+    # re-sends it next upload and it will be at the front of the queue,
+    # because everything ahead of it is stored by then.
+    edges_dropped = max(0, len(pending_edges) - MAX_EDGES_PER_BATCH)
+    if edges_dropped:
+        log.warning(
+            "telemetry.ingest.edges_truncated",
+            user_id=user_id,
+            supplied=len(body.edges),
+            pending=len(pending_edges),
+            persisted=MAX_EDGES_PER_BATCH,
+            dropped=edges_dropped,
+        )
+    for edge_key, edge in pending_edges[:MAX_EDGES_PER_BATCH]:
+        tool = edge_key[0]
         await sessions_repo.upsert_edge(
             user_id=user_id,
             tool=tool,
@@ -1562,11 +2054,24 @@ async def upload_events(
         unknown_event_type_count=unknown_event_type_count,
         unknown_event_types=unknown_event_types,
         recovered_session_id_count=recovered_session_id_count,
+        truncated_event_count=truncated_event_count,
+        rejected_event_count=rejected_event_count,
+        edges_dropped=edges_dropped,
+        edges_rejected=rejected_edge_count,
+        # The cheap per-batch derivation signal. ``/health``'s
+        # ``derivation_gap_count`` is the authoritative one, but it is a
+        # 24h scan; this is the number an operator greps for right after
+        # a vendor JSONL change lands.
+        derivation_failures=result.derivation_failures,
     )
 
     return BatchUploadResponse(
         accepted=result.accepted,
         deduped=result.deduped,
+        truncated=truncated_event_count,
+        rejected=rejected_event_count,
+        edges_dropped=edges_dropped,
+        edges_rejected=rejected_edge_count,
         sessions={
             ext_id: str(session_row["id"])
             for (_tool, ext_id), session_row in session_mapping.items()
@@ -2050,6 +2555,8 @@ async def list_session_events(
     # must never 5xx the event list (ADR-0023 Decision 3 failure
     # contract), so this degrades to "unavailable" / all-active.
     branching = "unavailable"
+    branch_version = ""
+    branch_classified_at = 0.0
     branch_by_seq: dict[int, str] = {}
     fork_id_by_seq: dict[int, str] = {}
     forks: list[ForkSummary] = []
@@ -2057,12 +2564,16 @@ async def list_session_events(
         try:
             classification = await _cached_branch_classification(events_repo, session_id)
             branching = classification.status
+            branch_version = classification.version
+            branch_classified_at = classification.classified_at
             branch_by_seq = classification.branch_by_seq
             fork_id_by_seq = classification.fork_id_by_seq
             forks = [ForkSummary(**asdict(f)) for f in classification.forks]
         except Exception:
             log.warning("telemetry.branching.failed", session_id=session_id, exc_info=True)
             branching = "unavailable"
+            branch_version = ""
+            branch_classified_at = 0.0
             branch_by_seq = {}
             fork_id_by_seq = {}
             forks = []
@@ -2080,6 +2591,8 @@ async def list_session_events(
         next_after_seq=next_after_seq,
         forks=forks,
         branching=branching,
+        branch_version=branch_version,
+        branch_classified_at=branch_classified_at,
     )
     _set_route_metrics_headers(
         response,
@@ -2088,6 +2601,87 @@ async def list_session_events(
         row_count=len(page),
         projection_mode=f"events:{payload_mode}",
         cursor_present=next_after_seq is not None,
+    )
+    return body
+
+
+@telemetry_read_router.get(
+    "/sessions/{session_id}/branches",
+    response_model=SessionBranchMapResponse,
+    summary="Whole-session rewind classification (sparse abandoned-seq map).",
+    description=(
+        "The seq → classification map for the WHOLE session, not one "
+        "page. ``abandoned`` is sparse and seq ASC: every seq not "
+        "listed is active. The reader calls this when the "
+        "``branch_version`` on a fresh event page differs from the one "
+        "its retained pages were stamped with, and re-stamps those "
+        "pages in place instead of reloading the session. Self-scoped: "
+        "404 for a session the caller does not own, and there is no "
+        "parameter for reading another user's session."
+    ),
+)
+async def get_session_branches(
+    request: Request,
+    response: Response,
+    session_id: str,
+) -> SessionBranchMapResponse:
+    started_at = perf_counter()
+    user_id = _user_id(request)
+    sessions_repo = _sessions_repo(request)
+    events_repo = _events_repo(request)
+
+    # 404-if-not-owned, BEFORE the cache is consulted: ``_cached_branch_
+    # classification`` is keyed by session_id alone, so this check is
+    # the only thing standing between it and a cross-user read.
+    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
+    if not session_row:
+        raise HTTPException(404, "Session not found")
+
+    branching = "unavailable"
+    branch_version = ""
+    branch_classified_at = 0.0
+    forks: list[ForkSummary] = []
+    abandoned: list[AbandonedSeq] = []
+    truncated = False
+    # Claude-only and never-5xx, exactly as on the events route
+    # (ADR-0023 Decision 3 failure contract).
+    if session_row.get("tool") == "claude":
+        try:
+            classification = await _cached_branch_classification(events_repo, session_id)
+            branching = classification.status
+            branch_version = classification.version
+            branch_classified_at = classification.classified_at
+            forks = [ForkSummary(**asdict(f)) for f in classification.forks]
+            seqs = sorted(classification.branch_by_seq)
+            truncated = len(seqs) > _MAX_BRANCH_MAP_SEQS
+            abandoned = [
+                AbandonedSeq(seq=seq, fork_id=classification.fork_id_by_seq.get(seq))
+                for seq in seqs[:_MAX_BRANCH_MAP_SEQS]
+            ]
+        except Exception:
+            log.warning("telemetry.branching.failed", session_id=session_id, exc_info=True)
+            branching = "unavailable"
+            branch_version = ""
+            branch_classified_at = 0.0
+            forks = []
+            abandoned = []
+            truncated = False
+
+    body = SessionBranchMapResponse(
+        branching=branching,
+        branch_version=branch_version,
+        branch_classified_at=branch_classified_at,
+        forks=forks,
+        abandoned=abandoned,
+        truncated=truncated,
+    )
+    _set_route_metrics_headers(
+        response,
+        body,
+        started_at=started_at,
+        row_count=len(abandoned),
+        projection_mode="branches",
+        cursor_present=False,
     )
     return body
 
@@ -2185,9 +2779,10 @@ async def search_session_events(
 # ``_resolve_read_scope``. Omitting ``scope`` keeps the historical
 # behaviour — rows scoped to the authenticated user. Reading anybody
 # else's rows (``scope=user`` with a different ``user_id``) or
-# everybody's (``scope=org``) requires an org-admin role read from
-# ``users.role`` server-side via ``_is_org_admin``; the unsigned
-# ``X-User-Role`` header is not trusted. A cross-user request without
+# everybody's (``scope=org``) requires an org-admin role, taken via
+# ``_is_org_admin`` from the authenticated ``request.state.user`` —
+# whose role comes from ``users.role`` and never from the unsigned
+# ``X-User-Role`` header. A cross-user request without
 # the role is a 403, never a silent downgrade to the caller's own rows
 # wearing the other user's label.
 #
@@ -2565,9 +3160,10 @@ async def agg_failures(
 #   ``scope`` (self / user / org, default ``self``) + ``user_id`` pair
 #   and route it through ``_resolve_read_scope``. Default behaviour is
 #   unchanged: the authenticated user's rows. Reading another user's
-#   rows or the whole org needs an org-admin role resolved from
-#   ``users.role`` server-side (``_is_org_admin``), not from the
-#   unsigned ``X-User-Role`` header. Without it: 403, never a silent
+#   rows or the whole org needs an org-admin role, taken by
+#   ``_is_org_admin`` from the authenticated user's stored
+#   ``users.role``, not from the unsigned ``X-User-Role`` header.
+#   Without it: 403, never a silent
 #   fall back to the caller's own rows under someone else's label.
 # * ``/transitions`` stays session-scoped rather than user-scoped: the
 #   ownership check (does the authenticated user own the session?) is
@@ -2804,10 +3400,10 @@ async def aggregate_transitions(
 # a flat-zero ghost line off the 403.
 #
 # User-scoped (unlike ``/health`` below), so it needs a per-user
-# identity — but it touches no telemetry data, only ``users.role``.
-# It deliberately does not call ``_agg_repo``: the answer is the same
-# whether or not ``TELEMETRY_DATABASE_URL`` is wired, and a 503 here
-# would make the UI fall back to guessing again.
+# identity — but it touches no telemetry data, only the authenticated
+# user's role. It deliberately does not call ``_agg_repo``: the answer
+# is the same whether or not ``TELEMETRY_DATABASE_URL`` is wired, and a
+# 503 here would make the UI fall back to guessing again.
 
 
 @telemetry_read_router.get(
@@ -2818,11 +3414,13 @@ async def aggregate_transitions(
 async def get_telemetry_capabilities(request: Request) -> TelemetryCapabilities:
     """Report the caller's telemetry read capabilities.
 
-    ``is_admin`` comes from the same server-side ``users.role`` lookup
-    that gates every cross-user read (:func:`_is_org_admin`), so a
-    spoofed ``X-User-Role`` proxy header cannot flip it. Fails closed
-    the same way: an unwired ``user_repo`` or a DB error answers
-    ``is_admin=false`` rather than 500ing.
+    ``is_admin`` comes from the same gate that decides every cross-user
+    read (:func:`_is_org_admin`) — the stored ``users.role`` carried on
+    the authenticated ``request.state.user`` — so a spoofed
+    ``X-User-Role`` proxy header cannot flip it, and neither can an
+    ``X-User-Email`` that adopts an admin row under an unsigned id.
+    Fails closed the same way ``_resolve_read_scope`` does, so this
+    endpoint and the 403 it predicts can never disagree.
     """
     user_id = _user_id(request)
     admin = await _is_org_admin(request)
@@ -2836,10 +3434,18 @@ async def get_telemetry_capabilities(request: Request) -> TelemetryCapabilities:
 # Not user-scoped. Returns row counts, derivation lag, derivation gap,
 # and per-CAGG lag in one round trip. Auth model is the shared
 # ``API_AUTH_TOKEN`` (the router's ``api_auth_dependency`` already
-# accepts that path); no per-user identity is required because the
-# response carries no user-scoped data — only aggregate plumbing
-# metrics. This makes the endpoint reachable from an external uptime
-# monitor authenticated with the shared token alone.
+# accepts that path); no per-user identity is required because every
+# field in the base response is an aggregate plumbing metric — integers
+# and timestamps, no user-scoped data. This makes the endpoint reachable
+# from an external uptime monitor authenticated with the shared token
+# alone.
+#
+# One field is the exception and is gated accordingly:
+# ``unknown_event_types_24h`` echoes client-chosen ``type`` strings from
+# across the org, so it is populated only when ``_is_org_admin`` says
+# yes and is ``None`` for the shared token and for every non-admin
+# per-user token. That is the whole of the cross-user read surface here;
+# everything else stays identity-free by construction.
 
 
 @telemetry_read_router.get(
@@ -2878,6 +3484,26 @@ async def get_telemetry_health(request: Request) -> TelemetryHealthResponse:
        ``lag_minutes`` in the *days* on a CAGG with no recent events is
        expected (no rows, no buckets) and is not by itself an alert.
 
+    3. *Are the vendors drifting?* ``unknown_event_rate_24h`` is the
+       share of the trailing 24h of raw events whose ``type`` the
+       ingest route did not recognise and rewrote to ``event_msg``.
+       A rising rate means Claude Code / Codex / Grok changed their
+       JSONL. ``unknown_event_types_24h`` names which
+       ``provider:type`` pairs — **org admins only**; every other
+       caller gets ``None`` there, because those keys echo strings
+       other tenants' clients chose (see the field comment on
+       :class:`TelemetryHealthResponse`). The payload *shape* behind
+       each pair is in the ``telemetry.ingest.unknown_shape``
+       structured log, not here. ``unknown_scan == "timed_out"`` means
+       the drift scan was cut off — read it as "unknown", never as
+       "drift is zero".
+
+       The window is ``ingested_at`` (server clock), not
+       ``occurred_at`` (client-supplied and unvalidated): a laptop
+       replaying three-day-old JSONL is drift that arrived *today*,
+       and a client with a skewed clock must not be able to move the
+       denominator.
+
     The ``derivation_gap_count`` is the trailing-24h count of raw
     events that don't yet have a paired fact row. A non-zero value is
     the cue to run ``scripts/backfill_fact_events.py`` (per ADR-0023
@@ -2888,7 +3514,22 @@ async def get_telemetry_health(request: Request) -> TelemetryHealthResponse:
     unset), mirroring the contract on every other ``/agg/*`` route.
     """
     repo = _agg_repo(request)
-    snapshot = await repo.get_substrate_health()
+    # Server-side role check, default-deny. ``_is_org_admin`` re-reads
+    # ``users.role`` from the main app DB keyed by the *signed* user id,
+    # so a caller cannot promote themselves with an ``X-User-Role``
+    # header; it fails closed to False on any error. Non-admins keep the
+    # integer aggregates and lose only the cross-tenant string keys.
+    #
+    # Resolved BEFORE the snapshot, not after, so the gate skips the
+    # *work* and not just the field. The breakdown query detoasts every
+    # JSONB payload in the 24h window to read
+    # ``payload->>'_neura_original_type'``; the documented external
+    # uptime monitor holds the shared ``API_AUTH_TOKEN``, is never an
+    # org admin, and would otherwise pay for that scan on every poll for
+    # a value it is never shown.
+    is_org_admin = await _is_org_admin(request)
+    snapshot = await repo.get_substrate_health(include_type_breakdown=is_org_admin)
+    unknown_types = snapshot["unknown_event_types_24h"] if is_org_admin else None
     return TelemetryHealthResponse(
         events_count=snapshot["events_count"],
         fact_events_count=snapshot["fact_events_count"],
@@ -2905,6 +3546,10 @@ async def get_telemetry_health(request: Request) -> TelemetryHealthResponse:
             )
             for name, payload in snapshot["caggs"].items()
         },
+        unknown_event_count_24h=snapshot["unknown_event_count_24h"],
+        unknown_event_rate_24h=snapshot["unknown_event_rate_24h"],
+        unknown_event_types_24h=unknown_types,
+        unknown_scan=snapshot["unknown_scan"],
     )
 
 
@@ -3291,14 +3936,11 @@ async def post_telemetry_agg_batch(
     # fail fast when the substrate is unwired.
     _agg_repo(request)
 
-    # Prime the org-admin memo before the gather. Every sub-query that
-    # carries a ``scope`` resolves it through ``_is_org_admin``, and
-    # under ``asyncio.gather`` they all reach the ``users`` lookup
-    # before any of them writes the cache — so without this line a
-    # 10-slot batch issues 10 identical OLTP round-trips per POST.
-    # It cannot raise: ``_is_org_admin`` fails closed on every error
-    # path, and ``_user_id`` has already been resolved above.
-    await _is_org_admin(request)
+    # Every sub-query that carries a ``scope`` resolves it through
+    # ``_is_org_admin``, which reads the role off the already-resolved
+    # ``request.state.user``. No lookup, no memo to prime — the ten
+    # concurrent slots below share one field read each, on exactly the
+    # same authority the single-query GET routes use.
 
     results = await asyncio.gather(
         *(_dispatch_one(request, q) for q in body.queries),

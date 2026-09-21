@@ -3,6 +3,16 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { DatabaseViewTable } from "./DatabaseViewTable";
+
+// React 19 only flushes updates synchronously inside `act()` when this flag is
+// set. `vitest.config.ts` declares no `setupFiles`, so without it every `act()`
+// call below is a no-op wrapper: state set inside it (e.g. the Base UI
+// `Menu` open flag) never commits and the menu content is never
+// portalled into `document.body`. Scoped to this file on purpose — flipping it
+// globally would turn silent act warnings into failures across the rest of the
+// suite.
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
 import type {
   DatabaseFieldDefinition,
   DatabaseRow,
@@ -191,7 +201,7 @@ function changeInput(label: string, value: string): void {
   });
 }
 
-/** Opens the active-tab `⋯` dropdown (radix opens on pointerdown). */
+/** Opens the active-tab `⋯` dropdown (Base UI opens on pointerdown). */
 function openViewMenu(): void {
   const trigger = document.body.querySelector(
     '[data-testid="database-view-menu-trigger"]',
@@ -204,7 +214,7 @@ function openViewMenu(): void {
   });
 }
 
-/** Selects a radix menu item by test id (radix items fire on pointerup). */
+/** Selects a Base UI menu item by test id (`Menu.Item` selects on click). */
 function selectMenuItem(testId: string): void {
   const item = document.body.querySelector(`[data-testid="${testId}"]`) as HTMLElement | null;
   if (!item) throw new Error(`menu item not found: ${testId}`);
@@ -1015,7 +1025,7 @@ function drawer(): HTMLElement | null {
 }
 
 describe("RowEvidence drawer surface", () => {
-  it("renders browser-run video, screenshot gallery, and a formatted error (not raw JSON)", async () => {
+  it("renders browser-run recording/screenshot paths and a formatted error (not raw JSON)", async () => {
     await mount(
       <DatabaseViewTable
         resourceFamilies={["browser_run"]}
@@ -1047,15 +1057,21 @@ describe("RowEvidence drawer surface", () => {
     const panel = drawer();
     expect(panel).not.toBeNull();
 
-    // A real <video controls> element with the proxied recording URL.
-    const video = panel!.querySelector("video");
-    expect(video).not.toBeNull();
-    expect(video!.getAttribute("src")).toContain("/runs/br1/video");
+    // Inline media delivery was retired in 07dc0fd8 ("chore(029): PR2
+    // product-delete coding harness + browser tests"): the drawer no longer
+    // embeds <video>/<img>, it surfaces the on-disk paths as text. Assert the
+    // recording path is still reachable from the drawer.
+    expect(panel!.querySelector("video")).toBeNull();
+    expect(panel!.textContent).toContain("Recording");
+    expect(panel!.textContent).toContain("runs/br1/video.webm");
 
-    // A screenshot gallery: one <img> per screenshot, each with the outline.
-    const shots = panel!.querySelectorAll("img");
-    expect(shots.length).toBe(2);
-    expect(shots[0].className).toContain("feel-image-outline");
+    // The screenshot gallery is now a counted list of paths — one entry per
+    // screenshot, still proving every screenshot reaches the surface.
+    expect(panel!.textContent).toContain("2 screenshot path(s) recorded");
+    const shotPaths = Array.from(panel!.querySelectorAll("li.font-mono")).map(
+      (node) => node.textContent,
+    );
+    expect(shotPaths).toEqual(["a.png", "b.png"]);
 
     // The report renders as readable text, the error in a formatted block.
     expect(panel!.textContent).toContain("Open login");

@@ -18,10 +18,16 @@ always called together from :mod:`neura.server.api_telemetry`):
   replays from byte-0 don't create duplicates. List view paginated by
   ``(last_event_at, id)`` cursor for stable order.
 * :class:`TelemetryEventRepository` — batch insert with
-  ``ON CONFLICT (idempotency_key) DO NOTHING``. ``seq`` is monotonically
-  assigned inside one transaction per session, holding a session row
-  lock so concurrent batch uploads for the same session can't collide
-  on ``seq``. Returns ``{accepted, deduped}`` per batch.
+  ``ON CONFLICT DO NOTHING`` (no column target, so one clause absorbs
+  both the ``(session_id, idempotency_key)`` and ``(session_id, seq)``
+  unique constraints — ``docs/telemetry-analytics.md`` §5 scar #3).
+  Dedupe is scoped to the session and therefore to the session's owning
+  user: the daemon's key carries no user id, so a *global* key let one
+  user's replay silently suppress another's events (migration 014).
+  ``seq`` is monotonically assigned inside one transaction per session,
+  holding a session row lock so concurrent batch uploads for the same
+  session can't collide on ``seq``. Returns ``{accepted, deduped}`` per
+  batch.
 """
 
 from __future__ import annotations
@@ -810,6 +816,39 @@ class TelemetrySessionRepository(BaseRepository):
         )
         return dict(rows[0]) if rows else {}
 
+    async def existing_edge_keys(
+        self,
+        *,
+        user_id: str,
+        src_external_ids: list[str],
+    ) -> set[tuple[str, str, str, str]]:
+        """Which ``(tool, src, dst, rel)`` links this user already has.
+
+        Exists so the ingest route can spend its per-batch edge budget on
+        edges it has not stored yet. The daemon's sqlite sidecar
+        recomputes the *whole* edge set on every upload and that set only
+        grows (``docs/telemetry-ingest.md``), so a cap applied to the raw
+        request slice always re-upserts the same leading N edges and
+        never reaches N+1 — a user past the cap would never get their
+        newest links persisted at all. Subtracting what is already stored
+        makes every upload advance by up to ``MAX_EDGES_PER_BATCH``
+        *new* edges, so the set converges.
+
+        Scoped by ``src_external_id`` rather than fetching the user's
+        whole edge table: ``ix_telemetry_session_edges_src`` leads with
+        ``user_id``, and the candidate srcs are bounded by the request
+        body, which :class:`RequestBodyLimitMiddleware` already caps.
+        """
+        if not src_external_ids:
+            return set()
+        rows = await self._execute(
+            "SELECT tool, src_external_id, dst_external_id, rel "
+            "FROM telemetry_session_edges "
+            "WHERE user_id = %s AND src_external_id = ANY(%s)",
+            (user_id, sorted(set(src_external_ids))),
+        )
+        return {(r["tool"], r["src_external_id"], r["dst_external_id"], r["rel"]) for r in rows}
+
     async def get(self, session_id: str) -> dict | None:
         rows = await self._execute(
             "SELECT s.*, d.hostname AS hostname "
@@ -1373,6 +1412,15 @@ class EventInput:
     payload: dict[str, Any]
     occurred_at: datetime
     idempotency_key: str
+    # Pre-encoded ``_payload_for_jsonb(payload)``, when the caller
+    # already paid for it. ``api_telemetry._bound_event_payload``
+    # serializes every payload to measure it against the per-event byte
+    # cap; without this, the INSERT below would serialize the identical
+    # dict a second time — doubling JSON work on the hottest path,
+    # synchronously on the event loop, for a batch that may carry tens
+    # of megabytes. ``None`` means "encode it yourself", which is what
+    # the tests (the only other constructor today) rely on.
+    payload_json: str | None = None
 
 
 @dataclass
@@ -1381,6 +1429,14 @@ class BatchResult:
 
     accepted: int
     deduped: int
+    # Events whose raw row landed but whose ``derive()`` call raised,
+    # so no fact row was written. Defaulted to 0: every existing
+    # constructor (the ingest route, the API tests) passes only
+    # ``accepted`` / ``deduped``. The durable, queryable record of
+    # *which* rows still need re-deriving is
+    # ``GET /api/telemetry/health``'s ``derivation_gap_count``; this
+    # counter is the per-batch signal for logs and callers.
+    derivation_failures: int = 0
 
 
 class TelemetryEventRepository(BaseRepository):
@@ -1451,7 +1507,7 @@ class TelemetryEventRepository(BaseRepository):
             await self._execute("TRUNCATE telemetry_session_repos CASCADE")
 
     async def insert_batch(self, events: list[EventInput]) -> BatchResult:
-        """Insert a batch and return ``BatchResult(accepted, deduped)``.
+        """Insert a batch and return ``BatchResult``.
 
         Events are grouped by ``session_id`` and inserted under a
         per-session ``SELECT ... FOR UPDATE`` lock so concurrent batch
@@ -1462,14 +1518,30 @@ class TelemetryEventRepository(BaseRepository):
         Within a session group:
 
         1. Pre-fetch existing ``idempotency_key`` values for the batch's
-           keys (one query) — these are duped, subtracted from the work.
+           keys **within this session** (one query) — these are duped,
+           subtracted from the work. The scope matters: the daemon's key
+           is a hash over ``(external_session_id, type, occurred_at,
+           intrinsic_id)`` and carries no user id, so an unscoped
+           prefetch would let one user's replay suppress another user's
+           events whenever both laptops saw the same
+           ``external_session_id``. ``telemetry_sessions`` is unique on
+           ``(user_id, tool, external_session_id)``, so scoping to the
+           session scopes to the owning user (migration 014).
         2. Acquire the session row lock.
         3. ``SELECT COALESCE(MAX(seq) + 1, 0)`` to get the next seq.
         4. Single multi-VALUES ``INSERT`` with computed monotonic seqs.
 
-        ``ON CONFLICT (idempotency_key) DO NOTHING`` is the backstop —
-        if a concurrent batch slipped in a duplicate between step 1 and
-        step 4, the INSERT silently drops it and we recount.
+        ``ON CONFLICT DO NOTHING`` — with no column target, so it
+        absorbs the ``(session_id, idempotency_key)`` *and*
+        ``(session_id, seq)`` constraints alike — is the backstop: if a
+        concurrent batch slipped in a duplicate between step 1 and step
+        4, the INSERT silently drops it and we recount.
+
+        ``BatchResult.derivation_failures`` sums the per-session counts
+        of accepted rows whose fact projection raised — see
+        :meth:`_derive_and_insert_fact_events`. It is advisory: the raw
+        rows always land, and the authoritative backlog lives in
+        ``GET /api/telemetry/health``'s ``derivation_gap_count``.
         """
         if not events:
             return BatchResult(accepted=0, deduped=0)
@@ -1481,18 +1553,31 @@ class TelemetryEventRepository(BaseRepository):
 
         total_accepted = 0
         total_deduped = 0
+        total_derivation_failures = 0
         for session_id, group in by_session.items():
-            accepted, deduped = await self._insert_session_batch(session_id, group)
+            accepted, deduped, derivation_failures = await self._insert_session_batch(
+                session_id, group
+            )
             total_accepted += accepted
             total_deduped += deduped
-        return BatchResult(accepted=total_accepted, deduped=total_deduped)
+            total_derivation_failures += derivation_failures
+        return BatchResult(
+            accepted=total_accepted,
+            deduped=total_deduped,
+            derivation_failures=total_derivation_failures,
+        )
 
     async def _insert_session_batch(
         self,
         session_id: str,
         events: list[EventInput],
-    ) -> tuple[int, int]:
-        """Insert one session's worth of events, returning (accepted, deduped).
+    ) -> tuple[int, int, int]:
+        """Insert one session's worth of events.
+
+        Returns ``(accepted, deduped, derivation_failures)`` — the
+        third element is the number of accepted rows whose
+        :func:`derive` call raised, surfaced to the caller as
+        :attr:`BatchResult.derivation_failures`.
 
         Phase 2 (NEURA-647): after the raw INSERT, each newly-accepted
         row is derived into a :class:`FactEvent` and bulk-inserted into
@@ -1502,6 +1587,11 @@ class TelemetryEventRepository(BaseRepository):
         ``source_event_id`` can be populated correctly. Derivation
         failures are caught and logged; the raw insert always lands
         regardless (ADR-0023 Decision 3).
+
+        Dedupe is scoped to ``session_id``, and therefore to the
+        session's owning user — see :meth:`insert_batch` and migration
+        014. Two users replaying the same ``external_session_id`` get
+        two distinct sessions and both keep all of their events.
         """
         keys = [ev.idempotency_key for ev in events]
 
@@ -1522,7 +1612,7 @@ class TelemetryEventRepository(BaseRepository):
                 # Session was deleted between upsert and event-insert.
                 # Treat the whole batch as deduped — the caller can decide
                 # whether to retry-with-upsert or surface a 404.
-                return (0, len(events))
+                return (0, len(events), 0)
             session_user_id = locked["user_id"]
             session_provider = locked["tool"]
             session_repo = locked.get("repo_name")
@@ -1532,9 +1622,14 @@ class TelemetryEventRepository(BaseRepository):
 
             # 2. Pre-fetch existing idempotency_keys so we know which
             #    events are new before we burn seq numbers on them.
+            #    Scoped to this session (migration 014): the daemon's
+            #    key has no user id in it, so an unscoped lookup would
+            #    drop user B's events as "already seen" whenever two
+            #    laptops shared an external_session_id.
             await cur.execute(
-                f"SELECT idempotency_key FROM {self.TABLE} WHERE idempotency_key = ANY(%s)",
-                (keys,),
+                f"SELECT idempotency_key FROM {self.TABLE} "
+                "WHERE session_id = %s AND idempotency_key = ANY(%s)",
+                (session_id, keys),
             )
             existing_rows = await cur.fetchall()
             existing_keys = {r["idempotency_key"] for r in existing_rows}
@@ -1548,7 +1643,7 @@ class TelemetryEventRepository(BaseRepository):
                 new_events.append(ev)
             deduped = len(events) - len(new_events)
             if not new_events:
-                return (0, deduped)
+                return (0, deduped, 0)
 
             # 3. Next monotonic seq for this session.
             await cur.execute(
@@ -1572,7 +1667,14 @@ class TelemetryEventRepository(BaseRepository):
                         next_seq + offset,
                         ev.idempotency_key,
                         ev.type,
-                        _payload_for_jsonb(ev.payload),
+                        # Reuse the caller's encoding when it has one —
+                        # ``_bound_event_payload`` produced it with this
+                        # very function, so the bytes are identical.
+                        (
+                            ev.payload_json
+                            if ev.payload_json is not None
+                            else _payload_for_jsonb(ev.payload)
+                        ),
                         ev.occurred_at,
                     ]
                 )
@@ -1580,7 +1682,12 @@ class TelemetryEventRepository(BaseRepository):
                 f"INSERT INTO {self.TABLE} "
                 "(session_id, seq, idempotency_key, type, payload, occurred_at) "
                 f"VALUES {', '.join(placeholders)} "
-                "ON CONFLICT (idempotency_key) DO NOTHING "
+                # No column target: one clause absorbs both the
+                # (session_id, idempotency_key) and (session_id, seq)
+                # constraints. Targeting a single one would 500 the
+                # batch on the other — docs/telemetry-analytics.md §5
+                # scar #3.
+                "ON CONFLICT DO NOTHING "
                 "RETURNING id, idempotency_key",
                 tuple(args),
             )
@@ -1656,10 +1763,11 @@ class TelemetryEventRepository(BaseRepository):
             # backfill script.
             # ------------------------------------------------------------
             derived_facts: list[FactEvent] = []
+            derivation_failures = 0
             if inserted_rows:
                 key_to_event_id = {row["idempotency_key"]: row["id"] for row in inserted_rows}
                 accepted_events = [ev for ev in new_events if ev.idempotency_key in key_to_event_id]
-                derived_facts = await self._derive_and_insert_fact_events(
+                derived_facts, derivation_failures = await self._derive_and_insert_fact_events(
                     cur,
                     session_id=session_id,
                     user_id=session_user_id,
@@ -1703,7 +1811,7 @@ class TelemetryEventRepository(BaseRepository):
                     derived_facts=derived_facts,
                 )
 
-            return (accepted_now, deduped + race_deduped)
+            return (accepted_now, deduped + race_deduped, derivation_failures)
 
     @staticmethod
     def _first_cwd_and_branch(events: list[EventInput]) -> tuple[str | None, str | None]:
@@ -1754,7 +1862,7 @@ class TelemetryEventRepository(BaseRepository):
         branch: str | None,
         accepted_events: list[EventInput],
         key_to_event_id: dict[str, str],
-    ) -> list[FactEvent]:
+    ) -> tuple[list[FactEvent], int]:
         """Project + bulk-insert ``FactEvent`` rows for an accepted batch.
 
         Called by :meth:`_insert_session_batch` after the raw events
@@ -1776,14 +1884,29 @@ class TelemetryEventRepository(BaseRepository):
         a retried-and-then-succeeded raw insert never duplicates a
         fact row even if the backfill script ran in between.
 
-        Returns the list of successfully-derived facts so the Phase 3
-        shape rollup (the caller's
-        :meth:`_update_session_shape`) can consume them without a
-        second derivation pass. Returns an empty list on a taxonomy
-        load failure (the bulk insert is skipped too).
+        Returns ``(facts, derivation_failures)``. ``facts`` is the list
+        of successfully-derived facts so the Phase 3 shape rollup (the
+        caller's :meth:`_update_session_shape`) can consume them
+        without a second derivation pass; ``derivation_failures`` is
+        the count of events in ``accepted_events`` whose
+        :func:`derive` call raised (case 1 above), which the caller
+        threads out as :attr:`BatchResult.derivation_failures`. Both
+        are ``([], 0)`` on a taxonomy load failure (the bulk insert is
+        skipped too) — nothing was attempted, so nothing failed
+        per-event.
+
+        Re-deriving a gap needs no new table. The raw rows always
+        land, and ``GET /api/telemetry/health``'s
+        ``derivation_gap_count`` (raw rows in the trailing 24h with no
+        paired ``telemetry_fact_events`` row — see
+        :meth:`TelemetryAggregateRepository.get_substrate_health`) is
+        already the durable, queryable record of which rows are
+        missing a fact. ``scripts/backfill_fact_events.py`` closes the
+        gap. This counter is the cheap per-batch signal; the /health
+        query is the source of truth.
         """
         if not accepted_events:
-            return []
+            return ([], 0)
 
         # Build the taxonomy lookup once per call. The cache means the
         # first call per process pays one round-trip; every subsequent
@@ -1798,11 +1921,12 @@ class TelemetryEventRepository(BaseRepository):
                 session_id=session_id,
                 exc_info=True,
             )
-            return []
+            return ([], 0)
         else:
             await cur.execute("RELEASE SAVEPOINT telemetry_taxonomy_load")
 
         facts: list[FactEvent] = []
+        derivation_failures = 0
         for ev in accepted_events:
             event_id = key_to_event_id.get(ev.idempotency_key)
             if event_id is None:
@@ -1823,29 +1947,39 @@ class TelemetryEventRepository(BaseRepository):
                     payload=ev.payload,
                     taxonomy=taxonomy,
                 )
-            except Exception:
+            except Exception as exc:
+                # The raw row is already in; only the fact projection
+                # is lost. ``error`` + ``provider`` make the log line
+                # triageable without pulling the traceback — which
+                # payload shape, from which tool, broke which
+                # extractor.
+                derivation_failures += 1
                 logger.warning(
                     "telemetry.fact.derivation_failed",
                     session_id=session_id,
                     event_id=event_id,
                     event_type=ev.type,
+                    provider=provider,
+                    error=type(exc).__name__,
                     exc_info=True,
                 )
                 continue
             facts.append(fact)
 
         if not facts:
-            return []
+            return ([], derivation_failures)
 
         await cur.execute("SAVEPOINT telemetry_fact_insert")
         try:
             await self._insert_fact_events(cur, facts)
-        except Exception:
+        except Exception as exc:
             await cur.execute("ROLLBACK TO SAVEPOINT telemetry_fact_insert")
             logger.warning(
                 "telemetry.fact.insert_failed",
                 session_id=session_id,
                 count=len(facts),
+                provider=provider,
+                error=type(exc).__name__,
                 exc_info=True,
             )
             # Return the facts anyway so the shape rollup can still
@@ -1854,7 +1988,7 @@ class TelemetryEventRepository(BaseRepository):
             # is the live read path the UI hits.
         else:
             await cur.execute("RELEASE SAVEPOINT telemetry_fact_insert")
-        return facts
+        return (facts, derivation_failures)
 
     async def _insert_knowledge_touches(
         self,

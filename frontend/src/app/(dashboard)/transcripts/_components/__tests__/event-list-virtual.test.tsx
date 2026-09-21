@@ -12,23 +12,61 @@ import React, { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, type Root } from "react-dom/client";
 
-import { EventListVirtual, scrollElementTo, streamItemKey } from "../event-list-virtual";
-import type { StreamItem } from "../event-stream";
+import {
+  EVENT_ROW_ESTIMATE,
+  EventListVirtual,
+  GROUP_HEADER_ESTIMATE,
+  estimateStreamItemSize,
+  scrollElementTo,
+  streamItemKey,
+} from "../event-list-virtual";
+import type { TelemetryEvent } from "@/lib/api/telemetry";
+import type { VirtualStreamItem } from "../event-stream";
 
-function eventItem(seq: number): StreamItem {
+function telemetryEvent(seq: number): TelemetryEvent {
   return {
-    kind: "event",
-    event: {
-      id: `event-${seq}`,
-      session_id: "session-1",
-      seq,
-      type: "user_message",
-      payload: { _summary: true, text: `Prompt ${seq}.` },
-      payload_mode: "summary",
-      occurred_at: "2026-06-02T12:00:00Z",
-      ingested_at: "2026-06-02T12:00:01Z",
-    },
-  } as StreamItem;
+    id: `event-${seq}`,
+    session_id: "session-1",
+    seq,
+    type: "user_message",
+    payload: { _summary: true, text: `Prompt ${seq}.` },
+    payload_mode: "summary",
+    occurred_at: "2026-06-02T12:00:00Z",
+    ingested_at: "2026-06-02T12:00:01Z",
+  } as TelemetryEvent;
+}
+
+function eventItem(seq: number): VirtualStreamItem {
+  return { kind: "event", event: telemetryEvent(seq) };
+}
+
+function headerItem(
+  id: string,
+  groupKind: "group" | "fork",
+  seqs: number[],
+  expanded = false,
+): VirtualStreamItem {
+  return {
+    kind: "group-header",
+    id,
+    groupKind,
+    events: seqs.map(telemetryEvent),
+    counts: { user_message: seqs.length },
+    expanded,
+  };
+}
+
+function memberItem(groupId: string, seq: number): VirtualStreamItem {
+  const event = telemetryEvent(seq);
+  return {
+    kind: "group-member",
+    id: `${groupId}:${event.id}`,
+    groupId,
+    groupKind: "fork",
+    event,
+    isFirst: false,
+    isLast: false,
+  };
 }
 
 describe("EventListVirtual", () => {
@@ -52,7 +90,7 @@ describe("EventListVirtual", () => {
 
   async function render(
     props: Partial<React.ComponentProps<typeof EventListVirtual>> = {},
-    items: StreamItem[] = Array.from({ length: 400 }, (_, i) => eventItem(i + 1)),
+    items: VirtualStreamItem[] = Array.from({ length: 400 }, (_, i) => eventItem(i + 1)),
   ) {
     await act(async () => {
       root.render(
@@ -162,5 +200,35 @@ describe("EventListVirtual", () => {
     expect(streamItemKey(items[0], 7)).toBe("event:event-1");
     // A missing item degrades to the index rather than throwing.
     expect(streamItemKey(undefined, 3)).toBe(3);
+  });
+
+  it("keys a group header by its group and a member by its event", () => {
+    // A header and its members sit at adjacent indices once the group is
+    // expanded, so their keys have to be distinct from each other AND stable
+    // when the group above them opens or closes and shifts every position.
+    const header = headerItem("fork-a-1-2", "fork", [1, 2], true);
+    expect(streamItemKey(header, 0)).toBe("fork-header:fork-a-1-2");
+    expect(streamItemKey(headerItem("group-3-4", "group", [3, 4]), 9)).toBe(
+      "group-header:group-3-4",
+    );
+    expect(streamItemKey(memberItem("fork-a-1-2", 1), 1)).toBe("member:event-1");
+    expect(streamItemKey(memberItem("fork-a-1-2", 1), 77)).toBe("member:event-1");
+  });
+
+  it("estimates a member at event height and only the header at header height", () => {
+    // Estimating every non-event row as a header made an expanded group's rows
+    // 40px tall in the virtualizer's model and 34px in the DOM, so the list
+    // over-reserved space until every row had been measured.
+    const items = [
+      headerItem("fork-a-1-2", "fork", [1, 2], true),
+      memberItem("fork-a-1-2", 1),
+      memberItem("fork-a-1-2", 2),
+      eventItem(3),
+    ];
+    const estimate = estimateStreamItemSize(items);
+    expect(estimate(0)).toBe(GROUP_HEADER_ESTIMATE);
+    expect(estimate(1)).toBe(EVENT_ROW_ESTIMATE);
+    expect(estimate(2)).toBe(EVENT_ROW_ESTIMATE);
+    expect(estimate(3)).toBe(EVENT_ROW_ESTIMATE);
   });
 });

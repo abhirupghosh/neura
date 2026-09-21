@@ -298,6 +298,24 @@ export interface EventListResponse {
    * failed, so every event stays inline and we say so.
    */
   branching?: "computed" | "unavailable" | "degraded";
+  /**
+   * Opaque identity of the classification that stamped this page. It changes
+   * when the session's lineage is re-walked — a rewind landing mid-read — which
+   * is the reader's only cue that stamps carried by pages it already collected
+   * describe a session shape that no longer exists. Optional, like `forks` and
+   * `branching`, so a backend predating it still type-checks.
+   */
+  branch_version?: string;
+  /**
+   * Epoch seconds at which that classification was computed. `branch_version`
+   * says only *whether* two classifications differ; this says which is newer,
+   * which is what the re-stamp needs — the whole-session map can be ahead of
+   * a frozen events page or behind it, and applying it unconditionally puts a
+   * superseded shape back over stamps that were right. Absent (`undefined` →
+   * treated as 0) on a backend predating it, which degrades to the old
+   * map-always-wins behaviour.
+   */
+  branch_classified_at?: number;
 }
 
 /**
@@ -459,6 +477,13 @@ export function useTelemetryRepos() {
 export interface UseTelemetryMessageSearchOptions {
   cursor?: string;
   limit?: number;
+  /**
+   * Lookback window in days. Left `undefined` the backend applies its own
+   * default (90) — and, load-bearing, the key omits the parameter entirely,
+   * so "Retry" on an unnarrowed search still reconstructs the page-1 key
+   * byte-for-byte.
+   */
+  days?: number;
 }
 
 /**
@@ -476,13 +501,18 @@ export function messageSearchKey(
   q: string | null | undefined,
   opts: UseTelemetryMessageSearchOptions = {},
 ): string | null {
-  const { cursor, limit = 30 } = opts;
+  const { cursor, limit = 30, days } = opts;
   const query = q?.trim() ?? "";
   if (query.length < 2) return null;
   const qs = new URLSearchParams();
   qs.set("q", query);
   if (cursor) qs.set("cursor", cursor);
   qs.set("limit", String(limit));
+  // The backend declares `days: int = Query(default=90, ge=1, le=365)`, so an
+  // out-of-range value is a 422 rather than a wider scan — clamp instead.
+  if (typeof days === "number" && Number.isFinite(days)) {
+    qs.set("days", String(Math.min(365, Math.max(1, Math.round(days)))));
+  }
   return `/api/proxy/telemetry/sessions/search?${qs.toString()}`;
 }
 
@@ -582,6 +612,85 @@ export function useTelemetryEvents(
   return useSWR<EventListResponse, TelemetryApiError>(path, fetcher, {
     revalidateOnFocus: false,
     dedupingInterval: 8000,
+  });
+}
+
+/** One abandoned seq in the whole-session branch map. */
+export interface TelemetryAbandonedSeq {
+  seq: number;
+  fork_id?: string | null;
+}
+
+/**
+ * Whole-session branch classification, independent of paging.
+ *
+ * The per-page `branch`/`fork_id` stamps describe the classification that was
+ * current when that page was fetched. This map is the answer for the WHOLE
+ * session at one `branch_version`, so the reader can re-stamp events it
+ * collected earlier instead of leaving a rewind half-applied until a reload.
+ */
+export interface TelemetrySessionBranchMap {
+  /**
+   * Load-bearing, not decoration. `unavailable`/`degraded` mean *this walk
+   * produced no knowledge* — which on the wire is indistinguishable from a
+   * `computed` answer with an empty `abandoned` list, and is emphatically not
+   * the same statement. A re-stamp that ignores this reads "we could not
+   * tell" as "nothing is abandoned" and erases what the events route got
+   * right.
+   */
+  branching?: "computed" | "unavailable" | "degraded";
+  branch_version?: string;
+  /** Pairs with `EventListResponse.branch_classified_at`; see there. */
+  branch_classified_at?: number;
+  forks?: TelemetryFork[];
+  /** SPARSE, seq ASC. A seq that is absent is active — UNLESS `truncated`. */
+  abandoned?: TelemetryAbandonedSeq[];
+  /**
+   * The abandoned list was clipped, so absence no longer implies active and
+   * only the positive marks in it may be trusted.
+   */
+  truncated?: boolean;
+}
+
+/**
+ * How often a *live* session's branch map is re-fetched. Matched to the
+ * backend's `_BRANCH_CACHE_TTL_SECONDS`, so a poll is either served from that
+ * cache or is the request that refreshes it — never wasted work. SWR's
+ * `refreshWhenHidden` defaults to false, so a backgrounded tab stops polling.
+ */
+export const BRANCH_MAP_REFRESH_MS = 30_000;
+
+export interface UseTelemetrySessionBranchesOptions {
+  /**
+   * Poll for a newer classification. The map is the only thing on the page
+   * that can notice a rewind landing mid-read: the events hook does not
+   * revalidate on focus and has no refresh interval, and a session small
+   * enough to arrive in one page never renders a "Load more" button, so
+   * without this there is no code path that would ever ask again.
+   */
+  live?: boolean;
+}
+
+/**
+ * Fetch the whole-session branch map.
+ *
+ * Deliberately keyed on the session ALONE — no classification version. The
+ * version is an output of this route, not an input to it, and keying on the
+ * one the events page happened to report made the map disappear (null key →
+ * `data: undefined`) for the whole duration of every "Load more", withdrawing
+ * the re-stamp exactly while the page that might reveal a rewind was loading.
+ * Freshness comes from `live` polling plus the caller's explicit `mutate()`
+ * when an event page names a version it has not applied yet.
+ */
+export function useTelemetrySessionBranches(
+  sessionId: string | null | undefined,
+  opts: UseTelemetrySessionBranchesOptions = {},
+) {
+  const path = sessionId ? `/api/proxy/telemetry/sessions/${sessionId}/branches` : null;
+  return useSWR<TelemetrySessionBranchMap, TelemetryApiError>(path, fetcher, {
+    revalidateOnFocus: false,
+    dedupingInterval: 8000,
+    refreshInterval: opts.live ? BRANCH_MAP_REFRESH_MS : 0,
   });
 }
 

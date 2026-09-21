@@ -22,12 +22,25 @@ import {
   type TelemetryRepo,
   type TelemetryReposResponse,
   type TelemetryApiError,
+  type UseTelemetryMessageSearchOptions,
 } from "@/lib/api/telemetry";
 
 // ---------- Mocks ----------
 
 const reposMutate = vi.fn();
 const searchMutate = vi.fn();
+
+/** Every `useTelemetryMessageSearch(q, opts)` the panel issued, in order. */
+let messageSearchCalls: UseTelemetryMessageSearchOptions[] = [];
+
+/**
+ * Optional per-render responder, so a test can hand back a *different* page
+ * per `{cursor, days}` the way the real hook would. When null every render
+ * gets the single `mockMessageSearchResult`.
+ */
+let mockMessageSearchResolver:
+  | ((opts: UseTelemetryMessageSearchOptions) => SessionMessageSearchResponse)
+  | null = null;
 
 let mockReposResult: {
   data?: TelemetryReposResponse;
@@ -48,7 +61,21 @@ vi.mock("@/lib/api/telemetry", async (importOriginal) => {
   return {
     ...actual,
     useTelemetryRepos: () => mockReposResult,
-    useTelemetryMessageSearch: () => mockMessageSearchResult,
+    useTelemetryMessageSearch: (
+      _q: string,
+      opts: UseTelemetryMessageSearchOptions = {},
+    ) => {
+      messageSearchCalls.push(opts);
+      if (mockMessageSearchResolver) {
+        return {
+          data: mockMessageSearchResolver(opts),
+          error: undefined,
+          isLoading: false,
+          mutate: searchMutate,
+        };
+      }
+      return mockMessageSearchResult;
+    },
     useTelemetryRepoSpace: () => ({
       data: undefined,
       error: undefined,
@@ -153,6 +180,8 @@ beforeEach(() => {
   reposMutate.mockReset();
   searchMutate.mockReset();
   globalMutate.mockReset();
+  messageSearchCalls = [];
+  mockMessageSearchResolver = null;
   mockReposResult = {
     data: { repos: [makeRepo()] },
     error: undefined,
@@ -220,6 +249,34 @@ async function searchWith(
   };
   await mount(<TranscriptsPage />);
   await typeMessageSearch("inspect");
+}
+
+function daysSelect(): HTMLSelectElement | null {
+  return container.querySelector(
+    "[data-testid='transcripts-message-search-days']",
+  );
+}
+
+/** Drive a native <select> the way React's onChange listener expects. */
+async function selectDays(value: string): Promise<void> {
+  const select = daysSelect();
+  expect(select).toBeTruthy();
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(
+      window.HTMLSelectElement.prototype,
+      "value",
+    )?.set;
+    setter?.call(select, value);
+    select?.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+function countText(): string | undefined {
+  return (
+    container.querySelector(
+      "[data-testid='transcripts-message-search-count']",
+    )?.textContent ?? undefined
+  );
 }
 
 // ---------- Tests ----------
@@ -319,6 +376,181 @@ describe("cross-session search — timed-out body scan", () => {
   });
 });
 
+describe("cross-session search — narrowing the time window", () => {
+  /**
+   * Stand in for the real hook: page 1 and page 2 of the default (unpinned)
+   * window, and a single narrower page once `days` is set.
+   */
+  function resolver(
+    opts: UseTelemetryMessageSearchOptions,
+  ): SessionMessageSearchResponse {
+    if (opts.days === 7) {
+      return {
+        hits: [makeHit({ session: { ...makeHit().session, id: "narrow-1" } })],
+        next_cursor: null,
+        body_scan: "timed_out",
+      };
+    }
+    if (opts.cursor === "cursor-page-2") {
+      return {
+        hits: [makeHit({ session: { ...makeHit().session, id: "s3" } })],
+        next_cursor: null,
+        body_scan: "timed_out",
+      };
+    }
+    return {
+      hits: [
+        makeHit(),
+        makeHit({ session: { ...makeHit().session, id: "s2" } }),
+      ],
+      next_cursor: "cursor-page-2",
+      body_scan: "timed_out",
+    };
+  }
+
+  /**
+   * Same fixture, but the narrowed scan SUCCEEDS — which is the point of
+   * narrowing, and the state the disclosure has to survive.
+   */
+  function narrowingSucceedsResolver(
+    opts: UseTelemetryMessageSearchOptions,
+  ): SessionMessageSearchResponse {
+    if (opts.days === 7) {
+      return {
+        hits: [makeHit({ session: { ...makeHit().session, id: "narrow-1" } })],
+        next_cursor: null,
+        body_scan: "complete",
+      };
+    }
+    return {
+      hits: [makeHit(), makeHit({ session: { ...makeHit().session, id: "s2" } })],
+      next_cursor: null,
+      body_scan: "timed_out",
+    };
+  }
+
+  it("offers the window control on a timed-out scan", async () => {
+    await searchWith({
+      hits: [makeHit()],
+      next_cursor: null,
+      body_scan: "timed_out",
+    });
+
+    const select = daysSelect();
+    expect(select).not.toBeNull();
+    expect(select?.getAttribute("aria-label")).toBe("Search window");
+    // It never lies about the current scope: unset means the backend's 90.
+    expect(select?.value).toBe("90");
+    expect(
+      Array.from(select!.querySelectorAll("option")).map((o) => o.value),
+    ).toEqual(["7", "30", "90"]);
+    // The notice names the new escape hatch alongside the old one.
+    expect(partialNotice()?.textContent).toContain("narrow the time window");
+  });
+
+  it("keeps the window disclosure after the narrowed scan stops timing out", async () => {
+    // The regression: narrowing is the CURE for the timeout, so gating the
+    // disclosure on `partial` retired it at exactly the moment the results
+    // became a clipped corpus presented as a complete one — with no control
+    // left to widen and no mention of the window anywhere on the surface.
+    mockMessageSearchResolver = narrowingSucceedsResolver;
+    await mount(<TranscriptsPage />);
+    await typeMessageSearch("inspect");
+    expect(countText()).toContain("2 sessions");
+
+    await selectDays("7");
+
+    // The scan came back complete — no warning chrome…
+    expect(countText()).not.toContain("(partial)");
+    expect(
+      container.querySelector("[data-testid='transcripts-message-search-retry']"),
+    ).toBeNull();
+    // …but the window is still pinned, still named, and still undoable.
+    expect(partialNotice()?.getAttribute("data-partial")).toBe("false");
+    expect(partialNotice()?.textContent).toContain("Searched the last 7 days");
+    expect(daysSelect()?.value).toBe("7");
+    expect(countText()).toContain("last 7 days");
+  });
+
+  it("widening back to the default unpins the window and retires the notice", async () => {
+    mockMessageSearchResolver = narrowingSucceedsResolver;
+    await mount(<TranscriptsPage />);
+    await typeMessageSearch("inspect");
+    await selectDays("7");
+    expect(daysSelect()?.value).toBe("7");
+
+    await selectDays("90");
+
+    // Cleared, not pinned to 90: the key returns to the unnarrowed form the
+    // backend's own default produces, and the count stops carrying a window.
+    const last = messageSearchCalls[messageSearchCalls.length - 1];
+    expect(last.days).toBeUndefined();
+    expect(countText()).not.toContain("last 90 days");
+  });
+
+  it("re-keys the search with days= and drops the accumulated pages", async () => {
+    mockMessageSearchResolver = resolver;
+    await mount(<TranscriptsPage />);
+    await typeMessageSearch("inspect");
+
+    expect(countText()).toContain("2 sessions");
+
+    // Accumulate a second page, then narrow.
+    const loadMore = Array.from(container.querySelectorAll("button")).find(
+      (b) => b.textContent?.includes("Load more"),
+    );
+    await click(loadMore ?? null);
+    expect(countText()).toContain("3 sessions");
+
+    await selectDays("7");
+
+    // The hook is now bound to the narrowed, cursor-less key…
+    const last = messageSearchCalls[messageSearchCalls.length - 1];
+    expect(last.days).toBe(7);
+    expect(last.cursor).toBeUndefined();
+    // …and the 90-day hits are gone rather than glued above the 7-day ones.
+    expect(countText()).toContain("1 session");
+  });
+
+  it("retries the NARROWED first page, not the default-window one", async () => {
+    mockMessageSearchResolver = resolver;
+    await mount(<TranscriptsPage />);
+    await typeMessageSearch("inspect");
+    await selectDays("7");
+    globalMutate.mockReset();
+
+    await click(
+      container.querySelector(
+        "[data-testid='transcripts-message-search-retry']",
+      ),
+    );
+
+    expect(globalMutate).toHaveBeenCalledTimes(1);
+    const [key] = globalMutate.mock.calls[0] as [string];
+    expect(key).toContain("days=7");
+    expect(key).not.toContain("cursor=");
+  });
+
+  it("keeps days off the query string until the reader narrows", async () => {
+    await searchWith({
+      hits: [makeHit()],
+      next_cursor: null,
+      body_scan: "timed_out",
+    });
+
+    // Retry on an unnarrowed search must rebuild today's exact page-1 key.
+    await click(
+      container.querySelector(
+        "[data-testid='transcripts-message-search-retry']",
+      ),
+    );
+    const [key] = globalMutate.mock.calls[0] as [string];
+    expect(key).toBe(
+      "/api/proxy/telemetry/sessions/search?q=inspect&limit=30",
+    );
+  });
+});
+
 describe("cross-session search — complete / skipped scans", () => {
   it("renders no partial chrome for a complete scan", async () => {
     await searchWith({
@@ -328,6 +560,7 @@ describe("cross-session search — complete / skipped scans", () => {
     });
 
     expect(partialNotice()).toBeNull();
+    expect(daysSelect()).toBeNull();
     expect(
       container.querySelector(
         "[data-testid='transcripts-message-search-count']",
@@ -339,6 +572,7 @@ describe("cross-session search — complete / skipped scans", () => {
     await searchWith({ hits: [], next_cursor: null, body_scan: "skipped" });
 
     expect(partialNotice()).toBeNull();
+    expect(daysSelect()).toBeNull();
     expect(
       container.querySelector(
         "[data-testid='transcripts-message-search-empty']",

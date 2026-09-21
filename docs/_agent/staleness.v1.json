@@ -1945,7 +1945,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "542a793a3beb046467e51ab180da599541a9bb7f0118d80989866a44b16c5c99",
+      "content_hash": "4c70338121f4eab86b7f0f21916b4b3439d334ab8dd5dd6f42de274564b88a9e",
       "doc_id": "encyclopedia.db.users",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -2976,7 +2976,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "eb3073a38c426d0ad4959211e0370d40918375181c7579f6e4ef0101d3f1a581",
+      "content_hash": "4c52cbf021bb2b1b93bb39fc9c8b717c345cb8d40c873d1e0a9f67a1960be49d",
       "doc_id": "reference.scripts",
       "embedding_coverage": {
         "expected_chunks": 1,

@@ -1,0 +1,14 @@
+{
+  "event_type": "tool_call",
+  "provider": "codex",
+  "payload": {
+    "type": "response_item",
+    "timestamp": "2026-05-30T12:00:00Z",
+    "payload": {
+      "type": "function_call",
+      "name": "exec_command",
+      "call_id": "call_00000000000000000001",
+      "arguments": "{\"command\":\"git status --short\",\"workdir\":\"/work/example-repo\"}"
+    }
+  }
+}

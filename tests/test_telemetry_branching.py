@@ -17,6 +17,7 @@ subtree walk is iterative.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from time import time
 from typing import Any
 
 from neura.telemetry.branching import Fork, classify_branches
@@ -700,3 +701,109 @@ class TestScale:
         assert result.status == "computed"
         assert result.branch_by_seq == {}
         assert result.forks == []
+
+
+class TestClassificationVersion:
+    """``version`` is the reader's staleness signal (Project 031, item A1).
+
+    The reader accumulates event pages client-side, so a rewind landing
+    on a live session mid-read leaves earlier pages stamped from the
+    pre-rewind classification. ``version`` is what lets it notice: it
+    must be stable when the answer is unchanged and move when it is not.
+    """
+
+    def _rewind_rows(self) -> list[dict[str, Any]]:
+        rows = _chain(5)  # seqs 0..4, uuids u0..u4
+        rows += _chain(36, start_seq=5, prefix="a", root_parent="u4")
+        rows += _chain(60, start_seq=41, prefix="b", root_parent="u4")
+        return rows
+
+    def test_is_sixteen_lowercase_hex_chars(self) -> None:
+        for rows in ([], _chain(10), self._rewind_rows()):
+            version = classify_branches(rows).version
+            assert len(version) == 16
+            assert set(version) <= set("0123456789abcdef")
+
+    def test_stable_across_two_calls_on_the_same_rows(self) -> None:
+        rows = self._rewind_rows()
+        assert classify_branches(rows).version == classify_branches(rows).version
+        # ...and on an equal-but-distinct row list, so the digest is a
+        # function of the classification and not of object identity.
+        assert classify_branches(rows).version == classify_branches(self._rewind_rows()).version
+
+    def test_changes_when_a_rewind_is_appended(self) -> None:
+        # The straight chain, then the same chain with a rewind grafted
+        # onto it — what a live session looks like before and after the
+        # user hits Esc-Esc.
+        before = _chain(41)
+        assert classify_branches(before).status == "computed"
+        assert classify_branches(before).branch_by_seq == {}
+
+        after = self._rewind_rows()
+        assert classify_branches(after).branch_by_seq != {}
+        assert classify_branches(after).version != classify_branches(before).version
+
+    def test_differs_between_computed_unavailable_and_degraded(self) -> None:
+        computed = classify_branches(_chain(10))
+        unavailable = classify_branches([])
+        # >50% abandoned trips the honesty guard.
+        degraded_rows = [_row(0, "root", None)]
+        degraded_rows += _chain(70, start_seq=1, prefix="a", root_parent="root")
+        degraded_rows += _chain(10, start_seq=71, prefix="b", root_parent="root")
+        degraded = classify_branches(degraded_rows)
+
+        assert (computed.status, unavailable.status, degraded.status) == (
+            "computed",
+            "unavailable",
+            "degraded",
+        )
+        # All three carry an empty classification, so only ``status``
+        # separates them — the digest must fold it in.
+        assert computed.branch_by_seq == unavailable.branch_by_seq == degraded.branch_by_seq == {}
+        assert len({computed.version, unavailable.version, degraded.version}) == 3
+
+
+class TestClassifiedAt:
+    """``classified_at`` orders two classifications; ``version`` cannot.
+
+    The reader holds a per-page classification and a whole-session one at
+    the same time, and either can be the stale one — the map's poll can
+    see a rewind before a frozen events page does, and two processes
+    with independent 30s caches can serve the two routes different
+    answers. A digest says only that they differ, so without a wall-clock
+    stamp the reader cannot tell "newer" from "superseded", and puts the
+    older shape back over the newer stamps.
+    """
+
+    def test_every_status_carries_a_wall_clock_stamp(self) -> None:
+        before = time()
+        results = [
+            classify_branches(_chain(10)),  # computed
+            classify_branches([]),  # unavailable
+        ]
+        after = time()
+        for result in results:
+            assert before <= result.classified_at <= after
+
+    def test_degraded_carries_one_too(self) -> None:
+        # The degrade path returns an EMPTY classification, so it is both
+        # the one most easily built without a stamp and the one a reader
+        # most needs to order — it is what a failed walk would otherwise
+        # overwrite good stamps with.
+        rows = [_row(0, "root", None)]
+        rows += _chain(70, start_seq=1, prefix="a", root_parent="root")
+        rows += _chain(10, start_seq=71, prefix="b", root_parent="root")
+        result = classify_branches(rows)
+        assert result.status == "degraded"
+        assert result.classified_at > 0
+
+    def test_is_not_folded_into_the_version_digest(self) -> None:
+        # Two walks over the same rows a moment apart are the SAME
+        # answer. If the clock leaked into the digest every re-walk would
+        # look like a reclassification, and the reader would re-stamp —
+        # and drop its keyboard cursor — on every poll tick.
+        rows = _chain(41)
+        first = classify_branches(rows)
+        second = classify_branches(rows)
+        assert first.version == second.version
+        assert second.classified_at >= first.classified_at

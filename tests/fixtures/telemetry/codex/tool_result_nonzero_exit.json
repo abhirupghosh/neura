@@ -1,0 +1,13 @@
+{
+  "event_type": "tool_result",
+  "provider": "codex",
+  "payload": {
+    "type": "response_item",
+    "timestamp": "2026-05-30T12:00:01Z",
+    "payload": {
+      "type": "function_call_output",
+      "call_id": "call_00000000000000000001",
+      "output": "process exited with code 2\nusage: example"
+    }
+  }
+}

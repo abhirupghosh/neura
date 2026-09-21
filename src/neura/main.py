@@ -60,6 +60,7 @@ from neura.server.middleware import (
     HMACMiddleware,
     IPAllowlistMiddleware,
     RateLimitMiddleware,
+    RequestBodyLimitMiddleware,
     TenantContextMiddleware,
 )
 from neura.todo.todo_mcp import register_todo_mcp
@@ -192,6 +193,14 @@ def create_app() -> FastAPI:
         hookdeck_secret=settings.HOOKDECK_SIGNATURE_SECRET,
     )
     application.add_middleware(GzipRequestMiddleware)
+    # Registered AFTER the gzip middleware, so it runs OUTSIDE it and sees the
+    # compressed wire bytes before anything inflates them. Ordering is
+    # load-bearing: flip these two lines and the byte cap only ever sees the
+    # already-inflated body, which is exactly what a zip bomb wants.
+    application.add_middleware(
+        RequestBodyLimitMiddleware,
+        max_bytes=settings.TELEMETRY_MAX_REQUEST_BYTES,
+    )
     application.add_middleware(RateLimitMiddleware, max_requests=60, window_seconds=60)
     application.add_middleware(
         IPAllowlistMiddleware,

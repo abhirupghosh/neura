@@ -41,6 +41,21 @@ from datetime import datetime
 from typing import Any, Literal
 
 from neura.db.repositories.base import BaseRepository
+from neura.db.repositories.telemetry_repo import _is_query_canceled
+
+# Ceiling for the two vendor-drift scans on ``/health``.
+#
+# ``telemetry_events`` is a PLAIN table, not a hypertable (only
+# ``telemetry_fact_events`` and ``telemetry_fact_knowledge_touch`` are
+# hypertables), so nothing prunes the trailing-24h window for us.
+# Migration ``014`` therefore adds ``ix_telemetry_events_ingested_at``,
+# which makes ``WHERE ingested_at >= now() - INTERVAL '24 hours'`` an
+# index range rather than a full sequential scan with a JSONB detoast
+# per row. The timeout stays as a backstop — an index can be missing on
+# a half-migrated database, and a health probe must never hang — but it
+# is no longer the only thing standing between ``/health`` and a
+# full-table scan of the hot ingest table.
+DRIFT_SCAN_TIMEOUT_MS = 3_000
 
 # Map from the API's ``BucketGrain`` literal to the SQL interval literal
 # we splice into ``time_bucket``. Kept as a constant so a typo doesn't
@@ -332,8 +347,21 @@ class TelemetryAggregateRepository(BaseRepository):
     # Phase 7 health snapshot (NEURA-653)
     # ------------------------------------------------------------------
 
-    async def get_substrate_health(self) -> dict[str, Any]:
+    async def get_substrate_health(self, *, include_type_breakdown: bool = False) -> dict[str, Any]:
         """Return a single snapshot of the analytics substrate's freshness.
+
+        *include_type_breakdown* controls whether the per-provider
+        ``"<provider>:<original_type>"`` drift breakdown is computed at
+        all. It defaults to False because the route only ever *shows*
+        that field to an org admin, and the breakdown is the expensive
+        half of read 5: a ``JOIN telemetry_sessions`` plus a
+        ``GROUP BY`` that detoasts every JSONB payload in the 24h
+        window. The documented external uptime monitor holds the shared
+        ``API_AUTH_TOKEN``, is never an org admin, and must not pay for
+        a scan whose result it is never handed. The integer totals
+        (``unknown_event_count_24h`` / ``unknown_event_rate_24h``) are
+        computed either way — they are org-wide counts with no tenant
+        strings in them.
 
         Backs ``GET /api/telemetry/health``. Reads, in order, against the
         same Timescale instance the analytics endpoints already hit:
@@ -352,20 +380,32 @@ class TelemetryAggregateRepository(BaseRepository):
         4. Per-CAGG ``latest_bucket`` + lag in minutes. Read straight
            off the materialised view; if Timescale's continuous-
            aggregate refresh policy stalls, this lag grows monotonically.
+        5. Vendor schema drift — the trailing-24h count and rate of raw
+           events whose ``type`` the ingest route did not recognise
+           (``payload->>'_neura_original_type'`` is the marker
+           ``_normalize_upload_event`` stamps), plus a
+           ``"<provider>:<original_type>"`` breakdown. A rising rate
+           means Claude Code / Codex / Grok changed their JSONL and we
+           are absorbing the new shape as a generic ``event_msg``.
 
         Returns a flat dict the route handler shapes into the response
         model. Counts are cast to ``int``; timestamps stay
         ``datetime``. Missing CAGGs return ``{latest_bucket: None,
         lag_minutes: None}``.
 
-        Single round-trip-per-query: each statement is cheap (``count(*)``
+        Reads 1-4 are single round-trip-per-query and cheap (``count(*)``
         on a hypertable is O(chunks), ``max()`` is O(1) via index, the
-        CAGG ``max()`` is O(1) too). Total wall-time stays sub-second
-        even at hundreds of millions of rows.
+        CAGG ``max()`` is O(1) too). Read 5 is *not* cheap — see
+        :data:`DRIFT_SCAN_TIMEOUT_MS` — so it runs under a statement
+        timeout and degrades to ``unknown_scan="timed_out"`` with null
+        values. A drift scan that cannot finish must never fail
+        ``/health``.
         """
         # Raw + derived row counts. ``count(*)`` on a Timescale
         # hypertable uses the chunk catalog so it's bounded by chunk
-        # count, not row count — fine for a /health probe.
+        # count, not row count — fine for a /health probe. Note
+        # ``telemetry_events`` is a *plain* table, so its count is a
+        # bare index-only scan; still cheap, but not chunk-bounded.
         counts_rows = await self._execute(
             "SELECT "
             "  (SELECT count(*) FROM telemetry_events) AS events_count, "
@@ -427,6 +467,87 @@ class TelemetryAggregateRepository(BaseRepository):
                 ),
             }
 
+        # Vendor schema drift (trailing 24h). ``_neura_original_type``
+        # is stamped by ``_normalize_upload_event`` on every event whose
+        # ``type`` the ingest route did not recognise, so its presence is
+        # the only durable trace that a vendor changed their JSONL.
+        #
+        # ``->> … IS NOT NULL`` rather than the jsonb ``?`` containment
+        # operator on purpose: ``neura.db.connection.translate_placeholders``
+        # rewrites ``%s`` into ``$n`` and a literal ``?`` in the SQL is a
+        # hazard in that pipeline. ``->>`` is equivalent here because the
+        # marker is never written as a JSON null.
+        #
+        # The window is ``ingested_at`` — server-side,
+        # ``DEFAULT CURRENT_TIMESTAMP`` — and NOT ``occurred_at``.
+        # ``occurred_at`` is whatever the client put in ``EventUpload``
+        # and is validated nowhere, which breaks a drift probe in both
+        # directions. Under-report: a laptop that was offline for three
+        # days replays its JSONL from byte 0 (see the replay note at the
+        # top of ``telemetry_repo``), so a brand-new vendor event class
+        # arrives today stamped three days ago and falls outside the
+        # window — the probe reads "no drift" on the exact day the
+        # vendor drifted. Over-report: one client with a clock in 2030
+        # parks rows inside ``>= now() - 24h`` forever and permanently
+        # inflates the denominator for everyone. "Trailing 24h of
+        # ingest" has to mean ingest.
+        unknown_scan = "ok"
+        drift_totals: dict[str, Any] = {}
+        drift_breakdown: dict[str, int] | None = None
+        try:
+            totals_rows = await self._execute_timed(
+                "SELECT count(*)::bigint AS total_24h, "
+                "       count(*) FILTER ("
+                "         WHERE e.payload->>'_neura_original_type' IS NOT NULL"
+                "       )::bigint AS unknown_24h "
+                "FROM telemetry_events e "
+                "WHERE e.ingested_at >= now() - INTERVAL '24 hours'",
+                timeout_ms=DRIFT_SCAN_TIMEOUT_MS,
+            )
+            drift_totals = totals_rows[0] if totals_rows else {}
+            # Breakdown is capped at 20 rows: this is an alerting hint,
+            # not a report, and the response must stay bounded. Skipped
+            # entirely for a caller who would not be shown it — see the
+            # ``include_type_breakdown`` note in the method docstring.
+            if include_type_breakdown:
+                breakdown_rows = await self._execute_timed(
+                    "SELECT s.tool AS provider, "
+                    "       e.payload->>'_neura_original_type' AS original_type, "
+                    "       count(*)::bigint AS c "
+                    "FROM telemetry_events e "
+                    "JOIN telemetry_sessions s ON s.id = e.session_id "
+                    "WHERE e.ingested_at >= now() - INTERVAL '24 hours' "
+                    "  AND e.payload->>'_neura_original_type' IS NOT NULL "
+                    "GROUP BY 1, 2 "
+                    "ORDER BY c DESC "
+                    "LIMIT 20",
+                    timeout_ms=DRIFT_SCAN_TIMEOUT_MS,
+                )
+                drift_breakdown = {
+                    f"{row['provider']}:{row['original_type']}": int(row["c"])
+                    for row in breakdown_rows
+                }
+        except Exception as exc:
+            if not _is_query_canceled(exc):
+                raise
+            unknown_scan = "timed_out"
+            drift_totals = {}
+            drift_breakdown = None
+
+        total_24h = int(drift_totals.get("total_24h") or 0)
+        unknown_24h = int(drift_totals.get("unknown_24h") or 0)
+        if unknown_scan == "timed_out":
+            unknown_count: int = 0
+            unknown_rate: float | None = None
+            unknown_types: dict[str, int] | None = None
+        else:
+            unknown_count = unknown_24h
+            # ``None``, not ``0.0``, on an empty window: a rate over zero
+            # events is undefined, and reporting 0.0 would read as
+            # "verified no drift" on a substrate that ingested nothing.
+            unknown_rate = (unknown_24h / total_24h) if total_24h else None
+            unknown_types = drift_breakdown
+
         return {
             "events_count": int(counts_row.get("events_count") or 0),
             "fact_events_count": int(counts_row.get("fact_events_count") or 0),
@@ -441,4 +562,23 @@ class TelemetryAggregateRepository(BaseRepository):
             "last_fact_ingested_at": lag_row.get("last_fact_ingested_at"),
             "derivation_gap_count": int(gap_row.get("derivation_gap_count") or 0),
             "caggs": caggs,
+            "unknown_event_count_24h": unknown_count,
+            "unknown_event_rate_24h": unknown_rate,
+            "unknown_event_types_24h": unknown_types,
+            "unknown_scan": unknown_scan,
         }
+
+    async def _execute_timed(self, query: str, args: tuple = (), *, timeout_ms: int) -> list[dict]:
+        """SELECT with ``SET LOCAL statement_timeout`` so a scan cannot hang.
+
+        Same shape as ``TelemetryEventRepository._execute_timed``; kept
+        local rather than shared so the two repos stay independently
+        readable (and so this one does not inherit that class's
+        event-table assumptions).
+        """
+        async with self._transaction() as (conn, cur):
+            await conn.execute(  # type: ignore[attr-defined]
+                f"SET LOCAL statement_timeout = '{int(timeout_ms)}ms'"
+            )
+            await cur.execute(query, args)
+            return await cur.fetchall()

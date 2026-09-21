@@ -8,10 +8,16 @@
  * `EventListVirtual` owns the scroll container and only mounts the rows in (and
  * near) the viewport.
  *
- * Heights are *variable* on purpose: a collapsed plumbing group is one line, the
- * same group expanded is twenty, and a rewound fork carries an explanation
- * paragraph. Every row wrapper is handed to `virtualizer.measureElement`, so
- * expanding an item re-measures it instead of clipping or overlapping.
+ * Items arrive already flattened (`flattenStreamItems`): an expanded group is a
+ * header row plus one row per member, never one row holding all of them —
+ * otherwise opening a 400-event rewind mounts 400 rows inside a single virtual
+ * item and windowing stops meaning anything.
+ *
+ * Heights are still *variable* on purpose: a group header carries more chrome
+ * than an event row, and a rewound fork's first member carries an explanation
+ * paragraph. Every row wrapper is handed to `virtualizer.measureElement`, so a
+ * row that renders taller than its estimate re-measures instead of clipping or
+ * overlapping.
  *
  * Two escape hatches exist for non-browser environments (happy-dom in tests,
  * the first paint before layout): `viewportHeight` pins the scroll viewport, and
@@ -53,7 +59,7 @@ import {
 
 import { cn } from "@/lib/utils";
 
-import type { StreamItem } from "./event-stream";
+import type { VirtualStreamItem } from "./event-stream";
 
 /** A single collapsed event row: badge + one truncated line. */
 export const EVENT_ROW_ESTIMATE = 34;
@@ -97,9 +103,9 @@ export function scrollElementTo(
   }
 }
 
-export function estimateStreamItemSize(items: StreamItem[]) {
+export function estimateStreamItemSize(items: VirtualStreamItem[]) {
   return (index: number) =>
-    items[index]?.kind === "event" ? EVENT_ROW_ESTIMATE : GROUP_HEADER_ESTIMATE;
+    items[index]?.kind === "group-header" ? GROUP_HEADER_ESTIMATE : EVENT_ROW_ESTIMATE;
 }
 
 /**
@@ -111,9 +117,14 @@ export function estimateStreamItemSize(items: StreamItem[]) {
  * (EventRow → PlumbingGroup → ForkGroup). That is the common case: the first
  * keystroke in the search field re-derives the whole stream.
  */
-export function streamItemKey(item: StreamItem | undefined, index: number): string | number {
+export function streamItemKey(
+  item: VirtualStreamItem | undefined,
+  index: number,
+): string | number {
   if (!item) return index;
-  return item.kind === "event" ? `event:${item.event.id}` : `${item.kind}:${item.id}`;
+  if (item.kind === "event") return `event:${item.event.id}`;
+  if (item.kind === "group-member") return `member:${item.event.id}`;
+  return `${item.groupKind}-header:${item.id}`;
 }
 
 /** Extra per-row context `renderItem` needs but cannot derive on its own. */
@@ -125,8 +136,8 @@ export interface RenderItemMeta {
 }
 
 export interface EventListVirtualProps {
-  items: StreamItem[];
-  renderItem: (item: StreamItem, index: number, meta: RenderItemMeta) => ReactNode;
+  items: VirtualStreamItem[];
+  renderItem: (item: VirtualStreamItem, index: number, meta: RenderItemMeta) => ReactNode;
   /** Index whose row wrapper `aria-activedescendant` should point at. */
   activeIndex?: number | null;
   /** Index to bring into view once; cleared by `onScrollToIndexHandled`. */

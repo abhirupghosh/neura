@@ -27,6 +27,11 @@ Coverage:
   - ``insert_batch`` assigns contiguous 0-based ``seq`` per session and
     returns ``(accepted, deduped)``.
   - Re-uploading the same ``idempotency_key`` returns ``deduped`` count.
+  - Dedupe is scoped to the session (migration 014): two users — or two
+    sessions of one user — sharing an ``external_session_id`` mint the
+    same ``idempotency_key`` and both keep their events.
+  - A replayed batch is a true no-op; a partially-overlapping batch
+    inserts only the new rows without burning ``seq`` numbers.
   - Two sessions get independent ``seq`` sequences.
   - ``list_for_session`` returns events in ``seq ASC`` order with
     keyset pagination via ``after_seq``.
@@ -34,16 +39,20 @@ Coverage:
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
+import re
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import asyncpg
 import pytest
 import pytest_asyncio
 
+from neura.db.repositories import telemetry_repo as telemetry_repo_module
 from neura.db.repositories.telemetry_repo import (
     LINEAGE_MAX_ROWS,
     LINEAGE_TIMEOUT_MS,
@@ -156,7 +165,10 @@ CREATE TABLE IF NOT EXISTS public.telemetry_events (
         'exec_command_end', 'patch_apply', 'reasoning', 'token_usage'
     )),
     CONSTRAINT uq_telemetry_events_seq UNIQUE (session_id, seq),
-    CONSTRAINT uq_telemetry_events_idempotency UNIQUE (idempotency_key)
+    -- Session-scoped, matching migration 014. A global key would let one
+    -- user's replay silently suppress another user's events.
+    CONSTRAINT uq_telemetry_events_session_idempotency
+        UNIQUE (session_id, idempotency_key)
 );
 CREATE INDEX IF NOT EXISTS ix_telemetry_events_session_seq
     ON public.telemetry_events (session_id, seq);
@@ -169,6 +181,33 @@ _TABLES = (
     "public.telemetry_devices",
     "public.telemetry_test_users",
 )
+
+# Derived tables, truncated alongside the raw ones when the database has
+# them. They are NOT in ``_TABLES`` because ``_BOOTSTRAP_SQL`` does not
+# create them: this module bootstraps its own minimal schema so it can
+# run against a bare Postgres, while the migrated Timescale database also
+# carries the fact tables. Left behind, fact rows survive a truncate that
+# removed the raw rows they point at — which is exactly the state that
+# made ``TestDerivationFailureIsolation`` fail in a way that looked like
+# a production bug (``accepted == 3`` but the raw rows gone, the fact
+# rows still there) rather than like leftover fixture state.
+_OPTIONAL_TABLES = (
+    "public.telemetry_fact_events",
+    "public.telemetry_fact_sessions",
+    "public.telemetry_fact_knowledge_touch",
+)
+
+
+async def _truncate_all(conn: asyncpg.Connection) -> None:
+    """Truncate the core tables, plus any derived tables that exist."""
+    present = [
+        name
+        for name in _OPTIONAL_TABLES
+        if await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", name)
+    ]
+    tables = ", ".join((*_TABLES, *present))
+    await conn.execute(f"TRUNCATE {tables} RESTART IDENTITY CASCADE")
+
 
 _SCHEMA_INSTALLED = False
 
@@ -228,7 +267,21 @@ class _DatabasePoolAdapter:
 
 @pytest_asyncio.fixture()
 async def pool() -> AsyncIterator[asyncpg.Pool]:
-    """A pooled connection to the test database, freshly truncated."""
+    """A pooled connection to the test database, freshly truncated.
+
+    The truncate covers the derived ``telemetry_fact_*`` tables too (see
+    :func:`_truncate_all`) so no test inherits fact rows pointing at raw
+    rows a previous test's teardown removed.
+
+    It is a whole-database truncate, so this module OWNS its ``_DSN``.
+    ``tests/test_telemetry_agg_repo.py`` seeds the same table names; run
+    the two modules concurrently against one database — two ``pytest``
+    invocations, or ``-p xdist`` with them on different workers — and
+    this fixture will wipe the other module's rows mid-test. Point
+    ``TELEMETRY_TEST_DATABASE_URL`` at a per-module database if you need
+    that, and keep them sequential otherwise (the default: pytest runs
+    one module at a time in a single process).
+    """
     global _SCHEMA_INSTALLED
     assert _DSN is not None
     pg_pool = await asyncpg.create_pool(dsn=_DSN, min_size=1, max_size=4, init=_init_connection)
@@ -240,14 +293,34 @@ async def pool() -> AsyncIterator[asyncpg.Pool]:
                     "ALTER TABLE public.telemetry_sessions "
                     "ADD COLUMN IF NOT EXISTS repo_source TEXT"
                 )
+                # Bring the table to the shape it has AFTER the operator
+                # contract step. ``_BOOTSTRAP_SQL`` is ``CREATE TABLE IF
+                # NOT EXISTS``, so against a migrated database (the usual
+                # case — ``TELEMETRY_TEST_DATABASE_URL`` normally points
+                # at one) Alembic's table wins, and migration 014 is
+                # expand-only: it adds the session-scoped unique index and
+                # deliberately leaves the old global
+                # ``uq_telemetry_events_idempotency`` in place so the
+                # PREVIOUS release's targeted ``ON CONFLICT
+                # (idempotency_key)`` keeps planning through the rolling
+                # deploy. Dropping it is a separate, later operator action
+                # (docs/telemetry-analytics.md §7.3) — and the cross-user
+                # behaviour the session-scoped tests below assert only
+                # exists once it has run. ``TestExpandPhaseRollbackSafety``
+                # covers the other half: that BOTH statements plan while
+                # both constraints coexist.
+                await conn.execute(
+                    "ALTER TABLE public.telemetry_events "
+                    "DROP CONSTRAINT IF EXISTS uq_telemetry_events_idempotency"
+                )
             _SCHEMA_INSTALLED = True
         async with pg_pool.acquire() as conn:
-            await conn.execute("TRUNCATE " + ", ".join(_TABLES) + " RESTART IDENTITY CASCADE")
+            await _truncate_all(conn)
         yield pg_pool
     finally:
         try:
             async with pg_pool.acquire() as conn:
-                await conn.execute("TRUNCATE " + ", ".join(_TABLES) + " RESTART IDENTITY CASCADE")
+                await _truncate_all(conn)
         finally:
             await pg_pool.close()
 
@@ -772,6 +845,166 @@ class TestEventBatchInsert:
         assert [r["idempotency_key"] for r in rows1] == ["a0", "a1"]
         assert [r["idempotency_key"] for r in rows2] == ["b0", "b1"]
 
+    async def test_same_idempotency_key_for_two_users_both_insert(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        # Migration 014. The daemon's idempotency_key hashes
+        # (external_session_id, type, occurred_at, intrinsic_id) — no
+        # user id. Two laptops that saw the same external_session_id (a
+        # copied ~/.claude, a restored image, a shared pairing host)
+        # therefore mint the SAME key. Under the old global UNIQUE the
+        # second user's events were silently counted as deduped and
+        # dropped. Both must now land.
+        _devices, sessions, events_repo = repos
+        user_a = await _seed_user(pool)
+        user_b = await _seed_user(pool)
+        shared_external = "collided-session-uuid"
+        session_a = await sessions.upsert(
+            user_id=user_a, tool="claude", external_session_id=shared_external
+        )
+        session_b = await sessions.upsert(
+            user_id=user_b, tool="claude", external_session_id=shared_external
+        )
+        sid_a, sid_b = str(session_a["id"]), str(session_b["id"])
+        # telemetry_sessions is unique on (user_id, tool,
+        # external_session_id), so the collision never reaches the
+        # session row itself.
+        assert sid_a != sid_b
+
+        result_a = await events_repo.insert_batch([_ev(sid_a, "identical-key")])
+        result_b = await events_repo.insert_batch([_ev(sid_b, "identical-key")])
+        assert (result_a.accepted, result_a.deduped) == (1, 0)
+        assert (result_b.accepted, result_b.deduped) == (1, 0)
+
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT session_id FROM public.telemetry_events "
+                "WHERE idempotency_key = 'identical-key'"
+            )
+        assert len(rows) == 2
+        assert {str(r["session_id"]) for r in rows} == {sid_a, sid_b}
+
+    async def test_same_idempotency_key_in_two_sessions_of_one_user_both_insert(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        # The same scoping rule within one tenant: one user running both
+        # CLIs can collide a key across tools.
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        claude = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="shared")
+        codex = await sessions.upsert(user_id=user_id, tool="codex", external_session_id="shared")
+        sid_claude, sid_codex = str(claude["id"]), str(codex["id"])
+        assert sid_claude != sid_codex
+
+        first = await events_repo.insert_batch([_ev(sid_claude, "dup")])
+        second = await events_repo.insert_batch([_ev(sid_codex, "dup")])
+        assert (first.accepted, first.deduped) == (1, 0)
+        assert (second.accepted, second.deduped) == (1, 0)
+
+        async with pool.acquire() as conn:
+            count = await conn.fetchval(
+                "SELECT count(*) FROM public.telemetry_events WHERE idempotency_key = 'dup'"
+            )
+        assert count == 2
+
+    async def test_replayed_batch_is_a_true_no_op(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        # The daemon re-ships overlapping 5-minute windows, so a full
+        # replay is the common case, not the edge case. It must not
+        # burn seq numbers, duplicate raw rows, or double-derive facts.
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s1")
+        sid = str(session["id"])
+        batch = [_ev(sid, "k0"), _ev(sid, "k1"), _ev(sid, "k2")]
+
+        first = await events_repo.insert_batch(batch)
+        assert (first.accepted, first.deduped) == (3, 0)
+
+        async with pool.acquire() as conn:
+            raw_before = await conn.fetchval("SELECT count(*) FROM public.telemetry_events")
+            facts_before = await conn.fetchval("SELECT count(*) FROM telemetry_fact_events")
+
+        replay = await events_repo.insert_batch(batch)
+        assert (replay.accepted, replay.deduped) == (0, 3)
+
+        async with pool.acquire() as conn:
+            raw_after = await conn.fetchval("SELECT count(*) FROM public.telemetry_events")
+            facts_after = await conn.fetchval("SELECT count(*) FROM telemetry_fact_events")
+        assert raw_after == raw_before == 3
+        assert facts_after == facts_before
+
+        rows = await events_repo.list_for_session(session_id=sid)
+        assert [r["seq"] for r in rows] == [0, 1, 2]
+        assert [r["idempotency_key"] for r in rows] == ["k0", "k1", "k2"]
+
+    async def test_partial_duplicate_batch_inserts_only_the_new_rows(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        # Overlapping windows are partial, not total. The duplicate must
+        # not consume a seq number — a gap would read downstream as a
+        # dropped event.
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s1")
+        sid = str(session["id"])
+        await events_repo.insert_batch([_ev(sid, "k0"), _ev(sid, "k1")])
+
+        overlap = await events_repo.insert_batch([_ev(sid, "k1"), _ev(sid, "k2"), _ev(sid, "k3")])
+        assert (overlap.accepted, overlap.deduped) == (2, 1)
+
+        rows = await events_repo.list_for_session(session_id=sid)
+        assert [r["seq"] for r in rows] == [0, 1, 2, 3]
+        assert [r["idempotency_key"] for r in rows] == ["k0", "k1", "k2", "k3"]
+
+    async def test_duplicate_keys_within_one_batch_count_once(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        # Pins the in-batch ``seen_new_keys`` path: a key repeated inside
+        # a single batch is caught before the INSERT, so the multi-VALUES
+        # statement never self-conflicts.
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s1")
+        sid = str(session["id"])
+
+        result = await events_repo.insert_batch([_ev(sid, "k0"), _ev(sid, "k0")])
+        assert (result.accepted, result.deduped) == (1, 1)
+
+        rows = await events_repo.list_for_session(session_id=sid)
+        assert [r["seq"] for r in rows] == [0]
+
     async def test_missing_session_marks_batch_deduped(
         self,
         pool: asyncpg.Pool,
@@ -955,6 +1188,197 @@ class TestEventBatchInsert:
 
 
 @requires_db
+class TestDerivationFailureIsolation:
+    """Characterisation tests for the ADR-0023 Decision 3 contract.
+
+    The raw ``telemetry_events`` insert is the durable write; the
+    Phase 2 fact projection is a best-effort derivative. Three failure
+    modes are isolated by savepoints and per-session transactions, and
+    all three are pinned here against a real Postgres — a mock cannot
+    tell the difference between "the savepoint rolled back" and "the
+    transaction is aborted and every later statement raises
+    ``InFailedSQLTransaction``", which is exactly the distinction
+    these tests exist to prove.
+    """
+
+    async def test_one_unparsable_event_does_not_fail_the_batch(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        # ``payload=None`` is the documented "flat-out malformed input
+        # is allowed to raise" case (derivation/event.py). The raw
+        # insert survives it — ``_payload_for_jsonb`` coerces a
+        # non-dict to ``{}`` — but ``derive()`` gets ``None`` and
+        # raises on ``.get``.
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s1")
+        sid = str(session["id"])
+        batch = [
+            _ev(sid, "k0"),
+            EventInput(
+                session_id=sid,
+                type="user_message",
+                payload=None,  # type: ignore[arg-type]
+                occurred_at=datetime(2026, 5, 29, 10, 0, tzinfo=UTC),
+                idempotency_key="k1",
+            ),
+            _ev(sid, "k2"),
+        ]
+
+        result = await events_repo.insert_batch(batch)
+
+        assert result.accepted == 3
+        assert result.deduped == 0
+        assert result.derivation_failures == 1
+
+        rows = await events_repo.list_for_session(session_id=sid)
+        assert [r["seq"] for r in rows] == [0, 1, 2]
+        assert [r["idempotency_key"] for r in rows] == ["k0", "k1", "k2"]
+
+        async with pool.acquire() as conn:
+            fact_count = await conn.fetchval(
+                "SELECT count(*) FROM telemetry_fact_events WHERE session_id = $1",
+                session["id"],
+            )
+            # The transaction was NOT aborted: the shape rollup runs
+            # *after* the derivation failure, in the same transaction
+            # and on the same cursor. If the failure had poisoned the
+            # tx, this row would be missing.
+            shape_count = await conn.fetchval(
+                "SELECT count(*) FROM telemetry_fact_sessions WHERE session_id = $1",
+                session["id"],
+            )
+        assert fact_count == 2
+        assert shape_count == 1
+
+    async def test_fact_insert_constraint_violation_keeps_the_raw_rows(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # Derivation succeeds for every event, but one fact violates
+        # ck_telemetry_fact_events_skill_source. The INSERT is a single
+        # multi-VALUES statement, so *all* the fact rows are lost —
+        # and the SAVEPOINT is what keeps that from taking the raw
+        # rows (and the rest of the transaction) with it.
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s1")
+        sid = str(session["id"])
+        batch = [_ev(sid, "k0"), _ev(sid, "k1"), _ev(sid, "k2")]
+
+        real_derive = telemetry_repo_module.derive
+        poisoned: list[str] = []
+
+        def _poisoned_derive(**kwargs: object):
+            fact = real_derive(**kwargs)  # type: ignore[arg-type]
+            fact.skill_source = "bogus"  # violates the CHECK
+            poisoned.append(str(kwargs["event_id"]))
+            return fact
+
+        monkeypatch.setattr(telemetry_repo_module, "derive", _poisoned_derive)
+
+        result = await events_repo.insert_batch(batch)
+
+        assert result.accepted == 3
+        # The poison actually fired — without this the
+        # ``fact_count == 0`` below could be green for the wrong
+        # reason. (A clean batch of these three events writes 3 fact
+        # rows; see test_replayed_batch_is_a_true_no_op.)
+        assert len(poisoned) == 3
+        # derive() itself never raised — this is the insert-side
+        # failure mode, not the per-event one.
+        assert result.derivation_failures == 0
+
+        rows = await events_repo.list_for_session(session_id=sid)
+        assert [r["idempotency_key"] for r in rows] == ["k0", "k1", "k2"]
+
+        async with pool.acquire() as conn:
+            fact_count = await conn.fetchval(
+                "SELECT count(*) FROM telemetry_fact_events WHERE session_id = $1",
+                session["id"],
+            )
+            # A statement issued *after* the rolled-back savepoint, on
+            # the same cursor: proof the transaction is usable, not
+            # aborted.
+            shape_count = await conn.fetchval(
+                "SELECT count(*) FROM telemetry_fact_sessions WHERE session_id = $1",
+                session["id"],
+            )
+        assert fact_count == 0
+        assert shape_count == 1
+
+    async def test_one_bad_session_does_not_affect_another_sessions_events(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # ``insert_batch`` groups by session and gives each group its
+        # own transaction. A *fatal* error in one group (one that
+        # escapes the savepoint handlers entirely) therefore cannot
+        # roll back a sibling session's committed rows.
+        #
+        # Note: ``insert_batch`` does not swallow such an error, so the
+        # surviving group has to be the one that ran *first*. That is
+        # the same boundary either way — the assertion is that group 1
+        # committed independently of group 2's fate.
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        good = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="good")
+        bad = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="bad")
+        good_sid = str(good["id"])
+        bad_sid = str(bad["id"])
+
+        real_payload_for_jsonb = telemetry_repo_module._payload_for_jsonb
+
+        def _exploding_payload_for_jsonb(payload: dict) -> str:
+            if isinstance(payload, dict) and payload.get("boom"):
+                raise RuntimeError("simulated fatal encode failure")
+            return real_payload_for_jsonb(payload)
+
+        monkeypatch.setattr(
+            telemetry_repo_module, "_payload_for_jsonb", _exploding_payload_for_jsonb
+        )
+
+        with pytest.raises(RuntimeError, match="simulated fatal encode failure"):
+            await events_repo.insert_batch(
+                [
+                    _ev(good_sid, "g0"),
+                    _ev(good_sid, "g1"),
+                    _ev(bad_sid, "b0", payload={"boom": True}),
+                ]
+            )
+
+        async with pool.acquire() as conn:
+            good_count = await conn.fetchval(
+                "SELECT count(*) FROM public.telemetry_events WHERE session_id = $1",
+                good["id"],
+            )
+            bad_count = await conn.fetchval(
+                "SELECT count(*) FROM public.telemetry_events WHERE session_id = $1",
+                bad["id"],
+            )
+        assert good_count == 2
+        assert bad_count == 0
+
+
+@requires_db
 class TestEventListPagination:
     async def test_after_seq_skips_already_seen(
         self,
@@ -1050,10 +1474,15 @@ class TestEventListPagination:
         # ``type`` and ``is_sidechain`` feed rules (e3)/(e4) of the branch
         # classifier. ``isSidechain`` projects to JSON *text*, so the
         # classifier parses "true"/"false" rather than a bool.
+        # ``occurred_at`` is selected too — rule (e2) of the classifier
+        # needs the wall-clock gap between adjacent events. ``_ev``
+        # stamps every event with the same default instant.
+        expected_at = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
         assert [dict(r) for r in rows] == [
             {
                 "seq": 0,
                 "type": "user_message",
+                "occurred_at": expected_at,
                 "uuid": "u0",
                 "parent_uuid": None,
                 "is_sidechain": None,
@@ -1061,6 +1490,7 @@ class TestEventListPagination:
             {
                 "seq": 1,
                 "type": "user_message",
+                "occurred_at": expected_at,
                 "uuid": "u1",
                 "parent_uuid": "u0",
                 "is_sidechain": None,
@@ -1068,6 +1498,7 @@ class TestEventListPagination:
             {
                 "seq": 2,
                 "type": "user_message",
+                "occurred_at": expected_at,
                 "uuid": None,
                 "parent_uuid": None,
                 "is_sidechain": None,
@@ -1394,3 +1825,228 @@ class TestListLineageSqlShape:
 
         assert await repo.list_lineage_for_session(session_id="s1", limit=3) == []
         assert len(await repo.list_lineage_for_session(session_id="s1", limit=4)) == 4
+
+
+class TestMigration014IndexRebuild:
+    """Migration ``014`` is expand-only and must stay that way.
+
+    Two hazards, both reproduced by the pre-merge adversarial review
+    (``docs/reviews/2026-09-21-feat-transcripts-1c-ingest-hardening-adversarial.md``):
+
+    1. Dropping ``uq_telemetry_events_idempotency`` in the same release
+       as the code that stops needing it breaks the *previous* release,
+       which still emits the targeted ``ON CONFLICT (idempotency_key)``.
+       Railway serves the old replica until the new one is healthy, so
+       every ingest POST in that window 500s — and a rollback leaves
+       ingest failing indefinitely. The drop is an operator contract
+       step in a later release, never a statement in this file.
+    2. ``CREATE INDEX CONCURRENTLY`` is unbounded in wall time and runs
+       under the container's ``timeout 90``. Without a server-side
+       budget the client is killed while the backend keeps building,
+       orphaning a ``ShareUpdateExclusiveLock`` that the next boot
+       attempt queues behind. So the builds carry ``lock_timeout`` +
+       ``statement_timeout``, and a build that does not fit is logged
+       and skipped rather than failing the deploy — safe precisely
+       because nothing is dropped.
+
+    An interrupted build also leaves an INVALID index under the target
+    name, which ``IF NOT EXISTS`` would then skip; the sweep is what
+    makes the retry real.
+    """
+
+    def test_migration_is_expand_only_and_bounded(self) -> None:
+        """Source-level pin of the contract — runs in CI, no DB needed."""
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "src/neura/db/migrations_telemetry/versions/014_scope_event_idempotency.py"
+        ).read_text()
+        code = re.sub(r'"""(?:.|\n)*?"""', "", source)
+
+        # (1) Expand-only: the global constraint is never dropped here.
+        assert "DROP CONSTRAINT" not in code
+        assert "ALTER TABLE telemetry_events" not in code
+
+        # (2) Both CONCURRENTLY builds run under a server-side budget, set
+        #     before either of them is issued.
+        lock_timeout = code.index("SET lock_timeout")
+        statement_timeout = code.index("SET statement_timeout")
+        build = code.index("CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS")
+        drift_build = code.index("CREATE INDEX CONCURRENTLY IF NOT EXISTS")
+        assert lock_timeout < build
+        assert statement_timeout < build
+        assert lock_timeout < drift_build
+        assert statement_timeout < drift_build
+
+        # A failed build must not abort the migration.
+        assert "except Exception as exc:  # noqa: BLE001 — deliberately non-fatal" in code
+
+        # The invalid-index sweep precedes each CONCURRENTLY build.
+        assert "i.indisvalid" in source
+        assert "index_validity(name) is False" in source
+        assert "DROP INDEX CONCURRENTLY IF EXISTS" in source
+        assert code.index("_drop_if_invalid(name)") < code.index("op.execute(ddl)")
+
+        # ``DROP INDEX CONCURRENTLY`` is refused inside a ``DO $$`` body
+        # (it is a transaction block), so the check must stay client-side.
+        # Docstrings were stripped above — several of them say "DO $$"
+        # while explaining precisely why none is emitted.
+        assert "DO $$" not in code
+
+    def test_upgrade_skips_a_build_it_cannot_finish(self, monkeypatch) -> None:  # noqa: ANN001
+        """A timed-out index build is logged, swept and tolerated.
+
+        The alternative — raising — is what turned a slow
+        ``CONCURRENTLY`` into a dead deploy. Safe only because 014 drops
+        nothing: the old global constraint still enforces uniqueness, so
+        a missing replacement index costs a prefetch plan, not a
+        contract.
+        """
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "src/neura/db/migrations_telemetry/versions/014_scope_event_idempotency.py"
+        )
+        # Loaded by path: the module name starts with a digit, so it is
+        # not importable as a dotted name.
+        spec = importlib.util.spec_from_file_location("_mig014", path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        executed: list[str] = []
+
+        def fake_execute(sql: str) -> None:
+            executed.append(sql)
+            if "CONCURRENTLY IF NOT EXISTS" in sql:
+                raise RuntimeError("canceling statement due to statement timeout")
+
+        monkeypatch.setattr(mod.op, "execute", fake_execute)
+        monkeypatch.setattr(mod, "index_validity", lambda _name: None)
+
+        assert mod._build_index("some_idx", "CREATE INDEX CONCURRENTLY IF NOT EXISTS x") is False
+        # The budget is restored and the caller keeps going — no raise.
+        assert any("CONCURRENTLY IF NOT EXISTS" in sql for sql in executed)
+
+    @requires_db
+    async def test_invalid_index_is_rebuilt_rather_than_skipped(self, pool: asyncpg.Pool) -> None:
+        """The Postgres behaviour the guard exists for, end to end."""
+        name = f"ix_fixer_{uuid.uuid4().hex[:8]}"
+        table = f"t_fixer_{uuid.uuid4().hex[:8]}"
+        validity = (
+            "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid "
+            "WHERE c.relname = $1"
+        )
+        async with pool.acquire() as conn:
+            await conn.execute(f"CREATE TABLE {table} (a int)")
+            try:
+                await conn.execute(f"INSERT INTO {table} VALUES (1), (1)")
+                with pytest.raises(asyncpg.UniqueViolationError):
+                    await conn.execute(f"CREATE UNIQUE INDEX CONCURRENTLY {name} ON {table}(a)")
+                assert await conn.fetchval(validity, name) is False
+
+                # The naive retry reports success and changes nothing.
+                await conn.execute(
+                    f"CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS {name} ON {table}(a)"
+                )
+                assert await conn.fetchval(validity, name) is False
+
+                # The migration's sweep + rebuild leaves it enforcing.
+                await conn.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {name}")
+                await conn.execute(
+                    f"DELETE FROM {table} WHERE ctid = (SELECT max(ctid) FROM {table})"
+                )
+                await conn.execute(
+                    f"CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS {name} ON {table}(a)"
+                )
+                assert await conn.fetchval(validity, name) is True
+            finally:
+                await conn.execute(f"DROP TABLE IF EXISTS {table} CASCADE")
+
+
+class TestExpandPhaseRollbackSafety:
+    """The previous release must keep working against the 014 schema.
+
+    ``origin/main``'s ``_insert_session_batch`` emits the *targeted*
+    ``ON CONFLICT (idempotency_key) DO NOTHING``. Postgres has to infer
+    an arbiter index on that column alone, so dropping
+    ``uq_telemetry_events_idempotency`` makes the statement unplannable
+    (SQLSTATE 42P10, ``InvalidColumnReferenceError``) — not a row error,
+    a *planning* error on every single ingest INSERT.
+
+    Railway keeps the previous deployment serving until the new one
+    passes ``/health``, and Alembic runs at new-container start, so the
+    old replica is guaranteed to serve some ingest against the new
+    schema. If 014 dropped the constraint, that window would be 100%
+    5xx — and, worse, redeploying the previous image afterwards would
+    leave ingest failing indefinitely with no automated way back.
+
+    Hence expand/contract: 014 adds, the operator drops later. These
+    tests pin both halves of what makes that safe.
+    """
+
+    def test_migration_014_leaves_the_global_constraint_in_place(self) -> None:
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "src/neura/db/migrations_telemetry/versions/014_scope_event_idempotency.py"
+        ).read_text()
+        code = re.sub(r'"""(?:.|\n)*?"""', "", source)
+        assert "DROP CONSTRAINT" not in code
+
+    def test_shipped_insert_uses_an_untargeted_on_conflict(self) -> None:
+        """Untargeted plans under BOTH schema shapes; targeted does not."""
+        source = (
+            Path(__file__).resolve().parents[1] / "src/neura/db/repositories/telemetry_repo.py"
+        ).read_text()
+        code = re.sub(r'"""(?:.|\n)*?"""', "", source)
+        assert "ON CONFLICT (idempotency_key)" not in code
+        assert "ON CONFLICT DO NOTHING " in code
+
+    @requires_db
+    async def test_both_clauses_plan_while_both_constraints_coexist(
+        self, pool: asyncpg.Pool
+    ) -> None:
+        """The expand-phase schema, reproduced on a throwaway table.
+
+        Asserts the property the rolling deploy depends on: with the
+        session-scoped unique index added and the global constraint still
+        present, the OLD targeted statement and the NEW untargeted one
+        both plan. Then drops the global constraint — the operator
+        contract step — and shows the old statement stops planning, which
+        is exactly why the drop cannot ship in this release.
+        """
+        table = f"t_expand_{uuid.uuid4().hex[:8]}"
+        async with pool.acquire() as conn:
+            await conn.execute(
+                f"CREATE TABLE {table} ("
+                "  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),"
+                "  session_id UUID NOT NULL,"
+                "  idempotency_key TEXT NOT NULL,"
+                "  CONSTRAINT uq_expand_global UNIQUE (idempotency_key),"
+                "  CONSTRAINT uq_expand_scoped UNIQUE (session_id, idempotency_key)"
+                ")"
+            )
+            old_stmt = (
+                f"INSERT INTO {table} (session_id, idempotency_key) VALUES ($1, $2) "
+                "ON CONFLICT (idempotency_key) DO NOTHING"
+            )
+            new_stmt = (
+                f"INSERT INTO {table} (session_id, idempotency_key) VALUES ($1, $2) "
+                "ON CONFLICT DO NOTHING"
+            )
+            sid = str(uuid.uuid4())
+            try:
+                await conn.execute(old_stmt, sid, "k-old")
+                await conn.execute(new_stmt, sid, "k-new")
+                # Replays of both are no-ops, not errors.
+                await conn.execute(old_stmt, sid, "k-old")
+                await conn.execute(new_stmt, sid, "k-new")
+                assert await conn.fetchval(f"SELECT count(*) FROM {table}") == 2
+
+                # The contract step.
+                await conn.execute(f"ALTER TABLE {table} DROP CONSTRAINT uq_expand_global")
+                with pytest.raises(asyncpg.InvalidColumnReferenceError):
+                    await conn.execute(old_stmt, sid, "k-after")
+                # The shipped statement is unaffected.
+                await conn.execute(new_stmt, sid, "k-after")
+                assert await conn.fetchval(f"SELECT count(*) FROM {table}") == 3
+            finally:
+                await conn.execute(f"DROP TABLE IF EXISTS {table} CASCADE")
