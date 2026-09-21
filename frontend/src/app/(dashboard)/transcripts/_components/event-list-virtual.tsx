@@ -64,6 +64,39 @@ export const FALLBACK_VIEWPORT_HEIGHT = 600;
 /** Rows kept mounted on each side of the viewport. */
 export const OVERSCAN = 12;
 
+/**
+ * Scroll `element` the way `@tanstack/virtual-core`'s own `elementScroll`
+ * does, plus a `scrollTop` fallback for environments without `scrollTo`
+ * (happy-dom).
+ *
+ * `adjustments` is NOT pre-applied to `offset`. virtual-core computes
+ * `_intendedScrollOffset = offset + (adjustments ?? 0)`, records that as where
+ * it believes the element now sits, and passes BOTH values to `scrollToFn` —
+ * so a custom function that ignores the argument desynchronises the
+ * virtualizer from the DOM. It is the scroll-anchoring channel: when an item
+ * ABOVE the viewport re-measures taller or shorter than its estimate (a
+ * plumbing group being expanded, a fork header wrapping to two lines),
+ * virtual-core asks for a corrected offset that keeps the visible content
+ * still. Writing the uncorrected one makes the reader visibly jump to
+ * different content while measurement settles.
+ *
+ * `behavior` is forwarded for the same reason — it is the caller's, not ours.
+ */
+export function scrollElementTo(
+  element: Pick<HTMLElement, "scrollTop"> & {
+    scrollTo?: (options: ScrollToOptions) => void;
+  },
+  offset: number,
+  options?: { adjustments?: number; behavior?: ScrollBehavior },
+): void {
+  const top = offset + (options?.adjustments ?? 0);
+  if (typeof element.scrollTo === "function") {
+    element.scrollTo({ top, behavior: options?.behavior });
+  } else {
+    element.scrollTop = top;
+  }
+}
+
 export function estimateStreamItemSize(items: StreamItem[]) {
   return (index: number) =>
     items[index]?.kind === "event" ? EVENT_ROW_ESTIMATE : GROUP_HEADER_ESTIMATE;
@@ -181,14 +214,10 @@ export function EventListVirtual({
 
   const scrollToFn = useCallback<
     NonNullable<VirtualizerOptions<HTMLDivElement, HTMLElement>["scrollToFn"]>
-  >((offset, _options, instance) => {
+  >((offset, options, instance) => {
     const element = instance.scrollElement;
     if (!element) return;
-    if (typeof element.scrollTo === "function") {
-      element.scrollTo({ top: offset, behavior: "auto" });
-    } else {
-      element.scrollTop = offset;
-    }
+    scrollElementTo(element, offset, options);
   }, []);
 
   const getItemKey = useCallback(

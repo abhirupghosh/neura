@@ -1578,7 +1578,11 @@ describe("TranscriptDetailPage", () => {
     expect(useTelemetryEventPayloadMock).toHaveBeenCalledWith("session-1", 3, true);
   });
 
-  it("ignores a ?seq= deep link that is not in the loaded window", async () => {
+  it("loads a window around a ?seq= deep link outside the loaded pages", async () => {
+    // Previously a silent no-op: the lookup missed, the reader landed at the
+    // top of the stream with no inspector and no hint the link named
+    // anything, and the only way through was ~21 "Load more" clicks. The same
+    // seq reached via a search hit already worked.
     mockSearchParams = "seq=999";
     mockEvents([messageEvent(1), messageEvent(2)]);
 
@@ -1586,7 +1590,59 @@ describe("TranscriptDetailPage", () => {
       root.render(<TranscriptDetailPage />);
     });
 
-    expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeNull();
+    expect(useTelemetryEventsMock).toHaveBeenLastCalledWith("session-1", {
+      afterSeq: 948,
+      limit: 200,
+      payloadMode: "summary",
+      toolClass: undefined,
+    });
+    const banner = container.querySelector("[data-testid='transcripts-window-anchor']");
+    expect(banner?.textContent).toContain("Showing events around #999");
+  });
+
+  it("opens the deep-linked event once its window arrives", async () => {
+    mockSearchParams = "seq=999";
+    mockEvents([messageEvent(1), messageEvent(2)]);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    mockEvents([messageEvent(998), messageEvent(999), messageEvent(1000)]);
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(
+      container.querySelector("[data-testid='transcripts-event-inspector']"),
+    ).toBeTruthy();
+    expect(useTelemetryEventPayloadMock).toHaveBeenCalledWith("session-1", 999, true);
+  });
+
+  it("refetches a deep-link window only once when the seq does not exist", async () => {
+    // The refetch changes `events`, which re-runs the resolver. Without the
+    // once-guard a seq that is not in the session at all loops forever.
+    mockSearchParams = "seq=999";
+    mockEvents([messageEvent(1), messageEvent(2)]);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    mockEvents([messageEvent(948), messageEvent(949)]);
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    const afterFirst = useTelemetryEventsMock.mock.calls.length;
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    const windowCalls = useTelemetryEventsMock.mock.calls.filter(
+      (call) => call[1]?.afterSeq === 948,
+    );
+    expect(windowCalls.length).toBeGreaterThan(0);
+    // No runaway: re-rendering does not keep issuing new distinct windows.
+    expect(useTelemetryEventsMock.mock.calls.length).toBeLessThanOrEqual(afterFirst + 2);
   });
 
   it("keeps a ?seq= deep link closed once the reader dismisses it", async () => {
@@ -1711,6 +1767,54 @@ describe("TranscriptDetailPage", () => {
 
     expect(hitRows()[0]?.textContent).toContain("matched somewhere we cannot point at");
     expect(panel()?.querySelector("mark")).toBeNull();
+  });
+
+  it("marks the server-reported run length, not the raw query length", async () => {
+    // The backend locates the needle in a WHITESPACE-COLLAPSED snippet, so
+    // "foo  bar" matches the 7-unit run "foo bar". Marking `query.length` = 8
+    // swallowed the character after the match.
+    mockEvents([messageEvent(1)]);
+    mockSessionSearch({
+      hits: [{ ...searchHit(4, "xx foo bar YY", 3), match_length: 7 }],
+      next_after_seq: null,
+      scan: "complete",
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "foo  bar");
+
+    expect(panel()?.querySelector("mark")?.textContent).toBe("foo bar");
+  });
+
+  it("marks emoji-prefixed snippets at the UTF-16 offset the server reports", async () => {
+    // `snippet_offset` is in UTF-16 code units because `String.slice` is.
+    // Each astral character before the match costs one extra unit, so a
+    // code-point offset renders the mark short and mid-word.
+    const snippet = "🎉🎉🎉🎉🎉 result: foobar tail";
+    // `indexOf` IS the UTF-16 offset (19). The Python code-point index is 14,
+    // five short — one per astral character — which is what the server used
+    // to send and what would render the mark as "ult: f".
+    const utf16Offset = snippet.indexOf("foobar");
+    const codePointOffset = [...snippet].indexOf("f");
+    expect(utf16Offset).toBe(codePointOffset + 5);
+
+    mockEvents([messageEvent(1)]);
+    mockSessionSearch({
+      hits: [{ ...searchHit(4, snippet, utf16Offset), match_length: 6 }],
+      next_after_seq: null,
+      scan: "complete",
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "foobar");
+
+    expect(panel()?.querySelector("mark")?.textContent).toBe("foobar");
+    // The offset the old server would have sent lands mid-word.
+    expect(snippet.slice(codePointOffset, codePointOffset + 6)).not.toBe("foobar");
   });
 
   it("says the scan stopped early and offers a retry when it timed out", async () => {
@@ -1912,15 +2016,51 @@ describe("TranscriptDetailPage", () => {
     // Nothing to open yet — the jumped-to seq is not in the stream.
     expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeNull();
 
-    // The window lands. Clearing the query first keeps the in-page filter from
-    // hiding the row, which is what a real reader does after jumping.
+    // The window lands with the query STILL IN THE BOX. The in-page filter
+    // matches the 500-char summary payload; the server matched the full one.
+    // So the hit being followed can be one the filter rejects, and the jump
+    // has to show it anyway.
     mockEvents([messageEvent(899), messageEvent(900), messageEvent(901)]);
-    await typeEventSearch(container, "");
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
 
     expect(
       container.querySelector("[data-testid='transcripts-event-inspector']"),
     ).toBeTruthy();
     expect(useTelemetryEventPayloadMock).toHaveBeenCalledWith("session-1", 900, true);
+  });
+
+  it("shows a hit whose match is outside the summary the local filter sees", async () => {
+    // The whole reason the server endpoint exists: the match lives past the
+    // 500-char summary cutoff, so `eventMatchesQuery` on the loaded row is
+    // false. Resolving the jump target through the FILTERED stream made such
+    // a hit unopenable — the right page loaded and nothing visibly happened.
+    mockEvents([messageEvent(1), messageEvent(2)]);
+    mockSessionSearch({
+      hits: [searchHit(900, "match beyond the summary", 0)],
+      next_after_seq: null,
+      scan: "complete",
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "beyond");
+    await click(hitRows()[0]);
+
+    // The window arrives. No row's summary contains "beyond".
+    mockEvents([messageEvent(899), messageEvent(900), messageEvent(901)]);
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(
+      container.querySelector("[data-testid='transcripts-event-inspector']"),
+    ).toBeTruthy();
+    expect(useTelemetryEventPayloadMock).toHaveBeenCalledWith("session-1", 900, true);
+    // ...and the stream is not empty-stated, because the filter is suspended.
+    expect(rows().length).toBeGreaterThan(0);
   });
 
   it("does not mount the session-wide panel for a one-character query", async () => {

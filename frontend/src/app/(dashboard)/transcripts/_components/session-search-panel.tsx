@@ -70,6 +70,13 @@ export function SessionSearchPanel({
     return collected;
   }, [pages, data]);
 
+  // Mirrors the backend's `" ".join(query.split())`: the fallback length for
+  // a response that carries no `match_length`.
+  const collapsedQueryLength = useMemo(
+    () => query.trim().split(/\s+/).join(" ").length,
+    [query],
+  );
+
   const nextAfterSeq = data?.next_after_seq ?? null;
   // Once any page came back partial the whole accumulated set is partial, so
   // the notice stays up across "Load more".
@@ -166,7 +173,13 @@ export function SessionSearchPanel({
             <SessionSearchHitRow
               key={hit.event_id}
               hit={hit}
-              matchLength={query.length}
+              // Server-reported, in the same UTF-16 code units as
+              // `snippet_offset`. `query.length` is wrong whenever the query
+              // carries a run of whitespace: the snippet is collapsed before
+              // the match is located, so "foo  bar" matches the 7-unit run
+              // "foo bar" and marking 8 swallows the next character. The
+              // fallback covers a response that predates the field.
+              matchLength={hit.match_length || collapsedQueryLength}
               loaded={loadedSeqs.has(hit.seq)}
               onJump={onJump}
             />

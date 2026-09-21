@@ -12,7 +12,7 @@ import React, { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, type Root } from "react-dom/client";
 
-import { EventListVirtual, streamItemKey } from "../event-list-virtual";
+import { EventListVirtual, scrollElementTo, streamItemKey } from "../event-list-virtual";
 import type { StreamItem } from "../event-stream";
 
 function eventItem(seq: number): StreamItem {
@@ -120,6 +120,35 @@ describe("EventListVirtual", () => {
     // And a genuinely different index still works without a nonce bump.
     await render({ scrollToIndex: 42, scrollNonce: 2, onScrollToIndexHandled: handled });
     expect(handled).toHaveBeenCalledTimes(3);
+  });
+
+  it("applies the virtualizer's scroll adjustments and honours its behavior", () => {
+    // Regression: the custom `scrollToFn` dropped its options argument, so it
+    // wrote the UNadjusted offset while virtual-core recorded
+    // `offset + adjustments` as the element's new position. `adjustments` is
+    // the anchoring channel — an item above the viewport re-measuring asks for
+    // a corrected offset so the visible content stays put — and discarding it
+    // makes the reader jump during measurement. The callback-count test above
+    // cannot see this: happy-dom reports a zero scroll box, so the arguments
+    // handed to `scrollTo` are the only observable.
+    const scrollTo = vi.fn();
+    const element = { scrollTo, scrollTop: 0 } as unknown as HTMLElement;
+
+    scrollElementTo(element, 1_000, { adjustments: -120, behavior: "smooth" });
+    expect(scrollTo).toHaveBeenCalledWith({ top: 880, behavior: "smooth" });
+
+    // Absent adjustment is 0, not "ignore the argument".
+    scrollElementTo(element, 640, { adjustments: undefined, behavior: undefined });
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 640, behavior: undefined });
+
+    scrollElementTo(element, 512);
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 512, behavior: undefined });
+  });
+
+  it("falls back to scrollTop, still adjusted, when scrollTo is absent", () => {
+    const element = { scrollTop: 0 } as unknown as HTMLElement;
+    scrollElementTo(element, 300, { adjustments: 45 });
+    expect(element.scrollTop).toBe(345);
   });
 
   it("keys rows by item identity, not position", async () => {

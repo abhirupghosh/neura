@@ -263,7 +263,17 @@ export interface SessionEventSearchHit {
   type: string;
   occurred_at: string | null;
   snippet: string;
+  /**
+   * Where the match sits in `snippet`, and how long it runs, both in UTF-16
+   * CODE UNITS — the unit `String.prototype.slice` indexes by, so these can be
+   * used directly without re-deriving either. `snippet_offset` is `-1` when
+   * the server's clip straddled the match. `match_length` measures the
+   * whitespace-collapsed needle (what the snippet was actually searched for),
+   * not the raw query; optional so a response predating the field still
+   * type-checks.
+   */
   snippet_offset: number;
+  match_length?: number;
 }
 
 export interface SessionEventSearchResponse {

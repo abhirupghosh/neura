@@ -152,7 +152,18 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
 
   const tool = session?.tool ?? "unknown";
   const normalizedQuery = eventQuery.trim();
-  const searching = normalizedQuery.length > 0;
+  // Following a server search hit SUSPENDS the in-page filter. The two share
+  // one input box but not one corpus: the filter matches the 500-char summary
+  // payload the reader fetched, while the server searched the untruncated
+  // payload. So a perfectly good hit — the whole reason the server endpoint
+  // exists — can be one the local filter rejects, and leaving the filter on
+  // would drop the jump target out of the stream after its window arrived:
+  // no scroll, no inspector, no explanation. Same reasoning as the tool-class
+  // reset in `handleJumpToSeq`: following a hit means showing that hit.
+  // Stored as the query it was suspended FOR, not a boolean, so editing the
+  // query resumes filtering without an effect to reset it.
+  const [filterSuspendedFor, setFilterSuspendedFor] = useState<string | null>(null);
+  const searching = normalizedQuery.length > 0 && filterSuspendedFor !== normalizedQuery;
 
   // The in-page filter runs on every keystroke — it is a local array filter.
   // The session-wide panel must NOT: each distinct query is a new SWR key and
@@ -192,26 +203,27 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
     () => compressEventStream(events, { showPlumbing, groupForks }),
     [events, showPlumbing, groupForks],
   );
-  const streamItems = useMemo(
-    () =>
-      searching
-        ? compressEventStream(matchedEvents, { showPlumbing: true, groupForks })
-        : streamItemsAll,
-    [searching, matchedEvents, streamItemsAll, groupForks],
-  );
   // A group of pure plumbing renders nothing while the toggle is off. Under
   // virtualization "renders nothing" has to mean "is not an item" — a null row
   // would still reserve its estimated height and leave a gap.
+  //
+  // `unfilteredItems` is the stream with the in-page text filter OFF. It is
+  // what the list shows when nobody is filtering, and it is also the stream a
+  // search-hit jump resolves against, because that jump suspends the filter.
+  const unfilteredItems = useMemo(
+    () =>
+      streamItemsAll.filter(
+        (item) =>
+          item.kind !== "group" || showPlumbing || !item.events.every(isPlumbingEvent),
+      ),
+    [streamItemsAll, showPlumbing],
+  );
   const visibleItems = useMemo(
     () =>
-      streamItems.filter(
-        (item) =>
-          item.kind !== "group" ||
-          searching ||
-          showPlumbing ||
-          !item.events.every(isPlumbingEvent),
-      ),
-    [streamItems, searching, showPlumbing],
+      searching
+        ? compressEventStream(matchedEvents, { showPlumbing: true, groupForks })
+        : unfilteredItems,
+    [searching, matchedEvents, unfilteredItems, groupForks],
   );
   const forkItemCount = useMemo(
     () => streamItemsAll.reduce((sum, item) => sum + (item.kind === "fork" ? 1 : 0), 0),
@@ -247,8 +259,18 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
     () => findStreamItemBySeq(visibleItems, targetSeq),
     [visibleItems, targetSeq],
   );
+  // Resolved against the UNFILTERED accumulated events, so a target the
+  // current display filter hides is still openable. `deepLink` (the stream
+  // lookup) is what carries a scroll index; this only has to carry the event,
+  // because opening the inspector with no scroll beats a click that silently
+  // does nothing.
+  const targetEvent = useMemo(
+    () =>
+      targetSeq == null ? null : (events.find((event) => event.seq === targetSeq) ?? null),
+    [events, targetSeq],
+  );
   const activeEvent =
-    selectedEvent ?? (deepLinkDismissed ? null : (deepLink?.event ?? null));
+    selectedEvent ?? (deepLinkDismissed ? null : (deepLink?.event ?? targetEvent));
   const scrollToIndex = focusedIndex ?? deepLink?.index ?? null;
 
   function selectEvent(event: TelemetryEvent, index?: number) {
@@ -274,10 +296,18 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
     // in-page filter currently shows: a hit can be loaded and still filtered
     // out of the stream, in which case we open it without a scroll target
     // rather than refetching a window that is already in memory.
+    // Suspend the in-page text filter for this query either way: the server
+    // matched the untruncated payload, the filter only sees the 500-char
+    // summary, so the hit can be one the filter rejects. Leaving it on hides
+    // the very event we are jumping to.
+    setFilterSuspendedFor(normalizedQuery);
     const loadedEvent = events.find((event) => event.seq === seq);
     if (loadedEvent) {
       setJumpSeq(seq);
-      selectEvent(loadedEvent, findStreamItemBySeq(visibleItems, seq)?.index);
+      // Resolved against the stream the *suspended* filter produces, which is
+      // `streamItemsAll` — `visibleItems` here still reflects the filter that
+      // is about to lift, so it would miss a summary-invisible hit.
+      selectEvent(loadedEvent, findStreamItemBySeq(unfilteredItems, seq)?.index);
       return;
     }
     setJumpSeq(seq);
@@ -306,7 +336,40 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
     setDeepLinkDismissed(true);
     setFocusedIndex(null);
     setExpandedGroups({});
+    setFilterSuspendedFor(null);
   }
+
+  /*
+   * A `?seq=` deep link outside the loaded window takes the SAME load-around
+   * path a search-hit click takes.
+   *
+   * Resolving it against the events already in the browser only — what this
+   * used to do — makes `/transcripts/<id>?seq=4200` on a 20k-event session a
+   * silent no-op: the first page covers 0..199, the lookup misses, and the
+   * reader lands at the top of the stream with no inspector and no hint that
+   * the link named anything. The only way through was 21 "Load more" clicks.
+   * The same seq reached via a search hit already worked, which is the tell
+   * that this was an omission rather than a decision.
+   *
+   * Guarded by a ref keyed on the seq so it fires once per URL target: the
+   * refetch changes `events`, which re-runs this effect, and without the guard
+   * a seq that does not exist at all would refetch forever.
+   */
+  const deepLinkFetched = useRef<number | null>(null);
+  useEffect(() => {
+    if (deepLinkSeq == null || deepLinkDismissed) return;
+    // A hit click owns the target while it is set; do not race it.
+    if (jumpSeq != null) return;
+    // Wait for the first page — before it lands, nothing is "missing".
+    if (events.length === 0) return;
+    if (deepLinkFetched.current === deepLinkSeq) return;
+    if (events.some((event) => event.seq === deepLinkSeq)) return;
+    deepLinkFetched.current = deepLinkSeq;
+    handleJumpToSeq(deepLinkSeq);
+    // `handleJumpToSeq` is redefined every render and reads current state; the
+    // ref above is what makes this fire once, not the dependency list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deepLinkSeq, deepLinkDismissed, jumpSeq, events]);
 
   /*
    * DOM focus is moved IMPERATIVELY, from the arrow-key handler only.
