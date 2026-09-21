@@ -1,0 +1,77 @@
+/**
+ * Pure text helpers for a session row's first line.
+ *
+ * Kept out of `session-row.tsx` so they can be unit-tested without a DOM and
+ * reused by any surface that needs the same title/repo vocabulary.
+ */
+
+import type { TelemetrySessionListRow } from "@/lib/api/telemetry";
+
+/**
+ * A relayed harness frame: a leading `[…]` block such as
+ * `[Workflow harness — user request]`. Bounded at 120 chars on purpose —
+ * a prompt that genuinely opens with a long bracketed sentence is prose,
+ * not a frame, and must be left alone.
+ */
+const HARNESS_FRAME = /^\s*\[[^\]]{1,120}\]\s*/;
+
+/** Observed relays carry at most two stacked frames; stop after that. */
+const MAX_FRAMES = 2;
+
+export interface SessionTitle {
+  /** The prompt with its harness frame(s) removed. */
+  title: string;
+  /** True when at least one frame was stripped. */
+  harness: boolean;
+}
+
+/**
+ * Strip the harness relay prefix off a first-prompt preview so the reader
+ * sees the request, not the envelope it arrived in.
+ *
+ * A preview that is *only* frames (nothing left after stripping) keeps its
+ * original text — an empty row title is worse than a noisy one — but still
+ * reports `harness: true` so the caller can flag it.
+ */
+export function stripHarnessPrefix(preview: string | null | undefined): SessionTitle {
+  const original = preview ?? "";
+  let title = original;
+  let harness = false;
+  for (let i = 0; i < MAX_FRAMES; i += 1) {
+    const stripped = title.replace(HARNESS_FRAME, "");
+    if (stripped === title) break;
+    title = stripped;
+    harness = true;
+  }
+  if (!harness) return { title: original, harness: false };
+  if (!title.trim()) return { title: original, harness: true };
+  return { title, harness: true };
+}
+
+type RepoLabelRow = Pick<
+  TelemetrySessionListRow,
+  "repo_matched" | "repo_full_name" | "repo_owner" | "repo_name" | "branch" | "cwd"
+>;
+
+/**
+ * Human label for a session's code context.
+ *
+ * Precedence: canonical `repo_full_name` (only when the backend actually
+ * matched it) → cwd-derived `owner/name` → the cwd's basename → nothing.
+ * A raw absolute path is never returned: it is machine-local noise that
+ * means nothing to anyone else reading the list, and it swamps the row.
+ */
+export function sessionRepoLabel(row: RepoLabelRow): string {
+  const branchSuffix = row.branch ? `#${row.branch}` : "";
+  if (row.repo_matched && row.repo_full_name) {
+    return `${row.repo_full_name}${branchSuffix}`;
+  }
+  if (row.repo_owner && row.repo_name) {
+    return `${row.repo_owner}/${row.repo_name}${branchSuffix}`;
+  }
+  if (row.cwd) {
+    const basename = row.cwd.split("/").filter(Boolean).pop();
+    if (basename) return `Not linked · ${basename}`;
+  }
+  return "No repo context";
+}

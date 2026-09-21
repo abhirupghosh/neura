@@ -236,6 +236,30 @@ describe("payload-efficient API route contracts", () => {
       view: "summary",
     });
 
+    // `rollUpChildren` defaults to true, so the key carries it even though
+    // the caller named no facet — that default is the UI contract.
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      "/api/proxy/telemetry/sessions?cursor=cursor-1&repo_key=abhirupghosh%2Fneura&view=summary&limit=50&roll_up_children=true",
+      expect.any(Function),
+      expect.objectContaining({
+        refreshInterval: 15000,
+      }),
+    );
+  });
+
+  it("drops roll_up_children from the key when the caller opts out", () => {
+    // The `showSubagentRuns` facet drives this branch. The flag must leave
+    // the key entirely rather than serialising as `roll_up_children=false`,
+    // so the opted-out list shares one cache entry with the historical
+    // flat default rather than minting a second spelling of it.
+    useTelemetrySessions({
+      cursor: "cursor-1",
+      repoKey: "abhirupghosh/neura",
+      limit: 50,
+      view: "summary",
+      rollUpChildren: false,
+    });
+
     expect(useSWRMock).toHaveBeenLastCalledWith(
       "/api/proxy/telemetry/sessions?cursor=cursor-1&repo_key=abhirupghosh%2Fneura&view=summary&limit=50",
       expect.any(Function),
