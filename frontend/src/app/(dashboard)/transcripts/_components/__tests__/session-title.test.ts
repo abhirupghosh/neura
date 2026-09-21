@@ -30,8 +30,39 @@ describe("stripHarnessPrefix", () => {
   it("stops after two frames", () => {
     // A third bracket is left in place: beyond two the brackets are more
     // likely to be the prompt's own content than another envelope.
-    const { title } = stripHarnessPrefix("[a] [b] [c] body");
-    expect(title).toBe("[c] body");
+    const { title } = stripHarnessPrefix(
+      "[harness a] [relay b] [workflow c] body",
+    );
+    expect(title).toBe("[workflow c] body");
+  });
+
+  it("leaves an ordinary bracketed prefix alone", () => {
+    // A leading bracket is not a frame unless it names a relay. Stripping
+    // `[P0]` both mangled the title and hung a false harness chip on the
+    // row, which is a claim about where the prompt came from.
+    const { title, harness } = stripHarnessPrefix("[P0] Fix login");
+    expect(title).toBe("[P0] Fix login");
+    expect(harness).toBe(false);
+  });
+
+  it("leaves Markdown link syntax intact", () => {
+    const { title, harness } = stripHarnessPrefix(
+      "[README](https://example.com/readme) explains this",
+    );
+    expect(title).toBe("[README](https://example.com/readme) explains this");
+    expect(harness).toBe(false);
+  });
+
+  it("still strips the relay wordings the harness actually emits", () => {
+    for (const preview of [
+      "[Workflow harness — computed task] run the gates",
+      "[Relayed from Slack] ship it",
+      "[Forwarded by the orchestrator] pick this up",
+      "[subagent relay] re-run the suite",
+    ]) {
+      const { harness } = stripHarnessPrefix(preview);
+      expect(harness, preview).toBe(true);
+    }
   });
 
   it("leaves an unframed prompt untouched", () => {

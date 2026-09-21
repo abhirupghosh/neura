@@ -9,11 +9,21 @@ import type { TelemetrySessionListRow } from "@/lib/api/telemetry";
 
 /**
  * A relayed harness frame: a leading `[…]` block such as
- * `[Workflow harness — user request]`. Bounded at 120 chars on purpose —
- * a prompt that genuinely opens with a long bracketed sentence is prose,
- * not a frame, and must be left alone.
+ * `[Workflow harness — user request]`.
+ *
+ * Two guards, both learned the hard way by matching *any* leading bracket:
+ *
+ *  - The block has to name a relay. `[P0] Fix login` and `[WIP] …` are
+ *    ordinary prompt text, and stripping them both mangled the title and
+ *    hung a false "harness" chip on the row.
+ *  - A `](` immediately after is Markdown link syntax, not a frame:
+ *    `[README](https://…) explains this` lost its link label.
+ *
+ * Still bounded at 120 chars — a prompt that genuinely opens with a long
+ * bracketed sentence is prose, not a frame.
  */
-const HARNESS_FRAME = /^\s*\[[^\]]{1,120}\]\s*/;
+const HARNESS_FRAME =
+  /^\s*\[(?=[^\]]{0,120}\])(?=[^\]]*\b(?:harness|relay|relayed|forwarded|orchestrat\w*|workflow|subagent|system-reminder)\b)[^\]]{1,120}\](?!\()\s*/i;
 
 /** Observed relays carry at most two stacked frames; stop after that. */
 const MAX_FRAMES = 2;
