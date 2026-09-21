@@ -362,12 +362,12 @@ class TestAggTokens:
 
 
 # ---------------------------------------------------------------------------
-# Failures — 4-column metrics envelope
+# Failures — 5-column metrics envelope (telemetry migration 014)
 # ---------------------------------------------------------------------------
 
 
 class TestAggFailures:
-    def test_returns_four_failure_counters(self) -> None:
+    def test_returns_five_failure_counters(self) -> None:
         t0 = datetime(2026, 5, 29, 0, 0, tzinfo=UTC)
         rows = [
             {
@@ -375,6 +375,7 @@ class TestAggFailures:
                 "user_id": "user-1",
                 "repo_name": None,
                 "hook_blocks": 2,
+                "hook_non_blocking_errors": 5,
                 "tool_denials": 3,
                 "interruptions": 1,
                 "tool_errors": 7,
@@ -387,6 +388,7 @@ class TestAggFailures:
         metrics = r.json()["rows"][0]["metrics"]
         assert metrics == {
             "hook_blocks": 2,
+            "hook_non_blocking_errors": 5,
             "tool_denials": 3,
             "interruptions": 1,
             "tool_errors": 7,

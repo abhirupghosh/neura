@@ -83,6 +83,7 @@ const failuresData = {
       tool_errors: 3,
       tool_denials: 1,
       hook_blocks: 0,
+      hook_non_blocking_errors: 4,
       interruptions: 2,
     }),
   ],
@@ -159,7 +160,13 @@ describe("FailureMiningPreset scope", () => {
       responses: [
         aggSlot(
           "failures",
-          { tool_errors: 1, tool_denials: 0, hook_blocks: 0, interruptions: 0 },
+          {
+            tool_errors: 1,
+            tool_denials: 0,
+            hook_blocks: 0,
+            hook_non_blocking_errors: 0,
+            interruptions: 0,
+          },
           { truncated: true },
         ),
       ],

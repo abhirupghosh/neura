@@ -661,6 +661,69 @@ async def test_hook_blocking_error_counts_as_a_hook_block(
         assert int(rows[0]["hook_blocks"]) >= 1
         # Exactly the blocking one — the successful hook must not count.
         assert int(rows[0]["hook_blocks"]) == 1
+        assert int(rows[0]["hook_non_blocking_errors"]) == 0
+        assert int(rows[0]["tool_denials"]) == 0
+        assert int(rows[0]["interruptions"]) == 0
+    finally:
+        await _cleanup_user(pool, user_id)
+
+
+@_requires_dsn
+@pytest.mark.asyncio
+async def test_blocking_and_non_blocking_hooks_land_in_separate_counters(
+    pool: asyncpg.Pool,
+    repo: TelemetryAggregateRepository,
+) -> None:
+    """Migration 014, end to end: the two hook counters are disjoint.
+
+    013 counted only ``'hook_blocking_error'`` and dropped
+    ``'hook_non_blocking_error'`` on the floor. 014 gives the latter its
+    own column. Both literals are seeded into the *same* bucket so a
+    filter that matched too widely would show up as a double-count.
+    """
+    from neura.telemetry.derivation.event import (
+        HOOK_OUTCOME_BLOCKING_ERROR,
+        HOOK_OUTCOME_NON_BLOCKING_ERROR,
+    )
+
+    user_id = f"itest-hook2-{uuid.uuid4().hex[:8]}"
+    try:
+        sid = await _seed_session(pool, user_id=user_id, repo_name="repo-H")
+        t0 = datetime(2026, 5, 29, 14, 0, tzinfo=UTC)
+        for offset, outcome in (
+            (0, HOOK_OUTCOME_BLOCKING_ERROR),
+            (5, HOOK_OUTCOME_NON_BLOCKING_ERROR),
+            # A third, healthy hook: neither counter may pick it up.
+            (10, "hook_success"),
+        ):
+            await _seed_event(
+                pool,
+                session_id=sid,
+                user_id=user_id,
+                repo_name="repo-H",
+                occurred_at=t0 + timedelta(minutes=offset),
+                event_type="hook_event",
+                hook_outcome=outcome,
+            )
+        await _refresh_all(pool)
+
+        rows, truncated = await repo.query(
+            kind="failures",
+            bucket="hour",
+            from_=t0,
+            to=t0 + timedelta(hours=1),
+            user_id=user_id,
+            repo_name=None,
+            group_by=None,
+            limit=100,
+        )
+        assert truncated is False
+        assert len(rows) == 1
+        assert int(rows[0]["hook_blocks"]) == 1
+        assert int(rows[0]["hook_non_blocking_errors"]) == 1
+        # The non-blocking hook writes ``error_type`` too, but with the
+        # hook literal — it must not leak into the tool_errors counter.
+        assert int(rows[0]["tool_errors"]) == 0
         assert int(rows[0]["tool_denials"]) == 0
         assert int(rows[0]["interruptions"]) == 0
     finally:

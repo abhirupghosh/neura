@@ -96,7 +96,15 @@ _CAGG_SPECS: dict[str, _CaggSpec] = {
     "failures": _CaggSpec(
         name="agg_failures_hourly",
         dimensions=("user_id", "repo_name"),
-        metrics=("hook_blocks", "tool_denials", "interruptions", "tool_errors"),
+        metrics=(
+            "hook_blocks",
+            # Split out of ``hook_blocks`` by telemetry migration 014 —
+            # a hook that warns without blocking is a different signal.
+            "hook_non_blocking_errors",
+            "tool_denials",
+            "interruptions",
+            "tool_errors",
+        ),
     ),
 }
 
