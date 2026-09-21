@@ -482,6 +482,7 @@ def _roll_up_children_clause(
     *,
     repo_name: str | None = None,
     repo_name_is_null: bool = False,
+    repo_key_sql: str | None = None,
     with_extras: bool = True,
     since: datetime | None = None,
     has_errors: bool = False,
@@ -516,7 +517,21 @@ def _roll_up_children_clause(
     ``telemetry_fact_sessions`` rather than the outer query's ``f.`` JOIN,
     because the JOIN is bound to ``s``. It is dropped when
     ``with_facts=False``, matching the outer clause's own contract.
+
+    ``repo_key_sql`` is the same repo mirror expressed as a *correlated
+    SQL expression* instead of a bound literal, for callers that evaluate
+    this predicate once per repo rather than once per request — today
+    only :meth:`TelemetrySessionRepository.list_repos_for_user`, whose
+    ``root_session_count`` must be produced by the predicate the list
+    will apply when that repo is clicked. A NULL expression means the
+    ``__none__`` bucket, so the mirror is a ``CASE`` rather than a plain
+    ``=``. It is a trusted module-internal column reference
+    (``s.repo_name`` / ``r.repo_name``) interpolated into SQL, never
+    caller input — pass a literal through ``repo_name`` instead, which
+    binds. Mutually exclusive with ``repo_name`` / ``repo_name_is_null``.
     """
+    if repo_key_sql is not None and (repo_name is not None or repo_name_is_null):
+        raise ValueError("repo_key_sql is mutually exclusive with repo_name/repo_name_is_null")
     parts = [
         "p.user_id = s.user_id",
         "p.tool = s.tool",
@@ -524,7 +539,19 @@ def _roll_up_children_clause(
         "p.external_session_id NOT LIKE %s",
     ]
     args: list[Any] = ["memory:%"]
-    if repo_name_is_null:
+    if repo_key_sql is not None:
+        # Same two shapes the bound branch below emits, chosen per row by
+        # whether the counted key is the ``__none__`` bucket.
+        in_repo = (
+            "(p.repo_name = {key} OR p.id IN ("
+            "SELECT session_id FROM telemetry_session_repos WHERE repo_name = {key}))"
+            if with_extras
+            else "p.repo_name = {key}"
+        ).format(key=repo_key_sql)
+        parts.append(
+            f"(CASE WHEN {repo_key_sql} IS NULL THEN p.repo_name IS NULL ELSE {in_repo} END)"
+        )
+    elif repo_name_is_null:
         parts.append("p.repo_name IS NULL")
     elif repo_name is not None:
         if with_extras:
@@ -1634,11 +1661,23 @@ class TelemetrySessionRepository(BaseRepository):
         ``list_for_user`` has always excluded them: a count that includes
         rows the list is structurally unable to show is the same lie in a
         smaller denomination.
+
+        The root predicate is evaluated **per counted repo**, not globally.
+        ``GET /sessions?repo_key=X&roll_up_children=true`` mirrors ``X``
+        onto its parent probe, so a child whose parent lives in a *different*
+        repo is a top-level row under ``X`` — and subagents change repo all
+        the time (a worktree sibling directory derives its own ``repo_name``,
+        and a child with no recoverable cwd lands in ``__none__``). Counted
+        with an unmirrored probe those children were ``is_root=false``
+        everywhere, so the rail printed "Unattributed 0" over a list that
+        then rendered fifteen rows. One predicate, two call sites: see
+        ``repo_key_sql`` on :func:`_roll_up_children_clause`.
         """
-        # No facets: the parent probe here asks only "would this parent be
-        # listed at all", which for an unfiltered rollup is "was it
-        # ingested, and is it not a memory row".
-        is_root_expr, is_root_args = _roll_up_children_clause()
+        # No facets — an unfiltered rollup asks only "was this parent
+        # ingested, and is it not a memory row" — except the repo, which is
+        # mirrored per row because each union half counts a different key.
+        primary_root_expr, is_root_args = _roll_up_children_clause(repo_key_sql="s.repo_name")
+        extras_root_expr, _ = _roll_up_children_clause(repo_key_sql="r.repo_name")
         extras_sql = (
             "SELECT repo_key, COUNT(*)::int AS session_count, "
             "       COUNT(*) FILTER (WHERE is_root)::int AS root_session_count, "
@@ -1648,13 +1687,13 @@ class TelemetrySessionRepository(BaseRepository):
             "FROM ("
             "  SELECT COALESCE(s.repo_name, '__none__') AS repo_key, "
             "         s.last_event_at, s.tool, s.id, TRUE AS is_primary, "
-            f"         {is_root_expr} AS is_root "
+            f"         {primary_root_expr} AS is_root "
             f"  FROM {self.TABLE} s "
             "  WHERE s.user_id = %s AND s.external_session_id NOT LIKE %s "
             "  UNION "
             "  SELECT r.repo_name AS repo_key, s.last_event_at, s.tool, s.id, "
             "         FALSE AS is_primary, "
-            f"         {is_root_expr} AS is_root "
+            f"         {extras_root_expr} AS is_root "
             "  FROM telemetry_session_repos r "
             f"  JOIN {self.TABLE} s ON s.id = r.session_id "
             "  WHERE s.user_id = %s AND s.external_session_id NOT LIKE %s "
@@ -1679,11 +1718,15 @@ class TelemetrySessionRepository(BaseRepository):
             if not _is_undefined_table(exc):
                 raise
             # No ``telemetry_session_repos`` table → no extras exist, so
-            # every key in this fallback is a primary ``repo_name``.
+            # every key in this fallback is a primary ``repo_name`` and the
+            # repo mirror must not reference the missing table either.
             # Same two-level shape as the extras query rather than a
             # ``FILTER`` over the correlated probe directly: ``is_root`` is
             # projected once per row in the inner SELECT, then aggregated
             # as a plain boolean column.
+            is_root_expr, is_root_args = _roll_up_children_clause(
+                repo_key_sql="s.repo_name", with_extras=False
+            )
             rows = await self._execute(
                 "SELECT repo_key, COUNT(*)::int AS session_count, "
                 "       COUNT(*) FILTER (WHERE is_root)::int AS root_session_count, "

@@ -64,6 +64,7 @@ from neura.db.repositories.telemetry_repo import (
     TelemetryEventRepository,
     TelemetrySessionRepository,
     _decode_event_row,
+    _roll_up_children_clause,
 )
 
 
@@ -1002,6 +1003,63 @@ class TestSessionListRollUpAgainstPostgres:
 
         assert rollup["neura"]["session_count"] == 4  # parent + 3 children
         assert rollup["neura"]["root_session_count"] == len(listed) == 1
+
+    async def test_repo_rollup_counts_children_of_out_of_repo_parents(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """A child whose parent is elsewhere is a root *here*, and counted here.
+
+        Subagents change repo constantly: a worktree sibling directory derives
+        its own ``repo_name`` and a child with no recoverable cwd lands in the
+        ``__none__`` bucket. The list mirrors the selected repo onto its parent
+        probe and lists those children; the count has to agree, or the rail
+        prints 0 above rows it then renders.
+        """
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="p1",
+            last_event_at=t0,
+            identity={"repo_name": "neura"},
+        )
+        # Child in a *different* repo…
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="c-other",
+            last_event_at=t0,
+            identity={"parent_external_id": "p1", "repo_name": "worktrees"},
+        )
+        # …and a child with no recoverable repo at all.
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="c-none",
+            last_event_at=t0,
+            identity={"parent_external_id": "p1"},
+        )
+
+        rollup = {r["repo_key"]: r for r in await sessions.list_repos_for_user(user_id=user_id)}
+        in_other = await sessions.list_for_user(
+            user_id=user_id, repo_name="worktrees", roll_up_children=True
+        )
+        unattributed = await sessions.list_for_user(
+            user_id=user_id, repo_name_is_null=True, roll_up_children=True
+        )
+
+        assert rollup["worktrees"]["root_session_count"] == len(in_other) == 1
+        assert rollup["__none__"]["root_session_count"] == len(unattributed) == 1
+        # …while the parent's own repo still folds its in-repo children away.
+        assert rollup["neura"]["root_session_count"] == 1
 
 
 @requires_db
@@ -2918,6 +2976,38 @@ class TestRepoRollupCounts:
             "memory:%",
         )
 
+    async def test_root_probe_is_mirrored_onto_the_counted_repo(self) -> None:
+        """Each half must count roots *for its own key*, not globally.
+
+        ``GET /sessions?repo_key=X&roll_up_children=true`` mirrors ``X``
+        onto its parent probe, so a child whose parent sits in another repo
+        is a top-level row under ``X``. Counted with an unmirrored probe it
+        was ``is_root=false`` everywhere and the rail advertised 0 above a
+        list that then rendered it.
+        """
+        repo = _StubSessionListRepo()
+
+        await repo.list_repos_for_user(user_id="u1")
+
+        sql = repo.calls[0][0]
+        # Primary half counts by ``s.repo_name``; extras half by
+        # ``r.repo_name``. Each mirrors its own key onto the probe, with
+        # the ``__none__`` bucket spelled as a NULL-to-NULL match.
+        assert (
+            "CASE WHEN s.repo_name IS NULL THEN p.repo_name IS NULL "
+            "ELSE (p.repo_name = s.repo_name OR p.id IN ("
+            "SELECT session_id FROM telemetry_session_repos "
+            "WHERE repo_name = s.repo_name)) END"
+        ) in sql
+        assert (
+            "CASE WHEN r.repo_name IS NULL THEN p.repo_name IS NULL "
+            "ELSE (p.repo_name = r.repo_name OR p.id IN ("
+            "SELECT session_id FROM telemetry_session_repos "
+            "WHERE repo_name = r.repo_name)) END"
+        ) in sql
+        # The mirror is an expression, not a bound literal: no extra args.
+        assert repo.calls[0][1] == ("memory:%", "u1", "memory:%", "memory:%", "u1", "memory:%")
+
     async def test_rollup_fallback_also_carries_the_root_count(self) -> None:
         repo = _StubSessionListRepo(missing_tables=("telemetry_session_repos",))
 
@@ -2926,7 +3016,21 @@ class TestRepoRollupCounts:
         sql, args = repo.calls[-1]
         assert "telemetry_session_repos" not in sql
         assert "COUNT(*) FILTER (WHERE is_root)::int AS root_session_count" in sql
+        # The repo mirror survives, minus the extras half it cannot
+        # reference — otherwise the fallback's counts and the list's rows
+        # would disagree for the same reason the main query's did.
+        assert (
+            "CASE WHEN s.repo_name IS NULL THEN p.repo_name IS NULL "
+            "ELSE p.repo_name = s.repo_name END"
+        ) in sql
         assert args == ("memory:%", "u1", "memory:%")
+
+    async def test_repo_key_sql_and_bound_repo_name_are_mutually_exclusive(self) -> None:
+        """Two repo mirrors on one probe would silently AND together."""
+        with pytest.raises(ValueError, match="mutually exclusive"):
+            _roll_up_children_clause(repo_key_sql="s.repo_name", repo_name="neura")
+        with pytest.raises(ValueError, match="mutually exclusive"):
+            _roll_up_children_clause(repo_key_sql="s.repo_name", repo_name_is_null=True)
 
     async def test_list_children_carries_the_same_rollup(self) -> None:
         repo = _StubSessionListRepo()
