@@ -205,8 +205,9 @@ jobs:
       # frontend half of the tool-class taxonomy parity gate
       # (tests/fixtures/tool_class_taxonomy.json — the backend half runs in
       # `test`); without it a classifier edit that only one side follows lands
-      # green. `test:ci` excludes two DatabaseView suites that are red on main;
-      # drop the exclusion from frontend/package.json once they are fixed.
+      # green. `test:ci` used to exclude two DatabaseView suites that were red
+      # on main; #384 repaired them, so the exclusions are gone and `test:ci`
+      # now runs the whole suite.
       - name: Unit-test frontend
         working-directory: frontend
         run: bun run test:ci
