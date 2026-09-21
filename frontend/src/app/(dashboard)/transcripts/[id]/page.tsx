@@ -172,20 +172,47 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
    * `data` is `undefined` for the whole duration of every "Load more".
    *
    * `requestedVersionRef` is what keeps this from looping: it fires at most
-   * once per distinct version, so a backend still serving the cached (older)
-   * classification is asked once, not on every resulting re-render.
+   * once per PAIR of versions, so a backend still serving the cached (older)
+   * classification is asked once, not on every resulting re-render — while a
+   * refresh that does move the map, without landing on the page's version,
+   * still earns one more attempt rather than being locked out forever.
    */
-  const pageBranchVersion =
-    data?.branch_version ?? pages[pages.length - 1]?.branch_version ?? "";
+  const stampSource = data ?? pages[pages.length - 1];
+  const pageBranchVersion = stampSource?.branch_version ?? "";
+  const pageClassifiedAt = stampSource?.branch_classified_at ?? 0;
   const mappedVersion = branchMap?.branch_version ?? "";
   const requestedVersionRef = useRef<string | null>(null);
   useEffect(() => {
     if (!pageBranchVersion) return;
     if (mappedVersion === pageBranchVersion) return;
-    if (requestedVersionRef.current === pageBranchVersion) return;
-    requestedVersionRef.current = pageBranchVersion;
+    const attempt = `${pageBranchVersion}|${mappedVersion}`;
+    if (requestedVersionRef.current === attempt) return;
+    requestedVersionRef.current = attempt;
     void refreshBranchMap();
   }, [pageBranchVersion, mappedVersion, refreshBranchMap]);
+  /*
+   * Is the map the authority for the rows on screen? Two things have to hold,
+   * and neither is implied by the map merely having loaded.
+   *
+   * 1. Its own walk succeeded. The route's degrade path is a 200 carrying
+   *    `branching:"unavailable"`, an EMPTY `abandoned` list and
+   *    `truncated:false` — byte-for-byte what a healthy walk over a session
+   *    with nothing abandoned returns. Applied as though it were that, it
+   *    does not just fail to help: it CLEARS correct stamps, and re-presents
+   *    discarded turns as ordinary conversation with no fork frame and no
+   *    disclosure. "We could not tell" is not "nothing is abandoned".
+   * 2. It is not OLDER than the stamps it would overwrite. The version is a
+   *    digest — it says the two differ, never which came first — and the map
+   *    can legitimately be behind the page (two processes, two 30s
+   *    classification caches, one of them holding the pre-rewind answer).
+   *    `branch_classified_at` is the ordering. Equal versions need no
+   *    comparison, and a backend that sends neither timestamp leaves both at
+   *    0, which is the old map-always-wins behaviour.
+   */
+  const branchMapAuthoritative =
+    branchMap?.branching === "computed" &&
+    (mappedVersion === pageBranchVersion ||
+      (branchMap.branch_classified_at ?? 0) >= pageClassifiedAt);
   const abandonedBySeq = useMemo(
     () =>
       new Map<number, string | null>(
@@ -200,10 +227,11 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
       data && (pages.length === 0 || pages[pages.length - 1] !== data)
         ? [...collected, ...data.events]
         : collected;
-    // No map — not loaded yet, 404, or an error. The per-page stamps stay the
-    // best answer available; a failed map must never blank or reshuffle the
-    // stream.
-    if (!branchMap) return all;
+    // No authoritative map — not loaded yet, a 404, an error, a walk that
+    // produced no knowledge, or one older than these stamps. The per-page
+    // stamps stay the best answer available; a map that cannot improve on
+    // them must never blank or reshuffle the stream.
+    if (!branchMap || !branchMapAuthoritative) return all;
     // Re-stamping happens HERE, before `matchedEvents`, `streamItemsAll`,
     // `loadedSeqs` and the Gantt read it, so every consumer sees one
     // classification. Unchanged events keep their object identity so React
@@ -226,7 +254,7 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
       }
       return { ...event, branch: "active" as const, fork_id: null };
     });
-  }, [pages, data, branchMap, abandonedBySeq]);
+  }, [pages, data, branchMap, branchMapAuthoritative, abandonedBySeq]);
 
   const tool = session?.tool ?? "unknown";
   const normalizedQuery = eventQuery.trim();
@@ -272,15 +300,19 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
     if (!searching) return events;
     return events.filter((event) => eventMatchesQuery(event, normalizedQuery, tool));
   }, [events, searching, normalizedQuery, tool]);
-  // Sourced from the whole-session map when it is loaded, so `groupForks` and
-  // the degraded banner agree with the stamps the rows are actually carrying;
-  // the pages are the fallback (Lane A repeats the inventory on every page).
+  // Sourced from whichever classification the rows are actually carrying, so
+  // `groupForks` and the degraded banner agree with them: the whole-session
+  // map when it is the authority, the pages otherwise (Lane A repeats the
+  // inventory on every page). Taking it from the map unconditionally is how a
+  // failed map turned into a missing fork frame around rows still correctly
+  // stamped abandoned — the walk that failed was the map's, not the page's.
   // The LAST RETAINED page, not just `data` — `data` is `undefined` for the
   // duration of every "Load more", and letting this go undefined there makes
   // fork groups dissolve and re-form mid-fetch. `degraded` means the walk
   // failed: keep every event inline and say so.
-  const branching =
-    branchMap?.branching ?? data?.branching ?? pages[pages.length - 1]?.branching;
+  const branching = branchMapAuthoritative
+    ? branchMap?.branching
+    : (data?.branching ?? pages[pages.length - 1]?.branching);
   const groupForks = branching !== "unavailable" && branching !== "degraded";
   const streamItemsAll = useMemo(
     () => compressEventStream(events, { showPlumbing, groupForks }),
@@ -585,15 +617,32 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
   // `focusedIndex` is an index into `virtualItems`, so it is meaningless the
   // moment the stream is re-derived. Every other reset lives next to the state
   // change that reshapes the stream (tool-class filter, plumbing toggle, fork
-  // toggle, jump); the query was the one that got missed, and it is the one
-  // that changes on every keystroke.
+  // toggle, jump); the query was one that got missed, and it is the one that
+  // changes on every keystroke.
+  //
+  // A re-stamp is the other one, and it is the only reshape with no state
+  // change to sit beside — it arrives from a poll, on its own schedule, with
+  // the reader's hands on the keyboard. Reclassified rows ABOVE the cursor
+  // collapse into (or out of) a fork header, so every index after them moves:
+  // the roving tabindex and `aria-selected` slide onto an unrelated event, or
+  // — when the stream shrinks past the cursor — onto nothing at all, leaving
+  // no tabbable row and an arrow key that has to be pressed twice before it
+  // does anything. Keyed on the classification that is actually APPLIED, so
+  // a map the reader is ignoring (older, or its own walk failed) does not
+  // move the cursor either.
   //
   // Adjusted during render rather than in an effect: React re-runs this pass
   // before committing, so the stale index never reaches the DOM. An effect
   // would paint one frame with the focus pointing at the wrong row.
+  const appliedBranchVersion = branchMapAuthoritative ? mappedVersion : "";
   const [queryAtFocus, setQueryAtFocus] = useState(normalizedQuery);
+  const [stampAtFocus, setStampAtFocus] = useState(appliedBranchVersion);
   if (queryAtFocus !== normalizedQuery) {
     setQueryAtFocus(normalizedQuery);
+    setFocusedIndex(null);
+  }
+  if (stampAtFocus !== appliedBranchVersion) {
+    setStampAtFocus(appliedBranchVersion);
     setFocusedIndex(null);
   }
   // Drop any focus still queued for a row that has not mounted yet: after a
@@ -602,7 +651,7 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
   // so this is the one thing that stays in an effect.
   useEffect(() => {
     pendingFocus.current = null;
-  }, [normalizedQuery]);
+  }, [normalizedQuery, appliedBranchVersion]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {

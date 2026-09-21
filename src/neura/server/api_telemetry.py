@@ -446,6 +446,11 @@ class EventListResponse(BaseModel):
     # re-stamped from ``GET /sessions/{id}/branches``. Empty string for
     # non-Claude tools and for the degrade path.
     branch_version: str = ""
+    # Epoch seconds at which that classification was computed — the only
+    # thing that ORDERS it against the one the branch map carries.
+    # ``branch_version`` says whether they differ, never which is newer.
+    # 0.0 for non-Claude tools and for the degrade path.
+    branch_classified_at: float = 0.0
 
 
 class AbandonedSeq(BaseModel):
@@ -464,10 +469,20 @@ class SessionBranchMapResponse(BaseModel):
     ``_MAX_BRANCH_MAP_SEQS``, so absence from it no longer implies
     active. A client that re-stamps from a truncated map must treat the
     seqs past the clip as unknown rather than as active.
+
+    ``branching`` is load-bearing for the client, not decoration:
+    ``"unavailable"`` / ``"degraded"`` here mean *this walk produced no
+    knowledge*, which is NOT the same statement as an empty ``abandoned``
+    list under ``"computed"``. The two are otherwise identical on the
+    wire, so a client that re-stamps without reading ``branching`` turns
+    "we could not tell" into "nothing is abandoned" and erases
+    classification the events route got right.
     """
 
     branching: str = "unavailable"
     branch_version: str = ""
+    # Pairs with ``EventListResponse.branch_classified_at``; see there.
+    branch_classified_at: float = 0.0
     forks: list[ForkSummary] = Field(default_factory=list)
     abandoned: list[AbandonedSeq] = Field(default_factory=list)
     truncated: bool = False
@@ -2124,6 +2139,7 @@ async def list_session_events(
     # contract), so this degrades to "unavailable" / all-active.
     branching = "unavailable"
     branch_version = ""
+    branch_classified_at = 0.0
     branch_by_seq: dict[int, str] = {}
     fork_id_by_seq: dict[int, str] = {}
     forks: list[ForkSummary] = []
@@ -2132,6 +2148,7 @@ async def list_session_events(
             classification = await _cached_branch_classification(events_repo, session_id)
             branching = classification.status
             branch_version = classification.version
+            branch_classified_at = classification.classified_at
             branch_by_seq = classification.branch_by_seq
             fork_id_by_seq = classification.fork_id_by_seq
             forks = [ForkSummary(**asdict(f)) for f in classification.forks]
@@ -2139,6 +2156,7 @@ async def list_session_events(
             log.warning("telemetry.branching.failed", session_id=session_id, exc_info=True)
             branching = "unavailable"
             branch_version = ""
+            branch_classified_at = 0.0
             branch_by_seq = {}
             fork_id_by_seq = {}
             forks = []
@@ -2157,6 +2175,7 @@ async def list_session_events(
         forks=forks,
         branching=branching,
         branch_version=branch_version,
+        branch_classified_at=branch_classified_at,
     )
     _set_route_metrics_headers(
         response,
@@ -2203,6 +2222,7 @@ async def get_session_branches(
 
     branching = "unavailable"
     branch_version = ""
+    branch_classified_at = 0.0
     forks: list[ForkSummary] = []
     abandoned: list[AbandonedSeq] = []
     truncated = False
@@ -2213,6 +2233,7 @@ async def get_session_branches(
             classification = await _cached_branch_classification(events_repo, session_id)
             branching = classification.status
             branch_version = classification.version
+            branch_classified_at = classification.classified_at
             forks = [ForkSummary(**asdict(f)) for f in classification.forks]
             seqs = sorted(classification.branch_by_seq)
             truncated = len(seqs) > _MAX_BRANCH_MAP_SEQS
@@ -2224,6 +2245,7 @@ async def get_session_branches(
             log.warning("telemetry.branching.failed", session_id=session_id, exc_info=True)
             branching = "unavailable"
             branch_version = ""
+            branch_classified_at = 0.0
             forks = []
             abandoned = []
             truncated = False
@@ -2231,6 +2253,7 @@ async def get_session_branches(
     body = SessionBranchMapResponse(
         branching=branching,
         branch_version=branch_version,
+        branch_classified_at=branch_classified_at,
         forks=forks,
         abandoned=abandoned,
         truncated=truncated,

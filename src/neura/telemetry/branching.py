@@ -77,6 +77,7 @@ from bisect import bisect_left
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from time import time
 from typing import Any
 
 import structlog
@@ -158,6 +159,18 @@ class BranchClassification:
     re-stamped from ``GET /sessions/{id}/branches`` instead of forcing a
     full reload. It is emitted for EVERY status, so a session flipping
     ``unavailable`` → ``computed`` also changes version.
+
+    ``classified_at`` is the wall-clock epoch second this walk ran, and
+    it is what ORDERS two classifications a reader is holding at once.
+    ``version`` says only *whether* they differ, never which is newer —
+    and both directions of mismatch occur. The reader's whole-session
+    map can be ahead of a frozen events page (its poll saw the rewind
+    first), and it can be behind one (the two requests were served by
+    processes whose 30s classification caches disagree). Told apart by
+    version alone, that second case lets the map put a superseded shape
+    back over stamps the page had right. Wall clock rather than
+    ``monotonic`` precisely because the two values being compared can
+    come from different processes.
     """
 
     branch_by_seq: dict[int, str] = field(default_factory=dict)
@@ -165,6 +178,7 @@ class BranchClassification:
     forks: list[Fork] = field(default_factory=list)
     status: str = "unavailable"
     version: str = ""
+    classified_at: float = 0.0
 
 
 def _version(
@@ -193,7 +207,11 @@ def _version(
 
 
 def _empty(status: str) -> BranchClassification:
-    return BranchClassification(status=status, version=_version(status, {}, {}, ()))
+    return BranchClassification(
+        status=status,
+        version=_version(status, {}, {}, ()),
+        classified_at=time(),
+    )
 
 
 def _text(value: Any) -> str | None:
@@ -525,6 +543,7 @@ def classify_branches(rows: Sequence[Mapping[str, Any]]) -> BranchClassification
         forks=forks,
         status="computed",
         version=_version("computed", branch_by_seq, fork_id_by_seq, forks),
+        classified_at=time(),
     )
 
 

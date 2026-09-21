@@ -1857,6 +1857,131 @@ describe("TranscriptDetailPage", () => {
     expect(container.textContent).toContain("DISCARDED REWOUND TURN");
   });
 
+  for (const status of ["unavailable", "degraded"] as const) {
+    it(`ignores a branch map whose own walk is ${status}`, async () => {
+      // The route's degrade path is HTTP 200 with an EMPTY abandoned list and
+      // `truncated:false` — field for field indistinguishable from "the walk
+      // ran and nothing is abandoned". Read as the latter it does not merely
+      // fail to help: it CLEARS stamps the events page got right, so two
+      // discarded turns come back as ordinary conversation, the fork frame
+      // around them disappears, and nothing on the page says so.
+      mockStampedPage("v1");
+      mockBranchMap({
+        branching: status,
+        branch_version: "",
+        abandoned: [],
+        truncated: false,
+      });
+
+      await act(async () => {
+        root.render(<TranscriptDetailPage />);
+      });
+
+      expect(forkGroupText()).toContain("Rewound branch · 2 events · #2–#3");
+      expect(container.textContent).not.toContain("DISCARDED REWOUND TURN");
+      expect(container.textContent).toContain("LATER TURN SEVEN");
+    });
+  }
+
+  it("does not put an older classification back over newer page stamps", async () => {
+    // Two processes can hold different cached classifications of one session,
+    // so the map can answer with one the events page has already moved past.
+    // `branch_classified_at` is what orders them: these stamps were computed
+    // LATER, so for the rows this page delivered they win, and the map must
+    // not reinstate the pre-rewind shape over them.
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          ...branchedEvents.map((event) => ({
+            ...event,
+            branch: "active" as const,
+            fork_id: undefined,
+          })),
+          { ...laterTurn, branch: "abandoned" as const, fork_id: "fork-b" },
+        ],
+        next_after_seq: null,
+        branching: "computed",
+        forks: [{ fork_id: "fork-b", start_seq: 7, end_seq: 7, event_count: 1, rejoin_seq: 7 }],
+        branch_version: "v2",
+        branch_classified_at: 2_000,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+    mockBranchMap({
+      branching: "computed",
+      branch_version: "v1",
+      branch_classified_at: 1_000,
+      abandoned: [
+        { seq: 2, fork_id: "fork-a" },
+        { seq: 3, fork_id: "fork-a" },
+      ],
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(forkGroupText()).toContain("#7–#7");
+    expect(container.textContent).not.toContain("LATER TURN SEVEN");
+    expect(container.textContent).toContain("DISCARDED REWOUND TURN");
+  });
+
+  it("drops the focused row when a new classification reshapes the stream", async () => {
+    // `focusedIndex` is an index into the flattened virtual rows, and a
+    // re-stamp is a reshape like any other: rows above the cursor collapse
+    // into a fork header and every index after them means something else.
+    mockStampedPage("v1");
+    mockBranchMap({
+      branching: "computed",
+      branch_version: "v1",
+      branch_classified_at: 1_000,
+      abandoned: [],
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    const eventRows = () => [
+      ...container.querySelectorAll<HTMLElement>("[data-testid='transcripts-event-row']"),
+    ];
+    expect(container.querySelector("[data-testid='transcripts-fork-group']")).toBeNull();
+    expect(eventRows()).toHaveLength(5);
+
+    // Park the cursor on the LAST row.
+    await act(async () => {
+      eventRows()[4].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(eventRows()[4].getAttribute("tabindex")).toBe("0");
+
+    // A poll reclassifies seqs 1–3 as abandoned. Three rows above the cursor
+    // collapse into one header, so index 4 is now past the end.
+    mockBranchMap({
+      branching: "computed",
+      branch_version: "v2",
+      branch_classified_at: 2_000,
+      abandoned: [
+        { seq: 1, fork_id: "fork-a" },
+        { seq: 2, fork_id: "fork-a" },
+        { seq: 3, fork_id: "fork-a" },
+      ],
+    });
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(eventRows()).toHaveLength(2);
+    // Without the reset the roving tabindex points past the end: no row is
+    // tabbable at all, `aria-selected` is on nothing, and the next ArrowUp
+    // targets an index that still does not exist, so it moves nothing.
+    expect(
+      container.querySelectorAll("[role='option'] [tabindex='0']"),
+    ).toHaveLength(1);
+    expect(container.querySelectorAll("[aria-selected='true']")).toHaveLength(0);
+  });
+
   // -------------------------------------------------------------------------
   // Virtualization, keyboard navigation, deep links and retry (Project 031, B2)
   // -------------------------------------------------------------------------

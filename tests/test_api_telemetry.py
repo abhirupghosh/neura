@@ -2012,6 +2012,46 @@ class TestListSessionEvents:
         assert page["branch_version"] == branches["branch_version"]
         assert page["branching"] == branches["branching"] == "computed"
 
+    def test_both_routes_carry_the_ordering_stamp(self) -> None:
+        # ``branch_version`` says the two answers differ, never which is
+        # newer — and the reader's map can be behind the events page as
+        # easily as ahead of it (two processes, two independent 30s
+        # classification caches). Without this stamp the reader has to
+        # guess, and guessing "map wins" reinstates a superseded shape.
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
+        )
+        events = self._events_with_lineage(list(range(12)))
+        client = _client(sessions=sessions, events=events)
+
+        page = client.get("/api/telemetry/sessions/s1/events?limit=50").json()
+        branches = client.get("/api/telemetry/sessions/s1/branches").json()
+
+        # One cached classification, so one instant — not merely both
+        # non-zero.
+        assert page["branch_classified_at"] > 0
+        assert page["branch_classified_at"] == branches["branch_classified_at"]
+
+    def test_ordering_stamp_is_zero_when_classification_fails(self) -> None:
+        # The degrade path must not hand the reader a FRESH stamp on an
+        # EMPTY classification: that is exactly the combination that
+        # outranks correct per-page stamps and then wipes them.
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
+        )
+        events = self._events_with_lineage([0, 1, 2])
+        events.list_lineage_for_session.side_effect = RuntimeError("statement timeout")
+        client = _client(sessions=sessions, events=events)
+
+        page = client.get("/api/telemetry/sessions/s1/events?limit=50").json()
+        branches = client.get("/api/telemetry/sessions/s1/branches").json()
+
+        assert page["branching"] == branches["branching"] == "unavailable"
+        assert page["branch_classified_at"] == branches["branch_classified_at"] == 0.0
+        assert page["branch_version"] == branches["branch_version"] == ""
+
 
 # ---------------------------------------------------------------------------
 # GET /sessions/{id}/branches — whole-session seq → classification map

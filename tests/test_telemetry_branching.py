@@ -17,6 +17,7 @@ subtree walk is iterative.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from time import time
 from typing import Any
 
 from neura.telemetry.branching import Fork, classify_branches
@@ -760,3 +761,49 @@ class TestClassificationVersion:
         # separates them — the digest must fold it in.
         assert computed.branch_by_seq == unavailable.branch_by_seq == degraded.branch_by_seq == {}
         assert len({computed.version, unavailable.version, degraded.version}) == 3
+
+
+class TestClassifiedAt:
+    """``classified_at`` orders two classifications; ``version`` cannot.
+
+    The reader holds a per-page classification and a whole-session one at
+    the same time, and either can be the stale one — the map's poll can
+    see a rewind before a frozen events page does, and two processes
+    with independent 30s caches can serve the two routes different
+    answers. A digest says only that they differ, so without a wall-clock
+    stamp the reader cannot tell "newer" from "superseded", and puts the
+    older shape back over the newer stamps.
+    """
+
+    def test_every_status_carries_a_wall_clock_stamp(self) -> None:
+        before = time()
+        results = [
+            classify_branches(_chain(10)),  # computed
+            classify_branches([]),  # unavailable
+        ]
+        after = time()
+        for result in results:
+            assert before <= result.classified_at <= after
+
+    def test_degraded_carries_one_too(self) -> None:
+        # The degrade path returns an EMPTY classification, so it is both
+        # the one most easily built without a stamp and the one a reader
+        # most needs to order — it is what a failed walk would otherwise
+        # overwrite good stamps with.
+        rows = [_row(0, "root", None)]
+        rows += _chain(70, start_seq=1, prefix="a", root_parent="root")
+        rows += _chain(10, start_seq=71, prefix="b", root_parent="root")
+        result = classify_branches(rows)
+        assert result.status == "degraded"
+        assert result.classified_at > 0
+
+    def test_is_not_folded_into_the_version_digest(self) -> None:
+        # Two walks over the same rows a moment apart are the SAME
+        # answer. If the clock leaked into the digest every re-walk would
+        # look like a reclassification, and the reader would re-stamp —
+        # and drop its keyboard cursor — on every poll tick.
+        rows = _chain(41)
+        first = classify_branches(rows)
+        second = classify_branches(rows)
+        assert first.version == second.version
+        assert second.classified_at >= first.classified_at

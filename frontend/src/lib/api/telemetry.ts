@@ -306,6 +306,16 @@ export interface EventListResponse {
    * `branching`, so a backend predating it still type-checks.
    */
   branch_version?: string;
+  /**
+   * Epoch seconds at which that classification was computed. `branch_version`
+   * says only *whether* two classifications differ; this says which is newer,
+   * which is what the re-stamp needs — the whole-session map can be ahead of
+   * a frozen events page or behind it, and applying it unconditionally puts a
+   * superseded shape back over stamps that were right. Absent (`undefined` →
+   * treated as 0) on a backend predating it, which degrades to the old
+   * map-always-wins behaviour.
+   */
+  branch_classified_at?: number;
 }
 
 /**
@@ -620,8 +630,18 @@ export interface TelemetryAbandonedSeq {
  * collected earlier instead of leaving a rewind half-applied until a reload.
  */
 export interface TelemetrySessionBranchMap {
+  /**
+   * Load-bearing, not decoration. `unavailable`/`degraded` mean *this walk
+   * produced no knowledge* — which on the wire is indistinguishable from a
+   * `computed` answer with an empty `abandoned` list, and is emphatically not
+   * the same statement. A re-stamp that ignores this reads "we could not
+   * tell" as "nothing is abandoned" and erases what the events route got
+   * right.
+   */
   branching?: "computed" | "unavailable" | "degraded";
   branch_version?: string;
+  /** Pairs with `EventListResponse.branch_classified_at`; see there. */
+  branch_classified_at?: number;
   forks?: TelemetryFork[];
   /** SPARSE, seq ASC. A seq that is absent is active — UNLESS `truncated`. */
   abandoned?: TelemetryAbandonedSeq[];
