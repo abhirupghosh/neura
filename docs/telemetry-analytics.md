@@ -517,6 +517,18 @@ per-user token. The counts and the rate beside it stay visible to
 everyone. To see the breakdown without an admin role, read the
 `telemetry.ingest.unknown_shape` log instead.
 
+The gate is applied to the **work**, not just to the field: the route
+resolves `_is_org_admin` *before* calling the repository and passes
+`get_substrate_health(include_type_breakdown=...)`, so a non-admin
+caller never pays for the breakdown query. That query is the expensive
+half of the drift scan — a `JOIN telemetry_sessions` plus a `GROUP BY`
+that detoasts every JSONB payload in the 24h window, which
+`ix_telemetry_events_ingested_at` narrows the row set for but cannot
+help with. The documented external uptime monitor holds the shared
+`API_AUTH_TOKEN`, is never an org admin, and polls often; running it for
+a value that caller is never shown was measurable load on the hot
+ingest table.
+
 Healthy thresholds:
 
 - `derivation_lag_seconds < 60` — the derivation pipeline is keeping
@@ -727,10 +739,11 @@ tuned to shape normal traffic — a real batch is ≤500 events
 | Wire bytes (pre-inflate) | `TELEMETRY_MAX_REQUEST_BYTES` | 32 MB | `RequestBodyLimitMiddleware` (`server/middleware.py`) | `413 request body exceeds <n> bytes` (text/plain) |
 | Decompressed bytes | `TELEMETRY_MAX_DECOMPRESSED_BYTES` | 64 MB | `GzipRequestMiddleware` | `413 decompressed request body exceeds <n> bytes` (text/plain) |
 | Events per batch | `MAX_BATCH_SIZE` (constant) | 1000 | Pydantic `EventBatchUpload.events` | `422` with `loc: ["body","events"]` |
-| Edges per batch | `MAX_EDGES_PER_BATCH` (constant) | 2000 | `upload_events` | **`200`** — excess dropped, counted in `edges_dropped` |
+| Edges per batch | `MAX_EDGES_PER_BATCH` (constant) | 2000 | `upload_events` | **`200`** — excess of the *not-yet-stored* edges dropped, counted in `edges_dropped` |
 | `idempotency_key` length | — | 32–128 chars | Pydantic `EventUpload` | `422` with `loc` naming the event index |
 | `type` length | `_MAX_ORIGINAL_TYPE_CHARS` | 64 chars | `_normalize_upload_event` | **`200`** — absorbed as `event_msg`, original clipped |
-| Unknown `tool` | — | `claude`, `codex`, `grok`, `cursor`, `devin` | `upload_events` | **`200`** — event dropped, counted in `rejected` |
+| Unknown event `tool` | — | `claude`, `codex`, `grok`, `cursor`, `devin` | `upload_events` (before session-id canonicalization) | **`200`** — event dropped, counted in `rejected` |
+| Unknown edge `tool` / `rel` | — | same tools; rels `spawned_subagent`, `started_workflow`, `workflow_spawned`, `sidechain`, `agent_message` | `upload_events` | **`200`** — edge dropped, counted in `edges_rejected` |
 | Per-event payload bytes | `TELEMETRY_MAX_EVENT_PAYLOAD_BYTES` | 1 MB | `_bound_event_payload` | **`200`** — truncated, counted in `truncated` |
 | Distinct drift shapes logged per request | `_UNKNOWN_SHAPE_MAX_GROUPS` | 20 | `_log_unknown_shapes` | n/a — remainder summarised in one record |
 | Client strings in a drift log record | `_UNKNOWN_SHAPE_MAX_KEY_CHARS` | 64 chars | `_log_unknown_shapes` | n/a — clipped |
@@ -786,20 +799,70 @@ unknown, the rule below is the one that cannot wedge the queue under
   `type` is absorbed as `event_msg` with the original clipped to 64
   chars under `_neura_original_type`. A batch in which *nothing* is
   ingestable is still a `200` with `accepted: 0`.
-- **Excess edges → drop, never reject.** `telemetry_session_edges` is a
-  first-wins `(src, dst, rel)` set recomputed from the daemon's sqlite
-  sidecar on every upload, so it only grows and is not something the
-  daemon can split across batches. A Pydantic cap on it made every
-  batch from a long-lived laptop a permanent 422 that took all EVENT
-  ingestion down with it. The first `MAX_EDGES_PER_BATCH` are
-  persisted, the remainder are reported as `edges_dropped`, and the
-  sidecar re-offers them next upload.
+
+  **The drop runs before `_canonicalize_upload_session_id`**, and that
+  ordering is load-bearing. Canonicalization raises a whole-batch `422`
+  for an event with neither a usable `external_session_id` nor a
+  recoverable one in its payload; with the filter behind it, a single
+  `tool="aider"` event missing a session id took its 999 valid siblings
+  down with it — permanently, since a conforming client does not replay
+  a 4xx. Any future per-event step that can raise a batch-level 4xx has
+  to go after this filter for the same reason.
+- **Excess edges → drop, never reject — and the cap applies to what is
+  *not yet stored*.** `telemetry_session_edges` is a first-wins
+  `(src, dst, rel)` set recomputed from the daemon's sqlite sidecar on
+  every upload, so it only grows and is not something the daemon can
+  split across batches. A Pydantic cap on it made every batch from a
+  long-lived laptop a permanent 422 that took all EVENT ingestion down
+  with it.
+
+  The subtlety that cost a review round: because the set is
+  deterministic and only grows, slicing the *raw request* at
+  `MAX_EDGES_PER_BATCH` re-upserts the same leading 2000 edges on every
+  upload and edge 2001 is never reached. That is permanent loss, not the
+  transient drop the cap is supposed to be. `upload_events` therefore
+  calls `TelemetrySessionRepository.existing_edge_keys` first, subtracts
+  the links this user already has, and spends the budget on the
+  remainder — so each upload advances by up to `MAX_EDGES_PER_BATCH`
+  *new* edges and the set converges. `edges_dropped` counts the pending
+  remainder, not the request length.
+- **Unstorable edges → drop that edge, keep the batch.** `SessionEdgeUpload.tool`
+  and `.rel` are free-form client strings, and the columns behind them
+  carry `ck_telemetry_session_edges_tool` / `ck_telemetry_session_edges_rel`.
+  Handed straight to `upsert_edge`, an unrecognised value is an
+  unhandled `CheckViolation` → HTTP 500 → a 5xx the daemon replays
+  forever; since the sidecar re-sends the whole edge set every upload,
+  one edge naming a newer runtime or a new relation would permanently
+  wedge that user's entire event queue. Same contract as the event
+  `tool` axis: dropped, counted in `edges_rejected`, one
+  `telemetry.ingest.unknown_edge` warning. The allowlists are
+  `_KNOWN_TELEMETRY_TOOLS` and `_KNOWN_TELEMETRY_EDGE_RELS` in
+  `api_telemetry.py` (the latter is taken from
+  `neura.telemetry.chat_network.EdgeRel`, so payload-derived and
+  daemon-supplied edges cannot disagree). Keep them in sync with the
+  CHECKs in `008_chat_network.py`.
 - **Whole-request overage → hard 413/422.** Wire bytes, decompressed
   bytes, batch length, `idempotency_key` length. These are framing
-  decisions the client can fix by splitting, a dumb retry loop against
-  them is bounded by the existing 100/60s write rate limiter, and a
-  4xx — unlike a 500 — is the only response that tells a client "do not
-  replay this byte-for-byte".
+  decisions the client can fix by splitting, and a 4xx — unlike a 500 —
+  is the only response that tells a client "do not replay this
+  byte-for-byte".
+
+**What the caps do *not* do.** They are not a rate limit and they are
+not an authentication gate. The write limiter (100/60s) is
+`rate_limit_dependency`, a **router dependency** on `telemetry_router`,
+and `RateLimitMiddleware` only ever applied to `/webhook/` paths. ASGI
+middleware runs strictly before routing, auth and dependencies, so both
+byte caps are reached by an unauthenticated caller: a gzip body over the
+decompressed cap gets `413`, not `401`, having been buffered and
+partially inflated first. That is still a large improvement over the
+previous unbounded `gzip.decompress` — the point is only that the bound
+is per request, not per client. `RequestBodyLimitMiddleware` drops its
+`bytearray` as soon as it has the immutable copy so a single request
+does not hold two, but nothing throttles *concurrency* on this path.
+If `/api/telemetry/` is ever exposed to untrusted callers, add a
+middleware-level concurrency or rate guard ahead of the caps, or lower
+the defaults — see the residual-risk note in
+`docs/reviews/2026-09-21-feat-transcripts-1c-ingest-hardening-adversarial.md`.
 
 **Truncation marker.** The oversized payload is replaced by
 `{_neura_truncated: true, _neura_original_bytes, _neura_truncated_at,
@@ -818,16 +881,129 @@ a huge payload), after `_normalize_upload_event`, after
 untruncated payloads. Only storage and fact derivation see the marker.
 Truncating earlier silently destroys session identity.
 
-`BatchUploadResponse` gained `truncated: int`, `rejected: int` and
-`edges_dropped: int`. That is wire-compatible in both directions: Go's
-`encoding/json` ignores unknown fields on decode, and the daemon never
-sends this model. Each truncated event also emits
-`log.warning("telemetry.ingest.payload_truncated", user_id, event_type,
-original_bytes, limit)`; a batch carrying an unknown tool emits one
-`telemetry.ingest.unknown_tool` (with the tool names, the rejected and
-the ingested counts); an over-long edge list emits one
-`telemetry.ingest.edges_truncated`. The batch log line carries
-`truncated_event_count`, `rejected_event_count` and `edges_dropped`.
+`BatchUploadResponse` gained `truncated: int`, `rejected: int`,
+`edges_dropped: int` and `edges_rejected: int`. That is wire-compatible
+in both directions: Go's `encoding/json` ignores unknown fields on
+decode, and the daemon never sends this model. Each truncated event also
+emits `log.warning("telemetry.ingest.payload_truncated", user_id,
+event_type, original_bytes, limit)`; a batch carrying an unknown tool
+emits one `telemetry.ingest.unknown_tool` (with the tool names, the
+rejected and the ingested counts); a batch carrying an unstorable edge
+emits one `telemetry.ingest.unknown_edge`; an over-long pending edge
+list emits one `telemetry.ingest.edges_truncated`. The batch log line
+carries `truncated_event_count`, `rejected_event_count`,
+`edges_dropped`, `edges_rejected` and `derivation_failures` — the last
+being the cheap per-batch counterpart to `/health`'s authoritative 24h
+`derivation_gap_count`.
+
+### 7.3 Migration 014 — expand/contract rollout (operator steps)
+
+Telemetry migration `014_scope_event_idempotency` replaces the **global**
+`uq_telemetry_events_idempotency UNIQUE (idempotency_key)` with a
+session-scoped `uq_telemetry_events_session_idempotency UNIQUE
+(session_id, idempotency_key)`. The daemon's `idempotency_key` is a
+SHA-256 over `(external_session_id, type, occurred_at, intrinsic_id)`
+and carries no user id, so the global constraint let one user's replay
+silently suppress another user's events whenever two laptops saw the
+same session UUID.
+
+**014 only expands.** It adds the scoped index (and
+`ix_telemetry_events_ingested_at`) and deliberately leaves the global
+constraint in place. Dropping it in the same release breaks the
+*previous* release, which emits the targeted
+`ON CONFLICT (idempotency_key) DO NOTHING`: with no unique index on that
+column alone the statement is not plannable at all
+(`InvalidColumnReferenceError`, SQLSTATE 42P10). Railway keeps the old
+deployment serving until the new one passes `/health`, and Alembic runs
+at new-container start — so the old replica is guaranteed to serve some
+ingest against the new schema, and a `Redeploy previous` afterwards
+would leave ingest 100% failing with no way back.
+
+The shipped code's untargeted `ON CONFLICT DO NOTHING` (no column list)
+plans under **both** schema shapes, which is what makes the split safe.
+
+#### Step 1 — pre-build the indexes (before the deploy, large DBs only)
+
+`CREATE INDEX CONCURRENTLY` is unbounded in wall time: two heap passes,
+and between them a wait for every concurrent snapshot holder (a
+`pg_dump`, a `scripts/backfill_fact_events.py` run, a rollup job). The
+container CMD runs the telemetry tree under `timeout 90`. The migration
+now sets `lock_timeout`/`statement_timeout` so the *server* aborts a
+wedged build instead of the client being killed and orphaning the
+backend, and it **logs and skips** a build it cannot finish rather than
+failing the deploy — safe precisely because it drops nothing. But on a
+table of a few million wide JSONB rows the right move is to build them
+by hand first, so the migration finds them valid and does nothing:
+
+```bash
+psql "$TELEMETRY_DATABASE_URL" -c \
+  "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_telemetry_events_session_idempotency
+     ON telemetry_events (session_id, idempotency_key);"
+psql "$TELEMETRY_DATABASE_URL" -c \
+  "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_telemetry_events_ingested_at
+     ON telemetry_events (ingested_at);"
+```
+
+If either is interrupted it leaves an **INVALID** index that enforces
+nothing while still occupying the name. Check and sweep before retrying:
+
+```sql
+SELECT c.relname, i.indisvalid
+FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+WHERE c.relname IN ('uq_telemetry_events_session_idempotency',
+                    'ix_telemetry_events_ingested_at');
+-- indisvalid = f  →
+DROP INDEX CONCURRENTLY IF EXISTS uq_telemetry_events_session_idempotency;
+```
+
+#### Step 2 — deploy
+
+Nothing special. Verify after boot:
+
+```sql
+SELECT c.relname, i.indisvalid
+FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+WHERE i.indrelid = 'telemetry_events'::regclass;
+```
+
+Both new indexes must be present with `indisvalid = t`. If the container
+log carries `telemetry migration 014: could not build …`, go back to
+step 1 and build the missing one by hand — ingest is unaffected in the
+meantime.
+
+#### Step 3 — the contract step (a later, separate action)
+
+Run this **only** once the release is confirmed stable and rolling back
+past it is off the table. Until it runs, cross-user idempotency-key
+collisions are still suppressed — silently, because the untargeted
+`ON CONFLICT DO NOTHING` absorbs them. That is the pre-existing
+behaviour, not a new regression, but it is the bug 014 exists to fix, so
+do not leave it indefinitely.
+
+```sql
+ALTER TABLE telemetry_events
+    DROP CONSTRAINT IF EXISTS uq_telemetry_events_idempotency;
+```
+
+Verify:
+
+```sql
+SELECT conname FROM pg_constraint WHERE conrelid = 'telemetry_events'::regclass;
+-- uq_telemetry_events_idempotency must be gone;
+-- uq_telemetry_events_seq and the CHECKs stay.
+```
+
+Anything still emitting `ON CONFLICT (idempotency_key)` breaks at this
+point. `scripts/cutover_remap_telemetry.py` was moved to a target-less
+`ON CONFLICT DO NOTHING` for exactly this reason; grep before running
+any other one-off writer against this table.
+
+**Rollback.** Before step 3, rolling back is a plain redeploy — both
+schema shapes are supported by both code versions. After step 3,
+re-adding the global constraint will raise if any cross-user duplicate
+has been ingested meanwhile (which is the data the change exists to
+admit), so the previous release cannot be restored without a hand
+de-duplication first. That is the whole reason step 3 is separate.
 
 ### Structlog signals
 
