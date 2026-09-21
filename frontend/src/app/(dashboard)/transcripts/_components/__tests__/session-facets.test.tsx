@@ -24,6 +24,8 @@ import { UNATTRIBUTED_REPO_KEY, type TelemetryRepo } from "@/lib/api/telemetry";
 import {
   SessionFacets,
   defaultSessionFacets,
+  notLinkedCountTitle,
+  notLinkedSessionCount,
   type SessionFacetValue,
 } from "../session-facets";
 
@@ -198,12 +200,18 @@ describe("SessionFacets — Not linked disclosure", () => {
     expect(summary?.className).toContain("hover:bg-accent");
     expect(summary?.className).toContain("min-h-[32px]");
 
-    // The count is its own element in the same w-9 column as the linked rows,
-    // not glued to the label text.
+    // The count is its own element in the same w-9 column as the linked
+    // rows, not glued to the label text — and it carries that column's
+    // unit: sessions (12 + 3), not the two repos behind the disclosure.
+    // Shown as "2" under rows reading 12 and 1234, the same pixels said
+    // "almost nothing is unattributed" about fifteen sessions.
     const count = summary?.querySelector(
       "[data-testid='session-facet-not-linked-count']",
     ) as HTMLElement | null;
-    expect(count?.textContent).toBe("2");
+    expect(count?.textContent).toBe("15");
+    expect(count?.getAttribute("title")).toBe(
+      "15 top-level sessions across 2 unlinked repos",
+    );
     expect(count?.className).toContain("w-9");
     expect(count?.style.fontVariantNumeric).toBe("tabular-nums");
 
@@ -293,5 +301,46 @@ describe("SessionFacets — Person lock", () => {
         .querySelector("[data-testid='session-facet-person']")
         ?.getAttribute("title"),
     ).toBeNull();
+  });
+});
+
+describe("notLinkedSessionCount", () => {
+  it("sums the same number each repo row prints", () => {
+    const repos = [
+      makeRepo({ repo_key: "a", session_count: 40, root_session_count: 18 }),
+      makeRepo({ repo_key: "b", session_count: 7 }),
+    ];
+    // 18 (rolled-up) + 7 (no root count → the total), never 2.
+    expect(notLinkedSessionCount(repos)).toBe(25);
+    expect(notLinkedCountTitle(repos)).toBe(
+      "25 top-level sessions across 2 unlinked repos",
+    );
+  });
+
+  it("keeps the hover copy singular for one repo and one session", () => {
+    const repos = [makeRepo({ repo_key: "a", session_count: 1 })];
+    expect(notLinkedCountTitle(repos)).toBe(
+      "1 top-level session across 1 unlinked repo",
+    );
+  });
+});
+
+describe("SessionFacets — signal labels", () => {
+  it("names what the error signal actually counts", async () => {
+    // The predicate is hook blocks + tool denials + a detected stuck loop —
+    // the same population the row's own chip calls "N blocked" / "stuck
+    // loop". "Has errors" promised failed tool results too, which it has
+    // never carried.
+    await mountRail([makeRepo()]);
+
+    const toggle = container.querySelector(
+      "[data-testid='session-facet-has-errors']",
+    );
+    const label = toggle?.closest("label");
+    expect(label?.textContent).toContain("Blocked or stuck");
+    expect(label?.textContent).not.toContain("Has errors");
+    expect(label?.getAttribute("title")).toBe(
+      "Hook blocks, tool denials, or a detected stuck loop.",
+    );
   });
 });

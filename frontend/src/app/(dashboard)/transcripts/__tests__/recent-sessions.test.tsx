@@ -354,14 +354,16 @@ describe("/transcripts — facet rail", () => {
       "[data-testid='session-facet-not-linked']",
     ) as HTMLDetailsElement | null;
     // The count is its own span now, so read the label and the count apart
-    // rather than matching the summary's concatenated text.
+    // rather than matching the summary's concatenated text. It is in
+    // sessions, like every count above it in the rail: two unlinked repos
+    // of three sessions each, not "2".
     expect(notLinked?.querySelector("summary")?.textContent).toContain(
       "Not linked",
     );
     expect(
       notLinked?.querySelector("[data-testid='session-facet-not-linked-count']")
         ?.textContent,
-    ).toBe("2");
+    ).toBe("6");
     expect(notLinked?.open).toBeFalsy();
 
     // Person — a locked chip, not a selector: the endpoint is self-scoped

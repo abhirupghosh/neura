@@ -278,13 +278,14 @@ describe("repo facet — unmatched", () => {
     // Collapsed by default — unresolvable keys are the long tail, not the lede.
     expect(group?.open).toBeFalsy();
     // The summary is shaped like the facet rows above it: label on the left,
-    // count in its own fixed column — not a parenthesised caption.
+    // count in its own fixed column — not a parenthesised caption — and in
+    // the same unit those rows use, sessions.
     const summary = group?.querySelector("summary");
     expect(summary?.textContent).toContain("Not linked");
     expect(
       summary?.querySelector("[data-testid='session-facet-not-linked-count']")
         ?.textContent,
-    ).toBe("1");
+    ).toBe("3");
 
     // The row label is the raw derived key, untouched.
     expect(repoRow("acme/internal-tool")?.textContent).toContain(

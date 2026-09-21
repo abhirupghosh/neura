@@ -122,6 +122,28 @@ export function repoFacetCount(repo: TelemetryRepo): number {
   return repo.root_session_count ?? repo.session_count;
 }
 
+/**
+ * The "Not linked" disclosure's own number, in the same unit as the rows
+ * above it.
+ *
+ * It sits in the identical fixed-width numeric column as every linked repo
+ * row, and that column means *sessions*. Printing the number of unlinked
+ * repos there — "3" under rows reading 142 and 38 — reads as "almost
+ * nothing is unattributed" when the disclosure may hold four hundred
+ * sessions, and the number drives the decision not to expand.
+ */
+export function notLinkedSessionCount(repos: readonly TelemetryRepo[]): number {
+  return repos.reduce((total, repo) => total + repoFacetCount(repo), 0);
+}
+
+/** Hover copy for that count: names both populations, so neither is implied. */
+export function notLinkedCountTitle(repos: readonly TelemetryRepo[]): string {
+  const sessions = notLinkedSessionCount(repos);
+  return `${sessions} top-level session${sessions === 1 ? "" : "s"} across ${
+    repos.length
+  } unlinked repo${repos.length === 1 ? "" : "s"}`;
+}
+
 /** Subagent runs the rolled-up list folds under a parent rather than listing. */
 export function foldedRunCount(repo: TelemetryRepo): number {
   if (repo.root_session_count === undefined) return 0;
@@ -389,12 +411,14 @@ export function SessionFacets({
                 <span className="min-w-0 flex-1 truncate">Not linked</span>
                 <span
                   // Same fixed column as the linked rows above, so the two
-                  // groups' counts line up down the rail.
+                  // groups' counts line up down the rail — which means it
+                  // has to carry the same unit they do: sessions, not repos.
                   className="w-9 shrink-0 text-right text-xs"
                   style={{ fontVariantNumeric: "tabular-nums" }}
+                  title={notLinkedCountTitle(notLinked)}
                   data-testid="session-facet-not-linked-count"
                 >
-                  {notLinked.length}
+                  {notLinkedSessionCount(notLinked)}
                 </span>
               </summary>
               <div className="space-y-0.5 pt-1">
@@ -456,8 +480,17 @@ export function SessionFacets({
 
         {/* ---------------- Toggles ---------------- */}
         <FacetSection title="Signals">
+          {/* "Blocked or stuck", not "Has errors": the predicate behind it
+              is hook blocks + tool denials + a detected stuck loop, which
+              is also exactly what the row's own chip says ("N blocked" /
+              "stuck loop"). A failed tool result is not in it and must not
+              be implied to be — and widening it to every `tool_error`
+              would fire on a grep that matched nothing, which is no signal
+              at all. If a curated tool-failure signal is wanted it needs
+              its own maintained counter on `telemetry_fact_sessions`. */}
           <Toggle
-            label="Has errors"
+            label="Blocked or stuck"
+            title="Hook blocks, tool denials, or a detected stuck loop."
             checked={value.hasErrors}
             disabled={disabled}
             onChange={(checked) => patch({ hasErrors: checked })}
@@ -663,19 +696,25 @@ function Pill({
 
 function Toggle({
   label,
+  title,
   checked,
   disabled,
   onChange,
   testId,
 }: {
   label: string;
+  /** Hover copy naming exactly what the signal counts, when the label can't. */
+  title?: string;
   checked: boolean;
   disabled?: boolean;
   onChange: (checked: boolean) => void;
   testId: string;
 }) {
   return (
-    <label className="flex min-h-[32px] cursor-pointer items-center gap-2 px-2 text-sm text-muted-foreground">
+    <label
+      className="flex min-h-[32px] cursor-pointer items-center gap-2 px-2 text-sm text-muted-foreground"
+      title={title}
+    >
       <input
         type="checkbox"
         checked={checked}
