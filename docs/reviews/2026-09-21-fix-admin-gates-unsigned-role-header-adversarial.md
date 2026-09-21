@@ -237,3 +237,197 @@ No migration, no schema change, no backfill. Rollback is a plain revert: the
 three commits touch no persisted state, and `PROXY_IDENTITY_SIGNING_KEY`
 becomes inert the moment the backend no longer reads it — unset it on the
 proxy in the same rollback so the two stay in step.
+
+---
+
+## Rebase onto main (post-#379/#380) — 2026-09-21
+
+`origin/main` moved after the review above: **#379** (telemetry "analytics
+honesty"), **#380** (reader robustness) and **#382** landed. Rebasing surfaced
+a semantic interaction that neither reviewer could have seen, because the code
+it conflicts with did not exist at review time.
+
+### The rebase itself
+
+`git merge-tree origin/main HEAD` predicted conflicts in
+`src/neura/server/api_auth.py` and `tests/test_api_auth.py`. `git rebase
+origin/main` produced **none**: the branch's first commit (`740c842a`, "never
+persist a role from the unsigned X-User-Role header") had already landed on
+main as `e04a4120` via #379, so git dropped it as already-applied
+(`warning: skipped previously applied commit 740c842a`) and the remaining six
+commits replayed cleanly. The predicted conflict *was* that duplicate — both
+sides rewrote the same regions, and once one side is recognised as the same
+patch there is nothing left to reconcile.
+
+Verified rather than assumed, since a clean rebase can still lose work:
+
+- `api_auth.py` and `test_api_auth.py` at the new HEAD are **byte-identical**
+  to their pre-rebase versions — the end state is this branch's design.
+- The only commit main added to `api_auth.py` / `test_api_auth.py` /
+  `user_repo.py` / `dependencies.py` since the old merge base is the duplicate
+  itself, so nothing of main's was dropped.
+- The five test functions present in main's `test_api_auth.py` and absent from
+  ours are all deliberate deletions by later commits on this branch:
+  `test_proxy_role_overrides_existing_user_by_{id,email}` (the header override
+  this branch removes) and `test_reactivates_soft_deleted_user_by_email` /
+  `test_creates_user_when_reactivation_row_disappears` /
+  `test_reactivation_never_persists_a_role_from_the_header` (they test
+  `UserRepository.reactivate`, which this branch deletes).
+- `api_telemetry.py` picked up all of main's new code; the branch's only edit
+  there (`_require_admin` delegating to `authz.require_admin`) replayed on top.
+
+### The interaction: `_is_org_admin` silently undid the fix
+
+#379 added `_is_org_admin`, `_resolve_read_scope` and
+`GET /api/telemetry/capabilities` to `src/neura/server/api_telemetry.py`.
+`_is_org_admin` resolved the role by **re-reading `users.role` from the DB**:
+
+```python
+row = await repo.get_by_id(_user_id(request))
+is_admin = row is not None and row.is_active is not False and row.role == "admin"
+```
+
+That was correct *against main*, and its docstring said so at length: the
+unsigned `X-User-Role` header could overwrite `request.state.user.role`, so a
+DB re-read keyed by the signed id was the only trustworthy answer.
+
+Against **this branch** it inverts into a bypass. Two facts collide:
+
+1. `_populate_user_from_proxy` adopts a `users` row by the *unsigned*
+   `X-User-Email` whenever the signed `X-User-Id` is absent from `users`, and
+   `_drop_admin_on_unverified_email_link` demotes such a row to `viewer`
+   **in memory**. The stored row is deliberately never written to.
+2. `_is_org_admin` then looked that same row up **by id** and read its
+   *stored* role — `admin` — throwing the demotion away.
+
+So an attacker who signs an unused id (any `API_AUTH_TOKEN` holder can, until
+`PROXY_IDENTITY_SIGNING_KEY` is deployed — finding 3 above) and sends an
+admin's `X-User-Email` was served as a viewer by every `_require_admin` route
+this branch hardened, and then handed `scope=org` and every other user's
+telemetry by the one gate that re-read the DB. `/capabilities` would have
+reported `can_read_org: true` to the same caller. The narrower the fix got in
+`api_auth`, the wider this hole opened — the demotion only exists in memory, so
+any consumer that goes back to the database defeats it by construction.
+
+### The fix
+
+`_is_org_admin` now delegates to `neura.server.authz.is_admin` on
+`request.state.user`, the same helper every other admin gate in the app uses:
+
+```python
+async def _is_org_admin(request: Request) -> bool:
+    return is_admin(getattr(request.state, "user", None))
+```
+
+The DB re-read is **dropped entirely**, not kept as an `AND` — with the header
+no longer authority, `request.state.user.role` *is* the stored role, minus the
+in-memory reductions (`is_active: false`, the unverified-email demotion) that
+are the whole point. An `AND` would have been sound but would have left a
+second authority in the codebase for the next change to diverge from, plus an
+OLTP round-trip per request.
+
+Consequences, all deliberate:
+
+- **Fails closed the same way**, on a smaller surface: no user on the request
+  (or an inactive one) → not admin. The old `user_repo`-missing / DB-error
+  branches are gone because there is no lookup left to fail.
+- **The per-request memo and the batch prime are deleted.** They existed to
+  collapse ten identical `users` reads in a `MAX_BATCH_QUERIES` batch; the
+  answer is now a field read, so `post_telemetry_agg_batch` issues **zero**
+  role lookups. The prime line ahead of the `asyncio.gather` went with them.
+- **`/capabilities` and the batch dispatchers need no separate change** —
+  both already route through `_is_org_admin`, so they inherit the fix and
+  cannot disagree with `_resolve_read_scope`. This was checked, not assumed.
+
+### Wider audit
+
+A fresh-context subagent swept `src/neura/` for any other authorization
+decision that re-derives identity or role from headers, or from a DB lookup
+keyed by anything other than the verified `request.state.user`. **No other
+instance.** Cleared, with reasons:
+
+- Every admin gate (`api_admin_purge`, `api_github_app`,
+  `api_admin_orchestration`, `api_automations`, `dependencies`) already goes
+  through `neura.server.authz` on `request.state.user`.
+- The only `x-user-*` header reads in `src/neura/` are inside `api_auth.py`
+  itself — signed id, reduce-only `is-active`, log-only role, and the
+  email/name used for identity adoption. No router or MCP path reads them.
+- `get_by_id` / `get_by_email` calls elsewhere are not authorization: `api_me`
+  (own row, reads `api_token` only), `api_agent_orchestrator` (display names),
+  `api_projects_members` (resolves the *target*; the caller's authority comes
+  from `require_project_role_for_request` first), `admin_purge_repo` (password
+  re-confirmation, *after* `_require_admin`), `auth_routes` (credential-backed
+  legacy login), `slack/chat_harness` (attribution), `mcp_auth`
+  (`get_by_api_token` — the row *is* the token holder).
+- #379/#380's other files (`telemetry_agg_repo`, `telemetry_parallelism_repo`,
+  `telemetry_repo`, `schemas/telemetry_agg`, `telemetry/branching`,
+  `derivation/event`) contain no role logic at all.
+
+### Tests
+
+Route-level, through the **real** `api_auth_dependency` → `_populate_user_from_proxy`
+path — a stub on `request.state.user` cannot express this bug, because the bug
+is that something bypassed that population step. In
+`tests/test_admin_gate_role_header.py`:
+
+- `test_capabilities_denies_org_read_to_an_unverified_email_link` — signed
+  unused id + an admin's `X-User-Email` → `is_admin: false`,
+  `can_read_org: false`, and the users repo is touched exactly twice
+  (`get_by_id`, `get_by_email_any_status`) — the scope gate adds no lookup.
+- `test_scope_org_rejects_an_unverified_email_link` — the same caller on
+  `GET /api/telemetry/agg/sessions?scope=org` → **403**, repo never queried.
+- `test_capabilities_allows_a_genuine_stored_admin` /
+  `test_scope_org_allows_a_genuine_stored_admin` — signed id **==**
+  `users.id` of an admin row → 200, `can_read_org: true`, and the repo is
+  called with `user_id=None`, proving the org read really does widen and the
+  403 above denies something real.
+- `test_spoofed_role_header_cannot_buy_an_org_read` — the original bug
+  restated at the scope gate: stored viewer + `X-User-Role: admin` → 403.
+
+`tests/test_api_telemetry_agg.py` had three classes encoding the old "the DB
+row wins over `request.state.user`" contract; they are rewritten to the new
+one rather than deleted, keeping the adversarial cases and inverting their
+direction:
+
+- `TestAggScopeFailsClosed` — now asserts `ctx.user_repo.get_by_id` is
+  **never awaited**, that an unwired `user_repo` is irrelevant, and (the
+  replacement for `test_role_comes_from_db_row_not_request_state`) that a
+  stored `admin` row **cannot** undo an in-memory demotion.
+- `TestTelemetryCapabilities` — same inversion, plus a deactivated admin.
+- `TestBatchUsesTheSameRoleAuthority` (was
+  `TestAdminLookupIsResolvedOncePerRequest`) — a 10-slot batch issues **zero**
+  role lookups, every slot returns `forbidden` for a demoted caller, and a
+  broken `user_repo` can no longer affect a batch at all.
+
+### Docs corrected
+
+`docs/telemetry-analytics.md` described the gate as "read server-side from
+`users.role` … keyed by the HMAC-signed `X-User-Id` — *not* from
+`request.state.user.role`, which the proxy overwrites". Every clause of that
+is now false. Rewritten to state the new authority, to record *why* a DB
+re-read is a bypass rather than a defence, and to drop the "memoises per
+request" claim from the role-granting runbook. `docs/encyclopedia/db/users.md`
+gained the telemetry read scopes in the list of what an empty admin query
+blocks, and a note that the unverified-email-link demotion costs those scopes
+too. The comment in `api_auth.py` that named `api_telemetry._require_admin` as
+the motivating re-reader was rewritten, since no gate re-reads any more.
+
+### Gates at the new HEAD
+
+- `uv run ruff check src tests` — clean.
+- `uv run ruff format --check src tests` — clean (803 files).
+- `GITHUB_WEBHOOK_SECRET=x uv run pytest tests --no-cov -q` — **4345 passed,
+  326 skipped, 6 failed**; all 6 in `tests/test_gitnexus_integration.py`
+  (environmental — the GitNexus index/CLI is unavailable in this worktree),
+  unchanged from the review above.
+- Frontend: `bun install --frozen-lockfile`, `bunx tsc --noEmit -p .` —
+  **0 errors** (main fixed the 20 pre-existing TS2352s in the transcripts
+  test files via #382), and `bun run test src/lib
+  "src/app/(dashboard)/transcripts"` — **37 files, 476 tests, all passing**.
+
+### Residual risk, unchanged
+
+Findings 1–3 of the review above still stand as written, and DEPLOY NOTES
+steps 1–5 are still required. The reconciliation step is now slightly
+broader in effect: revoking an admin also revokes their org-scope telemetry
+reads, which previously came from a separate code path.

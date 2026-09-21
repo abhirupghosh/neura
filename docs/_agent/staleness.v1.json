@@ -1899,7 +1899,7 @@
       "review_due_at": "2026-06-23"
     },
     {
-      "content_hash": "53f2d2db6dc74022a7b1c98b92721d1793001ef0fa41a8a55d6eb6b4d60ff39a",
+      "content_hash": "4c70338121f4eab86b7f0f21916b4b3439d334ab8dd5dd6f42de274564b88a9e",
       "doc_id": "encyclopedia.db.users",
       "embedding_coverage": {
         "expected_chunks": 1,

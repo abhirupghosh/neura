@@ -202,8 +202,11 @@ psql "$DATABASE_URL" -c \
 ```
 
 An empty result means nobody can reach `/api/admin/*`, the GitHub App admin
-routes, `/api/telemetry/admin/purge`, `/api/proxy/admin/*`, or org-scope
-automation creates. Grant with the `UPDATE` above before deploying, not after.
+routes, `/api/telemetry/admin/purge`, `/api/proxy/admin/*`, org-scope
+automation creates, or the cross-user telemetry read scopes
+(`/api/telemetry/*?scope=org` and `scope=user` for somebody else's id, plus
+`can_read_org` on `/api/telemetry/capabilities`). Grant with the `UPDATE`
+above before deploying, not after.
 
 Two further checks belong to the same pass, because the code now treats this
 column as authority and will faithfully honour whatever is in it:
@@ -221,9 +224,11 @@ column as authority and will faithfully honour whatever is in it:
   presents.** An admin whose Better Auth id differs from `users.id` reaches
   their row through the email link, which is served as `viewer` — they keep
   the dashboard but silently lose admin (the backend logs
-  `api.admin_dropped_for_unverified_email_link` with both id prefixes). Fix
-  it by re-pointing `users.id` at the Better Auth id, or by granting admin on
-  the row that already matches it.
+  `api.admin_dropped_for_unverified_email_link` with both id prefixes). That
+  demotion is uniform: it costs them the org-scope telemetry reads too, since
+  `api_telemetry._is_org_admin` reads the same in-memory role rather than
+  re-reading the stored one. Fix it by re-pointing `users.id` at the Better
+  Auth id, or by granting admin on the row that already matches it.
 
 ## Governing decisions
 
