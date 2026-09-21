@@ -50,7 +50,17 @@ export type StreamItem =
       id: string;
       events: TelemetryEvent[];
       counts: Record<string, number>;
+    }
+  | {
+      kind: "fork";
+      id: string;
+      forkId: string;
+      events: TelemetryEvent[];
+      counts: Record<string, number>;
     };
+
+/** Abandoned events with no fork id still need a grouping key. */
+const UNLABELLED_FORK = "unknown";
 
 export function eventDisplayType(event: TelemetryEvent): string {
   const payload = event.payload ?? {};
@@ -73,14 +83,40 @@ export function isPlumbingEvent(event: TelemetryEvent): boolean {
   return PLUMBING_TYPES.has(display) || PLUMBING_TYPES.has(event.type);
 }
 
+/**
+ * Rewound subtrees are their own stream item. A maximal consecutive run of
+ * `branch === "abandoned"` events sharing one `fork_id` collapses into a
+ * single `fork` item at the position where it occurs; active events keep
+ * flowing through the plumbing/narrative grouping below untouched. A DAG that
+ * interleaves two rewinds therefore yields one item per run, all carrying the
+ * same fork id. `groupForks: false` disables the split entirely so a session
+ * with no branch data (or a degraded walk) renders exactly as it did before.
+ */
 export function compressEventStream(
   events: TelemetryEvent[],
-  options: { showPlumbing?: boolean } = {},
+  options: { showPlumbing?: boolean; groupForks?: boolean } = {},
 ): StreamItem[] {
   const showPlumbing = options.showPlumbing === true;
+  const groupForks = options.groupForks !== false;
   const items: StreamItem[] = [];
   let pending: TelemetryEvent[] = [];
   let pendingSame: TelemetryEvent[] = [];
+  let pendingFork: TelemetryEvent[] = [];
+  let pendingForkId: string | null = null;
+
+  const flushFork = () => {
+    if (pendingFork.length === 0) return;
+    const forkEvents = pendingFork;
+    items.push({
+      kind: "fork",
+      id: `fork-${pendingForkId}-${forkEvents[0].id}-${forkEvents[forkEvents.length - 1].id}`,
+      forkId: pendingForkId ?? UNLABELLED_FORK,
+      events: forkEvents,
+      counts: countDisplayTypes(forkEvents),
+    });
+    pendingFork = [];
+    pendingForkId = null;
+  };
 
   const pushGroup = (groupEvents: TelemetryEvent[]) => {
     if (groupEvents.length === 0) return;
@@ -108,6 +144,20 @@ export function compressEventStream(
   };
 
   for (const event of events) {
+    if (groupForks && event.branch === "abandoned") {
+      const forkId = event.fork_id ?? UNLABELLED_FORK;
+      if (pendingForkId !== null && pendingForkId !== forkId) {
+        flushFork();
+      }
+      if (pendingFork.length === 0) {
+        flushSame();
+        flushPending();
+        pendingForkId = forkId;
+      }
+      pendingFork.push(event);
+      continue;
+    }
+    flushFork();
     if (isPlumbingEvent(event)) {
       flushSame();
       if (showPlumbing) {
@@ -133,6 +183,7 @@ export function compressEventStream(
     flushSame();
     items.push({ kind: "event", event });
   }
+  flushFork();
   flushPending();
   flushSame();
   return items;
@@ -150,6 +201,18 @@ export function plumbingGroupLabel(
     return `${total} hidden · ${parts.join(" · ")}`;
   }
   return parts.join(" · ");
+}
+
+/** e.g. `Rewound branch · 36 events · #5–#40`. */
+export function forkGroupLabel(
+  events: TelemetryEvent[],
+  counts: Record<string, number>,
+): string {
+  const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
+  const first = events[0];
+  const last = events[events.length - 1];
+  const range = first && last ? ` · #${first.seq}–#${last.seq}` : "";
+  return `Rewound branch · ${total} event${total === 1 ? "" : "s"}${range}`;
 }
 
 export function looksLikeSystemPrompt(text: string | null | undefined): boolean {

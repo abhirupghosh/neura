@@ -106,7 +106,7 @@ function SessionsListBody({
     undefined,
   );
 
-  const { data, error, isLoading } = useTelemetrySessions({
+  const { data, error, isLoading, mutate: retrySessions } = useTelemetrySessions({
     tool: toolFilter || undefined,
     cursor: activeCursor,
     limit: 50,
@@ -136,7 +136,7 @@ function SessionsListBody({
   return (
     <ScrollArea className="flex-1">
       {error ? (
-        <ErrorState message={error.message} />
+        <ErrorState message={error.message} onRetry={() => void retrySessions()} />
       ) : isLoading && sessions.length === 0 ? (
         <ListSkeleton />
       ) : sessions.length === 0 ? (
@@ -298,7 +298,17 @@ function EmptyState({
   );
 }
 
-function ErrorState({ message }: { message: string }) {
+/**
+ * `onRetry` re-runs only the list fetch (SWR `mutate`), so a transient 5xx no
+ * longer costs the user a full page reload.
+ */
+function ErrorState({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry: () => void;
+}) {
   return (
     <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
       <Activity className="size-8 text-destructive" />
@@ -306,6 +316,15 @@ function ErrorState({ message }: { message: string }) {
       <p className="max-w-sm text-xs text-muted-foreground break-all">
         {message}
       </p>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={onRetry}
+        data-testid="transcripts-sessions-error-retry"
+      >
+        Retry
+      </Button>
     </div>
   );
 }

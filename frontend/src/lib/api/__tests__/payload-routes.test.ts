@@ -21,9 +21,11 @@ import {
   useTelemetrySessionMemory,
   useTelemetrySessionSpace,
   useTelemetryMessageSearch,
+  useTelemetrySessionEventSearch,
   useTelemetrySessions,
   useTelemetrySessionTree,
   useTelemetryRepoSpace,
+  type EventListResponse,
 } from "../telemetry";
 import useSWR from "swr";
 
@@ -156,6 +158,54 @@ describe("payload-efficient API route contracts", () => {
 
     expect(useSWRMock).toHaveBeenLastCalledWith(
       "/api/proxy/telemetry/sessions/search?q=inspect+this&cursor=cursor-9&limit=30",
+      expect.any(Function),
+      expect.objectContaining({
+        dedupingInterval: 8000,
+      }),
+    );
+  });
+
+  it("pins in-session event search to the per-session search route", () => {
+    useTelemetrySessionEventSearch("s1", "foo");
+
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      "/api/proxy/telemetry/sessions/s1/search?q=foo&limit=50",
+      expect.any(Function),
+      expect.objectContaining({
+        dedupingInterval: 8000,
+      }),
+    );
+  });
+
+  it("keysets in-session event search on after_seq", () => {
+    useTelemetrySessionEventSearch("s1", "foo", { afterSeq: 120, limit: 25 });
+
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      "/api/proxy/telemetry/sessions/s1/search?q=foo&after_seq=120&limit=25",
+      expect.any(Function),
+      expect.objectContaining({
+        dedupingInterval: 8000,
+      }),
+    );
+  });
+
+  it("does not fetch in-session event search for queries shorter than two characters", () => {
+    useTelemetrySessionEventSearch("s1", "a");
+
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      null,
+      expect.any(Function),
+      expect.objectContaining({
+        dedupingInterval: 8000,
+      }),
+    );
+  });
+
+  it("does not fetch in-session event search before the session id is known", () => {
+    useTelemetrySessionEventSearch(undefined, "foo");
+
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      null,
       expect.any(Function),
       expect.objectContaining({
         dedupingInterval: 8000,
@@ -316,6 +366,41 @@ describe("payload-efficient API route contracts", () => {
         selected,
       ),
     ).toBeUndefined();
+  });
+});
+
+describe("branching contract", () => {
+  it("keeps forks and branch classification optional on the event list payload", () => {
+    // An older backend that knows nothing about branching must still type-check
+    // and behave exactly as before — no fork chrome is implied by its absence.
+    const legacy: EventListResponse = {
+      events: [
+        {
+          id: "event-1",
+          session_id: "session-1",
+          seq: 1,
+          type: "user_message",
+          payload: { _summary: true },
+          occurred_at: "2026-06-02T12:00:00Z",
+          ingested_at: "2026-06-02T12:00:01Z",
+        },
+      ],
+      next_after_seq: null,
+    };
+    expect(legacy.branching).toBeUndefined();
+    expect(legacy.forks).toBeUndefined();
+    expect(legacy.events[0].branch).toBeUndefined();
+
+    const branched: EventListResponse = {
+      ...legacy,
+      events: [{ ...legacy.events[0], branch: "abandoned", fork_id: "fork-a" }],
+      branching: "computed",
+      forks: [
+        { fork_id: "fork-a", start_seq: 1, end_seq: 1, event_count: 1, rejoin_seq: 2 },
+      ],
+    };
+    expect(branched.forks?.[0].rejoin_seq).toBe(2);
+    expect(branched.events[0].branch).toBe("abandoned");
   });
 });
 

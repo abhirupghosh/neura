@@ -5,6 +5,7 @@ import type { TelemetryEvent } from "@/lib/api/telemetry";
 import {
   compressEventStream,
   eventDisplayType,
+  forkGroupLabel,
   isPlumbingEvent,
   isSentinelDate,
   looksLikeSystemPrompt,
@@ -132,9 +133,131 @@ describe("compressEventStream", () => {
   it("does not drop events from grouped items", () => {
     const items = compressEventStream(mixed);
     const ids = items.flatMap((item) =>
-      item.kind === "group" ? item.events.map((e) => e.id) : [item.event.id],
+      item.kind === "event" ? [item.event.id] : item.events.map((e) => e.id),
     );
     expect(ids).toEqual(["a", "b", "c", "d", "e", "f"]);
+  });
+});
+
+describe("compressEventStream rewound branches", () => {
+  const abandoned = (id: string, seq: number, forkId: string): TelemetryEvent =>
+    event({
+      id,
+      seq,
+      type: "assistant_message",
+      branch: "abandoned",
+      fork_id: forkId,
+      payload: { _summary: true, text: `abandoned ${id}` },
+    });
+  const active = (id: string, seq: number): TelemetryEvent =>
+    event({
+      id,
+      seq,
+      type: "user_message",
+      branch: "active",
+      payload: { _summary: true, text: `active ${id}` },
+    });
+
+  it("collapses a consecutive abandoned run into one fork item in stream position", () => {
+    const items = compressEventStream([
+      active("u1", 1),
+      abandoned("f1", 2, "fork-a"),
+      abandoned("f2", 3, "fork-a"),
+      active("u2", 4),
+    ]);
+
+    expect(items.map((item) => item.kind)).toEqual(["event", "fork", "event"]);
+    const fork = items[1];
+    expect(fork.kind === "fork" && fork.forkId).toBe("fork-a");
+    expect(fork.kind === "fork" && fork.events.map((e) => e.id)).toEqual(["f1", "f2"]);
+    expect(fork.kind === "fork" && fork.counts).toEqual({ assistant_message: 2 });
+    expect(fork.kind === "fork" && forkGroupLabel(fork.events, fork.counts)).toBe(
+      "Rewound branch · 2 events · #2–#3",
+    );
+  });
+
+  it("splits adjacent runs that carry different fork ids", () => {
+    const items = compressEventStream([
+      abandoned("a1", 1, "fork-a"),
+      abandoned("b1", 2, "fork-b"),
+    ]);
+
+    expect(items.map((item) => item.kind)).toEqual(["fork", "fork"]);
+    expect(items[0].kind === "fork" && items[0].forkId).toBe("fork-a");
+    expect(items[1].kind === "fork" && items[1].forkId).toBe("fork-b");
+    expect(items[0].kind === "fork" && items[1].kind === "fork" && items[0].id).not.toBe(
+      items[1].kind === "fork" && items[1].id,
+    );
+  });
+
+  it("keeps active ordering when one fork id is interleaved with live work", () => {
+    const items = compressEventStream([
+      abandoned("a1", 1, "fork-a"),
+      active("u1", 2),
+      abandoned("a2", 3, "fork-a"),
+      active("u2", 4),
+    ]);
+
+    expect(items.map((item) => item.kind)).toEqual(["fork", "event", "fork", "event"]);
+    // Non-consecutive runs of one fork id stay separate items with the same label.
+    expect(items[0].kind === "fork" && items[0].forkId).toBe("fork-a");
+    expect(items[2].kind === "fork" && items[2].forkId).toBe("fork-a");
+    const ids = items.flatMap((item) =>
+      item.kind === "event" ? [item.event.id] : item.events.map((e) => e.id),
+    );
+    expect(ids).toEqual(["a1", "u1", "a2", "u2"]);
+  });
+
+  it("flushes a pending plumbing run before the fork so order survives", () => {
+    const items = compressEventStream([
+      event({ id: "p1", seq: 1, type: "token_usage" }),
+      abandoned("a1", 2, "fork-a"),
+      active("u1", 3),
+    ]);
+
+    expect(items.map((item) => item.kind)).toEqual(["group", "fork", "event"]);
+  });
+
+  it("produces byte-identical output when no event carries a branch field", () => {
+    const plain = [
+      event({ id: "a", seq: 1, type: "session_meta" }),
+      event({ id: "b", seq: 2, type: "user_message" }),
+      event({ id: "c", seq: 3, type: "tool_result" }),
+      event({ id: "d", seq: 4, type: "tool_result" }),
+    ];
+    expect(compressEventStream(plain)).toEqual(
+      compressEventStream(plain, { groupForks: false }),
+    );
+    expect(compressEventStream(plain).some((item) => item.kind === "fork")).toBe(false);
+  });
+
+  it("keeps abandoned events inline when fork grouping is off (degraded walk)", () => {
+    const items = compressEventStream(
+      [active("u1", 1), abandoned("a1", 2, "fork-a"), abandoned("a2", 3, "fork-a")],
+      { groupForks: false },
+    );
+
+    expect(items.map((item) => item.kind)).toEqual(["event", "event", "event"]);
+  });
+});
+
+describe("forkGroupLabel", () => {
+  it("names the branch, its size, and its seq range", () => {
+    expect(
+      forkGroupLabel(
+        [
+          event({ id: "x", seq: 5, type: "assistant_message" }),
+          event({ id: "y", seq: 40, type: "tool_call" }),
+        ],
+        { assistant_message: 20, tool_call: 16 },
+      ),
+    ).toBe("Rewound branch · 36 events · #5–#40");
+  });
+
+  it("singularizes a one-event branch", () => {
+    expect(
+      forkGroupLabel([event({ id: "x", seq: 9, type: "tool_call" })], { tool_call: 1 }),
+    ).toBe("Rewound branch · 1 event · #9–#9");
   });
 });
 

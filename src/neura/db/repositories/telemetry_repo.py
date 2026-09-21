@@ -72,6 +72,20 @@ MESSAGE_SEARCH_BODY_DAYS = 90
 MESSAGE_SEARCH_BODY_TIMEOUT_MS = 8_000
 MESSAGE_SEARCH_BODY_DAYS_MAX = 365
 
+# In-session search scans one session, and ``(session_id, seq)`` leads
+# the events index, so it gets a tighter budget than the cross-session
+# body scan above.
+SESSION_SEARCH_TIMEOUT_MS = 5_000
+
+# Rewind lineage (Project 031). The read is keyset-friendly on
+# ``(session_id, seq)`` but every row detoasts its JSONB payload to
+# project ``uuid`` / ``parentUuid``, so it is budgeted like a scan
+# rather than like a point read. 25k rows is ~2x the largest session
+# observed locally; past that the reader degrades to "no branching"
+# instead of hanging.
+LINEAGE_TIMEOUT_MS = 4_000
+LINEAGE_MAX_ROWS = 25_000
+
 # Pulls only the spoken/written message body — never tool names, paths, or
 # raw JSON keys — so cross-session search stays "messages only".
 _MESSAGE_TEXT_LATERAL = """
@@ -132,6 +146,14 @@ class MessageSearchResult:
     body_scan: str  # "complete" | "timed_out" | "skipped"
 
 
+@dataclass
+class SessionSearchResult:
+    """In-session search hits plus whether the scan finished."""
+
+    rows: list[dict]
+    scan: str  # "complete" | "timed_out" | "skipped"
+
+
 def unpack_message_search(found: MessageSearchResult | list[dict]) -> MessageSearchResult:
     """Accept the dataclass or a bare list (tests still mock a list)."""
     if isinstance(found, MessageSearchResult):
@@ -162,6 +184,67 @@ def message_snippet(text: str, query: str, *, radius: int = 80) -> str:
     if end < len(collapsed):
         snippet = snippet + "…"
     return snippet
+
+
+# In-session snippet window, applied in SQL via ``substring`` so the
+# untruncated payload never crosses the wire: ``_LEAD`` characters of
+# context before the match, ``_WIDTH`` characters total.
+_SESSION_SNIPPET_LEAD = 120
+_SESSION_SNIPPET_WIDTH = 320
+
+
+def _utf16_len(text: str) -> int:
+    """Length of ``text`` in UTF-16 code units.
+
+    The offset contract with the reader is defined in UTF-16 code units,
+    NOT Python code points, because the only consumer is JavaScript
+    ``String.prototype.slice`` — and JS strings are indexed in UTF-16.
+    The two agree for the BMP and diverge by one unit per astral
+    character (emoji, which Claude transcripts carry routinely). A
+    Python code-point offset of 14 into ``"🎉🎉🎉🎉🎉 result: foobar"``
+    lands the client's slice five units early, mid-word.
+    """
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _session_snippet(raw: str, query: str, *, match_pos: int) -> tuple[str, int, int]:
+    """Collapse a SQL-clipped payload window and locate the needle in it.
+
+    Returns ``(snippet, offset, match_length)``. Unlike
+    :func:`message_snippet` this does not re-search the full text —
+    Postgres already clipped around the first match, so all we do is
+    normalise whitespace, mark the clip with ellipses, and report where
+    the needle landed. ``offset`` is ``-1`` when the clip lost the match
+    (it straddled the window edge).
+
+    Both ``offset`` and ``match_length`` are in UTF-16 code units (see
+    :func:`_utf16_len`), and ``match_length`` measures the WHITESPACE-
+    COLLAPSED needle rather than the raw query: the snippet is collapsed
+    before the search, so a query of ``"foo  bar"`` matches the 7-char
+    run ``"foo bar"``. Returning the raw query's length would make the
+    client's highlight over-run the match by one character per collapsed
+    whitespace run.
+    """
+    collapsed = " ".join(raw.split())
+    needle = " ".join(query.split())
+    if not collapsed:
+        return "", -1, _utf16_len(needle)
+    # ``substring(... from greatest(1, match_pos - LEAD) ...)``: the
+    # left edge moved only when ``match_pos - LEAD`` exceeded 1. A
+    # full-width window most likely has more text after it.
+    snippet = collapsed
+    if match_pos > _SESSION_SNIPPET_LEAD + 1:
+        snippet = "…" + snippet
+    if len(raw) >= _SESSION_SNIPPET_WIDTH:
+        snippet = snippet + "…"
+    # Case-insensitive search via ``re`` rather than ``snippet.lower()``:
+    # ``str.lower`` is not length-preserving for every character (U+0130
+    # lowercases to two code points), which would shift the offset it is
+    # supposed to be reporting.
+    found = re.search(re.escape(needle), snippet, re.IGNORECASE) if needle else None
+    if found is None:
+        return snippet, -1, _utf16_len(needle)
+    return snippet, _utf16_len(snippet[: found.start()]), _utf16_len(needle)
 
 
 _TOOL_CLASS_NAMES: dict[str, tuple[str, ...]] = {
@@ -2328,6 +2411,77 @@ class TelemetryEventRepository(BaseRepository):
                 break
         return out
 
+    async def list_lineage_for_session(
+        self,
+        *,
+        session_id: str,
+        limit: int = LINEAGE_MAX_ROWS,
+        timeout_ms: int = LINEAGE_TIMEOUT_MS,
+    ) -> list[dict]:
+        """Return the lineage columns for a whole session, seq ASC.
+
+        Rows are ``{seq, type, occurred_at, uuid, parent_uuid,
+        is_sidechain}`` and feed
+        :func:`neura.telemetry.branching.classify_branches`, which needs
+        the *entire* lineage (not just the page being rendered) to tell
+        a rewind from an interleaved parallel tool call.
+
+        ``occurred_at`` is a plain indexed column, not a payload
+        projection, so it costs nothing next to the JSONB detoast below
+        — and it carries rule (e5), the only signal that separates a
+        real rewind from Claude's deferred ``stop_hook_summary`` chain
+        (which is disjoint in file order but concurrent in wall time).
+
+        **This is not a cheap query.** ``payload`` is TOASTed JSONB, so
+        ``payload->>'uuid'`` detoasts and decompresses the whole payload
+        of every row in the session — the projection list is narrow but
+        the read is not, and there is no index supporting it. It is
+        therefore bounded on both axes:
+
+        * ``timeout_ms`` — a ``SET LOCAL statement_timeout`` so a
+          pathological session cannot pin a pool connection after the
+          client has given up. A cancel returns ``[]``, which
+          ``classify_branches`` reads as "no lineage" and the route
+          surfaces as ``branching="unavailable"``: every event stays
+          active, which is the safe direction to fail.
+        * ``limit`` — a hard row cap, so an unbounded session degrades
+          instead of materialising millions of dicts. Truncation is
+          logged; the classifier is NOT run on a partial lineage,
+          because a lineage cut mid-session would read the truncation
+          boundary as a pile of abandoned branches.
+
+        Callers that page should cache the result rather than calling
+        this per page (see ``api_telemetry._cached_branch_classification``).
+        """
+        try:
+            rows = await self._execute_timed(
+                "SELECT seq, type, occurred_at, "
+                "payload->>'uuid' AS uuid, "
+                "payload->>'parentUuid' AS parent_uuid, "
+                "payload->>'isSidechain' AS is_sidechain "
+                f"FROM {self.TABLE} WHERE session_id = %s ORDER BY seq ASC LIMIT %s",
+                (session_id, limit + 1),
+                timeout_ms=timeout_ms,
+            )
+        except Exception as exc:
+            if not _is_query_canceled(exc):
+                raise
+            logger.warning(
+                "telemetry.branching.lineage_timeout",
+                session_id=session_id,
+                timeout_ms=timeout_ms,
+            )
+            return []
+
+        if len(rows) > limit:
+            logger.warning(
+                "telemetry.branching.lineage_truncated",
+                session_id=session_id,
+                limit=limit,
+            )
+            return []
+        return rows
+
     async def _execute_timed(self, query: str, args: tuple = (), *, timeout_ms: int) -> list[dict]:
         """SELECT with ``SET LOCAL statement_timeout`` so a body scan cannot hang."""
         async with self._transaction() as (conn, cur):
@@ -2488,3 +2642,80 @@ class TelemetryEventRepository(BaseRepository):
             row["match_count"] = int(row.get("match_count") or 1)
             out.append(row)
         return MessageSearchResult(rows=out, body_scan=body_scan)
+
+    async def search_in_session(
+        self,
+        *,
+        session_id: str,
+        query: str,
+        after_seq: int = -1,
+        limit: int = 50,
+        timeout_ms: int = SESSION_SEARCH_TIMEOUT_MS,
+    ) -> SessionSearchResult:
+        """Find events in one session whose serialized payload contains ``query``.
+
+        Matches the *whole* serialized payload — JSON keys included —
+        which is deliberately identical to what the reader's client-side
+        Cmd-F does today over ``JSON.stringify(payload)``. The only
+        difference is that this runs over the untruncated payload
+        instead of the 500-char server-side summary the reader fetches,
+        so a match past that cutoff is findable at all.
+
+        Keyset-paginated on ``seq`` (``after_seq``), ``seq ASC``, so a
+        session with more matches than ``limit`` can be walked. The scan
+        is statement-timeout-bounded exactly like the cross-session body
+        scan; a cancel returns ``scan="timed_out"`` with no rows rather
+        than raising.
+
+        Scoping is the caller's job: this takes a ``session_id`` it
+        trusts, so the route must do its own 404-if-not-owned check
+        first.
+        """
+        needle = query.strip()
+        if len(needle) < 2:
+            return SessionSearchResult(rows=[], scan="skipped")
+
+        lowered = needle.lower()
+        pattern = _ilike_contains_pattern(needle)
+        sql = (
+            "SELECT id, seq, type, occurred_at, "
+            "position(lower(%s) in lower(payload::text)) AS match_pos, "
+            "substring(payload::text from "
+            f"greatest(1, position(lower(%s) in lower(payload::text)) - {_SESSION_SNIPPET_LEAD}) "
+            f"for {_SESSION_SNIPPET_WIDTH}) AS snippet "
+            f"FROM {self.TABLE} "
+            "WHERE session_id = %s AND seq > %s AND payload::text ILIKE %s ESCAPE '\\' "
+            "ORDER BY seq ASC LIMIT %s"
+        )
+        try:
+            raw_rows = await self._execute_timed(
+                sql,
+                (lowered, lowered, session_id, after_seq, pattern, limit),
+                timeout_ms=timeout_ms,
+            )
+        except Exception as exc:
+            if not _is_query_canceled(exc):
+                raise
+            logger.warning(
+                "telemetry.search.session_scan_timeout",
+                session_id=session_id,
+                timeout_ms=timeout_ms,
+            )
+            return SessionSearchResult(rows=[], scan="timed_out")
+
+        out: list[dict] = []
+        for raw in raw_rows:
+            row = dict(raw)
+            match_pos = int(row.pop("match_pos", 0) or 0)
+            snippet, offset, match_length = _session_snippet(
+                str(row.pop("snippet", "") or ""),
+                needle,
+                match_pos=match_pos,
+            )
+            row["id"] = str(row["id"])
+            row["seq"] = int(row["seq"])
+            row["snippet"] = snippet
+            row["snippet_offset"] = offset
+            row["match_length"] = match_length
+            out.append(row)
+        return SessionSearchResult(rows=out, scan="complete")

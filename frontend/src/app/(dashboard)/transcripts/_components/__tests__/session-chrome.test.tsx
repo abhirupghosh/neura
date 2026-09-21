@@ -122,6 +122,20 @@ function childEvent(sessionId: string, text: string) {
   };
 }
 
+/**
+ * Find a retry affordance by testid, assert it is a real focusable `<button>`
+ * (keyboard-reachable, not a click-only div), and click it.
+ */
+function clickRetry(container: HTMLElement, testId: string): void {
+  const button = container.querySelector(`[data-testid='${testId}']`);
+  expect(button).toBeTruthy();
+  expect(button?.tagName).toBe("BUTTON");
+  expect((button as HTMLButtonElement).disabled).toBe(false);
+  act(() => {
+    button?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+}
+
 describe("sessionHref", () => {
   it("sends human roots to the family page and children to the agent page", () => {
     expect(sessionHref(rootSession)).toBe("/transcripts/session-1");
@@ -150,11 +164,15 @@ describe("SessionNetworkChrome", () => {
       data: { events: [], next_after_seq: null },
       error: undefined,
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetryEvents>);
     useTelemetryEventPayloadMock.mockReturnValue({
       data: undefined,
       error: undefined,
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetryEventPayload>);
     useTelemetrySessionTreeMock.mockReturnValue({
       data: {
@@ -164,6 +182,8 @@ describe("SessionNetworkChrome", () => {
       },
       error: undefined,
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetrySessionTree>);
     useTelemetrySessionFilesMock.mockReturnValue({
       data: {
@@ -180,11 +200,15 @@ describe("SessionNetworkChrome", () => {
       },
       error: undefined,
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetrySessionFiles>);
     useTelemetrySessionMemoryMock.mockReturnValue({
       data: { files: [] },
       error: undefined,
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetrySessionMemory>);
   });
 
@@ -228,6 +252,8 @@ describe("SessionNetworkChrome", () => {
       },
       error: undefined,
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetrySessionMemory>);
 
     await act(async () => {
@@ -253,6 +279,8 @@ describe("SessionNetworkChrome", () => {
       },
       error: undefined,
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetrySessionTree>);
 
     await act(async () => {
@@ -282,6 +310,8 @@ describe("SessionNetworkChrome", () => {
       },
       error: undefined,
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetryEvents>);
 
     await act(async () => {
@@ -311,6 +341,8 @@ describe("SessionNetworkChrome", () => {
       data: undefined,
       error: Object.assign(new Error("child events unavailable"), { status: 500 }),
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetryEvents>);
 
     await act(async () => {
@@ -343,6 +375,8 @@ describe("SessionNetworkChrome", () => {
       },
       error: undefined,
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetrySessionTree>);
     useTelemetryEventsMock.mockImplementation((sessionId?: string | null) => {
       if (sessionId === "child-1") {
@@ -350,6 +384,8 @@ describe("SessionNetworkChrome", () => {
           data: { events: [childEvent("child-1", "Read the parser.")], next_after_seq: null },
           error: undefined,
           isLoading: false,
+          isValidating: false,
+          mutate: vi.fn(),
         } as ReturnType<typeof useTelemetryEvents>;
       }
       if (sessionId === "child-2") {
@@ -357,12 +393,16 @@ describe("SessionNetworkChrome", () => {
           data: { events: [childEvent("child-2", "Write the parser.")], next_after_seq: null },
           error: undefined,
           isLoading: false,
+          isValidating: false,
+          mutate: vi.fn(),
         } as ReturnType<typeof useTelemetryEvents>;
       }
       return {
         data: { events: [], next_after_seq: null },
         error: undefined,
         isLoading: false,
+        isValidating: false,
+        mutate: vi.fn(),
       } as ReturnType<typeof useTelemetryEvents>;
     });
 
@@ -403,11 +443,15 @@ describe("SessionNetworkChrome", () => {
       data: undefined,
       error: Object.assign(new Error("tree unavailable"), { status: 500 }),
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetrySessionTree>);
     useTelemetrySessionFilesMock.mockReturnValue({
       data: undefined,
       error: Object.assign(new Error("files unavailable"), { status: 503 }),
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetrySessionFiles>);
 
     await act(async () => {
@@ -430,6 +474,8 @@ describe("SessionNetworkChrome", () => {
       data: { files: [] },
       error: undefined,
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetrySessionFiles>);
 
     await act(async () => {
@@ -460,6 +506,8 @@ describe("SessionNetworkChrome", () => {
       },
       error: undefined,
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetryEvents>);
 
     await act(async () => {
@@ -487,6 +535,8 @@ describe("SessionNetworkChrome", () => {
       },
       error: undefined,
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetrySessionTree>);
 
     await act(async () => {
@@ -522,6 +572,8 @@ describe("SessionNetworkChrome", () => {
       },
       error: undefined,
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetryEvents>);
 
     await act(async () => {
@@ -541,6 +593,8 @@ describe("SessionNetworkChrome", () => {
       data: undefined,
       error: Object.assign(new Error("tree unavailable"), { status: 500 }),
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetrySessionTree>);
 
     await act(async () => {
@@ -562,6 +616,8 @@ describe("SessionNetworkChrome", () => {
       },
       error: undefined,
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetrySessionTree>);
 
     await act(async () => {
@@ -570,6 +626,121 @@ describe("SessionNetworkChrome", () => {
 
     expect(container.textContent).toContain("Agent");
     expect(container.textContent).toContain("human");
+  });
+
+  // Every per-section error is backed by its own SWR hook, so recovery must be
+  // per-section too: the Retry re-runs that hook's `mutate` and nothing else.
+  describe("per-section retry", () => {
+    it("retries only the session tree from the tree error", async () => {
+      const retryTree = vi.fn();
+      useTelemetrySessionTreeMock.mockReturnValue({
+        data: undefined,
+        error: Object.assign(new Error("tree unavailable"), { status: 500 }),
+        isLoading: false,
+        isValidating: false,
+        mutate: retryTree,
+      } as unknown as ReturnType<typeof useTelemetrySessionTree>);
+
+      await act(async () => {
+        root.render(<SessionNetworkChrome session={rootSession} sessionId="session-1" />);
+      });
+
+      clickRetry(container, "session-tree-error-retry");
+      expect(retryTree).toHaveBeenCalledTimes(1);
+      // The error text itself is untouched by the added affordance.
+      expect(container.querySelector("[data-testid='session-tree-error']")?.textContent).toContain(
+        "tree unavailable",
+      );
+    });
+
+    it("retries only the file hotspots from the files error", async () => {
+      const retryFiles = vi.fn();
+      useTelemetrySessionFilesMock.mockReturnValue({
+        data: undefined,
+        error: Object.assign(new Error("files unavailable"), { status: 503 }),
+        isLoading: false,
+        isValidating: false,
+        mutate: retryFiles,
+      } as unknown as ReturnType<typeof useTelemetrySessionFiles>);
+
+      await act(async () => {
+        root.render(<SessionNetworkChrome session={rootSession} sessionId="session-1" />);
+      });
+
+      clickRetry(container, "session-files-error-retry");
+      expect(retryFiles).toHaveBeenCalledTimes(1);
+    });
+
+    it("retries only the memory files from the memory error", async () => {
+      const retryMemory = vi.fn();
+      useTelemetrySessionMemoryMock.mockReturnValue({
+        data: undefined,
+        error: Object.assign(new Error("memory unavailable"), { status: 500 }),
+        isLoading: false,
+        isValidating: false,
+        mutate: retryMemory,
+      } as unknown as ReturnType<typeof useTelemetrySessionMemory>);
+
+      await act(async () => {
+        root.render(<SessionNetworkChrome session={rootSession} sessionId="session-1" />);
+      });
+
+      clickRetry(container, "session-memory-error-retry");
+      expect(retryMemory).toHaveBeenCalledTimes(1);
+      expect(
+        container.querySelector("[data-testid='session-memory-error']")?.textContent,
+      ).toContain("memory unavailable");
+    });
+
+    it("retries only the child events from the child-preview error", async () => {
+      const retryEvents = vi.fn();
+      useTelemetryEventsMock.mockReturnValue({
+        data: undefined,
+        error: Object.assign(new Error("child events unavailable"), { status: 500 }),
+        isLoading: false,
+        isValidating: false,
+        mutate: retryEvents,
+      } as unknown as ReturnType<typeof useTelemetryEvents>);
+
+      await act(async () => {
+        root.render(<SessionNetworkChrome session={rootSession} sessionId="session-1" />);
+      });
+
+      const chip = [...container.querySelectorAll("button")].find((button) =>
+        button.textContent?.includes("explore"),
+      );
+      await act(async () => {
+        chip?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+
+      clickRetry(container, "session-child-events-error-retry");
+      expect(retryEvents).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps loading and empty states free of retry chrome", async () => {
+      useTelemetrySessionTreeMock.mockReturnValue({
+        data: undefined,
+        error: undefined,
+        isLoading: true,
+        isValidating: true,
+        mutate: vi.fn(),
+      } as unknown as ReturnType<typeof useTelemetrySessionTree>);
+      useTelemetrySessionFilesMock.mockReturnValue({
+        data: { files: [] },
+        error: undefined,
+        isLoading: false,
+        isValidating: false,
+        mutate: vi.fn(),
+      } as unknown as ReturnType<typeof useTelemetrySessionFiles>);
+
+      await act(async () => {
+        root.render(<SessionNetworkChrome session={rootSession} sessionId="session-1" />);
+      });
+
+      expect(container.querySelector("[data-testid='session-tree-loading']")).toBeTruthy();
+      expect(container.querySelector("[data-testid='session-tree-error-retry']")).toBeNull();
+      expect(container.querySelector("[data-testid='session-files-error-retry']")).toBeNull();
+    });
   });
 });
 
@@ -692,6 +863,8 @@ describe("EventInspector", () => {
       },
       error: undefined,
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetryEventPayload>);
   });
 
@@ -730,6 +903,8 @@ describe("EventInspector", () => {
       data: undefined,
       error: Object.assign(new Error("payload unavailable"), { status: 502 }),
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetryEventPayload>);
 
     await act(async () => {
@@ -775,6 +950,8 @@ describe("EventInspector", () => {
       },
       error: undefined,
       isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
     } as ReturnType<typeof useTelemetryEventPayload>);
 
     await act(async () => {
@@ -800,5 +977,77 @@ describe("EventInspector", () => {
     );
     expect(container.textContent).not.toContain("next row after seq-1");
     expect(container.textContent).not.toContain("truncated");
+  });
+
+  const selectedEvent = {
+    id: "event-1",
+    session_id: "session-1",
+    seq: 1,
+    type: "tool_result",
+    payload: { _summary: true, text: "truncated" },
+    payload_mode: "summary" as const,
+    occurred_at: "2026-06-02T12:01:00Z",
+    ingested_at: "2026-06-02T12:01:01Z",
+  };
+
+  it("retries the payload fetch from the payload error", async () => {
+    const retryPayload = vi.fn();
+    useTelemetryEventPayloadMock.mockReturnValue({
+      data: undefined,
+      error: Object.assign(new Error("payload unavailable"), { status: 502 }),
+      isLoading: false,
+      isValidating: false,
+      mutate: retryPayload,
+    } as unknown as ReturnType<typeof useTelemetryEventPayload>);
+
+    await act(async () => {
+      root.render(<EventInspector event={selectedEvent} onClose={() => undefined} />);
+    });
+
+    clickRetry(container, "event-payload-error-retry");
+    expect(retryPayload).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries the payload fetch from a next-row mismatch", async () => {
+    // The mismatch is not a hard failure — `after_seq = seq - 1` can land on
+    // the next row when a page boundary shifts — so a re-fetch can fix it.
+    const retryPayload = vi.fn();
+    useTelemetryEventPayloadMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "event-2",
+            session_id: "session-1",
+            seq: 2,
+            type: "assistant_message",
+            payload: { output: "next row after seq-1" },
+            payload_mode: "full",
+            occurred_at: "2026-06-02T12:02:00Z",
+            ingested_at: "2026-06-02T12:02:01Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: retryPayload,
+    } as unknown as ReturnType<typeof useTelemetryEventPayload>);
+
+    await act(async () => {
+      root.render(<EventInspector event={selectedEvent} onClose={() => undefined} />);
+    });
+
+    clickRetry(container, "event-payload-mismatch-retry");
+    expect(retryPayload).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the happy-path payload view free of retry chrome", async () => {
+    await act(async () => {
+      root.render(<EventInspector event={selectedEvent} onClose={() => undefined} />);
+    });
+
+    expect(container.querySelector("[data-testid='event-payload-error-retry']")).toBeNull();
+    expect(container.querySelector("[data-testid='event-payload-mismatch-retry']")).toBeNull();
   });
 });

@@ -17,6 +17,7 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
+import { mutate as globalMutate } from "swr";
 import {
   Activity,
   ArrowRight,
@@ -32,6 +33,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { SearchField } from "@/components/ui/search-field";
 import {
+  messageSearchKey,
   UNATTRIBUTED_REPO_KEY,
   useTelemetryMessageSearch,
   useTelemetryRepos,
@@ -50,7 +52,7 @@ const INSTALL_DOC_URL =
   "https://github.com/abhirupghosh/code-telemetry/blob/main/docs/install-mac.md";
 
 export default function TranscriptsPage() {
-  const { data, error, isLoading } = useTelemetryRepos();
+  const { data, error, isLoading, mutate } = useTelemetryRepos();
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
 
@@ -124,7 +126,13 @@ export default function TranscriptsPage() {
             error.status === 404 ? (
               <RolloutState />
             ) : (
-              <ErrorState message={error.message} />
+              <ErrorState
+                message={error.message}
+                onRetry={() => {
+                  void mutate();
+                }}
+                retryTestId="transcripts-repos-error-retry"
+              />
             )
           ) : isLoading ? (
             <GridSkeleton />
@@ -155,7 +163,7 @@ export default function TranscriptsPage() {
 function MessageSearchResults({ query }: { query: string }) {
   const [pages, setPages] = useState<SessionMessageSearchResponse[]>([]);
   const [cursor, setCursor] = useState<string | undefined>(undefined);
-  const { data, error, isLoading } = useTelemetryMessageSearch(query, {
+  const { data, error, isLoading, mutate } = useTelemetryMessageSearch(query, {
     cursor,
     limit: 30,
   });
@@ -170,10 +178,35 @@ function MessageSearchResults({ query }: { query: string }) {
 
   const nextCursor = data?.next_cursor ?? null;
 
+  // The backend gives up on the event-body scan after an 8s statement
+  // timeout and reports `body_scan: "timed_out"`. Once any page in the
+  // accumulated set came back partial the whole result set is partial, so
+  // the notice stays up across "Load more".
+  const partial =
+    data?.body_scan === "timed_out" ||
+    pages.some((page) => page.body_scan === "timed_out");
+
   function handleLoadMore() {
     if (!data || !data.next_cursor) return;
     setPages((prev) => [...prev, data]);
     setCursor(data.next_cursor);
+  }
+
+  /**
+   * `partial` can be true because a page already folded into `pages` timed
+   * out, and that page is not the one `mutate` is bound to — the hook follows
+   * the *current* cursor. Revalidating the current page can never repair an
+   * earlier one, so retry goes back to page 1 and revalidates that key
+   * explicitly, bypassing the 8s deduping window.
+   */
+  function handleRetry() {
+    const firstPageKey = messageSearchKey(query, { limit: 30 });
+    if (firstPageKey) {
+      void globalMutate(firstPageKey, undefined, { revalidate: true });
+    }
+    setPages([]);
+    setCursor(undefined);
+    if (cursor === undefined) void mutate(undefined, { revalidate: true });
   }
 
   return (
@@ -183,20 +216,31 @@ function MessageSearchResults({ query }: { query: string }) {
       ) : isLoading && hits.length === 0 ? (
         <ListSkeleton />
       ) : hits.length === 0 ? (
-        <div
-          className="py-12 text-center text-sm text-muted-foreground"
-          data-testid="transcripts-message-search-empty"
-        >
-          No messages match “{query}”.
+        <div className="space-y-3 py-12">
+          {partial && (
+            <PartialScanNotice onRetry={handleRetry} />
+          )}
+          <div
+            className="text-center text-sm text-muted-foreground"
+            data-testid="transcripts-message-search-empty"
+          >
+            {partial
+              ? `No matches in the part of the corpus we scanned for “${query}”.`
+              : `No messages match “${query}”.`}
+          </div>
         </div>
       ) : (
         <div className="space-y-2">
+          {partial && (
+            <PartialScanNotice onRetry={handleRetry} />
+          )}
           <p
             className="text-xs text-muted-foreground"
             data-testid="transcripts-message-search-count"
           >
             {hits.length} {hits.length === 1 ? "session" : "sessions"}
             {nextCursor ? " in this page" : ""}
+            {partial ? " (partial)" : ""}
           </p>
           {hits.map((hit) => (
             <MessageSearchHitRow key={hit.session.id} hit={hit} query={query} />
@@ -211,6 +255,36 @@ function MessageSearchResults({ query }: { query: string }) {
         </div>
       )}
     </ScrollArea>
+  );
+}
+
+/**
+ * Degradation (not failure) banner for `body_scan: "timed_out"`: the
+ * preview pass answered, the event-body pass was cancelled by the 8s
+ * statement timeout. Warning surface, not destructive — the hits we do
+ * have are real, there are just probably more we never reached.
+ */
+function PartialScanNotice({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div
+      role="status"
+      data-testid="transcripts-message-search-partial"
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-surface-warning-border bg-surface-warning px-3 py-2 text-xs text-surface-warning-foreground"
+    >
+      <p className="min-w-0 flex-1">
+        Results may be incomplete — the message-body scan timed out after 8
+        seconds. Older message bodies were not searched. Add more words to your
+        search to narrow it.
+      </p>
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={onRetry}
+        data-testid="transcripts-message-search-retry"
+      >
+        Retry
+      </Button>
+    </div>
   );
 }
 
@@ -541,7 +615,15 @@ function RolloutState() {
   );
 }
 
-function ErrorState({ message }: { message: string }) {
+function ErrorState({
+  message,
+  onRetry,
+  retryTestId,
+}: {
+  message: string;
+  onRetry?: () => void;
+  retryTestId?: string;
+}) {
   return (
     <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
       <Activity className="size-8 text-destructive" />
@@ -549,6 +631,17 @@ function ErrorState({ message }: { message: string }) {
       <p className="max-w-sm text-xs text-muted-foreground break-all">
         {message}
       </p>
+      {onRetry && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="mt-1"
+          onClick={onRetry}
+          data-testid={retryTestId}
+        >
+          Retry
+        </Button>
+      )}
     </div>
   );
 }
