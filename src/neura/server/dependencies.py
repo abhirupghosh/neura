@@ -7,6 +7,8 @@ from typing import Literal
 
 from fastapi import HTTPException, Request
 
+from neura.server.authz import is_admin
+
 ProjectRole = Literal["viewer", "editor", "owner"]
 ROLE_RANK: dict[str, int] = {"viewer": 1, "editor": 2, "owner": 3}
 
@@ -52,7 +54,8 @@ async def require_project_role_for_request(
     user_id = get_current_user_id(request)
     if not repo:
         user = getattr(request.state, "user", None)
-        if getattr(user, "role", None) == "admin":
+        # Stored role only — see neura.server.authz.
+        if is_admin(user):
             return "owner"
         raise HTTPException(503, "Project membership repository not available")
 

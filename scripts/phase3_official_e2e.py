@@ -4,6 +4,21 @@
 The default mode is a non-network preflight. Set ``--live`` to execute the
 credentialed Microsoft Graph -> Neura -> Slack -> Notion -> Linear flow.
 Secrets are never written to the result artifact.
+
+**The live run needs an identity that already holds admin in ``users``.**
+Flows 3.1-3.4 call ``POST /api/proxy/admin/seed-test-data`` and
+``POST /api/admin/cron/{name}/run-now``, and the backend reads the stored
+``users.role`` for those gates — the ``X-User-Role`` header this script used
+to send is ignored. A per-run ephemeral identity is therefore always a
+viewer. Set ``NEURA_PHASE3_E2E_USER_ID`` and ``NEURA_PHASE3_E2E_USER_EMAIL``
+to a stable row that an operator granted admin once:
+
+    INSERT INTO users (id, email, name, password_hash, role, is_active)
+    VALUES ('e2e-admin', 'e2e-admin@abhirupghosh.com', 'Phase 3 E2E', '!', 'admin', true)
+    ON CONFLICT (email) DO UPDATE SET role = 'admin', is_active = true;
+
+Leaving them unset still exercises the non-admin flows; the admin steps
+return 403.
 """
 
 from __future__ import annotations
@@ -56,6 +71,7 @@ class Phase3Config:
     backend_url: str
     frontend_url: str
     api_auth_token: str
+    identity_signing_key: str
     user_id: str
     user_email: str
     graph_token: str
@@ -83,6 +99,8 @@ class Phase3Config:
             backend_url=env["NEURA_PHASE3_E2E_BACKEND_URL"].rstrip("/"),
             frontend_url=env["NEURA_PHASE3_E2E_FRONTEND_URL"].rstrip("/"),
             api_auth_token=env["API_AUTH_TOKEN"],
+            # Same fallback the backend and the dashboard proxy use.
+            identity_signing_key=env.get("PROXY_IDENTITY_SIGNING_KEY") or env["API_AUTH_TOKEN"],
             user_id=user_id,
             user_email=user_email,
             graph_token=env["OUTLOOK_GRAPH_ACCESS_TOKEN"],
@@ -112,8 +130,16 @@ def missing_env(env: dict[str, str]) -> dict[str, list[str]]:
 
 
 def auth_headers(config: Phase3Config) -> dict[str, str]:
+    """Build the proxy identity headers for a live run.
+
+    No ``X-User-Role``: the backend ignores it (``users.role`` is the only
+    admin authority), so sending it would only suggest this harness can grant
+    itself privilege. Admin steps need ``NEURA_PHASE3_E2E_USER_ID`` /
+    ``NEURA_PHASE3_E2E_USER_EMAIL`` pointed at a row that already holds admin
+    — see the module docstring.
+    """
     signature = hmac.new(
-        config.api_auth_token.encode(),
+        config.identity_signing_key.encode(),
         config.user_id.encode(),
         hashlib.sha256,
     ).hexdigest()
@@ -123,7 +149,6 @@ def auth_headers(config: Phase3Config) -> dict[str, str]:
         "X-User-Id-Signature": signature,
         "X-User-Email": config.user_email,
         "X-User-Name": "Codex E2E",
-        "X-User-Role": "admin",
         "X-User-Is-Active": "true",
     }
 

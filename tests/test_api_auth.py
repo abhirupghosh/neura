@@ -75,6 +75,61 @@ class TestVerifyApiToken:
             assert _verify_user_id_signature(request) is None
 
 
+class TestIdentitySigningKey:
+    """``PROXY_IDENTITY_SIGNING_KEY`` separates "may call" from "may be".
+
+    While the identity signature is keyed by ``API_AUTH_TOKEN``, every holder
+    of that shared bearer — the dashboard proxy, but also every external agent
+    wired to the hosted MCP servers, which authenticate with the same token
+    (``neura.server.mcp_auth``) — can mint a valid ``X-User-Id-Signature`` for
+    a stored admin's id and walk through every admin gate. The dedicated key
+    is the only thing that makes those two capabilities different.
+    """
+
+    @staticmethod
+    def _signed_request(user_id: str, key: bytes) -> SimpleNamespace:
+        import hmac
+
+        return SimpleNamespace(
+            headers={
+                "x-user-id": user_id,
+                "x-user-id-signature": hmac.new(key, user_id.encode(), "sha256").hexdigest(),
+            }
+        )
+
+    @staticmethod
+    def _settings(key: str):
+        return patch(
+            "neura.config.get_settings",
+            return_value=SimpleNamespace(PROXY_IDENTITY_SIGNING_KEY=key),
+        )
+
+    def test_dedicated_key_verifies_and_shared_token_no_longer_does(self) -> None:
+        """Once the key is set, the shared bearer cannot assert an identity."""
+        with (
+            patch("neura.server.api_auth._get_api_auth_token", return_value="shared-bearer"),
+            self._settings("identity-key"),
+        ):
+            assert (
+                _verify_user_id_signature(self._signed_request("admin-1", b"identity-key"))
+                == "admin-1"
+            )
+            assert (
+                _verify_user_id_signature(self._signed_request("admin-1", b"shared-bearer")) is None
+            )
+
+    def test_falls_back_to_the_shared_token_when_unset(self) -> None:
+        """An unconfigured deploy keeps working exactly as before."""
+        with (
+            patch("neura.server.api_auth._get_api_auth_token", return_value="shared-bearer"),
+            self._settings(""),
+        ):
+            assert (
+                _verify_user_id_signature(self._signed_request("admin-1", b"shared-bearer"))
+                == "admin-1"
+            )
+
+
 class TestRateLimiter:
     def test_allows_under_limit(self) -> None:
         """Requests under the limit are allowed."""
@@ -203,7 +258,14 @@ class TestPopulateUserFromProxy:
         repo.create.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_proxy_role_overrides_existing_user_by_id(self) -> None:
+    async def test_proxy_role_header_cannot_escalate_stored_viewer_by_id(self) -> None:
+        """``X-User-Role: admin`` must not make a stored viewer an admin.
+
+        The header is unsigned. Anyone holding ``API_AUTH_TOKEN`` can send it
+        alongside a validly signed ``X-User-Id``, so if it landed on
+        ``request.state.user.role`` every ``_require_admin`` gate in the app
+        would read the spoof back as authority.
+        """
         request = self._request(
             {
                 "x-user-email": "abhirup.ghosh@abhirupghosh.com",
@@ -220,12 +282,39 @@ class TestPopulateUserFromProxy:
             await _populate_user_from_proxy(request, "legacy-id")
 
         assert request.state.user is user
-        assert request.state.user.role == "admin"
+        assert request.state.user.role == "viewer"
         repo.get_by_email_any_status.assert_not_awaited()
         repo.create.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_proxy_role_header_cannot_demote_stored_admin_by_id(self) -> None:
+        """The header is not authority in *either* direction.
+
+        A stored admin sending ``X-User-Role: viewer`` keeps admin. This is
+        intended: the ``users`` row is the single source of truth, and letting
+        the header demote would leave the gate's answer depending on an
+        untrusted input even where it happens to fail closed.
+        """
+        request = self._request(
+            {
+                "x-user-email": "abhirup.ghosh@abhirupghosh.com",
+                "x-user-name": "Abhirup Ghosh",
+                "x-user-role": "viewer",
+            }
+        )
+        user = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
+        user.role = "admin"
+        repo = AsyncMock()
+        repo.get_by_id.return_value = user
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "legacy-id")
+
+        assert request.state.user.role == "admin"
+
+    @pytest.mark.asyncio
     async def test_proxy_inactive_flag_overrides_existing_user_by_id(self) -> None:
+        """``X-User-Is-Active: false`` still deactivates — it only *reduces*."""
         request = self._request(
             {
                 "x-user-email": "abhirup.ghosh@abhirupghosh.com",
@@ -243,7 +332,7 @@ class TestPopulateUserFromProxy:
             await _populate_user_from_proxy(request, "legacy-id")
 
         assert request.state.user is user
-        assert request.state.user.role == "admin"
+        assert request.state.user.role == "viewer"
         assert request.state.user.is_active is False
         repo.reactivate.assert_not_awaited()
 
@@ -259,6 +348,10 @@ class TestPopulateUserFromProxy:
         legacy_user = self._user(
             "a0000000-0000-0000-0000-000000000001", "abhirup.ghosh@abhirupghosh.com"
         )
+        # Not an admin row: adopting one of those from an unsigned email
+        # header is refused — see
+        # ``test_unsigned_email_header_cannot_adopt_an_admin_row``.
+        legacy_user.role = "viewer"
         repo = AsyncMock()
         repo.get_by_id.return_value = None
         repo.get_by_email_any_status.return_value = legacy_user
@@ -270,7 +363,8 @@ class TestPopulateUserFromProxy:
         repo.create.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_proxy_role_overrides_existing_user_by_email(self) -> None:
+    async def test_proxy_role_header_cannot_escalate_stored_viewer_by_email(self) -> None:
+        """Same rule on the email-match path as on the id-match path."""
         request = self._request(
             {
                 "x-user-email": "abhirup.ghosh@abhirupghosh.com",
@@ -290,49 +384,26 @@ class TestPopulateUserFromProxy:
             await _populate_user_from_proxy(request, "better-auth-user-id")
 
         assert request.state.user is legacy_user
-        assert request.state.user.role == "admin"
+        assert request.state.user.role == "viewer"
         repo.create.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_reactivates_soft_deleted_user_by_email(self) -> None:
-        request = self._request(
-            {
-                "x-user-email": "abhirup.ghosh@abhirupghosh.com",
-                "x-user-name": "Abhirup Ghosh",
-                "x-user-role": "admin",
-            }
-        )
-        inactive_user = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
-        inactive_user.is_active = False
-        active_user = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
-        repo = AsyncMock()
-        repo.get_by_id.return_value = None
-        repo.get_by_email_any_status.return_value = inactive_user
-        repo.reactivate.return_value = active_user
+    async def test_soft_deleted_user_is_not_reactivated_by_proxy_headers(self) -> None:
+        """A locally deactivated row stays deactivated through sign-in.
 
-        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
-            await _populate_user_from_proxy(request, "better-auth-user-id")
-
-        assert request.state.user == active_user
-        repo.reactivate.assert_awaited_once_with("legacy-id", name="Abhirup Ghosh", role="admin")
-        repo.create.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_reactivation_never_persists_a_role_from_the_header(self) -> None:
-        """Reactivation carries the stored role over, not ``X-User-Role``.
-
-        The sibling of ``test_first_login_never_persists_an_admin_role_from_
-        the_header``: ``reactivate`` is the *other* write path that reaches
-        ``users.role``. If it took the header value, anyone who can sign a
-        user id and name a soft-deleted account's email would promote that
-        row to admin, and ``api_telemetry._is_org_admin`` would read the
-        promotion straight back as authority on the next request.
+        The proxy reports Better Auth's lifecycle state; ``users.is_active``
+        is *local* state and the documented revocation lever
+        (docs/encyclopedia/db/users.md). The old behaviour flipped the column
+        back to TRUE from an ``X-User-Is-Active: true`` header, so the row a
+        deactivation had disabled came back — and the population happens
+        before any gate runs, so the restore landed even on a request the gate
+        went on to reject.
         """
         request = self._request(
             {
                 "x-user-email": "abhirup.ghosh@abhirupghosh.com",
                 "x-user-name": "Abhirup Ghosh",
-                "x-user-role": "admin",
+                "x-user-role": "viewer",
             }
         )
         inactive_user = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
@@ -341,12 +412,146 @@ class TestPopulateUserFromProxy:
         repo = AsyncMock()
         repo.get_by_id.return_value = None
         repo.get_by_email_any_status.return_value = inactive_user
-        repo.reactivate.return_value = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
 
         with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
             await _populate_user_from_proxy(request, "better-auth-user-id")
 
-        repo.reactivate.assert_awaited_once_with("legacy-id", name="Abhirup Ghosh", role="viewer")
+        assert request.state.user is inactive_user
+        assert request.state.user.is_active is False
+        # Two reads and nothing else — no write of any kind reaches the row.
+        assert [call[0] for call in repo.mock_calls] == [
+            "get_by_id",
+            "get_by_email_any_status",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_deactivated_admin_is_not_restored_by_proxy_headers(self) -> None:
+        """Deactivation must revoke admin, not pause it.
+
+        The email-match path used to reactivate the row *and* write the stored
+        role back, so a disabled admin came back as an active admin on the
+        first dashboard request that named their address — which is also the
+        request that then passed ``require_admin``.
+        """
+        request = self._request(
+            {
+                "x-user-email": "fired.admin@abhirupghosh.com",
+                "x-user-name": "Attacker Supplied",
+                "x-user-role": "viewer",
+            }
+        )
+        inactive_admin = self._user("legacy-admin-id", "fired.admin@abhirupghosh.com")
+        inactive_admin.role = "admin"
+        inactive_admin.is_active = False
+        repo = AsyncMock()
+        repo.get_by_id.return_value = None
+        repo.get_by_email_any_status.return_value = inactive_admin
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "never-seen-id")
+
+        # Still inactive, no longer admin, and the row was never written to.
+        assert request.state.user.is_active is False
+        assert request.state.user.role == "viewer"
+        assert [call[0] for call in repo.mock_calls] == [
+            "get_by_id",
+            "get_by_email_any_status",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_unsigned_email_header_cannot_adopt_an_admin_row(self) -> None:
+        """The email header must not pick which stored row the request becomes.
+
+        Only ``X-User-Id`` is signed, and this branch runs *because* that
+        signed id is absent from ``users`` — so ``X-User-Email`` alone chooses
+        the row. Keeping its stored role would hand the privilege to a
+        shared-token holder who signs an unused id, or to anyone who registers
+        an ``@abhirupghosh.com`` address the auth server has not seen but a legacy
+        admin row already claims (sign-up does not verify the address). The
+        link is honoured, the privilege is not.
+        """
+        request = self._request(
+            {
+                "x-user-email": "abhirup.ghosh@abhirupghosh.com",
+                "x-user-name": "Attacker Supplied",
+                # Even ``viewer`` here: the header is irrelevant, the stored
+                # admin role is what the gate would read back.
+                "x-user-role": "viewer",
+            }
+        )
+        stored_admin = self._user(
+            "a0000000-0000-0000-0000-000000000001", "abhirup.ghosh@abhirupghosh.com"
+        )
+        stored_admin.role = "admin"
+        repo = AsyncMock()
+        repo.get_by_id.return_value = None
+        repo.get_by_email_any_status.return_value = stored_admin
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "random-unused-uuid")
+
+        assert request.state.user.role == "viewer"
+        # In memory only — the stored column is untouched, so a real admin
+        # whose Better Auth id differs is demoted for the request, not in
+        # the database.
+        assert [call[0] for call in repo.mock_calls] == [
+            "get_by_id",
+            "get_by_email_any_status",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_email_link_keeps_admin_when_the_signed_id_matches(self) -> None:
+        """A linked admin is unaffected: the id in the row *is* the signed id.
+
+        Reachable when ``get_by_id`` misses for a reason other than identity
+        (the race path below re-reads by email); the guard keys on the ids
+        matching, not on which lookup found the row.
+        """
+        request = self._request(
+            {
+                "x-user-email": "abhirup.ghosh@abhirupghosh.com",
+                "x-user-name": "Abhirup Ghosh",
+                "x-user-role": "viewer",
+            }
+        )
+        stored_admin = self._user("linked-id", "abhirup.ghosh@abhirupghosh.com")
+        stored_admin.role = "admin"
+        repo = AsyncMock()
+        repo.get_by_id.return_value = None
+        repo.get_by_email_any_status.return_value = stored_admin
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "linked-id")
+
+        assert request.state.user.role == "admin"
+
+    @pytest.mark.asyncio
+    async def test_email_match_still_adopts_a_non_admin_row(self) -> None:
+        """The legacy-id linking this branch depends on is untouched.
+
+        Only privileged rows are refused — an ordinary Better Auth identity
+        whose id differs from the legacy ``users.id`` still binds to the
+        stored row so FK writes keep targeting the canonical user.
+        """
+        request = self._request(
+            {
+                "x-user-email": "person@abhirupghosh.com",
+                "x-user-name": "Person",
+                "x-user-role": "admin",
+            }
+        )
+        legacy_viewer = self._user("legacy-id", "person@abhirupghosh.com")
+        legacy_viewer.role = "viewer"
+        repo = AsyncMock()
+        repo.get_by_id.return_value = None
+        repo.get_by_email_any_status.return_value = legacy_viewer
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "better-auth-user-id")
+
+        assert request.state.user is legacy_viewer
+        assert request.state.user.role == "viewer"
+        repo.create.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_proxy_inactive_flag_prevents_reactivation_by_email(self) -> None:
@@ -369,13 +574,19 @@ class TestPopulateUserFromProxy:
             await _populate_user_from_proxy(request, "better-auth-user-id")
 
         assert request.state.user == inactive_user
-        assert request.state.user.role == "admin"
+        assert request.state.user.role == "viewer"
         assert request.state.user.is_active is False
         repo.reactivate.assert_not_awaited()
         repo.create.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_creates_user_when_reactivation_row_disappears(self) -> None:
+    async def test_does_not_create_a_second_row_for_a_soft_deleted_email(self) -> None:
+        """A matched-but-inactive row is adopted, never duplicated.
+
+        ``users.email`` is UNIQUE, so falling through to the INSERT here would
+        raise instead of signing anyone in — and the row is the caller's own
+        anyway. They are simply inactive, which the gates reject.
+        """
         request = self._request(
             {
                 "x-user-email": "abhirup.ghosh@abhirupghosh.com",
@@ -385,19 +596,17 @@ class TestPopulateUserFromProxy:
         )
         inactive_user = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
         inactive_user.is_active = False
-        created_user = self._user("better-auth-user-id", "abhirup.ghosh@abhirupghosh.com")
+        inactive_user.role = "viewer"
         repo = AsyncMock()
         repo.get_by_id.return_value = None
         repo.get_by_email_any_status.return_value = inactive_user
-        repo.reactivate.return_value = None
-        repo.create.return_value = created_user
 
         with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
             await _populate_user_from_proxy(request, "better-auth-user-id")
 
-        assert request.state.user == created_user
-        repo.reactivate.assert_awaited_once_with("legacy-id", name="Abhirup Ghosh", role="admin")
-        repo.create.assert_awaited_once()
+        assert request.state.user is inactive_user
+        assert request.state.user.is_active is False
+        repo.create.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_creates_local_user_for_new_better_auth_identity(self) -> None:
@@ -433,9 +642,9 @@ class TestPopulateUserFromProxy:
 
         Only ``X-User-Id`` carries an HMAC. Server-side role checks that
         avoid trusting the header by re-reading ``users.role``
-        (``api_telemetry._is_org_admin``, which gates cross-user
-        telemetry reads) are only sound if the header never *writes*
-        that column. Otherwise anyone able to sign an unseen user id
+        (``api_telemetry._require_admin``, which gates
+        ``POST /api/telemetry/admin/purge``) are only sound if the header
+        never *writes* that column. Otherwise anyone able to sign an unseen id
         provisions themselves an admin row on request one and reads it
         back as authority on request two.
         """
@@ -503,6 +712,27 @@ class TestPopulateUserFromProxy:
             "role": "viewer",
             "is_active": True,
         }
+
+    @pytest.mark.asyncio
+    async def test_no_db_fallback_user_is_always_viewer(self) -> None:
+        """No stored row → no authority to read → fail closed at ``viewer``.
+
+        Without a ``db_pool`` the only role candidate is the unsigned header,
+        so the fallback dict hard-codes ``viewer`` rather than let a
+        shared-token caller hand themselves ``admin`` on a DB-less deploy.
+        """
+        request = self._request(
+            {
+                "x-user-email": "proxy@abhirupghosh.com",
+                "x-user-name": "Proxy User",
+                "x-user-role": "admin",
+            },
+            db_pool=None,
+        )
+
+        await _populate_user_from_proxy(request, "proxy-uid")
+
+        assert request.state.user["role"] == "viewer"
 
     @pytest.mark.asyncio
     async def test_sets_inactive_dict_user_from_proxy_header_without_db_pool(self) -> None:

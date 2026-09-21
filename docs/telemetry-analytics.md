@@ -219,19 +219,27 @@ Rules that are load-bearing rather than incidental:
 - **A cross-user ask without the role is a 403**, never a silent
   downgrade to the caller's own rows under the other user's label.
   Relabelled data is worse than an error.
-- **The admin role is read server-side from `users.role`** by
-  `api_telemetry._is_org_admin`, keyed by the HMAC-signed `X-User-Id`
-  — *not* from `request.state.user.role`, which the proxy overwrites
-  from the unsigned `X-User-Role` header. That header cannot buy scope,
-  and it cannot *write* the role either: `_populate_user_from_proxy`
-  provisions a first-login row as `viewer` whatever the header says, and
-  reactivating a soft-deleted row carries that row's stored role over
-  rather than taking the header's. Those are the only two writers of
-  `users.role` on the proxy path, so nobody can mint themselves an admin
-  row and read it back as authority.
-- **It fails closed.** No `user_repo` on the app context, no row, an
-  inactive row, or a DB error all resolve to "not an admin" → 403,
-  never a 500 and never somebody else's rows.
+- **The admin role comes from the authenticated user**, via
+  `api_telemetry._is_org_admin` → `neura.server.authz.is_admin`, which
+  reads `role` off `request.state.user` — the same helper every other
+  admin gate in the app uses. That user is derived only from the
+  HMAC-signed `X-User-Id`; the unsigned `X-User-Role` header is never
+  copied onto it (only logged when it disagrees) and is never written to
+  `users.role` — a first-login row is provisioned `viewer` whatever the
+  header says, and the proxy sign-in path writes to no existing row at
+  all.
+- **A DB re-read would be a bypass, not a defence.** This gate used to
+  call `user_repo.get_by_id` keyed by the signed id. But when that id is
+  absent from `users`, `_populate_user_from_proxy` adopts a row chosen
+  by the *unsigned* `X-User-Email` and demotes it to `viewer` in memory
+  (`_drop_admin_on_unverified_email_link`). Re-reading the stored role
+  discards that demotion, so anyone who signed an unused id and named an
+  admin's address would get `scope=org` back. The in-memory user is the
+  only correct authority — see
+  `docs/reviews/2026-09-21-fix-admin-gates-unsigned-role-header-adversarial.md`.
+- **It fails closed.** No user on the request, or an inactive one,
+  resolves to "not an admin" → 403, never a 500 and never somebody
+  else's rows.
 - **The batch endpoint widens nothing.** Each sub-query's
   `scope` / `user_id` goes through the same resolver; an unauthorised
   slot comes back as `{"error": {"code": "forbidden"}}` while the rest
@@ -273,7 +281,8 @@ infisical run -- psql "$DATABASE_URL" -c \
 ```
 
 The change takes effect on that person's next request — `_is_org_admin`
-memoises per request only, so there is no cache to bust.
+reads the role off the user the auth dependency resolved for *that*
+request, so there is no cache to bust.
 
 ### Read bounds
 

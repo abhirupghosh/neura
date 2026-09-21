@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-09-21'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -46,6 +46,16 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-09-21'
+  author: admin-gates-role-header
+  change_type: updated
+  summary: Added the operator section on role authority — X-User-Role is no longer
+    honoured, so users.role is the only grant; documents the list/grant/revoke SQL,
+    the pre-deploy admin check and reconciliation, that sign-in never writes role
+    or is_active, and PROXY_IDENTITY_SIGNING_KEY.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-overhaul-reference-author
   change_type: updated

@@ -67,6 +67,7 @@ from neura.server.api_auth import (
     rate_limit_dependency,
     read_rate_limit_dependency,
 )
+from neura.server.authz import is_admin, require_admin
 from neura.server.schemas.telemetry_agg import (
     AggBucketRow,
     AggResponse,
@@ -831,75 +832,53 @@ def _user_id(request: Request) -> str:
 
 
 def _require_admin(request: Request) -> None:
-    user = getattr(request.state, "user", None)
-    role = user.get("role") if isinstance(user, dict) else getattr(user, "role", None)
-    if role != "admin":
-        raise HTTPException(403, "admin role required")
+    """Thin delegate to :func:`neura.server.authz.require_admin`.
+
+    The role it reads is the stored ``users.role``, never the unsigned
+    ``X-User-Role`` header (see that module's docstring). The only caller
+    runs :func:`_user_id` first, so the 401 branch is already covered.
+    """
+    require_admin(request)
 
 
 async def _is_org_admin(request: Request) -> bool:
-    """Resolve "is this caller an org admin?" from the database.
+    """Resolve "is this caller an org admin?" from the authenticated user.
 
-    Deliberately NOT :func:`_require_admin`. That helper reads
-    ``request.state.user.role``, and on the dashboard/proxy auth path
-    ``api_auth._populate_user_from_proxy`` overwrites the DB row's role
-    from the **unsigned** ``X-User-Role`` header — only ``X-User-Id``
-    carries an HMAC. Trusting ``request.state.user.role`` for a
-    cross-user data read would therefore let a caller grant themselves
-    admin by setting a header. So we re-read ``users.role`` from the
-    main app DB keyed by the *signed* user id.
+    Delegates to :func:`neura.server.authz.is_admin`, the single helper
+    every admin gate in the app shares, which reads ``role`` (and
+    ``is_active``) off ``request.state.user``.
 
-    That guarantee only holds because the row's role is never written
-    from the header either: ``_populate_user_from_proxy`` provisions a
-    first-login row with a hard-coded ``role="viewer"``. Before that
-    fix, a caller holding the shared ``API_AUTH_TOKEN`` could sign an
-    unseen user id and send ``X-User-Role: admin`` — request one
-    minted an admin row, request two read it straight back here. If
-    that INSERT ever starts trusting the header again, this function
-    stops being a defence.
+    **That value is the authority, and a DB re-read is not.** The user on
+    the request is populated only from the HMAC-signed ``X-User-Id``:
+    ``api_auth._populate_user_from_proxy`` never copies the unsigned
+    ``X-User-Role`` header onto it (it only logs a mismatch), never writes
+    a header-supplied role to ``users``, and pins the no-DB fallback user
+    to ``viewer``.
 
-    Fails closed: no ``user_repo`` on the app context, no row, an
-    inactive row, or a DB error all return False. A telemetry read
-    should degrade to 403, never to a 500 or to somebody else's rows.
+    This helper used to re-read ``users.role`` via ``user_repo.get_by_id``
+    keyed by the signed id, precisely *because* the header used to
+    overwrite the in-memory role. Once the header stopped being authority,
+    that re-read turned from a defence into a bypass. The email-match
+    branch of ``_populate_user_from_proxy`` adopts a ``users`` row chosen
+    by the **unsigned** ``X-User-Email`` whenever the signed id is absent
+    from ``users``, and
+    ``api_auth._drop_admin_on_unverified_email_link`` demotes such a row
+    to ``viewer`` *in memory*. Re-reading the stored role by id discards
+    that demotion, so a caller who signs an unused id and sends an admin's
+    address would get ``scope=org`` and cross-user reads back. Any lookup
+    keyed by something other than the already-verified
+    ``request.state.user`` reintroduces the same hole.
 
-    Memoised on ``request.state`` — the answer cannot change inside a
-    single request, and ``post_telemetry_agg_batch`` resolves the
-    scope once per sub-query (up to ``MAX_BATCH_QUERIES``), which
-    would otherwise be ten identical ``users`` lookups per POST on the
-    OLTP pool.
+    Fails closed: no user on the request (or an inactive one) returns
+    False. A telemetry read should degrade to 403, never to a 500 or to
+    somebody else's rows.
 
-    The memo only helps if something writes it before the sub-queries
-    run. ``post_telemetry_agg_batch`` dispatches them through
-    ``asyncio.gather``, so all ten coroutines reach the ``get_by_id``
-    await before any of them returns to fill the cache — a cold memo
-    every time. It therefore primes this function once, ahead of the
-    gather, and every slot then reads the cached answer.
+    No memo and no OLTP round-trip: the answer is a field read off an
+    object the auth dependency already resolved, so
+    ``post_telemetry_agg_batch``'s ten concurrent sub-queries cost
+    nothing extra.
     """
-    cached = getattr(request.state, "_telemetry_is_org_admin", None)
-    if cached is not None:
-        return cached
-
-    repo = getattr(_ctx(request), "user_repo", None)
-    if repo is None:
-        # Not cached: an unwired context is a property of the app, not
-        # of the request, and re-deriving it costs nothing.
-        return False
-    try:
-        row = await repo.get_by_id(_user_id(request))
-    except Exception as e:
-        log.warning(
-            "telemetry.scope.admin_lookup_failed",
-            exc_type=type(e).__name__,
-            exc_message=str(e),
-        )
-        # Deliberately not cached either — a transient pool blip on
-        # slot 0 of a batch should not pin every later slot to False.
-        return False
-    is_admin = (
-        row is not None and getattr(row, "is_active", True) is not False and row.role == "admin"
-    )
-    request.state._telemetry_is_org_admin = is_admin
-    return is_admin
+    return is_admin(getattr(request.state, "user", None))
 
 
 async def _resolve_read_scope(
@@ -2185,9 +2164,10 @@ async def search_session_events(
 # ``_resolve_read_scope``. Omitting ``scope`` keeps the historical
 # behaviour — rows scoped to the authenticated user. Reading anybody
 # else's rows (``scope=user`` with a different ``user_id``) or
-# everybody's (``scope=org``) requires an org-admin role read from
-# ``users.role`` server-side via ``_is_org_admin``; the unsigned
-# ``X-User-Role`` header is not trusted. A cross-user request without
+# everybody's (``scope=org``) requires an org-admin role, taken via
+# ``_is_org_admin`` from the authenticated ``request.state.user`` —
+# whose role comes from ``users.role`` and never from the unsigned
+# ``X-User-Role`` header. A cross-user request without
 # the role is a 403, never a silent downgrade to the caller's own rows
 # wearing the other user's label.
 #
@@ -2565,9 +2545,10 @@ async def agg_failures(
 #   ``scope`` (self / user / org, default ``self``) + ``user_id`` pair
 #   and route it through ``_resolve_read_scope``. Default behaviour is
 #   unchanged: the authenticated user's rows. Reading another user's
-#   rows or the whole org needs an org-admin role resolved from
-#   ``users.role`` server-side (``_is_org_admin``), not from the
-#   unsigned ``X-User-Role`` header. Without it: 403, never a silent
+#   rows or the whole org needs an org-admin role, taken by
+#   ``_is_org_admin`` from the authenticated user's stored
+#   ``users.role``, not from the unsigned ``X-User-Role`` header.
+#   Without it: 403, never a silent
 #   fall back to the caller's own rows under someone else's label.
 # * ``/transitions`` stays session-scoped rather than user-scoped: the
 #   ownership check (does the authenticated user own the session?) is
@@ -2804,10 +2785,10 @@ async def aggregate_transitions(
 # a flat-zero ghost line off the 403.
 #
 # User-scoped (unlike ``/health`` below), so it needs a per-user
-# identity — but it touches no telemetry data, only ``users.role``.
-# It deliberately does not call ``_agg_repo``: the answer is the same
-# whether or not ``TELEMETRY_DATABASE_URL`` is wired, and a 503 here
-# would make the UI fall back to guessing again.
+# identity — but it touches no telemetry data, only the authenticated
+# user's role. It deliberately does not call ``_agg_repo``: the answer
+# is the same whether or not ``TELEMETRY_DATABASE_URL`` is wired, and a
+# 503 here would make the UI fall back to guessing again.
 
 
 @telemetry_read_router.get(
@@ -2818,11 +2799,13 @@ async def aggregate_transitions(
 async def get_telemetry_capabilities(request: Request) -> TelemetryCapabilities:
     """Report the caller's telemetry read capabilities.
 
-    ``is_admin`` comes from the same server-side ``users.role`` lookup
-    that gates every cross-user read (:func:`_is_org_admin`), so a
-    spoofed ``X-User-Role`` proxy header cannot flip it. Fails closed
-    the same way: an unwired ``user_repo`` or a DB error answers
-    ``is_admin=false`` rather than 500ing.
+    ``is_admin`` comes from the same gate that decides every cross-user
+    read (:func:`_is_org_admin`) — the stored ``users.role`` carried on
+    the authenticated ``request.state.user`` — so a spoofed
+    ``X-User-Role`` proxy header cannot flip it, and neither can an
+    ``X-User-Email`` that adopts an admin row under an unsigned id.
+    Fails closed the same way ``_resolve_read_scope`` does, so this
+    endpoint and the 403 it predicts can never disagree.
     """
     user_id = _user_id(request)
     admin = await _is_org_admin(request)
@@ -3280,14 +3263,11 @@ async def post_telemetry_agg_batch(
     # fail fast when the substrate is unwired.
     _agg_repo(request)
 
-    # Prime the org-admin memo before the gather. Every sub-query that
-    # carries a ``scope`` resolves it through ``_is_org_admin``, and
-    # under ``asyncio.gather`` they all reach the ``users`` lookup
-    # before any of them writes the cache — so without this line a
-    # 10-slot batch issues 10 identical OLTP round-trips per POST.
-    # It cannot raise: ``_is_org_admin`` fails closed on every error
-    # path, and ``_user_id`` has already been resolved above.
-    await _is_org_admin(request)
+    # Every sub-query that carries a ``scope`` resolves it through
+    # ``_is_org_admin``, which reads the role off the already-resolved
+    # ``request.state.user``. No lookup, no memo to prime — the ten
+    # concurrent slots below share one field read each, on exactly the
+    # same authority the single-query GET routes use.
 
     results = await asyncio.gather(
         *(_dispatch_one(request, q) for q in body.queries),
