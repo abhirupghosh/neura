@@ -107,7 +107,14 @@ export function GitHubConnectButton() {
                 <DropdownMenuSeparator />
               </>
             )}
-            <DropdownMenuItem onSelect={handleInstall}>
+            {/*
+              `onClick`, NOT `onSelect`. `DropdownMenuItem` wraps Base UI's
+              `Menu.Item`, whose activation prop is `onClick`; `onSelect`
+              type-checks only because the item spreads unknown props onto its
+              underlying `div`, where React binds it to the DOM text-selection
+              event. The menu closes and the handler never runs.
+            */}
+            <DropdownMenuItem onClick={handleInstall}>
               <Plus className="mr-2 size-4" />
               Add another installation
             </DropdownMenuItem>
