@@ -36,6 +36,8 @@ per-user token minted at ``/api/me/api-tokens``; the bearer *is* the identity):
   across sessions in a repo.
 * ``GET /api/telemetry/sessions/{session_id}/events`` — Paginated event
   stream for one session in ``seq ASC`` order.
+* ``GET /api/telemetry/sessions/{session_id}/search`` — Server-side
+  substring search over one session's untruncated event payloads.
 
 Auth model: per-user token only. Shared-token (``API_AUTH_TOKEN``)
 requests without a proxy-signed ``X-User-Id`` header are rejected with
@@ -48,8 +50,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from collections import OrderedDict
+from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
-from time import perf_counter
+from time import monotonic, perf_counter
 from typing import Annotated, Any, Literal, get_args
 
 import structlog
@@ -75,6 +79,7 @@ from neura.server.schemas.telemetry_agg import (
     GroupByKey,
 )
 from neura.telemetry.attention import build_space, touches_from_rows
+from neura.telemetry.branching import BranchClassification, classify_branches
 from neura.telemetry.chat_network import (
     atomic_id_from_payload,
     edges_from_payload,
@@ -95,6 +100,61 @@ MAX_BATCH_SIZE = 1000
 MAX_SESSIONS_LIMIT = 200
 MAX_EVENTS_LIMIT = 500
 MAX_SUMMARY_TEXT_CHARS = 500
+
+# Rewind classification cache (Project 031).
+#
+# ``list_lineage_for_session`` reads the WHOLE session and detoasts each
+# row's JSONB payload to project ``uuid``/``parentUuid``. The reader
+# pages 200 events at a time and every page needs the classification (it
+# stamps ``branch``/``fork_id`` on each event), so without a cache a full
+# read of an n-event session is O(n²/200) in detoasted bytes — 100 "Load
+# more" clicks on a 20k-event session re-scan the same payload bytes
+# every time.
+#
+# The classification is a pure function of the session's rows, so
+# caching it is safe. The only staleness window is a rewind that landed
+# within the TTL on a *live* session, which corrects itself on the next
+# page. Cross-user leakage is not a concern: the route's
+# 404-if-not-owned check runs before the cache is consulted, so a cache
+# hit never substitutes for authorization.
+_BRANCH_CACHE_TTL_SECONDS = 30.0
+_BRANCH_CACHE_MAX_ENTRIES = 256
+_branch_cache: OrderedDict[str, tuple[float, BranchClassification]] = OrderedDict()
+
+
+def reset_branch_cache() -> None:
+    """Drop every cached classification. Test seam; also safe at runtime."""
+    _branch_cache.clear()
+
+
+async def _cached_branch_classification(
+    events_repo: Any,
+    session_id: str,
+) -> BranchClassification:
+    """Classify ``session_id``'s branches, reusing a recent result.
+
+    Raises whatever the repository raises — the caller owns the
+    degrade-to-``unavailable`` contract (ADR-0023 Decision 3), and a
+    failed classification is deliberately NOT cached.
+    """
+    now = monotonic()
+    cached = _branch_cache.get(session_id)
+    if cached is not None:
+        expires_at, classification = cached
+        if expires_at > now:
+            _branch_cache.move_to_end(session_id)
+            return classification
+        del _branch_cache[session_id]
+
+    classification = classify_branches(
+        await events_repo.list_lineage_for_session(session_id=session_id)
+    )
+    _branch_cache[session_id] = (now + _BRANCH_CACHE_TTL_SECONDS, classification)
+    _branch_cache.move_to_end(session_id)
+    while len(_branch_cache) > _BRANCH_CACHE_MAX_ENTRIES:
+        _branch_cache.popitem(last=False)
+    return classification
+
 
 TelemetryToolClass = Literal[
     "shell",
@@ -304,11 +364,47 @@ class EventRow(BaseModel):
     occurred_at: datetime
     ingested_at: datetime
     speaker: TelemetrySpeaker | None = None
+    # Rewind classification (Project 031). Defaults keep every event
+    # active, so clients that predate this field — and every non-Claude
+    # tool, which carries no lineage — behave exactly as before.
+    branch: Literal["active", "abandoned"] = "active"
+    fork_id: str | None = None
+
+
+class ForkSummary(BaseModel):
+    """One abandoned branch — mirrors :class:`neura.telemetry.branching.Fork`."""
+
+    fork_id: str
+    start_seq: int
+    end_seq: int
+    event_count: int
+    rejoin_seq: int
 
 
 class EventListResponse(BaseModel):
     events: list[EventRow]
     next_after_seq: int | None
+    # Whole-session fork inventory, NOT just this page, so the reader
+    # can label a fork whose events it has not paged in yet.
+    forks: list[ForkSummary] = Field(default_factory=list)
+    branching: str = "unavailable"
+
+
+class SessionEventSearchHit(BaseModel):
+    """One in-session payload match — enough to jump the reader to it."""
+
+    event_id: str
+    seq: int
+    type: str
+    occurred_at: datetime | None = None
+    snippet: str
+    snippet_offset: int
+
+
+class SessionEventSearchResponse(BaseModel):
+    hits: list[SessionEventSearchHit]
+    next_after_seq: int | None
+    scan: str = "skipped"
 
 
 class SessionTreeNode(BaseModel):
@@ -696,7 +792,12 @@ def _decode_cursor(cursor: str) -> tuple[datetime | None, str]:
 
 def _set_route_metrics_headers(
     http_response: Response,
-    body: SessionListResponse | EventListResponse | SessionMessageSearchResponse,
+    body: (
+        SessionListResponse
+        | EventListResponse
+        | SessionMessageSearchResponse
+        | SessionEventSearchResponse
+    ),
     *,
     started_at: float,
     row_count: int,
@@ -829,6 +930,8 @@ def _row_to_event(
     row: dict[str, Any],
     *,
     payload_mode: Literal["summary", "full"] = "full",
+    branch: Literal["active", "abandoned"] = "active",
+    fork_id: str | None = None,
 ) -> EventRow:
     payload = row.get("payload") or {}
     if payload_mode == "summary":
@@ -854,6 +957,8 @@ def _row_to_event(
         occurred_at=row["occurred_at"],
         ingested_at=row["ingested_at"],
         speaker=speaker,
+        branch=branch,
+        fork_id=fork_id,
     )
 
 
@@ -1746,9 +1851,41 @@ async def list_session_events(
     if has_more and page:
         next_after_seq = int(page[-1]["seq"])
 
+    # Rewind classification (Project 031). Claude-only: it is the only
+    # tool whose transcript threads by ``parentUuid``. A lineage failure
+    # must never 5xx the event list (ADR-0023 Decision 3 failure
+    # contract), so this degrades to "unavailable" / all-active.
+    branching = "unavailable"
+    branch_by_seq: dict[int, str] = {}
+    fork_id_by_seq: dict[int, str] = {}
+    forks: list[ForkSummary] = []
+    if session_row.get("tool") == "claude":
+        try:
+            classification = await _cached_branch_classification(events_repo, session_id)
+            branching = classification.status
+            branch_by_seq = classification.branch_by_seq
+            fork_id_by_seq = classification.fork_id_by_seq
+            forks = [ForkSummary(**asdict(f)) for f in classification.forks]
+        except Exception:
+            log.warning("telemetry.branching.failed", session_id=session_id, exc_info=True)
+            branching = "unavailable"
+            branch_by_seq = {}
+            fork_id_by_seq = {}
+            forks = []
+
     body = EventListResponse(
-        events=[_row_to_event(r, payload_mode=payload_mode) for r in page],
+        events=[
+            _row_to_event(
+                r,
+                payload_mode=payload_mode,
+                branch=branch_by_seq.get(int(r["seq"]), "active"),  # type: ignore[arg-type]
+                fork_id=fork_id_by_seq.get(int(r["seq"])),
+            )
+            for r in page
+        ],
         next_after_seq=next_after_seq,
+        forks=forks,
+        branching=branching,
     )
     _set_route_metrics_headers(
         response,
@@ -1756,6 +1893,79 @@ async def list_session_events(
         started_at=started_at,
         row_count=len(page),
         projection_mode=f"events:{payload_mode}",
+        cursor_present=next_after_seq is not None,
+    )
+    return body
+
+
+@telemetry_read_router.get(
+    "/sessions/{session_id}/search",
+    response_model=SessionEventSearchResponse,
+    summary="Search one session's event payloads server-side (seq ASC).",
+    description=(
+        "Substring match over the whole serialized event payload — the "
+        "same thing the reader's Cmd-F does client-side, except it runs "
+        "over the untruncated payload instead of the events already "
+        "loaded in the browser. Keyset-paginated on ``seq`` via "
+        "``after_seq``. Queries shorter than 2 characters short-circuit "
+        'with ``scan="skipped"``; a statement-timeout abort surfaces as '
+        '``scan="timed_out"`` rather than a 5xx.'
+    ),
+)
+async def search_session_events(
+    request: Request,
+    response: Response,
+    session_id: str,
+    q: str = Query(default="", max_length=200),
+    after_seq: int = Query(default=-1, ge=-1),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> SessionEventSearchResponse:
+    started_at = perf_counter()
+    user_id = _user_id(request)
+    sessions_repo = _sessions_repo(request)
+    events_repo = _events_repo(request)
+
+    # 404-if-not-owned, before any search work: reads here are strictly
+    # self-scoped — there is no user_id parameter and no admin branch.
+    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
+    if not session_row:
+        raise HTTPException(404, "Session not found")
+
+    found = await events_repo.search_in_session(
+        session_id=session_id,
+        query=q,
+        after_seq=after_seq,
+        # Over-fetch one to detect more.
+        limit=limit + 1,
+    )
+    rows = found.rows
+    has_more = len(rows) > limit
+    page = rows[:limit]
+    next_after_seq: int | None = None
+    if has_more and page:
+        next_after_seq = int(page[-1]["seq"])
+
+    body = SessionEventSearchResponse(
+        hits=[
+            SessionEventSearchHit(
+                event_id=str(r["id"]),
+                seq=int(r["seq"]),
+                type=str(r["type"]),
+                occurred_at=r.get("occurred_at"),
+                snippet=str(r.get("snippet") or ""),
+                snippet_offset=int(r.get("snippet_offset", -1)),
+            )
+            for r in page
+        ],
+        next_after_seq=next_after_seq,
+        scan=found.scan,
+    )
+    _set_route_metrics_headers(
+        response,
+        body,
+        started_at=started_at,
+        row_count=len(page),
+        projection_mode="events:search",
         cursor_present=next_after_seq is not None,
     )
     return body

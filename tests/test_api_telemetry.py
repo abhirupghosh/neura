@@ -17,6 +17,9 @@ Coverage:
   detection.
 * :class:`TestListSessionEvents` — 404 on unowned, after_seq pagination,
   next_after_seq populated when there's more.
+* :class:`TestSearchSessionEvents` — in-session payload search: 404 on
+  unowned (repo never queried), short-query short-circuit, hit mapping,
+  keyset pagination, ``scan="timed_out"`` passthrough.
 """
 
 from __future__ import annotations
@@ -35,13 +38,21 @@ from fastapi.testclient import TestClient
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from neura.config import get_settings
-from neura.db.repositories.telemetry_repo import BatchResult
+from neura.db.repositories.telemetry_repo import (
+    BatchResult,
+    MessageSearchResult,
+    SessionSearchResult,
+)
 from neura.server.api_auth import (
     api_auth_dependency,
     rate_limit_dependency,
     read_rate_limit_dependency,
 )
-from neura.server.api_telemetry import telemetry_read_router, telemetry_router
+from neura.server.api_telemetry import (
+    reset_branch_cache,
+    telemetry_read_router,
+    telemetry_router,
+)
 from neura.server.middleware import GzipRequestMiddleware
 
 
@@ -1249,6 +1260,18 @@ class TestSessionSpace:
 
 
 class TestListSessionEvents:
+    @pytest.fixture(autouse=True)
+    def _clear_branch_cache(self):
+        """The rewind classification is cached per session_id across requests.
+
+        Every test in this class drives session ``s1``, so without this
+        the second test to run would be served the first one's cached
+        classification and assert against a stale answer.
+        """
+        reset_branch_cache()
+        yield
+        reset_branch_cache()
+
     def test_404_when_session_not_owned(self) -> None:
         sessions = AsyncMock()
         sessions.get_for_user.return_value = None
@@ -1565,6 +1588,334 @@ class TestListSessionEvents:
             full.headers["x-neura-serialized-bytes"]
         )
         assert len(summary.content) < len(full.content)
+
+    # -- rewind / abandoned-branch stamping (Project 031) ------------------
+
+    @staticmethod
+    def _lineage_rows() -> list[dict]:
+        """Parent at seq 0; branch A (1-3) rewound, branch B (4-11) survives."""
+        rows: list[dict] = [{"seq": 0, "uuid": "root", "parent_uuid": None}]
+        for i in range(1, 4):
+            rows.append(
+                {"seq": i, "uuid": f"a{i}", "parent_uuid": "root" if i == 1 else f"a{i - 1}"}
+            )
+        for i in range(4, 12):
+            rows.append(
+                {"seq": i, "uuid": f"b{i}", "parent_uuid": "root" if i == 4 else f"b{i - 1}"}
+            )
+        return rows
+
+    def _events_with_lineage(self, seqs: list[int]) -> AsyncMock:
+        events = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        events.list_for_session.return_value = [
+            {
+                "id": f"evt-{i}",
+                "session_id": "s1",
+                "seq": i,
+                "idempotency_key": f"k{i}",
+                "type": "user_message",
+                "payload": {},
+                "occurred_at": t0,
+                "ingested_at": t0,
+            }
+            for i in seqs
+        ]
+        events.list_lineage_for_session.return_value = self._lineage_rows()
+        return events
+
+    def test_claude_session_stamps_branch_fork_and_inventory(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
+        )
+        events = self._events_with_lineage(list(range(12)))
+        client = _client(sessions=sessions, events=events)
+        r = client.get("/api/telemetry/sessions/s1/events?limit=50")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["branching"] == "computed"
+        by_seq = {e["seq"]: e for e in body["events"]}
+        for seq in (1, 2, 3):
+            assert by_seq[seq]["branch"] == "abandoned"
+            assert by_seq[seq]["fork_id"] == "fork-1"
+        for seq in [0] + list(range(4, 12)):
+            assert by_seq[seq]["branch"] == "active"
+            assert by_seq[seq]["fork_id"] is None
+        assert body["forks"] == [
+            {
+                "fork_id": "fork-1",
+                "start_seq": 1,
+                "end_seq": 3,
+                "event_count": 3,
+                "rejoin_seq": 4,
+            }
+        ]
+        events.list_lineage_for_session.assert_awaited_once_with(session_id="s1")
+
+    def test_fork_inventory_covers_whole_session_not_just_the_page(self) -> None:
+        # Page renders seqs 4-11 only; the fork lives at 1-3 and must
+        # still be listed so the reader can label what it has not loaded.
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
+        )
+        events = self._events_with_lineage(list(range(4, 12)))
+        client = _client(sessions=sessions, events=events)
+        r = client.get("/api/telemetry/sessions/s1/events?after_seq=3&limit=50")
+        assert r.status_code == 200
+        body = r.json()
+        assert [e["branch"] for e in body["events"]] == ["active"] * 8
+        assert [f["fork_id"] for f in body["forks"]] == ["fork-1"]
+
+    def test_codex_session_skips_lineage_entirely(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="codex"
+        )
+        events = self._events_with_lineage([0, 1, 2])
+        client = _client(sessions=sessions, events=events)
+        r = client.get("/api/telemetry/sessions/s1/events?limit=50")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["branching"] == "unavailable"
+        assert body["forks"] == []
+        assert all(e["branch"] == "active" for e in body["events"])
+        assert all(e["fork_id"] is None for e in body["events"])
+        events.list_lineage_for_session.assert_not_awaited()
+
+    def test_lineage_failure_still_returns_the_event_page(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
+        )
+        events = self._events_with_lineage(list(range(12)))
+        events.list_lineage_for_session.side_effect = RuntimeError("statement timeout")
+        client = _client(sessions=sessions, events=events)
+        r = client.get("/api/telemetry/sessions/s1/events?limit=50")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["branching"] == "unavailable"
+        assert body["forks"] == []
+        assert len(body["events"]) == 12
+        assert all(e["branch"] == "active" for e in body["events"])
+
+    def test_paging_reuses_one_lineage_scan(self) -> None:
+        # The lineage read detoasts the whole session's JSONB, so firing
+        # it once per "Load more" makes a full read quadratic. Every page
+        # still needs the classification (it stamps branch/fork_id), so
+        # the fix is a cache, not skipping the work.
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
+        )
+        events = self._events_with_lineage(list(range(12)))
+        client = _client(sessions=sessions, events=events)
+        for after_seq in (-1, 3, 7):
+            r = client.get(f"/api/telemetry/sessions/s1/events?after_seq={after_seq}&limit=4")
+            assert r.status_code == 200
+            # The inventory must survive the cache, not just the first page.
+            assert [f["fork_id"] for f in r.json()["forks"]] == ["fork-1"]
+        assert events.list_lineage_for_session.await_count == 1
+
+    def test_lineage_failure_is_not_cached(self) -> None:
+        # A transient timeout must not pin "unavailable" for the whole
+        # TTL — the next page gets a fresh attempt.
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
+        )
+        events = self._events_with_lineage(list(range(12)))
+        events.list_lineage_for_session.side_effect = [
+            RuntimeError("statement timeout"),
+            self._lineage_rows(),
+        ]
+        client = _client(sessions=sessions, events=events)
+        assert client.get("/api/telemetry/sessions/s1/events?limit=50").json()["branching"] == (
+            "unavailable"
+        )
+        assert client.get("/api/telemetry/sessions/s1/events?limit=50").json()["branching"] == (
+            "computed"
+        )
+        assert events.list_lineage_for_session.await_count == 2
+
+    def test_branch_cache_is_not_shared_across_sessions(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
+        )
+        events = self._events_with_lineage(list(range(12)))
+        client = _client(sessions=sessions, events=events)
+        client.get("/api/telemetry/sessions/s1/events?limit=50")
+        events.list_lineage_for_session.return_value = [
+            {"seq": i, "uuid": None, "parent_uuid": None} for i in range(3)
+        ]
+        r = client.get("/api/telemetry/sessions/s2/events?limit=50")
+        assert r.json()["branching"] == "unavailable"
+        assert events.list_lineage_for_session.await_count == 2
+
+    def test_claude_session_without_uuids_is_unavailable(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
+        )
+        events = self._events_with_lineage([0, 1, 2])
+        events.list_lineage_for_session.return_value = [
+            {"seq": i, "uuid": None, "parent_uuid": None} for i in range(3)
+        ]
+        client = _client(sessions=sessions, events=events)
+        r = client.get("/api/telemetry/sessions/s1/events?limit=50")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["branching"] == "unavailable"
+        assert all(e["branch"] == "active" for e in body["events"])
+
+
+# ---------------------------------------------------------------------------
+# GET /sessions/{id}/search — server-side in-session payload search
+# ---------------------------------------------------------------------------
+
+
+def _search_hit(seq: int, *, snippet: str = "…and then bash ran…", offset: int = 10) -> dict:
+    return {
+        "id": f"evt-{seq}",
+        "seq": seq,
+        "type": "tool_call",
+        "occurred_at": datetime(2026, 5, 29, 10, 0, tzinfo=UTC),
+        "snippet": snippet,
+        "snippet_offset": offset,
+    }
+
+
+class TestSearchSessionEvents:
+    def test_404_when_session_not_owned(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = None
+        events = AsyncMock()
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get("/api/telemetry/sessions/other-uuid/search?q=bash")
+
+        assert r.status_code == 404
+        # Never another user's data, and never a query on their behalf.
+        events.search_in_session.assert_not_awaited()
+
+    def test_short_query_short_circuits(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        events.search_in_session.return_value = SessionSearchResult(rows=[], scan="skipped")
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get("/api/telemetry/sessions/s1/search?q=b")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["hits"] == []
+        assert body["scan"] == "skipped"
+        assert body["next_after_seq"] is None
+
+    def test_returns_hits_with_no_more(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        events.search_in_session.return_value = SessionSearchResult(
+            rows=[_search_hit(3), _search_hit(9)], scan="complete"
+        )
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get("/api/telemetry/sessions/s1/search?q=bash&limit=10")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert [h["seq"] for h in body["hits"]] == [3, 9]
+        assert body["hits"][0]["event_id"] == "evt-3"
+        assert body["hits"][0]["type"] == "tool_call"
+        assert body["hits"][0]["snippet"] == "…and then bash ran…"
+        assert body["hits"][0]["snippet_offset"] == 10
+        assert body["next_after_seq"] is None
+        assert body["scan"] == "complete"
+        events.search_in_session.assert_awaited_once_with(
+            session_id="s1",
+            query="bash",
+            after_seq=-1,
+            limit=11,
+        )
+
+    def test_next_after_seq_populated_when_over_fetch_returns_more(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        # limit=2 → repo returns 3.
+        events.search_in_session.return_value = SessionSearchResult(
+            rows=[_search_hit(i) for i in (4, 7, 11)], scan="complete"
+        )
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get("/api/telemetry/sessions/s1/search?q=bash&limit=2&after_seq=1")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert [h["seq"] for h in body["hits"]] == [4, 7]
+        assert body["next_after_seq"] == 7
+        assert events.search_in_session.await_args.kwargs["after_seq"] == 1
+
+    def test_timed_out_scan_surfaces_as_200(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        events.search_in_session.return_value = SessionSearchResult(rows=[], scan="timed_out")
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get("/api/telemetry/sessions/s1/search?q=bash")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["scan"] == "timed_out"
+        assert body["hits"] == []
+
+    def test_sets_route_metrics_headers(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        events.search_in_session.return_value = SessionSearchResult(
+            rows=[_search_hit(3)], scan="complete"
+        )
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get("/api/telemetry/sessions/s1/search?q=bash&limit=10")
+
+        assert r.headers["x-neura-row-count"] == "1"
+        assert r.headers["x-neura-projection-mode"] == "events:search"
+        assert r.headers["x-neura-cursor-present"] == "false"
+        assert int(r.headers["x-neura-serialized-bytes"]) > 0
+        assert float(r.headers["x-neura-elapsed-ms"]) >= 0
+
+    def test_literal_sessions_search_route_still_wins(self) -> None:
+        """``/sessions/search`` must stay the cross-session message search."""
+        sessions = AsyncMock()
+        events = AsyncMock()
+        events.search_messages_for_user.return_value = MessageSearchResult(
+            rows=[], body_scan="complete"
+        )
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get("/api/telemetry/sessions/search?q=bash")
+
+        assert r.status_code == 200
+        assert "body_scan" in r.json()
+        events.search_in_session.assert_not_awaited()
+        sessions.get_for_user.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------

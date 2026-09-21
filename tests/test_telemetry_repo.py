@@ -8,7 +8,8 @@ schema DDL mirrors migration ``052_telemetry_ingestion.py``.
 Opt in by exporting any of ``TELEMETRY_TEST_DATABASE_URL`` /
 ``CODE_SESSION_TEST_DATABASE_URL`` / ``AGENT_ORCHESTRATOR_TEST_DATABASE_URL``
 / ``AGENT_WORKBENCH_TEST_DATABASE_URL`` / ``AGENT_WORKBENCH_DATABASE_URL`` /
-``DESIGN_SYSTEM_DATABASE_URL``; otherwise every test in this module skips.
+``DESIGN_SYSTEM_DATABASE_URL``; otherwise every DB-backed class in this
+module skips (the pure-helper and SQL-shape classes still run).
 
 Coverage:
 
@@ -44,6 +45,8 @@ import pytest
 import pytest_asyncio
 
 from neura.db.repositories.telemetry_repo import (
+    LINEAGE_MAX_ROWS,
+    LINEAGE_TIMEOUT_MS,
     EventInput,
     TelemetryDeviceRepository,
     TelemetryEventRepository,
@@ -69,7 +72,10 @@ def _resolve_test_dsn() -> str | None:
 
 _DSN = _resolve_test_dsn()
 
-pytestmark = pytest.mark.skipif(
+# Applied per-class rather than module-wide: the file also holds a few
+# pure-helper / SQL-shape tests that never open a connection, and those
+# must still run on a machine with no test DSN (CI sets none).
+requires_db = pytest.mark.skipif(
     _DSN is None,
     reason=(
         "telemetry repo integration tests require a Postgres DSN. Set "
@@ -271,6 +277,7 @@ class TestDecodeHelpers:
 # ---------------------------------------------------------------------------
 
 
+@requires_db
 class TestDeviceRegister:
     async def test_first_register_inserts(
         self,
@@ -352,6 +359,7 @@ class TestDeviceRegister:
 # ---------------------------------------------------------------------------
 
 
+@requires_db
 class TestSessionUpsert:
     async def test_first_upsert_inserts_row(
         self,
@@ -479,6 +487,7 @@ class TestSessionUpsert:
         assert await sessions.get_for_user(session_id=str(row["id"]), user_id=u1) is not None
 
 
+@requires_db
 class TestSessionListAndPaginate:
     async def test_list_filters_by_tool(
         self,
@@ -575,6 +584,7 @@ class TestSessionListAndPaginate:
         assert page2[1]["external_session_id"] == "s1"
 
 
+@requires_db
 class TestSessionRepoRollups:
     async def test_list_repos_includes_unattributed_bucket(
         self,
@@ -638,6 +648,7 @@ def _ev(
     )
 
 
+@requires_db
 class TestEventBatchInsert:
     async def test_empty_batch_returns_zero(
         self,
@@ -908,6 +919,7 @@ class TestEventBatchInsert:
         assert [row["idempotency_key"] for row in edits] == ["k1"]
 
 
+@requires_db
 class TestEventListPagination:
     async def test_after_seq_skips_already_seen(
         self,
@@ -972,3 +984,305 @@ class TestEventListPagination:
         )
 
         assert [r["seq"] for r in page] == [3]
+
+    async def test_list_lineage_projects_uuid_and_parent_uuid(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        # Project 031: the branch classifier needs the whole session's
+        # lineage, projected out of the payload without dragging the
+        # payload itself back.
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s1")
+        sid = str(session["id"])
+        await events_repo.insert_batch(
+            [
+                _ev(sid, "k0", payload={"uuid": "u0", "parentUuid": None, "text": "hi"}),
+                _ev(sid, "k1", payload={"uuid": "u1", "parentUuid": "u0"}),
+                # No lineage keys at all — the Codex/Grok payload shape.
+                _ev(sid, "k2", payload={"text": "no lineage"}),
+            ]
+        )
+
+        rows = await events_repo.list_lineage_for_session(session_id=sid)
+
+        # ``type`` and ``is_sidechain`` feed rules (e3)/(e4) of the branch
+        # classifier. ``isSidechain`` projects to JSON *text*, so the
+        # classifier parses "true"/"false" rather than a bool.
+        assert [dict(r) for r in rows] == [
+            {
+                "seq": 0,
+                "type": "user_message",
+                "uuid": "u0",
+                "parent_uuid": None,
+                "is_sidechain": None,
+            },
+            {
+                "seq": 1,
+                "type": "user_message",
+                "uuid": "u1",
+                "parent_uuid": "u0",
+                "is_sidechain": None,
+            },
+            {
+                "seq": 2,
+                "type": "user_message",
+                "uuid": None,
+                "parent_uuid": None,
+                "is_sidechain": None,
+            },
+        ]
+        # Payload is deliberately NOT selected. It still detoasts to serve
+        # ``payload->>``, so the row cap and statement timeout on this
+        # method — not the projection list — are what bound the read.
+        assert all("payload" not in r for r in rows)
+
+    async def test_list_lineage_returns_nothing_past_the_row_cap(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        # A lineage cut mid-session would read the truncation boundary as
+        # a pile of abandoned branches, so over-cap degrades to "no
+        # lineage" (everything active) rather than to a partial answer.
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="cap")
+        sid = str(session["id"])
+        await events_repo.insert_batch(
+            [_ev(sid, f"k{i}", payload={"uuid": f"u{i}"}) for i in range(5)]
+        )
+
+        assert await events_repo.list_lineage_for_session(session_id=sid, limit=2) == []
+        assert len(await events_repo.list_lineage_for_session(session_id=sid, limit=5)) == 5
+
+    async def test_list_lineage_scopes_to_one_session(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        s_a = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="a")
+        s_b = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="b")
+        sid_a, sid_b = str(s_a["id"]), str(s_b["id"])
+        await events_repo.insert_batch([_ev(sid_a, "ka", payload={"uuid": "ua"})])
+        await events_repo.insert_batch([_ev(sid_b, "kb", payload={"uuid": "ub"})])
+
+        rows_a = await events_repo.list_lineage_for_session(session_id=sid_a)
+        rows_b = await events_repo.list_lineage_for_session(session_id=sid_b)
+
+        assert [r["uuid"] for r in rows_a] == ["ua"]
+        assert [r["uuid"] for r in rows_b] == ["ub"]
+
+
+# ---------------------------------------------------------------------------
+# In-session payload search — SQL shape + timeout contract (no DB)
+# ---------------------------------------------------------------------------
+
+
+class _QueryCanceledError(Exception):
+    """Stands in for asyncpg's ``QueryCanceledError``, matched by name."""
+
+
+class _StubSearchRepo(TelemetryEventRepository):
+    """Records what ``_execute_timed`` was handed, without a connection.
+
+    ``_execute_timed`` is the method's only DB seam, so stubbing it
+    exercises everything around it — the SQL text, the argument order,
+    the snippet post-processing, and the cancel handling — with no
+    Postgres at all.
+    """
+
+    def __init__(self, rows: list[dict] | None = None, raises: BaseException | None = None) -> None:
+        # Deliberately no ``super().__init__``: there is no pool to bind.
+        self.calls: list[tuple[str, tuple, int]] = []
+        self._rows = rows or []
+        self._raises = raises
+
+    async def _execute_timed(  # type: ignore[override]
+        self, query: str, args: tuple = (), *, timeout_ms: int
+    ) -> list[dict]:
+        self.calls.append((query, args, timeout_ms))
+        if self._raises is not None:
+            raise self._raises
+        return list(self._rows)
+
+
+class TestSearchInSessionSqlShape:
+    async def test_short_query_does_no_db_work(self) -> None:
+        repo = _StubSearchRepo()
+
+        found = await repo.search_in_session(session_id="s1", query=" a ")
+
+        assert found.rows == []
+        assert found.scan == "skipped"
+        assert repo.calls == []
+
+    async def test_sql_shape_and_argument_order(self) -> None:
+        repo = _StubSearchRepo(
+            rows=[
+                {
+                    "id": "evt-1",
+                    "seq": 7,
+                    "type": "tool_call",
+                    "occurred_at": datetime(2026, 5, 29, tzinfo=UTC),
+                    "match_pos": 3,
+                    "snippet": '{"cmd":  "bash -lc ls"}',
+                }
+            ]
+        )
+
+        found = await repo.search_in_session(
+            session_id="s1", query="Bash", after_seq=4, limit=25, timeout_ms=1234
+        )
+
+        assert found.scan == "complete"
+        sql, args, timeout_ms = repo.calls[0]
+        assert "FROM telemetry_events" in sql
+        assert "WHERE session_id = %s AND seq > %s" in sql
+        assert "payload::text ILIKE %s ESCAPE '\\'" in sql
+        assert "ORDER BY seq ASC LIMIT %s" in sql
+        assert sql.count("%s") == 6
+        # Lowered needle twice (position + substring offset), then the
+        # keyset + pattern + limit.
+        assert args == ("bash", "bash", "s1", 4, "%Bash%", 25)
+        assert timeout_ms == 1234
+
+    async def test_snippet_is_collapsed_and_offset_indexes_into_it(self) -> None:
+        repo = _StubSearchRepo(
+            rows=[
+                {
+                    "id": "evt-1",
+                    "seq": 7,
+                    "type": "tool_call",
+                    "occurred_at": None,
+                    "match_pos": 10,
+                    "snippet": '{"cmd":\n\n  "bash -lc ls"}',
+                }
+            ]
+        )
+
+        found = await repo.search_in_session(session_id="s1", query="bash")
+
+        row = found.rows[0]
+        assert row["snippet"] == '{"cmd": "bash -lc ls"}'
+        assert row["snippet_offset"] == row["snippet"].index("bash")
+        assert row["seq"] == 7
+        assert "match_pos" not in row
+
+    async def test_clipped_window_is_marked_with_ellipses(self) -> None:
+        # match_pos past the 120-char lead ⇒ left edge moved; a
+        # full-width window ⇒ more text after it.
+        raw = "x" * 200 + "bash" + "y" * 116
+        repo = _StubSearchRepo(
+            rows=[
+                {
+                    "id": "evt-1",
+                    "seq": 1,
+                    "type": "tool_call",
+                    "occurred_at": None,
+                    "match_pos": 500,
+                    "snippet": raw,
+                }
+            ]
+        )
+
+        found = await repo.search_in_session(session_id="s1", query="bash")
+
+        snippet = found.rows[0]["snippet"]
+        assert snippet.startswith("…")
+        assert snippet.endswith("…")
+        assert found.rows[0]["snippet_offset"] == snippet.index("bash")
+
+    async def test_canceled_scan_returns_timed_out_instead_of_raising(self) -> None:
+        repo = _StubSearchRepo(raises=_QueryCanceledError("canceling statement"))
+
+        found = await repo.search_in_session(session_id="s1", query="bash")
+
+        assert found.rows == []
+        assert found.scan == "timed_out"
+
+    async def test_non_cancel_error_still_propagates(self) -> None:
+        repo = _StubSearchRepo(raises=RuntimeError("boom"))
+
+        with pytest.raises(RuntimeError, match="boom"):
+            await repo.search_in_session(session_id="s1", query="bash")
+
+
+# ---------------------------------------------------------------------------
+# Rewind lineage — SQL shape, row cap and timeout contract (no DB)
+# ---------------------------------------------------------------------------
+
+
+class TestListLineageSqlShape:
+    """``list_lineage_for_session`` is a scan wearing a point-read's clothes.
+
+    ``payload`` is TOASTed JSONB, so ``payload->>'uuid'`` detoasts and
+    decompresses every row in the session; the narrow projection list
+    does not make the read narrow. The route calls it on every page of
+    the reader, so an unbounded, untimed version could pin a pool
+    connection long after the client gave up. These pin the bounds.
+    """
+
+    async def test_projects_the_columns_the_classifier_reads(self) -> None:
+        repo = _StubSearchRepo(rows=[{"seq": 0, "uuid": "u0"}])
+
+        await repo.list_lineage_for_session(session_id="s1")
+
+        sql, args, timeout_ms = repo.calls[0]
+        assert "payload->>'uuid' AS uuid" in sql
+        assert "payload->>'parentUuid' AS parent_uuid" in sql
+        # Rules (e3)/(e4): without these the classifier cannot tell a
+        # rewind from a hook line or a subagent sidechain.
+        assert "payload->>'isSidechain' AS is_sidechain" in sql
+        assert "SELECT seq, type, " in sql
+        assert "WHERE session_id = %s ORDER BY seq ASC LIMIT %s" in sql
+        assert args == ("s1", LINEAGE_MAX_ROWS + 1)
+        assert timeout_ms == LINEAGE_TIMEOUT_MS
+
+    async def test_runs_under_a_statement_timeout(self) -> None:
+        # Regression: this used to go through ``_execute``, which sets no
+        # statement_timeout, so a slow scan could not be aborted at all.
+        repo = _StubSearchRepo(rows=[])
+
+        await repo.list_lineage_for_session(session_id="s1", timeout_ms=999)
+
+        assert repo.calls[0][2] == 999
+
+    async def test_canceled_scan_degrades_to_no_lineage(self) -> None:
+        # Empty lineage ⇒ ``classify_branches`` says "unavailable" ⇒ the
+        # reader shows every event as active. Failing toward "all real
+        # work" is the whole point.
+        repo = _StubSearchRepo(raises=_QueryCanceledError("canceling statement"))
+
+        assert await repo.list_lineage_for_session(session_id="s1") == []
+
+    async def test_non_cancel_error_still_propagates(self) -> None:
+        repo = _StubSearchRepo(raises=RuntimeError("boom"))
+
+        with pytest.raises(RuntimeError, match="boom"):
+            await repo.list_lineage_for_session(session_id="s1")
+
+    async def test_over_cap_returns_nothing_rather_than_a_partial_lineage(self) -> None:
+        # Over-fetch by one detects truncation. A lineage cut mid-session
+        # would read the cut as a pile of abandoned branches, so a
+        # partial answer is worse than no answer.
+        repo = _StubSearchRepo(rows=[{"seq": i, "uuid": f"u{i}"} for i in range(4)])
+
+        assert await repo.list_lineage_for_session(session_id="s1", limit=3) == []
+        assert len(await repo.list_lineage_for_session(session_id="s1", limit=4)) == 4
