@@ -21,6 +21,7 @@ import { useMemo } from "react";
 
 import {
   selectFromBatch,
+  useCanReadOrg,
   useTelemetryAggBatch,
   type AggResponse,
   type BatchAggQuery,
@@ -39,11 +40,24 @@ import {
   pivotAggToChart,
 } from "../charts/chart-shared";
 import { LineChart } from "../charts/line";
+import { TruncationNotice } from "../charts/truncation-notice";
 import { bucketParam, windowToParams, type PresetProps } from "./preset-shared";
 
 export function TeamProductivityPreset({ state }: PresetProps) {
   const window = windowToParams(state.window);
   const groupBy = dimensionToGroupBy(state.dimension);
+  // Whether "team" is a word this caller has earned. Without the
+  // admin role the backend scopes every row to them, so the copy
+  // below says "you" and the sub-queries ask for `self` rather than
+  // an org read the server would 403.
+  const canReadOrg = useCanReadOrg();
+  // A named user filter is always forwarded verbatim. `scope=user` is
+  // free when the id is the caller's own and a 403 otherwise — which
+  // the per-slot error UI renders legibly. Dropping the filter here
+  // instead would show the caller their OWN rows under someone
+  // else's filter chip, which is the relabelling we are removing.
+  const filterUser = state.filters.user;
+  const rowScope = filterUser ? "user" : canReadOrg ? "org" : "self";
 
   // NEURA-655: three sequential SWR hooks → one batched POST. The
   // ordering here is the contract, `selectFromBatch(batch.data, 0)`
@@ -57,7 +71,8 @@ export function TeamProductivityPreset({ state }: PresetProps) {
           bucket: bucketParam(state),
           from: window.from,
           to: window.to,
-          user_id: state.filters.user,
+          scope: rowScope,
+          user_id: filterUser,
           repo_name: state.filters.repo,
           group_by: groupBy,
         },
@@ -68,7 +83,8 @@ export function TeamProductivityPreset({ state }: PresetProps) {
           bucket: bucketParam(state),
           from: window.from,
           to: window.to,
-          user_id: state.filters.user,
+          scope: rowScope,
+          user_id: filterUser,
           repo_name: state.filters.repo,
           group_by: "none",
         },
@@ -76,13 +92,14 @@ export function TeamProductivityPreset({ state }: PresetProps) {
       {
         primitive: "parallelism",
         params: {
-          user_id: state.filters.user,
+          scope: rowScope,
+          user_id: filterUser,
           from: window.from,
           to: window.to,
         },
       },
     ],
-    [state, window, groupBy],
+    [state, window, groupBy, rowScope, filterUser],
   );
 
   const batch = useTelemetryAggBatch(batchQueries);
@@ -181,10 +198,14 @@ export function TeamProductivityPreset({ state }: PresetProps) {
 
   return (
     <div className="space-y-8">
+      <TruncationNotice
+        truncated={sessionsData?.truncated || tokensData?.truncated}
+      />
       <section>
         <header className="mb-2 flex items-baseline justify-between gap-2">
           <h3 className="text-sm font-medium [text-wrap:balance]">
             Active sessions per {state.bucket}
+            {canReadOrg ? "" : " (you)"}
           </h3>
           <span
             className="text-xs text-muted-foreground"
@@ -199,7 +220,9 @@ export function TeamProductivityPreset({ state }: PresetProps) {
       <section>
         <header className="mb-3">
           <h3 className="text-sm font-medium [text-wrap:balance]">
-            Peak concurrent sessions per user-day
+            {canReadOrg
+              ? "Peak concurrent sessions per user-day"
+              : "Your peak concurrent sessions per day"}
           </h3>
           <p
             className="mt-1 text-xs text-muted-foreground [text-wrap:pretty]"
@@ -259,7 +282,9 @@ export function TeamProductivityPreset({ state }: PresetProps) {
             Token consumption
           </h3>
           <p className="mt-1 text-xs text-muted-foreground [text-wrap:pretty]">
-            Input / output / cache split across the team
+            {canReadOrg
+              ? "Input / output / cache split across the team"
+              : "Input / output / cache split for your sessions"}
           </p>
         </header>
         {batch.isLoading && !tokensData ? (

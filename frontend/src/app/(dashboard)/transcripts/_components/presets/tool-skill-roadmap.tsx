@@ -18,6 +18,7 @@ import { ArrowUpRight, Sparkles } from "lucide-react";
 
 import {
   selectFromBatch,
+  useCanReadOrg,
   useTelemetryAggBatch,
   type AggResponse,
   type BatchAggQuery,
@@ -37,6 +38,7 @@ import {
   type ChartSeries,
 } from "../charts/chart-shared";
 import { StackedBarChart } from "../charts/stacked-bar";
+import { TruncationNotice } from "../charts/truncation-notice";
 import { bucketParam, windowToParams, type PresetProps } from "./preset-shared";
 
 const STAR_THRESHOLD_PCT = 30;
@@ -49,7 +51,24 @@ interface GrowthRow {
   color: string;
 }
 
-function computeGrowth(series: ChartSeries[]): GrowthRow[] {
+/**
+ * Rank series by volume and annotate each with a half-over-half growth
+ * percentage. Exported for unit tests — it carries the whole analytical
+ * claim of this preset ("worth investing more in"), so its edges are
+ * pinned rather than inferred from the rendered list.
+ *
+ * Invariants the tests hold to:
+ * - Rows come back sorted by `total` DESC, *not* by growth.
+ * - Fewer than two buckets means no comparison is possible:
+ *   `growthPct` is `null` and `total` is the plain sum.
+ * - The split is `mid = floor(n / 2)`, so an odd-length series puts the
+ *   extra bucket in the *newer* half.
+ * - A series that starts from zero reports exactly `100` (a "new
+ *   entrant" sentinel), never `Infinity`; zero-to-zero reports `0`.
+ * - `color` is resolved from the pre-sort index, so an explicit
+ *   `s.color` survives the reordering.
+ */
+export function computeGrowth(series: ChartSeries[]): GrowthRow[] {
   return series
     .map((s, idx) => {
       // Split values into halves: older half vs newer half. Growth
@@ -89,6 +108,14 @@ function computeGrowth(series: ChartSeries[]): GrowthRow[] {
 export function ToolSkillRoadmapPreset({ state, onDrilldown }: PresetProps) {
   const window = windowToParams(state.window);
   const groupBy = dimensionToGroupBy(state.dimension);
+  // "Which tools should *we* build more of" is an org question, and
+  // only an admin's rows can answer it. `user_id` is no longer read in
+  // isolation — under the default `scope=self` a foreign id is a 403 —
+  // so the scope is stated explicitly here, exactly as in
+  // team-productivity, and the copy below drops to "your" without it.
+  const canReadOrg = useCanReadOrg();
+  const filterUser = state.filters.user;
+  const scope = filterUser ? "user" : canReadOrg ? "org" : "self";
 
   // NEURA-655: batched fan-out. Slot 0 = tools, slot 1 = skills.
   const batchQueries = useMemo<BatchAggQuery[]>(
@@ -99,7 +126,8 @@ export function ToolSkillRoadmapPreset({ state, onDrilldown }: PresetProps) {
           bucket: bucketParam(state),
           from: window.from,
           to: window.to,
-          user_id: state.filters.user,
+          scope,
+          user_id: filterUser,
           repo_name: state.filters.repo,
           group_by: groupBy,
         },
@@ -110,14 +138,15 @@ export function ToolSkillRoadmapPreset({ state, onDrilldown }: PresetProps) {
           bucket: bucketParam(state),
           from: window.from,
           to: window.to,
-          user_id: state.filters.user,
+          scope,
+          user_id: filterUser,
           repo_name: state.filters.repo,
           group_by: "skill",
           limit: 200,
         },
       },
     ],
-    [state, window, groupBy],
+    [state, window, groupBy, scope, filterUser],
   );
   const batch = useTelemetryAggBatch(batchQueries);
 
@@ -176,10 +205,12 @@ export function ToolSkillRoadmapPreset({ state, onDrilldown }: PresetProps) {
 
   return (
     <div className="space-y-6">
+      <TruncationNotice truncated={toolsData?.truncated || skillsData?.truncated} />
       <div>
         <header className="mb-2 flex items-baseline justify-between gap-2">
           <h3 className="text-sm font-medium [text-wrap:balance]">
             Tool calls per {state.bucket}, by canonical tool
+            {canReadOrg || filterUser ? "" : " (you)"}
           </h3>
           <span
             className="text-xs text-muted-foreground"

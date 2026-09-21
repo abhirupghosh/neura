@@ -13,6 +13,17 @@
  * Without a user filter the chart shows one series per user; once
  * the user picks a row (or the URL carries `?user_id=...`) we
  * collapse to a single series + overlay.
+ *
+ * ## Scope honesty
+ *
+ * Every org-wide claim on this screen — the P50 ghost, the "org %"
+ * tool-mix column, the P50-relative suggestions — is only true if the
+ * backend actually returned rows for more than one user. It does that
+ * only for an org-admin asking with `scope=org`. `useCanReadOrg()`
+ * answers that question from the server-side capability probe, and
+ * when it says no we drop those comparisons entirely rather than
+ * render them against a population of one (which silently produced a
+ * flat-zero ghost and an "everything is exactly at P50" list).
  */
 
 import { useMemo } from "react";
@@ -20,6 +31,7 @@ import { Lightbulb } from "lucide-react";
 
 import {
   selectFromBatch,
+  useCanReadOrg,
   useTelemetryAggBatch,
   type AggResponse,
   type BatchAggQuery,
@@ -30,7 +42,6 @@ import {
   type ToolsMetrics,
   type ToolsRow,
 } from "@/lib/api/telemetry-agg";
-import { dimensionToGroupBy } from "@/lib/composer";
 
 import { ChartEmptyState } from "../charts/chart-empty-state";
 import {
@@ -40,14 +51,28 @@ import {
   type ChartSeries,
 } from "../charts/chart-shared";
 import { LineChart } from "../charts/line";
+import { TruncationNotice } from "../charts/truncation-notice";
 import { bucketParam, windowToParams, type PresetProps } from "./preset-shared";
 
 /**
  * Compute a P50 ghost series across all rows *excluding* the focused
  * user (so the ghost is a meaningful baseline, not a leaky echo of
  * the live series).
+ *
+ * Exported for unit tests. Invariants they hold to:
+ * - `values.length === xLabels.length` always, whatever bucket set
+ *   `rows` carries — the ChartSeries contract the caller relies on.
+ * - A bucket with no samples reads `0`, which is why a single-user
+ *   population excluding itself draws a flat-zero line. That is the
+ *   bug `canReadOrg` gating above exists to prevent; this function
+ *   deliberately does not try to detect it.
+ * - Median is the middle sample for an odd count, the mean of the two
+ *   middle samples for an even one.
+ * - Samples are keyed `(bucket, user_id)`; a repeated pair overwrites
+ *   rather than sums, and a row with no `user_id` collapses into a
+ *   single `"_anon"` sample.
  */
-function computeP50Ghost(
+export function computeP50Ghost(
   rows: SessionsRow[],
   excludeUserId: string | undefined,
   xLabels: string[],
@@ -86,31 +111,35 @@ function computeP50Ghost(
 
 export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
   const window = windowToParams(state.window);
-  const groupBy = dimensionToGroupBy(state.dimension);
   const focusUser = state.filters.user;
+  const canReadOrg = useCanReadOrg();
 
-  // NEURA-655: three sequential SWR hooks → one batched POST.
+  // NEURA-655: sequential SWR hooks → one batched POST.
   //
-  // Slot 0, sessions (un-filtered by user) so the org-P50 ghost has
-  //   a proper population. The focused-user filter is applied
-  //   client-side at chart-pivot time, exactly as before.
-  // Slot 1, tools filtered to the focused user.
-  // Slot 2, tools un-filtered (org-wide) for the mix-comparison.
+  // Slot 0, sessions. `scope=org` for an admin so the P50 ghost has a
+  //   real population; `scope=self` otherwise (the server would 403
+  //   an org read, and one user's rows are not a median).
+  // Slot 1, tools for the user under the microscope.
+  // Slot 2, tools org-wide for the mix comparison — ADMIN ONLY, and
+  //   therefore conditionally present. `orgToolsIndex` below keeps
+  //   the slot mapping honest when it is omitted.
   //
   // Note: we don't pass `user_id` into slot 0 even when focusUser is
   // set, that's intentional. The P50 ghost is meaningless without
-  // every user's per-bucket sample.
-  const batchQueries = useMemo<BatchAggQuery[]>(
-    () => [
+  // every user's per-bucket sample, and `scope=org` rejects a
+  // `user_id` predicate outright.
+  const batchQueries = useMemo<BatchAggQuery[]>(() => {
+    const queries: BatchAggQuery[] = [
       {
         primitive: "sessions",
         params: {
           bucket: bucketParam(state),
           from: window.from,
           to: window.to,
+          scope: canReadOrg ? "org" : "self",
           repo_name: state.filters.repo,
           // Per-engineer coaching is intrinsically grouped by user, // the P50 ghost is meaningless without per-user breakdown.
-          group_by: groupBy === "user" ? "user" : "user",
+          group_by: "user",
         },
       },
       {
@@ -119,25 +148,41 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
           bucket: bucketParam(state),
           from: window.from,
           to: window.to,
-          user_id: focusUser,
+          // The filter is forwarded verbatim whenever it is set, the
+          // way team-productivity does it. A non-admin never reaches
+          // here with somebody else's id — the page drops a foreign
+          // `?user_id=` before any preset sees it and says so — so
+          // `scope=user` is always a request the server can grant, and
+          // if that ever stops being true we want its 403, not this
+          // section quietly answering with the caller's own tools
+          // under another engineer's heading.
+          ...(focusUser
+            ? { user_id: focusUser, scope: "user" as const }
+            : { scope: "self" as const }),
           repo_name: state.filters.repo,
           group_by: "tool",
         },
       },
-      {
+    ];
+    if (canReadOrg) {
+      queries.push({
         primitive: "tools",
         params: {
           bucket: bucketParam(state),
           from: window.from,
           to: window.to,
+          scope: "org",
           repo_name: state.filters.repo,
           group_by: "tool",
         },
-      },
-    ],
-    [state, window, groupBy, focusUser],
-  );
+      });
+    }
+    return queries;
+  }, [state, window, focusUser, canReadOrg]);
   const batch = useTelemetryAggBatch(batchQueries);
+
+  // Slot 2 only exists for an admin; -1 disables the lookup entirely.
+  const orgToolsIndex = canReadOrg ? 2 : -1;
 
   const sessionsData = selectFromBatch<AggResponse<SessionsDimensions, SessionsMetrics>>(
     batch.data,
@@ -147,10 +192,13 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
     batch.data,
     1,
   );
-  const orgToolsData = selectFromBatch<AggResponse<ToolsDimensions, ToolsMetrics>>(
-    batch.data,
-    2,
-  );
+  const orgToolsData =
+    orgToolsIndex >= 0
+      ? selectFromBatch<AggResponse<ToolsDimensions, ToolsMetrics>>(
+          batch.data,
+          orgToolsIndex,
+        )
+      : null;
   const sessionsError = batch.data?.responses[0]?.error ?? null;
 
   const chart = useMemo((): ChartDatum => {
@@ -196,16 +244,24 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
         .slice(0, 3);
     }
 
-    // Always show ghost P50 baseline.
-    const ghost = computeP50Ghost(rows, focusUser, xLabels);
-    series.unshift(ghost);
+    // The P50 baseline is only a baseline when the response spans
+    // more than the caller. Without org scope we don't compute it at
+    // all — a median over a population of one (minus the focused
+    // user: zero) is the flat-zero line this preset used to draw.
+    if (canReadOrg) {
+      series.unshift(computeP50Ghost(rows, focusUser, xLabels));
+    }
 
     return { xLabels, series };
-  }, [sessionsData, focusUser]);
+  }, [sessionsData, focusUser, canReadOrg]);
 
   const toolMix = useMemo(() => {
     const myRows = toolsData?.rows as ToolsRow[] | undefined;
-    const orgRows = orgToolsData?.rows as ToolsRow[] | undefined;
+    // No org slot for a non-admin — the comparison column is dropped
+    // below, so an empty org population is the correct input here.
+    const orgRows = canReadOrg
+      ? (orgToolsData?.rows as ToolsRow[] | undefined)
+      : [];
     if (!myRows || !orgRows) return [];
 
     function totalByTool(rs: ToolsRow[]) {
@@ -234,7 +290,7 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
     return rows
       .toSorted((a, b) => b.mine - a.mine)
       .slice(0, 6);
-  }, [toolsData, orgToolsData]);
+  }, [toolsData, orgToolsData, canReadOrg]);
 
   if (batch.isLoading && !batch.data) return <ChartEmptyState variant="loading" />;
   if (batch.error)
@@ -258,13 +314,33 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
 
   return (
     <div className="space-y-8">
+      {canReadOrg ? null : (
+        // Stated plainly rather than implied: without the admin role
+        // every number below is the caller's own.
+        <p className="text-xs text-muted-foreground [text-wrap:pretty]">
+          Showing your sessions. Org comparison requires an admin role.
+        </p>
+      )}
+      <TruncationNotice truncated={sessionsData?.truncated} />
       <section>
         <header className="mb-2 flex items-baseline justify-between gap-2">
           <h3 className="text-sm font-medium [text-wrap:balance]">
-            {focusUser ? `${focusUser.slice(0, 8)}…` : "Top users"}, sessions per {state.bucket}{" "}
-            <span className="text-xs font-normal text-muted-foreground">
-              (org P50 dashed)
-            </span>
+            {/* "Top users" over a self-scoped response is a population
+                of one wearing a plural. */}
+            {focusUser
+              ? `${focusUser.slice(0, 8)}…`
+              : canReadOrg
+                ? "Top users"
+                : "You"}
+            , sessions per {state.bucket}
+            {canReadOrg ? (
+              <>
+                {" "}
+                <span className="text-xs font-normal text-muted-foreground">
+                  (org P50 dashed)
+                </span>
+              </>
+            ) : null}
           </h3>
           {focusUser ? (
             <button
@@ -276,7 +352,7 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
                 })
               }
             >
-              ← back to team view
+              {canReadOrg ? "← back to team view" : "← clear user filter"}
             </button>
           ) : null}
         </header>
@@ -294,9 +370,13 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
 
       <section>
         <header className="mb-3">
-          <h3 className="text-sm font-medium [text-wrap:balance]">Tool mix</h3>
+          <h3 className="text-sm font-medium [text-wrap:balance]">
+            {canReadOrg ? "Tool mix" : "Your tool mix"}
+          </h3>
           <p className="mt-1 text-xs text-muted-foreground [text-wrap:pretty]">
-            Top tools by share of calls, your distribution next to the org average.
+            {canReadOrg
+              ? "Top tools by share of calls, your distribution next to the org average."
+              : "Top tools by share of your calls."}
           </p>
         </header>
         {toolMix.length === 0 ? (
@@ -309,7 +389,11 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
               return (
                 <li
                   key={row.name}
-                  className="grid grid-cols-[1fr_auto_auto_auto] items-center gap-3 px-3 py-2 text-sm"
+                  className={
+                    canReadOrg
+                      ? "grid grid-cols-[1fr_auto_auto_auto] items-center gap-3 px-3 py-2 text-sm"
+                      : "grid grid-cols-[1fr_auto] items-center gap-3 px-3 py-2 text-sm"
+                  }
                 >
                   <span className="truncate font-medium text-foreground/90">
                     {row.name}
@@ -320,31 +404,35 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
                   >
                     you {(row.mine * 100).toFixed(0)}%
                   </span>
-                  <span
-                    className="text-muted-foreground"
-                    style={{ fontVariantNumeric: "tabular-nums" }}
-                  >
-                    org {(row.org * 100).toFixed(0)}%
-                  </span>
-                  <span
-                    className={
-                      direction === "more"
-                        ? "text-surface-success-foreground"
-                        : direction === "less"
-                          ? "text-surface-warning-foreground"
-                          : "text-muted-foreground"
-                    }
-                    style={{ fontVariantNumeric: "tabular-nums" }}
-                  >
-                    {direction === "flat"
-                      ? "→"
-                      : direction === "more"
-                        ? "+"
-                        : ""}
-                    {direction === "flat"
-                      ? ""
-                      : `${(diff * 100).toFixed(0)}pp`}
-                  </span>
+                  {canReadOrg ? (
+                    <>
+                      <span
+                        className="text-muted-foreground"
+                        style={{ fontVariantNumeric: "tabular-nums" }}
+                      >
+                        org {(row.org * 100).toFixed(0)}%
+                      </span>
+                      <span
+                        className={
+                          direction === "more"
+                            ? "text-surface-success-foreground"
+                            : direction === "less"
+                              ? "text-surface-warning-foreground"
+                              : "text-muted-foreground"
+                        }
+                        style={{ fontVariantNumeric: "tabular-nums" }}
+                      >
+                        {direction === "flat"
+                          ? "→"
+                          : direction === "more"
+                            ? "+"
+                            : ""}
+                        {direction === "flat"
+                          ? ""
+                          : `${(diff * 100).toFixed(0)}pp`}
+                      </span>
+                    </>
+                  ) : null}
                 </li>
               );
             })}
@@ -352,7 +440,11 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
         )}
       </section>
 
-      {focusUser ? (
+      {/* Every bullet below is phrased relative to the org P50. With
+          no org population the list degenerates to "…is at P50" for
+          every tool — the exact false claim this preset is being
+          cured of — so it is dropped rather than softened. */}
+      {focusUser && canReadOrg ? (
         <section className="rounded-2xl border bg-muted/30 p-4">
           <header className="mb-2 flex items-center gap-2">
             <Lightbulb aria-hidden className="size-4 text-surface-warning-foreground" />
