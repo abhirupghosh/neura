@@ -557,6 +557,13 @@ class TestSessionListAndPaginate:
         summary_row = (await sessions.list_for_user(user_id=user_id, view="summary"))[0]
 
         assert {"device_id", "base_commit", "created_at"}.issubset(full_row)
+        # The point of the summary view is that it is *narrower* than the
+        # full row, not that it is frozen: the sessions list has since
+        # grown a fork indicator (``kind`` / ``parent_external_id``), a
+        # display ``nick`` and a ``first_prompt_preview``, all of which
+        # the list UI renders per row. Keep the assertion exact so a new
+        # column has to be added here deliberately, and keep asserting
+        # that the heavy full-row-only columns stay out.
         assert set(summary_row) == {
             "id",
             "tool",
@@ -567,7 +574,12 @@ class TestSessionListAndPaginate:
             "repo_owner",
             "repo_name",
             "branch",
+            "kind",
+            "nick",
+            "parent_external_id",
+            "first_prompt_preview",
         }
+        assert not {"device_id", "base_commit", "created_at"} & set(summary_row)
         assert summary_row["external_session_id"] == "summary-list"
 
     async def test_list_paginates_via_keyset_cursor(
