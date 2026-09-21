@@ -67,6 +67,7 @@ from neura.server.api_auth import (
     rate_limit_dependency,
     read_rate_limit_dependency,
 )
+from neura.server.authz import require_admin
 from neura.server.schemas.telemetry_agg import (
     AggBucketRow,
     AggResponse,
@@ -831,10 +832,13 @@ def _user_id(request: Request) -> str:
 
 
 def _require_admin(request: Request) -> None:
-    user = getattr(request.state, "user", None)
-    role = user.get("role") if isinstance(user, dict) else getattr(user, "role", None)
-    if role != "admin":
-        raise HTTPException(403, "admin role required")
+    """Thin delegate to :func:`neura.server.authz.require_admin`.
+
+    The role it reads is the stored ``users.role``, never the unsigned
+    ``X-User-Role`` header (see that module's docstring). The only caller
+    runs :func:`_user_id` first, so the 401 branch is already covered.
+    """
+    require_admin(request)
 
 
 async def _is_org_admin(request: Request) -> bool:

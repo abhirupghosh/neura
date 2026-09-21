@@ -15,6 +15,7 @@ from neura.admin.purge import (
 )
 from neura.db.repositories.admin_purge_repo import AdminPurgeRepository
 from neura.db.tenant_context import DEFAULT_TENANT_ID
+from neura.server.authz import require_admin
 
 admin_purge_router = APIRouter(prefix="/admin/purge", tags=["admin-purge"])
 
@@ -141,17 +142,12 @@ async def execute_purge(
 
 
 def _require_admin(request: Request) -> None:
-    user = getattr(request.state, "user", None)
-    if not user:
-        raise HTTPException(401, "Not authenticated")
-    role = getattr(user, "role", None) or (user.get("role") if isinstance(user, dict) else None)
-    if role != "admin":
-        raise HTTPException(403, "Admin access required")
-    is_active = getattr(user, "is_active", None)
-    if is_active is None and isinstance(user, dict):
-        is_active = user.get("is_active", True)
-    if is_active is False:
-        raise HTTPException(403, "Admin account is inactive")
+    """Thin delegate to :func:`neura.server.authz.require_admin`.
+
+    The role it reads is the stored ``users.role``, never the unsigned
+    ``X-User-Role`` header (see that module's docstring).
+    """
+    require_admin(request, inactive_detail="Admin account is inactive")
 
 
 def _get_current_user_id(request: Request) -> str:

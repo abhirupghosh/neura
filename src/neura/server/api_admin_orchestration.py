@@ -13,6 +13,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from neura.db.tenant_context import DEFAULT_TENANT_ID
+from neura.server.authz import is_admin, require_admin
 
 admin_orchestration_router = APIRouter(tags=["admin-orchestration"])
 
@@ -956,8 +957,7 @@ async def get_proxy_onboarding_state(
     """Read onboarding wizard state scoped to the authenticated caller."""
     user = _require_authenticated_user(request)
     requester_id = _user_value(user, "id")
-    requester_role = _user_value(user, "role")
-    if requester_id != user_id and requester_role != "admin":
+    if requester_id != user_id and not is_admin(user):
         raise HTTPException(status_code=403, detail="Cannot read another user's onboarding state")
     result = await _call_ctx_service(
         request,
@@ -1017,11 +1017,12 @@ async def seed_test_data(
 
 
 def _require_admin(request: Request) -> Any:
-    user = _require_authenticated_user(request)
-    role = _user_value(user, "role")
-    if role != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required")
-    return user
+    """Thin delegate to :func:`neura.server.authz.require_admin`.
+
+    The role it reads is the stored ``users.role``, never the unsigned
+    ``X-User-Role`` header (see that module's docstring).
+    """
+    return require_admin(request)
 
 
 def _require_authenticated_user(request: Request) -> Any:
