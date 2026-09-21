@@ -595,6 +595,60 @@ describe("cross-session search — complete / skipped scans", () => {
   });
 });
 
+describe("cross-session search — in-flight and failed states", () => {
+  /**
+   * The twin of the sessions-list assertion in `recent-sessions.test.tsx`.
+   * This panel has its own `ErrorState`, and it carried the same `break-all`
+   * that split an upstream message mid-word; a fix applied to one copy and
+   * not the other is the failure mode worth a test.
+   */
+  it("wraps a failed search message at word boundaries and keeps it recoverable", async () => {
+    const message =
+      "statement timeout exceeded while scanning telemetry_event bodies";
+    mockMessageSearchResult = {
+      data: undefined,
+      error: { status: 500, message } as TelemetryApiError,
+      isLoading: false,
+      mutate: searchMutate,
+    };
+    await mount(<TranscriptsPage />);
+    await typeMessageSearch("inspect");
+
+    expect(container.textContent).toContain("Search failed");
+    const errorMessage = Array.from(container.querySelectorAll("p")).find(
+      (p) => p.textContent === message,
+    );
+    expect(errorMessage).toBeTruthy();
+    expect(errorMessage?.className).toContain("line-clamp-1");
+    expect(errorMessage?.className).toContain("break-words");
+    expect(errorMessage?.className).not.toContain("break-all");
+    // Clamping only costs information if the remainder goes nowhere.
+    expect(errorMessage?.getAttribute("title")).toBe(message);
+  });
+
+  /**
+   * jsdom has no layout, so this cannot measure the 86px the skeleton is
+   * built to match. What it can pin is the silhouette that arithmetic rests
+   * on: three lines, because `MessageSearchHitRow` is a three-line row. The
+   * two-line `SessionRow` skeleton was copied in here once already.
+   */
+  it("stands in for a three-line hit row while the scan is in flight", async () => {
+    mockMessageSearchResult = {
+      data: undefined,
+      error: undefined,
+      isLoading: true,
+      mutate: searchMutate,
+    };
+    await mount(<TranscriptsPage />);
+    await typeMessageSearch("inspect");
+
+    // Six stubs, five bars each: badge + badge + meta, snippet, timestamp.
+    // Exact, not a threshold: the two-line copy scored 18 and would have
+    // passed any `> 0` this assertion could have been written with.
+    expect(container.querySelectorAll(".animate-pulse")).toHaveLength(30);
+  });
+});
+
 describe("repo grid — error retry", () => {
   it("offers a Retry that refetches the repo list", async () => {
     mockReposResult = {

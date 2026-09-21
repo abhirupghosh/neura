@@ -544,8 +544,21 @@ function ListSkeleton() {
     <div className="space-y-2">
       {Array.from({ length: 6 }).map((_, i) => (
         <div key={i} className="rounded-lg border p-3">
-          <div className="mb-2 h-4 w-32 animate-pulse rounded bg-muted" />
-          <div className="h-3 w-64 animate-pulse rounded bg-muted" />
+          {/* This list is `MessageSearchHitRow`, not `SessionRow` — a *three*
+              line row: two badges + hostname + repo, then the snippet, then
+              the timestamp. `sessions-list.tsx`'s two-line skeleton is the
+              wrong silhouette here, so the geometry is re-derived against the
+              row above rather than copied: 12 + 20 (badge line) + 4 (`mb-1`)
+              + 20 (`text-sm` snippet) + 4 (`mt-1`) + 14 (`text-[10px]`) + 12
+              = 86px, a loaded hit exactly. Getting this wrong is what made
+              the list jump when the fetch landed. */}
+          <div className="mb-1 flex items-center gap-2">
+            <div className="h-5 w-14 animate-pulse rounded-full bg-muted" />
+            <div className="h-5 w-16 animate-pulse rounded-full bg-muted" />
+            <div className="h-5 w-32 animate-pulse rounded bg-muted" />
+          </div>
+          <div className="h-5 w-full max-w-lg animate-pulse rounded bg-muted" />
+          <div className="mt-1 h-3.5 w-20 animate-pulse rounded bg-muted" />
         </div>
       ))}
     </div>
@@ -561,7 +574,13 @@ function ErrorState({ message }: { message: string }) {
     <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
       <Activity className="size-8 text-destructive" />
       <p className="text-sm font-medium">Search failed</p>
-      <p className="max-w-sm text-xs text-muted-foreground break-all">
+      {/* One line, wrapped at word boundaries — `break-all` used to split the
+          message mid-word. The clamp hides the remainder, so `title` keeps it
+          reachable. */}
+      <p
+        className="line-clamp-1 max-w-sm break-words text-xs text-muted-foreground"
+        title={message}
+      >
         {message}
       </p>
     </div>
