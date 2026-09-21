@@ -51,6 +51,18 @@ Disjointness alone is **not sufficient**, which is trap 3:
    rewind is *substantive* (more than one node), *conversational* (it
    takes user/assistant turns with it) and *not a sidechain*.
 
+4. **The side-line can be the LAST sibling, not just an earlier one.**
+   Claude flushes ``stop_hook_summary`` hook lines in a deferred chain
+   at the tail of the file, still parented on the mid-session message
+   where the Stop hook ran, and parallel ``tool_use`` blocks leave late
+   ``tool_result`` siblings. So the highest-seq child of a branch point
+   is very often plumbing, and taking it as "the survivor" on position
+   alone inverts the classification: the real conversation becomes the
+   abandoned branch. Rules (e2)/(e3)/(e4) are therefore applied
+   **symmetrically** — the survivor has to clear the same bar as the
+   abandoned candidates (:func:`is_rewind_shaped`), and a branch point
+   with no rewind-shaped child is not a rewind at all.
+
 That asymmetry is deliberate. Showing a little phantom work is a much
 cheaper failure than hiding real work behind "these events were undone
 by a rewind" — and the :data:`MAX_ABANDONED_FRACTION` honesty guard
@@ -60,8 +72,10 @@ tiny fraction of any session.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import structlog
@@ -152,6 +166,29 @@ def _text(value: Any) -> str | None:
     return stripped or None
 
 
+def _moment(value: Any) -> float | None:
+    """``occurred_at`` as a comparable epoch float, or ``None``.
+
+    Returned as a float rather than a ``datetime`` so rule (e5) can
+    never raise on a session that mixes tz-aware and naive rows — the
+    classifier's totality contract outranks the fidelity we would gain
+    from keeping the original objects.
+    """
+    if isinstance(value, datetime):
+        try:
+            return value.timestamp()
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.strip()).timestamp()
+        except (TypeError, ValueError, OverflowError, OSError):
+            return None
+    return None
+
+
 def _flag(value: Any) -> bool:
     """Truthiness of a boolean that may have come back as JSON text.
 
@@ -192,6 +229,7 @@ def classify_branches(rows: Sequence[Mapping[str, Any]]) -> BranchClassification
     parsed: list[tuple[int, str | None, str | None]] = []
     type_by_seq: dict[int, str] = {}
     sidechain_seqs: set[int] = set()
+    time_by_seq: dict[int, float] = {}
     for row in rows:
         if not isinstance(row, Mapping):
             continue
@@ -204,17 +242,44 @@ def classify_branches(rows: Sequence[Mapping[str, Any]]) -> BranchClassification
             type_by_seq[seq] = event_type
         if _flag(row.get("is_sidechain")):
             sidechain_seqs.add(seq)
+        if (moment := _moment(row.get("occurred_at"))) is not None:
+            time_by_seq[seq] = moment
 
     if sum(1 for _seq, uid, _p in parsed if uid) < MIN_LINEAGE_ROWS:
         return _empty("unavailable")
 
-    # (b) uuid → seq, FIRST occurrence wins. A resumed session re-appends
-    # lines it already shipped, so the same uuid can appear twice; the
-    # earliest copy is the one the rest of the file threads off.
-    by_uuid: dict[str, int] = {}
+    # (b) uuid → EVERY seq that carries it, ascending. A resumed session
+    # re-appends lines it already shipped, so the same uuid legitimately
+    # appears more than once — observed on 6 of 87 real local transcripts,
+    # one of them with 1,691 duplicated uuids.
+    #
+    # Resolving such a parent_uuid to the FIRST copy (what this used to do)
+    # re-parents every row threaded off the *re-appended* copy onto the
+    # original thousands of seqs earlier. That manufactures a branch point
+    # that does not exist in the file, and hands it two subtrees that are
+    # disjoint in file order — precisely the precondition rule (e) tests
+    # for. So resolve to the nearest PRECEDING occurrence instead: the copy
+    # the child was actually written after.
+    seqs_by_uuid: dict[str, list[int]] = {}
     for seq, uid, _parent in parsed:
-        if uid is not None and uid not in by_uuid:
-            by_uuid[uid] = seq
+        if uid is not None:
+            seqs_by_uuid.setdefault(uid, []).append(seq)
+    for occurrences in seqs_by_uuid.values():
+        occurrences.sort()
+
+    def _resolve_parent(parent_uuid: str, child_seq: int) -> int | None:
+        """Nearest occurrence of ``parent_uuid`` strictly before ``child_seq``."""
+        occurrences = seqs_by_uuid.get(parent_uuid)
+        if not occurrences:
+            return None
+        index = bisect_left(occurrences, child_seq)
+        if index == 0:
+            # Every copy of this uuid sits at or after the child. A parent
+            # written after its own child is not lineage we can trust, so
+            # the row becomes a root — the same conservative answer an
+            # unresolvable parent_uuid already gets.
+            return None
+        return occurrences[index - 1]
 
     # (c) children keyed by the PARENT'S seq. A parent_uuid we cannot
     # resolve (compaction boundary, an ancestor from before a resume)
@@ -225,7 +290,7 @@ def classify_branches(rows: Sequence[Mapping[str, Any]]) -> BranchClassification
     for seq, _uid, parent_uuid in parsed:
         if parent_uuid is None:
             continue
-        parent_seq = by_uuid.get(parent_uuid)
+        parent_seq = _resolve_parent(parent_uuid, seq)
         if parent_seq is None or parent_seq == seq:
             continue
         children.setdefault(parent_seq, []).append(seq)
@@ -236,7 +301,13 @@ def classify_branches(rows: Sequence[Mapping[str, Any]]) -> BranchClassification
     # not the raw child map: duplicate uuids can make the graph cyclic,
     # and folding a back-edge would double-count a subtree or drag an
     # unrelated ancestor into an "abandoned" set.
-    sub_min, sub_max, sub_size, children = _subtree_stats(all_seqs, children)
+    stats = _subtree_stats(all_seqs, children, type_by_seq, time_by_seq)
+    sub_min, sub_max, sub_size, children = (
+        stats.min_seq,
+        stats.max_seq,
+        stats.size,
+        stats.tree_children,
+    )
 
     # (e) Fork detection. Walk branch points in ascending seq so the
     # OUTERMOST fork wins (f): once a subtree is abandoned we skip every
@@ -252,6 +323,79 @@ def classify_branches(rows: Sequence[Mapping[str, Any]]) -> BranchClassification
     fork_id_by_seq: dict[int, str] = {}
     forks: list[Fork] = []
 
+    members_cache: dict[int, set[int]] = {}
+
+    def members_of(node: int) -> set[int]:
+        cached = members_cache.get(node)
+        if cached is None:
+            cached = _descendants(node, children)
+            members_cache[node] = cached
+        return cached
+
+    def is_rewind_shaped(node: int) -> bool:
+        """Does ``node``'s subtree look like a real conversational branch?
+
+        This is rules (e2) + (e3) + (e4) as one predicate, and it is
+        applied SYMMETRICALLY — to the survivor as well as to the
+        abandoned candidates. That symmetry is the whole point:
+
+        * (e2) a one-node subtree is a side-line, not a branch;
+        * (e4) an ``isSidechain`` subtree is a Task-tool subagent
+          transcript, not the main thread;
+        * (e3) a subtree of nothing but hooks and tool plumbing is a
+          side-line at any size.
+
+        Applying these to the abandoned candidate only (what this used
+        to do) let a single late-appended, non-conversational sibling
+        stand in as "the surviving conversation". Claude Code emits
+        exactly that, routinely: ``stop_hook_summary`` hook lines are
+        flushed in a deferred chain at the tail of the JSONL while still
+        carrying a ``parentUuid`` pointing back at a mid-session message,
+        and parallel ``tool_use`` blocks leave late ``tool_result``
+        siblings on the same assistant node. Measured over 87 real local
+        transcripts, 37 of the 38 forks of >=20 events had a
+        ``hook_event`` or ``tool_result`` "survivor" — i.e. essentially
+        every large fork found was this artifact rather than a rewind,
+        burying 4,915 events of genuine work behind "these events were
+        undone by a rewind". The honesty guard never fired, because each
+        individual case sits well under 50%.
+        """
+        if sub_size[node] < MIN_ABANDONED_SUBTREE:
+            return False
+        if node in sidechain_seqs:
+            return False
+        return not (types_known and not stats.has_conv.get(node, False))
+
+    def temporally_disjoint(abandoned: int, survivor: int) -> bool:
+        """Did ``abandoned`` finish before ``survivor`` started, in wall time?
+
+        Rule (e5), and the sharpest signal in this module. Rule (e)
+        already demands the two subtrees be disjoint in FILE order, but
+        Claude's deferred hook chain satisfies that trivially: the whole
+        chain is flushed to the tail of the JSONL, so it starts at a
+        higher seq than everything it "replaces" while its timestamps
+        run *concurrently* with them — and the conversation resumes off
+        the end of the chain, so the chain's subtree is substantive and
+        conversational and clears (e2)/(e3)/(e4) as well.
+
+        Wall time is what tells them apart. A genuine rewind is
+        sequential by construction: the user watched branch A finish,
+        hit Esc-Esc, and only then did branch B begin. An artifact of
+        write-ordering interleaves. Measured over 87 real local
+        transcripts, 192 of the 200 detected forks had a survivor that
+        *started before the branch it supposedly replaced* — impossible
+        for a rewind, and exactly the set this rule removes.
+
+        Unknown timestamps relax the rule rather than blocking
+        classification, mirroring (e3): a caller projecting the older
+        lineage shape gets the pre-(e5) answer, not silence.
+        """
+        finished = stats.tmax.get(abandoned)
+        started = stats.tmin.get(survivor)
+        if finished is None or started is None:
+            return True
+        return started >= finished
+
     for parent_seq in sorted(children):
         kids = children[parent_seq]
         if len(kids) < 2:
@@ -259,33 +403,51 @@ def classify_branches(rows: Sequence[Mapping[str, Any]]) -> BranchClassification
         if parent_seq in branch_by_seq:
             # Inside an already-abandoned subtree — (f).
             continue
-        last = kids[-1]
-        survivor_start = sub_min[last]
-        for child in kids[:-1]:
+        # The survivor is the rewind-shaped child the session went to
+        # LAST — not simply the last child in file order. Two changes
+        # from position-alone:
+        #
+        # * it has to be rewind-shaped at all, so a hook/tool_result
+        #   side-line can no longer stand in as "the surviving
+        #   conversation" and invert the classification; and
+        # * "last" is measured in wall time (latest subtree start),
+        #   falling back to file order when timestamps are absent. A
+        #   deferred hook chain sorts to the *tail of the file* while
+        #   having begun *early*, so seq order picks it and time order
+        #   does not — and a genuine rewind that happens to share its
+        #   branch point with such a chain is still classified.
+        #
+        # A branch point whose every child is a side-line has no
+        # surviving conversation to rewind *to*: not a rewind, skipped.
+        survivor: int | None = None
+        survivor_key: tuple[float, int] | None = None
+        for candidate in kids:
+            if not is_rewind_shaped(candidate):
+                continue
+            key = (stats.tmin.get(candidate, float("-inf")), candidate)
+            if survivor_key is None or key > survivor_key:
+                survivor, survivor_key = candidate, key
+        if survivor is None:
+            continue
+        survivor_start = sub_min[survivor]
+        for child in kids:
+            if child == survivor:
+                continue
             # (e) Necessary condition: this branch closed out entirely
             # before the surviving branch began. Interleaved parallel
             # tool calls overlap here and are correctly left active.
+            # Siblings *after* the survivor fail this automatically:
+            # ``sub_max[child] >= child > survivor >= survivor_start``.
             if sub_max[child] >= survivor_start:
                 continue
-            # (e2) ...but not sufficient. A one-node sibling is a
-            # side-line (hook, api_error, interruption, a tool_result
-            # parented on the assistant), never a rewind.
-            if sub_size[child] < MIN_ABANDONED_SUBTREE:
+            # (e2)/(e3)/(e4) — not sufficient on their own, and now the
+            # same bar the survivor above had to clear.
+            if not is_rewind_shaped(child):
                 continue
-            # (e4) A Task-tool subagent transcript is threaded as an
-            # ``isSidechain`` subtree that completes BEFORE the
-            # tool_result which resumes the main thread, so it satisfies
-            # (e), (e2) and (e3). It is the single largest block of real
-            # work this classifier could wrongly bury.
-            if child in sidechain_seqs:
+            # (e5) Disjoint in wall time too, not just in file order.
+            if not temporally_disjoint(child, survivor):
                 continue
-            members = _descendants(child, children)
-            # (e3) A rewind takes conversation with it. Pure plumbing
-            # subtrees are side-lines at any size.
-            if types_known and not any(
-                type_by_seq.get(member) in CONVERSATIONAL_TYPES for member in members
-            ):
-                continue
+            members = members_of(child)
             fork_id = f"fork-{child}"
             for member in members:
                 branch_by_seq[member] = "abandoned"
@@ -296,13 +458,13 @@ def classify_branches(rows: Sequence[Mapping[str, Any]]) -> BranchClassification
                     start_seq=sub_min[child],
                     end_seq=sub_max[child],
                     event_count=sub_size[child],
-                    rejoin_seq=last,
+                    rejoin_seq=survivor,
                 )
             )
 
     # No separate "the last line of the file is live work" guard: rule
     # (e) already implies it. ``sub_max[child] < survivor_start =
-    # sub_min[last] <= last <= all_seqs[-1]``, so the final seq can
+    # sub_min[survivor] <= survivor <= all_seqs[-1]``, so the final seq can
     # never land inside an abandoned subtree. The guard that used to sit
     # here was unreachable; ``TestGenuineRewind.test_last_seq_never_
     # abandoned_across_shapes`` pins the invariant instead of the
@@ -327,11 +489,35 @@ def classify_branches(rows: Sequence[Mapping[str, Any]]) -> BranchClassification
     )
 
 
+@dataclass
+class _Stats:
+    """Per-node subtree aggregates plus the spanning forest they came from.
+
+    Every field is keyed by node seq. ``tmin``/``tmax`` are absent for a
+    subtree whose rows carried no usable ``occurred_at``, and ``has_conv``
+    is a subtree-contains-a-conversational-turn flag. Both are folded
+    into the single post-order pass below rather than recomputed per
+    branch point: the old shape re-walked a subtree with
+    ``_descendants`` for every candidate, which is O(nodes x branch
+    points) on a 25k-row session.
+    """
+
+    min_seq: dict[int, int]
+    max_seq: dict[int, int]
+    size: dict[int, int]
+    tmin: dict[int, float]
+    tmax: dict[int, float]
+    has_conv: dict[int, bool]
+    tree_children: dict[int, list[int]]
+
+
 def _subtree_stats(
     all_seqs: list[int],
     children: dict[int, list[int]],
-) -> tuple[dict[int, int], dict[int, int], dict[int, int], dict[int, list[int]]]:
-    """``(min_seq, max_seq, size)`` per node plus the spanning forest.
+    type_by_seq: dict[int, str],
+    time_by_seq: dict[int, float],
+) -> _Stats:
+    """Subtree aggregates per node plus the spanning forest.
 
     Computed ITERATIVELY.
 
@@ -345,6 +531,9 @@ def _subtree_stats(
     sub_min: dict[int, int] = {}
     sub_max: dict[int, int] = {}
     sub_size: dict[int, int] = {}
+    sub_tmin: dict[int, float] = {}
+    sub_tmax: dict[int, float] = {}
+    sub_conv: dict[int, bool] = {}
     visited: set[int] = set()
     # The edges the DFS actually descended. Duplicate uuids can make the
     # graph cyclic, so we aggregate over this spanning forest rather than
@@ -371,15 +560,36 @@ def _subtree_stats(
         for node in reversed(order):
             lo = hi = node
             size = 1
+            conv = type_by_seq.get(node) in CONVERSATIONAL_TYPES
+            own = time_by_seq.get(node)
+            tlo = thi = own
             for child in tree_children.get(node, ()):
                 lo = min(lo, sub_min[child])
                 hi = max(hi, sub_max[child])
                 size += sub_size[child]
+                conv = conv or sub_conv[child]
+                if (child_lo := sub_tmin.get(child)) is not None:
+                    tlo = child_lo if tlo is None else min(tlo, child_lo)
+                if (child_hi := sub_tmax.get(child)) is not None:
+                    thi = child_hi if thi is None else max(thi, child_hi)
             sub_min[node], sub_max[node], sub_size[node] = lo, hi, size
+            sub_conv[node] = conv
+            if tlo is not None:
+                sub_tmin[node] = tlo
+            if thi is not None:
+                sub_tmax[node] = thi
 
     for kids in tree_children.values():
         kids.sort()
-    return sub_min, sub_max, sub_size, tree_children
+    return _Stats(
+        min_seq=sub_min,
+        max_seq=sub_max,
+        size=sub_size,
+        tmin=sub_tmin,
+        tmax=sub_tmax,
+        has_conv=sub_conv,
+        tree_children=tree_children,
+    )
 
 
 def _descendants(root: int, children: dict[int, list[int]]) -> set[int]:

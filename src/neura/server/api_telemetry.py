@@ -112,14 +112,39 @@ MAX_SUMMARY_TEXT_CHARS = 500
 # every time.
 #
 # The classification is a pure function of the session's rows, so
-# caching it is safe. The only staleness window is a rewind that landed
-# within the TTL on a *live* session, which corrects itself on the next
-# page. Cross-user leakage is not a concern: the route's
+# caching it is safe. Cross-user leakage is not a concern: the route's
 # 404-if-not-owned check runs before the cache is consulted, so a cache
 # hit never substitutes for authorization.
+#
+# Staleness: a rewind that lands within the TTL on a *live* session is
+# missed until the entry expires. Note this does NOT fully self-correct
+# on the next page — pages the browser has already accumulated keep the
+# ``branch`` they were stamped with, so a reader who paged across the
+# expiry sees the pre-rewind stamping on the old pages until they
+# reload. That direction of error shows a little phantom work rather
+# than hiding real work, which is the cheap one (see
+# ``neura.telemetry.branching``); re-stamping retained pages is tracked
+# as a follow-up.
 _BRANCH_CACHE_TTL_SECONDS = 30.0
 _BRANCH_CACHE_MAX_ENTRIES = 256
+# ...and a second bound, because entry COUNT is a poor proxy for size
+# here: each entry holds two per-seq dicts whose length is the session's
+# abandoned-event count, up to MAX_ABANDONED_FRACTION * LINEAGE_MAX_ROWS
+# = 12,500 each. 256 entries at that ceiling measured 558 MB resident
+# (tracemalloc), and entries expire only when the same session_id is
+# requested again — so a crawler walking 256 large sessions pins the
+# ceiling indefinitely. Bounding mapped seqs caps the cache at ~35 MB
+# regardless of how the sessions are shaped.
+_BRANCH_CACHE_MAX_MAPPED_SEQS = 200_000
 _branch_cache: OrderedDict[str, tuple[float, BranchClassification]] = OrderedDict()
+
+
+def _branch_cache_mapped_seqs() -> int:
+    """Total per-seq entries held across the cache — its real size axis."""
+    return sum(
+        len(entry[1].branch_by_seq) + len(entry[1].fork_id_by_seq)
+        for entry in _branch_cache.values()
+    )
 
 
 def reset_branch_cache() -> None:
@@ -151,7 +176,13 @@ async def _cached_branch_classification(
     )
     _branch_cache[session_id] = (now + _BRANCH_CACHE_TTL_SECONDS, classification)
     _branch_cache.move_to_end(session_id)
-    while len(_branch_cache) > _BRANCH_CACHE_MAX_ENTRIES:
+    # Sweep anything already expired before evicting live entries — the
+    # lazy per-session expiry above only fires on a repeat request.
+    for stale in [key for key, (expires, _c) in _branch_cache.items() if expires <= now]:
+        del _branch_cache[stale]
+    while len(_branch_cache) > _BRANCH_CACHE_MAX_ENTRIES or (
+        len(_branch_cache) > 1 and _branch_cache_mapped_seqs() > _BRANCH_CACHE_MAX_MAPPED_SEQS
+    ):
         _branch_cache.popitem(last=False)
     return classification
 
@@ -398,7 +429,15 @@ class SessionEventSearchHit(BaseModel):
     type: str
     occurred_at: datetime | None = None
     snippet: str
+    # Where the match sits in ``snippet``, and how long it runs, both in
+    # UTF-16 CODE UNITS — the unit JavaScript's ``String.slice`` indexes
+    # by, so the client can highlight without re-deriving either. ``-1``
+    # means the SQL clip straddled the match; the client renders the
+    # snippet unhighlighted. ``match_length`` is the whitespace-collapsed
+    # needle's length, which is what the snippet was searched for, not
+    # the raw query's.
     snippet_offset: int
+    match_length: int = 0
 
 
 class SessionEventSearchResponse(BaseModel):
@@ -1954,6 +1993,7 @@ async def search_session_events(
                 occurred_at=r.get("occurred_at"),
                 snippet=str(r.get("snippet") or ""),
                 snippet_offset=int(r.get("snippet_offset", -1)),
+                match_length=int(r.get("match_length", 0) or 0),
             )
             for r in page
         ],

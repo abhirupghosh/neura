@@ -28,6 +28,7 @@ import gzip
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -54,6 +55,7 @@ from neura.server.api_telemetry import (
     telemetry_router,
 )
 from neura.server.middleware import GzipRequestMiddleware
+from neura.telemetry.branching import BranchClassification
 
 
 @dataclass
@@ -1753,6 +1755,63 @@ class TestListSessionEvents:
         r = client.get("/api/telemetry/sessions/s2/events?limit=50")
         assert r.json()["branching"] == "unavailable"
         assert events.list_lineage_for_session.await_count == 2
+
+    def test_branch_cache_is_bounded_by_mapped_seqs_not_entry_count(self) -> None:
+        # Each entry holds two per-seq dicts, so entry COUNT is a poor
+        # size proxy: 256 entries at the 12,500-abandoned ceiling
+        # measured 558 MB. Feed the cache oversized classifications
+        # directly and assert the seq bound evicts long before 256.
+        from neura.server import api_telemetry as mod
+
+        mod.reset_branch_cache()
+        try:
+            for index in range(40):
+                mod._branch_cache[f"bulk-{index}"] = (
+                    monotonic() + 999,
+                    BranchClassification(
+                        branch_by_seq={s: "abandoned" for s in range(12_500)},
+                        fork_id_by_seq={s: "fork-0" for s in range(12_500)},
+                        forks=[],
+                        status="computed",
+                    ),
+                )
+            sessions = AsyncMock()
+            sessions.get_for_user.return_value = _session_row(
+                id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
+            )
+            events = self._events_with_lineage(list(range(12)))
+            client = _client(sessions=sessions, events=events)
+            assert client.get("/api/telemetry/sessions/s1/events?limit=50").status_code == 200
+
+            assert len(mod._branch_cache) < 40
+            assert mod._branch_cache_mapped_seqs() <= mod._BRANCH_CACHE_MAX_MAPPED_SEQS
+        finally:
+            mod.reset_branch_cache()
+
+    def test_expired_entries_are_swept_on_insert(self) -> None:
+        # Lazy per-session expiry only fires when the SAME session is
+        # requested again, so a burst of one-shot sessions would hold
+        # every classification until 256 newer ones displaced them.
+        from neura.server import api_telemetry as mod
+
+        mod.reset_branch_cache()
+        try:
+            mod._branch_cache["stale"] = (
+                monotonic() - 1,
+                BranchClassification(status="computed"),
+            )
+            sessions = AsyncMock()
+            sessions.get_for_user.return_value = _session_row(
+                id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
+            )
+            events = self._events_with_lineage(list(range(12)))
+            client = _client(sessions=sessions, events=events)
+            client.get("/api/telemetry/sessions/s1/events?limit=50")
+
+            assert "stale" not in mod._branch_cache
+            assert "s1" in mod._branch_cache
+        finally:
+            mod.reset_branch_cache()
 
     def test_claude_session_without_uuids_is_unavailable(self) -> None:
         sessions = AsyncMock()

@@ -193,18 +193,42 @@ _SESSION_SNIPPET_LEAD = 120
 _SESSION_SNIPPET_WIDTH = 320
 
 
-def _session_snippet(raw: str, query: str, *, match_pos: int) -> tuple[str, int]:
+def _utf16_len(text: str) -> int:
+    """Length of ``text`` in UTF-16 code units.
+
+    The offset contract with the reader is defined in UTF-16 code units,
+    NOT Python code points, because the only consumer is JavaScript
+    ``String.prototype.slice`` — and JS strings are indexed in UTF-16.
+    The two agree for the BMP and diverge by one unit per astral
+    character (emoji, which Claude transcripts carry routinely). A
+    Python code-point offset of 14 into ``"🎉🎉🎉🎉🎉 result: foobar"``
+    lands the client's slice five units early, mid-word.
+    """
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _session_snippet(raw: str, query: str, *, match_pos: int) -> tuple[str, int, int]:
     """Collapse a SQL-clipped payload window and locate the needle in it.
 
-    Unlike :func:`message_snippet` this does not re-search the full
-    text — Postgres already clipped around the first match, so all we
-    do is normalise whitespace, mark the clip with ellipses, and report
-    where the needle landed in the string we return. ``-1`` means the
-    clip lost the match (it straddled the window edge).
+    Returns ``(snippet, offset, match_length)``. Unlike
+    :func:`message_snippet` this does not re-search the full text —
+    Postgres already clipped around the first match, so all we do is
+    normalise whitespace, mark the clip with ellipses, and report where
+    the needle landed. ``offset`` is ``-1`` when the clip lost the match
+    (it straddled the window edge).
+
+    Both ``offset`` and ``match_length`` are in UTF-16 code units (see
+    :func:`_utf16_len`), and ``match_length`` measures the WHITESPACE-
+    COLLAPSED needle rather than the raw query: the snippet is collapsed
+    before the search, so a query of ``"foo  bar"`` matches the 7-char
+    run ``"foo bar"``. Returning the raw query's length would make the
+    client's highlight over-run the match by one character per collapsed
+    whitespace run.
     """
     collapsed = " ".join(raw.split())
+    needle = " ".join(query.split())
     if not collapsed:
-        return "", -1
+        return "", -1, _utf16_len(needle)
     # ``substring(... from greatest(1, match_pos - LEAD) ...)``: the
     # left edge moved only when ``match_pos - LEAD`` exceeded 1. A
     # full-width window most likely has more text after it.
@@ -213,8 +237,14 @@ def _session_snippet(raw: str, query: str, *, match_pos: int) -> tuple[str, int]
         snippet = "…" + snippet
     if len(raw) >= _SESSION_SNIPPET_WIDTH:
         snippet = snippet + "…"
-    needle = " ".join(query.split())
-    return snippet, snippet.lower().find(needle.lower())
+    # Case-insensitive search via ``re`` rather than ``snippet.lower()``:
+    # ``str.lower`` is not length-preserving for every character (U+0130
+    # lowercases to two code points), which would shift the offset it is
+    # supposed to be reporting.
+    found = re.search(re.escape(needle), snippet, re.IGNORECASE) if needle else None
+    if found is None:
+        return snippet, -1, _utf16_len(needle)
+    return snippet, _utf16_len(snippet[: found.start()]), _utf16_len(needle)
 
 
 _TOOL_CLASS_NAMES: dict[str, tuple[str, ...]] = {
@@ -2375,10 +2405,17 @@ class TelemetryEventRepository(BaseRepository):
     ) -> list[dict]:
         """Return the lineage columns for a whole session, seq ASC.
 
-        Rows are ``{seq, uuid, parent_uuid, type, is_sidechain}`` and
-        feed :func:`neura.telemetry.branching.classify_branches`, which
-        needs the *entire* lineage (not just the page being rendered) to
-        tell a rewind from an interleaved parallel tool call.
+        Rows are ``{seq, type, occurred_at, uuid, parent_uuid,
+        is_sidechain}`` and feed
+        :func:`neura.telemetry.branching.classify_branches`, which needs
+        the *entire* lineage (not just the page being rendered) to tell
+        a rewind from an interleaved parallel tool call.
+
+        ``occurred_at`` is a plain indexed column, not a payload
+        projection, so it costs nothing next to the JSONB detoast below
+        — and it carries rule (e5), the only signal that separates a
+        real rewind from Claude's deferred ``stop_hook_summary`` chain
+        (which is disjoint in file order but concurrent in wall time).
 
         **This is not a cheap query.** ``payload`` is TOASTed JSONB, so
         ``payload->>'uuid'`` detoasts and decompresses the whole payload
@@ -2403,7 +2440,7 @@ class TelemetryEventRepository(BaseRepository):
         """
         try:
             rows = await self._execute_timed(
-                "SELECT seq, type, "
+                "SELECT seq, type, occurred_at, "
                 "payload->>'uuid' AS uuid, "
                 "payload->>'parentUuid' AS parent_uuid, "
                 "payload->>'isSidechain' AS is_sidechain "
@@ -2655,7 +2692,7 @@ class TelemetryEventRepository(BaseRepository):
         for raw in raw_rows:
             row = dict(raw)
             match_pos = int(row.pop("match_pos", 0) or 0)
-            snippet, offset = _session_snippet(
+            snippet, offset, match_length = _session_snippet(
                 str(row.pop("snippet", "") or ""),
                 needle,
                 match_pos=match_pos,
@@ -2664,5 +2701,6 @@ class TelemetryEventRepository(BaseRepository):
             row["seq"] = int(row["seq"])
             row["snippet"] = snippet
             row["snippet_offset"] = offset
+            row["match_length"] = match_length
             out.append(row)
         return SessionSearchResult(rows=out, scan="complete")

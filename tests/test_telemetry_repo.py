@@ -1244,6 +1244,79 @@ class TestSearchInSessionSqlShape:
         assert snippet.endswith("…")
         assert found.rows[0]["snippet_offset"] == snippet.index("bash")
 
+    async def test_offset_is_in_utf16_code_units_not_code_points(self) -> None:
+        # The sole consumer is JavaScript ``String.slice``, which indexes
+        # UTF-16. Each astral character before the match costs one extra
+        # code unit, so a Python code-point offset lands the highlight
+        # short — here five units short, mid-word.
+        repo = _StubSearchRepo(
+            rows=[
+                {
+                    "id": "evt-1",
+                    "seq": 3,
+                    "type": "assistant_message",
+                    "occurred_at": None,
+                    "match_pos": 1,
+                    "snippet": "🎉🎉🎉🎉🎉 result: foobar tail",
+                }
+            ]
+        )
+
+        found = await repo.search_in_session(session_id="s1", query="foobar")
+
+        row = found.rows[0]
+        snippet = row["snippet"]
+        # What JS would do with the reported offset/length.
+        units = snippet.encode("utf-16-le")
+        start = row["snippet_offset"] * 2
+        end = start + row["match_length"] * 2
+        assert units[start:end].decode("utf-16-le") == "foobar"
+        # ...and it is NOT the code-point index, which is what broke.
+        assert row["snippet_offset"] != snippet.index("foobar")
+
+    async def test_match_length_measures_the_collapsed_needle(self) -> None:
+        # The snippet is whitespace-collapsed before the search, so a
+        # query with a run of whitespace matches a SHORTER run than the
+        # raw query. Reporting the raw length over-runs the highlight.
+        repo = _StubSearchRepo(
+            rows=[
+                {
+                    "id": "evt-1",
+                    "seq": 4,
+                    "type": "assistant_message",
+                    "occurred_at": None,
+                    "match_pos": 1,
+                    "snippet": "foo bar baz",
+                }
+            ]
+        )
+
+        found = await repo.search_in_session(session_id="s1", query="foo  bar")
+
+        row = found.rows[0]
+        assert row["match_length"] == len("foo bar")
+        start = row["snippet_offset"]
+        assert row["snippet"][start : start + row["match_length"]] == "foo bar"
+
+    async def test_lost_match_reports_negative_offset_with_a_length(self) -> None:
+        repo = _StubSearchRepo(
+            rows=[
+                {
+                    "id": "evt-1",
+                    "seq": 5,
+                    "type": "assistant_message",
+                    "occurred_at": None,
+                    "match_pos": 1,
+                    "snippet": "nothing relevant here",
+                }
+            ]
+        )
+
+        found = await repo.search_in_session(session_id="s1", query="bash")
+
+        assert found.rows[0]["snippet_offset"] == -1
+        assert found.rows[0]["match_length"] == 4
+
     async def test_canceled_scan_returns_timed_out_instead_of_raising(self) -> None:
         repo = _StubSearchRepo(raises=_QueryCanceledError("canceling statement"))
 

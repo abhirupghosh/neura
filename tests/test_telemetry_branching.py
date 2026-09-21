@@ -16,6 +16,7 @@ subtree walk is iterative.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from neura.telemetry.branching import Fork, classify_branches
@@ -28,16 +29,27 @@ def _row(
     event_type: str | None = None,
     *,
     sidechain: Any = None,
+    at: Any = None,
 ) -> dict[str, Any]:
     row: dict[str, Any] = {"seq": seq, "uuid": uuid, "parent_uuid": parent}
-    # ``type`` / ``is_sidechain`` are optional on the wire, so the rows
-    # that do not care about rules (e3)/(e4) leave them off entirely —
-    # that is also the shape an older caller would send.
+    # ``type`` / ``is_sidechain`` / ``occurred_at`` are optional on the
+    # wire, so the rows that do not care about rules (e3)/(e4)/(e5)
+    # leave them off entirely — that is also the shape an older caller
+    # would send.
     if event_type is not None:
         row["type"] = event_type
     if sidechain is not None:
         row["is_sidechain"] = sidechain
+    if at is not None:
+        row["occurred_at"] = _at(at)
     return row
+
+
+def _at(minute: Any) -> Any:
+    """Minute offset → a tz-aware ``datetime``, the shape asyncpg returns."""
+    if not isinstance(minute, (int, float)):
+        return minute
+    return datetime(2026, 9, 21, 12, 0, tzinfo=UTC) + timedelta(minutes=minute)
 
 
 def _chain(n: int, *, start_seq: int = 0, prefix: str = "u", root_parent: str | None = None):
@@ -190,6 +202,250 @@ class TestSideLinesAreNotRewinds:
         assert [f.fork_id for f in classify_branches(rows("false")).forks] == ["fork-3"]
 
 
+class TestSurvivorIsVettedToo:
+    """The *surviving* sibling has to look like a rewind target as well.
+
+    Picking it by position alone — ``kids[-1]`` — let any late-appended
+    sibling stand in as "the conversation that replaced this branch",
+    which inverts the classification and buries real work behind "these
+    events were undone by a rewind". Measured over 87 real local Claude
+    transcripts, that was 37 of the 38 forks of >=20 events and 4,915
+    events hidden; the 50% honesty guard never fired, because each
+    individual case sits far under it.
+    """
+
+    def test_late_hook_chain_does_not_bury_the_conversation(self) -> None:
+        # A completed conversational subtree off ``u2`` (seqs 3..102),
+        # then a deferred hook chain parented on the SAME node and
+        # flushed to the tail of the file (seqs 103..110).
+        rows = [
+            _row(0, "u0", None, "user_message"),
+            _row(1, "u1", "u0", "assistant_message"),
+            _row(2, "u2", "u1", "user_message"),
+        ]
+        for seq in range(3, 103):
+            rows.append(
+                _row(
+                    seq,
+                    f"c{seq}",
+                    "u2" if seq == 3 else f"c{seq - 1}",
+                    "tool_call" if seq % 2 else "assistant_message",
+                )
+            )
+        for seq in range(103, 111):
+            rows.append(_row(seq, f"h{seq}", "u2" if seq == 103 else f"h{seq - 1}", "hook_event"))
+        # A second root, as a post-compaction segment, so the run is not
+        # rescued by the honesty guard.
+        for seq in range(111, 261):
+            rows.append(
+                _row(seq, f"p{seq}", None if seq == 111 else f"p{seq - 1}", "assistant_message")
+            )
+
+        result = classify_branches(rows)
+        assert result.status == "computed"
+        assert result.forks == []
+        assert result.branch_by_seq == {}
+
+    def test_late_tool_result_sibling_does_not_bury_the_conversation(self) -> None:
+        # Parallel tool_use blocks leave late ``tool_result`` siblings on
+        # the same assistant node. Two of them chain, so (e2) alone does
+        # not clear the pair.
+        rows = [
+            _row(0, "u0", None, "user_message"),
+            _row(1, "a0", "u0", "assistant_message"),
+        ]
+        for seq in range(2, 22):
+            rows.append(
+                _row(
+                    seq,
+                    f"c{seq}",
+                    "a0" if seq == 2 else f"c{seq - 1}",
+                    "user_message" if seq % 5 == 0 else "tool_call",
+                )
+            )
+        rows += [
+            _row(22, "t0", "a0", "tool_result"),
+            _row(23, "t1", "t0", "tool_result"),
+        ]
+        # A second root keeps the run under the 50% honesty guard, so the
+        # assertion below pins the survivor rule rather than the guard —
+        # without it this test passes even on the broken classifier.
+        for seq in range(24, 64):
+            rows.append(
+                _row(seq, f"p{seq}", None if seq == 24 else f"p{seq - 1}", "assistant_message")
+            )
+        result = classify_branches(rows)
+        assert result.status == "computed"
+        assert result.forks == []
+
+    def test_branch_point_with_no_rewind_shaped_child_is_skipped(self) -> None:
+        # Every child is plumbing: there is no surviving conversation to
+        # have rewound *to*, so this is not a branch point at all.
+        rows = [
+            _row(0, "u0", None, "user_message"),
+            _row(1, "a0", "u0", "assistant_message"),
+            _row(2, "h0", "a0", "hook_event"),
+            _row(3, "h1", "h0", "hook_event"),
+            _row(4, "k0", "a0", "hook_event"),
+            _row(5, "k1", "k0", "hook_event"),
+        ]
+        assert classify_branches(rows).forks == []
+
+
+class TestTemporalDisjointness:
+    """Rule (e5): a rewind is sequential in wall time, not just in file order.
+
+    Claude flushes ``stop_hook_summary`` lines in a deferred chain at the
+    tail of the JSONL, still parented on the mid-session message where
+    the Stop hook ran — and the next real user turn threads off the end
+    of that chain. So the chain's subtree is disjoint in file order from
+    the conversation it shares a parent with, AND substantive, AND
+    conversational: it clears (e)/(e2)/(e3)/(e4). What gives it away is
+    that the two subtrees run *concurrently* in wall time, which a real
+    rewind never does.
+    """
+
+    def _deferred_hook_shape(self, *, timestamps: bool) -> list[dict[str, Any]]:
+        def at(minute: int) -> Any:
+            return minute if timestamps else None
+
+        # Branch point: seq 3, a user_message at t+3.
+        rows = [
+            _row(0, "u0", None, "user_message", at=at(0)),
+            _row(1, "a0", "u0", "assistant_message", at=at(1)),
+            _row(2, "u1", "a0", "user_message", at=at(2)),
+            _row(3, "a1", "u1", "assistant_message", at=at(3)),
+        ]
+        # The live conversation: seqs 4..40, running t+6 onwards.
+        for seq in range(4, 41):
+            rows.append(
+                _row(
+                    seq,
+                    f"c{seq}",
+                    "a1" if seq == 4 else f"c{seq - 1}",
+                    "assistant_message" if seq % 3 else "tool_call",
+                    at=at(6 + seq),
+                )
+            )
+        # The deferred hook chain: seqs 41..48, parented back on seq 3,
+        # its FIRST stamp older than the conversation's first stamp and
+        # the rest interleaving with it.
+        for index, seq in enumerate(range(41, 49)):
+            rows.append(
+                _row(
+                    seq,
+                    f"h{seq}",
+                    "a1" if seq == 41 else f"h{seq - 1}",
+                    "hook_event",
+                    at=at(3 if index == 0 else 10 + index * 5),
+                )
+            )
+        # ...and the next real user turn threads off the end of it, which
+        # is what makes the hook subtree "conversational".
+        rows.append(_row(49, "u2", "h48", "user_message", at=at(60)))
+        for seq in range(50, 81):
+            rows.append(
+                _row(
+                    seq,
+                    f"d{seq}",
+                    "u2" if seq == 50 else f"d{seq - 1}",
+                    "assistant_message",
+                    at=at(60 + seq),
+                )
+            )
+        return rows
+
+    def test_concurrent_subtrees_are_not_a_rewind(self) -> None:
+        result = classify_branches(self._deferred_hook_shape(timestamps=True))
+        assert result.status == "computed"
+        assert result.forks == []
+        assert result.branch_by_seq == {}
+
+    def test_survivor_is_chosen_by_wall_clock_not_file_position(self) -> None:
+        # The hook chain is last in FILE order but started first. The
+        # conversation must win the survivor slot, which then makes the
+        # hook chain fail rule (e) as a candidate.
+        rows = self._deferred_hook_shape(timestamps=True)
+        result = classify_branches(rows)
+        assert [f.fork_id for f in result.forks] == []
+
+    def test_genuine_rewind_with_timestamps_is_still_caught(self) -> None:
+        # Same shape as ``TestGenuineRewind``, with honest timestamps:
+        # branch A runs t+10..t+45 and branch B only begins at t+50.
+        rows = [
+            _row(0, "u0", None, "user_message", at=0),
+            _row(1, "a0", "u0", "assistant_message", at=1),
+            _row(2, "u1", "a0", "user_message", at=2),
+        ]
+        for index, seq in enumerate(range(3, 23)):
+            rows.append(
+                _row(
+                    seq,
+                    f"a{seq}",
+                    "u1" if seq == 3 else f"a{seq - 1}",
+                    "user_message" if index == 0 else "assistant_message",
+                    at=10 + index,
+                )
+            )
+        for index, seq in enumerate(range(23, 73)):
+            rows.append(
+                _row(
+                    seq,
+                    f"b{seq}",
+                    "u1" if seq == 23 else f"b{seq - 1}",
+                    "user_message" if index == 0 else "assistant_message",
+                    at=50 + index,
+                )
+            )
+        result = classify_branches(rows)
+        assert [f.fork_id for f in result.forks] == ["fork-3"]
+        assert set(result.branch_by_seq) == set(range(3, 23))
+        assert result.forks[0].rejoin_seq == 23
+
+    def test_unparseable_timestamps_relax_the_rule(self) -> None:
+        # Garbage in ``occurred_at`` must not crash or silently suppress
+        # every fork — (e5) simply stops discriminating.
+        rows = [
+            _row(0, "u0", None, "user_message", at="not-a-timestamp"),
+            _row(1, "a0", "u0", "assistant_message", at="not-a-timestamp"),
+            _row(2, "u1", "a0", "user_message", at="not-a-timestamp"),
+        ]
+        for index, seq in enumerate(range(3, 13)):
+            rows.append(
+                _row(
+                    seq,
+                    f"a{seq}",
+                    "u1" if seq == 3 else f"a{seq - 1}",
+                    "user_message" if index == 0 else "assistant_message",
+                    at="not-a-timestamp",
+                )
+            )
+        for index, seq in enumerate(range(13, 43)):
+            rows.append(
+                _row(
+                    seq,
+                    f"b{seq}",
+                    "u1" if seq == 13 else f"b{seq - 1}",
+                    "user_message" if index == 0 else "assistant_message",
+                    at="not-a-timestamp",
+                )
+            )
+        result = classify_branches(rows)
+        assert result.status == "computed"
+        assert [f.fork_id for f in result.forks] == ["fork-3"]
+
+    def test_naive_and_aware_timestamps_do_not_raise(self) -> None:
+        # Totality contract: a session that mixes tz-aware and naive
+        # stamps must classify, not raise.
+        rows = [
+            _row(0, "u0", None, "user_message", at=datetime(2026, 9, 21, 12, 0, tzinfo=UTC)),
+            _row(1, "a0", "u0", "assistant_message", at=datetime(2026, 9, 21, 12, 1)),
+            _row(2, "u1", "a0", "user_message", at="2026-09-21T12:02:00+00:00"),
+            _row(3, "a1", "u1", "assistant_message", at=1_790_000_000),
+        ]
+        assert classify_branches(rows).status == "computed"
+
+
 class TestGenuineRewind:
     def _rewind_rows(self) -> list[dict[str, Any]]:
         # Shared parent at seq 4. Abandoned branch A owns seqs 5-40
@@ -313,7 +569,7 @@ class TestForest:
 
 
 class TestMalformedLineage:
-    def test_duplicate_uuid_first_occurrence_wins(self) -> None:
+    def test_duplicate_uuid_resolves_to_nearest_preceding_copy(self) -> None:
         rows = [
             _row(0, "root", None),
             _row(1, "dup", "root"),
@@ -321,9 +577,53 @@ class TestMalformedLineage:
             _row(3, "leaf", "dup"),
         ]
         result = classify_branches(rows)
-        # ``dup`` resolves to seq 1, so seq 3 hangs off seq 1, not seq 2.
+        # ``dup`` resolves to seq 2 — the copy seq 3 was written after —
+        # not to seq 1. Resolving to the FIRST copy re-parents the row
+        # onto an ancestor it never threaded off, which manufactures a
+        # branch point with two file-order-disjoint subtrees: exactly the
+        # precondition rule (e) tests for.
         assert result.status == "computed"
         assert 3 not in result.branch_by_seq
+
+    def test_reappended_block_does_not_manufacture_a_branch_point(self) -> None:
+        # A resumed session re-appends lines it already shipped. Seen on
+        # 6 of 87 real local transcripts; one carried 1,691 duplicated
+        # uuids and buried 1,512 events behind the false branch point
+        # this produces.
+        rows = [
+            _row(0, "u0", None, "user_message"),
+            # ``dup`` is the uuid that gets re-appended further down.
+            _row(1, "dup", "u0", "assistant_message"),
+        ]
+        # Block P: seqs 2..21, threaded off the FIRST copy of ``dup``.
+        for index, seq in enumerate(range(2, 22)):
+            rows.append(
+                _row(
+                    seq,
+                    f"p{seq}",
+                    "dup" if seq == 2 else f"p{seq - 1}",
+                    "user_message" if index == 0 else "assistant_message",
+                )
+            )
+        # The resume re-appends ``dup``...
+        rows.append(_row(22, "dup", "p21", "assistant_message"))
+        # ...and block Q threads off THAT copy, not the seq-1 one.
+        for index, seq in enumerate(range(23, 53)):
+            rows.append(
+                _row(
+                    seq,
+                    f"q{seq}",
+                    "dup" if seq == 23 else f"q{seq - 1}",
+                    "user_message" if index == 0 else "assistant_message",
+                )
+            )
+        result = classify_branches(rows)
+        # Resolving ``dup`` to the first copy would put P and Q under one
+        # parent (seq 1) with subtrees disjoint in file order — a branch
+        # point that does not exist in the file — and bury all of P.
+        assert result.status == "computed"
+        assert result.forks == []
+        assert result.branch_by_seq == {}
 
     def test_cycle_terminates_and_stays_active(self) -> None:
         rows = [
