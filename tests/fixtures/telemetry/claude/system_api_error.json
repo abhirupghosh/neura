@@ -1,0 +1,11 @@
+{
+  "event_type": "system_message",
+  "provider": "claude",
+  "payload": {
+    "type": "system",
+    "uuid": "00000000-0000-0000-0000-0000000000c5",
+    "parentUuid": "4760be90-3eb2-4f49-8264-0e1e5082e208",
+    "subtype": "api_error",
+    "content": "API Error: 529 overloaded_error"
+  }
+}

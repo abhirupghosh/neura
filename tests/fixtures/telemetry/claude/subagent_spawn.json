@@ -1,0 +1,10 @@
+{
+  "event_type": "subagent_spawn",
+  "provider": "claude",
+  "payload": {
+    "uuid": "00000000-0000-0000-0000-0000000000c8",
+    "parentUuid": "4760be90-3eb2-4f49-8264-0e1e5082e208",
+    "isSidechain": true,
+    "subagent_type": "backend-testing"
+  }
+}

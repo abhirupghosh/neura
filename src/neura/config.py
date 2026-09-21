@@ -393,6 +393,15 @@ class Settings(BaseSettings):
     APP_PUBLIC_BASE_URL: str = ""  # e.g. https://neura.abhirupghosh.com
     DOCUMENTS_MAX_BYTES: int = 5 * 1024 * 1024  # 5 MB — docs are text, not media
 
+    # Telemetry ingest bounds (Project 031, Phase 1C). A real daemon batch is
+    # ≤500 events of JSONL-sized payloads, so every default here sits well
+    # above production traffic — the caps exist to stop a malformed or hostile
+    # client from OOMing the API process, not to shape normal ingest.
+    # Limits, status codes and the truncate-vs-reject rule: docs/telemetry-analytics.md §7.2.
+    TELEMETRY_MAX_REQUEST_BYTES: int = 32 * 1024 * 1024  # wire bytes, pre-inflate
+    TELEMETRY_MAX_DECOMPRESSED_BYTES: int = 64 * 1024 * 1024  # post-gunzip ceiling
+    TELEMETRY_MAX_EVENT_PAYLOAD_BYTES: int = 1 * 1024 * 1024  # per event: truncated, not rejected
+
     @property
     def s3_enabled(self) -> bool:
         return bool(self.S3_ENDPOINT_URL and self.S3_ACCESS_KEY and self.S3_SECRET_KEY)

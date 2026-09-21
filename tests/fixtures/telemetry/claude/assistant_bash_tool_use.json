@@ -1,0 +1,30 @@
+{
+  "event_type": "assistant_message",
+  "provider": "claude",
+  "payload": {
+    "type": "assistant",
+    "uuid": "00000000-0000-0000-0000-0000000000c1",
+    "parentUuid": "4760be90-3eb2-4f49-8264-0e1e5082e208",
+    "isSidechain": false,
+    "gitBranch": "feature/example",
+    "cwd": "/work/example-repo",
+    "message": {
+      "model": "claude-opus-4-7",
+      "usage": {
+        "input_tokens": 512,
+        "output_tokens": 64,
+        "cache_read_input_tokens": 8192,
+        "cache_creation_input_tokens": 1024
+      },
+      "content": [
+        {"type": "text", "text": "Running the test suite."},
+        {
+          "type": "tool_use",
+          "id": "toolu_00000000000000000001",
+          "name": "Bash",
+          "input": {"command": "uv run pytest tests/ -q", "description": "run tests"}
+        }
+      ]
+    }
+  }
+}

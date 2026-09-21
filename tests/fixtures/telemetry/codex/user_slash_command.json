@@ -1,0 +1,13 @@
+{
+  "event_type": "user_message",
+  "provider": "codex",
+  "payload": {
+    "type": "event_msg",
+    "timestamp": "2026-05-30T12:00:02Z",
+    "userType": "external",
+    "payload": {
+      "type": "user_message",
+      "message": "/review the diff on this branch"
+    }
+  }
+}

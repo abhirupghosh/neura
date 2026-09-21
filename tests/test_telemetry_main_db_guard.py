@@ -1,0 +1,155 @@
+"""Guard the duplicate main-DB copies of the telemetry ingestion tables.
+
+Migration ``053_telemetry_ingestion`` created ``telemetry_devices`` /
+``telemetry_sessions`` / ``telemetry_events`` on the **main** app DB
+(``DATABASE_URL``), and ``054`` widened the event-type CHECK there. The
+NEURA-646 cutover then moved ingestion to the Timescale instance: every
+telemetry repository is constructed against ``build_telemetry_pool()`` in
+:mod:`neura.bootstrap`, so writes and the ingest/read routes only ever
+touch ``TELEMETRY_DATABASE_URL``.
+
+That leaves two hazards, and this module guards both:
+
+1. **Reintroduction.** A new module could start issuing SQL against the
+   main-DB copies — silently reading tables that no longer receive writes.
+   ``test_only_allowlisted_modules_mention_the_telemetry_tables`` pins the
+   exact set of files allowed to name those tables.
+2. **Rebinding.** ``bootstrap.py`` could be edited to construct a telemetry
+   repository against the main ``db_pool``, sending ingestion back to the
+   wrong database. ``test_bootstrap_binds_every_telemetry_repo_to_the_telemetry_pool``
+   asserts the pool identifier at each construction site.
+
+Both tests are pure source-text checks: no DB, no network, no imports of
+the modules under inspection. That is deliberate — they run in CI, which
+sets no telemetry DSN, they have zero import side effects, and they fail
+loudly on the exact regressions described above.
+
+NOTE (verified 2026-09-21, this is why nothing is dropped yet): the
+main-DB copies are **not** dead. ``DatabaseViewRepository`` is bound to
+the main ``db_pool`` (``bootstrap.py``) and its execution-row and evidence
+SQL still selects ``FROM telemetry_sessions`` / ``telemetry_events``,
+reachable over HTTP via ``/api/database-views``. Those reads hit the
+stale main-DB copies. See ``docs/telemetry-analytics.md`` §8 — the drop is
+blocked until that repository is repointed at the telemetry pool.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BACKEND_ROOT = REPO_ROOT / "src/neura"
+
+# Match the ingestion table names but not the Timescale fact tables, whose
+# names embed a different stem (``telemetry_fact_events`` etc.).
+TABLE_RE = re.compile(r"(?:^|[^a-z_])telemetry_(?:events|sessions|devices)\b")
+
+# Every file permitted to name the ingestion tables, with the reason each
+# one is legitimate. Derived by grepping the tree, then classifying each hit.
+ALLOWLISTED_MODULES: frozenset[str] = frozenset(
+    {
+        # --- Telemetry repositories: bound to the telemetry pool in bootstrap.
+        "src/neura/db/repositories/telemetry_repo.py",
+        "src/neura/db/repositories/telemetry_agg_repo.py",
+        "src/neura/db/repositories/telemetry_parallelism_repo.py",
+        # --- Row-mirror dataclasses: docstrings describing the row shape.
+        "src/neura/db/models/telemetry.py",
+        # --- Telemetry Alembic tree (alembic_telemetry.ini): owns the tables
+        #     on the Timescale instance. Whole directory is legitimate.
+        "src/neura/db/migrations_telemetry/__init__.py",
+        "src/neura/db/migrations_telemetry/versions/001_initial.py",
+        "src/neura/db/migrations_telemetry/versions/002_fact_events.py",
+        "src/neura/db/migrations_telemetry/versions/003_tool_taxonomy.py",
+        "src/neura/db/migrations_telemetry/versions/004_fact_sessions.py",
+        "src/neura/db/migrations_telemetry/versions/006_parallelism_transitions.py",
+        "src/neura/db/migrations_telemetry/versions/007_widen_event_types.py",
+        "src/neura/db/migrations_telemetry/versions/008_chat_network.py",
+        "src/neura/db/migrations_telemetry/versions/009_file_access_and_repo_source.py",
+        "src/neura/db/migrations_telemetry/versions/011_knowledge_touch_and_session_repos.py",
+        "src/neura/db/migrations_telemetry/versions/014_scope_event_idempotency.py",
+        # --- Main-tree migrations that created/widened the duplicate copies.
+        #     Historical; retirement plan in docs/telemetry-analytics.md §8.
+        "src/neura/db/migrations/versions/053_telemetry_ingestion.py",
+        "src/neura/db/migrations/versions/054_widen_telemetry_event_types.py",
+        # --- Telemetry pool factory: docstring only.
+        "src/neura/db/telemetry_pool.py",
+        # --- Derivation + rollup layer: SQL runs on a telemetry-pool
+        #     connection handed in by the caller (queue/jobs/telemetry_rollups.py
+        #     resolves the pool via get_telemetry_pool()).
+        "src/neura/telemetry/__init__.py",
+        "src/neura/telemetry/branching.py",
+        "src/neura/telemetry/parallelism.py",
+        "src/neura/telemetry/repo_derivation.py",
+        "src/neura/telemetry/transitions.py",
+        "src/neura/telemetry/derivation/__init__.py",
+        "src/neura/telemetry/derivation/event.py",
+        "src/neura/queue/jobs/telemetry_rollups.py",
+        # --- Ingest/read API: one docstring reference in a query-param
+        #     description; all data access goes through the telemetry repos.
+        "src/neura/server/api_telemetry.py",
+        # --- Field catalog: provenance labels ("telemetry_sessions.tool") shown
+        #     in the UI as the source of a column. Metadata strings, not SQL.
+        "src/neura/database_views/field_catalog.py",
+        # --- KNOWN DEFECT, intentionally allowlisted so this suite stays green
+        #     while the bug is tracked rather than hidden. DatabaseViewRepository
+        #     is constructed against the main ``db_pool`` but its execution-row
+        #     and evidence SQL reads FROM telemetry_sessions / telemetry_events,
+        #     i.e. the stale main-DB copies. Repointing it at the telemetry pool
+        #     is a precondition for the drop; see docs/telemetry-analytics.md §8.
+        "src/neura/db/repositories/database_views.py",
+    }
+)
+
+_REINTRODUCTION_HINT = (
+    "A NEW file here means a main-DB telemetry access path may have been "
+    "reintroduced. Bind it to the telemetry pool (see neura.db.telemetry_pool."
+    "build_telemetry_pool) or, if the reference is genuinely inert (a docstring, "
+    "a provenance label), add it to ALLOWLISTED_MODULES with a comment saying "
+    "why. A file that DISAPPEARED from the allowlist is good news -- delete its "
+    "entry. Background: docs/telemetry-analytics.md section 8."
+)
+
+# The telemetry repositories and the local name of the pool each must be
+# constructed with. ``db_pool`` is the main app pool used elsewhere in the
+# same bootstrap function -- passing it here is the regression we guard.
+TELEMETRY_REPOSITORIES: tuple[str, ...] = (
+    "TelemetryDeviceRepository",
+    "TelemetrySessionRepository",
+    "TelemetryEventRepository",
+    "TelemetryAggregateRepository",
+    "TelemetryParallelismRepository",
+)
+TELEMETRY_POOL_IDENTIFIER = "telemetry_db_pool"
+MAIN_POOL_IDENTIFIER = "db_pool"
+
+
+def _python_files(root: Path) -> list[Path]:
+    return [path for path in sorted(root.rglob("*.py")) if "__pycache__" not in path.parts]
+
+
+def test_only_allowlisted_modules_mention_the_telemetry_tables() -> None:
+    mentions = {
+        path.relative_to(REPO_ROOT).as_posix()
+        for path in _python_files(BACKEND_ROOT)
+        if TABLE_RE.search(path.read_text(encoding="utf-8"))
+    }
+
+    assert mentions == set(ALLOWLISTED_MODULES), _REINTRODUCTION_HINT
+
+
+def test_bootstrap_binds_every_telemetry_repo_to_the_telemetry_pool() -> None:
+    source = (BACKEND_ROOT / "bootstrap.py").read_text(encoding="utf-8")
+
+    for repository in TELEMETRY_REPOSITORIES:
+        good = f"{repository}({TELEMETRY_POOL_IDENTIFIER})"
+        bad = f"{repository}({MAIN_POOL_IDENTIFIER})"
+        assert good in source, (
+            f"{repository} must be constructed as {good} in bootstrap.py so "
+            "telemetry data lands on TELEMETRY_DATABASE_URL, not the main app DB."
+        )
+        assert bad not in source, (
+            f"{repository} is constructed against the main pool ({bad}). That "
+            "sends telemetry reads/writes to the stale main-DB copies of the "
+            "ingestion tables. Use the telemetry pool instead."
+        )

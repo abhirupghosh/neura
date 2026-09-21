@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import zlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from time import monotonic
@@ -34,7 +35,8 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import FastAPI
+import structlog.testing
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -43,6 +45,7 @@ from neura.db.repositories.telemetry_repo import (
     BatchResult,
     MessageSearchResult,
     SessionSearchResult,
+    _payload_for_jsonb,
 )
 from neura.server.api_auth import (
     api_auth_dependency,
@@ -50,11 +53,23 @@ from neura.server.api_auth import (
     read_rate_limit_dependency,
 )
 from neura.server.api_telemetry import (
+    _KNOWN_TELEMETRY_EDGE_RELS,
+    _KNOWN_TELEMETRY_TOOLS,
+    _UNKNOWN_SHAPE_MAX_GROUPS,
+    _UNKNOWN_SHAPE_MAX_KEY_CHARS,
+    MAX_EDGES_PER_BATCH,
+    EventUpload,
+    _bound_event_payload,
     reset_branch_cache,
     telemetry_read_router,
     telemetry_router,
 )
-from neura.server.middleware import GzipRequestMiddleware
+from neura.server.middleware import (
+    GzipRequestMiddleware,
+    RequestBodyLimitMiddleware,
+    _DecompressedBodyTooLargeError,
+    _inflate_bounded,
+)
 from neura.telemetry.branching import BranchClassification
 
 
@@ -78,8 +93,15 @@ def _client(
     agg: object | None = None,
     database_views: object | None = None,
     user: _U | None | Any = _UNSET,
+    user_repo: object | None = None,
     auth: bool = True,
 ) -> TestClient:
+    """Build a telemetry app around stub repositories.
+
+    ``user_repo`` defaults to ``None`` — an unwired context, so
+    ``_is_org_admin`` fails closed to False. Pass :func:`_fake_user_repo`
+    to make a caller an admin for the routes that gate on it.
+    """
     if user is _UNSET:
         user = _U()
     app = FastAPI()
@@ -103,8 +125,21 @@ def _client(
         telemetry_event_repo=events,
         telemetry_agg_repo=agg,
         database_view_repo=database_views,
+        user_repo=user_repo,
     )
     return TestClient(app)
+
+
+def _fake_user_repo(row: _U | None) -> AsyncMock:
+    """A ``ctx.user_repo`` stand-in whose ``get_by_id`` returns *row*.
+
+    ``_is_org_admin`` resolves the role from the database row keyed by
+    the signed user id, never from ``request.state.user`` — so a test
+    that wants an admin has to say so here.
+    """
+    repo = AsyncMock()
+    repo.get_by_id.return_value = row
+    return repo
 
 
 @pytest.fixture(autouse=True)
@@ -285,6 +320,266 @@ class TestGzipUpload:
         assert r.status_code == 200, r.text
         assert r.json()["accepted"] == 1
 
+    def test_multi_member_gzip_body_inflates_whole(self) -> None:
+        """Concatenated gzip members must round-trip like a single member.
+
+        ``gzip.decompress`` handled multi-member streams; a bare
+        ``zlib.decompressobj`` stops at the first member's trailer and
+        parks the rest in ``unused_data``. Go's ``gzip.Writer`` emits
+        exactly this shape when a pooled writer is ``Reset`` per chunk,
+        and so does any intermediary that re-frames the stream. Dropping
+        the tail 422s a batch the daemon re-reads from the same JSONL
+        offset forever — and if a member boundary lands on a
+        JSON-complete prefix, silently discards the rest at 200.
+        """
+        sessions = AsyncMock()
+        sessions.upsert.return_value = {
+            "id": "internal-A",
+            "user_id": "user-1",
+            "tool": "codex",
+            "external_session_id": "sess-A",
+        }
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=2, deduped=0)
+        app = FastAPI()
+        app.add_middleware(GzipRequestMiddleware)
+        app.include_router(telemetry_router)
+        app.dependency_overrides[api_auth_dependency] = lambda: "test"
+        app.dependency_overrides[rate_limit_dependency] = lambda: None
+        app.state.ctx = SimpleNamespace(
+            telemetry_session_repo=sessions,
+            telemetry_event_repo=events,
+        )
+
+        class UserMiddleware(BaseHTTPMiddleware):
+            async def dispatch(self, request, call_next):
+                request.state.user = _U()
+                return await call_next(request)
+
+        app.add_middleware(UserMiddleware)
+        client = TestClient(app)
+        body = {
+            "events": [
+                _ev("sess-A", "kMM0", tool="codex"),
+                _ev("sess-A", "kMM1", tool="codex", offset_min=1),
+            ]
+        }
+        encoded = json.dumps(body).encode()
+        mid = len(encoded) // 2
+        multi = gzip.compress(encoded[:mid]) + gzip.compress(encoded[mid:])
+        # Sanity: the stdlib one-shot this replaced accepts it.
+        assert gzip.decompress(multi) == encoded
+
+        r = client.post(
+            "/api/telemetry/events",
+            content=multi,
+            headers={"Content-Type": "application/json", "Content-Encoding": "gzip"},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["accepted"] == 2
+
+    def test_inflate_bounded_handles_members_and_still_caps(self) -> None:
+        """Unit-level: member restart, parity with ``gzip``, cap across members."""
+        assert _inflate_bounded(gzip.compress(b"abc"), max_bytes=1024) == b"abc"
+        three = gzip.compress(b"a") + gzip.compress(b"b") + gzip.compress(b"c")
+        assert _inflate_bounded(three, max_bytes=1024) == b"abc"
+
+        # A truncated member is still an error, as it was before.
+        with pytest.raises((zlib.error, OSError)):
+            _inflate_bounded(gzip.compress(b"abc")[:-8], max_bytes=1024)
+        # So is trailing non-gzip garbage — ``gzip.decompress`` raises too.
+        with pytest.raises((zlib.error, OSError)):
+            _inflate_bounded(gzip.compress(b"abc") + b"notgzip", max_bytes=1024)
+
+        # The cap is on total output, not per member.
+        bomb = gzip.compress(b"0" * 200_000) * 4
+        with pytest.raises(_DecompressedBodyTooLargeError):
+            _inflate_bounded(bomb, max_bytes=250_000)
+
+    def test_inflate_bounded_skips_nul_padding_like_gzip_does(self) -> None:
+        """NUL padding between/after members must not turn a valid body into a 400.
+
+        Block-oriented writers pad a gzip member out to a boundary, and
+        ``gzip.decompress`` strips that padding (CPython:
+        ``data = do.unused_data[8:].lstrip(b"\\x00")``). A conforming
+        client does not replay a 4xx (docs/telemetry-analytics.md §7.2),
+        so a padded-but-valid batch rejected here is a batch lost.
+        """
+        padded = gzip.compress(b"abc") + b"\x00" * 16
+        assert gzip.decompress(padded) == b"abc"
+        assert _inflate_bounded(padded, max_bytes=1024) == b"abc"
+
+        between = gzip.compress(b"ab") + b"\x00" * 8 + gzip.compress(b"cd")
+        assert gzip.decompress(between) == b"abcd"
+        assert _inflate_bounded(between, max_bytes=1024) == b"abcd"
+
+
+def _gzip_bomb(*, chunks: int = 200, chunk_bytes: int = 1_000_000) -> bytes:
+    """A small gzip stream that inflates to ``chunks * chunk_bytes``.
+
+    Built incrementally so the *test* never holds 200 MB either — the
+    point is to prove the server refuses to.
+    """
+    comp = zlib.compressobj(9, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+    out = bytearray()
+    for _ in range(chunks):
+        out.extend(comp.compress(b"0" * chunk_bytes))
+    out.extend(comp.flush())
+    return bytes(out)
+
+
+def _ingest_client(
+    *,
+    sessions: object | None = None,
+    events: object | None = None,
+    middlewares: tuple[tuple[type, dict[str, Any]], ...] = (),
+) -> TestClient:
+    """A telemetry-ingest client with real ASGI middleware wrapped around it.
+
+    ``_client`` deliberately skips the middleware stack; the bound-checking
+    tests need it, and need it in the same order ``main.py`` registers it.
+    """
+    app = FastAPI()
+    for cls, kwargs in middlewares:
+        app.add_middleware(cls, **kwargs)
+    app.include_router(telemetry_router)
+    app.dependency_overrides[api_auth_dependency] = lambda: "test"
+    app.dependency_overrides[rate_limit_dependency] = lambda: None
+    app.state.ctx = SimpleNamespace(
+        telemetry_session_repo=sessions,
+        telemetry_event_repo=events,
+    )
+
+    class UserMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request, call_next):
+            request.state.user = _U()
+            return await call_next(request)
+
+    app.add_middleware(UserMiddleware)
+    return TestClient(app)
+
+
+class TestIngestBodyBounds:
+    """Wire/decompressed byte caps (Project 031 Phase 1C, docs §7.2)."""
+
+    def test_gzip_bomb_rejected_before_the_repo_is_touched(self) -> None:
+        events = AsyncMock()
+        client = _ingest_client(
+            events=events,
+            middlewares=((GzipRequestMiddleware, {}),),
+        )
+        cap = get_settings().TELEMETRY_MAX_DECOMPRESSED_BYTES
+        r = client.post(
+            "/api/telemetry/events",
+            content=_gzip_bomb(),
+            headers={"Content-Type": "application/json", "Content-Encoding": "gzip"},
+        )
+        assert r.status_code == 413, r.text
+        assert str(cap) in r.text
+        events.insert_batch.assert_not_awaited()
+
+    def test_invalid_gzip_still_400s(self) -> None:
+        events = AsyncMock()
+        client = _ingest_client(events=events, middlewares=((GzipRequestMiddleware, {}),))
+        r = client.post(
+            "/api/telemetry/events",
+            content=b"not gzip at all",
+            headers={"Content-Type": "application/json", "Content-Encoding": "gzip"},
+        )
+        assert r.status_code == 400
+        events.insert_batch.assert_not_awaited()
+
+    def test_oversized_plain_body_rejected(self) -> None:
+        events = AsyncMock()
+        client = _ingest_client(
+            events=events,
+            middlewares=((RequestBodyLimitMiddleware, {"max_bytes": 1024}),),
+        )
+        r = client.post(
+            "/api/telemetry/events",
+            content=b"x" * 4096,
+            headers={"Content-Type": "application/json"},
+        )
+        assert r.status_code == 413, r.text
+        assert "1024" in r.text
+        events.insert_batch.assert_not_awaited()
+
+    def test_lying_content_length_rejected_without_reading_the_body(self) -> None:
+        events = AsyncMock()
+        client = _ingest_client(
+            events=events,
+            middlewares=((RequestBodyLimitMiddleware, {"max_bytes": 1024}),),
+        )
+        r = client.post(
+            "/api/telemetry/events",
+            content=b"{}",
+            headers={"Content-Type": "application/json", "Content-Length": "999999"},
+        )
+        assert r.status_code == 413, r.text
+        events.insert_batch.assert_not_awaited()
+
+    def test_chunked_body_with_no_content_length_still_bounded(self) -> None:
+        events = AsyncMock()
+        client = _ingest_client(
+            events=events,
+            middlewares=((RequestBodyLimitMiddleware, {"max_bytes": 1024}),),
+        )
+
+        def _stream():
+            for _ in range(8):
+                yield b"x" * 512
+
+        r = client.post(
+            "/api/telemetry/events",
+            content=_stream(),
+            headers={"Content-Type": "application/json"},
+        )
+        assert r.status_code == 413, r.text
+        events.insert_batch.assert_not_awaited()
+
+    def test_non_telemetry_path_is_not_buffered(self) -> None:
+        """The cap is path-scoped so document/S3 uploads stay untouched."""
+        app = FastAPI()
+        app.add_middleware(RequestBodyLimitMiddleware, max_bytes=16)
+
+        @app.post("/api/documents/upload")
+        async def _upload(request: Request) -> dict[str, int]:
+            return {"size": len(await request.body())}
+
+        client = TestClient(app)
+        r = client.post("/api/documents/upload", content=b"y" * 4096)
+        assert r.status_code == 200
+        assert r.json() == {"size": 4096}
+
+    def test_valid_gzip_under_the_caps_round_trips_through_both(self) -> None:
+        sessions = AsyncMock()
+        sessions.upsert.return_value = {
+            "id": "internal-A",
+            "user_id": "user-1",
+            "tool": "codex",
+            "external_session_id": "sess-A",
+        }
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+        # Same registration order as main.py: the byte cap is added last, so
+        # it runs outermost and sees the compressed bytes.
+        client = _ingest_client(
+            sessions=sessions,
+            events=events,
+            middlewares=(
+                (GzipRequestMiddleware, {}),
+                (RequestBodyLimitMiddleware, {"max_bytes": 32 * 1024 * 1024}),
+            ),
+        )
+        body = {"events": [_ev("sess-A", "kGZ1", tool="codex")]}
+        r = client.post(
+            "/api/telemetry/events",
+            content=gzip.compress(json.dumps(body).encode()),
+            headers={"Content-Type": "application/json", "Content-Encoding": "gzip"},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["accepted"] == 1
+
 
 class TestUploadEvents:
     def test_groups_by_external_session_and_returns_mapping(self) -> None:
@@ -323,6 +618,10 @@ class TestUploadEvents:
         assert body == {
             "accepted": 3,
             "deduped": 1,
+            "truncated": 0,  # nothing here was over the per-event payload cap
+            "rejected": 0,  # every tool is one the substrate can store
+            "edges_dropped": 0,  # no edges supplied
+            "edges_rejected": 0,  # ... so none had an unstorable tool/rel either
             "sessions": {"sess-A": "internal-A", "sess-B": "internal-B"},
             "session_keys": {
                 "claude:sess-A": "internal-A",
@@ -2301,6 +2600,10 @@ def _health_snapshot(
     derivation_gap_count: int = 175,
     last_fact_ingested_at: datetime | None | Any = _UNSET,
     caggs: dict[str, dict[str, Any]] | None = None,
+    unknown_event_count_24h: int = 12,
+    unknown_event_rate_24h: float | None = 0.002,
+    unknown_event_types_24h: dict[str, int] | None | Any = _UNSET,
+    unknown_scan: str = "ok",
 ) -> dict[str, Any]:
     """Build a substrate-health snapshot dict mirroring the repo contract.
 
@@ -2310,6 +2613,8 @@ def _health_snapshot(
     """
     if last_fact_ingested_at is _UNSET:
         last_fact_ingested_at = datetime(2026, 5, 31, 6, 30, 0, tzinfo=UTC)
+    if unknown_event_types_24h is _UNSET:
+        unknown_event_types_24h = {"claude:new_thing": 9, "codex:turn_diff": 3}
     if caggs is None:
         caggs = {
             "agg_sessions_hourly": {
@@ -2343,6 +2648,10 @@ def _health_snapshot(
         "derivation_gap_count": derivation_gap_count,
         "last_fact_ingested_at": last_fact_ingested_at,
         "caggs": caggs,
+        "unknown_event_count_24h": unknown_event_count_24h,
+        "unknown_event_rate_24h": unknown_event_rate_24h,
+        "unknown_event_types_24h": unknown_event_types_24h,
+        "unknown_scan": unknown_scan,
     }
 
 
@@ -2432,3 +2741,767 @@ class TestHealth:
         for cagg in body["caggs"].values():
             assert cagg["latest_bucket"] is None
             assert cagg["lag_minutes"] is None
+
+    def test_drift_fields_round_trip_for_an_admin(self) -> None:
+        """Vendor-drift aggregates reach an admin's response verbatim."""
+        agg = AsyncMock()
+        agg.get_substrate_health.return_value = _health_snapshot()
+        client = _client(
+            agg=agg,
+            user=_U(id="user-1", role="admin"),
+            user_repo=_fake_user_repo(_U(id="user-1", role="admin")),
+        )
+
+        r = client.get("/api/telemetry/health")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["unknown_event_count_24h"] == 12
+        assert body["unknown_event_rate_24h"] == 0.002
+        assert body["unknown_event_types_24h"] == {
+            "claude:new_thing": 9,
+            "codex:turn_diff": 3,
+        }
+        assert body["unknown_scan"] == "ok"
+
+    def test_drift_breakdown_is_hidden_from_a_non_admin(self) -> None:
+        """The ``provider:type`` keys echo other tenants' client strings.
+
+        ``_neura_original_type`` is copied verbatim from whatever a
+        client put in ``EventUpload.type``, and ``get_substrate_health``
+        has no user filter, so the breakdown is a cross-user read. Every
+        cross-user read on this surface is gated by a server-side admin
+        check with a default scope of "self"; a non-admin gets the
+        integer aggregates and nothing carrying another tenant's text.
+        """
+        agg = AsyncMock()
+        agg.get_substrate_health.return_value = _health_snapshot(
+            unknown_event_types_24h={"claude:proj-orion-launch-2026": 9},
+        )
+        client = _client(
+            agg=agg,
+            user=_U(id="user-2", role="viewer"),
+            user_repo=_fake_user_repo(_U(id="user-2", role="viewer")),
+        )
+
+        r = client.get("/api/telemetry/health")
+
+        assert r.status_code == 200
+        body = r.json()
+        # The foreign string does not appear anywhere in the response.
+        assert "proj-orion-launch-2026" not in r.text
+        assert body["unknown_event_types_24h"] is None
+        # …and the identity-free aggregates are untouched.
+        assert body["unknown_event_count_24h"] == 12
+        assert body["unknown_event_rate_24h"] == 0.002
+        assert body["unknown_scan"] == "ok"
+
+    def test_drift_breakdown_is_hidden_from_the_shared_token(self) -> None:
+        """No ``ctx.user_repo`` (shared-token uptime monitor) → fail closed."""
+        agg = AsyncMock()
+        agg.get_substrate_health.return_value = _health_snapshot(
+            unknown_event_types_24h={"claude:proj-orion-launch-2026": 9},
+        )
+        client = _client(agg=agg, user_repo=None)
+
+        r = client.get("/api/telemetry/health")
+
+        assert r.status_code == 200
+        assert "proj-orion" not in r.text
+        assert r.json()["unknown_event_types_24h"] is None
+
+    def test_drift_scan_timeout_is_200_with_nulls(self) -> None:
+        """A cut-off drift scan degrades; it must never fail ``/health``."""
+        agg = AsyncMock()
+        agg.get_substrate_health.return_value = _health_snapshot(
+            unknown_event_count_24h=0,
+            unknown_event_rate_24h=None,
+            unknown_event_types_24h=None,
+            unknown_scan="timed_out",
+        )
+        client = _client(agg=agg)
+
+        r = client.get("/api/telemetry/health")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["unknown_scan"] == "timed_out"
+        assert body["unknown_event_rate_24h"] is None
+        assert body["unknown_event_types_24h"] is None
+        assert body["unknown_event_count_24h"] == 0
+
+    def test_response_carries_no_identifying_fields(self) -> None:
+        """``/health`` is shared-token reachable — it must stay identity-free.
+
+        The count/rate drift fields are plumbing aggregates of the same
+        class as ``events_count``. Payload key names, user ids, session
+        ids, cwds, repo names and branches belong in the structured log,
+        not in a response an uptime monitor can read — and so does any
+        client-chosen ``type`` string, which is asserted by *value*
+        below rather than by key name, because a grep for fixed key
+        names cannot catch content smuggled into a map key.
+        """
+        agg = AsyncMock()
+        agg.get_substrate_health.return_value = _health_snapshot(
+            unknown_event_types_24h={"claude:cwd=/home/other/secret-repo": 4},
+        )
+        client = _client(agg=agg)
+
+        r = client.get("/api/telemetry/health")
+
+        assert r.status_code == 200
+        raw = r.text
+        for forbidden in (
+            "user_id",
+            "session_id",
+            "cwd",
+            "repo_name",
+            "repo_full_name",
+            "gitBranch",
+            "git_branch",
+            "top_level_keys",
+            "secret-repo",
+        ):
+            assert forbidden not in raw
+
+
+class TestIngestDriftSignal:
+    """``telemetry.ingest.unknown_shape`` — one record per distinct shape."""
+
+    @staticmethod
+    def _sessions() -> AsyncMock:
+        sessions = AsyncMock()
+        sessions.upsert.side_effect = lambda **kw: {
+            "id": "internal-" + kw["external_session_id"],
+            "user_id": "user-1",
+            "tool": kw["tool"],
+            "external_session_id": kw["external_session_id"],
+        }
+        # Nothing stored yet: the route subtracts the already-persisted
+        # links before applying MAX_EDGES_PER_BATCH.
+        sessions.existing_edge_keys.return_value = set()
+        return sessions
+
+    def test_one_warning_per_distinct_provider_type_and_key_set(self) -> None:
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=5, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        shape_a = {"alpha": 1, "beta": "two"}
+        shape_b = {"gamma": 3}
+        body = {
+            "events": [
+                # Two events, same provider + same type + same key set:
+                # must collapse into ONE record with count=2.
+                _ev("sess-D", "kD0", tool="claude", type="widget_open", payload=shape_a),
+                _ev("sess-D", "kD1", tool="claude", type="widget_open", payload=dict(shape_a)),
+                # Same provider + type, different key set → its own record.
+                _ev("sess-D", "kD2", tool="claude", type="widget_open", payload=shape_b),
+                # Different provider → its own record.
+                _ev("sess-E", "kD3", tool="codex", type="turn_diff", payload=shape_b),
+                # Known type → no record at all.
+                _ev("sess-E", "kD4", tool="codex", type="user_message"),
+            ]
+        }
+
+        with structlog.testing.capture_logs() as logs:
+            r = client.post("/api/telemetry/events", json=body)
+
+        assert r.status_code == 200, r.text
+        drift = [entry for entry in logs if entry["event"] == "telemetry.ingest.unknown_shape"]
+        assert len(drift) == 3
+        assert all(entry["log_level"] == "warning" for entry in drift)
+
+        by_key = {(e["provider"], e["event_type"], e["top_level_keys_hash"]): e for e in drift}
+        assert len(by_key) == 3
+
+        collapsed = next(
+            e
+            for e in drift
+            if e["provider"] == "claude" and e["top_level_keys"] == ["alpha", "beta"]
+        )
+        assert collapsed["event_type"] == "widget_open"
+        assert collapsed["count"] == 2
+
+        codex = next(e for e in drift if e["provider"] == "codex")
+        assert codex["event_type"] == "turn_diff"
+        assert codex["top_level_keys"] == ["gamma"]
+        assert codex["count"] == 1
+
+        # Same key set under two providers → same hash, different record.
+        claude_gamma = next(
+            e for e in drift if e["provider"] == "claude" and e["top_level_keys"] == ["gamma"]
+        )
+        assert claude_gamma["top_level_keys_hash"] == codex["top_level_keys_hash"]
+
+    def test_payload_key_names_are_logged_not_returned(self) -> None:
+        """Key names are schema an operator needs — but only in the log."""
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        body = {
+            "events": [
+                _ev(
+                    "sess-F",
+                    "kF0",
+                    tool="claude",
+                    type="brand_new_class",
+                    payload={"secretish_key_name": "v", "other": 2},
+                )
+            ]
+        }
+
+        with structlog.testing.capture_logs() as logs:
+            r = client.post("/api/telemetry/events", json=body)
+
+        assert r.status_code == 200, r.text
+        drift = [entry for entry in logs if entry["event"] == "telemetry.ingest.unknown_shape"]
+        assert len(drift) == 1
+        assert drift[0]["top_level_keys"] == ["other", "secretish_key_name"]
+        assert "secretish_key_name" not in r.text
+
+        # Storage behaviour is unchanged: still event_msg + the marker.
+        stored = events.insert_batch.await_args.args[0][0]
+        assert stored.type == "event_msg"
+        assert stored.payload["_neura_original_type"] == "brand_new_class"
+
+    def test_distinct_shape_count_is_capped_with_a_summary_record(self) -> None:
+        """Grouping is not a bound — ``type`` is client-chosen.
+
+        One POST of many distinct unknown types used to emit one warning
+        record per type, i.e. up to ``MAX_BATCH_SIZE`` records from a
+        single request. That is a log-volume amplifier and it drowns the
+        genuine drift signal the feature exists to surface.
+        """
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=60, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        # 30 distinct shapes; the 5 loudest carry 3 events each so we can
+        # assert the cap keeps the biggest offenders.
+        body_events = []
+        for i in range(30):
+            repeats = 3 if i < 5 else 1
+            for j in range(repeats):
+                body_events.append(
+                    _ev(
+                        "sess-C",
+                        f"kC{i}x{j}",
+                        tool="claude",
+                        type=f"new_class_{i}",
+                        payload={"k": 1},
+                    )
+                )
+
+        with structlog.testing.capture_logs() as logs:
+            r = client.post("/api/telemetry/events", json={"events": body_events})
+
+        assert r.status_code == 200, r.text
+        drift = [e for e in logs if e["event"] == "telemetry.ingest.unknown_shape"]
+        assert len(drift) == _UNKNOWN_SHAPE_MAX_GROUPS
+
+        summary = [e for e in logs if e["event"] == "telemetry.ingest.unknown_shape_suppressed"]
+        assert len(summary) == 1
+        assert summary[0]["suppressed_shapes"] == 30 - _UNKNOWN_SHAPE_MAX_GROUPS
+        assert summary[0]["suppressed_events"] == 30 - _UNKNOWN_SHAPE_MAX_GROUPS
+
+        # Ranked by count: the five 3-event shapes survive the cap.
+        logged_types = {e["event_type"] for e in drift}
+        assert {f"new_class_{i}" for i in range(5)} <= logged_types
+
+    def test_long_key_names_and_types_are_clipped_in_the_log(self) -> None:
+        """Every client-supplied string in a drift record is length-capped.
+
+        ``top_level_keys`` was count-capped but each key NAME was copied
+        verbatim, so one event carrying a single 500 kB key wrote 500 kB
+        into the structured-log pipeline. The hash still fingerprints the
+        full key set, so a clipped display name loses nothing.
+        """
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        huge_key = "K" * 500_000
+        body = {
+            "events": [
+                _ev(
+                    "sess-G",
+                    "kG0",
+                    tool="claude",
+                    type="T" * 5_000,
+                    payload={huge_key: 1},
+                )
+            ]
+        }
+
+        with structlog.testing.capture_logs() as logs:
+            r = client.post("/api/telemetry/events", json=body)
+
+        assert r.status_code == 200, r.text
+        drift = [e for e in logs if e["event"] == "telemetry.ingest.unknown_shape"]
+        assert len(drift) == 1
+        record = drift[0]
+        assert len(record["top_level_keys"][0]) == _UNKNOWN_SHAPE_MAX_KEY_CHARS + 1
+        assert len(record["event_type"]) == _UNKNOWN_SHAPE_MAX_KEY_CHARS + 1
+        # The fingerprint is over the FULL key set, so it is unaffected.
+        assert len(record["top_level_keys_hash"]) == 12
+
+        # The batch summary line carries the same clipped strings — it is
+        # the other place a raw ``type`` used to land in the log whole.
+        batch = next(e for e in logs if e["event"] == "telemetry.events.batch")
+        assert batch["unknown_event_type_count"] == 1
+        assert all(len(t) <= _UNKNOWN_SHAPE_MAX_KEY_CHARS + 1 for t in batch["unknown_event_types"])
+        assert len(batch["unknown_event_types"]) <= _UNKNOWN_SHAPE_MAX_GROUPS
+
+    def test_batch_log_carries_the_derivation_failure_count(self) -> None:
+        """``BatchResult.derivation_failures`` has to reach an operator.
+
+        ``docs/telemetry-analytics.md`` describes it as the cheap
+        per-batch signal next to ``/health``'s authoritative 24h
+        ``derivation_gap_count``. Computed and threaded through five
+        return sites but never logged or returned, it was dead plumbing:
+        an operator grepping for the per-batch number after a vendor
+        JSONL change would find nothing at all.
+        """
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=3, deduped=0, derivation_failures=2)
+        client = _client(sessions=sessions, events=events)
+
+        with structlog.testing.capture_logs() as logs:
+            r = client.post(
+                "/api/telemetry/events",
+                json={"events": [_ev("sess-H", "kH0", tool="claude")]},
+            )
+
+        assert r.status_code == 200, r.text
+        batch = next(e for e in logs if e["event"] == "telemetry.events.batch")
+        assert batch["derivation_failures"] == 2
+
+    def test_known_types_emit_no_drift_record(self) -> None:
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        with structlog.testing.capture_logs() as logs:
+            r = client.post(
+                "/api/telemetry/events",
+                json={"events": [_ev("sess-G", "kG0", type="tool_call")]},
+            )
+
+        assert r.status_code == 200, r.text
+        assert not [e for e in logs if e["event"] == "telemetry.ingest.unknown_shape"]
+
+
+class TestIngestPayloadBounds:
+    """Per-event truncation + malformed-event rejection (docs §7.2)."""
+
+    @staticmethod
+    def _sessions() -> AsyncMock:
+        sessions = AsyncMock()
+        sessions.upsert.side_effect = lambda **kw: {
+            "id": "internal-" + kw["external_session_id"],
+            "user_id": "user-1",
+            "tool": kw["tool"],
+            "external_session_id": kw["external_session_id"],
+        }
+        # Nothing stored yet: the route subtracts the already-persisted
+        # links before applying MAX_EDGES_PER_BATCH.
+        sessions.existing_edge_keys.return_value = set()
+        return sessions
+
+    def test_oversized_payload_is_truncated_not_rejected(self) -> None:
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=3, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        big = {
+            "big": "x" * 2_000_000,
+            "uuid": "u-big",
+            "parentUuid": "p-big",
+            "isSidechain": False,
+            "cwd": "/repo",
+            "gitBranch": "main",
+        }
+        small_a = {"uuid": "u-a", "note": "small"}
+        small_b = {"uuid": "u-b", "note": "also small"}
+        body = {
+            "events": [
+                _ev("sess-T", "kT0", payload=small_a),
+                _ev("sess-T", "kT1", payload=big),
+                _ev("sess-T", "kT2", payload=small_b),
+            ]
+        }
+
+        r = client.post("/api/telemetry/events", json=body)
+        assert r.status_code == 200, r.text
+        assert r.json()["truncated"] == 1
+
+        inputs = events.insert_batch.await_args.args[0]
+        assert len(inputs) == 3
+        # Siblings stored byte-identical to what was posted.
+        assert inputs[0].payload == small_a
+        assert inputs[2].payload == small_b
+
+        marker = inputs[1].payload
+        assert marker["_neura_truncated"] is True
+        assert marker["_neura_original_bytes"] > 1_000_000
+        assert marker["_neura_truncated_at"] == 1 * 1024 * 1024
+        assert marker["_neura_truncated_preview"].startswith("{")
+        assert len(marker["_neura_truncated_preview"]) == 4096
+        # Identity/branching keys survive the truncation.
+        assert marker["uuid"] == "u-big"
+        assert marker["parentUuid"] == "p-big"
+        assert marker["isSidechain"] is False
+        assert marker["cwd"] == "/repo"
+        assert marker["gitBranch"] == "main"
+        assert "big" not in marker
+
+    def test_session_identity_survives_an_oversized_payload(self) -> None:
+        """Truncation runs AFTER ``_canonicalize_upload_session_id``."""
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        recovered_id = "11111111-2222-4333-8444-555555555555"
+        payload = {"id": recovered_id, "blob": "x" * 2_000_000}
+        event = _ev("ignored", "kID0", payload=payload)
+        event.pop("external_session_id")
+
+        r = client.post("/api/telemetry/events", json={"events": [event]})
+        assert r.status_code == 200, r.text
+        assert r.json()["truncated"] == 1
+        assert sessions.upsert.await_args.kwargs["external_session_id"] == recovered_id
+        assert events.insert_batch.await_args.args[0][0].payload["_neura_truncated"] is True
+
+    def test_unknown_tool_drops_that_event_and_keeps_the_batch(self) -> None:
+        """One unknown ``tool`` must not take its valid siblings down.
+
+        A whole-batch 422 here would mean that the first daemon build to
+        emit a runtime the server has not been widened for (CLAUDE.md
+        names OpenCode and Pi as P2 runtimes) stops claude/codex ingest
+        for that user entirely — and per §7.2 a conforming client does
+        not replay a 4xx, so those siblings would be lost, not retried.
+        """
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        body = {
+            "events": [
+                _ev("sess-A", "kU0", tool="claude"),
+                _ev("sess-A", "kU1", tool="aider"),
+            ]
+        }
+        r = client.post("/api/telemetry/events", json=body)
+        assert r.status_code == 200, r.text
+        assert r.json()["rejected"] == 1
+        assert r.json()["accepted"] == 1
+
+        inputs = events.insert_batch.await_args.args[0]
+        assert len(inputs) == 1
+        assert inputs[0].idempotency_key.startswith("kU0-")
+        # The unknown tool never reaches the session UPSERT either — it
+        # would trip ``ck_telemetry_sessions_tool`` and 500.
+        upserted_tools = {c.kwargs["tool"] for c in sessions.upsert.await_args_list}
+        assert upserted_tools == {"claude"}
+
+    def test_batch_of_only_unknown_tools_is_accepted_and_reported(self) -> None:
+        """Nothing ingestable is still a 200 — a 4xx would wedge the queue."""
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=0, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        body = {"events": [_ev("sess-A", "kU2", tool="aider")]}
+        r = client.post("/api/telemetry/events", json=body)
+        assert r.status_code == 200, r.text
+        assert r.json()["rejected"] == 1
+        assert r.json()["accepted"] == 0
+        assert r.json()["sessions"] == {}
+        sessions.upsert.assert_not_awaited()
+
+    def test_unknown_tool_is_dropped_before_session_id_canonicalization(self) -> None:
+        """The drop must precede every per-event step that can 4xx the batch.
+
+        ``_canonicalize_upload_session_id`` raises a whole-batch 422 for
+        an event with neither a usable ``external_session_id`` nor a
+        recoverable one in its payload. When the unknown-``tool`` filter
+        ran after it, a single ``tool="aider"`` event with a missing
+        session id 422'd the valid claude/codex events beside it — and
+        since a conforming daemon does not replay a 4xx (§7.2), those
+        siblings were lost outright, even though the offender was going
+        to be dropped anyway.
+        """
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=2, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        poison = _ev("sess-A", "kP0", tool="aider")
+        poison["external_session_id"] = None
+        poison["payload"] = {"note": "no recoverable atomic id anywhere in here"}
+
+        body = {
+            "events": [
+                _ev("sess-A", "kP1", tool="claude"),
+                poison,
+                _ev("sess-A", "kP2", tool="codex"),
+            ]
+        }
+        r = client.post("/api/telemetry/events", json=body)
+        assert r.status_code == 200, r.text
+        assert r.json()["rejected"] == 1
+        assert r.json()["accepted"] == 2
+
+        inputs = events.insert_batch.await_args.args[0]
+        assert {i.idempotency_key.split("-")[0] for i in inputs} == {"kP1", "kP2"}
+
+        # Self-check that the poison event really is un-canonicalizable:
+        # the identical batch with a KNOWN tool on that event still 422s,
+        # which is the behaviour the filter is stepping in front of.
+        still_poison = dict(poison, tool="claude")
+        r2 = client.post(
+            "/api/telemetry/events",
+            json={"events": [_ev("sess-A", "kP3", tool="claude"), still_poison]},
+        )
+        assert r2.status_code == 422, r2.text
+
+    def test_overlong_type_is_absorbed_not_rejected(self) -> None:
+        """A long vendor ``type`` becomes ``event_msg``, clipped, batch intact."""
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=2, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        bad = _ev("sess-A", "kL1")
+        bad["type"] = "t" * 500
+        body = {"events": [_ev("sess-A", "kL0"), bad]}
+
+        r = client.post("/api/telemetry/events", json=body)
+        assert r.status_code == 200, r.text
+
+        inputs = events.insert_batch.await_args.args[0]
+        assert len(inputs) == 2
+        assert inputs[1].type == "event_msg"
+        original = inputs[1].payload["_neura_original_type"]
+        # Clipped to the documented cap (+ the ellipsis marker), so an
+        # unbounded client string never becomes a durable JSONB value or
+        # a ``/health`` breakdown key.
+        assert len(original) == 65
+        assert original.startswith("t" * 64)
+
+    @pytest.mark.parametrize(("field", "value"), [("idempotency_key", "k" * 129)])
+    def test_overlong_framing_fields_name_the_event_index(self, field: str, value: str) -> None:
+        """``idempotency_key`` keeps its hard bound: it is framing, not content.
+
+        Unlike ``tool`` / ``type``, a mis-sized idempotency key is a
+        client bug the client can fix by re-deriving it, and it is the
+        dedupe arbiter — silently reshaping it would corrupt dedupe.
+        """
+        events = AsyncMock()
+        client = _client(sessions=AsyncMock(), events=events)
+
+        bad = _ev("sess-A", "kL1")
+        bad[field] = value
+        body = {"events": [_ev("sess-A", "kL0"), bad]}
+
+        r = client.post("/api/telemetry/events", json=body)
+        assert r.status_code == 422, r.text
+        loc = r.json()["detail"][0]["loc"]
+        assert "events" in loc
+        assert 1 in loc
+        assert field in loc
+        events.insert_batch.assert_not_awaited()
+
+    def test_excess_edges_are_dropped_not_rejected(self) -> None:
+        """The edge set only grows, so a cap on it must never 422.
+
+        ``telemetry_session_edges`` is a first-wins set recomputed from
+        the daemon's sqlite sidecar on every upload. Rejecting the batch
+        over it stops EVENT ingestion for that laptop permanently, with
+        no operator lever short of shipping a new daemon.
+        """
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        edges = [
+            {"src_external_id": f"a{i}", "dst_external_id": "b", "rel": "spawned_subagent"}
+            for i in range(MAX_EDGES_PER_BATCH + 3)
+        ]
+        body = {"events": [_ev("sess-A", "kE0")], "edges": edges}
+
+        r = client.post("/api/telemetry/events", json=body)
+        assert r.status_code == 200, r.text
+        assert r.json()["edges_dropped"] == 3
+        assert r.json()["accepted"] == 1
+        events.insert_batch.assert_awaited()
+        assert sessions.upsert_edge.await_count == MAX_EDGES_PER_BATCH
+
+    def test_repeated_uploads_eventually_ingest_the_whole_edge_set(self) -> None:
+        """The per-batch edge cap must not starve the tail of the set.
+
+        The sidecar recomputes the full edge set on every upload and it
+        only grows, so a cap applied to the raw request slice re-upserts
+        the same leading ``MAX_EDGES_PER_BATCH`` forever and edge
+        ``MAX_EDGES_PER_BATCH + 1`` is never reached — permanent loss,
+        not the transient drop the old comment claimed. Subtracting the
+        already-stored links first makes every upload advance.
+        """
+        stored: set[tuple[str, str, str, str]] = set()
+
+        sessions = self._sessions()
+        sessions.existing_edge_keys.side_effect = lambda **kw: {
+            key for key in stored if key[1] in set(kw["src_external_ids"])
+        }
+        sessions.upsert_edge.side_effect = lambda **kw: stored.add(
+            (kw["tool"], kw["src_external_id"], kw["dst_external_id"], kw["rel"])
+        )
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        total = MAX_EDGES_PER_BATCH + 5
+        edges = [
+            {
+                "src_external_id": f"a{i}",
+                "dst_external_id": "b",
+                "rel": "spawned_subagent",
+                "tool": "claude",
+            }
+            for i in range(total)
+        ]
+
+        first = client.post(
+            "/api/telemetry/events", json={"events": [_ev("sess-A", "kE0")], "edges": edges}
+        )
+        assert first.status_code == 200, first.text
+        assert first.json()["edges_dropped"] == 5
+        assert len(stored) == MAX_EDGES_PER_BATCH
+
+        # Second upload of the SAME set: the leading 2000 are already
+        # stored, so the budget goes to the tail instead of being spent
+        # re-upserting them.
+        second = client.post(
+            "/api/telemetry/events", json={"events": [_ev("sess-A", "kE1")], "edges": edges}
+        )
+        assert second.status_code == 200, second.text
+        assert second.json()["edges_dropped"] == 0
+        assert len(stored) == total
+        assert ("claude", f"a{total - 1}", "b", "spawned_subagent") in stored
+
+    def test_unstorable_edge_tool_or_rel_is_dropped_not_500(self) -> None:
+        """An edge with an unknown ``tool``/``rel`` must never reach asyncpg.
+
+        Both columns carry CHECK constraints
+        (``ck_telemetry_session_edges_tool`` / ``..._rel``). An unlisted
+        value handed to ``upsert_edge`` is an unhandled CheckViolation →
+        HTTP 500, and per §7.2 the daemon replays a 5xx forever — one
+        edge naming a newer runtime would permanently wedge that user's
+        whole event queue, which is the exact failure this branch exists
+        to remove. Same contract as ``EventUpload.tool``: drop and count.
+        """
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        body = {
+            "events": [_ev("sess-A", "kE0")],
+            "edges": [
+                # Unknown rel.
+                {
+                    "src_external_id": "S1",
+                    "dst_external_id": "S2",
+                    "rel": "handoff_to_human",
+                    "tool": "claude",
+                },
+                # Unknown tool.
+                {
+                    "src_external_id": "S3",
+                    "dst_external_id": "S4",
+                    "rel": "spawned_subagent",
+                    "tool": "opencode; DROP",
+                },
+                # Storable — must still land.
+                {
+                    "src_external_id": "S5",
+                    "dst_external_id": "S6",
+                    "rel": "sidechain",
+                    "tool": "codex",
+                },
+            ],
+        }
+
+        r = client.post("/api/telemetry/events", json=body)
+        assert r.status_code == 200, r.text
+        assert r.json()["edges_rejected"] == 2
+        assert r.json()["accepted"] == 1
+
+        persisted = [
+            (kw["tool"], kw["rel"])
+            for kw in (c.kwargs for c in sessions.upsert_edge.await_args_list)
+        ]
+        assert ("codex", "sidechain") in persisted
+        assert all(tool in _KNOWN_TELEMETRY_TOOLS for tool, _rel in persisted)
+        assert all(rel in _KNOWN_TELEMETRY_EDGE_RELS for _tool, rel in persisted)
+
+    def test_unencodable_payload_is_truncated_rather_than_raising(self) -> None:
+        """A payload ``json.dumps`` refuses is treated as over-limit.
+
+        Unit-level on purpose: anything that arrives over HTTP has already
+        survived a JSON decode (lone surrogates included — ``json.dumps``
+        escapes those rather than raising), so only an in-process caller
+        can build a payload holding a non-JSON value. The guard exists so
+        that caller gets a truncation marker and a log line instead of a
+        500 from inside the request handler.
+        """
+        ev = EventUpload(
+            external_session_id="sess-A",
+            tool="claude",
+            type="user_message",
+            occurred_at=datetime(2026, 5, 29, 10, 0, tzinfo=UTC),
+            idempotency_key="k" * 32,
+            payload={"uuid": "u-s", "text": {1, 2, 3}},
+        )
+        bounded, original_bytes, payload_json = _bound_event_payload(ev, limit=1024)
+        assert original_bytes == -1
+        assert bounded.payload["_neura_truncated"] is True
+        assert bounded.payload["_neura_truncated_preview"] == ""
+        assert bounded.payload["uuid"] == "u-s"
+        assert "text" not in bounded.payload
+        assert json.loads(payload_json) == bounded.payload
+
+    def test_payload_is_encoded_once_and_handed_to_the_repository(self) -> None:
+        """The size check's encoding is reused for the INSERT bind.
+
+        Measuring with one ``dumps`` and storing with another doubled
+        JSON work on the hottest ingest path for every batch. The string
+        threaded onto ``EventInput`` must be byte-identical to what
+        ``_payload_for_jsonb`` would have produced.
+        """
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        payload = {"uuid": "u-r", "note": "reuse me"}
+        r = client.post(
+            "/api/telemetry/events",
+            json={"events": [_ev("sess-A", "kR0", payload=payload)]},
+        )
+        assert r.status_code == 200, r.text
+
+        stored = events.insert_batch.await_args.args[0][0]
+        assert stored.payload_json == _payload_for_jsonb(stored.payload)
