@@ -9,6 +9,24 @@ import { ChevronRightIcon, CheckIcon } from "lucide-react"
 
 type DropdownMenuTriggerSize = "default" | "chip"
 
+/**
+ * Bans Radix's `onSelect` on menu items.
+ *
+ * These wrappers render Base UI's `Menu.*`, which fires `onClick` — there is no
+ * `onSelect` prop. But `Menu.Item.Props` extends the `<div>` DOM attributes, and
+ * React declares `onSelect` there (for text-selection events), so a leftover
+ * `onSelect={handler}` from the Radix era type-checks cleanly, lands on the DOM
+ * as a selection handler, and silently never fires on click — a dead menu item
+ * that no test or compiler catches.
+ *
+ * Intersecting `onSelect?: never` turns that into a compile error. Use `onClick`,
+ * plus `closeOnClick={false}` if the menu should stay open (e.g. while a dialog
+ * takes over focus).
+ */
+type NoRadixOnSelect = {
+  onSelect?: never
+}
+
 const DropdownMenuContext = React.createContext<{
   triggerSize: DropdownMenuTriggerSize
 }>({ triggerSize: "default" })
@@ -155,11 +173,12 @@ function DropdownMenuItem({
   children,
   render,
   ...props
-}: MenuPrimitive.Item.Props & {
-  inset?: boolean
-  variant?: "default" | "destructive"
-  asChild?: boolean
-}) {
+}: MenuPrimitive.Item.Props &
+  NoRadixOnSelect & {
+    inset?: boolean
+    variant?: "default" | "destructive"
+    asChild?: boolean
+  }) {
   const classes = cn(
     "group/dropdown-menu-item relative flex cursor-default items-center gap-1.5 rounded-md px-1.5 py-1 text-body-sm outline-hidden select-none focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:text-accent-foreground data-inset:pl-7 data-[variant=destructive]:text-text-danger data-[variant=destructive]:focus:bg-destructive/10 data-[variant=destructive]:focus:text-text-danger dark:data-[variant=destructive]:focus:bg-destructive/20 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-[variant=destructive]:*:[svg]:text-text-danger",
     className,
@@ -212,9 +231,10 @@ function DropdownMenuSubTrigger({
   inset,
   children,
   ...props
-}: MenuPrimitive.SubmenuTrigger.Props & {
-  inset?: boolean
-}) {
+}: MenuPrimitive.SubmenuTrigger.Props &
+  NoRadixOnSelect & {
+    inset?: boolean
+  }) {
   return (
     <MenuPrimitive.SubmenuTrigger
       data-slot="dropdown-menu-sub-trigger"
@@ -258,9 +278,10 @@ function DropdownMenuCheckboxItem({
   checked,
   inset,
   ...props
-}: MenuPrimitive.CheckboxItem.Props & {
-  inset?: boolean
-}) {
+}: MenuPrimitive.CheckboxItem.Props &
+  NoRadixOnSelect & {
+    inset?: boolean
+  }) {
   return (
     <MenuPrimitive.CheckboxItem
       data-slot="dropdown-menu-checkbox-item"
@@ -300,9 +321,10 @@ function DropdownMenuRadioItem({
   children,
   inset,
   ...props
-}: MenuPrimitive.RadioItem.Props & {
-  inset?: boolean
-}) {
+}: MenuPrimitive.RadioItem.Props &
+  NoRadixOnSelect & {
+    inset?: boolean
+  }) {
   return (
     <MenuPrimitive.RadioItem
       data-slot="dropdown-menu-radio-item"
