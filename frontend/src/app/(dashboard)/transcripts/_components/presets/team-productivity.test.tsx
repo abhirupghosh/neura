@@ -154,11 +154,15 @@ describe("TeamProductivityPreset without org read access", () => {
     expect(text).not.toContain("per user-day");
   });
 
-  it("asks every sub-query for scope=self", async () => {
+  it("sends no scope at all on a self-scoped sub-query", async () => {
+    // `self` is the server default, so `scopeParam` leaves it off the
+    // wire: a non-admin's batch is byte-identical to the pre-scope
+    // contract, which is what keeps the page working against a
+    // backend that has not rolled out yet.
     await mount();
     expect(mocks.captured).toHaveLength(3);
     for (const q of mocks.captured) {
-      expect(q.params.scope).toBe("self");
+      expect(q.params.scope).toBeUndefined();
       expect(q.params.user_id).toBeUndefined();
     }
   });
@@ -203,5 +207,77 @@ describe("TeamProductivityPreset with a user filter", () => {
       expect(q.params.scope).toBe("user");
       expect(q.params.user_id).toBe(USER);
     }
+  });
+
+  it("drops the team wording for an admin who filtered to one engineer", async () => {
+    // THE REGRESSION THIS TEST EXISTS TO CATCH. The copy branched on
+    // `canReadOrg` — a permission — so an admin with `?user_id=<one
+    // engineer>` sent `scope=user` and still read "across the team"
+    // over one person's consumption. The wording now follows the
+    // scope actually requested.
+    mocks.canReadOrg = true;
+    await act(async () => {
+      root.render(
+        <TeamProductivityPreset
+          state={{ ...state, filters: { user: USER } }}
+        />,
+      );
+    });
+    const text = container.textContent ?? "";
+    expect(text).not.toContain("across the team");
+    expect(text).not.toContain("Peak concurrent sessions per user-day");
+    expect(text).toContain("Input / output / cache split for your sessions");
+  });
+});
+
+describe("TeamProductivityPreset parallelism panel honesty", () => {
+  function withParallelism(patch: Record<string, unknown>): BatchAggResponse {
+    return {
+      responses: [
+        batchData.responses[0],
+        batchData.responses[1],
+        {
+          ...batchData.responses[2],
+          response: { ...batchData.responses[2].response, ...patch },
+        },
+      ],
+    } as BatchAggResponse;
+  }
+
+  it("surfaces a capped parallelism read", async () => {
+    // `/parallelism` shipped the row cap without a flag, so the "top
+    // parallel days" ranking silently covered only the tail of the
+    // window — a dropped day could hold the actual peak.
+    mocks.batchData = withParallelism({ truncated: true });
+    const text = await mount();
+    expect(text).toContain("the oldest days were dropped");
+  });
+
+  it("stays quiet on a complete parallelism read", async () => {
+    mocks.batchData = withParallelism({ truncated: false });
+    const text = await mount();
+    expect(text).not.toContain("the oldest days were dropped");
+  });
+
+  it("says the repo filter does not reach this panel", async () => {
+    // `telemetry_fact_parallelism` is keyed (user_id, day) and has no
+    // repo column, so the filter cannot narrow it. The sessions and
+    // tokens panels *do* narrow — leaving this one unlabelled is a
+    // mixed-scope screen under a single "repo = …" chip.
+    await act(async () => {
+      root.render(
+        <TeamProductivityPreset
+          state={{ ...state, filters: { repo: "neura" } }}
+        />,
+      );
+    });
+    const text = container.textContent ?? "";
+    expect(text).toContain("does not apply to this panel");
+    expect(text).toContain("neura");
+  });
+
+  it("says nothing about repos when no repo filter is set", async () => {
+    const text = await mount();
+    expect(text).not.toContain("does not apply to this panel");
   });
 });

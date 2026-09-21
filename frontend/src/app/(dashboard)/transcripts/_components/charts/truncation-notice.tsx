@@ -22,12 +22,31 @@ import { AlertTriangle } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export interface TruncationNoticeProps {
-  /** `AggResponse.truncated`; `undefined` from a backend without it. */
+  /**
+   * `AggResponse.truncated` / `ParallelismResponse.truncated`;
+   * `undefined` from a backend that predates the field.
+   *
+   * Pass the OR of every slot the surrounding section actually
+   * consumes. A section that compares two responses is wrong the
+   * moment *either* of them was capped, so checking only the headline
+   * slot re-opens the hole this component exists to close.
+   */
   truncated?: boolean;
+  /**
+   * Override the sentence. The default is written for a time series;
+   * `/parallelism` renders a ranked list instead, where "this chart
+   * starts later" is the wrong shape of warning and narrowing by repo
+   * is not a remedy (that table carries no repo dimension).
+   */
+  message?: React.ReactNode;
   className?: string;
 }
 
-export function TruncationNotice({ truncated, className }: TruncationNoticeProps) {
+export function TruncationNotice({
+  truncated,
+  message,
+  className,
+}: TruncationNoticeProps) {
   if (!truncated) return null;
   return (
     <p
@@ -40,9 +59,13 @@ export function TruncationNotice({ truncated, className }: TruncationNoticeProps
     >
       <AlertTriangle aria-hidden className="mt-px size-3.5 shrink-0" />
       <span>
-        Too many rows for one response — the oldest buckets were dropped, so
-        this chart starts later than the selected window. Narrow the window, or
-        pick a single repo or user, for a complete series.
+        {message ?? (
+          <>
+            Too many rows for one response — the oldest buckets were dropped, so
+            this chart starts later than the selected window. Narrow the window,
+            or pick a single repo or user, for a complete series.
+          </>
+        )}
       </span>
     </p>
   );

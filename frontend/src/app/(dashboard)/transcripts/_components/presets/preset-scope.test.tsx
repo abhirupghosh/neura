@@ -127,10 +127,11 @@ describe("FailureMiningPreset scope", () => {
     mocks.batchData = failuresData;
   });
 
-  it("asks for scope=self and says '(you)' without the admin role", async () => {
+  it("omits scope and says '(you)' without the admin role", async () => {
     const text = await mount(<FailureMiningPreset state={state} />);
     expect(mocks.captured).toHaveLength(1);
-    expect(mocks.captured[0].params.scope).toBe("self");
+    // `self` is the server default; see `scopeParam`.
+    expect(mocks.captured[0].params.scope).toBeUndefined();
     expect(mocks.captured[0].params.user_id).toBeUndefined();
     expect(text).toContain("(you)");
   });
@@ -175,11 +176,11 @@ describe("ToolSkillRoadmapPreset scope", () => {
     mocks.batchData = roadmapData;
   });
 
-  it("asks both slots for scope=self without the admin role", async () => {
+  it("omits scope on both slots without the admin role", async () => {
     const text = await mount(<ToolSkillRoadmapPreset state={state} />);
     expect(mocks.captured).toHaveLength(2);
     for (const q of mocks.captured) {
-      expect(q.params.scope).toBe("self");
+      expect(q.params.scope).toBeUndefined();
       expect(q.params.user_id).toBeUndefined();
     }
     expect(text).toContain("(you)");

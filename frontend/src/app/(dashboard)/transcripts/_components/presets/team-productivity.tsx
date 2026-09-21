@@ -20,6 +20,7 @@
 import { useMemo } from "react";
 
 import {
+  scopeParam,
   selectFromBatch,
   useCanReadOrg,
   useTelemetryAggBatch,
@@ -58,6 +59,11 @@ export function TeamProductivityPreset({ state }: PresetProps) {
   // else's filter chip, which is the relabelling we are removing.
   const filterUser = state.filters.user;
   const rowScope = filterUser ? "user" : canReadOrg ? "org" : "self";
+  // Copy is derived from the scope actually requested, never from the
+  // permission. An admin who filters to one engineer sends
+  // `scope=user`, and "across the team" over one person's rows is the
+  // same relabelling this preset is being cured of.
+  const isTeamWide = rowScope === "org";
 
   // NEURA-655: three sequential SWR hooks → one batched POST. The
   // ordering here is the contract, `selectFromBatch(batch.data, 0)`
@@ -71,7 +77,7 @@ export function TeamProductivityPreset({ state }: PresetProps) {
           bucket: bucketParam(state),
           from: window.from,
           to: window.to,
-          scope: rowScope,
+          ...scopeParam(rowScope),
           user_id: filterUser,
           repo_name: state.filters.repo,
           group_by: groupBy,
@@ -83,7 +89,7 @@ export function TeamProductivityPreset({ state }: PresetProps) {
           bucket: bucketParam(state),
           from: window.from,
           to: window.to,
-          scope: rowScope,
+          ...scopeParam(rowScope),
           user_id: filterUser,
           repo_name: state.filters.repo,
           group_by: "none",
@@ -92,7 +98,7 @@ export function TeamProductivityPreset({ state }: PresetProps) {
       {
         primitive: "parallelism",
         params: {
-          scope: rowScope,
+          ...scopeParam(rowScope),
           user_id: filterUser,
           from: window.from,
           to: window.to,
@@ -205,7 +211,7 @@ export function TeamProductivityPreset({ state }: PresetProps) {
         <header className="mb-2 flex items-baseline justify-between gap-2">
           <h3 className="text-sm font-medium [text-wrap:balance]">
             Active sessions per {state.bucket}
-            {canReadOrg ? "" : " (you)"}
+            {isTeamWide ? "" : " (you)"}
           </h3>
           <span
             className="text-xs text-muted-foreground"
@@ -220,7 +226,7 @@ export function TeamProductivityPreset({ state }: PresetProps) {
       <section>
         <header className="mb-3">
           <h3 className="text-sm font-medium [text-wrap:balance]">
-            {canReadOrg
+            {isTeamWide
               ? "Peak concurrent sessions per user-day"
               : "Your peak concurrent sessions per day"}
           </h3>
@@ -231,6 +237,21 @@ export function TeamProductivityPreset({ state }: PresetProps) {
             Top {topParallelDays.length} parallel days · how many tools
             ran in flight at once
           </p>
+          {/* `telemetry_fact_parallelism` is keyed on (user_id, day)
+              and carries no repo dimension, so the repo filter cannot
+              reach this panel. Saying so beats letting the active
+              filter chip imply a narrowing that never happened. */}
+          {state.filters.repo ? (
+            <p className="mt-1 text-xs text-muted-foreground [text-wrap:pretty]">
+              Overlap is measured per user-day across all repos — the{" "}
+              {state.filters.repo} filter does not apply to this panel.
+            </p>
+          ) : null}
+          <TruncationNotice
+            className="mt-2"
+            truncated={parallelismData?.truncated}
+            message="Too many user-days for one response — the oldest days were dropped, so these rankings only cover the tail end of the selected window. Narrow the window for a complete ranking."
+          />
         </header>
         {parallelismError ? (
           <ChartEmptyState
@@ -282,7 +303,7 @@ export function TeamProductivityPreset({ state }: PresetProps) {
             Token consumption
           </h3>
           <p className="mt-1 text-xs text-muted-foreground [text-wrap:pretty]">
-            {canReadOrg
+            {isTeamWide
               ? "Input / output / cache split across the team"
               : "Input / output / cache split for your sessions"}
           </p>

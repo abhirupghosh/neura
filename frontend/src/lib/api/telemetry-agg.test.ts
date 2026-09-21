@@ -9,14 +9,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { SWRConfig } from "swr";
+import { SWRConfig, useSWRConfig } from "swr";
 
 import {
   batchCacheKey,
   selectFromBatch,
   TelemetryAggApiError,
   buildAggUrl,
+  scopeParam,
   useCanReadOrg,
+  useOwnUserId,
   type BatchAggQuery,
   type BatchAggResponse,
 } from "./telemetry-agg";
@@ -195,6 +197,18 @@ describe("selectFromBatch", () => {
 // Read-scope capability probe
 // ---------------------------------------------------------------------------
 
+function adminResponse(): Response {
+  return new Response(
+    JSON.stringify({
+      user_id: "u-1",
+      is_admin: true,
+      can_read_org: true,
+      default_scope: "self",
+    }),
+    { status: 200, headers: { "Content-Type": "application/json" } },
+  );
+}
+
 describe("useCanReadOrg", () => {
   // Drives the real hook through real SWR against a stubbed `fetch`,
   // so the "closed by default" contract is exercised end to end
@@ -205,10 +219,16 @@ describe("useCanReadOrg", () => {
 
   async function renderProbe(): Promise<{
     values: boolean[];
+    revalidate: () => Promise<void>;
     cleanup: () => Promise<void>;
   }> {
     const values: boolean[] = [];
+    // `mutate` has to come from *inside* the provider — the module-level
+    // export writes to SWR's default cache, not the scoped Map below.
+    let scopedMutate: ((key: string) => Promise<unknown>) | null = null;
     function Probe() {
+      const { mutate } = useSWRConfig();
+      scopedMutate = mutate as (key: string) => Promise<unknown>;
       values.push(useCanReadOrg());
       return null;
     }
@@ -227,6 +247,13 @@ describe("useCanReadOrg", () => {
     });
     return {
       values,
+      // Force SWR to refetch the capability key, which is what a focus
+      // event / interval tick does in the browser.
+      revalidate: async () => {
+        await act(async () => {
+          await scopedMutate!("/api/proxy/telemetry/capabilities");
+        });
+      },
       cleanup: async () => {
         await act(async () => {
           root.unmount();
@@ -273,21 +300,96 @@ describe("useCanReadOrg", () => {
   });
 
   it("is true only when the server says can_read_org", async () => {
-    vi.stubGlobal("fetch", async () =>
-      new Response(
-        JSON.stringify({
-          user_id: "u-1",
-          is_admin: true,
-          can_read_org: true,
-          default_scope: "self",
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
+    vi.stubGlobal("fetch", async () => adminResponse());
     const { values, cleanup } = await renderProbe();
     expect(values.at(-1)).toBe(true);
     // Still closed on the very first paint.
     expect(values[0]).toBe(false);
     await cleanup();
+  });
+
+  it("goes false again when a revalidation fails after a success", async () => {
+    // THE REGRESSION THIS TEST EXISTS TO CATCH. SWR keeps the last
+    // successful `data` alongside a new `error`, so a hook that reads
+    // only `data` fails *open* on the transition that matters: an
+    // admin loads the page, the session expires, the next
+    // revalidation 401s — and the stale payload keeps every panel
+    // labelled "org P50" / "across the team" while the queries behind
+    // them 403. Starting from an empty cache, as the cases above do,
+    // cannot see this.
+    let call = 0;
+    vi.stubGlobal("fetch", async () => {
+      call += 1;
+      return call === 1 ? adminResponse() : new Response("", { status: 401 });
+    });
+    const { values, revalidate, cleanup } = await renderProbe();
+    expect(values.at(-1)).toBe(true);
+    await revalidate();
+    expect(values.at(-1)).toBe(false);
+    await cleanup();
+  });
+});
+
+describe("useOwnUserId", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("goes undefined again when a revalidation fails after a success", async () => {
+    // Same failure mode, and the consequence is the mirror image: the
+    // page compares `?user_id=` against this id to decide whether a
+    // filter names the caller. A stale id would let an expired
+    // session keep applying a filter it can no longer read.
+    let call = 0;
+    vi.stubGlobal("fetch", async () => {
+      call += 1;
+      return call === 1 ? adminResponse() : new Response("", { status: 401 });
+    });
+    const values: (string | undefined)[] = [];
+    let scopedMutate: ((key: string) => Promise<unknown>) | null = null;
+    function Probe() {
+      const { mutate } = useSWRConfig();
+      scopedMutate = mutate as (key: string) => Promise<unknown>;
+      values.push(useOwnUserId());
+      return null;
+    }
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        createElement(
+          SWRConfig,
+          { value: { provider: () => new Map() } },
+          createElement(Probe),
+        ),
+      );
+    });
+    expect(values.at(-1)).toBe("u-1");
+    await act(async () => {
+      await scopedMutate!("/api/proxy/telemetry/capabilities");
+    });
+    expect(values.at(-1)).toBeUndefined();
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+  });
+});
+
+describe("scopeParam", () => {
+  it("omits the server default so the wire shape predates the feature", () => {
+    // `frontend` and `neura-api` are separate Railway services, so one
+    // commit is two independent deploys — and a browser runs an
+    // already-downloaded bundle straight through a backend rollout
+    // either way. The batch dispatchers reject unknown parameter
+    // names, so a bundle that sent `scope:"self"` to a backend that
+    // predates it would error every slot of every preset.
+    expect(scopeParam("self")).toEqual({});
+  });
+
+  it("sends the scopes an old backend could not have served anyway", () => {
+    expect(scopeParam("org")).toEqual({ scope: "org" });
+    expect(scopeParam("user")).toEqual({ scope: "user" });
   });
 });

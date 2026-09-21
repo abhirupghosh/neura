@@ -15,6 +15,7 @@ import { AlertOctagon, Slash, ShieldOff, Zap } from "lucide-react";
 import { useMemo } from "react";
 
 import {
+  scopeParam,
   selectFromBatch,
   useCanReadOrg,
   useTelemetryAggBatch,
@@ -72,7 +73,7 @@ export function FailureMiningPreset({ state }: PresetProps) {
           bucket: bucketParam(state),
           from: window.from,
           to: window.to,
-          scope,
+          ...scopeParam(scope),
           user_id: filterUser,
           repo_name: state.filters.repo,
           group_by: groupBy,

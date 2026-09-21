@@ -64,6 +64,7 @@ const B2 = "2026-05-29T00:00:00Z";
 
 function sessionsSlot(
   rows: Array<{ bucket: string; user: string; sessions: number }>,
+  truncated = false,
 ) {
   return {
     primitive: "sessions" as const,
@@ -78,12 +79,13 @@ function sessionsSlot(
       to: B2,
       total_buckets: 2,
       total_dimensions: rows.length,
+      truncated,
     },
     error: null,
   };
 }
 
-function toolsSlot(calls: Record<string, number>) {
+function toolsSlot(calls: Record<string, number>, truncated = false) {
   return {
     primitive: "tools" as const,
     response: {
@@ -97,6 +99,7 @@ function toolsSlot(calls: Record<string, number>) {
       to: B2,
       total_buckets: 1,
       total_dimensions: Object.keys(calls).length,
+      truncated,
     },
     error: null,
   };
@@ -177,11 +180,15 @@ describe("PerEngineerCoachingPreset without org read access", () => {
     expect(text).toContain("requires an admin role");
   });
 
-  it("builds a two-slot batch with scope=self for the org-shaped slot", async () => {
+  it("builds a two-slot batch that omits scope for the org-shaped slot", async () => {
+    // `self` is the server default, so it is left off the wire — see
+    // `scopeParam`. An omitted scope and an explicit `scope: "self"`
+    // mean the same thing to a current backend, and only the omission
+    // also means the same thing to the one it is replacing.
     await mount();
     expect(mocks.captured).toHaveLength(2);
     expect(mocks.captured[0].primitive).toBe("sessions");
-    expect(mocks.captured[0].params.scope).toBe("self");
+    expect(mocks.captured[0].params.scope).toBeUndefined();
     expect(mocks.captured[0].params.group_by).toBe("user");
   });
 
@@ -197,13 +204,13 @@ describe("PerEngineerCoachingPreset without org read access", () => {
     expect(mocks.captured[1].params.user_id).toBe(FOCUS_USER);
   });
 
-  it("asks for scope=self on the tools slot when no user is focused", async () => {
+  it("sends no scope on the tools slot when no user is focused", async () => {
     await act(async () => {
       root.render(
         <PerEngineerCoachingPreset state={{ ...state, filters: {} }} />,
       );
     });
-    expect(mocks.captured[1].params.scope).toBe("self");
+    expect(mocks.captured[1].params.scope).toBeUndefined();
     expect(mocks.captured[1].params.user_id).toBeUndefined();
   });
 });
@@ -259,6 +266,95 @@ describe("PerEngineerCoachingPreset with org read access", () => {
     const text = await mount();
     expect(text).toContain("Suggestions");
   });
+
+  it("surfaces truncation on a tools slot, not just the sessions one", async () => {
+    // THE REGRESSION THIS TEST EXISTS TO CATCH. The tool-mix
+    // percentages divide the own-tools slot by the org-tools slot, so
+    // a cap on either side makes "you X% / org Y%" a comparison
+    // between two differently-clipped populations — and the
+    // P50-relative suggestions inherit the error. Watching only the
+    // sessions slot left both cases silent.
+    mocks.batchData = {
+      responses: [
+        sessionsSlot([
+          { bucket: B1, user: FOCUS_USER, sessions: 10 },
+          { bucket: B1, user: OTHER_USER, sessions: 4 },
+        ]),
+        toolsSlot({ Bash: 8, Edit: 2 }),
+        toolsSlot({ Bash: 5, Edit: 5 }, true),
+      ],
+    };
+    const text = await mount();
+    expect(text).toContain("Too many rows for one response");
+  });
+
+  it("surfaces truncation on the caller's own tools slot too", async () => {
+    mocks.batchData = {
+      responses: [
+        sessionsSlot([
+          { bucket: B1, user: FOCUS_USER, sessions: 10 },
+          { bucket: B1, user: OTHER_USER, sessions: 4 },
+        ]),
+        toolsSlot({ Bash: 8, Edit: 2 }, true),
+        toolsSlot({ Bash: 5, Edit: 5 }),
+      ],
+    };
+    const text = await mount();
+    expect(text).toContain("Too many rows for one response");
+  });
+
+  it("stays quiet when no slot was capped", async () => {
+    const text = await mount();
+    expect(text).not.toContain("Too many rows for one response");
+  });
+});
+
+describe("PerEngineerCoachingPreset with the role but no peers", () => {
+  // THE REGRESSION THIS BLOCK EXISTS TO CATCH. `canReadOrg` is a
+  // permission, not a population. An admin whose repo filter narrows
+  // the window to a single engineer holds the role and has nobody to
+  // compare against — and the preset drew a flat-zero dashed line
+  // labelled "org P50" over it, plus a suggestions list reading
+  // "…is at P50" for every tool. Exactly the claim this whole
+  // workstream removes, made by the code that was supposed to remove
+  // it.
+  beforeEach(() => {
+    mocks.canReadOrg = true;
+    mocks.batchData = {
+      responses: [
+        // `scope=org` succeeded — it just came back with one user in it.
+        sessionsSlot([
+          { bucket: B1, user: FOCUS_USER, sessions: 10 },
+          { bucket: B2, user: FOCUS_USER, sessions: 6 },
+        ]),
+        toolsSlot({ Bash: 8, Edit: 2 }),
+        toolsSlot({ Bash: 5, Edit: 5 }),
+      ],
+    };
+  });
+
+  it("draws no ghost line", async () => {
+    const text = await mount();
+    expect(text).not.toContain("Org P50");
+  });
+
+  it("does not label the chart as carrying an org P50", async () => {
+    const text = await mount();
+    expect(text).not.toContain("org P50 dashed");
+  });
+
+  it("drops the P50-relative suggestions", async () => {
+    const text = await mount();
+    expect(text).not.toContain("Suggestions");
+    expect(text).not.toContain("is at P50");
+  });
+
+  it("still asks the server for scope=org", async () => {
+    // The gate is on what came back, not on what was asked for —
+    // the request is right, the population just isn't there.
+    await mount();
+    expect(mocks.captured[0].params.scope).toBe("org");
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -288,7 +384,7 @@ describe("computeP50Ghost output contract", () => {
       ghostRow(B1, OTHER_USER, 3),
       ghostRow("2026-06-30T00:00:00Z", OTHER_USER, 99),
     ];
-    const ghost = computeP50Ghost(rows, undefined, [B1, B2]);
+    const ghost = computeP50Ghost(rows, undefined, [B1, B2])!;
     expect(ghost.values).toHaveLength(2);
     // The stray bucket contributes nothing; B2 has no samples at all.
     expect(ghost.values).toEqual([3, 0]);
@@ -296,13 +392,13 @@ describe("computeP50Ghost output contract", () => {
 
   it("aligns values to xLabels when xLabels carry buckets rows do not", () => {
     const xLabels = [B1, B2, "2026-05-30T00:00:00Z"];
-    const ghost = computeP50Ghost([ghostRow(B2, OTHER_USER, 4)], undefined, xLabels);
+    const ghost = computeP50Ghost([ghostRow(B2, OTHER_USER, 4)], undefined, xLabels)!;
     expect(ghost.values).toHaveLength(xLabels.length);
     expect(ghost.values).toEqual([0, 4, 0]);
   });
 
   it("returns an empty value list for empty xLabels", () => {
-    expect(computeP50Ghost([ghostRow(B1, OTHER_USER, 3)], undefined, []).values).toEqual(
+    expect(computeP50Ghost([ghostRow(B1, OTHER_USER, 3)], undefined, [])!.values).toEqual(
       [],
     );
   });
@@ -315,7 +411,7 @@ describe("computeP50Ghost median", () => {
       ghostRow(B1, "b", 5),
       ghostRow(B1, "c", 9),
     ];
-    expect(computeP50Ghost(rows, undefined, [B1]).values).toEqual([5]);
+    expect(computeP50Ghost(rows, undefined, [B1])!.values).toEqual([5]);
   });
 
   it("takes the mean of the two middle samples for an even count", () => {
@@ -325,7 +421,7 @@ describe("computeP50Ghost median", () => {
       ghostRow(B1, "c", 5),
       ghostRow(B1, "d", 9),
     ];
-    expect(computeP50Ghost(rows, undefined, [B1]).values).toEqual([4]);
+    expect(computeP50Ghost(rows, undefined, [B1])!.values).toEqual([4]);
   });
 
   it("sorts samples numerically before picking the median", () => {
@@ -336,11 +432,22 @@ describe("computeP50Ghost median", () => {
       ghostRow(B1, "b", 2),
       ghostRow(B1, "c", 9),
     ];
-    expect(computeP50Ghost(rows, undefined, [B1]).values).toEqual([9]);
+    expect(computeP50Ghost(rows, undefined, [B1])!.values).toEqual([9]);
   });
 
-  it("yields 0 for a bucket with no samples", () => {
-    expect(computeP50Ghost([], undefined, [B1, B2]).values).toEqual([0, 0]);
+  it("yields 0 for a bucket with no samples inside a populated series", () => {
+    // A gap *within* a real peer population still reads 0. Narrower
+    // than a flat-zero line and it needs the chart layer to carry
+    // nulls to fix properly — pinned here so the followup has a
+    // starting point rather than a surprise.
+    const rows = [ghostRow(B1, OTHER_USER, 4)];
+    expect(computeP50Ghost(rows, undefined, [B1, B2])!.values).toEqual([4, 0]);
+  });
+
+  it("returns null when there are no peer samples at all", () => {
+    // No population, no median. The caller renders nothing rather
+    // than a dashed line at zero labelled "Org P50".
+    expect(computeP50Ghost([], undefined, [B1, B2])).toBeNull();
   });
 });
 
@@ -353,29 +460,30 @@ describe("computeP50Ghost excludeUserId", () => {
     ];
     // Without the exclusion the median of [2, 4, 100] would be 4; with
     // it the population is [2, 4] -> 3.
-    expect(computeP50Ghost(rows, FOCUS_USER, [B1]).values).toEqual([3]);
-    expect(computeP50Ghost(rows, undefined, [B1]).values).toEqual([4]);
+    expect(computeP50Ghost(rows, FOCUS_USER, [B1])!.values).toEqual([3]);
+    expect(computeP50Ghost(rows, undefined, [B1])!.values).toEqual([4]);
   });
 
   it("includes everyone when excludeUserId is undefined", () => {
     const rows = [ghostRow(B1, FOCUS_USER, 7)];
-    expect(computeP50Ghost(rows, undefined, [B1]).values).toEqual([7]);
+    expect(computeP50Ghost(rows, undefined, [B1])!.values).toEqual([7]);
   });
 
-  it("draws a flat-zero ghost for a single-user population excluding itself", () => {
-    // THE REGRESSION THIS TEST EXISTS TO CATCH. A non-admin's response
-    // only ever contains their own rows; excluding themselves leaves an
-    // empty population, and every bucket falls through to the
-    // no-samples branch. The result is a dashed line pinned at zero
-    // labelled "Org P50" — a claim about the org made from a population
-    // of nobody. The function is correct in isolation; the cure is the
-    // `canReadOrg` gate in the component, which is why this series must
-    // never be rendered in that case.
+  it("returns null for a single-user population excluding itself", () => {
+    // THE REGRESSION THIS TEST EXISTS TO CATCH. Excluding the only
+    // user in the response leaves an empty population. This used to
+    // fall through to the no-samples branch in every bucket and hand
+    // back a dashed line pinned at zero labelled "Org P50" — a claim
+    // about the org made from a population of nobody — and the
+    // `canReadOrg` gate in the component was the only thing standing
+    // between that and the screen. It is not enough on its own: an
+    // admin holds the permission and can still be looking at a window
+    // containing one engineer. So the arithmetic refuses instead.
     const rows = [
       ghostRow(B1, FOCUS_USER, 10),
       ghostRow(B2, FOCUS_USER, 6),
     ];
-    expect(computeP50Ghost(rows, FOCUS_USER, [B1, B2]).values).toEqual([0, 0]);
+    expect(computeP50Ghost(rows, FOCUS_USER, [B1, B2])).toBeNull();
   });
 });
 
@@ -386,7 +494,7 @@ describe("computeP50Ghost sample keying", () => {
     // correct for a grouped response that splits a user across rows —
     // changing it should be a conscious decision, not a drive-by.
     const rows = [ghostRow(B1, "a", 3), ghostRow(B1, "a", 11)];
-    expect(computeP50Ghost(rows, undefined, [B1]).values).toEqual([11]);
+    expect(computeP50Ghost(rows, undefined, [B1])!.values).toEqual([11]);
   });
 
   it("collapses rows with no user_id into a single '_anon' sample", () => {
@@ -397,7 +505,7 @@ describe("computeP50Ghost sample keying", () => {
     ];
     // The two anonymous rows collapse to one sample (5, last write
     // wins), leaving the population [5, 9] -> 7.
-    expect(computeP50Ghost(rows, undefined, [B1]).values).toEqual([7]);
+    expect(computeP50Ghost(rows, undefined, [B1])!.values).toEqual([7]);
   });
 
   it("never excludes the '_anon' bucket via excludeUserId", () => {

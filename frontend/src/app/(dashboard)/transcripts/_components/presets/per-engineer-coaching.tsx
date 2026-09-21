@@ -30,6 +30,7 @@ import { useMemo } from "react";
 import { Lightbulb } from "lucide-react";
 
 import {
+  scopeParam,
   selectFromBatch,
   useCanReadOrg,
   useTelemetryAggBatch,
@@ -59,24 +60,34 @@ import { bucketParam, windowToParams, type PresetProps } from "./preset-shared";
  * user (so the ghost is a meaningful baseline, not a leaky echo of
  * the live series).
  *
+ * Returns `null` when the excluded set leaves **no peer samples at
+ * all**. There is no median of an empty population, and drawing one
+ * anyway is exactly the bug this preset is being cured of. The
+ * `canReadOrg` gate at the call site does not cover this on its own:
+ * it answers "may this caller see other people's rows?", not "are
+ * there other people's rows here?". An admin who filters to a repo
+ * only one engineer touched and then focuses that engineer has the
+ * permission and an empty peer set — and the previous code drew a
+ * flat-zero dashed line labelled "org P50" across it.
+ *
  * Exported for unit tests. Invariants they hold to:
- * - `values.length === xLabels.length` always, whatever bucket set
- *   `rows` carries — the ChartSeries contract the caller relies on.
- * - A bucket with no samples reads `0`, which is why a single-user
- *   population excluding itself draws a flat-zero line. That is the
- *   bug `canReadOrg` gating above exists to prevent; this function
- *   deliberately does not try to detect it.
+ * - `values.length === xLabels.length` whenever a series comes back —
+ *   the ChartSeries contract the caller relies on.
  * - Median is the middle sample for an odd count, the mean of the two
  *   middle samples for an even one.
  * - Samples are keyed `(bucket, user_id)`; a repeated pair overwrites
  *   rather than sums, and a row with no `user_id` collapses into a
  *   single `"_anon"` sample.
+ * - A bucket with no samples still reads `0` *within* an otherwise
+ *   populated series. That is a narrower falsehood than a flat-zero
+ *   line, and fixing it properly needs the chart layer to carry gaps
+ *   (`values: (number | null)[]`) rather than being patched here.
  */
 export function computeP50Ghost(
   rows: SessionsRow[],
   excludeUserId: string | undefined,
   xLabels: string[],
-): ChartSeries {
+): ChartSeries | null {
   // Group by bucket, then by user. For each bucket compute the P50
   // across users. Values are aligned to `xLabels` so the series
   // satisfies the ChartSeries contract (values.length == xLabels.length)
@@ -92,6 +103,9 @@ export function computeP50Ghost(
     }
     perUser.set(userId, row.metrics.sessions ?? 0);
   }
+  // No peers anywhere in the window → no baseline exists. Say nothing
+  // rather than say zero.
+  if (buckets.size === 0) return null;
   const values = xLabels.map((b) => {
     const samples = [...(buckets.get(b)?.values() ?? [])].toSorted((a, b) => a - b);
     if (samples.length === 0) return 0;
@@ -136,7 +150,7 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
           bucket: bucketParam(state),
           from: window.from,
           to: window.to,
-          scope: canReadOrg ? "org" : "self",
+          ...scopeParam(canReadOrg ? "org" : "self"),
           repo_name: state.filters.repo,
           // Per-engineer coaching is intrinsically grouped by user, // the P50 ghost is meaningless without per-user breakdown.
           group_by: "user",
@@ -156,9 +170,7 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
           // if that ever stops being true we want its 403, not this
           // section quietly answering with the caller's own tools
           // under another engineer's heading.
-          ...(focusUser
-            ? { user_id: focusUser, scope: "user" as const }
-            : { scope: "self" as const }),
+          ...(focusUser ? { user_id: focusUser, ...scopeParam("user") } : {}),
           repo_name: state.filters.repo,
           group_by: "tool",
         },
@@ -171,7 +183,7 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
           bucket: bucketParam(state),
           from: window.from,
           to: window.to,
-          scope: "org",
+          ...scopeParam("org"),
           repo_name: state.filters.repo,
           group_by: "tool",
         },
@@ -201,9 +213,9 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
       : null;
   const sessionsError = batch.data?.responses[0]?.error ?? null;
 
-  const chart = useMemo((): ChartDatum => {
+  const chart = useMemo((): ChartDatum & { hasGhost: boolean } => {
     const rows = (sessionsData?.rows as SessionsRow[] | undefined) ?? [];
-    if (rows.length === 0) return { xLabels: [], series: [] };
+    if (rows.length === 0) return { xLabels: [], series: [], hasGhost: false };
 
     // x: sorted bucket set across all rows.
     const xLabels = [...new Set(rows.map((r) => r.bucket))].toSorted();
@@ -244,15 +256,25 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
         .slice(0, 3);
     }
 
-    // The P50 baseline is only a baseline when the response spans
-    // more than the caller. Without org scope we don't compute it at
-    // all — a median over a population of one (minus the focused
-    // user: zero) is the flat-zero line this preset used to draw.
-    if (canReadOrg) {
-      series.unshift(computeP50Ghost(rows, focusUser, xLabels));
-    }
+    // The P50 baseline is only a baseline when the response actually
+    // spans more than the caller. Two conditions, and both have to
+    // hold:
+    //
+    //   1. `canReadOrg` — without the admin role the server scoped
+    //      the response to one user, so there is nothing to compare
+    //      against and asking is pointless.
+    //   2. `computeP50Ghost` found peers. Permission is not
+    //      population: an admin whose repo filter narrows the window
+    //      to a single engineer has the role and an empty peer set,
+    //      and the median of nothing used to render as a flat-zero
+    //      dashed line labelled "org P50".
+    //
+    // `hasGhost` is what the header label and the P50-relative
+    // suggestions key off, so the copy can never out-claim the data.
+    const ghost = canReadOrg ? computeP50Ghost(rows, focusUser, xLabels) : null;
+    if (ghost) series.unshift(ghost);
 
-    return { xLabels, series };
+    return { xLabels, series, hasGhost: ghost !== null };
   }, [sessionsData, focusUser, canReadOrg]);
 
   const toolMix = useMemo(() => {
@@ -321,7 +343,18 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
           Showing your sessions. Org comparison requires an admin role.
         </p>
       )}
-      <TruncationNotice truncated={sessionsData?.truncated} />
+      {/* Every slot, not just the headline one. The tool-mix
+          percentages divide one slot by another, so a cap on *either*
+          side makes "you X% / org Y%" a comparison between two
+          differently-clipped populations — and the P50-relative
+          suggestions inherit that error silently. */}
+      <TruncationNotice
+        truncated={
+          sessionsData?.truncated ||
+          toolsData?.truncated ||
+          orgToolsData?.truncated
+        }
+      />
       <section>
         <header className="mb-2 flex items-baseline justify-between gap-2">
           <h3 className="text-sm font-medium [text-wrap:balance]">
@@ -333,7 +366,7 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
                 ? "Top users"
                 : "You"}
             , sessions per {state.bucket}
-            {canReadOrg ? (
+            {chart.hasGhost ? (
               <>
                 {" "}
                 <span className="text-xs font-normal text-muted-foreground">
@@ -443,8 +476,11 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
       {/* Every bullet below is phrased relative to the org P50. With
           no org population the list degenerates to "…is at P50" for
           every tool — the exact false claim this preset is being
-          cured of — so it is dropped rather than softened. */}
-      {focusUser && canReadOrg ? (
+          cured of — so it is dropped rather than softened. Gated on
+          `chart.hasGhost` (a real peer population) rather than on
+          `canReadOrg` (a permission): an admin can hold the role and
+          still be looking at a window containing one engineer. */}
+      {focusUser && chart.hasGhost ? (
         <section className="rounded-2xl border bg-muted/30 p-4">
           <header className="mb-2 flex items-center gap-2">
             <Lightbulb aria-hidden className="size-4 text-surface-warning-foreground" />

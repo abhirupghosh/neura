@@ -17,6 +17,7 @@ import { useMemo } from "react";
 import { ArrowUpRight, Sparkles } from "lucide-react";
 
 import {
+  scopeParam,
   selectFromBatch,
   useCanReadOrg,
   useTelemetryAggBatch,
@@ -126,7 +127,7 @@ export function ToolSkillRoadmapPreset({ state, onDrilldown }: PresetProps) {
           bucket: bucketParam(state),
           from: window.from,
           to: window.to,
-          scope,
+          ...scopeParam(scope),
           user_id: filterUser,
           repo_name: state.filters.repo,
           group_by: groupBy,
@@ -138,7 +139,7 @@ export function ToolSkillRoadmapPreset({ state, onDrilldown }: PresetProps) {
           bucket: bucketParam(state),
           from: window.from,
           to: window.to,
-          scope,
+          ...scopeParam(scope),
           user_id: filterUser,
           repo_name: state.filters.repo,
           group_by: "skill",

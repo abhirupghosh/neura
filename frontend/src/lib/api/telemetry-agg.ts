@@ -204,6 +204,16 @@ export interface ParallelismRow {
 
 export interface ParallelismResponse {
   rows: ParallelismRow[];
+  /**
+   * The row cap dropped days older than the last row. Same meaning as
+   * `AggResponse.truncated`, and rendered the same way — the
+   * concurrency panel ranks "top parallel days" out of what it was
+   * sent, so a capped window must not read as the whole one.
+   *
+   * Optional: a backend older than this field simply omits it, which
+   * reads as `undefined` and renders no notice.
+   */
+  truncated?: boolean;
 }
 
 export type TransitionNodeType = "tool" | "skill" | "event_type";
@@ -347,23 +357,61 @@ export function useTelemetryCapabilities(): SWRResponse<
  * failure. A UI that claims org scope it cannot back is worse than a
  * UI that briefly under-claims, so every unknown resolves to
  * non-admin and SWR re-renders once the truth arrives.
+ *
+ * `error` has to be read for that to hold. SWR keeps the last
+ * successful `data` alongside a new `error`, so reading `data` alone
+ * fails *open* on the transition that matters most: an admin loads
+ * the page, the session later expires, the next revalidation 401s —
+ * and the stale admin payload keeps every panel labelled "org P50"
+ * while the queries behind them 403. Checking `error` first is what
+ * makes "false on any error" true rather than aspirational.
  */
 export function useCanReadOrg(): boolean {
-  const { data } = useTelemetryCapabilities();
+  const { data, error } = useTelemetryCapabilities();
+  if (error) return false;
   return data?.can_read_org === true;
 }
 
 /**
- * The caller's own user id, or `undefined` until the probe resolves.
+ * The caller's own user id, or `undefined` until the probe resolves —
+ * and `undefined` again once it starts failing, for the reason in
+ * `useCanReadOrg` above.
  *
  * Needed to tell "a `?user_id=` naming me" from "a `?user_id=` naming
  * a colleague": the first is readable by anyone, the second needs the
  * admin role. Without it the page can't distinguish a filter it may
- * apply from one it must visibly refuse.
+ * apply from one it must visibly refuse. `undefined` is the
+ * fail-closed answer there: the page treats an unresolved id as "not
+ * me" and refuses the filter.
  */
 export function useOwnUserId(): string | undefined {
-  const { data } = useTelemetryCapabilities();
+  const { data, error } = useTelemetryCapabilities();
+  if (error) return undefined;
   return data?.user_id;
+}
+
+/**
+ * Spread this into a batch sub-query's `params` instead of setting
+ * `scope` directly.
+ *
+ * `scope` is a new parameter, and the batch dispatchers reject unknown
+ * parameter names outright (`invalid_params`, per slot). `frontend/`
+ * and `neura-api` are separate Railway services built from separate
+ * Dockerfiles, so one commit produces two independent deploys — and a
+ * browser keeps running an already-downloaded bundle straight through
+ * a backend rollout either way. A bundle that sends `scope:"self"` to
+ * a backend that predates it therefore renders "Couldn't load
+ * sessions: Unknown params for 'sessions': ['scope']" on every panel
+ * of every preset, for admins and non-admins alike, for the length of
+ * the window.
+ *
+ * `self` is the server's default, so omitting it makes a non-admin's
+ * requests byte-identical to the old contract and leaves only the
+ * genuinely new asks — `user` and `org`, which an old backend could
+ * not have served correctly anyway — depending on the new backend.
+ */
+export function scopeParam(scope: ReadScope): { scope?: ReadScope } {
+  return scope === "self" ? {} : { scope };
 }
 
 // ---------------------------------------------------------------------------
