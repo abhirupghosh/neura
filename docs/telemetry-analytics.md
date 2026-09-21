@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-31'
-last_updated: '2026-08-17'
+last_updated: '2026-09-21'
 last_reviewed_at: '2026-05-31'
 review_due_at: '2026-08-30'
 review_cadence: 90d
@@ -69,16 +69,34 @@ raw log is the source of truth for anything.
 | 0 | `telemetry_events`         | Hypertable (raw)    | Append-only event log keyed on `idempotency_key`. Source of truth for everything else.           | Per-batch on `POST /api/telemetry/events`. | — (this is the source) |
 | 0 | `telemetry_sessions`       | Regular table       | One row per `(user, tool, external_session_id)`. Carries `cwd`, `repo_owner`, `repo_name`, `branch`. | Per-batch UPSERT inside the same tx as events. | `telemetry_events` payloads |
 | 0 | `telemetry_devices`        | Regular table       | One row per `(user, hostname)`. Pure binding so ops can attribute swapped laptops.               | Per-batch UPSERT via `POST /devices/register`. | — |
-| 1 | `telemetry_fact_events`    | Hypertable (derived) | One row per raw event projected onto the OTEL `gen_ai.*` model + tool taxonomy + skill detection. | Per-batch derivation in `EventDerivationService` (same tx). | `telemetry_events` + `tool_taxonomy` (`scripts/backfill_fact_events.py`) |
-| 2 | `telemetry_fact_sessions`  | Regular table       | Per-session shape: turn count, tool-call count, error rate, stuck-loop flag.                     | Per-batch UPSERT after fact derivation (same tx). | `telemetry_fact_events` (`scripts/backfill_fact_sessions.py`) |
-| 3 | `telemetry_fact_parallelism` | Regular table     | Per-user-per-day session-overlap rollup. Peak concurrent sessions, total overlap minutes.        | Daily cron (`scripts/backfill_fact_parallelism.py`). | `telemetry_sessions` |
-| 3 | `telemetry_fact_transitions` | Regular table     | Per-session adjacent-event edges with `gap_seconds` and `is_identical_repeat`.                   | Per-batch fan-out in `EventDerivationService` (same tx). | `telemetry_fact_events` (`scripts/backfill_fact_transitions.py`) |
-| 4 | `agg_*_hourly` (5 CAGGs)   | Continuous aggregates | Hour-grain `time_bucket` rollups over `telemetry_fact_events` (sessions, tool_calls, skill_invocations, tokens, failures). | Timescale CAGG refresh policy (every 30 min, lagging the latest hour). | The CAGG materialisation SQL (`scripts/refresh_telemetry_caggs.py` for manual catch-up) |
+| 1 | `telemetry_fact_events`    | Hypertable (derived) | One row per raw event projected onto the OTEL `gen_ai.*` model + tool taxonomy + skill detection. | Per-batch derivation in `EventRepository._derive_and_insert_fact_events` (same tx). | `telemetry_events` + `tool_taxonomy` (`scripts/backfill_fact_events.py`) |
+| 2 | `telemetry_fact_sessions`  | Regular table       | Per-session shape: turn count, tool-call count, error rate, stuck-loop flag.                     | Per-batch UPSERT in `EventRepository._update_session_shape`, after fact derivation (same tx). | `telemetry_fact_events` (`scripts/backfill_fact_sessions.py`) |
+| 3 | `telemetry_fact_parallelism` | Regular table     | Per-user-per-day session-overlap rollup. Peak concurrent sessions, total overlap minutes.        | **Not** written on the ingest path. Daily arq cron `process_parallelism_rollup` (`src/neura/queue/jobs/telemetry_rollups.py`, 04:00 UTC, trailing 30-day UPSERT window), gated on `TELEMETRY_ROLLUPS_ENABLED` — **off by default**. See [§7.1](#71-enabling-the-phase-5-rollups). | `telemetry_sessions` (`scripts/backfill_fact_parallelism.py` — the manual one-shot, not the cron) |
+| 3 | `telemetry_fact_transitions` | Regular table     | Per-session adjacent-event edges with `gap_seconds` and `is_identical_repeat`.                   | **Not** written on the ingest path. Daily arq cron `process_transitions_rollup` (same module, 04:30 UTC, per-session atomic DELETE+INSERT over a 24h lookback), gated on `TELEMETRY_ROLLUPS_ENABLED` — **off by default**. See [§7.1](#71-enabling-the-phase-5-rollups). | `telemetry_fact_events` (`scripts/backfill_fact_transitions.py` — the manual one-shot, not the cron) |
+| 4 | `agg_*_hourly` (5 CAGGs)   | Continuous aggregates | Hour-grain `time_bucket` rollups over `telemetry_fact_events` (sessions, tool_calls, skill_invocations, tokens, failures). | Two Timescale policies per CAGG: a **live** one (`start_offset` 7 days, `end_offset` 1 hour, `schedule_interval` **1 minute**) and a **historical** one (`start_offset` NULL, `end_offset` 7 days, `schedule_interval` 1 day). | The CAGG materialisation SQL (`scripts/refresh_telemetry_caggs.py` for manual catch-up) |
 
 Read the columns on each `agg_*_hourly` view in
-`src/neura/db/migrations_telemetry/versions/005_create_caggs.py` —
+`src/neura/db/migrations_telemetry/versions/005_continuous_aggregates.py`
+(and, for `agg_failures_hourly`, the recreate in `013_fix_hook_blocks_vocabulary.py`) —
 they are the dimension/metric contract the `/api/telemetry/agg/*`
-endpoints expose.
+endpoints expose. Both refresh policies are attached in the same
+`005` migration; read them there before believing any cadence quoted
+elsewhere.
+
+> **Stale docstring, tracked separately.** The `/api/telemetry/health`
+> route in `src/neura/server/api_telemetry.py` still describes the CAGG
+> lag as "one `schedule_interval` (30m in our config)" — grep for
+> `30m in our`. That predates the two-policy setup above and is wrong; the
+> code is correct, only the prose is stale. This runbook is the
+> authority until that docstring is fixed.
+
+> **`agg_failures_hourly.hook_blocks`.** Migration `013` drops and
+> recreates that CAGG to fix the `hook_outcome` literal it filters on —
+> before `013` the column was structurally always `0`. Because a
+> recreated CAGG starts empty, a
+> `scripts/refresh_telemetry_caggs.py` run is **required** after
+> upgrading past `013` or `hook_blocks` keeps reading `0` until the
+> historical policy ticks.
 
 ### Phase ledger (live state)
 
@@ -87,8 +105,8 @@ The five primitives shipped across phases 1-5 of NEURA-645:
 | Phase | Linear | Lands |
 |---|---|---|
 | 1 | NEURA-646 | Cutover plumbing (dual-DB, `TELEMETRY_DATABASE_URL`, `alembic_telemetry.ini`) |
-| 2 | NEURA-647 | `fact_events` hypertable, `EventDerivationService`, `scripts/backfill_fact_events.py` |
-| 3 | NEURA-648 | `fact_sessions`, `SessionShapeService`, stuck-loop detection |
+| 2 | NEURA-647 | `fact_events` hypertable, the `derive(...)` projection in `neura.telemetry.derivation.event` + its caller `EventRepository._derive_and_insert_fact_events`, `scripts/backfill_fact_events.py` |
+| 3 | NEURA-648 | `fact_sessions`, the `neura.telemetry.session_shape` helpers (`compute_shape_increment`, `stuck_loop_check`) driven from `EventRepository._update_session_shape`, stuck-loop detection |
 | 4 | NEURA-649 | Five continuous aggregates + `GET /api/telemetry/agg/*` |
 | 5 | NEURA-651 | `fact_parallelism`, `fact_transitions`, three new endpoints |
 | 6 | NEURA-652 | Analytics frontend (composer + four presets + Gantt) |
@@ -135,17 +153,17 @@ and it belongs in a separate write path, not the analytics substrate.
 ## 3. How to add a new preset
 
 A "preset" is a saved configuration of the URL-driven composer
-(primitive × dimension × window × bucket × viz) plus a custom
+(primitive × dimension × window × bucket × filters) plus a custom
 rendering component. The four presets shipped in NEURA-652 are
 team-productivity, per-engineer-coaching, tool-skill-roadmap, and
 failure-mining.
 
 1. **Define the preset state.** Add an entry to `presetTemplates` in
    `frontend/src/lib/composer.ts`. The state is a typed
-   `ComposerState` carrying primitive, dim, dim2, window, bucket, viz,
-   repo, user_id, err. The composer reducer treats this as a
-   transferable URL state — when a user forks a preset, the URL keys
-   drop.
+   `ComposerState` carrying primitive, dimension, window, bucket, and
+   a `filters` object (repo, user_id, err). The composer reducer
+   treats this as a transferable URL state — when a user forks a
+   preset, the URL keys drop.
 2. **Implement the preset component.** Create
    `frontend/src/app/(dashboard)/transcripts/_components/presets/<your-preset>.tsx`.
    The component:
@@ -170,7 +188,111 @@ failure-mining.
 
 Reference the URL param table in ADR-0023 § "URL params introduced
 this phase" for the existing keys — `preset`, `primitive`, `dim`,
-`dim2`, `window`, `bucket`, `viz`, `repo`, `user_id`, `err`.
+`window`, `bucket`, `repo`, `user_id`, `err`. The `viz` and `dim2`
+keys shipped in NEURA-652 and were removed because no preset ever read
+them; ADR-0023's table still lists them.
+
+Note that `user_id` in the URL is now a *request*, not a guarantee:
+whether it is applied depends on the caller's role (see §3.1). A
+non-admin loading a link that carries somebody else's `user_id` gets
+the filter dropped and a banner saying so, not an empty chart labelled
+with a stranger's id.
+
+## 3.1 Read scope + cross-user access
+
+Every `/api/telemetry/agg/*` read, plus `/parallelism` and
+`/transitions/aggregated`, takes a `scope` parameter alongside
+`user_id`. The pair decides whose rows come back; the route resolves
+it in `api_telemetry._resolve_read_scope`.
+
+| `scope`          | `user_id`                    | Who may ask                                           | Result                               |
+|------------------|------------------------------|-------------------------------------------------------|--------------------------------------|
+| `self` (default) | absent, or the caller's own  | anyone with a per-user identity                       | the caller's rows                    |
+| `self`           | somebody else's              | —                                                     | **403**                              |
+| `user`           | required (400 if missing)    | anyone for their own id; org-admin for anybody else's | that user's rows                     |
+| `org`            | must be absent (400 if set)  | org-admin only                                        | every user's rows, no user predicate |
+
+Rules that are load-bearing rather than incidental:
+
+- **Omitting `scope` reproduces the pre-change behaviour exactly** —
+  rows scoped to the authenticated user. Nothing widened by default.
+- **A cross-user ask without the role is a 403**, never a silent
+  downgrade to the caller's own rows under the other user's label.
+  Relabelled data is worse than an error.
+- **The admin role is read server-side from `users.role`** by
+  `api_telemetry._is_org_admin`, keyed by the HMAC-signed `X-User-Id`
+  — *not* from `request.state.user.role`, which the proxy overwrites
+  from the unsigned `X-User-Role` header. That header cannot buy scope,
+  and it cannot *write* the role either: `_populate_user_from_proxy`
+  provisions a first-login row as `viewer` whatever the header says, and
+  reactivating a soft-deleted row carries that row's stored role over
+  rather than taking the header's. Those are the only two writers of
+  `users.role` on the proxy path, so nobody can mint themselves an admin
+  row and read it back as authority.
+- **It fails closed.** No `user_repo` on the app context, no row, an
+  inactive row, or a DB error all resolve to "not an admin" → 403,
+  never a 500 and never somebody else's rows.
+- **The batch endpoint widens nothing.** Each sub-query's
+  `scope` / `user_id` goes through the same resolver; an unauthorised
+  slot comes back as `{"error": {"code": "forbidden"}}` while the rest
+  of the batch still returns its data.
+
+### `GET /api/telemetry/capabilities`
+
+The counterpart that *advertises* the rules, so the dashboard stops
+guessing:
+
+```bash
+# A *per-user* token minted at /api/me/api-tokens — not the shared
+# $API_AUTH_TOKEN, which carries no identity and 401s here.
+curl -s -H "Authorization: Bearer $NEURA_USER_API_TOKEN" \
+  https://api.neura.abhirupghosh.com/api/telemetry/capabilities
+# {"user_id": "...", "is_admin": false, "can_read_org": false, "default_scope": "self"}
+```
+
+User-scoped (needs a per-user identity) but touches no telemetry data,
+and deliberately returns 200 even when `TELEMETRY_DATABASE_URL` is
+unwired — a 503 here would push the UI back to guessing. The frontend
+reads it through `useCanReadOrg()` / `useOwnUserId()`
+(`frontend/src/lib/api/telemetry-agg.ts`), both closed by default:
+`false` / `undefined` while loading and on *any* error.
+
+### Granting the admin role
+
+`can_read_org` is false for everybody until someone's `users.role` is
+`admin` in the **main app DB** (not Better Auth — the proxy's role
+header is ignored here by design), so the org presets stay hidden until
+this is done deliberately:
+
+```bash
+infisical run -- psql "$DATABASE_URL" -c \
+  "UPDATE users SET role = 'admin', updated_at = NOW() WHERE email = 'person@abhirupghosh.com';"
+# verify
+infisical run -- psql "$DATABASE_URL" -c \
+  "SELECT email, role, is_active FROM users WHERE role = 'admin';"
+```
+
+The change takes effect on that person's next request — `_is_org_admin`
+memoises per request only, so there is no cache to bust.
+
+### Read bounds
+
+`scope=org` removes the `user_id` predicate that used to bound each of
+these reads to one employee's history, so every route carries a bound
+of its own:
+
+| Route | Default window | Row cap |
+|-------|----------------|---------|
+| `/agg/*` | trailing 7 days | `limit`, default 1000 |
+| `/parallelism` | trailing 30 days when neither `from` nor `to` is given | `limit`, default 1000 |
+| `/transitions/aggregated` | trailing 30 days when neither bound is given | `limit`, default 1000 |
+
+`/agg/*` responses carry `truncated: true` when the cap was hit. The
+SQL sorts `bucket DESC` and the repo reverses, so truncation drops the
+**oldest** buckets — a truncated chart starts later than the window
+says, it never ends early — and the presets render an explicit notice
+(`_components/charts/truncation-notice.tsx`) rather than letting a
+prefix pass for a complete series.
 
 ## 4. OTEL `gen_ai.*` alignment
 
@@ -336,11 +458,11 @@ healthy?" in one round trip:
   "derivation_gap_count": 175,
   "last_fact_ingested_at": "2026-05-31T06:30:00.412000Z",
   "caggs": {
-    "agg_sessions_hourly":          {"latest_bucket": "2026-05-31T06:00:00Z", "lag_minutes": 29.8},
-    "agg_tool_calls_hourly":        {"latest_bucket": "2026-05-31T06:00:00Z", "lag_minutes": 29.8},
-    "agg_skill_invocations_hourly": {"latest_bucket": "2026-05-31T06:00:00Z", "lag_minutes": 29.8},
-    "agg_tokens_hourly":            {"latest_bucket": "2026-05-31T06:00:00Z", "lag_minutes": 29.8},
-    "agg_failures_hourly":          {"latest_bucket": "2026-05-31T06:00:00Z", "lag_minutes": 29.8}
+    "agg_sessions_hourly":          {"latest_bucket": "2026-05-31T05:00:00Z", "lag_minutes": 63.2},
+    "agg_tool_calls_hourly":        {"latest_bucket": "2026-05-31T05:00:00Z", "lag_minutes": 63.2},
+    "agg_skill_invocations_hourly": {"latest_bucket": "2026-05-31T05:00:00Z", "lag_minutes": 63.2},
+    "agg_tokens_hourly":            {"latest_bucket": "2026-05-31T05:00:00Z", "lag_minutes": 63.2},
+    "agg_failures_hourly":          {"latest_bucket": "2026-05-31T05:00:00Z", "lag_minutes": 63.2}
   }
 }
 ```
@@ -358,11 +480,129 @@ Healthy thresholds:
 - `derivation_gap_count == 0` (or small + decreasing). Non-zero is
   the cue to run `scripts/backfill_fact_events.py`. The trailing
   window is 24h so a long-historical gap doesn't dominate.
-- `caggs.<name>.lag_minutes` ≈ 30 (one refresh cycle behind the
-  current hour) is healthy. > 90 minutes is the signal that a
-  Timescale refresh policy has stalled — run
-  `scripts/refresh_telemetry_caggs.py` and check the policy with
-  `SELECT * FROM timescaledb_information.continuous_aggregates;`.
+- `caggs.<name>.lag_minutes` is bounded by the **live policy's
+  `end_offset`, not its `schedule_interval`**: the policy refreshes
+  every minute but deliberately never materialises the most recent
+  hour, so the latest bucket trails `now` by roughly 60–120 minutes
+  even when everything is healthy. Sustained lag well past ~120
+  minutes is the signal that a Timescale refresh policy has stalled —
+  run `scripts/refresh_telemetry_caggs.py` and check the policies with
+  `SELECT * FROM timescaledb_information.continuous_aggregates;` and
+  `SELECT * FROM timescaledb_information.jobs;` (expect **two** policy
+  rows per CAGG — the 1-minute live one and the 1-day historical one).
+
+### 7.1 Enabling the Phase-5 rollups
+
+`telemetry_fact_parallelism` and `telemetry_fact_transitions` are
+**not** written by the ingest path. They are produced by two arq cron
+jobs in `src/neura/queue/jobs/telemetry_rollups.py`
+(`process_parallelism_rollup` at 04:00 UTC, `process_transitions_rollup`
+at 04:30 UTC, registered in `src/neura/queue/worker.py`), and both
+return `{"status": "disabled"}` immediately unless the environment
+variable `TELEMETRY_ROLLUPS_ENABLED` is truthy (`1`, `true`, `yes`,
+`on`). **The default is off**, so on a deploy that has never been
+opted in, both tables stay frozen at whatever the last manual backfill
+left behind.
+
+> **Out of scope for the change that wrote this section.** What
+> follows is documentation of the procedure only. Flipping
+> `TELEMETRY_ROLLUPS_ENABLED` in production — or in any other live
+> environment — is a deliberate, separate operator action. Nothing in
+> this change enables it anywhere.
+
+1. **Probe first.** Read the two counters off the health endpoint
+   (the `/api/telemetry/health` route in
+   `src/neura/server/api_telemetry.py` is what computes them):
+
+   ```bash
+   curl -H "Authorization: Bearer $API_AUTH_TOKEN" \
+     https://api.neura.abhirupghosh.com/api/telemetry/health
+   ```
+
+   Expected output — the two fields that matter here:
+
+   ```json
+   {
+     "fact_parallelism_count": 0,
+     "fact_transitions_count": 0
+   }
+   ```
+
+   Zero — or a value that is identical to yesterday's while
+   `events_count` keeps climbing — means the cron has never run (or is
+   still gated off). Record both numbers before you change anything;
+   step 4 compares against them.
+
+2. **Set the flag on exactly ONE worker service.**
+
+   ```bash
+   infisical secrets set --env=prod TELEMETRY_ROLLUPS_ENABLED=true
+   # …then bind it to a single worker service, not the whole project.
+   ```
+
+   **Why exactly one.** The gate exists so a multi-replica deploy does
+   not fan out N identical rollups per tick — see the comment on
+   `_ENABLE_ENV` in `telemetry_rollups.py`. Both jobs are idempotent
+   (parallelism UPSERTs per `(user_id, day)`; transitions does a
+   per-session atomic DELETE+INSERT with `ON CONFLICT DO NOTHING`), so
+   a duplicate tick is *harmless* — it is simply N× the database work
+   for the same result. Put the variable on one worker service and
+   leave it off everywhere else, including `neura-api`.
+
+3. **Run the one-shot backfills, in this order.** The transitions
+   backfill reads `fact_events`; the parallelism backfill aggregates
+   from `telemetry_sessions`. Same invocation form as §6 step 5:
+
+   ```bash
+   railway ssh --service neura-api -- bash -c \
+     'cd /app && infisical run -- uv run python scripts/backfill_fact_transitions.py'
+   railway ssh --service neura-api -- bash -c \
+     'cd /app && infisical run -- uv run python scripts/backfill_fact_parallelism.py'
+   ```
+
+   Each script is idempotent and restartable; if one times out,
+   re-run it.
+
+4. **Verify.** Re-probe `/api/telemetry/health`:
+
+   ```bash
+   curl -H "Authorization: Bearer $API_AUTH_TOKEN" \
+     https://api.neura.abhirupghosh.com/api/telemetry/health
+   ```
+
+   Expect `fact_transitions_count > 0` and `fact_parallelism_count > 0`
+   immediately (that is the backfill's work), and expect both to
+   *advance again* after the next 04:00/04:30 UTC tick — that second
+   advance is the only thing that proves the cron itself is running
+   rather than just the backfill. Confirm the tick in the worker log:
+   look for `telemetry.parallelism_rollup.done` /
+   `telemetry.transitions_rollup.done` with a non-zero `processed`.
+
+5. **Rollback.** Unset `TELEMETRY_ROLLUPS_ENABLED` on the worker and
+   redeploy it; both jobs revert to `{"status": "disabled"}` on the
+   next tick. Nothing is lost — both fact tables are fully
+   recomputable from `telemetry_fact_events` / `telemetry_sessions`
+   via the two backfill scripts, so a wrong rollup can always be
+   thrown away and rebuilt.
+
+**Troubleshooting**
+
+- The job log shows `{"status": "disabled"}` → the env var did not
+  reach the worker process. Check it is set on the worker *service*
+  (not just the API service) and that the worker was redeployed after
+  the change; `_rollups_enabled()` only accepts `1` / `true` / `yes` /
+  `on` (case-insensitive), so `TELEMETRY_ROLLUPS_ENABLED=True` works
+  but `=enabled` does not.
+- The job log shows `{"status": "unavailable", "reason":
+  "telemetry_pool_missing"}`, or a `telemetry.rollup.pool_unavailable`
+  warning → `TELEMETRY_DATABASE_URL` is unset (or unreachable) on that
+  service. `_resolve_telemetry_pool` in `telemetry_rollups.py`
+  swallows the pool failure and returns `None` rather than crashing
+  the tick, so this is silent apart from that one log line. Remember
+  scar #2: the URL needs `?sslmode=disable`.
+- Counts move after the backfill but never again → the backfill ran
+  but the cron is still gated off, or you set the flag on a service
+  that does not run the arq worker.
 
 ### Structlog signals
 
@@ -404,9 +644,10 @@ or `src/neura/db/repositories/telemetry_*`) runs through:
 - **GitHub Actions `gitnexus-impact`** — non-blocking step summary
   computed from the GitNexus knowledge graph, runs on every PR.
 
-The combination is sufficient for a team of three; NEURA-650 carries the
-admin-override design for when we need cross-team read access to
-someone else's substrate slice.
+The combination is sufficient for a team of three. Cross-team read
+access to someone else's substrate slice is no longer a design on
+paper — it shipped as the `scope` model documented in §3.1, gated on
+an `admin` role read server-side from `users.role`.
 
 ## Related
 
