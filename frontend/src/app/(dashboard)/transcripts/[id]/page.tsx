@@ -72,6 +72,7 @@ import {
 } from "../_components/event-stream";
 import { SessionSearchPanel } from "../_components/session-search-panel";
 import { EventInspector, SessionNetworkChrome } from "../_components/session-chrome";
+import { classifyEventToolClassKey, classifyToolClassKey } from "./tool-class";
 
 export default function TranscriptDetailPage() {
   const params = useParams<{ id: string }>();
@@ -1408,97 +1409,29 @@ function ToolClassFilterBar({
   );
 }
 
-function classifyToolName(name: string | null): ToolClassInfo {
-  if (!name) return TOOL_CLASSES.other;
-  const raw = name.trim();
-  const lower = raw.toLowerCase();
-
-  if (
-    raw === "Bash" ||
-    lower === "bash" ||
-    lower === "exec_command" ||
-    lower === "exec" ||
-    lower === "run_terminal_command" ||
-    lower === "write_stdin" ||
-    lower === "send_input"
-  ) {
-    return TOOL_CLASSES.shell;
-  }
-  if (lower === "read" || lower === "read_file" || lower === "view_image") {
-    return TOOL_CLASSES.file_read;
-  }
-  if (
-    lower === "edit" ||
-    lower === "multiedit" ||
-    lower === "apply_patch" ||
-    lower === "str_replace" ||
-    lower === "search_replace" ||
-    lower === "insert"
-  ) {
-    return TOOL_CLASSES.file_edit;
-  }
-  if (lower === "write" || lower === "create_file") return TOOL_CLASSES.file_write;
-  if (
-    lower === "grep" ||
-    lower === "glob" ||
-    lower === "tool_search" ||
-    lower === "search_query" ||
-    lower === "image_query"
-  ) {
-    return TOOL_CLASSES.search;
-  }
-  if (
-    lower === "task" ||
-    lower === "taskcreate" ||
-    lower.includes("agent") ||
-    lower === "wait_agent" ||
-    lower === "close_agent"
-  ) {
-    return TOOL_CLASSES.subagent;
-  }
-  if (
-    lower === "todowrite" ||
-    lower === "enterplanmode" ||
-    lower === "exitplanmode" ||
-    lower === "update_plan"
-  ) {
-    return TOOL_CLASSES.plan;
-  }
-  if (lower.startsWith("mcp__") || lower.includes("mcp_") || lower === "mcp_call") {
-    return TOOL_CLASSES.mcp;
-  }
-  if (lower.startsWith("browser_") || lower.includes("playwright")) {
-    return TOOL_CLASSES.browser;
-  }
-  if (
-    lower === "webfetch" ||
-    lower === "websearch" ||
-    lower === "web" ||
-    lower === "weather" ||
-    lower === "finance" ||
-    lower === "sports"
-  ) {
-    return TOOL_CLASSES.network;
-  }
-  return TOOL_CLASSES.other;
-}
+const classifyToolName = (name: string | null): ToolClassInfo =>
+  TOOL_CLASSES[classifyToolClassKey(name)];
 
 function classifyEventToolClass(
   event: TelemetryEvent,
   tool: TelemetryTool | "unknown",
 ): ToolClassInfo {
+  // The name is only half the story: `subagent_spawn` / `plan_update` /
+  // `mcp_call` are classified by `type` on the server, so the chip counts
+  // computed here have to do the same or they stop reconciling with the
+  // list the chip fetches.
+  let name: string | null = null;
   if (event.type === "tool_call") {
-    return classifyToolName(extractToolCall(event.payload, tool).name);
-  }
-  if (
+    name = extractToolCall(event.payload, tool).name;
+  } else if (
     event.type === "mcp_call" ||
     event.type === "exec_command_begin" ||
     event.type === "exec_command_end" ||
     event.type === "patch_apply"
   ) {
-    return classifyToolName(extractMetaLabel(event.payload, tool) ?? event.type);
+    name = extractMetaLabel(event.payload, tool) ?? event.type;
   }
-  return TOOL_CLASSES.other;
+  return TOOL_CLASSES[classifyEventToolClassKey(event.type, name)];
 }
 
 function buildToolClassCounts(

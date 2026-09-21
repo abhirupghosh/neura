@@ -272,6 +272,19 @@ _TOOL_CLASS_NAMES: dict[str, tuple[str, ...]] = {
     "network": ("webfetch", "websearch", "web", "weather", "finance", "sports"),
 }
 
+# Patterns the ``mcp`` / ``browser`` classes claim. They outrank the bare
+# ``%agent%`` substring rule, so ``mcp__exa__agent_run`` is an MCP call and
+# not a subagent spawn. Precedence is pinned by
+# ``tests/fixtures/tool_class_taxonomy.json``, which the frontend
+# classifier asserts against too.
+_MCP_BROWSER_PATTERNS: tuple[str, ...] = ("mcp__%", "%mcp_%", "browser_%", "%playwright%")
+# The ``mcp`` half on its own. ``browser`` has to negate these too:
+# ``mcp__playwright__browser_click`` matches both families, and the
+# frontend checks mcp first, so without the guard the same event is
+# counted under "mcp" client-side but returned by *both* server-side
+# filters.
+_MCP_PATTERNS: tuple[str, ...] = ("mcp__%", "%mcp_%")
+
 
 def _tool_class_clause(tool_class: str) -> tuple[str, list[Any]]:
     """Return a SQL predicate for the transcript UI's coarse tool classes."""
@@ -279,6 +292,32 @@ def _tool_class_clause(tool_class: str) -> tuple[str, list[Any]]:
     def name_clause(names: tuple[str, ...]) -> tuple[str, list[Any]]:
         placeholders = ", ".join(["%s"] * len(names))
         return f"{_TOOL_NAME_SQL} IN ({placeholders})", list(names)
+
+    def agent_clause() -> tuple[str, list[Any]]:
+        """``%agent%`` names, minus the ones mcp/browser claim first.
+
+        Shared by the ``subagent`` branch and by ``known_clauses`` so the
+        two can never drift: whatever ``subagent`` matches is exactly what
+        ``other`` negates.
+        """
+        guards = " AND ".join(f"{_TOOL_NAME_SQL} NOT LIKE %s" for _ in _MCP_BROWSER_PATTERNS)
+        return (
+            f"({_TOOL_NAME_SQL} LIKE %s AND {guards})",
+            ["%agent%", *_MCP_BROWSER_PATTERNS],
+        )
+
+    def browser_clause() -> tuple[str, list[Any]]:
+        """Browser names, minus the ones ``mcp`` claims first.
+
+        Same de-overlapping trick as :func:`agent_clause`, and for the
+        same reason: ``mcp__playwright__browser_click`` is an MCP call on
+        both sides, so the ``browser`` filter must not also return it.
+        """
+        guards = " AND ".join(f"{_TOOL_NAME_SQL} NOT LIKE %s" for _ in _MCP_PATTERNS)
+        return (
+            f"(({_TOOL_NAME_SQL} LIKE %s OR {_TOOL_NAME_SQL} LIKE %s) AND {guards})",
+            ["browser_%", "%playwright%", *_MCP_PATTERNS],
+        )
 
     def known_clauses() -> tuple[list[str], list[Any]]:
         clauses: list[str] = []
@@ -298,6 +337,11 @@ def _tool_class_clause(tool_class: str) -> tuple[str, list[Any]]:
                 f"{_TOOL_NAME_SQL} LIKE '%playwright%'",
             ]
         )
+        # Agent-ish names are a class of their own (``subagent``), so
+        # ``other`` has to negate them too or the classes overlap.
+        agent_sql, agent_args = agent_clause()
+        clauses.append(agent_sql)
+        args.extend(agent_args)
         return clauses, args
 
     if tool_class == "other":
@@ -307,10 +351,11 @@ def _tool_class_clause(tool_class: str) -> tuple[str, list[Any]]:
     if tool_class in _TOOL_CLASS_NAMES:
         clause, args = name_clause(_TOOL_CLASS_NAMES[tool_class])
         if tool_class == "subagent":
-            return f"({clause} OR type = 'subagent_spawn' OR {_TOOL_NAME_SQL} LIKE %s)", [
-                *args,
-                "%agent%",
-            ]
+            agent_sql, agent_args = agent_clause()
+            return (
+                f"({clause} OR type = 'subagent_spawn' OR {agent_sql})",
+                [*args, *agent_args],
+            )
         if tool_class == "plan":
             return f"({clause} OR type = 'plan_update')", args
         return clause, args
@@ -324,10 +369,7 @@ def _tool_class_clause(tool_class: str) -> tuple[str, list[Any]]:
             ["mcp__%", "%mcp_%", "mcp_call"],
         )
     if tool_class == "browser":
-        return f"{_TOOL_NAME_SQL} LIKE %s OR {_TOOL_NAME_SQL} LIKE %s", [
-            "browser_%",
-            "%playwright%",
-        ]
+        return browser_clause()
     raise ValueError(f"Unsupported tool_class: {tool_class!r}")
 
 
