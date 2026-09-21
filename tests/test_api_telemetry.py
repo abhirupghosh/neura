@@ -53,6 +53,8 @@ from neura.server.api_auth import (
     read_rate_limit_dependency,
 )
 from neura.server.api_telemetry import (
+    _KNOWN_TELEMETRY_EDGE_RELS,
+    _KNOWN_TELEMETRY_TOOLS,
     _UNKNOWN_SHAPE_MAX_GROUPS,
     _UNKNOWN_SHAPE_MAX_KEY_CHARS,
     MAX_EDGES_PER_BATCH,
@@ -619,6 +621,7 @@ class TestUploadEvents:
             "truncated": 0,  # nothing here was over the per-event payload cap
             "rejected": 0,  # every tool is one the substrate can store
             "edges_dropped": 0,  # no edges supplied
+            "edges_rejected": 0,  # ... so none had an unstorable tool/rel either
             "sessions": {"sess-A": "internal-A", "sess-B": "internal-B"},
             "session_keys": {
                 "claude:sess-A": "internal-A",
@@ -2874,6 +2877,9 @@ class TestIngestDriftSignal:
             "tool": kw["tool"],
             "external_session_id": kw["external_session_id"],
         }
+        # Nothing stored yet: the route subtracts the already-persisted
+        # links before applying MAX_EDGES_PER_BATCH.
+        sessions.existing_edge_keys.return_value = set()
         return sessions
 
     def test_one_warning_per_distinct_provider_type_and_key_set(self) -> None:
@@ -3052,6 +3058,31 @@ class TestIngestDriftSignal:
         assert all(len(t) <= _UNKNOWN_SHAPE_MAX_KEY_CHARS + 1 for t in batch["unknown_event_types"])
         assert len(batch["unknown_event_types"]) <= _UNKNOWN_SHAPE_MAX_GROUPS
 
+    def test_batch_log_carries_the_derivation_failure_count(self) -> None:
+        """``BatchResult.derivation_failures`` has to reach an operator.
+
+        ``docs/telemetry-analytics.md`` describes it as the cheap
+        per-batch signal next to ``/health``'s authoritative 24h
+        ``derivation_gap_count``. Computed and threaded through five
+        return sites but never logged or returned, it was dead plumbing:
+        an operator grepping for the per-batch number after a vendor
+        JSONL change would find nothing at all.
+        """
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=3, deduped=0, derivation_failures=2)
+        client = _client(sessions=sessions, events=events)
+
+        with structlog.testing.capture_logs() as logs:
+            r = client.post(
+                "/api/telemetry/events",
+                json={"events": [_ev("sess-H", "kH0", tool="claude")]},
+            )
+
+        assert r.status_code == 200, r.text
+        batch = next(e for e in logs if e["event"] == "telemetry.events.batch")
+        assert batch["derivation_failures"] == 2
+
     def test_known_types_emit_no_drift_record(self) -> None:
         sessions = self._sessions()
         events = AsyncMock()
@@ -3080,6 +3111,9 @@ class TestIngestPayloadBounds:
             "tool": kw["tool"],
             "external_session_id": kw["external_session_id"],
         }
+        # Nothing stored yet: the route subtracts the already-persisted
+        # links before applying MAX_EDGES_PER_BATCH.
+        sessions.existing_edge_keys.return_value = set()
         return sessions
 
     def test_oversized_payload_is_truncated_not_rejected(self) -> None:
@@ -3196,6 +3230,52 @@ class TestIngestPayloadBounds:
         assert r.json()["sessions"] == {}
         sessions.upsert.assert_not_awaited()
 
+    def test_unknown_tool_is_dropped_before_session_id_canonicalization(self) -> None:
+        """The drop must precede every per-event step that can 4xx the batch.
+
+        ``_canonicalize_upload_session_id`` raises a whole-batch 422 for
+        an event with neither a usable ``external_session_id`` nor a
+        recoverable one in its payload. When the unknown-``tool`` filter
+        ran after it, a single ``tool="aider"`` event with a missing
+        session id 422'd the valid claude/codex events beside it — and
+        since a conforming daemon does not replay a 4xx (§7.2), those
+        siblings were lost outright, even though the offender was going
+        to be dropped anyway.
+        """
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=2, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        poison = _ev("sess-A", "kP0", tool="aider")
+        poison["external_session_id"] = None
+        poison["payload"] = {"note": "no recoverable atomic id anywhere in here"}
+
+        body = {
+            "events": [
+                _ev("sess-A", "kP1", tool="claude"),
+                poison,
+                _ev("sess-A", "kP2", tool="codex"),
+            ]
+        }
+        r = client.post("/api/telemetry/events", json=body)
+        assert r.status_code == 200, r.text
+        assert r.json()["rejected"] == 1
+        assert r.json()["accepted"] == 2
+
+        inputs = events.insert_batch.await_args.args[0]
+        assert {i.idempotency_key.split("-")[0] for i in inputs} == {"kP1", "kP2"}
+
+        # Self-check that the poison event really is un-canonicalizable:
+        # the identical batch with a KNOWN tool on that event still 422s,
+        # which is the behaviour the filter is stepping in front of.
+        still_poison = dict(poison, tool="claude")
+        r2 = client.post(
+            "/api/telemetry/events",
+            json={"events": [_ev("sess-A", "kP3", tool="claude"), still_poison]},
+        )
+        assert r2.status_code == 422, r2.text
+
     def test_overlong_type_is_absorbed_not_rejected(self) -> None:
         """A long vendor ``type`` becomes ``event_msg``, clipped, batch intact."""
         sessions = self._sessions()
@@ -3257,7 +3337,7 @@ class TestIngestPayloadBounds:
         client = _client(sessions=sessions, events=events)
 
         edges = [
-            {"src_external_id": f"a{i}", "dst_external_id": "b", "rel": "spawned"}
+            {"src_external_id": f"a{i}", "dst_external_id": "b", "rel": "spawned_subagent"}
             for i in range(MAX_EDGES_PER_BATCH + 3)
         ]
         body = {"events": [_ev("sess-A", "kE0")], "edges": edges}
@@ -3268,6 +3348,114 @@ class TestIngestPayloadBounds:
         assert r.json()["accepted"] == 1
         events.insert_batch.assert_awaited()
         assert sessions.upsert_edge.await_count == MAX_EDGES_PER_BATCH
+
+    def test_repeated_uploads_eventually_ingest_the_whole_edge_set(self) -> None:
+        """The per-batch edge cap must not starve the tail of the set.
+
+        The sidecar recomputes the full edge set on every upload and it
+        only grows, so a cap applied to the raw request slice re-upserts
+        the same leading ``MAX_EDGES_PER_BATCH`` forever and edge
+        ``MAX_EDGES_PER_BATCH + 1`` is never reached — permanent loss,
+        not the transient drop the old comment claimed. Subtracting the
+        already-stored links first makes every upload advance.
+        """
+        stored: set[tuple[str, str, str, str]] = set()
+
+        sessions = self._sessions()
+        sessions.existing_edge_keys.side_effect = lambda **kw: {
+            key for key in stored if key[1] in set(kw["src_external_ids"])
+        }
+        sessions.upsert_edge.side_effect = lambda **kw: stored.add(
+            (kw["tool"], kw["src_external_id"], kw["dst_external_id"], kw["rel"])
+        )
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        total = MAX_EDGES_PER_BATCH + 5
+        edges = [
+            {
+                "src_external_id": f"a{i}",
+                "dst_external_id": "b",
+                "rel": "spawned_subagent",
+                "tool": "claude",
+            }
+            for i in range(total)
+        ]
+
+        first = client.post(
+            "/api/telemetry/events", json={"events": [_ev("sess-A", "kE0")], "edges": edges}
+        )
+        assert first.status_code == 200, first.text
+        assert first.json()["edges_dropped"] == 5
+        assert len(stored) == MAX_EDGES_PER_BATCH
+
+        # Second upload of the SAME set: the leading 2000 are already
+        # stored, so the budget goes to the tail instead of being spent
+        # re-upserting them.
+        second = client.post(
+            "/api/telemetry/events", json={"events": [_ev("sess-A", "kE1")], "edges": edges}
+        )
+        assert second.status_code == 200, second.text
+        assert second.json()["edges_dropped"] == 0
+        assert len(stored) == total
+        assert ("claude", f"a{total - 1}", "b", "spawned_subagent") in stored
+
+    def test_unstorable_edge_tool_or_rel_is_dropped_not_500(self) -> None:
+        """An edge with an unknown ``tool``/``rel`` must never reach asyncpg.
+
+        Both columns carry CHECK constraints
+        (``ck_telemetry_session_edges_tool`` / ``..._rel``). An unlisted
+        value handed to ``upsert_edge`` is an unhandled CheckViolation →
+        HTTP 500, and per §7.2 the daemon replays a 5xx forever — one
+        edge naming a newer runtime would permanently wedge that user's
+        whole event queue, which is the exact failure this branch exists
+        to remove. Same contract as ``EventUpload.tool``: drop and count.
+        """
+        sessions = self._sessions()
+        events = AsyncMock()
+        events.insert_batch.return_value = BatchResult(accepted=1, deduped=0)
+        client = _client(sessions=sessions, events=events)
+
+        body = {
+            "events": [_ev("sess-A", "kE0")],
+            "edges": [
+                # Unknown rel.
+                {
+                    "src_external_id": "S1",
+                    "dst_external_id": "S2",
+                    "rel": "handoff_to_human",
+                    "tool": "claude",
+                },
+                # Unknown tool.
+                {
+                    "src_external_id": "S3",
+                    "dst_external_id": "S4",
+                    "rel": "spawned_subagent",
+                    "tool": "opencode; DROP",
+                },
+                # Storable — must still land.
+                {
+                    "src_external_id": "S5",
+                    "dst_external_id": "S6",
+                    "rel": "sidechain",
+                    "tool": "codex",
+                },
+            ],
+        }
+
+        r = client.post("/api/telemetry/events", json=body)
+        assert r.status_code == 200, r.text
+        assert r.json()["edges_rejected"] == 2
+        assert r.json()["accepted"] == 1
+
+        persisted = [
+            (kw["tool"], kw["rel"])
+            for kw in (c.kwargs for c in sessions.upsert_edge.await_args_list)
+        ]
+        assert ("codex", "sidechain") in persisted
+        assert all(tool in _KNOWN_TELEMETRY_TOOLS for tool, _rel in persisted)
+        assert all(rel in _KNOWN_TELEMETRY_EDGE_RELS for _tool, rel in persisted)
 
     def test_unencodable_payload_is_truncated_rather_than_raising(self) -> None:
         """A payload ``json.dumps`` refuses is treated as over-limit.

@@ -88,6 +88,7 @@ from neura.server.schemas.telemetry_agg import (
 from neura.telemetry.attention import build_space, touches_from_rows
 from neura.telemetry.branching import BranchClassification, classify_branches
 from neura.telemetry.chat_network import (
+    EdgeRel,
     atomic_id_from_payload,
     edges_from_payload,
     session_identity_from_payloads,
@@ -329,9 +330,17 @@ class BatchUploadResponse(BaseModel):
     # store. Reported, not 422'd — see the ``EventUpload.tool`` comment.
     rejected: int = 0
     # Daemon-supplied edges past ``MAX_EDGES_PER_BATCH`` that were not
-    # persisted this upload. The sidecar recomputes the full set next
-    # time, so an edge dropped here is not lost forever.
+    # persisted this upload. Counted over the edges that are NOT already
+    # stored, so every upload advances by up to the cap in new edges and
+    # a dropped edge is at the front of the queue next time. (Counting it
+    # over the raw request slice instead is why edge 2001 used to be
+    # unreachable — see the ingest-route comment.)
     edges_dropped: int = 0
+    # Daemon-supplied edges whose ``tool`` or ``rel`` is not one the
+    # substrate can store. Same drop-and-count contract as ``rejected``:
+    # letting one reach asyncpg is a CheckViolation → 500 → a 5xx the
+    # daemon replays forever.
+    edges_rejected: int = 0
     # Maps the daemon's external session UUIDs to the server's internal
     # session UUIDs so the daemon can cache the mapping and short-circuit
     # the session UPSERT on future batches.
@@ -633,6 +642,17 @@ _KNOWN_TELEMETRY_EVENT_TYPES = frozenset(get_args(TelemetryEventType))
 # CheckViolation → HTTP 500, which a retrying daemon replays forever.
 TelemetryTool = Literal["claude", "codex", "grok", "cursor", "devin"]
 _KNOWN_TELEMETRY_TOOLS = frozenset(get_args(TelemetryTool))
+
+# Same contract, sibling axis. ``SessionEdgeUpload.rel`` is a free-form
+# client string and the column behind it carries
+# ``ck_telemetry_session_edges_rel`` (``_EDGE_RELS`` in the same
+# migration). Taken from :data:`neura.telemetry.chat_network.EdgeRel`
+# rather than re-typed, so the payload-derived edges and the
+# daemon-supplied ones can never disagree about what is storable — and
+# so widening the set is one edit, not three. Keep it in sync with the
+# CHECK: an unlisted value used to reach asyncpg and raise
+# CheckViolation → HTTP 500, which a retrying daemon replays forever.
+_KNOWN_TELEMETRY_EDGE_RELS = frozenset(get_args(EdgeRel))
 _MISSING_EXTERNAL_SESSION_ID_VALUES = {
     "",
     "none",
@@ -1698,34 +1718,37 @@ async def upload_events(
         1 for ev in body.events if ev.type not in _KNOWN_TELEMETRY_EVENT_TYPES
     )
     _log_unknown_shapes(body.events, user_id=user_id)
-    canonicalized_events = [_canonicalize_upload_session_id(ev) for ev in body.events]
-    recovered_session_id_count = sum(
-        1
-        for original, canonicalized in zip(body.events, canonicalized_events, strict=True)
-        if _clean_external_session_id(original.external_session_id) is None
-        and canonicalized.external_session_id is not None
-    )
-    normalized_events = [_normalize_upload_event(ev) for ev in canonicalized_events]
 
-    # Drop events with an unknown ``tool`` — per event, never per batch.
+    # Drop events with an unknown ``tool`` — per event, never per batch,
+    # and BEFORE anything that can raise a batch-level 4xx.
+    #
     # Left to asyncpg an unknown tool trips ``ck_telemetry_sessions_tool``
     # and surfaces as a 500, which a retrying daemon replays byte-for-byte
-    # forever. But a whole-batch 422 is not the fix: when a daemon build
-    # starts emitting a runtime the server has not been widened for yet
-    # (CLAUDE.md names OpenCode and Pi as P2 runtimes), every mixed batch
-    # would take 999 perfectly valid claude/codex events down with it, and
-    # per §7.2 a conforming client does not replay a 4xx — so those
+    # forever. But a whole-batch 422 is not the fix either: when a daemon
+    # build starts emitting a runtime the server has not been widened for
+    # yet (CLAUDE.md names OpenCode and Pi as P2 runtimes), every mixed
+    # batch would take 999 perfectly valid claude/codex events down with
+    # it, and per §7.2 a conforming client does not replay a 4xx — so those
     # siblings would be lost outright. Drop the offenders, ingest the rest,
     # and report the count.
+    #
+    # Ordering is load-bearing and was a review finding: this filter used
+    # to run *after* ``_canonicalize_upload_session_id``, which raises 422
+    # for the whole batch when an event has neither a usable
+    # ``external_session_id`` nor a recoverable one in its payload. One
+    # ``tool="aider"`` event with a missing session id therefore 422'd the
+    # 999 valid events beside it — permanently, since the daemon does not
+    # replay a 4xx — even though the offender was going to be dropped
+    # anyway. Unsupported events must be counted out of the batch before
+    # any per-event step that can reject the batch.
     rejected_tool_counts: dict[str, int] = {}
     ingestable_events: list[EventUpload] = []
-    for ev in normalized_events:
+    for ev in body.events:
         if ev.tool in _KNOWN_TELEMETRY_TOOLS:
             ingestable_events.append(ev)
         else:
             display = _clip(ev.tool)
             rejected_tool_counts[display] = rejected_tool_counts.get(display, 0) + 1
-    normalized_events = ingestable_events
     rejected_event_count = sum(rejected_tool_counts.values())
     if rejected_tool_counts:
         log.warning(
@@ -1733,9 +1756,18 @@ async def upload_events(
             user_id=user_id,
             tools=sorted(rejected_tool_counts),
             rejected=rejected_event_count,
-            ingested=len(normalized_events),
+            ingested=len(ingestable_events),
             allowed=sorted(_KNOWN_TELEMETRY_TOOLS),
         )
+
+    canonicalized_events = [_canonicalize_upload_session_id(ev) for ev in ingestable_events]
+    recovered_session_id_count = sum(
+        1
+        for original, canonicalized in zip(ingestable_events, canonicalized_events, strict=True)
+        if _clean_external_session_id(original.external_session_id) is None
+        and canonicalized.external_session_id is not None
+    )
+    normalized_events = [_normalize_upload_event(ev) for ev in canonicalized_events]
 
     # Validate device_id (if supplied) belongs to this user — otherwise
     # treat as None and proceed. We don't 403 because a stale daemon
@@ -1854,20 +1886,30 @@ async def upload_events(
                 label=edge.get("label") or None,
                 occurred_at=ev.occurred_at,
             )
-    # Cap the daemon-supplied edges, do not reject the batch over them.
-    # Each edge costs one awaited round trip, so the cap is real work
-    # control; but the sidecar recomputes the whole set next upload, so
-    # a dropped edge reappears rather than being lost.
-    edges_dropped = max(0, len(body.edges) - MAX_EDGES_PER_BATCH)
-    if edges_dropped:
-        log.warning(
-            "telemetry.ingest.edges_truncated",
-            user_id=user_id,
-            supplied=len(body.edges),
-            persisted=MAX_EDGES_PER_BATCH,
-            dropped=edges_dropped,
-        )
-    for edge in body.edges[:MAX_EDGES_PER_BATCH]:
+    # Daemon-supplied sidecar edges.
+    #
+    # Two things have to happen before the cap, and both were review
+    # findings:
+    #
+    # a. ``SessionEdgeUpload.tool`` and ``.rel`` are free-form client
+    #    strings, and the columns behind them carry
+    #    ``ck_telemetry_session_edges_tool`` / ``..._rel``. Handed
+    #    straight to ``upsert_edge`` an unrecognised value is an
+    #    unhandled CheckViolation → HTTP 500 → a 5xx the daemon replays
+    #    forever, which permanently wedges that user's whole event queue
+    #    (§7.2). This is the same hazard ``EventUpload.tool`` validation
+    #    exists for, on the sibling axis. Same contract: drop and count,
+    #    never 4xx the batch and never let it reach asyncpg.
+    # b. The cap must be applied to the edges that are NOT yet stored.
+    #    The sidecar recomputes the full set on every upload and that set
+    #    only grows, so slicing the raw request re-sends the same leading
+    #    ``MAX_EDGES_PER_BATCH`` every time and edge 2001 is never
+    #    reached — permanent loss, not the transient "it reappears next
+    #    upload" the old comment claimed. Subtracting the already-stored
+    #    links makes each upload advance by up to the cap in *new* edges.
+    candidate_edges: list[tuple[tuple[str, str, str, str], SessionEdgeUpload]] = []
+    rejected_edge_counts: dict[str, int] = {}
+    for edge in body.edges:
         matched = {
             edge.src_external_id,
             edge.dst_external_id,
@@ -1876,10 +1918,49 @@ async def upload_events(
             (t for (t, ext) in session_mapping if ext in matched),
             (normalized_events[0].tool if normalized_events else "codex"),
         )
+        if tool not in _KNOWN_TELEMETRY_TOOLS or edge.rel not in _KNOWN_TELEMETRY_EDGE_RELS:
+            display = f"{_clip(tool)}:{_clip(edge.rel)}"
+            rejected_edge_counts[display] = rejected_edge_counts.get(display, 0) + 1
+            continue
         edge_key = (tool, edge.src_external_id, edge.dst_external_id, edge.rel)
         if edge_key in seen_edges:
             continue
         seen_edges.add(edge_key)
+        candidate_edges.append((edge_key, edge))
+
+    rejected_edge_count = sum(rejected_edge_counts.values())
+    if rejected_edge_counts:
+        log.warning(
+            "telemetry.ingest.unknown_edge",
+            user_id=user_id,
+            edges=sorted(rejected_edge_counts)[:_UNKNOWN_SHAPE_MAX_GROUPS],
+            rejected=rejected_edge_count,
+            allowed_tools=sorted(_KNOWN_TELEMETRY_TOOLS),
+            allowed_rels=sorted(_KNOWN_TELEMETRY_EDGE_RELS),
+        )
+
+    already_stored = await sessions_repo.existing_edge_keys(
+        user_id=user_id,
+        src_external_ids=[key[1] for key, _ in candidate_edges],
+    )
+    pending_edges = [(key, edge) for key, edge in candidate_edges if key not in already_stored]
+
+    # Each edge costs one awaited round trip, so the cap is real work
+    # control. What is dropped here is genuinely transient: the sidecar
+    # re-sends it next upload and it will be at the front of the queue,
+    # because everything ahead of it is stored by then.
+    edges_dropped = max(0, len(pending_edges) - MAX_EDGES_PER_BATCH)
+    if edges_dropped:
+        log.warning(
+            "telemetry.ingest.edges_truncated",
+            user_id=user_id,
+            supplied=len(body.edges),
+            pending=len(pending_edges),
+            persisted=MAX_EDGES_PER_BATCH,
+            dropped=edges_dropped,
+        )
+    for edge_key, edge in pending_edges[:MAX_EDGES_PER_BATCH]:
+        tool = edge_key[0]
         await sessions_repo.upsert_edge(
             user_id=user_id,
             tool=tool,
@@ -1909,6 +1990,12 @@ async def upload_events(
         truncated_event_count=truncated_event_count,
         rejected_event_count=rejected_event_count,
         edges_dropped=edges_dropped,
+        edges_rejected=rejected_edge_count,
+        # The cheap per-batch derivation signal. ``/health``'s
+        # ``derivation_gap_count`` is the authoritative one, but it is a
+        # 24h scan; this is the number an operator greps for right after
+        # a vendor JSONL change lands.
+        derivation_failures=result.derivation_failures,
     )
 
     return BatchUploadResponse(
@@ -1917,6 +2004,7 @@ async def upload_events(
         truncated=truncated_event_count,
         rejected=rejected_event_count,
         edges_dropped=edges_dropped,
+        edges_rejected=rejected_edge_count,
         sessions={
             ext_id: str(session_row["id"])
             for (_tool, ext_id), session_row in session_mapping.items()

@@ -201,6 +201,14 @@ class RequestBodyLimitMiddleware:
                 break
 
         body = bytes(raw)
+        # Drop the bytearray immediately. ``bytes(raw)`` is a full copy,
+        # and holding both across the downstream ``await`` doubles this
+        # middleware's peak request-body footprint for no reason. It
+        # matters because the caps are per request and nothing throttles
+        # concurrency on this path — the router-level
+        # ``rate_limit_dependency`` runs after routing, i.e. after this.
+        # See docs/telemetry-analytics.md §7.2, "what the caps do not do".
+        del raw
         sent = False
 
         async def new_receive() -> Message:
@@ -261,8 +269,16 @@ class GzipRequestMiddleware:
             raw.extend(message.get("body") or b"")
             if not message.get("more_body"):
                 break
+        compressed = bytes(raw)
+        # Same reason as in RequestBodyLimitMiddleware: never hold the
+        # bytearray and its immutable copy at the same time. The wire
+        # bytes themselves are released below, once the inflate is done
+        # with them — holding them across the downstream ``await`` would
+        # add a whole wire-cap's worth to every in-flight request for no
+        # reason.
+        del raw
         try:
-            inflated = _inflate_bounded(bytes(raw), max_bytes=max_decompressed)
+            inflated = _inflate_bounded(compressed, max_bytes=max_decompressed)
         except _DecompressedBodyTooLargeError:
             await Response(
                 f"decompressed request body exceeds {max_decompressed} bytes",
@@ -275,6 +291,7 @@ class GzipRequestMiddleware:
                 scope, receive, send
             )
             return
+        del compressed
         headers = [
             (key, value)
             for key, value in scope.get("headers") or []

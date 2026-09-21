@@ -739,6 +739,39 @@ class TelemetrySessionRepository(BaseRepository):
         )
         return dict(rows[0]) if rows else {}
 
+    async def existing_edge_keys(
+        self,
+        *,
+        user_id: str,
+        src_external_ids: list[str],
+    ) -> set[tuple[str, str, str, str]]:
+        """Which ``(tool, src, dst, rel)`` links this user already has.
+
+        Exists so the ingest route can spend its per-batch edge budget on
+        edges it has not stored yet. The daemon's sqlite sidecar
+        recomputes the *whole* edge set on every upload and that set only
+        grows (``docs/telemetry-ingest.md``), so a cap applied to the raw
+        request slice always re-upserts the same leading N edges and
+        never reaches N+1 — a user past the cap would never get their
+        newest links persisted at all. Subtracting what is already stored
+        makes every upload advance by up to ``MAX_EDGES_PER_BATCH``
+        *new* edges, so the set converges.
+
+        Scoped by ``src_external_id`` rather than fetching the user's
+        whole edge table: ``ix_telemetry_session_edges_src`` leads with
+        ``user_id``, and the candidate srcs are bounded by the request
+        body, which :class:`RequestBodyLimitMiddleware` already caps.
+        """
+        if not src_external_ids:
+            return set()
+        rows = await self._execute(
+            "SELECT tool, src_external_id, dst_external_id, rel "
+            "FROM telemetry_session_edges "
+            "WHERE user_id = %s AND src_external_id = ANY(%s)",
+            (user_id, sorted(set(src_external_ids))),
+        )
+        return {(r["tool"], r["src_external_id"], r["dst_external_id"], r["rel"]) for r in rows}
+
     async def get(self, session_id: str) -> dict | None:
         rows = await self._execute(
             "SELECT s.*, d.hostname AS hostname "
