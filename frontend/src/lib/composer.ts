@@ -3,8 +3,14 @@
  * (NEURA-652 Phase 6).
  *
  * The analytics surface is built around a single `ComposerState` shape
- * — primitive (what aggregate to fetch), dimension(s) (group_by), time
- * window, bucket grain, viz (which chart), and a small filter row.
+ * — primitive (which aggregate the preset fetches), dimension
+ * (group_by), time window, bucket grain, and a small filter row.
+ *
+ * Every field here is one the backend actually receives. There is
+ * deliberately no `viz` ("which chart") field: each preset owns its
+ * own chart, so a viz selector would have been a control that changed
+ * the URL and nothing else. Same for a second pivot dimension — no
+ * consumer reads one.
  *
  * The whole state round-trips through the URL so every view is a
  * shareable link. The four locked v1 presets are defined here as
@@ -16,7 +22,7 @@
  *   - Tuple semantics. `ComposerState` is comparable by structural
  *     equality (no nested refs). That keeps preset matching cheap in
  *     the rail.
- *   - URL keys are short. `primitive=p&dim=d&window=w&bucket=b&viz=v`
+ *   - URL keys are short. `primitive=p&dim=d&window=w&bucket=b`
  *     so a shared link fits in a Slack DM without truncation.
  *   - Windows are relative strings (`24h`, `7d`, `30d`), not absolute
  *     `from`/`to` pairs. A shared link sent yesterday should still
@@ -66,18 +72,6 @@ export type Window = "24h" | "7d" | "30d" | "90d";
 /** Output bucket grain — pass-through to the CAGG handler. */
 export type Bucket = "hour" | "day" | "week";
 
-/**
- * Visualisation choice. `stacked-bar` is the default for most
- * (primitive × time × group_by) combinations.
- */
-export type Viz =
-  | "stacked-bar"
-  | "line"
-  | "area"
-  | "heatmap"
-  | "gantt"
-  | "table";
-
 export interface ComposerFilters {
   /** Filter to one repo (matches `repo_name` on the agg row). */
   repo?: string;
@@ -91,13 +85,15 @@ export interface ComposerFilters {
 }
 
 export interface ComposerState {
+  /**
+   * Which aggregate the active preset fetches. Preset-owned — the
+   * composer surfaces it read-only — but it still constrains the
+   * dimension option list, so it lives in the tuple and the URL.
+   */
   primitive: Primitive;
   dimension: Dimension;
-  /** Optional second pivot — used only by the heatmap viz today. */
-  secondary_dimension?: Dimension;
   window: Window;
   bucket: Bucket;
-  viz: Viz;
   filters: ComposerFilters;
 }
 
@@ -145,15 +141,6 @@ export const BUCKET_LABELS: Record<Bucket, string> = {
   week: "Week",
 };
 
-export const VIZ_LABELS: Record<Viz, string> = {
-  "stacked-bar": "Stacked bar",
-  line: "Line",
-  area: "Area",
-  heatmap: "Heatmap",
-  gantt: "Gantt",
-  table: "Table",
-};
-
 export const PRESET_LABELS: Record<PresetKey, string> = {
   "tool-skill-roadmap": "Tool/Skill investment",
   "team-productivity": "Team productivity",
@@ -176,7 +163,6 @@ export const presetTemplates: Record<PresetKey, ComposerState> = {
     dimension: "tool_canonical",
     window: "30d",
     bucket: "day",
-    viz: "stacked-bar",
     filters: {},
   },
   "team-productivity": {
@@ -184,7 +170,6 @@ export const presetTemplates: Record<PresetKey, ComposerState> = {
     dimension: "time",
     window: "7d",
     bucket: "day",
-    viz: "line",
     filters: {},
   },
   "failure-mining": {
@@ -192,7 +177,6 @@ export const presetTemplates: Record<PresetKey, ComposerState> = {
     dimension: "time",
     window: "24h",
     bucket: "hour",
-    viz: "stacked-bar",
     filters: { error: true },
   },
   "per-engineer-coaching": {
@@ -200,7 +184,6 @@ export const presetTemplates: Record<PresetKey, ComposerState> = {
     dimension: "user",
     window: "30d",
     bucket: "day",
-    viz: "line",
     filters: {},
   },
 };
@@ -216,10 +199,8 @@ const URL_KEYS = {
   preset: "preset",
   primitive: "primitive",
   dimension: "dim",
-  secondary: "dim2",
   window: "window",
   bucket: "bucket",
-  viz: "viz",
   filterRepo: "repo",
   filterUser: "user_id",
   filterError: "err",
@@ -232,7 +213,7 @@ const URL_KEYS = {
  *
  * Callers typically wire this into `router.replace()` on Composer
  * change events, so the browser back-button restores the previous
- * (primitive × dimension × window × bucket × viz) tuple.
+ * (primitive × dimension × window × bucket) tuple.
  */
 export function serializeToUrl(
   state: ComposerState,
@@ -242,11 +223,8 @@ export function serializeToUrl(
   if (presetKey) qs.set(URL_KEYS.preset, presetKey);
   qs.set(URL_KEYS.primitive, state.primitive);
   qs.set(URL_KEYS.dimension, state.dimension);
-  if (state.secondary_dimension)
-    qs.set(URL_KEYS.secondary, state.secondary_dimension);
   qs.set(URL_KEYS.window, state.window);
   qs.set(URL_KEYS.bucket, state.bucket);
-  qs.set(URL_KEYS.viz, state.viz);
   if (state.filters.repo) qs.set(URL_KEYS.filterRepo, state.filters.repo);
   if (state.filters.user) qs.set(URL_KEYS.filterUser, state.filters.user);
   if (state.filters.error) qs.set(URL_KEYS.filterError, "1");
@@ -258,6 +236,11 @@ export function serializeToUrl(
  * `DEFAULT_PRESET` template when the params are missing or
  * inconsistent. Never throws — the analytics page should always
  * render *something*, even from a half-typed URL.
+ *
+ * Only the named `URL_KEYS` are read, so params retired from the
+ * contract (`viz`, `dim2` — shipped in NEURA-652, removed once it was
+ * clear nothing consumed them) are silently ignored: an old shared
+ * link still opens, it just drops the dead keys on the next write.
  */
 export function deserializeFromUrl(params: URLSearchParams): {
   state: ComposerState;
@@ -273,13 +256,10 @@ export function deserializeFromUrl(params: URLSearchParams): {
     (params.get(URL_KEYS.primitive) as Primitive | null) ?? base.primitive;
   const dimension =
     (params.get(URL_KEYS.dimension) as Dimension | null) ?? base.dimension;
-  const secondary_dimension =
-    (params.get(URL_KEYS.secondary) as Dimension | null) ?? base.secondary_dimension;
   const window =
     (params.get(URL_KEYS.window) as Window | null) ?? base.window;
   const bucket =
     (params.get(URL_KEYS.bucket) as Bucket | null) ?? base.bucket;
-  const viz = (params.get(URL_KEYS.viz) as Viz | null) ?? base.viz;
 
   const filters: ComposerFilters = {
     repo: params.get(URL_KEYS.filterRepo) || undefined,
@@ -291,10 +271,8 @@ export function deserializeFromUrl(params: URLSearchParams): {
     state: {
       primitive,
       dimension,
-      secondary_dimension: secondary_dimension ?? undefined,
       window,
       bucket,
-      viz,
       filters,
     },
     presetKey: presetKey ?? undefined,

@@ -1,20 +1,25 @@
 "use client";
 
 /**
- * Composer — the (primitive × dimension × window × bucket × viz × filters)
- * controller for `/transcripts/analytics` (NEURA-652).
+ * Composer — the (dimension × window × bucket × filters) controller
+ * for `/transcripts/analytics` (NEURA-652).
  *
- * Renders five dropdowns + a filter row. Wires every change into the
- * URL so the view is a shareable link. Disables (primitive × dimension)
- * combinations that the backend wouldn't accept (e.g. "skills" can't
- * be grouped by `model`).
+ * Renders three dropdowns (Dimension / Window / Bucket) plus a filter
+ * row (Repo / User / Errors). Every one of them changes a value the
+ * backend actually receives; nothing here is decorative. The active
+ * `primitive` is shown read-only, because the preset owns it — the
+ * user picks a preset, not an aggregate — but it still drives which
+ * dimensions are offered, mirroring the backend's `_validate_group_by`
+ * rules in `api_telemetry.py`.
+ *
+ * Wires every change into the URL so the view is a shareable link.
  *
  * The composer is *controlled* by the parent — it takes `state` +
  * `onChange`. The parent owns URL writes via `next/navigation`.
  */
 
 import { Check, ChevronDown, Copy, Share2 } from "lucide-react";
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,13 +33,11 @@ import {
   BUCKET_LABELS,
   DIMENSION_LABELS,
   PRIMITIVE_LABELS,
-  VIZ_LABELS,
   WINDOW_LABELS,
   type Bucket,
   type ComposerState,
   type Dimension,
   type Primitive,
-  type Viz,
   type Window,
 } from "@/lib/composer";
 import { cn } from "@/lib/utils";
@@ -52,24 +55,6 @@ const VALID_DIMENSIONS: Record<Primitive, Dimension[]> = {
   failures: ["none", "time", "user", "repo", "error_kind"],
   parallelism: ["none", "user"],
 };
-
-const VALID_VIZ: Record<Primitive, Viz[]> = {
-  sessions: ["line", "area", "stacked-bar", "table"],
-  tool_calls: ["stacked-bar", "line", "area", "table"],
-  skill_invocations: ["stacked-bar", "line", "table"],
-  tokens: ["area", "line", "stacked-bar", "table"],
-  failures: ["stacked-bar", "heatmap", "line", "table"],
-  parallelism: ["line", "stacked-bar", "table"],
-};
-
-const PRIMITIVES: Primitive[] = [
-  "sessions",
-  "tool_calls",
-  "skill_invocations",
-  "tokens",
-  "failures",
-  "parallelism",
-];
 
 const WINDOWS: Window[] = ["24h", "7d", "30d", "90d"];
 const BUCKETS: Bucket[] = ["hour", "day", "week"];
@@ -168,22 +153,14 @@ export function Composer({
   const [copied, setCopied] = useState(false);
 
   const validDims = VALID_DIMENSIONS[state.primitive];
-  const validViz = VALID_VIZ[state.primitive];
 
-  const handlePrimitive = useCallback(
-    (next: Primitive) => {
-      // When the primitive changes, snap dim/viz to a valid value
-      // for the new kind. Keeps the URL state self-consistent.
-      const nextDim = VALID_DIMENSIONS[next].includes(state.dimension)
-        ? state.dimension
-        : VALID_DIMENSIONS[next][0];
-      const nextViz = VALID_VIZ[next].includes(state.viz)
-        ? state.viz
-        : VALID_VIZ[next][0];
-      onChange({ ...state, primitive: next, dimension: nextDim, viz: nextViz });
-    },
-    [state, onChange],
-  );
+  // "" is the "Any" sentinel; the active repo is appended when the
+  // fetched list doesn't already carry it (see the Picker below).
+  const repoChoices = useMemo(() => {
+    const active = state.filters.repo;
+    const base = ["", ...repoOptions];
+    return active && !base.includes(active) ? [...base, active] : base;
+  }, [repoOptions, state.filters.repo]);
 
   const handleCopyShareLink = useCallback(async () => {
     try {
@@ -208,13 +185,14 @@ export function Composer({
       )}
     >
       <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-        <Picker
-          label="Primitive"
-          value={state.primitive}
-          options={PRIMITIVES}
-          optionLabels={PRIMITIVE_LABELS}
-          onChange={handlePrimitive}
-        />
+        {/* Read-only: the preset chooses the aggregate, so this is a
+            statement of what you're looking at, not a control. */}
+        <Badge variant="outline" className="h-9 px-3 text-xs font-normal">
+          <span className="text-muted-foreground">Primitive:&nbsp;</span>
+          <span className="font-medium text-foreground">
+            {PRIMITIVE_LABELS[state.primitive]}
+          </span>
+        </Badge>
         <Picker
           label="Dimension"
           value={state.dimension}
@@ -236,13 +214,6 @@ export function Composer({
           optionLabels={BUCKET_LABELS}
           onChange={(b) => onChange({ ...state, bucket: b })}
         />
-        <Picker
-          label="Viz"
-          value={state.viz}
-          options={validViz}
-          optionLabels={VIZ_LABELS}
-          onChange={(v) => onChange({ ...state, viz: v })}
-        />
       </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 border-t pt-3">
@@ -252,10 +223,15 @@ export function Composer({
           <Picker
             label="Repo"
             value={state.filters.repo ?? ""}
-            options={["", ...repoOptions] as const}
+            // A shared link can carry a `repo` the caller's own repo
+            // list doesn't contain (someone else's repo, or one that
+            // aged out of the window). Keep it in the options so the
+            // trigger has a label to render and the user can still
+            // clear it, rather than showing a blank button.
+            options={repoChoices}
             optionLabels={
               Object.fromEntries(
-                ["", ...repoOptions].map((r) => [r, r === "" ? "Any" : r]),
+                repoChoices.map((r) => [r, r === "" ? "Any" : r]),
               ) as Record<string, string>
             }
             onChange={(repo) =>

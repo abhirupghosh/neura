@@ -64,7 +64,6 @@ describe("serializeToUrl / deserializeFromUrl round-trip", () => {
       expect(state.dimension).toBe(before.dimension);
       expect(state.window).toBe(before.window);
       expect(state.bucket).toBe(before.bucket);
-      expect(state.viz).toBe(before.viz);
       expect(state.filters.error).toBe(before.filters.error);
     });
   }
@@ -96,6 +95,40 @@ describe("serializeToUrl / deserializeFromUrl round-trip", () => {
     expect(state.bucket).toBe("hour");
     // Window falls back to the preset's default since it's missing.
     expect(state.window).toBe(presetTemplates["team-productivity"].window);
+  });
+
+  it("never emits the retired viz / dim2 keys", () => {
+    // `viz` and `dim2` shipped in NEURA-652 and were read by nothing:
+    // no preset and no chart component consumed them, so the Viz
+    // dropdown mutated the URL and re-rendered an identical chart.
+    // They are gone from the contract; serialization must not
+    // resurrect them.
+    for (const key of Object.keys(presetTemplates) as PresetKey[]) {
+      const params = serializeToUrl(presetTemplates[key], key);
+      expect(params.has("viz")).toBe(false);
+      expect(params.has("dim2")).toBe(false);
+    }
+  });
+
+  it("ignores a legacy URL carrying viz / dim2 without throwing", () => {
+    // Links shared before the keys were retired are still in Slack
+    // scrollback. They must open, not explode, and must not smuggle
+    // the dead keys back into the decoded state.
+    const params = new URLSearchParams(
+      "preset=failure-mining&viz=table&dim2=user&bucket=hour",
+    );
+    const { state, presetKey } = deserializeFromUrl(params);
+    expect(presetKey).toBe("failure-mining");
+    expect(state).not.toHaveProperty("viz");
+    expect(state).not.toHaveProperty("secondary_dimension");
+    // The live keys alongside them still decode normally.
+    expect(state.bucket).toBe("hour");
+    expect(state.primitive).toBe(presetTemplates["failure-mining"].primitive);
+
+    // And re-serializing the decoded state drops them for good.
+    const round = serializeToUrl(state, presetKey);
+    expect(round.has("viz")).toBe(false);
+    expect(round.has("dim2")).toBe(false);
   });
 
   it("preserves the err flag only when truthy", () => {

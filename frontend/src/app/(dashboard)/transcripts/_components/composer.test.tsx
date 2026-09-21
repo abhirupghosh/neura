@@ -1,8 +1,11 @@
 /**
  * Composer smoke tests (NEURA-652). Mounts the controlled composer
- * with each of the four locked presets and asserts the dropdown
- * labels render the expected primitive / dimension / window /
- * bucket / viz copy.
+ * with each of the four locked presets and asserts the controls
+ * render the expected primitive / dimension / window / bucket copy.
+ *
+ * Also guards the "every control does something true" contract: the
+ * Viz dropdown is gone (nothing read it), and the Repo filter only
+ * appears when the caller actually has repos to offer.
  *
  * Doesn't drive interactions through Radix dropdowns (those need
  * pointer + portal plumbing happy-dom can't replicate); the
@@ -55,6 +58,97 @@ describe("Composer", () => {
       expect(text).toContain(WINDOW_LABELS[state.window]);
     });
   }
+
+  it("renders no Viz control for any preset", async () => {
+    // The Viz dropdown was read by no preset and no chart — changing
+    // it rewrote the URL and re-rendered an identical chart. It is
+    // deleted, not hidden.
+    for (const key of Object.keys(presetTemplates) as Array<
+      keyof typeof presetTemplates
+    >) {
+      await mount(
+        <Composer state={presetTemplates[key]} onChange={() => {}} />,
+      );
+      expect(container.textContent ?? "").not.toContain("Viz");
+    }
+  });
+
+  it("renders the primitive read-only, with no Primitive dropdown", async () => {
+    // The preset owns the primitive; the composer states it.
+    const state = presetTemplates["failure-mining"];
+    await mount(<Composer state={state} onChange={() => {}} />);
+    const text = container.textContent ?? "";
+    expect(text).toContain(PRIMITIVE_LABELS[state.primitive]);
+    // Dimension / Window / Bucket are dropdown triggers; the
+    // primitive is not one of them.
+    const triggers = Array.from(
+      container.querySelectorAll("[data-slot='dropdown-menu-trigger']"),
+    ).map((el) => el.textContent ?? "");
+    // Dimension, Window, Bucket — and no Primitive, no Viz. (Asserting
+    // the count keeps the negative assertion below from passing just
+    // because the selector matched nothing.)
+    expect(triggers).toHaveLength(3);
+    expect(triggers).not.toContain(PRIMITIVE_LABELS[state.primitive]);
+  });
+
+  it("renders a Repo filter when repoOptions are supplied", async () => {
+    await mount(
+      <Composer
+        state={presetTemplates["team-productivity"]}
+        onChange={() => {}}
+        repoOptions={["neura", "neura-frontend"]}
+      />,
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("Repo");
+    // Nothing selected yet, so the trigger reads "Any". (The option
+    // list itself lives in a Radix portal that only mounts on open,
+    // which happy-dom can't drive — the selected-value assertions
+    // below cover that the options reach the control.)
+    expect(text).toContain("Any");
+  });
+
+  it("hides the Repo filter when repoOptions is empty", async () => {
+    // Covers the loading / errored `useTelemetryRepos` case: no repos
+    // to offer means no control, rather than an empty dropdown.
+    await mount(
+      <Composer
+        state={presetTemplates["team-productivity"]}
+        onChange={() => {}}
+      />,
+    );
+    expect(container.textContent ?? "").not.toContain("Repo");
+  });
+
+  it("shows the active repo in the Repo trigger", async () => {
+    await mount(
+      <Composer
+        state={{
+          ...presetTemplates["team-productivity"],
+          filters: { repo: "neura-frontend" },
+        }}
+        onChange={() => {}}
+        repoOptions={["neura", "neura-frontend"]}
+      />,
+    );
+    expect(container.textContent ?? "").toContain("neura-frontend");
+  });
+
+  it("keeps a URL-supplied repo that isn't in the fetched list", async () => {
+    // A shared link can carry someone else's repo. It must stay
+    // applied and stay visible, not silently blank the trigger.
+    await mount(
+      <Composer
+        state={{
+          ...presetTemplates["team-productivity"],
+          filters: { repo: "some-other-repo" },
+        }}
+        onChange={() => {}}
+        repoOptions={["neura"]}
+      />,
+    );
+    expect(container.textContent ?? "").toContain("some-other-repo");
+  });
 
   it("renders 'Errors only' label when filters.error is true", async () => {
     const state = presetTemplates["failure-mining"];
