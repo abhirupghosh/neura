@@ -18,6 +18,7 @@ import {
   seriesColor,
   seriesTotal,
   stackTotal,
+  userLabel,
   yTicks,
 } from "./chart-shared";
 
@@ -43,6 +44,65 @@ describe("formatMetricLabel", () => {
   it("preserves one decimal for small numbers", () => {
     expect(formatMetricLabel(0.5)).toBe("0.50");
     expect(formatMetricLabel(3.7)).toBe("3.7");
+  });
+
+  it("uses a B suffix above 1e9", () => {
+    // THE REGRESSION THIS TEST EXISTS TO CATCH. With no billions tier
+    // 1e9 formatted as "1000.0M" — seven glyphs — and the 48px y-axis
+    // gutter clipped it to "000.0M": a readable number, off by three
+    // orders of magnitude.
+    expect(formatMetricLabel(1e9)).toBe("1.0B");
+    expect(formatMetricLabel(1.25e9)).toBe("1.3B");
+  });
+
+  it("drops the decimal once a scaled tier reaches 100", () => {
+    // Five glyphs is what fits the gutter; "999.0M" is six.
+    expect(formatMetricLabel(9.99e8)).toBe("999M");
+    expect(formatMetricLabel(150_000)).toBe("150k");
+    expect(formatMetricLabel(1.5e6)).toBe("1.5M");
+  });
+
+  it("never emits a six-glyph scaled label, B included", () => {
+    // `B` is the top tier on purpose: the decimal-drop rule caps it at
+    // five glyphs, so "1000.0B" cannot occur and no `T` tier is owed.
+    expect(formatMetricLabel(1e12)).toBe("1000B");
+    for (const n of [1e3, 9.99e5, 1e6, 9.99e8, 1e9, 1e12]) {
+      expect(formatMetricLabel(n).length).toBeLessThanOrEqual(5);
+    }
+  });
+
+  it("formats negatives with the same tiers", () => {
+    expect(formatMetricLabel(-1500)).toBe("-1.5k");
+    expect(formatMetricLabel(-2_500_000)).toBe("-2.5M");
+    expect(formatMetricLabel(-1e9)).toBe("-1.0B");
+    expect(formatMetricLabel(-9.99e8)).toBe("-999M");
+    expect(formatMetricLabel(-47)).toBe("-47");
+    expect(formatMetricLabel(-0.5)).toBe("-0.50");
+  });
+});
+
+describe("userLabel", () => {
+  it("names the caller's own rows 'You'", () => {
+    expect(userLabel("user-aaaa-bbbb", "user-aaaa-bbbb")).toBe("You");
+  });
+
+  it("labels everyone else as a teammate rather than a bare hash", () => {
+    // Telemetry carries no display name, so a labelled short id is the
+    // honest ceiling — but it must never render as the raw id alone.
+    const label = userLabel("user-aaaa-bbbb", "someone-else");
+    expect(label).toBe("Teammate user-aaa…");
+    expect(label).not.toBe("user-aaaa-bbbb");
+  });
+
+  it("treats an unresolved own-id as 'not me'", () => {
+    // `undefined` is the capability probe still in flight. Failing to
+    // "Teammate" and flipping to "You" later beats labelling somebody
+    // else's row as the caller's for a frame.
+    expect(userLabel("user-aaaa-bbbb", undefined)).toBe("Teammate user-aaa…");
+  });
+
+  it("leaves a short id intact", () => {
+    expect(userLabel("abc", "other")).toBe("Teammate abc…");
   });
 });
 
