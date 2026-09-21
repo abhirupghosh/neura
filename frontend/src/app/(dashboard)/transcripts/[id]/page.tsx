@@ -13,10 +13,13 @@
  */
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type Ref,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -28,6 +31,7 @@ import {
   Bot,
   ChevronDown,
   FileText,
+  GitBranch,
   Globe,
   Monitor,
   Network,
@@ -41,7 +45,6 @@ import {
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { SearchField } from "@/components/ui/search-field";
 import {
   useTelemetryEvents,
@@ -56,15 +59,18 @@ import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
 import { GanttChart, type GanttEventInput } from "../_components/charts/gantt";
+import { EventListVirtual } from "../_components/event-list-virtual";
 import {
   compressEventStream,
   eventDisplayType,
+  forkGroupLabel,
   humanizeType,
   isPlumbingEvent,
   isSentinelDate,
   plumbingGroupLabel,
   type StreamItem,
 } from "../_components/event-stream";
+import { SessionSearchPanel } from "../_components/session-search-panel";
 import { EventInspector, SessionNetworkChrome } from "../_components/session-chrome";
 
 export default function TranscriptDetailPage() {
@@ -84,13 +90,33 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
   // Pull the session row from the list endpoint and pluck the match.
   // Use the exact lookup route so deep sessions are not missed when
   // they are outside the first list page.
-  const { data: sessionData, error: sessionError } = useTelemetrySession(sessionId);
+  const {
+    data: sessionData,
+    error: sessionError,
+    mutate: retrySession,
+  } = useTelemetrySession(sessionId);
   const session: TelemetrySession | null = sessionData ?? null;
 
   const [pages, setPages] = useState<EventListResponse[]>([]);
   const [afterSeq, setAfterSeq] = useState<number | undefined>(undefined);
   const [selectedEvent, setSelectedEvent] = useState<TelemetryEvent | null>(null);
+  // `?seq=` seeds the inspector until the reader picks something else or
+  // closes it; tracked separately so "close" is not re-opened by the URL.
+  const [deepLinkDismissed, setDeepLinkDismissed] = useState(false);
+  // Seq the reader asked to jump to from a server search hit, and — when that
+  // seq was past the loaded pages — the anchor of the window we refetched for
+  // it. `windowAnchor` is what makes the "Showing events around #N" banner and
+  // its "Back to start" escape hatch appear.
+  const [jumpSeq, setJumpSeq] = useState<number | null>(null);
+  const [windowAnchor, setWindowAnchor] = useState<number | null>(null);
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+  // Bumped on every *deliberate* scroll request so re-asking for the index the
+  // list is already parked on still re-scrolls. Without it, clicking a search
+  // hit you have scrolled away from is a no-op: same `focusedIndex`, no state
+  // change, no effect.
+  const [scrollNonce, setScrollNonce] = useState(0);
   const [showPlumbing, setShowPlumbing] = useState(false);
+  const [showForks, setShowForks] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [toolClassFilter, setToolClassFilter] = useState<TelemetryToolClass | "all">(
     "all",
@@ -98,8 +124,18 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
   const [eventQuery, setEventQuery] = useState(
     () => searchParams?.get("q") ?? "",
   );
+  const deepLinkSeq = useMemo(() => {
+    const raw = searchParams?.get("seq");
+    if (!raw || !/^\d+$/.test(raw)) return null;
+    return Number(raw);
+  }, [searchParams]);
   const searchRef = useRef<HTMLInputElement>(null);
-  const { data, error, isLoading } = useTelemetryEvents(sessionId, {
+  const {
+    data,
+    error,
+    isLoading,
+    mutate: retryEvents,
+  } = useTelemetryEvents(sessionId, {
     afterSeq,
     limit: 200,
     payloadMode: "summary",
@@ -117,6 +153,28 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
   const tool = session?.tool ?? "unknown";
   const normalizedQuery = eventQuery.trim();
   const searching = normalizedQuery.length > 0;
+
+  // The in-page filter runs on every keystroke — it is a local array filter.
+  // The session-wide panel must NOT: each distinct query is a new SWR key and
+  // an unindexed `payload::text ILIKE` scan over the whole session under a 5s
+  // statement timeout. Typing a 14-character word un-debounced fires 13 of
+  // them, none aborted on key change, holding 13 pool connections for up to 5s
+  // each. 250ms mirrors the cross-session search on the transcripts index.
+  const [debouncedQuery, setDebouncedQuery] = useState(normalizedQuery);
+  useEffect(() => {
+    const handle = window.setTimeout(() => setDebouncedQuery(normalizedQuery), 250);
+    return () => window.clearTimeout(handle);
+  }, [normalizedQuery]);
+
+  // The server search endpoint short-circuits under two characters, so that is
+  // also the point at which the in-page counter must stop implying it covers
+  // the whole session. This one is deliberately NOT debounced: the counter
+  // beside the field is describing what it is already showing, and a 250ms
+  // window where it over-claims coverage is exactly the dishonesty the scope
+  // label exists to prevent.
+  const serverSearchActive = normalizedQuery.length >= 2;
+  // The panel itself IS debounced — it is the thing that costs a scan.
+  const serverSearchReady = debouncedQuery.length >= 2;
   const toolClassCounts = useMemo(
     () => buildToolClassCounts(events, tool),
     [events, tool],
@@ -125,16 +183,39 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
     if (!searching) return events;
     return events.filter((event) => eventMatchesQuery(event, normalizedQuery, tool));
   }, [events, searching, normalizedQuery, tool]);
+  // Branching is whole-session state, so it comes from the LATEST page rather
+  // than the accumulated `pages` array — Lane A repeats the inventory on every
+  // page. `degraded` means the walk failed: keep every event inline and say so.
+  const branching = data?.branching;
+  const groupForks = branching !== "unavailable" && branching !== "degraded";
   const streamItemsAll = useMemo(
-    () => compressEventStream(events, { showPlumbing }),
-    [events, showPlumbing],
+    () => compressEventStream(events, { showPlumbing, groupForks }),
+    [events, showPlumbing, groupForks],
   );
   const streamItems = useMemo(
     () =>
       searching
-        ? compressEventStream(matchedEvents, { showPlumbing: true })
+        ? compressEventStream(matchedEvents, { showPlumbing: true, groupForks })
         : streamItemsAll,
-    [searching, matchedEvents, streamItemsAll],
+    [searching, matchedEvents, streamItemsAll, groupForks],
+  );
+  // A group of pure plumbing renders nothing while the toggle is off. Under
+  // virtualization "renders nothing" has to mean "is not an item" — a null row
+  // would still reserve its estimated height and leave a gap.
+  const visibleItems = useMemo(
+    () =>
+      streamItems.filter(
+        (item) =>
+          item.kind !== "group" ||
+          searching ||
+          showPlumbing ||
+          !item.events.every(isPlumbingEvent),
+      ),
+    [streamItems, searching, showPlumbing],
+  );
+  const forkItemCount = useMemo(
+    () => streamItemsAll.reduce((sum, item) => sum + (item.kind === "fork" ? 1 : 0), 0),
+    [streamItemsAll],
   );
   const hiddenPlumbingCount = useMemo(
     () =>
@@ -148,6 +229,183 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
     [showPlumbing, streamItemsAll],
   );
   const nextAfterSeq = data?.next_after_seq ?? null;
+
+  // `seq`s in the browser right now, so a server hit can say whether clicking
+  // it scrolls (cheap) or reloads a window (a fetch).
+  const loadedSeqs = useMemo(
+    () => new Set(events.map((event) => event.seq)),
+    [events],
+  );
+
+  // One resolution path for both ways a reader names an event: `?seq=` in the
+  // URL and a click on a server search hit. Derived, never stored in an
+  // effect: the target keeps pointing at the event until the reader selects
+  // another row or closes the inspector, and a target that is not in the
+  // window yet simply resolves once the right page arrives.
+  const targetSeq = jumpSeq ?? deepLinkSeq;
+  const deepLink = useMemo(
+    () => findStreamItemBySeq(visibleItems, targetSeq),
+    [visibleItems, targetSeq],
+  );
+  const activeEvent =
+    selectedEvent ?? (deepLinkDismissed ? null : (deepLink?.event ?? null));
+  const scrollToIndex = focusedIndex ?? deepLink?.index ?? null;
+
+  function selectEvent(event: TelemetryEvent, index?: number) {
+    setSelectedEvent(event);
+    setDeepLinkDismissed(true);
+    if (index !== undefined) {
+      setFocusedIndex(index);
+      setScrollNonce((value) => value + 1);
+    }
+  }
+
+  /**
+   * Jump to `seq` from a server search hit.
+   *
+   * In the loaded window this is a pure scroll + select. Past it, the reader
+   * cannot page forward 40k events one "Load more" at a time, so we drop the
+   * page accumulator and refetch a window that starts ~50 events *before* the
+   * hit — enough preceding context to read it in — then let the derived
+   * `targetSeq` above open and scroll to it when the page lands.
+   */
+  function handleJumpToSeq(seq: number) {
+    // "Loaded" is a property of the accumulated `events`, not of what the
+    // in-page filter currently shows: a hit can be loaded and still filtered
+    // out of the stream, in which case we open it without a scroll target
+    // rather than refetching a window that is already in memory.
+    const loadedEvent = events.find((event) => event.seq === seq);
+    if (loadedEvent) {
+      setJumpSeq(seq);
+      selectEvent(loadedEvent, findStreamItemBySeq(visibleItems, seq)?.index);
+      return;
+    }
+    setJumpSeq(seq);
+    setWindowAnchor(seq);
+    setPages([]);
+    setAfterSeq(Math.max(-1, seq - 51));
+    setSelectedEvent(null);
+    setDeepLinkDismissed(false);
+    setFocusedIndex(null);
+    setExpandedGroups({});
+    // The search endpoint has no tool-class parameter, so a hit can name an
+    // event the current filter excludes. Keeping the filter would refetch the
+    // window with `tool_class=…`, the hit would not come back in it, and the
+    // click would do nothing visible except lose the reader's scroll position.
+    // Following a hit means showing that hit.
+    setToolClassFilter("all");
+  }
+
+  /** Leave a jumped-to window and stream from the top again. */
+  function handleBackToStart() {
+    setJumpSeq(null);
+    setWindowAnchor(null);
+    setPages([]);
+    setAfterSeq(undefined);
+    setSelectedEvent(null);
+    setDeepLinkDismissed(true);
+    setFocusedIndex(null);
+    setExpandedGroups({});
+  }
+
+  /*
+   * DOM focus is moved IMPERATIVELY, from the arrow-key handler only.
+   *
+   * The declarative version this replaced lived in the row (`useEffect(() => {
+   * if (focused) ref.current?.focus() }, [focused])`), which meant it fired on
+   * MOUNT whenever the row happened to be the focused index — and under
+   * virtualization rows mount constantly. The visible symptom: click a row to
+   * set `focusedIndex`, then type in the search field. The first keystroke
+   * re-derives the stream, the item kind at that index changes, React remounts
+   * the child, and the effect yanks focus off the input onto the row — so the
+   * rest of the word is lost and a Space in it opens the inspector.
+   *
+   * Registering by index is safe because the ref callback identity is stable:
+   * React only re-invokes it on real mount/unmount, and `pendingFocus` is
+   * non-null only between an arrow key and the target row mounting.
+   */
+  const rowNodes = useRef(new Map<number, HTMLElement>());
+  const pendingFocus = useRef<number | null>(null);
+  const registerRow = useCallback((index: number, node: HTMLElement | null) => {
+    if (!node) {
+      rowNodes.current.delete(index);
+      return;
+    }
+    rowNodes.current.set(index, node);
+    if (pendingFocus.current === index) {
+      pendingFocus.current = null;
+      node.focus();
+    }
+  }, []);
+  const focusRow = useCallback((index: number) => {
+    const node = rowNodes.current.get(index);
+    if (node) {
+      pendingFocus.current = null;
+      node.focus();
+      return;
+    }
+    // Not mounted yet: `scrollToIndex` will bring it in, and `registerRow`
+    // hands it the focus as it mounts.
+    pendingFocus.current = index;
+  }, []);
+  // Ref callbacks have to be STABLE per index. An inline arrow would be a new
+  // function on every render, so React would detach (`null`) and re-attach the
+  // ref on every row on every render.
+  const rowRefCallbacks = useRef(new Map<number, (node: HTMLElement | null) => void>());
+  const rowRefFor = useCallback(
+    (index: number) => {
+      const cached = rowRefCallbacks.current.get(index);
+      if (cached) return cached;
+      const callback = (node: HTMLElement | null) => registerRow(index, node);
+      rowRefCallbacks.current.set(index, callback);
+      return callback;
+    },
+    [registerRow],
+  );
+
+  // Roving-tabindex navigation across the *virtual* rows. Arrow keys move the
+  // focused index, which both focuses the row and asks the virtualizer to
+  // scroll it into view; Enter/Space is handled by the row itself.
+  const handleListKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      const last = visibleItems.length - 1;
+      if (last < 0) return;
+      const current = focusedIndex ?? -1;
+      let next: number | null = null;
+      if (event.key === "ArrowDown") next = Math.min(current + 1, last);
+      else if (event.key === "ArrowUp") next = Math.max(current - 1, 0);
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = last;
+      if (next === null) return;
+      event.preventDefault();
+      setFocusedIndex(next);
+      setScrollNonce((value) => value + 1);
+      focusRow(next);
+    },
+    [focusedIndex, visibleItems.length, focusRow],
+  );
+
+  // `focusedIndex` is an index into `visibleItems`, so it is meaningless the
+  // moment the stream is re-derived. Every other reset lives next to the state
+  // change that reshapes the stream (tool-class filter, plumbing toggle, fork
+  // toggle, jump); the query was the one that got missed, and it is the one
+  // that changes on every keystroke.
+  //
+  // Adjusted during render rather than in an effect: React re-runs this pass
+  // before committing, so the stale index never reaches the DOM. An effect
+  // would paint one frame with the focus pointing at the wrong row.
+  const [queryAtFocus, setQueryAtFocus] = useState(normalizedQuery);
+  if (queryAtFocus !== normalizedQuery) {
+    setQueryAtFocus(normalizedQuery);
+    setFocusedIndex(null);
+  }
+  // Drop any focus still queued for a row that has not mounted yet: after a
+  // re-derive that index means something else, and honouring it would be the
+  // same focus theft by a slower route. Refs cannot be touched during render,
+  // so this is the one thing that stays in an effect.
+  useEffect(() => {
+    pendingFocus.current = null;
+  }, [normalizedQuery]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -181,6 +439,11 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
     setAfterSeq(undefined);
     setToolClassFilter(next);
     setExpandedGroups({});
+    setFocusedIndex(null);
+    // The filter restarts the stream from seq 0, so a jumped-to window and its
+    // banner no longer describe what is on screen.
+    setJumpSeq(null);
+    setWindowAnchor(null);
   }
 
   // 404: session belongs to a different user (or doesn't exist).
@@ -206,6 +469,24 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
         </Button>
       </div>
 
+      {sessionError && sessionError.status !== 404 ? (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+          data-testid="transcripts-session-error"
+        >
+          <span>{sessionError.message}</span>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 px-2 text-xs"
+            onClick={() => void retrySession()}
+            data-testid="transcripts-session-error-retry"
+          >
+            Retry
+          </Button>
+        </div>
+      ) : null}
+
       <SessionNetworkChrome session={session} sessionId={sessionId ?? ""} />
 
       <SessionGantt events={events} loading={isLoading && events.length === 0} />
@@ -220,20 +501,85 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
         onTogglePlumbing={() => {
           setShowPlumbing((value) => !value);
           setExpandedGroups({});
+          setFocusedIndex(null);
         }}
+        /*
+          Count what is on screen, not the whole-session inventory.
+
+          `forks` is deliberately whole-session (the backend classifies the
+          full lineage), but the events are filtered and paged — so a session
+          whose only rewind sits past the current page, or whose fork events
+          are all excluded by the tool-class filter, would render "2 rewound
+          branches hidden" with no `Expand` toggle (that is gated on
+          `hasForks`) and no dashed group anywhere to expand. Telling the
+          reader work is hidden while giving them nothing to reveal is worse
+          than staying quiet.
+        */
+        forkCount={groupForks ? forkItemCount : 0}
+        hasForks={forkItemCount > 0}
+        showForks={showForks}
+        onToggleForks={() => {
+          setShowForks((value) => !value);
+          setExpandedGroups({});
+          setFocusedIndex(null);
+        }}
+        branchingDegraded={branching === "degraded"}
         query={eventQuery}
         onQueryChange={setEventQuery}
         searchRef={searchRef}
         matchCount={matchedEvents.length}
         searching={searching}
         hasMore={nextAfterSeq !== null}
+        serverSearchActive={serverSearchActive}
       />
 
+      {/*
+        Two answers side by side: the strip above counts matches in the events
+        already in the browser (instant, and only as deep as the 500-char
+        summaries go), this panel counts matches in the whole session's
+        untruncated payloads. Keyed by the query so a new search starts with a
+        fresh page accumulator instead of appending to the old one.
+      */}
+      {serverSearchReady && sessionId ? (
+        <SessionSearchPanel
+          key={debouncedQuery}
+          sessionId={sessionId}
+          query={debouncedQuery}
+          loadedSeqs={loadedSeqs}
+          onJump={handleJumpToSeq}
+        />
+      ) : null}
+
       <div className="flex min-h-0 flex-1 flex-col gap-3 lg:flex-row">
-        <ScrollArea className="flex-1">
+        <div className="flex min-h-0 flex-1 flex-col gap-3">
+          {windowAnchor !== null ? (
+            <div
+              className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
+              data-testid="transcripts-window-anchor"
+            >
+              <span>Showing events around #{windowAnchor}</span>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-6 px-2 text-[11px]"
+                onClick={handleBackToStart}
+                data-testid="transcripts-window-anchor-reset"
+              >
+                Back to start
+              </Button>
+            </div>
+          ) : null}
           {error ? (
-            <div className="py-12 text-center text-sm text-destructive">
-              {error.message}
+            <div className="flex flex-col items-center gap-3 py-12 text-center text-sm text-destructive">
+              <p>{error.message}</p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void retryEvents()}
+                data-testid="transcripts-events-error-retry"
+              >
+                Retry
+              </Button>
             </div>
           ) : isLoading && events.length === 0 ? (
             <div className="py-12 text-center text-sm text-muted-foreground">
@@ -261,52 +607,108 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
               )}
             </div>
           ) : (
-            <div className="space-y-1">
-              {streamItems.map((item) =>
-                item.kind === "group" ? (
-                  searching || showPlumbing || !item.events.every(isPlumbingEvent) ? (
-                  <PlumbingGroup
-                    key={item.id}
-                    item={item}
-                    hidden={!searching && !showPlumbing && item.events.every(isPlumbingEvent)}
-                    expanded={expandedGroups[item.id] ?? searching}
-                    selectedEventId={selectedEvent?.id ?? null}
-                    tool={tool}
-                    query={normalizedQuery}
-                    onToggle={() =>
-                      setExpandedGroups((current) => ({
-                        ...current,
-                        [item.id]: !(current[item.id] ?? searching),
-                      }))
-                    }
-                    onSelect={setSelectedEvent}
-                  />
-                  ) : null
-                ) : (
-                  <EventRow
-                    key={item.event.id}
-                    event={item.event}
-                    tool={tool === "unknown" ? inferTool(item.event) : tool}
-                    selected={selectedEvent?.id === item.event.id}
-                    query={normalizedQuery}
-                    onSelect={() => setSelectedEvent(item.event)}
-                  />
-                ),
-              )}
+            <>
+              <EventListVirtual
+                items={visibleItems}
+                scrollToIndex={scrollToIndex}
+                scrollNonce={scrollNonce}
+                activeIndex={focusedIndex}
+                onKeyDown={handleListKeyDown}
+                aria-label="Event stream"
+                data-testid="transcripts-event-list"
+                renderItem={(item, index, meta) => {
+                  // Roving tabindex: exactly one top-level row is tabbable.
+                  // With no focused row the anchor is the first *mounted* row,
+                  // not index 0 — after any real scroll index 0 is unmounted,
+                  // and anchoring to it would leave the tab order pointing at
+                  // an element that does not exist. (The list container is a
+                  // tab stop in its own right, so there is always a way in.)
+                  const tabbable =
+                    focusedIndex === null ? meta.isFirstRendered : focusedIndex === index;
+                  if (item.kind === "fork") {
+                    return (
+                      <ForkGroup
+                        item={item}
+                        expanded={
+                          expandedGroups[item.id] ??
+                          (showForks || searching || deepLink?.index === index)
+                        }
+                        selectedEventId={activeEvent?.id ?? null}
+                        tool={tool}
+                        query={normalizedQuery}
+                        tabIndex={tabbable ? 0 : -1}
+                        rowRef={rowRefFor(index)}
+                        onToggle={() => {
+                          setFocusedIndex(index);
+                          setExpandedGroups((current) => ({
+                            ...current,
+                            [item.id]: !(
+                              current[item.id] ??
+                              (showForks || searching || deepLink?.index === index)
+                            ),
+                          }));
+                        }}
+                        onSelect={(event) => selectEvent(event)}
+                      />
+                    );
+                  }
+                  if (item.kind === "group") {
+                    return (
+                      <PlumbingGroup
+                        item={item}
+                        hidden={false}
+                        expanded={
+                          expandedGroups[item.id] ?? (searching || deepLink?.index === index)
+                        }
+                        selectedEventId={activeEvent?.id ?? null}
+                        tool={tool}
+                        query={normalizedQuery}
+                        tabIndex={tabbable ? 0 : -1}
+                        rowRef={rowRefFor(index)}
+                        onToggle={() => {
+                          setFocusedIndex(index);
+                          setExpandedGroups((current) => ({
+                            ...current,
+                            [item.id]: !(
+                              current[item.id] ??
+                              (searching || deepLink?.index === index)
+                            ),
+                          }));
+                        }}
+                        onSelect={(event) => selectEvent(event)}
+                      />
+                    );
+                  }
+                  return (
+                    <EventRow
+                      event={item.event}
+                      tool={tool === "unknown" ? inferTool(item.event) : tool}
+                      selected={activeEvent?.id === item.event.id}
+                      query={normalizedQuery}
+                      tabIndex={tabbable ? 0 : -1}
+                      rowRef={rowRefFor(index)}
+                      onSelect={() => selectEvent(item.event, index)}
+                    />
+                  );
+                }}
+              />
               {nextAfterSeq !== null && (
-                <div className="flex justify-center pt-3">
+                <div className="flex shrink-0 justify-center pt-1">
                   <Button variant="outline" onClick={handleLoadMore}>
                     Load more
                   </Button>
                 </div>
               )}
-            </div>
+            </>
           )}
-        </ScrollArea>
-        {selectedEvent && selectedEvent.session_id === sessionId && (
+        </div>
+        {activeEvent && activeEvent.session_id === sessionId && (
           <EventInspector
-            event={selectedEvent}
-            onClose={() => setSelectedEvent(null)}
+            event={activeEvent}
+            onClose={() => {
+              setSelectedEvent(null);
+              setDeepLinkDismissed(true);
+            }}
           />
         )}
       </div>
@@ -430,33 +832,54 @@ const EVENT_TYPE_LABEL: Record<string, string> = {
   token_usage: "tokens",
 };
 
+/*
+ * The three top-level row kinds take a `rowRef` from the parent instead of
+ * focusing themselves.
+ *
+ * What used to live here was `useRovingFocus(focused)`: an effect keyed on
+ * `focused` that called `.focus()`. Under virtualization that effect is a
+ * focus thief — it runs on MOUNT as well as on change, and rows mount
+ * constantly (scrolling back into overscan, or the stream being re-derived by
+ * a filter or a keystroke). The parent now owns the move and makes it only in
+ * response to an arrow key; see `registerRow` / `focusRow` there.
+ */
+
 function EventRow({
   event,
   tool,
   selected,
   query,
+  tabIndex,
+  rowRef,
   onSelect,
 }: {
   event: TelemetryEvent;
   tool: TelemetryTool | "unknown";
   selected?: boolean;
   query?: string;
+  tabIndex?: number;
+  /** Registered with the parent so it can focus this row on an arrow key. */
+  rowRef?: Ref<HTMLButtonElement>;
   onSelect?: () => void;
 }) {
   const occurredAt = new Date(event.occurred_at);
   const displayType = eventDisplayType(event);
   const summary = compactEventSummary(event, tool);
   return (
-    <div
+    <button
+      ref={rowRef}
+      type="button"
       className={cn(
-        "flex cursor-pointer items-center gap-2 rounded-md border px-2 py-1.5",
+        "flex w-full cursor-pointer items-center gap-2 rounded-md border px-2 py-1.5 text-left",
         selected && "border-foreground/40 ring-1 ring-foreground/20",
       )}
       data-testid="transcripts-event-row"
-      role="button"
-      tabIndex={0}
+      tabIndex={tabIndex ?? 0}
       onClick={onSelect}
       onKeyDown={(e) => {
+        // Handled explicitly rather than relying on the button's implicit
+        // click: `preventDefault` also stops the browser synthesising one, so
+        // the handler runs exactly once.
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           onSelect?.();
@@ -493,7 +916,7 @@ function EventRow({
           {formatRelative(occurredAt)}
         </span>
       )}
-    </div>
+    </button>
   );
 }
 
@@ -504,6 +927,8 @@ function PlumbingGroup({
   selectedEventId,
   tool,
   query,
+  tabIndex,
+  rowRef,
   onToggle,
   onSelect,
 }: {
@@ -513,14 +938,19 @@ function PlumbingGroup({
   selectedEventId: string | null;
   tool: TelemetryTool | "unknown";
   query?: string;
+  tabIndex?: number;
+  /** Registered with the parent so it can focus this row on an arrow key. */
+  rowRef?: Ref<HTMLButtonElement>;
   onToggle: () => void;
   onSelect: (event: TelemetryEvent) => void;
 }) {
   return (
     <div className="rounded-md border border-dashed bg-muted/20" data-testid="transcripts-plumbing-group">
       <button
+        ref={rowRef}
         type="button"
         className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-xs text-muted-foreground hover:text-foreground"
+        tabIndex={tabIndex ?? 0}
         onClick={onToggle}
         data-testid="transcripts-plumbing-group-toggle"
       >
@@ -538,6 +968,80 @@ function PlumbingGroup({
       </button>
       {expanded && (
         <div className="space-y-1 border-t px-1 py-1">
+          {item.events.map((event) => (
+            <EventRow
+              key={event.id}
+              event={event}
+              tool={tool === "unknown" ? inferTool(event) : tool}
+              selected={selectedEventId === event.id}
+              query={query}
+              onSelect={() => onSelect(event)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const FORK_EXPLANATION =
+  "These events were undone by a rewind and are not part of the final conversation.";
+
+/**
+ * A rewound subtree. Collapsed by default and explicitly labelled so nobody
+ * reads abandoned work as work that happened — expanding renders the same
+ * `EventRow`s, so nothing is ever dropped from the stream.
+ */
+function ForkGroup({
+  item,
+  expanded,
+  selectedEventId,
+  tool,
+  query,
+  tabIndex,
+  rowRef,
+  onToggle,
+  onSelect,
+}: {
+  item: Extract<StreamItem, { kind: "fork" }>;
+  expanded: boolean;
+  selectedEventId: string | null;
+  tool: TelemetryTool | "unknown";
+  query?: string;
+  tabIndex?: number;
+  /** Registered with the parent so it can focus this row on an arrow key. */
+  rowRef?: Ref<HTMLButtonElement>;
+  onToggle: () => void;
+  onSelect: (event: TelemetryEvent) => void;
+}) {
+  return (
+    <div
+      className="rounded-md border border-dashed border-muted-foreground/40 bg-muted/10"
+      data-testid="transcripts-fork-group"
+      title={FORK_EXPLANATION}
+    >
+      <button
+        ref={rowRef}
+        type="button"
+        className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-xs text-muted-foreground hover:text-foreground"
+        tabIndex={tabIndex ?? 0}
+        onClick={onToggle}
+        aria-label={`${forkGroupLabel(item.events, item.counts)}. ${FORK_EXPLANATION}`}
+        data-testid="transcripts-fork-group-toggle"
+      >
+        <ChevronDown
+          aria-hidden
+          className="size-3.5 shrink-0"
+          style={{ transform: expanded ? "rotate(0deg)" : "rotate(-90deg)" }}
+        />
+        <GitBranch aria-hidden className="size-3.5 shrink-0" />
+        <span className="min-w-0 truncate">
+          {forkGroupLabel(item.events, item.counts)}
+        </span>
+      </button>
+      {expanded && (
+        <div className="space-y-1 border-t px-1 py-1">
+          <p className="px-1 text-[10px] text-muted-foreground">{FORK_EXPLANATION}</p>
           {item.events.map((event) => (
             <EventRow
               key={event.id}
@@ -685,12 +1189,18 @@ function ToolClassFilterBar({
   hiddenPlumbingCount,
   showPlumbing,
   onTogglePlumbing,
+  forkCount,
+  hasForks,
+  showForks,
+  onToggleForks,
+  branchingDegraded,
   query,
   onQueryChange,
   searchRef,
   matchCount,
   searching,
   hasMore,
+  serverSearchActive,
 }: {
   value: TelemetryToolClass | "all";
   counts: ToolClassCounts;
@@ -699,17 +1209,28 @@ function ToolClassFilterBar({
   hiddenPlumbingCount: number;
   showPlumbing: boolean;
   onTogglePlumbing: () => void;
+  forkCount: number;
+  hasForks: boolean;
+  showForks: boolean;
+  onToggleForks: () => void;
+  branchingDegraded: boolean;
   query: string;
   onQueryChange: (value: string) => void;
   searchRef: RefObject<HTMLInputElement | null>;
   matchCount: number;
   searching: boolean;
   hasMore: boolean;
+  /** Whether the session-wide panel is mounted and owns the honest total. */
+  serverSearchActive: boolean;
 }) {
+  // This counter only ever covered the loaded, summary-truncated events. Say
+  // so whenever the session-wide panel is up to carry the real number, instead
+  // of letting a bare "3 matches" read as "three matches in this session".
   const matchLabel =
     matchCount === 0
       ? "No matches"
       : `${matchCount} match${matchCount === 1 ? "" : "es"}`;
+  const matchScope = serverSearchActive || hasMore ? " in loaded events" : "";
   return (
     <div className="space-y-2 border-b pb-3">
       <div
@@ -762,7 +1283,36 @@ function ToolClassFilterBar({
         >
           {showPlumbing ? "Hide plumbing" : `Show plumbing${hiddenPlumbingCount ? ` (${hiddenPlumbingCount})` : ""}`}
         </Button>
+        {hasForks ? (
+          <Button
+            type="button"
+            variant={showForks ? "secondary" : "outline"}
+            size="sm"
+            className="h-8 px-3 text-xs"
+            onClick={onToggleForks}
+            data-testid="transcripts-show-forks"
+          >
+            {showForks ? "Collapse rewound branches" : "Expand rewound branches"}
+          </Button>
+        ) : null}
       </div>
+      {branchingDegraded ? (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="transcripts-branching-degraded"
+        >
+          Branch detection unavailable for this session
+        </p>
+      ) : null}
+      {forkCount > 0 ? (
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="transcripts-fork-summary"
+        >
+          {forkCount} rewound branch{forkCount === 1 ? "" : "es"}{" "}
+          {showForks ? "expanded" : "hidden"}
+        </p>
+      ) : null}
       <div className="flex flex-wrap items-center gap-2" role="search">
         <SearchField
           ref={searchRef}
@@ -787,7 +1337,7 @@ function ToolClassFilterBar({
             aria-live="polite"
           >
             {matchLabel}
-            {hasMore ? " in loaded events" : ""}
+            {matchScope}
           </span>
         ) : null}
       </div>
@@ -1312,6 +1862,28 @@ function NotFoundState() {
       </Link>
     </div>
   );
+}
+
+/**
+ * Resolve a `?seq=` deep link against the rendered stream. Returns the *item*
+ * index (so the virtualizer can scroll to it) alongside the event itself, which
+ * may live inside a collapsed plumbing group or rewound fork.
+ */
+function findStreamItemBySeq(
+  items: StreamItem[],
+  seq: number | null,
+): { index: number; event: TelemetryEvent } | null {
+  if (seq == null) return null;
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    if (item.kind === "event") {
+      if (item.event.seq === seq) return { index, event: item.event };
+      continue;
+    }
+    const match = item.events.find((event) => event.seq === seq);
+    if (match) return { index, event: match };
+  }
+  return null;
 }
 
 function truncateInline(s: string, max = 120): string {

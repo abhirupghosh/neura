@@ -11,15 +11,18 @@ import {
   useTelemetrySessionMemory,
   useTelemetrySessionSpace,
   useTelemetryRepoSpace,
+  useTelemetrySessionEventSearch,
   useTelemetrySessionTree,
+  type SessionEventSearchResponse,
 } from "@/lib/api/telemetry";
 
 let mockParamsId = "session-1";
+let mockSearchParams = "";
 
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: mockParamsId }),
   usePathname: () => `/transcripts/${mockParamsId}`,
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(mockSearchParams),
 }));
 
 vi.mock("next/link", () => ({
@@ -48,6 +51,14 @@ vi.mock("../_components/charts/gantt", () => ({
   GanttChart: () => <div data-testid="gantt-chart" />,
 }));
 
+// The session-search panel's Retry revalidates a key it is not bound to, via
+// SWR's global mutate. Capture those calls.
+const globalMutate = vi.fn();
+vi.mock("swr", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("swr")>();
+  return { ...actual, mutate: (...args: unknown[]) => globalMutate(...args) };
+});
+
 vi.mock("@/lib/api/telemetry", async () => {
   const actual = await vi.importActual<typeof import("@/lib/api/telemetry")>(
     "@/lib/api/telemetry",
@@ -62,6 +73,7 @@ vi.mock("@/lib/api/telemetry", async () => {
     useTelemetrySessionMemory: vi.fn(),
     useTelemetrySessionSpace: vi.fn(),
     useTelemetryRepoSpace: vi.fn(),
+    useTelemetrySessionEventSearch: vi.fn(),
   };
 });
 
@@ -73,6 +85,7 @@ const useTelemetrySessionFilesMock = vi.mocked(useTelemetrySessionFiles);
 const useTelemetrySessionMemoryMock = vi.mocked(useTelemetrySessionMemory);
 const useTelemetrySessionSpaceMock = vi.mocked(useTelemetrySessionSpace);
 const useTelemetryRepoSpaceMock = vi.mocked(useTelemetryRepoSpace);
+const useTelemetrySessionEventSearchMock = vi.mocked(useTelemetrySessionEventSearch);
 
 const toolCallEvent = (
   id: string,
@@ -89,7 +102,28 @@ const toolCallEvent = (
   ingested_at: "2026-06-02T12:00:01Z",
 });
 
-async function typeEventSearch(container: HTMLElement, value: string): Promise<void> {
+/** Debounce the reader applies before hitting the server-side session search. */
+const SEARCH_DEBOUNCE_MS = 250;
+
+async function flushSearchDebounce(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, SEARCH_DEBOUNCE_MS + 20));
+  });
+}
+
+/**
+ * Type into the in-page search field.
+ *
+ * The in-page filter reacts on the keystroke, but the session-wide panel is
+ * debounced — each distinct query is an unindexed whole-session scan — so
+ * anything asserting on the panel has to let that window elapse. Pass
+ * `{ settle: false }` to observe the state *before* the debounce fires.
+ */
+async function typeEventSearch(
+  container: HTMLElement,
+  value: string,
+  { settle = true }: { settle?: boolean } = {},
+): Promise<void> {
   const input = container.querySelector(
     "[data-testid='transcripts-event-search']",
   ) as HTMLInputElement | null;
@@ -102,7 +136,35 @@ async function typeEventSearch(container: HTMLElement, value: string): Promise<v
     setter?.call(input, value);
     input?.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  if (settle) await flushSearchDebounce();
 }
+
+function mockSessionSearch(
+  data: SessionEventSearchResponse | undefined,
+  mutate = vi.fn(),
+) {
+  useTelemetrySessionEventSearchMock.mockReturnValue({
+    data,
+    error: undefined,
+    isLoading: false,
+    isValidating: false,
+    mutate,
+  } as ReturnType<typeof useTelemetrySessionEventSearch>);
+  return mutate;
+}
+
+const searchHit = (
+  seq: number,
+  snippet: string,
+  snippetOffset: number,
+): SessionEventSearchResponse["hits"][number] => ({
+  event_id: `event-${seq}`,
+  seq,
+  type: "assistant_message",
+  occurred_at: "2026-06-02T12:01:00Z",
+  snippet,
+  snippet_offset: snippetOffset,
+});
 
 describe("TranscriptDetailPage", () => {
   let container: HTMLDivElement;
@@ -110,6 +172,7 @@ describe("TranscriptDetailPage", () => {
 
   beforeEach(() => {
     mockParamsId = "session-1";
+    mockSearchParams = "";
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -168,6 +231,7 @@ describe("TranscriptDetailPage", () => {
       error: undefined,
       isLoading: false,
     } as ReturnType<typeof useTelemetryRepoSpace>);
+    mockSessionSearch(undefined);
   });
 
   afterEach(() => {
@@ -302,9 +366,11 @@ describe("TranscriptDetailPage", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]?.textContent).toContain("Please inspect this.");
     expect(container.querySelector("mark")?.textContent).toBe("inspect");
+    // The in-page counter only ever covered the loaded, summary-truncated
+    // events; the session-wide panel owns the honest total (Project 031, B3).
     expect(
       container.querySelector("[data-testid='transcripts-event-search-count']")?.textContent,
-    ).toBe("1 match");
+    ).toBe("1 match in loaded events");
     expect(useTelemetryEventsMock).toHaveBeenLastCalledWith("session-1", {
       afterSeq: undefined,
       limit: 200,
@@ -1002,5 +1068,942 @@ describe("TranscriptDetailPage", () => {
       "did not match this event",
     );
     expect(container.textContent).not.toContain("rm -rf /");
+  });
+
+  // -------------------------------------------------------------------------
+  // Rewound branches (Project 031, item B1). Lane A classifies; this renders.
+  // -------------------------------------------------------------------------
+
+  const branchedEvents = [
+    {
+      id: "user-1",
+      session_id: "session-1",
+      seq: 1,
+      type: "user_message" as const,
+      payload: { _summary: true, text: "Route the site" },
+      payload_mode: "summary" as const,
+      occurred_at: "2026-06-02T12:00:00Z",
+      ingested_at: "2026-06-02T12:00:01Z",
+      branch: "active" as const,
+    },
+    {
+      id: "gone-1",
+      session_id: "session-1",
+      seq: 2,
+      type: "user_message" as const,
+      payload: { _summary: true, text: "DISCARDED REWOUND TURN" },
+      payload_mode: "summary" as const,
+      occurred_at: "2026-06-02T12:00:02Z",
+      ingested_at: "2026-06-02T12:00:03Z",
+      branch: "abandoned" as const,
+      fork_id: "fork-a",
+    },
+    {
+      id: "gone-2",
+      session_id: "session-1",
+      seq: 3,
+      type: "user_message" as const,
+      payload: { _summary: true, text: "ALSO DISCARDED" },
+      payload_mode: "summary" as const,
+      occurred_at: "2026-06-02T12:00:04Z",
+      ingested_at: "2026-06-02T12:00:05Z",
+      branch: "abandoned" as const,
+      fork_id: "fork-a",
+    },
+    {
+      id: "user-2",
+      session_id: "session-1",
+      seq: 4,
+      type: "user_message" as const,
+      payload: { _summary: true, text: "Kept conversation turn" },
+      payload_mode: "summary" as const,
+      occurred_at: "2026-06-02T12:00:06Z",
+      ingested_at: "2026-06-02T12:00:07Z",
+      branch: "active" as const,
+    },
+  ];
+
+  function mockBranchedEvents(
+    branching: "computed" | "unavailable" | "degraded" | undefined,
+    forks: { fork_id: string; start_seq: number; end_seq: number; event_count: number; rejoin_seq: number }[] = [],
+  ) {
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: branchedEvents,
+        next_after_seq: null,
+        ...(branching ? { branching } : {}),
+        ...(forks.length ? { forks } : {}),
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+  }
+
+  const FORK_INVENTORY = [
+    { fork_id: "fork-a", start_seq: 2, end_seq: 3, event_count: 2, rejoin_seq: 4 },
+  ];
+
+  it("collapses a rewound branch behind a labelled fork group", async () => {
+    mockBranchedEvents("computed", FORK_INVENTORY);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    const fork = container.querySelector("[data-testid='transcripts-fork-group']");
+    expect(fork).toBeTruthy();
+    expect(fork?.textContent).toContain("Rewound branch · 2 events · #2–#3");
+    expect(container.textContent).toContain("1 rewound branch hidden");
+    // Abandoned work must not read as conversation until it is opened.
+    expect(container.textContent).not.toContain("DISCARDED REWOUND TURN");
+    expect(container.textContent).toContain("Kept conversation turn");
+  });
+
+  it("reveals the same event rows when a fork is expanded", async () => {
+    mockBranchedEvents("computed", FORK_INVENTORY);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    const toggle = container.querySelector(
+      "[data-testid='transcripts-fork-group-toggle']",
+    );
+    expect(toggle?.getAttribute("aria-label")).toContain("undone by a rewind");
+    await act(async () => {
+      toggle?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(container.textContent).toContain("DISCARDED REWOUND TURN");
+    expect(container.textContent).toContain("ALSO DISCARDED");
+    const forkRows = container
+      .querySelector("[data-testid='transcripts-fork-group']")
+      ?.querySelectorAll("[data-testid='transcripts-event-row']");
+    expect(forkRows).toHaveLength(2);
+
+    // Rows inside a fork keep full inspector behaviour.
+    await act(async () => {
+      forkRows?.[0].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeTruthy();
+  });
+
+  it("expands every fork at once from the filter-bar toggle", async () => {
+    mockBranchedEvents("computed", FORK_INVENTORY);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    const button = container.querySelector("[data-testid='transcripts-show-forks']");
+    expect(button).toBeTruthy();
+    await act(async () => {
+      button?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(container.textContent).toContain("DISCARDED REWOUND TURN");
+    expect(container.textContent).toContain("1 rewound branch expanded");
+  });
+
+  it("does not claim hidden branches the current page cannot show", async () => {
+    // `forks` is whole-session; the events are filtered and paged. When the
+    // inventory names a rewind that is not in the loaded stream, the summary
+    // used to read "1 rewound branch hidden" with no Expand toggle (that is
+    // gated on what is on screen) and no dashed group to expand — the reader
+    // hunts for something that is not there.
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        // Every event active: the fork lives past this page.
+        events: branchedEvents.map((event) => ({
+          ...event,
+          branch: "active" as const,
+          fork_id: null,
+        })),
+        next_after_seq: 4,
+        branching: "computed",
+        forks: [
+          {
+            fork_id: "fork-far",
+            start_seq: 5000,
+            end_seq: 5003,
+            event_count: 4,
+            rejoin_seq: 5004,
+          },
+        ],
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    // No fork group on screen, so no toggle...
+    expect(container.querySelector("[data-testid='transcripts-fork-group']")).toBeNull();
+    expect(container.querySelector("[data-testid='transcripts-show-forks']")).toBeNull();
+    // ...and therefore no summary asserting work is hidden.
+    expect(container.querySelector("[data-testid='transcripts-fork-summary']")).toBeNull();
+  });
+
+  it("renders no fork chrome when branching is unavailable", async () => {
+    mockBranchedEvents("unavailable");
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(container.querySelector("[data-testid='transcripts-fork-group']")).toBeNull();
+    expect(container.querySelector("[data-testid='transcripts-show-forks']")).toBeNull();
+    expect(container.querySelector("[data-testid='transcripts-fork-summary']")).toBeNull();
+    expect(container.querySelector("[data-testid='transcripts-branching-degraded']")).toBeNull();
+    expect(container.textContent).not.toContain("Rewound branch");
+    // Every event still reads as conversation, exactly as before branching existed.
+    expect(container.querySelectorAll("[data-testid='transcripts-event-row']")).toHaveLength(4);
+    expect(container.textContent).toContain("DISCARDED REWOUND TURN");
+  });
+
+  it("renders no fork chrome when the payload omits branch fields entirely", async () => {
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: branchedEvents.map((event) => {
+          const legacy = { ...event } as Partial<typeof event>;
+          delete legacy.branch;
+          delete legacy.fork_id;
+          return legacy;
+        }),
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(container.querySelector("[data-testid='transcripts-fork-group']")).toBeNull();
+    expect(container.querySelector("[data-testid='transcripts-show-forks']")).toBeNull();
+    expect(container.querySelectorAll("[data-testid='transcripts-event-row']")).toHaveLength(4);
+  });
+
+  it("keeps every event inline and says so when branch detection is degraded", async () => {
+    mockBranchedEvents("degraded", FORK_INVENTORY);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(
+      container.querySelector("[data-testid='transcripts-branching-degraded']")?.textContent,
+    ).toContain("Branch detection unavailable for this session");
+    expect(container.querySelector("[data-testid='transcripts-fork-group']")).toBeNull();
+    expect(container.querySelector("[data-testid='transcripts-fork-summary']")).toBeNull();
+    expect(container.querySelectorAll("[data-testid='transcripts-event-row']")).toHaveLength(4);
+    expect(container.textContent).toContain("DISCARDED REWOUND TURN");
+  });
+
+  it("labels a search hit that lands inside a rewound branch", async () => {
+    mockBranchedEvents("computed", FORK_INVENTORY);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "DISCARDED");
+
+    const fork = container.querySelector("[data-testid='transcripts-fork-group']");
+    expect(fork).toBeTruthy();
+    // The match is shown, but inside the labelled fork — never as conversation.
+    expect(fork?.textContent).toContain("Rewound branch");
+    expect(fork?.textContent).toContain("DISCARDED REWOUND TURN");
+    expect(
+      container.querySelectorAll("[data-testid='transcripts-event-row']"),
+    ).toHaveLength(2);
+  });
+
+  // -------------------------------------------------------------------------
+  // Virtualization, keyboard navigation, deep links and retry (Project 031, B2)
+  // -------------------------------------------------------------------------
+
+  const messageEvent = (
+    seq: number,
+  ): NonNullable<ReturnType<typeof useTelemetryEvents>["data"]>["events"][number] => ({
+    id: `event-${seq}`,
+    session_id: "session-1",
+    seq,
+    type: "user_message",
+    payload: { _summary: true, text: `Prompt number ${seq}.` },
+    payload_mode: "summary",
+    occurred_at: "2026-06-02T12:01:00Z",
+    ingested_at: "2026-06-02T12:01:01Z",
+  });
+
+  function mockEvents(
+    events: NonNullable<ReturnType<typeof useTelemetryEvents>["data"]>["events"],
+    nextAfterSeq: number | null = null,
+    mutate = vi.fn(),
+  ) {
+    useTelemetryEventsMock.mockReturnValue({
+      data: { events, next_after_seq: nextAfterSeq },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate,
+    } as ReturnType<typeof useTelemetryEvents>);
+    return mutate;
+  }
+
+  function rows(): HTMLElement[] {
+    return [...container.querySelectorAll<HTMLElement>(
+      "[data-testid='transcripts-event-row']",
+    )];
+  }
+
+  async function pressKey(target: Element | null, key: string): Promise<void> {
+    await act(async () => {
+      target?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    });
+  }
+
+  it("renders only a window of rows for a thousand loaded events", async () => {
+    mockEvents(Array.from({ length: 1000 }, (_, i) => messageEvent(i + 1)));
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    const rendered = rows();
+    // Bounded window, not the whole stream. The exact count depends on the
+    // assumed viewport and overscan; what matters is the order of magnitude.
+    expect(rendered.length).toBeGreaterThan(0);
+    expect(rendered.length).toBeLessThan(100);
+    // The top of the stream is still what the reader sees first.
+    expect(rendered[0]?.textContent).toContain("Prompt number 1.");
+    // The filter strip still counts every loaded event, not just rendered ones.
+    expect(
+      [...container.querySelectorAll("button")].find((b) =>
+        b.textContent?.startsWith("All"),
+      )?.textContent,
+    ).toContain("1000");
+  });
+
+  it("moves the selection with arrow keys and opens the inspector on Enter", async () => {
+    mockEvents([messageEvent(1), messageEvent(2), messageEvent(3)]);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    const list = container.querySelector("[data-testid='transcripts-event-list']");
+    expect(list).toBeTruthy();
+    // Roving tabindex: only the first row is in the tab order to start with.
+    expect(rows().map((row) => row.tabIndex)).toEqual([0, -1, -1]);
+
+    // The first ArrowDown claims the initial row rather than skipping it.
+    await pressKey(list, "ArrowDown");
+    expect(rows().map((row) => row.tabIndex)).toEqual([0, -1, -1]);
+    expect(document.activeElement).toBe(rows()[0]);
+
+    await pressKey(list, "ArrowDown");
+    expect(rows().map((row) => row.tabIndex)).toEqual([-1, 0, -1]);
+    expect(document.activeElement).toBe(rows()[1]);
+
+    await pressKey(list, "ArrowDown");
+    expect(document.activeElement).toBe(rows()[2]);
+    await pressKey(list, "ArrowUp");
+    expect(document.activeElement).toBe(rows()[1]);
+
+    expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeNull();
+    await pressKey(rows()[1], "Enter");
+    expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeTruthy();
+    expect(useTelemetryEventPayloadMock).toHaveBeenCalledWith("session-1", 2, true);
+  });
+
+  // -------------------------------------------------------------------------
+  // Keyboard reachability under virtualization (Project 031, B2)
+  // -------------------------------------------------------------------------
+
+  it("keeps the stream reachable by Tab after scrolling past row 0", async () => {
+    // With a roving tabindex anchored at index 0, any real scroll unmounts the
+    // only tabbable row and Tab skips the entire stream — there is then no way
+    // to reach the arrow-key handler at all. Two things have to hold: the
+    // container is focusable in its own right, and the roving anchor follows
+    // the first *rendered* row rather than a hard-coded 0.
+    mockEvents(Array.from({ length: 500 }, (_, i) => messageEvent(i + 1)));
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    const list = container.querySelector<HTMLElement>(
+      "[data-testid='transcripts-event-list']",
+    );
+    expect(list).toBeTruthy();
+    // Composite-widget semantics: without a role, `aria-label` on a generic
+    // div is not exposed to assistive tech at all.
+    expect(list?.getAttribute("role")).toBe("listbox");
+    expect(list?.tabIndex).toBe(0);
+    expect(list?.getAttribute("aria-label")).toBe("Event stream");
+
+    // Virtualization really is dropping rows, or this test proves nothing.
+    expect(rows().length).toBeLessThan(500);
+
+    await act(async () => {
+      if (list) {
+        list.scrollTop = 6000;
+        list.dispatchEvent(new Event("scroll", { bubbles: true }));
+      }
+    });
+
+    // Index 0 is unmounted now.
+    expect(rows()[0]?.textContent).not.toContain("Prompt number 1.");
+    // ...but exactly one MOUNTED row still carries the roving tabindex, so Tab
+    // lands inside the stream instead of skipping it entirely.
+    const tabbable = rows().filter((row) => row.tabIndex === 0);
+    expect(tabbable).toHaveLength(1);
+    expect(rows()[0]).toBe(tabbable[0]);
+
+    // And the container itself can take DOM focus at this scroll offset, which
+    // is what makes `handleListKeyDown` reachable at all when the roving row
+    // is off-screen. (Row-level scroll-back on ArrowDown is covered by the
+    // Home/End tests, which run on a fully-mounted list.)
+    await act(async () => {
+      list?.focus();
+    });
+    expect(document.activeElement).toBe(list);
+  });
+
+  it("marks the focused row as the active descendant of the listbox", async () => {
+    mockEvents([messageEvent(1), messageEvent(2), messageEvent(3)]);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    const list = container.querySelector<HTMLElement>(
+      "[data-testid='transcripts-event-list']",
+    );
+    expect(list?.getAttribute("aria-activedescendant")).toBeNull();
+
+    await pressKey(list, "ArrowDown");
+    await pressKey(list, "ArrowDown");
+
+    const active = list?.getAttribute("aria-activedescendant");
+    expect(active).toBeTruthy();
+    const option = active ? document.getElementById(active) : null;
+    expect(option?.getAttribute("role")).toBe("option");
+    expect(option?.getAttribute("aria-selected")).toBe("true");
+    expect(option?.contains(rows()[1] ?? null)).toBe(true);
+  });
+
+  it("does not steal focus from the search field when the stream re-derives", async () => {
+    // The bug: `useRovingFocus` focused from an effect keyed on `focused`, so
+    // it fired on MOUNT. Clicking a row set `focusedIndex`; the first keystroke
+    // in the search field re-derived the stream, changed the item kind at that
+    // index, remounted the row — and the row grabbed focus off the input. The
+    // rest of the word was lost and a Space in it opened the inspector.
+    mockEvents([messageEvent(1), messageEvent(2), messageEvent(3)]);
+    mockSessionSearch(undefined);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    await act(async () => {
+      rows()[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    const input = container.querySelector<HTMLInputElement>(
+      "[data-testid='transcripts-event-search']",
+    );
+    expect(input).toBeTruthy();
+    await act(async () => {
+      input?.focus();
+    });
+    expect(document.activeElement).toBe(input);
+
+    await typeEventSearch(container, "P");
+    expect(document.activeElement).toBe(input);
+    await typeEventSearch(container, "Prompt");
+    expect(document.activeElement).toBe(input);
+    // The keystrokes also must not have activated a row: the inspector is
+    // still showing the event the reader clicked, not one a stolen Space
+    // opened underneath them.
+    expect(useTelemetryEventPayloadMock).toHaveBeenLastCalledWith("session-1", 2, true);
+  });
+
+  it("jumps to the first and last row with Home and End", async () => {
+    mockEvents([messageEvent(1), messageEvent(2), messageEvent(3)]);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    const list = container.querySelector("[data-testid='transcripts-event-list']");
+    await pressKey(list, "End");
+    expect(rows().map((row) => row.tabIndex)).toEqual([-1, -1, 0]);
+    expect(document.activeElement).toBe(rows()[2]);
+
+    await pressKey(list, "Home");
+    expect(rows().map((row) => row.tabIndex)).toEqual([0, -1, -1]);
+    expect(document.activeElement).toBe(rows()[0]);
+  });
+
+  it("opens the inspector on Space", async () => {
+    mockEvents([messageEvent(1)]);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    await pressKey(rows()[0], " ");
+    expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeTruthy();
+  });
+
+  it("selects the event named by a ?seq= deep link", async () => {
+    mockSearchParams = "seq=3";
+    mockEvents([messageEvent(1), messageEvent(2), messageEvent(3)]);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeTruthy();
+    expect(useTelemetryEventPayloadMock).toHaveBeenCalledWith("session-1", 3, true);
+  });
+
+  it("ignores a ?seq= deep link that is not in the loaded window", async () => {
+    mockSearchParams = "seq=999";
+    mockEvents([messageEvent(1), messageEvent(2)]);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeNull();
+  });
+
+  it("keeps a ?seq= deep link closed once the reader dismisses it", async () => {
+    mockSearchParams = "seq=2";
+    mockEvents([messageEvent(1), messageEvent(2)]);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    const inspector = container.querySelector("[data-testid='transcripts-event-inspector']");
+    expect(inspector).toBeTruthy();
+
+    // The close control is the icon-only button in the inspector header.
+    const close = inspector?.querySelector("button");
+    expect(close).toBeTruthy();
+    await act(async () => {
+      close?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeNull();
+  });
+
+  it("appends the next page when Load more is clicked", async () => {
+    mockEvents([messageEvent(1), messageEvent(2)], 2);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    expect(rows()).toHaveLength(2);
+
+    const loadMore = [...container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Load more"),
+    );
+    expect(loadMore).toBeTruthy();
+
+    // The next SWR key returns the following page; the reader accumulates both.
+    mockEvents([messageEvent(3), messageEvent(4)], null);
+    await act(async () => {
+      loadMore?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    const text = rows().map((row) => row.textContent ?? "");
+    expect(text).toHaveLength(4);
+    // Accumulated in seq order, page one before page two.
+    expect(text.map((t, i) => t.includes(`Prompt number ${i + 1}.`))).toEqual([
+      true,
+      true,
+      true,
+      true,
+    ]);
+  });
+
+  // -------------------------------------------------------------------------
+  // Server-side in-session search: jump-to-hit and load-around (Project 031, B3)
+  // -------------------------------------------------------------------------
+
+  function panel(): HTMLElement | null {
+    return container.querySelector("[data-testid='transcripts-session-search-panel']");
+  }
+
+  function hitRows(): HTMLElement[] {
+    return [
+      ...container.querySelectorAll<HTMLElement>(
+        "[data-testid='transcripts-session-search-hit']",
+      ),
+    ];
+  }
+
+  async function click(element: Element | null | undefined): Promise<void> {
+    await act(async () => {
+      element?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+  }
+
+  it("lists session-wide hits with the snippet marked at the server offset", async () => {
+    mockEvents([messageEvent(1), messageEvent(2)]);
+    mockSessionSearch({
+      // Note both snippets contain "needle" at an index the client would find
+      // *first*; the server offset points at a later occurrence, and the panel
+      // must trust the server rather than re-searching.
+      hits: [
+        searchHit(2, "needle here and needle there", 16),
+        searchHit(900, "truncated tail with needle", 20),
+      ],
+      next_after_seq: null,
+      scan: "complete",
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "needle");
+
+    expect(panel()).toBeTruthy();
+    expect(panel()?.textContent).toContain("2 matches in the full session");
+    const listed = hitRows();
+    expect(listed).toHaveLength(2);
+    expect(listed[0]?.textContent).toContain("#2");
+    expect(listed[1]?.textContent).toContain("#900");
+    // Only the loaded seq is flagged as already in the window.
+    expect(listed.map((row) => row.dataset.loaded)).toEqual(["true", "false"]);
+    // The mark starts at `snippet_offset`, not at the first match in the string.
+    const marks = [...(panel()?.querySelectorAll("mark") ?? [])];
+    expect(marks.map((mark) => mark.textContent)).toEqual(["needle", "needle"]);
+    expect(
+      listed[0]?.querySelector("mark")?.previousSibling?.textContent,
+    ).toBe("needle here and ");
+  });
+
+  it("renders the snippet unmarked when the server has no offset for it", async () => {
+    mockEvents([messageEvent(1)]);
+    mockSessionSearch({
+      hits: [searchHit(4, "matched somewhere we cannot point at", -1)],
+      next_after_seq: null,
+      scan: "complete",
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "needle");
+
+    expect(hitRows()[0]?.textContent).toContain("matched somewhere we cannot point at");
+    expect(panel()?.querySelector("mark")).toBeNull();
+  });
+
+  it("says the scan stopped early and offers a retry when it timed out", async () => {
+    mockEvents([messageEvent(1)]);
+    const retry = vi.fn();
+    mockSessionSearch(
+      {
+        hits: [searchHit(2, "partial needle", 8)],
+        next_after_seq: null,
+        scan: "timed_out",
+      },
+      retry,
+    );
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "needle");
+
+    const notice = container.querySelector(
+      "[data-testid='transcripts-session-search-timeout']",
+    );
+    expect(notice).toBeTruthy();
+    expect(notice?.textContent).toContain("narrow your search");
+    // The count must not read as complete either.
+    expect(panel()?.textContent).toContain("1 match in the full session so far");
+
+    globalMutate.mockClear();
+    await click(
+      container.querySelector("[data-testid='transcripts-session-search-retry']"),
+    );
+    expect(retry).toHaveBeenCalled();
+
+    // Retry resets the accumulator to page 1, so it must revalidate the
+    // PAGE-1 key by name — the bound `mutate` points at whatever page the
+    // hook is on, and `dedupingInterval: 8000` would otherwise serve a cached
+    // page 1 straight back, clearing the timeout notice with nothing
+    // re-scanned and the truncated tail silently gone.
+    expect(globalMutate).toHaveBeenCalledTimes(1);
+    const [key, data, opts] = globalMutate.mock.calls[0] as [string, unknown, unknown];
+    expect(key).toContain("/api/proxy/telemetry/sessions/session-1/search?");
+    expect(key).not.toContain("after_seq=");
+    expect(key).toContain("q=needle");
+    expect(data).toBeUndefined();
+    expect(opts).toEqual({ revalidate: true });
+  });
+
+  it("debounces the session-wide search instead of scanning per keystroke", async () => {
+    // Each distinct query is a new SWR key and an unindexed
+    // `payload::text ILIKE` scan over the whole session under a 5s statement
+    // timeout, none of them aborted when the key changes. Un-debounced, typing
+    // one 14-character word fires 13 of them and holds 13 pool connections.
+    mockEvents([messageEvent(1)]);
+    mockSessionSearch({ hits: [], next_after_seq: null, scan: "complete" });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    useTelemetrySessionEventSearchMock.mockClear();
+    for (const prefix of ["ne", "nee", "need", "needl", "needle"]) {
+      await typeEventSearch(container, prefix, { settle: false });
+    }
+
+    // Mid-flight: the in-page filter has already reacted, but nothing has been
+    // asked of the server for any intermediate prefix.
+    const queriedBeforeSettle = useTelemetrySessionEventSearchMock.mock.calls
+      .map((call) => call[1])
+      .filter((q): q is string => typeof q === "string" && q.length >= 2);
+    expect(queriedBeforeSettle).not.toContain("nee");
+    expect(queriedBeforeSettle).not.toContain("needl");
+
+    await flushSearchDebounce();
+
+    // Only the settled query reaches the panel.
+    const queried = new Set(
+      useTelemetrySessionEventSearchMock.mock.calls
+        .map((call) => call[1])
+        .filter((q): q is string => typeof q === "string" && q.length >= 2),
+    );
+    expect([...queried]).toEqual(["needle"]);
+  });
+
+  it("clears a tool-class filter that would hide the hit being jumped to", async () => {
+    // The search endpoint has no tool-class parameter, so a hit can name an
+    // event the current filter excludes. Keeping the filter refetched the
+    // window with `tool_class=…`, the hit never came back in it, and the click
+    // did nothing except lose the reader's place.
+    mockEvents([messageEvent(1), messageEvent(2)], 2);
+    mockSessionSearch({
+      hits: [searchHit(900, "needle far away", 0)],
+      next_after_seq: null,
+      scan: "complete",
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    const shell = [...container.querySelectorAll<HTMLElement>("button")].find((b) =>
+      b.textContent?.toLowerCase().startsWith("shell"),
+    );
+    expect(shell).toBeTruthy();
+    await click(shell);
+    expect(useTelemetryEventsMock).toHaveBeenLastCalledWith(
+      "session-1",
+      expect.objectContaining({ toolClass: "shell" }),
+    );
+
+    await typeEventSearch(container, "needle");
+    await click(hitRows()[0]);
+
+    // The window refetch is unfiltered, so the hit can actually arrive in it.
+    expect(useTelemetryEventsMock).toHaveBeenLastCalledWith(
+      "session-1",
+      expect.objectContaining({ afterSeq: 849, toolClass: undefined }),
+    );
+  });
+
+  it("scrolls to and opens a hit that is already in the loaded window", async () => {
+    mockEvents([messageEvent(1), messageEvent(2), messageEvent(3)]);
+    mockSessionSearch({
+      hits: [searchHit(2, "needle in prompt two", 0)],
+      next_after_seq: null,
+      scan: "complete",
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "needle");
+    await click(hitRows()[0]);
+
+    expect(
+      container.querySelector("[data-testid='transcripts-event-inspector']"),
+    ).toBeTruthy();
+    expect(useTelemetryEventPayloadMock).toHaveBeenCalledWith("session-1", 2, true);
+    // Still the in-page stream, not a refetched window.
+    expect(container.querySelector("[data-testid='transcripts-window-anchor']")).toBeNull();
+    expect(useTelemetryEventsMock).toHaveBeenLastCalledWith("session-1", {
+      afterSeq: undefined,
+      limit: 200,
+      payloadMode: "summary",
+      toolClass: undefined,
+    });
+  });
+
+  it("loads a window around a hit that is past the loaded pages", async () => {
+    mockEvents([messageEvent(1), messageEvent(2)]);
+    mockSessionSearch({
+      hits: [searchHit(900, "needle far away", 0)],
+      next_after_seq: null,
+      scan: "complete",
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "needle");
+    await click(hitRows()[0]);
+
+    // ~50 events of context before the hit, and the page accumulator is reset
+    // so the stream is the window rather than page 1 plus the window.
+    expect(useTelemetryEventsMock).toHaveBeenLastCalledWith("session-1", {
+      afterSeq: 849,
+      limit: 200,
+      payloadMode: "summary",
+      toolClass: undefined,
+    });
+    const banner = container.querySelector("[data-testid='transcripts-window-anchor']");
+    expect(banner?.textContent).toContain("Showing events around #900");
+
+    await click(
+      container.querySelector("[data-testid='transcripts-window-anchor-reset']"),
+    );
+    expect(container.querySelector("[data-testid='transcripts-window-anchor']")).toBeNull();
+    expect(useTelemetryEventsMock).toHaveBeenLastCalledWith("session-1", {
+      afterSeq: undefined,
+      limit: 200,
+      payloadMode: "summary",
+      toolClass: undefined,
+    });
+  });
+
+  it("opens the hit once the window around it arrives", async () => {
+    mockEvents([messageEvent(1), messageEvent(2)]);
+    mockSessionSearch({
+      hits: [searchHit(900, "needle far away", 0)],
+      next_after_seq: null,
+      scan: "complete",
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "needle");
+    await click(hitRows()[0]);
+
+    // Nothing to open yet — the jumped-to seq is not in the stream.
+    expect(container.querySelector("[data-testid='transcripts-event-inspector']")).toBeNull();
+
+    // The window lands. Clearing the query first keeps the in-page filter from
+    // hiding the row, which is what a real reader does after jumping.
+    mockEvents([messageEvent(899), messageEvent(900), messageEvent(901)]);
+    await typeEventSearch(container, "");
+
+    expect(
+      container.querySelector("[data-testid='transcripts-event-inspector']"),
+    ).toBeTruthy();
+    expect(useTelemetryEventPayloadMock).toHaveBeenCalledWith("session-1", 900, true);
+  });
+
+  it("does not mount the session-wide panel for a one-character query", async () => {
+    mockEvents([messageEvent(1)]);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "P");
+
+    expect(panel()).toBeNull();
+    // Without the panel the in-page counter keeps today's wording.
+    expect(
+      container.querySelector("[data-testid='transcripts-event-search-count']")?.textContent,
+    ).toBe("1 match");
+  });
+
+  it("offers a working retry when the events request fails", async () => {
+    const retry = vi.fn();
+    useTelemetryEventsMock.mockReturnValue({
+      data: undefined,
+      error: Object.assign(new Error("Upstream unavailable"), { status: 503 }),
+      isLoading: false,
+      isValidating: false,
+      mutate: retry,
+    } as unknown as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(container.textContent).toContain("Upstream unavailable");
+    const button = container.querySelector(
+      "[data-testid='transcripts-events-error-retry']",
+    );
+    expect(button).toBeTruthy();
+
+    await act(async () => {
+      button?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers a working retry when the session request fails with a non-404", async () => {
+    const retry = vi.fn();
+    useTelemetrySessionMock.mockReturnValue({
+      data: undefined,
+      error: Object.assign(new Error("Session lookup failed"), { status: 500 }),
+      isLoading: false,
+      isValidating: false,
+      mutate: retry,
+    } as unknown as ReturnType<typeof useTelemetrySession>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(container.textContent).toContain("Session lookup failed");
+    const button = container.querySelector(
+      "[data-testid='transcripts-session-error-retry']",
+    );
+    await act(async () => {
+      button?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("still shows the not-found state for a 404 session rather than a retry", async () => {
+    useTelemetrySessionMock.mockReturnValue({
+      data: undefined,
+      error: Object.assign(new Error("Not found"), { status: 404 }),
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as unknown as ReturnType<typeof useTelemetrySession>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(container.textContent).toContain("Session not found");
+    expect(
+      container.querySelector("[data-testid='transcripts-session-error-retry']"),
+    ).toBeNull();
   });
 });

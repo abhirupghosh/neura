@@ -205,6 +205,25 @@ export interface TelemetryEvent {
   ingested_at: string;
   /** Authorship on user_message facts. Empty userType is unknown, not human. */
   speaker?: TelemetrySpeaker | null;
+  /**
+   * Branch classification from the backend's DAG walk. `abandoned` means the
+   * event sits on a subtree the user rewound away from, so it is not part of
+   * the final conversation. Absent on older backends and on tools that emit no
+   * parent chain — treat a missing value as `active`.
+   */
+  branch?: "active" | "abandoned";
+  /** Identifies which rewound subtree an `abandoned` event belongs to. */
+  fork_id?: string | null;
+}
+
+/** One rewound subtree in the whole-session inventory (not page-scoped). */
+export interface TelemetryFork {
+  fork_id: string;
+  start_seq: number;
+  end_seq: number;
+  event_count: number;
+  /** Seq of the active event the conversation resumed from. */
+  rejoin_seq: number;
 }
 
 export interface SessionListResponse {
@@ -229,9 +248,46 @@ export interface SessionMessageSearchResponse {
   body_scan?: "complete" | "timed_out" | "skipped";
 }
 
+/**
+ * One in-session search hit (Project 031, Lane A item A2).
+ *
+ * `snippet_offset` is the match position *within `snippet`*, computed by the
+ * backend against the untruncated payload. Consumers highlight from that
+ * offset instead of re-searching the string: the snippet is a window cut out
+ * of a much larger body, so a re-search can land on a different occurrence or
+ * on none at all. `-1` means "no offset available" — render without a mark.
+ */
+export interface SessionEventSearchHit {
+  event_id: string;
+  seq: number;
+  type: string;
+  occurred_at: string | null;
+  snippet: string;
+  snippet_offset: number;
+}
+
+export interface SessionEventSearchResponse {
+  hits: SessionEventSearchHit[];
+  next_after_seq: number | null;
+  /**
+   * `timed_out` means the scan was aborted by the statement timeout, so the
+   * result set is partial and "no more matches" would be a lie.
+   */
+  scan: "complete" | "timed_out" | "skipped";
+}
+
 export interface EventListResponse {
   events: TelemetryEvent[];
   next_after_seq: number | null;
+  /** Whole-session fork inventory, repeated on every page. */
+  forks?: TelemetryFork[];
+  /**
+   * Whether branch classification ran. `unavailable` means the tool emits no
+   * parent chain (Codex/Grok) and the reader must look exactly as it did
+   * before branching existed; `degraded` means the walk was attempted and
+   * failed, so every event stays inline and we say so.
+   */
+  branching?: "computed" | "unavailable" | "degraded";
 }
 
 /**
@@ -385,24 +441,89 @@ export interface UseTelemetryMessageSearchOptions {
  * sessions. Short-circuits (no fetch) until ``q`` has two non-space
  * characters so a focused empty field does not scan the event log.
  */
-export function useTelemetryMessageSearch(
+/**
+ * The SWR key for one page of cross-session message-search results. Exported
+ * for the same reason as {@link sessionEventSearchKey}: "Retry" resets the
+ * accumulator to page 1 and therefore has to revalidate a key the hook is not
+ * currently bound to.
+ */
+export function messageSearchKey(
   q: string | null | undefined,
   opts: UseTelemetryMessageSearchOptions = {},
-) {
+): string | null {
   const { cursor, limit = 30 } = opts;
   const query = q?.trim() ?? "";
+  if (query.length < 2) return null;
   const qs = new URLSearchParams();
   qs.set("q", query);
   if (cursor) qs.set("cursor", cursor);
   qs.set("limit", String(limit));
-  const path =
-    query.length >= 2
-      ? `/api/proxy/telemetry/sessions/search?${qs.toString()}`
-      : null;
-  return useSWR<SessionMessageSearchResponse, TelemetryApiError>(path, fetcher, {
-    revalidateOnFocus: false,
-    dedupingInterval: 8000,
-  });
+  return `/api/proxy/telemetry/sessions/search?${qs.toString()}`;
+}
+
+export function useTelemetryMessageSearch(
+  q: string | null | undefined,
+  opts: UseTelemetryMessageSearchOptions = {},
+) {
+  return useSWR<SessionMessageSearchResponse, TelemetryApiError>(
+    messageSearchKey(q, opts),
+    fetcher,
+    { revalidateOnFocus: false, dedupingInterval: 8000 },
+  );
+}
+
+export interface UseTelemetrySessionEventSearchOptions {
+  afterSeq?: number;
+  limit?: number;
+}
+
+/**
+ * The SWR key for one page of in-session search results.
+ *
+ * Exported because "Retry" has to revalidate a key it is not currently
+ * rendering: retry resets the accumulator back to page 1, so the `mutate`
+ * bound to the hook still points at the page-N key being abandoned.
+ * Revalidating that one leaves page 1 served from cache — and with
+ * `dedupingInterval: 8000` a recently fetched page 1 is not refetched at all,
+ * so the timeout notice clears without anything having been re-scanned.
+ */
+export function sessionEventSearchKey(
+  sessionId: string | null | undefined,
+  q: string | null | undefined,
+  opts: UseTelemetrySessionEventSearchOptions = {},
+): string | null {
+  const { afterSeq, limit = 50 } = opts;
+  const query = q?.trim() ?? "";
+  if (!sessionId || query.length < 2) return null;
+  const qs = new URLSearchParams();
+  qs.set("q", query);
+  if (typeof afterSeq === "number") qs.set("after_seq", String(afterSeq));
+  qs.set("limit", String(limit));
+  return `/api/proxy/telemetry/sessions/${sessionId}/search?${qs.toString()}`;
+}
+
+/**
+ * Server-side substring search inside ONE session's untruncated event
+ * payloads (Project 031, Lane A item A2).
+ *
+ * This is the session-scoped sibling of {@link useTelemetryMessageSearch}:
+ * that one scans message bodies across every session the caller owns, this
+ * one scans every payload of a single session — including the text the
+ * reader's 500-char summary payloads cut off. Keyset-paginated on `seq`.
+ *
+ * Short-circuits to a null SWR key (no fetch) until `q` has two non-space
+ * characters, so a focused empty field never starts a scan.
+ */
+export function useTelemetrySessionEventSearch(
+  sessionId: string | null | undefined,
+  q: string | null | undefined,
+  opts: UseTelemetrySessionEventSearchOptions = {},
+) {
+  return useSWR<SessionEventSearchResponse, TelemetryApiError>(
+    sessionEventSearchKey(sessionId, q, opts),
+    fetcher,
+    { revalidateOnFocus: false, dedupingInterval: 8000 },
+  );
 }
 
 export interface UseTelemetryEventsOptions {
