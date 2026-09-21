@@ -39,14 +39,17 @@ Coverage:
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
 import re
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import asyncpg
 import pytest
@@ -231,18 +234,31 @@ CREATE TABLE IF NOT EXISTS public.tool_taxonomy (
 
 """
 
-# The seven ``telemetry_fact_sessions`` columns the session list projects.
+# The ``telemetry_fact_sessions`` columns the session list projects, plus
+# migration 004's three NOT NULL-without-default columns.
 #
 # Deliberately NOT part of the bootstrap above: this module's stance (see
 # ``_OPTIONAL_TABLES``) is that the fact tables exist only on a migrated
 # database, and the derivation tests depend on that — they exercise the
 # writer, which needs the real ~30-column table, and a partial stand-in
 # would break them rather than help. So the list tests that need the JOIN
-# create this for their own duration and drop it again.
+# create this for their own duration and drop it again — *only* when the
+# database did not already have it (see ``_fact_table``).
+#
+# ``user_id`` / ``provider`` / ``started_at`` are carried even though the
+# list projects none of them, so that :meth:`_fact` writes one INSERT that
+# satisfies both this stand-in and the migrated table. Without them the
+# same INSERT raised ``NotNullViolationError`` against every migrated
+# database — the module's own documented common case.
+_FACT_SESSIONS_REQUIRED_COLUMNS = ("session_id", "user_id", "provider", "started_at")
+_FACT_SESSIONS_DROP_SQL = "DROP TABLE IF EXISTS public.telemetry_fact_sessions"
 _FACT_SESSIONS_STUB_SQL = """
 CREATE TABLE IF NOT EXISTS public.telemetry_fact_sessions (
     session_id          UUID PRIMARY KEY
         REFERENCES public.telemetry_sessions(id) ON DELETE CASCADE,
+    user_id             VARCHAR(36) NOT NULL,
+    provider            TEXT NOT NULL,
+    started_at          TIMESTAMPTZ NOT NULL,
     duration_sec        INTEGER,
     user_turn_count     INTEGER NOT NULL DEFAULT 0,
     tool_calls          INTEGER NOT NULL DEFAULT 0,
@@ -252,6 +268,30 @@ CREATE TABLE IF NOT EXISTS public.telemetry_fact_sessions (
     stuck_loop_detected BOOLEAN NOT NULL DEFAULT FALSE
 );
 """
+
+
+@asynccontextmanager
+async def _fact_sessions_stub(pool: Any) -> AsyncIterator[None]:
+    """Guarantee ``telemetry_fact_sessions`` exists, undoing only our own work.
+
+    The drop is conditional on *this helper* having created the table.
+    ``TELEMETRY_TEST_DATABASE_URL`` normally points at a migrated database
+    (the ``pool`` fixture says so itself), where ``CREATE TABLE IF NOT
+    EXISTS`` is a no-op and the table being dropped would be Alembic's —
+    taking every later derivation test in the session down with it
+    ("relation does not exist") and costing the operator an
+    ``alembic -c alembic_telemetry.ini upgrade head`` to get it back.
+    """
+    pre_existing = bool(
+        await pool.fetchval("SELECT to_regclass('public.telemetry_fact_sessions') IS NOT NULL")
+    )
+    if not pre_existing:
+        await pool.execute(_FACT_SESSIONS_STUB_SQL)
+    try:
+        yield
+    finally:
+        if not pre_existing:
+            await pool.execute(_FACT_SESSIONS_DROP_SQL)
 
 
 async def _seed_tool_taxonomy(conn: asyncpg.Connection) -> None:
@@ -697,14 +737,13 @@ class TestSessionListRollUpAgainstPostgres:
         """Create the projected fact columns for this class, then drop them.
 
         Scoped rather than bootstrapped: the derivation tests need the real
-        ~30-column table or none at all, and leaving a seven-column stand-in
-        behind would break them on the next test in the module.
+        ~30-column table or none at all, and leaving a ten-column stand-in
+        behind would break them on the next test in the module. A table the
+        database already had is left exactly where it was — see
+        :func:`_fact_sessions_stub`.
         """
-        await pool.execute(_FACT_SESSIONS_STUB_SQL)
-        try:
+        async with _fact_sessions_stub(pool):
             yield
-        finally:
-            await pool.execute("DROP TABLE IF EXISTS public.telemetry_fact_sessions")
 
     @staticmethod
     async def _fact(
@@ -714,11 +753,18 @@ class TestSessionListRollUpAgainstPostgres:
         hook_blocks: int = 0,
         turns: int = 3,
     ) -> None:
+        # Every NOT NULL-without-default column of the migrated table is
+        # written, so this one INSERT works against both the stand-in above
+        # and Alembic's real table. See ``_FACT_SESSIONS_REQUIRED_COLUMNS``.
         await pool.execute(
             "INSERT INTO public.telemetry_fact_sessions "
-            "(session_id, duration_sec, user_turn_count, tool_calls, hook_block_count) "
-            "VALUES ($1, $2, $3, $4, $5)",
+            "(session_id, user_id, provider, started_at, "
+            " duration_sec, user_turn_count, tool_calls, hook_block_count) "
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
             uuid.UUID(str(session_id)),
+            "fact-fixture-user",
+            "claude",
+            datetime(2026, 5, 29, 10, 0, tzinfo=UTC),
             600,
             turns,
             9,
@@ -1982,6 +2028,109 @@ class _StubSearchRepo(TelemetryEventRepository):
         if self._raises is not None:
             raise self._raises
         return list(self._rows)
+
+
+def _not_null_columns_without_default(module_name: str, table: str) -> set[str]:
+    """Columns migration ``module_name`` declares NOT NULL with no default.
+
+    Parsed from the migration's source rather than executed: ``upgrade()``
+    needs a live Alembic context, and what this needs is the declaration,
+    not the DDL. Those columns are exactly the ones any INSERT against the
+    migrated table must name.
+    """
+    spec = importlib.util.find_spec(module_name)
+    assert spec is not None and spec.origin is not None
+    tree = ast.parse(Path(spec.origin).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if not (isinstance(func, ast.Attribute) and func.attr == "create_table"):
+            continue
+        if not (node.args and isinstance(node.args[0], ast.Constant)):
+            continue
+        if node.args[0].value != table:
+            continue
+        required: set[str] = set()
+        for column in node.args[1:]:
+            if not (isinstance(column, ast.Call) and isinstance(column.func, ast.Attribute)):
+                continue
+            if column.func.attr != "Column" or not column.args:
+                continue
+            name = column.args[0]
+            if not isinstance(name, ast.Constant):
+                continue
+            kwargs = {kw.arg: kw.value for kw in column.keywords}
+            nullable = kwargs.get("nullable")
+            is_not_null = isinstance(nullable, ast.Constant) and nullable.value is False
+            if is_not_null and "server_default" not in kwargs:
+                required.add(str(name.value))
+        return required
+    raise AssertionError(f"no create_table({table!r}) in {module_name}")
+
+
+class _RecordingPool:
+    """Enough ``asyncpg.Pool`` for the fact-table fixture, with no database."""
+
+    def __init__(self, *, table_exists: bool) -> None:
+        self._table_exists = table_exists
+        self.executed: list[str] = []
+
+    async def fetchval(self, query: str, *args: object) -> object:
+        assert "to_regclass" in query
+        return self._table_exists
+
+    async def execute(self, query: str, *args: object) -> None:
+        self.executed.append(query)
+
+
+class TestFactSessionsStubMatchesTheMigratedTable:
+    """The class-scoped fact stand-in must not fight the real table.
+
+    ``TELEMETRY_TEST_DATABASE_URL`` normally points at a *migrated*
+    database. There ``CREATE TABLE IF NOT EXISTS`` no-ops, so
+    ``TestSessionListRollUpAgainstPostgres`` writes its rows into Alembic's
+    real table — and every NOT NULL column it fails to name is a
+    ``NotNullViolationError`` that no DSN-less CI run would ever catch.
+    These two assertions are the drift guard; they need no database.
+    """
+
+    def test_stub_carries_every_required_column(self) -> None:
+        required = _not_null_columns_without_default(
+            "neura.db.migrations_telemetry.versions.004_fact_sessions",
+            "telemetry_fact_sessions",
+        )
+        assert required == set(_FACT_SESSIONS_REQUIRED_COLUMNS)
+        for column in required:
+            assert f"\n    {column} " in _FACT_SESSIONS_STUB_SQL, column
+
+    async def test_fact_insert_names_every_required_column(self) -> None:
+        pool = _RecordingPool(table_exists=True)
+
+        await TestSessionListRollUpAgainstPostgres._fact(
+            pool, "0f8f1f4c-0000-4000-8000-000000000001"
+        )
+
+        insert = pool.executed[0]
+        named = {part.strip() for part in insert.split("(", 1)[1].split(")", 1)[0].split(",")}
+        assert set(_FACT_SESSIONS_REQUIRED_COLUMNS) <= named
+
+    async def test_fixture_leaves_a_pre_existing_table_alone(self) -> None:
+        """The migrated table is Alembic's, not the fixture's to drop."""
+        pool = _RecordingPool(table_exists=True)
+
+        async with _fact_sessions_stub(pool):
+            pass
+
+        assert pool.executed == []
+
+    async def test_fixture_still_creates_and_drops_its_own_table(self) -> None:
+        pool = _RecordingPool(table_exists=False)
+
+        async with _fact_sessions_stub(pool):
+            pass
+
+        assert pool.executed == [_FACT_SESSIONS_STUB_SQL, _FACT_SESSIONS_DROP_SQL]
 
 
 class TestSearchInSessionSqlShape:
