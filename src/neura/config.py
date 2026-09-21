@@ -349,6 +349,11 @@ class Settings(BaseSettings):
 
     # API Authentication
     API_AUTH_TOKEN: str = ""  # Bearer token for /api/ routes; empty = auth disabled
+    # HMAC key for the dashboard proxy's X-User-Id-Signature. Empty falls back
+    # to API_AUTH_TOKEN, which makes the shared bearer token double as an
+    # identity-minting key for everyone holding it (including MCP clients).
+    # Set the same value here and on the proxy to separate the two.
+    PROXY_IDENTITY_SIGNING_KEY: str = ""
 
     # Logging
     LOG_LEVEL: str = "INFO"

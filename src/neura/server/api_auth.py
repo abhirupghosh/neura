@@ -20,6 +20,8 @@ import structlog
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from neura.server.authz import ADMIN_ROLE
+
 logger = structlog.get_logger(__name__)
 
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -49,11 +51,54 @@ def _get_db_pool(request: Request):
     return getattr(ctx, "db_pool", None) if ctx else None
 
 
+def _get_identity_signing_key() -> str:
+    """Return the HMAC key the proxy uses to sign ``X-User-Id``.
+
+    ``PROXY_IDENTITY_SIGNING_KEY`` when set, otherwise ``API_AUTH_TOKEN``.
+
+    The fallback is what the deployment shipped with, and it makes the shared
+    bearer token double as the identity-signing key — so *every* holder of
+    ``API_AUTH_TOKEN`` (the dashboard proxy, but also every external agent
+    wired to the hosted MCP servers, which authenticate reads with that same
+    shared token, see ``neura.server.mcp_auth``) can mint a valid signature
+    for any user id, including a stored admin's. Setting the dedicated key
+    on the backend *and* the proxy separates "may call the API" from "may say
+    who the caller is". Until it is set, the weaker property holds; the
+    warning below is the only place that says so at runtime.
+    """
+    from neura.config import get_settings
+
+    dedicated = getattr(get_settings(), "PROXY_IDENTITY_SIGNING_KEY", "")
+    if dedicated:
+        return dedicated
+    return _get_api_auth_token()
+
+
+_SHARED_SIGNING_KEY_WARNED = False
+
+
+def _warn_once_if_signing_key_is_shared_token(key: str) -> None:
+    """Warn the first time a request is verified with the shared bearer token.
+
+    Once per process, not once per request: this is a deployment property, so
+    repeating it on every call would only bury it.
+    """
+    global _SHARED_SIGNING_KEY_WARNED
+    if _SHARED_SIGNING_KEY_WARNED or not key or key != _get_api_auth_token():
+        return
+    _SHARED_SIGNING_KEY_WARNED = True
+    logger.warning(
+        "api.identity_signing_key_is_shared_bearer_token",
+        hint="set PROXY_IDENTITY_SIGNING_KEY on the backend and on the dashboard proxy",
+    )
+
+
 def _verify_user_id_signature(request: Request) -> str | None:
     """Verify the X-User-Id header has a valid HMAC signature from the proxy.
 
-    The Next.js proxy signs X-User-Id with HMAC-SHA256 using API_AUTH_TOKEN
-    as the key.  Without a valid X-User-Id-Signature header, the user ID
+    The Next.js proxy signs X-User-Id with HMAC-SHA256 using
+    ``PROXY_IDENTITY_SIGNING_KEY`` (falling back to ``API_AUTH_TOKEN``) as the
+    key.  Without a valid X-User-Id-Signature header, the user ID
     is rejected — preventing impersonation by direct API callers.
 
     Returns the verified user ID, or None if missing/invalid.
@@ -69,7 +114,8 @@ def _verify_user_id_signature(request: Request) -> str | None:
 
     # Use the same key the proxy uses. Without a configured key, proxy identity
     # headers cannot be trusted.
-    key = _get_api_auth_token()
+    key = _get_identity_signing_key()
+    _warn_once_if_signing_key_is_shared_token(key)
     if not key:
         logger.warning("api.user_id_signature_without_configured_key", user_id=user_id[:8])
         return None
@@ -129,6 +175,49 @@ def _warn_on_role_header_mismatch(request: Request, user: object | None) -> None
     )
 
 
+def _drop_admin_on_unverified_email_link(existing, *, signed_user_id: str):
+    """Strip admin from a row that an *unsigned* header picked.
+
+    The email-match branch of :func:`_populate_user_from_proxy` runs only when
+    the *signed* ``X-User-Id`` is absent from ``users``, so the row it adopts
+    is chosen by ``X-User-Email`` — which carries no signature of its own.
+    Keeping the stored role there (the whole point of the surrounding change)
+    would hand that row's admin privilege to whoever asserts the address:
+
+    * a shared-token holder signs an unused id and names an admin's email; or
+    * the auth server does not verify addresses at sign-up — it enforces only
+      the ``@abhirupghosh.com`` suffix — so registering an address that a legacy
+      admin row already claims but Better Auth has not yet seen does the same
+      with no shared token at all.
+
+    So the link is honoured (the caller is very likely the same human, with a
+    Better Auth primary key that differs from the legacy ``users.id``) but it
+    is never privileged: an unverified link grants ``viewer``, in memory only,
+    exactly like ``X-User-Is-Active: false`` can only reduce. Promotion needs
+    a deliberate operator statement — point ``users.id`` at the Better Auth
+    id, or grant admin on the row that already carries it.
+
+    Note this reduces *privilege*, not *reachability*: an unverified email
+    still binds the request to the matched row's data, for admin and
+    non-admin rows alike. That is a property of email-keyed adoption itself
+    and is tracked as a follow-up, not something the role fix can close.
+    """
+    if _user_value(existing, "role") != ADMIN_ROLE:
+        return existing
+    if _user_value(existing, "id") == signed_user_id:
+        return existing
+    logger.warning(
+        "api.admin_dropped_for_unverified_email_link",
+        signed_user_id=signed_user_id[:8],
+        stored_user_id=str(_user_value(existing, "id"))[:8],
+    )
+    if isinstance(existing, dict):
+        existing["role"] = "viewer"
+    else:
+        existing.role = "viewer"
+    return existing
+
+
 async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
     """Set request.state.user from a proxy-forwarded Better Auth user ID.
 
@@ -176,23 +265,14 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
         if email:
             existing = await user_repo.get_by_email_any_status(email)
             if existing:
-                if not is_active:
-                    existing = apply_proxy_user_fields(existing)
-                elif not existing.is_active:
-                    # ``existing.role``, not ``role``: reactivation refreshes
-                    # the proxy-managed display name, but the stored role is
-                    # carried over untouched for the same reason the INSERT
-                    # below hard-codes ``viewer`` — the unsigned
-                    # ``X-User-Role`` header must never reach the column that
-                    # ``api_telemetry._is_org_admin`` reads back as authority.
-                    existing = await user_repo.reactivate(
-                        existing.id, name=name, role=existing.role
-                    )
-                else:
-                    existing = apply_proxy_user_fields(existing)
-                if existing:
-                    request.state.user = existing
-                    return
+                existing = _drop_admin_on_unverified_email_link(existing, signed_user_id=user_id)
+                # Adopted as stored, and never written to. An inactive row
+                # stays inactive: ``is_active`` is local state that only an
+                # operator clears, and letting a proxy header flip it back
+                # would make deactivation a suggestion rather than the
+                # revocation lever docs/encyclopedia/db/users.md promises.
+                request.state.user = apply_proxy_user_fields(existing)
+                return
 
             password_hash = await asyncio.to_thread(User.hash_password, User.generate_id())
 
@@ -206,16 +286,17 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
                         api_token=None,
                         # NOT ``role`` — a first-login row is always a viewer.
                         # ``role`` here comes from the unsigned ``X-User-Role``
-                        # header, and this INSERT is one of the two places it
-                        # could become *persisted* state (the other being the
-                        # ``reactivate`` calls above, which now carry the stored
-                        # role over instead). Server-side role checks that re-read
-                        # ``users.role`` to avoid trusting that header (e.g.
-                        # ``api_telemetry._is_org_admin``, which gates cross-user
-                        # telemetry reads) would otherwise be defeated by anyone
-                        # who can sign an unseen user id: first request mints an
-                        # admin row, every later request reads it back. Promotion
-                        # to admin is an explicit grant on the row, never a header.
+                        # header, and this INSERT is the only place it could
+                        # become *persisted* state now that the email-match
+                        # branch above adopts the stored row without writing to
+                        # it. Server-side role checks that re-read ``users.role``
+                        # to avoid trusting that header (e.g.
+                        # ``api_telemetry._require_admin``, which gates
+                        # ``POST /api/telemetry/admin/purge``) would otherwise be
+                        # defeated by anyone who can sign an unseen user id:
+                        # first request mints an admin row, every later request
+                        # reads it back. Promotion to admin is an explicit grant
+                        # on the row, never a header.
                         role="viewer",
                         agent_slot=None,
                         is_active=is_active,
@@ -234,13 +315,10 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
                 existing = await user_repo.get_by_id(user_id)
                 if not existing:
                     existing = await user_repo.get_by_email_any_status(email)
-                    if existing and not is_active:
-                        existing = apply_proxy_user_fields(existing)
-                    elif existing and not existing.is_active:
-                        # Stored role preserved here too — see the reactivate
-                        # call on the non-race path above.
-                        existing = await user_repo.reactivate(
-                            existing.id, name=name, role=existing.role
+                    if existing:
+                        # Same guard as the non-race path above.
+                        existing = _drop_admin_on_unverified_email_link(
+                            existing, signed_user_id=user_id
                         )
                 if existing:
                     request.state.user = apply_proxy_user_fields(existing)

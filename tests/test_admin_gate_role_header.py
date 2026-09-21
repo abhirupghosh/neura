@@ -413,3 +413,88 @@ def test_automations_org_create_allows_stored_admin() -> None:
 
     assert response.status_code == 201
     automation_repo.create.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# Identity substitution — the row the request *becomes*
+# ---------------------------------------------------------------------------
+#
+# The gates above ask "what is this user's role?". These two ask the prior
+# question: "which stored row is this user?". Only ``X-User-Id`` is signed, so
+# the answer must come from it — never from ``X-User-Email``.
+
+
+def _headers_for(user_id: str, *, email: str) -> dict[str, str]:
+    signature = hmac.new(SHARED_TOKEN.encode(), user_id.encode(), "sha256").hexdigest()
+    return {
+        "Authorization": f"Bearer {SHARED_TOKEN}",
+        "x-user-id": user_id,
+        "x-user-id-signature": signature,
+        "x-user-email": email,
+        "x-user-name": "Caller Supplied",
+        "x-user-role": "viewer",
+    }
+
+
+@contextmanager
+def _stored_admin_reachable_only_by_email() -> Iterator[AsyncMock]:
+    """No row for the signed id; an admin row under the asserted email."""
+    admin_row = _stored_row("admin")
+    admin_row.id = "a0000000-0000-0000-0000-000000000001"
+    admin_row.email = "abhirup.ghosh@abhirupghosh.com"
+    repo = AsyncMock()
+    repo.get_by_id.return_value = None
+    repo.get_by_email_any_status.return_value = admin_row
+    with (
+        patch("neura.server.api_auth._get_api_auth_token", return_value=SHARED_TOKEN),
+        patch("neura.db.repositories.user_repo.UserRepository", return_value=repo),
+    ):
+        yield repo
+
+
+def test_signed_unused_id_plus_admin_email_cannot_reach_an_admin_route() -> None:
+    """Naming an admin's address must not make the caller that admin.
+
+    The signed id is real but unknown to ``users``, so population falls to the
+    email branch — where the row is chosen by an unsigned header. Carrying its
+    stored role over would hand out the admin privilege that the rest of this
+    file is busy protecting.
+    """
+    client, service = _purge_client()
+
+    with _stored_admin_reachable_only_by_email() as repo:
+        response = client.post(
+            "/api/admin/purge/preview",
+            headers=_headers_for("random-unused-uuid", email="abhirup.ghosh@abhirupghosh.com"),
+            json=_PURGE_BODY,
+        )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Admin access required"
+    assert not service.preview_calls
+    # The demotion is in memory: the stored row is never written to.
+    assert [call[0] for call in repo.mock_calls] == [
+        "get_by_id",
+        "get_by_email_any_status",
+    ]
+
+
+def test_signed_id_of_a_stored_admin_is_still_that_admin() -> None:
+    """The signed id *is* the identity — that is the trust boundary.
+
+    Whoever can produce a valid ``X-User-Id-Signature`` can be any user,
+    including an admin. That is why the signing key should not be the shared
+    bearer token: see ``PROXY_IDENTITY_SIGNING_KEY`` in ``neura.config`` and
+    the residual-risk section of the review record.
+    """
+    client, service = _purge_client()
+
+    with _stored_role("admin"):
+        response = client.post(
+            "/api/admin/purge/preview",
+            headers=_headers(header_role="viewer"),
+            json=_PURGE_BODY,
+        )
+
+    assert response.status_code == 200
+    assert len(service.preview_calls) == 1
