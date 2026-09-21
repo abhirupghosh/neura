@@ -180,7 +180,7 @@ export type FailuresDimensions = {
 } & Record<string, unknown>;
 export type FailuresMetrics = {
   hook_blocks: number;
-  /** Split out of `hook_blocks` by telemetry migration 014 — disjoint from it. */
+  /** Split out of `hook_blocks` by telemetry migration 015 — disjoint from it. */
   hook_non_blocking_errors: number;
   tool_denials: number;
   interruptions: number;
