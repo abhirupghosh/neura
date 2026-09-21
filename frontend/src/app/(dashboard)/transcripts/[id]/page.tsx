@@ -49,6 +49,7 @@ import { SearchField } from "@/components/ui/search-field";
 import {
   useTelemetryEvents,
   useTelemetrySession,
+  useTelemetrySessionBranches,
   type EventListResponse,
   type TelemetryEvent,
   type TelemetrySession,
@@ -63,12 +64,15 @@ import { EventListVirtual } from "../_components/event-list-virtual";
 import {
   compressEventStream,
   eventDisplayType,
+  flattenStreamItems,
   forkGroupLabel,
   humanizeType,
   isPlumbingEvent,
   isSentinelDate,
   plumbingGroupLabel,
+  type StreamGroupItem,
   type StreamItem,
+  type VirtualStreamItem,
 } from "../_components/event-stream";
 import { SessionSearchPanel } from "../_components/session-search-panel";
 import { EventInspector, SessionNetworkChrome } from "../_components/session-chrome";
@@ -142,13 +146,115 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
     toolClass: toolClassFilter === "all" ? undefined : toolClassFilter,
   });
 
+  /*
+   * Branch classification is whole-session state, but `pages` accumulates the
+   * stamps that were current when each page landed. The map OVERRIDES every
+   * retained stamp — otherwise the newest page describes the post-rewind
+   * session while everything above it still describes the one that no longer
+   * exists, until a full reload.
+   *
+   * Its liveness is its OWN, not the events page's. Polling while the session
+   * is still producing events is the only thing that notices a rewind on a
+   * session small enough to arrive in a single page — there is no "Load more"
+   * button to press, `useTelemetryEvents` does not revalidate on focus and has
+   * no refresh interval, so nothing else would ever ask again.
+   */
+  const sessionLive = isSessionLive(session);
+  const { data: branchMap, mutate: refreshBranchMap } = useTelemetrySessionBranches(
+    sessionId,
+    { live: sessionLive },
+  );
+  /*
+   * ...and an event page reporting a classification the map has not caught up
+   * to is a second, immediate cue — worth acting on rather than waiting out a
+   * poll tick. Read from the in-flight page or, while one is in flight, the
+   * last page retained: `useTelemetryEvents` has no `keepPreviousData`, so
+   * `data` is `undefined` for the whole duration of every "Load more".
+   *
+   * `requestedVersionRef` is what keeps this from looping: it fires at most
+   * once per PAIR of versions, so a backend still serving the cached (older)
+   * classification is asked once, not on every resulting re-render — while a
+   * refresh that does move the map, without landing on the page's version,
+   * still earns one more attempt rather than being locked out forever.
+   */
+  const stampSource = data ?? pages[pages.length - 1];
+  const pageBranchVersion = stampSource?.branch_version ?? "";
+  const pageClassifiedAt = stampSource?.branch_classified_at ?? 0;
+  const mappedVersion = branchMap?.branch_version ?? "";
+  const requestedVersionRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pageBranchVersion) return;
+    if (mappedVersion === pageBranchVersion) return;
+    const attempt = `${pageBranchVersion}|${mappedVersion}`;
+    if (requestedVersionRef.current === attempt) return;
+    requestedVersionRef.current = attempt;
+    void refreshBranchMap();
+  }, [pageBranchVersion, mappedVersion, refreshBranchMap]);
+  /*
+   * Is the map the authority for the rows on screen? Two things have to hold,
+   * and neither is implied by the map merely having loaded.
+   *
+   * 1. Its own walk succeeded. The route's degrade path is a 200 carrying
+   *    `branching:"unavailable"`, an EMPTY `abandoned` list and
+   *    `truncated:false` — byte-for-byte what a healthy walk over a session
+   *    with nothing abandoned returns. Applied as though it were that, it
+   *    does not just fail to help: it CLEARS correct stamps, and re-presents
+   *    discarded turns as ordinary conversation with no fork frame and no
+   *    disclosure. "We could not tell" is not "nothing is abandoned".
+   * 2. It is not OLDER than the stamps it would overwrite. The version is a
+   *    digest — it says the two differ, never which came first — and the map
+   *    can legitimately be behind the page (two processes, two 30s
+   *    classification caches, one of them holding the pre-rewind answer).
+   *    `branch_classified_at` is the ordering. Equal versions need no
+   *    comparison, and a backend that sends neither timestamp leaves both at
+   *    0, which is the old map-always-wins behaviour.
+   */
+  const branchMapAuthoritative =
+    branchMap?.branching === "computed" &&
+    (mappedVersion === pageBranchVersion ||
+      (branchMap.branch_classified_at ?? 0) >= pageClassifiedAt);
+  const abandonedBySeq = useMemo(
+    () =>
+      new Map<number, string | null>(
+        branchMap?.abandoned?.map((a) => [a.seq, a.fork_id ?? null]) ?? [],
+      ),
+    [branchMap],
+  );
+
   const events: TelemetryEvent[] = useMemo(() => {
     const collected = pages.flatMap((p) => p.events);
-    if (data && (pages.length === 0 || pages[pages.length - 1] !== data)) {
-      return [...collected, ...data.events];
-    }
-    return collected;
-  }, [pages, data]);
+    const all =
+      data && (pages.length === 0 || pages[pages.length - 1] !== data)
+        ? [...collected, ...data.events]
+        : collected;
+    // No authoritative map — not loaded yet, a 404, an error, a walk that
+    // produced no knowledge, or one older than these stamps. The per-page
+    // stamps stay the best answer available; a map that cannot improve on
+    // them must never blank or reshuffle the stream.
+    if (!branchMap || !branchMapAuthoritative) return all;
+    // Re-stamping happens HERE, before `matchedEvents`, `streamItemsAll`,
+    // `loadedSeqs` and the Gantt read it, so every consumer sees one
+    // classification. Unchanged events keep their object identity so React
+    // does not see a new row on every page fetch.
+    const truncated = branchMap.truncated === true;
+    return all.map((event) => {
+      if (abandonedBySeq.has(event.seq)) {
+        const forkId = abandonedBySeq.get(event.seq) ?? null;
+        if (event.branch === "abandoned" && (event.fork_id ?? null) === forkId) {
+          return event;
+        }
+        return { ...event, branch: "abandoned" as const, fork_id: forkId };
+      }
+      // Absence means active only because the map is sparse-but-complete. Once
+      // it was clipped, absence means nothing: apply the positive marks and
+      // leave the rest as the server stamped them.
+      if (truncated) return event;
+      if ((event.branch ?? "active") === "active" && (event.fork_id ?? null) === null) {
+        return event;
+      }
+      return { ...event, branch: "active" as const, fork_id: null };
+    });
+  }, [pages, data, branchMap, branchMapAuthoritative, abandonedBySeq]);
 
   const tool = session?.tool ?? "unknown";
   const normalizedQuery = eventQuery.trim();
@@ -194,10 +300,19 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
     if (!searching) return events;
     return events.filter((event) => eventMatchesQuery(event, normalizedQuery, tool));
   }, [events, searching, normalizedQuery, tool]);
-  // Branching is whole-session state, so it comes from the LATEST page rather
-  // than the accumulated `pages` array — Lane A repeats the inventory on every
-  // page. `degraded` means the walk failed: keep every event inline and say so.
-  const branching = data?.branching;
+  // Sourced from whichever classification the rows are actually carrying, so
+  // `groupForks` and the degraded banner agree with them: the whole-session
+  // map when it is the authority, the pages otherwise (Lane A repeats the
+  // inventory on every page). Taking it from the map unconditionally is how a
+  // failed map turned into a missing fork frame around rows still correctly
+  // stamped abandoned — the walk that failed was the map's, not the page's.
+  // The LAST RETAINED page, not just `data` — `data` is `undefined` for the
+  // duration of every "Load more", and letting this go undefined there makes
+  // fork groups dissolve and re-form mid-fetch. `degraded` means the walk
+  // failed: keep every event inline and say so.
+  const branching = branchMapAuthoritative
+    ? branchMap?.branching
+    : (data?.branching ?? pages[pages.length - 1]?.branching);
   const groupForks = branching !== "unavailable" && branching !== "degraded";
   const streamItemsAll = useMemo(
     () => compressEventStream(events, { showPlumbing, groupForks }),
@@ -255,9 +370,46 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
   // another row or closes the inspector, and a target that is not in the
   // window yet simply resolves once the right page arrives.
   const targetSeq = jumpSeq ?? deepLinkSeq;
-  const deepLink = useMemo(
-    () => findStreamItemBySeq(visibleItems, targetSeq),
+  // Resolved against the GROUPED stream, before flattening: a group auto-opens
+  // because it CONTAINS the target, and that has to be decided by identity
+  // rather than by an index which the flattening pass is about to change.
+  const targetGroupId = useMemo(
+    () => groupIdForSeq(visibleItems, targetSeq),
     [visibleItems, targetSeq],
+  );
+  /*
+   * Which groups are open. `expandedGroups` is the reader's explicit answer;
+   * everything else is the default, and the two kinds have different ones — a
+   * plumbing run opens while searching or when it holds the jump target, a
+   * rewind additionally opens under the "Expand branches" toggle.
+   *
+   * Parameterised on `searching`/`groupId` because `handleJumpToSeq` has to
+   * resolve an index against the stream that is about to exist (filter
+   * suspended, target group open), not the one on screen.
+   */
+  const expansionFor = useCallback(
+    (searchingNow: boolean, groupId: string | null) =>
+      (item: StreamGroupItem): boolean =>
+        expandedGroups[item.id] ??
+        (item.kind === "fork"
+          ? showForks || searchingNow || item.id === groupId
+          : searchingNow || item.id === groupId),
+    [expandedGroups, showForks],
+  );
+  const isGroupExpanded = useMemo(
+    () => expansionFor(searching, targetGroupId),
+    [expansionFor, searching, targetGroupId],
+  );
+  // One virtual row per event in an OPEN group, so expanding a 400-event
+  // rewind stays windowed, and `bySeq` points every seq at the row that is
+  // actually on screen for it (its own, or its collapsed header's).
+  const { items: virtualItems, bySeq } = useMemo(
+    () => flattenStreamItems(visibleItems, isGroupExpanded),
+    [visibleItems, isGroupExpanded],
+  );
+  const deepLink = useMemo(
+    () => (targetSeq == null ? null : (bySeq.get(targetSeq) ?? null)),
+    [bySeq, targetSeq],
   );
   // Resolved against the UNFILTERED accumulated events, so a target the
   // current display filter hides is still openable. `deepLink` (the stream
@@ -272,6 +424,11 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
   const activeEvent =
     selectedEvent ?? (deepLinkDismissed ? null : (deepLink?.event ?? targetEvent));
   const scrollToIndex = focusedIndex ?? deepLink?.index ?? null;
+  // The row the reader is on: the one they moved to, or — until they touch
+  // anything — the one the link named. Naming it is what puts `aria-selected`
+  // and `aria-activedescendant` on the target row itself rather than leaving
+  // the listbox claiming nothing is current while it scrolls somewhere.
+  const activeIndex = deepLinkDismissed ? focusedIndex : scrollToIndex;
 
   function selectEvent(event: TelemetryEvent, index?: number) {
     setSelectedEvent(event);
@@ -305,9 +462,16 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
     if (loadedEvent) {
       setJumpSeq(seq);
       // Resolved against the stream the *suspended* filter produces, which is
-      // `streamItemsAll` — `visibleItems` here still reflects the filter that
-      // is about to lift, so it would miss a summary-invisible hit.
-      selectEvent(loadedEvent, findStreamItemBySeq(unfilteredItems, seq)?.index);
+      // `unfilteredItems` — `visibleItems` here still reflects the filter that
+      // is about to lift, so it would miss a summary-invisible hit. Flattened
+      // with `searching: false` for the same reason: that is the state the next
+      // render is in, and an index resolved against any other one is wrong.
+      const groupId = groupIdForSeq(unfilteredItems, seq);
+      const resolved = flattenStreamItems(
+        unfilteredItems,
+        expansionFor(false, groupId),
+      ).bySeq.get(seq);
+      selectEvent(loadedEvent, resolved?.index);
       return;
     }
     setJumpSeq(seq);
@@ -431,7 +595,9 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
   // scroll it into view; Enter/Space is handled by the row itself.
   const handleListKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>) => {
-      const last = visibleItems.length - 1;
+      // Over the VIRTUAL rows, so arrow keys step into an expanded group's
+      // members instead of hopping over the whole run.
+      const last = virtualItems.length - 1;
       if (last < 0) return;
       const current = focusedIndex ?? -1;
       let next: number | null = null;
@@ -445,21 +611,38 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
       setScrollNonce((value) => value + 1);
       focusRow(next);
     },
-    [focusedIndex, visibleItems.length, focusRow],
+    [focusedIndex, virtualItems.length, focusRow],
   );
 
-  // `focusedIndex` is an index into `visibleItems`, so it is meaningless the
+  // `focusedIndex` is an index into `virtualItems`, so it is meaningless the
   // moment the stream is re-derived. Every other reset lives next to the state
   // change that reshapes the stream (tool-class filter, plumbing toggle, fork
-  // toggle, jump); the query was the one that got missed, and it is the one
-  // that changes on every keystroke.
+  // toggle, jump); the query was one that got missed, and it is the one that
+  // changes on every keystroke.
+  //
+  // A re-stamp is the other one, and it is the only reshape with no state
+  // change to sit beside — it arrives from a poll, on its own schedule, with
+  // the reader's hands on the keyboard. Reclassified rows ABOVE the cursor
+  // collapse into (or out of) a fork header, so every index after them moves:
+  // the roving tabindex and `aria-selected` slide onto an unrelated event, or
+  // — when the stream shrinks past the cursor — onto nothing at all, leaving
+  // no tabbable row and an arrow key that has to be pressed twice before it
+  // does anything. Keyed on the classification that is actually APPLIED, so
+  // a map the reader is ignoring (older, or its own walk failed) does not
+  // move the cursor either.
   //
   // Adjusted during render rather than in an effect: React re-runs this pass
   // before committing, so the stale index never reaches the DOM. An effect
   // would paint one frame with the focus pointing at the wrong row.
+  const appliedBranchVersion = branchMapAuthoritative ? mappedVersion : "";
   const [queryAtFocus, setQueryAtFocus] = useState(normalizedQuery);
+  const [stampAtFocus, setStampAtFocus] = useState(appliedBranchVersion);
   if (queryAtFocus !== normalizedQuery) {
     setQueryAtFocus(normalizedQuery);
+    setFocusedIndex(null);
+  }
+  if (stampAtFocus !== appliedBranchVersion) {
+    setStampAtFocus(appliedBranchVersion);
     setFocusedIndex(null);
   }
   // Drop any focus still queued for a row that has not mounted yet: after a
@@ -468,7 +651,7 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
   // so this is the one thing that stays in an effect.
   useEffect(() => {
     pendingFocus.current = null;
-  }, [normalizedQuery]);
+  }, [normalizedQuery, appliedBranchVersion]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -672,10 +855,10 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
           ) : (
             <>
               <EventListVirtual
-                items={visibleItems}
+                items={virtualItems}
                 scrollToIndex={scrollToIndex}
                 scrollNonce={scrollNonce}
-                activeIndex={focusedIndex}
+                activeIndex={activeIndex}
                 onKeyDown={handleListKeyDown}
                 aria-label="Event stream"
                 data-testid="transcripts-event-list"
@@ -688,57 +871,42 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
                   // tab stop in its own right, so there is always a way in.)
                   const tabbable =
                     focusedIndex === null ? meta.isFirstRendered : focusedIndex === index;
-                  if (item.kind === "fork") {
-                    return (
-                      <ForkGroup
-                        item={item}
-                        expanded={
-                          expandedGroups[item.id] ??
-                          (showForks || searching || deepLink?.index === index)
-                        }
-                        selectedEventId={activeEvent?.id ?? null}
-                        tool={tool}
-                        query={normalizedQuery}
-                        tabIndex={tabbable ? 0 : -1}
-                        rowRef={rowRefFor(index)}
-                        onToggle={() => {
-                          setFocusedIndex(index);
-                          setExpandedGroups((current) => ({
-                            ...current,
-                            [item.id]: !(
-                              current[item.id] ??
-                              (showForks || searching || deepLink?.index === index)
-                            ),
-                          }));
-                        }}
-                        onSelect={(event) => selectEvent(event)}
-                      />
+                  if (item.kind === "group-header") {
+                    // Inverting the CURRENT state, defaults included — a group
+                    // the reader has never touched is open or closed by the
+                    // same rule the flattening pass used, so the first click
+                    // always does the visible thing.
+                    const onToggle = () => {
+                      setFocusedIndex(index);
+                      setExpandedGroups((current) => ({
+                        ...current,
+                        [item.id]: !item.expanded,
+                      }));
+                    };
+                    const common = {
+                      expanded: item.expanded,
+                      tabIndex: tabbable ? 0 : -1,
+                      rowRef: rowRefFor(index),
+                      onToggle,
+                    };
+                    return item.groupKind === "fork" ? (
+                      <ForkGroupHeader item={item} {...common} />
+                    ) : (
+                      <PlumbingGroupHeader item={item} hidden={false} {...common} />
                     );
                   }
-                  if (item.kind === "group") {
+                  if (item.kind === "group-member") {
                     return (
-                      <PlumbingGroup
+                      <GroupMemberRow
                         item={item}
-                        hidden={false}
-                        expanded={
-                          expandedGroups[item.id] ?? (searching || deepLink?.index === index)
-                        }
-                        selectedEventId={activeEvent?.id ?? null}
                         tool={tool}
+                        selected={activeEvent?.id === item.event.id}
                         query={normalizedQuery}
                         tabIndex={tabbable ? 0 : -1}
                         rowRef={rowRefFor(index)}
-                        onToggle={() => {
-                          setFocusedIndex(index);
-                          setExpandedGroups((current) => ({
-                            ...current,
-                            [item.id]: !(
-                              current[item.id] ??
-                              (searching || deepLink?.index === index)
-                            ),
-                          }));
-                        }}
-                        onSelect={(event) => selectEvent(event)}
+                        // Passing the index is what makes a member — not its
+                        // header — the scroll and focus target.
+                        onSelect={() => selectEvent(item.event, index)}
                       />
                     );
                   }
@@ -783,8 +951,9 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
 // Session Gantt, NEURA-652 commit G
 //
 // The Gantt receives the accumulated `events` array (built from
-// paginated fetches) and walks the `payload.parentUuid` chain to
-// derive subagent nesting. We render it as a collapsible card so a
+// paginated fetches) and derives subagent nesting from
+// `payload.isSidechain` (membership), walking `payload.parentUuid` only
+// to count nested spawns. We render it as a collapsible card so a
 // reader who only wants the event stream can hide it.
 // ---------------------------------------------------------------------------
 
@@ -983,29 +1152,32 @@ function EventRow({
   );
 }
 
-function PlumbingGroup({
+type GroupHeaderItem = Extract<VirtualStreamItem, { kind: "group-header" }>;
+type GroupMemberItem = Extract<VirtualStreamItem, { kind: "group-member" }>;
+
+/**
+ * Chrome only.
+ *
+ * A group's members are their own virtual rows (`GroupMemberRow`), so this
+ * renders the toggle and nothing else — the alternative, mapping `item.events`
+ * here, put an unbounded number of DOM rows inside ONE virtual item and made
+ * expanding a long run bypass windowing entirely.
+ */
+function PlumbingGroupHeader({
   item,
   hidden,
   expanded,
-  selectedEventId,
-  tool,
-  query,
   tabIndex,
   rowRef,
   onToggle,
-  onSelect,
 }: {
-  item: Extract<StreamItem, { kind: "group" }>;
+  item: GroupHeaderItem;
   hidden: boolean;
   expanded: boolean;
-  selectedEventId: string | null;
-  tool: TelemetryTool | "unknown";
-  query?: string;
   tabIndex?: number;
   /** Registered with the parent so it can focus this row on an arrow key. */
   rowRef?: Ref<HTMLButtonElement>;
   onToggle: () => void;
-  onSelect: (event: TelemetryEvent) => void;
 }) {
   return (
     <div className="rounded-md border border-dashed bg-muted/20" data-testid="transcripts-plumbing-group">
@@ -1029,20 +1201,6 @@ function PlumbingGroup({
           #{item.events[0].seq}–{item.events[item.events.length - 1].seq}
         </span>
       </button>
-      {expanded && (
-        <div className="space-y-1 border-t px-1 py-1">
-          {item.events.map((event) => (
-            <EventRow
-              key={event.id}
-              event={event}
-              tool={tool === "unknown" ? inferTool(event) : tool}
-              selected={selectedEventId === event.id}
-              query={query}
-              onSelect={() => onSelect(event)}
-            />
-          ))}
-        </div>
-      )}
     </div>
   );
 }
@@ -1055,27 +1213,19 @@ const FORK_EXPLANATION =
  * reads abandoned work as work that happened — expanding renders the same
  * `EventRow`s, so nothing is ever dropped from the stream.
  */
-function ForkGroup({
+function ForkGroupHeader({
   item,
   expanded,
-  selectedEventId,
-  tool,
-  query,
   tabIndex,
   rowRef,
   onToggle,
-  onSelect,
 }: {
-  item: Extract<StreamItem, { kind: "fork" }>;
+  item: GroupHeaderItem;
   expanded: boolean;
-  selectedEventId: string | null;
-  tool: TelemetryTool | "unknown";
-  query?: string;
   tabIndex?: number;
   /** Registered with the parent so it can focus this row on an arrow key. */
   rowRef?: Ref<HTMLButtonElement>;
   onToggle: () => void;
-  onSelect: (event: TelemetryEvent) => void;
 }) {
   return (
     <div
@@ -1102,21 +1252,62 @@ function ForkGroup({
           {forkGroupLabel(item.events, item.counts)}
         </span>
       </button>
-      {expanded && (
-        <div className="space-y-1 border-t px-1 py-1">
-          <p className="px-1 text-[10px] text-muted-foreground">{FORK_EXPLANATION}</p>
-          {item.events.map((event) => (
-            <EventRow
-              key={event.id}
-              event={event}
-              tool={tool === "unknown" ? inferTool(event) : tool}
-              selected={selectedEventId === event.id}
-              query={query}
-              onSelect={() => onSelect(event)}
-            />
-          ))}
-        </div>
+    </div>
+  );
+}
+
+/**
+ * One member of an expanded group, as its own virtual row.
+ *
+ * The dashed left border is what keeps a run reading as one block now that the
+ * members are siblings of their header rather than its children; the row itself
+ * is an ordinary `EventRow`, so an event inside a rewind or a plumbing run is
+ * as selectable, focusable and inspectable as any other.
+ */
+function GroupMemberRow({
+  item,
+  tool,
+  selected,
+  query,
+  tabIndex,
+  rowRef,
+  onSelect,
+}: {
+  item: GroupMemberItem;
+  tool: TelemetryTool | "unknown";
+  selected?: boolean;
+  query?: string;
+  tabIndex?: number;
+  rowRef?: Ref<HTMLButtonElement>;
+  onSelect: () => void;
+}) {
+  const fork = item.groupKind === "fork";
+  return (
+    <div
+      className={cn(
+        "border-l border-dashed px-1",
+        fork ? "border-muted-foreground/40 bg-muted/10" : "bg-muted/20",
+        item.isLast && "rounded-b-md border-b pb-1",
       )}
+      data-testid={
+        fork ? "transcripts-fork-group-member" : "transcripts-plumbing-group-member"
+      }
+      title={fork ? FORK_EXPLANATION : undefined}
+    >
+      {/* Said once per run, on the first member, exactly as it was said once
+          per expanded group before the flattening. */}
+      {fork && item.isFirst ? (
+        <p className="px-1 pb-1 text-[10px] text-muted-foreground">{FORK_EXPLANATION}</p>
+      ) : null}
+      <EventRow
+        event={item.event}
+        tool={tool === "unknown" ? inferTool(item.event) : tool}
+        selected={selected}
+        query={query}
+        tabIndex={tabIndex}
+        rowRef={rowRef}
+        onSelect={onSelect}
+      />
     </div>
   );
 }
@@ -1586,6 +1777,17 @@ function readString(
   return null;
 }
 
+/**
+ * Payload keys the in-page filter must not see.
+ *
+ * Machine identity, not content: summary mode carries them for the Gantt and
+ * no row ever renders them. Left in the haystack, a short hex query (`fe`,
+ * `cafe`) hits a pair of UUIDs with probability ≈22%, so roughly one row in
+ * five is reported as a match with nothing highlighted in it — and the
+ * "N matches in loaded events" counter over-reports to match.
+ */
+const LINEAGE_ONLY_PAYLOAD_KEYS = new Set(["uuid", "parentUuid", "isSidechain"]);
+
 function eventMatchesQuery(
   event: TelemetryEvent,
   query: string,
@@ -1593,7 +1795,13 @@ function eventMatchesQuery(
 ): boolean {
   const needle = query.trim().toLowerCase();
   if (!needle) return true;
-  const payload = event.payload ?? {};
+  // Top level only, so a `uuid` that is genuinely part of a tool's arguments
+  // stays searchable.
+  const payload = Object.fromEntries(
+    Object.entries(event.payload ?? {}).filter(
+      ([key]) => !LINEAGE_ONLY_PAYLOAD_KEYS.has(key),
+    ),
+  );
   let payloadBlob = "";
   try {
     payloadBlob = JSON.stringify(payload);
@@ -1673,6 +1881,29 @@ function compactEventSummary(
     extractMetaLabel(payload, tool) ??
     (typeof payload.input_summary === "string" ? payload.input_summary : null)
   );
+}
+
+/**
+ * How recently a session must have produced an event to count as still
+ * running. There is no `ended_at` on the session row — `last_event_at` is the
+ * only liveness signal the read API carries — so this is a heuristic, and it
+ * is deliberately a generous one: the cost of being wrong is one cached 30s
+ * poll of a session that has actually finished.
+ */
+const LIVE_SESSION_WINDOW_MS = 15 * 60 * 1000;
+
+export function isSessionLive(
+  session: Pick<TelemetrySession, "last_event_at"> | null | undefined,
+  now: number = Date.now(),
+): boolean {
+  // No timestamp at all: a session with events still arriving is far more
+  // likely than one that ended without ever recording when, and the poll is
+  // the cheaper direction to be wrong in.
+  if (!session) return false;
+  if (!session.last_event_at) return true;
+  const last = new Date(session.last_event_at).getTime();
+  if (!Number.isFinite(last)) return true;
+  return now - last < LIVE_SESSION_WINDOW_MS;
 }
 
 function inferTool(event: TelemetryEvent): TelemetryTool | "unknown" {
@@ -1928,23 +2159,17 @@ function NotFoundState() {
 }
 
 /**
- * Resolve a `?seq=` deep link against the rendered stream. Returns the *item*
- * index (so the virtualizer can scroll to it) alongside the event itself, which
- * may live inside a collapsed plumbing group or rewound fork.
+ * Which GROUP — if any — holds `seq`, in the grouped (pre-flattening) stream.
+ *
+ * That group has to open for the reader to be scrolled to the event itself,
+ * and the answer must be an identity: the index of a group stops meaning
+ * anything the moment its members become rows of their own.
  */
-function findStreamItemBySeq(
-  items: StreamItem[],
-  seq: number | null,
-): { index: number; event: TelemetryEvent } | null {
+function groupIdForSeq(items: StreamItem[], seq: number | null): string | null {
   if (seq == null) return null;
-  for (let index = 0; index < items.length; index += 1) {
-    const item = items[index];
-    if (item.kind === "event") {
-      if (item.event.seq === seq) return { index, event: item.event };
-      continue;
-    }
-    const match = item.events.find((event) => event.seq === seq);
-    if (match) return { index, event: match };
+  for (const item of items) {
+    if (item.kind === "event") continue;
+    if (item.events.some((event) => event.seq === seq)) return item.id;
   }
   return null;
 }

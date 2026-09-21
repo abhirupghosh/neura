@@ -91,10 +91,10 @@ export function ViewTabMenu({
           <DropdownMenuItem
             data-testid="database-view-rename"
             disabled={!canEdit || !onRename}
-            onSelect={(event) => {
-              event.preventDefault();
-              startRename();
-            }}
+            // `closeOnClick={false}` keeps the menu mounted while the rename
+            // dialog takes focus, matching the pre-Base-UI behaviour.
+            closeOnClick={false}
+            onClick={startRename}
           >
             <Pencil className="size-4" />
             Rename
@@ -102,7 +102,7 @@ export function ViewTabMenu({
           <DropdownMenuItem
             data-testid="database-view-duplicate"
             disabled={!onDuplicate}
-            onSelect={() => onDuplicate?.(view)}
+            onClick={() => onDuplicate?.(view)}
           >
             <Copy className="size-4" />
             Duplicate
@@ -110,7 +110,7 @@ export function ViewTabMenu({
           {showResetOverride && (
             <DropdownMenuItem
               data-testid="database-view-reset-override"
-              onSelect={() => onResetOverride?.(view)}
+              onClick={() => onResetOverride?.(view)}
             >
               <RotateCcw className="size-4" />
               Reset to shared default
@@ -121,10 +121,9 @@ export function ViewTabMenu({
             data-testid="database-view-delete"
             variant="destructive"
             disabled={!canEdit || !onDelete}
-            onSelect={(event) => {
-              event.preventDefault();
-              setConfirmOpen(true);
-            }}
+            // As with Rename: hold the menu open so the confirm dialog owns focus.
+            closeOnClick={false}
+            onClick={() => setConfirmOpen(true)}
           >
             <Trash2 className="size-4" />
             Delete

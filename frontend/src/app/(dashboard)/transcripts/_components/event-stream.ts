@@ -59,6 +59,104 @@ export type StreamItem =
       counts: Record<string, number>;
     };
 
+/** Either of the two grouped item kinds `compressEventStream` can emit. */
+export type StreamGroupItem = Extract<StreamItem, { kind: "group" | "fork" }>;
+
+/**
+ * The stream as the virtualizer sees it: one entry per ROW.
+ *
+ * `compressEventStream` groups; this layer decides what a group costs in rows.
+ * A collapsed group is still a single row, but an expanded one is a header plus
+ * one row per member — otherwise expanding a 400-event rewind mounts 400 event
+ * rows inside one virtual item and windowing stops meaning anything.
+ */
+export type VirtualStreamItem =
+  | { kind: "event"; event: TelemetryEvent }
+  | {
+      kind: "group-header";
+      id: string;
+      groupKind: "group" | "fork";
+      forkId?: string;
+      events: TelemetryEvent[];
+      counts: Record<string, number>;
+      expanded: boolean;
+    }
+  | {
+      kind: "group-member";
+      id: string;
+      groupId: string;
+      groupKind: "group" | "fork";
+      event: TelemetryEvent;
+      isFirst: boolean;
+      isLast: boolean;
+    };
+
+/**
+ * Flatten grouped items into virtual rows, plus the seq → row lookup every
+ * "go to this event" path needs (a `?seq=` deep link, a session-search hit).
+ *
+ * The map is what makes those paths land on the EVENT rather than on the
+ * wrapper that happens to contain it: an expanded member maps to its own row,
+ * while a member of a COLLAPSED group maps to the header's row — the reader
+ * cannot be scrolled to a row that is not there, and the header is the thing
+ * they open to reach it. First index wins on a duplicate seq, which is what a
+ * page boundary re-delivering an event should do.
+ */
+export function flattenStreamItems(
+  items: StreamItem[],
+  isExpanded: (item: StreamGroupItem) => boolean,
+): {
+  items: VirtualStreamItem[];
+  bySeq: Map<number, { index: number; event: TelemetryEvent }>;
+} {
+  const flattened: VirtualStreamItem[] = [];
+  const bySeq = new Map<number, { index: number; event: TelemetryEvent }>();
+  const note = (event: TelemetryEvent, index: number) => {
+    if (!bySeq.has(event.seq)) bySeq.set(event.seq, { index, event });
+  };
+
+  for (const item of items) {
+    if (item.kind === "event") {
+      note(item.event, flattened.length);
+      flattened.push({ kind: "event", event: item.event });
+      continue;
+    }
+    // `pushGroup`/`flushFork` both guard on length, so this is defensive only —
+    // an empty group would otherwise be a header with nothing behind it.
+    if (item.events.length === 0) continue;
+    const expanded = isExpanded(item);
+    const headerIndex = flattened.length;
+    flattened.push({
+      kind: "group-header",
+      id: item.id,
+      groupKind: item.kind,
+      ...(item.kind === "fork" ? { forkId: item.forkId } : {}),
+      events: item.events,
+      counts: item.counts,
+      expanded,
+    });
+    if (!expanded) {
+      for (const event of item.events) note(event, headerIndex);
+      continue;
+    }
+    item.events.forEach((event, position) => {
+      note(event, flattened.length);
+      flattened.push({
+        kind: "group-member",
+        // Stable across re-derives: both halves are identities, not positions.
+        id: `${item.id}:${event.id}`,
+        groupId: item.id,
+        groupKind: item.kind,
+        event,
+        isFirst: position === 0,
+        isLast: position === item.events.length - 1,
+      });
+    });
+  }
+
+  return { items: flattened, bySeq };
+}
+
 /** Abandoned events with no fork id still need a grouping key. */
 const UNLABELLED_FORK = "unknown";
 

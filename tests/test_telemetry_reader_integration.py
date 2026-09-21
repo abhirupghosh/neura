@@ -339,6 +339,73 @@ class TestRewindClassificationOverRealRows:
         # ``_flag`` parses that back rather than calling ``bool()``.
         assert {r["is_sidechain"] for r in rows} == {"false"}
 
+    async def test_a_rewind_landing_between_pages_changes_the_version_and_the_map(
+        self,
+        client: tuple[httpx.AsyncClient, str],
+    ) -> None:
+        """The staleness case the ``branch_version`` protocol exists for.
+
+        A LIVE session: the reader pages the first five events while the
+        user is still working, then the user rewinds. The rows the first
+        page already delivered as ``active`` are now abandoned, but the
+        reader is holding that page client-side and would keep the stale
+        stamps until a full reload. ``branch_version`` moving is the
+        signal, and ``/branches`` is the correction.
+        """
+        http, _user_id = client
+
+        # Phase 1 — the straight a→b→c→d→e chain, no branch point yet.
+        session_id = await _upload(http, _rewound_session("rewind-live")[:5])
+        p1 = (
+            await http.get(
+                f"/api/telemetry/sessions/{session_id}/events",
+                params={"limit": 5},
+            )
+        ).json()
+        assert [e["seq"] for e in p1["events"]] == [0, 1, 2, 3, 4]
+        assert [e["branch"] for e in p1["events"]] == ["active"] * 5
+        version_1 = p1["branch_version"]
+        assert len(version_1) == 16
+
+        # Phase 2 — the user rewinds to ``b`` and re-asks. seq 5 is
+        # ``f``, parented on ``b``, which forks the session.
+        assert await _upload(http, _rewound_session("rewind-live")[5:]) == session_id
+        # Stand in for the 30s classification TTL expiring.
+        reset_branch_cache()
+
+        p2 = (
+            await http.get(
+                f"/api/telemetry/sessions/{session_id}/events",
+                params={"limit": 5, "after_seq": 4},
+            )
+        ).json()
+        assert [e["seq"] for e in p2["events"]] == [5, 6, 7, 8, 9]
+        assert p2["branching"] == "computed"
+        version_2 = p2["branch_version"]
+        assert version_2 != version_1
+
+        # ...and the map re-classifies rows the FIRST page already
+        # served as active. Re-stamping from here is what saves the
+        # reader a full reload.
+        branches = (await http.get(f"/api/telemetry/sessions/{session_id}/branches")).json()
+        assert branches["branch_version"] == version_2
+        assert branches["branching"] == "computed"
+        assert branches["abandoned"] == [
+            {"seq": 2, "fork_id": "fork-2"},
+            {"seq": 3, "fork_id": "fork-2"},
+            {"seq": 4, "fork_id": "fork-2"},
+        ]
+        assert branches["truncated"] is False
+        assert branches["forks"] == [
+            {
+                "fork_id": "fork-2",
+                "start_seq": 2,
+                "end_seq": 4,
+                "event_count": 3,
+                "rejoin_seq": 5,
+            }
+        ]
+
     async def test_non_claude_session_stays_fully_active(
         self,
         client: tuple[httpx.AsyncClient, str],

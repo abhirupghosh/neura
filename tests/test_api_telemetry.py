@@ -58,6 +58,7 @@ from neura.server.api_telemetry import (
     _UNKNOWN_SHAPE_MAX_GROUPS,
     _UNKNOWN_SHAPE_MAX_KEY_CHARS,
     MAX_EDGES_PER_BATCH,
+    MAX_SUMMARY_LINEAGE_CHARS,
     EventUpload,
     _bound_event_payload,
     reset_branch_cache,
@@ -1786,6 +1787,169 @@ class TestListSessionEvents:
             "input_summary": "cmd=printf hello",
         }
 
+    @staticmethod
+    def _lineage_event(payload: dict[str, object]) -> dict[str, object]:
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        return {
+            "id": "evt-0",
+            "session_id": "s1",
+            "seq": 0,
+            "idempotency_key": "k0",
+            "type": "user_message",
+            "payload": payload,
+            "occurred_at": t0,
+            "ingested_at": t0,
+        }
+
+    def _lineage_client(self, payload: dict[str, object]):
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        events.list_for_session.return_value = [self._lineage_event(payload)]
+        return _client(sessions=sessions, events=events)
+
+    def test_summary_payload_carries_uuid_and_parent_uuid(self) -> None:
+        client = self._lineage_client(
+            {
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "parentUuid": "22222222-2222-4222-8222-222222222222",
+                "cwd": "/home/abhirup/code",
+                "gitBranch": "main",
+                "message": {"role": "user", "content": "hi"},
+            }
+        )
+
+        r = client.get("/api/telemetry/sessions/s1/events?payload_mode=summary")
+
+        assert r.status_code == 200
+        # Exact equality is the point: lineage is carried, and no other
+        # raw key (cwd, gitBranch) leaks through summary mode.
+        assert r.json()["events"][0]["payload"] == {
+            "_summary": True,
+            "text": "hi",
+            "role": "user",
+            "uuid": "11111111-1111-4111-8111-111111111111",
+            "parentUuid": "22222222-2222-4222-8222-222222222222",
+        }
+
+    def test_summary_payload_omits_null_parent_uuid(self) -> None:
+        client = self._lineage_client(
+            {
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "parentUuid": None,
+                "message": {"role": "user", "content": "hi"},
+            }
+        )
+
+        r = client.get("/api/telemetry/sessions/s1/events?payload_mode=summary")
+
+        payload = r.json()["events"][0]["payload"]
+        assert payload["uuid"] == "11111111-1111-4111-8111-111111111111"
+        assert "parentUuid" not in payload
+
+    def test_summary_payload_truncates_an_oversized_lineage_id(self) -> None:
+        # ``EventUpload.payload`` is an unvalidated ``dict[str, Any]``, so a
+        # buggy (or hostile) daemon can ship a megabyte under ``uuid``. Without
+        # a bound these are the only raw caller-supplied strings summary mode
+        # emits, and a 200-event page would carry 200 MB — twice, since
+        # ``_set_route_metrics_headers`` re-serialises the body to size it.
+        client = self._lineage_client(
+            {
+                "uuid": "a" * 1_000_000,
+                "parentUuid": "b" * 1_000_000,
+                "message": {"role": "user", "content": "hi"},
+            }
+        )
+
+        r = client.get("/api/telemetry/sessions/s1/events?payload_mode=summary")
+
+        payload = r.json()["events"][0]["payload"]
+        assert payload["uuid"] == "a" * MAX_SUMMARY_LINEAGE_CHARS
+        assert payload["parentUuid"] == "b" * MAX_SUMMARY_LINEAGE_CHARS
+
+    def test_summary_payload_carries_sidechain_membership(self) -> None:
+        # What tells the reader's Gantt that a row is subagent work. Nesting
+        # read off the parentUuid chain alone cannot: Claude's main thread is
+        # one linear chain, so a Task spawn would indent every turn after it
+        # for the rest of the session.
+        client = self._lineage_client(
+            {
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "isSidechain": True,
+                "message": {"role": "user", "content": "hi"},
+            }
+        )
+
+        r = client.get("/api/telemetry/sessions/s1/events?payload_mode=summary")
+
+        assert r.json()["events"][0]["payload"]["isSidechain"] is True
+
+    def test_summary_payload_reads_a_stringified_sidechain_flag(self) -> None:
+        # ``payload->>'isSidechain'`` projects to text on the lineage read
+        # path; mirror ``neura.telemetry.branching._flag`` rather than letting
+        # ``bool("false")`` call every main-thread row a sidechain.
+        client = self._lineage_client(
+            {
+                "uuid": "11111111-1111-4111-8111-111111111111",
+                "isSidechain": "true",
+                "message": {"role": "user", "content": "hi"},
+            }
+        )
+
+        r = client.get("/api/telemetry/sessions/s1/events?payload_mode=summary")
+
+        assert r.json()["events"][0]["payload"]["isSidechain"] is True
+
+    def test_summary_payload_omits_falsy_sidechain_membership(self) -> None:
+        # Main-thread rows are the overwhelming majority; carrying
+        # ``"isSidechain": false`` on every one of them is bytes for nothing,
+        # and absence already means "not subagent work" to the reader.
+        for flag in (False, "false", "FALSE", None, "yes", 1):
+            client = self._lineage_client(
+                {
+                    "uuid": "11111111-1111-4111-8111-111111111111",
+                    "isSidechain": flag,
+                    "message": {"role": "user", "content": "hi"},
+                }
+            )
+
+            r = client.get("/api/telemetry/sessions/s1/events?payload_mode=summary")
+
+            assert "isSidechain" not in r.json()["events"][0]["payload"], flag
+
+    def test_summary_payload_omits_non_string_or_blank_lineage_ids(self) -> None:
+        client = self._lineage_client(
+            {
+                "uuid": {"not": "a string"},
+                "parentUuid": "   ",
+                "message": {"role": "user", "content": "hi"},
+            }
+        )
+
+        r = client.get("/api/telemetry/sessions/s1/events?payload_mode=summary")
+
+        payload = r.json()["events"][0]["payload"]
+        assert "uuid" not in payload
+        assert "parentUuid" not in payload
+
+    def test_full_payload_mode_still_returns_raw_lineage_payload(self) -> None:
+        raw = {
+            "uuid": "11111111-1111-4111-8111-111111111111",
+            "parentUuid": "22222222-2222-4222-8222-222222222222",
+            "cwd": "/home/abhirup/code",
+            "gitBranch": "main",
+            "message": {"role": "user", "content": "hi"},
+        }
+        client = self._lineage_client(raw)
+
+        r = client.get("/api/telemetry/sessions/s1/events?payload_mode=full")
+
+        event = r.json()["events"][0]
+        assert event["payload_mode"] == "full"
+        assert event["payload"] == raw
+
     def test_summary_payload_keeps_grok_tool_calls_and_target_file(self) -> None:
         sessions = AsyncMock()
         sessions.get_for_user.return_value = _session_row(
@@ -2127,6 +2291,213 @@ class TestListSessionEvents:
         body = r.json()
         assert body["branching"] == "unavailable"
         assert all(e["branch"] == "active" for e in body["events"])
+
+    def test_branch_version_matches_the_branches_endpoint(self) -> None:
+        # The reader compares the ``branch_version`` on a page it is
+        # holding against the one on a fresh page, then re-stamps from
+        # /branches. That only works if both routes hash the same
+        # classification, so pin them equal.
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
+        )
+        events = self._events_with_lineage(list(range(12)))
+        client = _client(sessions=sessions, events=events)
+
+        page = client.get("/api/telemetry/sessions/s1/events?limit=50").json()
+        branches = client.get("/api/telemetry/sessions/s1/branches").json()
+
+        assert len(page["branch_version"]) == 16
+        assert page["branch_version"] == branches["branch_version"]
+        assert page["branching"] == branches["branching"] == "computed"
+
+    def test_both_routes_carry_the_ordering_stamp(self) -> None:
+        # ``branch_version`` says the two answers differ, never which is
+        # newer — and the reader's map can be behind the events page as
+        # easily as ahead of it (two processes, two independent 30s
+        # classification caches). Without this stamp the reader has to
+        # guess, and guessing "map wins" reinstates a superseded shape.
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
+        )
+        events = self._events_with_lineage(list(range(12)))
+        client = _client(sessions=sessions, events=events)
+
+        page = client.get("/api/telemetry/sessions/s1/events?limit=50").json()
+        branches = client.get("/api/telemetry/sessions/s1/branches").json()
+
+        # One cached classification, so one instant — not merely both
+        # non-zero.
+        assert page["branch_classified_at"] > 0
+        assert page["branch_classified_at"] == branches["branch_classified_at"]
+
+    def test_ordering_stamp_is_zero_when_classification_fails(self) -> None:
+        # The degrade path must not hand the reader a FRESH stamp on an
+        # EMPTY classification: that is exactly the combination that
+        # outranks correct per-page stamps and then wipes them.
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
+        )
+        events = self._events_with_lineage([0, 1, 2])
+        events.list_lineage_for_session.side_effect = RuntimeError("statement timeout")
+        client = _client(sessions=sessions, events=events)
+
+        page = client.get("/api/telemetry/sessions/s1/events?limit=50").json()
+        branches = client.get("/api/telemetry/sessions/s1/branches").json()
+
+        assert page["branching"] == branches["branching"] == "unavailable"
+        assert page["branch_classified_at"] == branches["branch_classified_at"] == 0.0
+        assert page["branch_version"] == branches["branch_version"] == ""
+
+
+# ---------------------------------------------------------------------------
+# GET /sessions/{id}/branches — whole-session seq → classification map
+# ---------------------------------------------------------------------------
+
+
+class TestSessionBranchMap:
+    @pytest.fixture(autouse=True)
+    def _clear_branch_cache(self):
+        """Same process-global cache as ``TestListSessionEvents``."""
+        reset_branch_cache()
+        yield
+        reset_branch_cache()
+
+    @staticmethod
+    def _events_with_lineage() -> AsyncMock:
+        """Parent at seq 0; branch A (1-3) rewound, branch B (4-11) survives."""
+        events = AsyncMock()
+        rows: list[dict] = [{"seq": 0, "uuid": "root", "parent_uuid": None}]
+        for i in range(1, 4):
+            rows.append(
+                {"seq": i, "uuid": f"a{i}", "parent_uuid": "root" if i == 1 else f"a{i - 1}"}
+            )
+        for i in range(4, 12):
+            rows.append(
+                {"seq": i, "uuid": f"b{i}", "parent_uuid": "root" if i == 4 else f"b{i - 1}"}
+            )
+        events.list_lineage_for_session.return_value = rows
+        return events
+
+    def test_404_when_session_not_owned(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = None
+        events = self._events_with_lineage()
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get("/api/telemetry/sessions/other-uuid/branches")
+
+        assert r.status_code == 404
+        # The cache is keyed by session_id alone, so the ownership check
+        # has to run BEFORE it is consulted — never another user's map.
+        events.list_lineage_for_session.assert_not_awaited()
+
+    def test_non_claude_tool_is_unavailable_with_an_empty_map(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="codex"
+        )
+        events = self._events_with_lineage()
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get("/api/telemetry/sessions/s1/branches")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["branching"] == "unavailable"
+        assert body["branch_version"] == ""
+        assert body["abandoned"] == []
+        assert body["forks"] == []
+        assert body["truncated"] is False
+        events.list_lineage_for_session.assert_not_awaited()
+
+    def test_abandoned_map_mirrors_the_classification(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
+        )
+        events = self._events_with_lineage()
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get("/api/telemetry/sessions/s1/branches")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["branching"] == "computed"
+        assert len(body["branch_version"]) == 16
+        # Sparse and seq ASC: only the abandoned seqs are listed.
+        assert body["abandoned"] == [
+            {"seq": 1, "fork_id": "fork-1"},
+            {"seq": 2, "fork_id": "fork-1"},
+            {"seq": 3, "fork_id": "fork-1"},
+        ]
+        assert body["forks"] == [
+            {
+                "fork_id": "fork-1",
+                "start_seq": 1,
+                "end_seq": 3,
+                "event_count": 3,
+                "rejoin_seq": 4,
+            }
+        ]
+        assert body["truncated"] is False
+        assert r.headers["x-neura-projection-mode"] == "branches"
+        assert r.headers["x-neura-row-count"] == "3"
+        assert r.headers["x-neura-cursor-present"] == "false"
+
+    def test_lineage_failure_degrades_to_unavailable_not_500(self) -> None:
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
+        )
+        events = self._events_with_lineage()
+        events.list_lineage_for_session.side_effect = RuntimeError("statement timeout")
+        client = _client(sessions=sessions, events=events)
+
+        r = client.get("/api/telemetry/sessions/s1/branches")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["branching"] == "unavailable"
+        assert body["branch_version"] == ""
+        assert body["abandoned"] == []
+        assert body["forks"] == []
+
+    def test_oversized_map_is_clipped_and_flagged_truncated(self) -> None:
+        from neura.server import api_telemetry as mod
+
+        cap = mod._MAX_BRANCH_MAP_SEQS
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC), tool="claude"
+        )
+        events = AsyncMock()
+        client = _client(sessions=sessions, events=events)
+        # Seed the cache directly: driving the classifier to more than
+        # 20k abandoned seqs would first trip its own honesty guard.
+        mod._branch_cache["s1"] = (
+            monotonic() + 999,
+            BranchClassification(
+                branch_by_seq={s: "abandoned" for s in range(cap + 5)},
+                fork_id_by_seq={s: "fork-0" for s in range(cap + 5)},
+                forks=[],
+                status="computed",
+                version="deadbeefdeadbeef",
+            ),
+        )
+
+        r = client.get("/api/telemetry/sessions/s1/branches")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert body["truncated"] is True
+        assert len(body["abandoned"]) == cap
+        # Clipped by seq ASC, so the first N survive.
+        assert body["abandoned"][0]["seq"] == 0
+        assert body["abandoned"][-1]["seq"] == cap - 1
+        assert body["branch_version"] == "deadbeefdeadbeef"
 
 
 # ---------------------------------------------------------------------------

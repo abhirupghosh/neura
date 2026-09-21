@@ -163,9 +163,14 @@ export default function TranscriptsPage() {
 function MessageSearchResults({ query }: { query: string }) {
   const [pages, setPages] = useState<SessionMessageSearchResponse[]>([]);
   const [cursor, setCursor] = useState<string | undefined>(undefined);
+  // Undefined until the reader narrows the window from the timed-out notice,
+  // so an ordinary search never pins the lookback and the key stays the one
+  // `handleRetry` can rebuild.
+  const [days, setDays] = useState<number | undefined>(undefined);
   const { data, error, isLoading, mutate } = useTelemetryMessageSearch(query, {
     cursor,
     limit: 30,
+    days,
   });
 
   const hits: TelemetryMessageSearchHit[] = useMemo(() => {
@@ -200,7 +205,7 @@ function MessageSearchResults({ query }: { query: string }) {
    * explicitly, bypassing the 8s deduping window.
    */
   function handleRetry() {
-    const firstPageKey = messageSearchKey(query, { limit: 30 });
+    const firstPageKey = messageSearchKey(query, { limit: 30, days });
     if (firstPageKey) {
       void globalMutate(firstPageKey, undefined, { revalidate: true });
     }
@@ -208,6 +213,28 @@ function MessageSearchResults({ query }: { query: string }) {
     setCursor(undefined);
     if (cursor === undefined) void mutate(undefined, { revalidate: true });
   }
+
+  /**
+   * Narrowing the window re-keys the hook, so the accumulated pages were
+   * scanned over a window that no longer applies — drop them exactly as
+   * Retry does, or 90-day hits stay glued above the 7-day ones.
+   *
+   * Picking the backend's own default clears `days` rather than pinning it to
+   * 90, so the key returns to the unnarrowed form and the scope notice — which
+   * exists to disclose a narrowing — goes away with the narrowing.
+   */
+  function handleDaysChange(next: number) {
+    setDays(next === DEFAULT_SEARCH_DAYS ? undefined : next);
+    setPages([]);
+    setCursor(undefined);
+  }
+
+  // Shown while the scan is partial (the corpus was clipped by the timeout) OR
+  // while the reader has pinned a window (the corpus was clipped by them).
+  // NOT `partial` alone: narrowing the window is what stops the scan timing
+  // out, so gating on `partial` unmounted the disclosure and the only control
+  // that could undo it at exactly the moment both became load-bearing.
+  const scoped = partial || days !== undefined;
 
   return (
     <ScrollArea className="flex-1">
@@ -217,8 +244,13 @@ function MessageSearchResults({ query }: { query: string }) {
         <ListSkeleton />
       ) : hits.length === 0 ? (
         <div className="space-y-3 py-12">
-          {partial && (
-            <PartialScanNotice onRetry={handleRetry} />
+          {scoped && (
+            <ScanScopeNotice
+              partial={partial}
+              onRetry={handleRetry}
+              days={days}
+              onDaysChange={handleDaysChange}
+            />
           )}
           <div
             className="text-center text-sm text-muted-foreground"
@@ -226,13 +258,20 @@ function MessageSearchResults({ query }: { query: string }) {
           >
             {partial
               ? `No matches in the part of the corpus we scanned for “${query}”.`
-              : `No messages match “${query}”.`}
+              : days !== undefined
+                ? `No messages match “${query}” in the last ${days} days.`
+                : `No messages match “${query}”.`}
           </div>
         </div>
       ) : (
         <div className="space-y-2">
-          {partial && (
-            <PartialScanNotice onRetry={handleRetry} />
+          {scoped && (
+            <ScanScopeNotice
+              partial={partial}
+              onRetry={handleRetry}
+              days={days}
+              onDaysChange={handleDaysChange}
+            />
           )}
           <p
             className="text-xs text-muted-foreground"
@@ -240,6 +279,9 @@ function MessageSearchResults({ query }: { query: string }) {
           >
             {hits.length} {hits.length === 1 ? "session" : "sessions"}
             {nextCursor ? " in this page" : ""}
+            {/* The count is the claim most easily over-read, so it carries the
+                window rather than leaving it to a banner above it. */}
+            {days !== undefined ? ` · last ${days} days` : ""}
             {partial ? " (partial)" : ""}
           </p>
           {hits.map((hit) => (
@@ -258,32 +300,79 @@ function MessageSearchResults({ query }: { query: string }) {
   );
 }
 
+/** The lookback the backend applies when the request names none. */
+const DEFAULT_SEARCH_DAYS = 90;
+
 /**
- * Degradation (not failure) banner for `body_scan: "timed_out"`: the
- * preview pass answered, the event-body pass was cancelled by the 8s
- * statement timeout. Warning surface, not destructive — the hits we do
- * have are real, there are just probably more we never reached.
+ * What the corpus this result describes was clipped to, and the controls for
+ * unclipping it.
+ *
+ * Two clippings, one surface. `partial` is the backend's: the preview pass
+ * answered but the event-body pass was cancelled by the 8s statement timeout,
+ * so the hits we have are real and there are probably more we never reached —
+ * a degradation, not a failure. `days` is the reader's own narrowing.
+ *
+ * They are shown together because narrowing is the cure for the timeout, which
+ * means the successful outcome of acting on the warning is a result that is
+ * still not the full corpus. Retiring the disclosure at that point would hand
+ * the reader a clipped "3 sessions" with nothing left on screen saying so and
+ * no way back.
  */
-function PartialScanNotice({ onRetry }: { onRetry: () => void }) {
+function ScanScopeNotice({
+  partial,
+  onRetry,
+  days,
+  onDaysChange,
+}: {
+  partial: boolean;
+  onRetry: () => void;
+  days: number | undefined;
+  onDaysChange: (days: number) => void;
+}) {
   return (
     <div
       role="status"
       data-testid="transcripts-message-search-partial"
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-surface-warning-border bg-surface-warning px-3 py-2 text-xs text-surface-warning-foreground"
+      data-partial={partial ? "true" : "false"}
+      className={
+        partial
+          ? "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-surface-warning-border bg-surface-warning px-3 py-2 text-xs text-surface-warning-foreground"
+          : "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+      }
     >
       <p className="min-w-0 flex-1">
-        Results may be incomplete — the message-body scan timed out after 8
-        seconds. Older message bodies were not searched. Add more words to your
-        search to narrow it.
+        {partial
+          ? "Results may be incomplete — the message-body scan timed out after 8 seconds. Older message bodies were not searched. Add more words to your search to narrow it, or narrow the time window."
+          : `Searched the last ${days} days. Widen the window to search further back.`}
       </p>
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={onRetry}
-        data-testid="transcripts-message-search-retry"
+      {/* `days ?? DEFAULT_SEARCH_DAYS` so the control never lies: unset means
+          the backend's own 90-day default, not "no window". Picking that
+          option clears the pin rather than setting it to 90. */}
+      <select
+        aria-label="Search window"
+        data-testid="transcripts-message-search-days"
+        value={days ?? DEFAULT_SEARCH_DAYS}
+        onChange={(event) => onDaysChange(Number(event.target.value))}
+        className={
+          partial
+            ? "rounded-md border border-surface-warning-border bg-transparent px-2 py-1 text-xs"
+            : "rounded-md border bg-transparent px-2 py-1 text-xs"
+        }
       >
-        Retry
-      </Button>
+        <option value={7}>Last 7 days</option>
+        <option value={30}>Last 30 days</option>
+        <option value={DEFAULT_SEARCH_DAYS}>All (last 90 days)</option>
+      </select>
+      {partial && (
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={onRetry}
+          data-testid="transcripts-message-search-retry"
+        >
+          Retry
+        </Button>
+      )}
     </div>
   );
 }

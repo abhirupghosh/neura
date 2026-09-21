@@ -5,6 +5,7 @@ import type { TelemetryEvent } from "@/lib/api/telemetry";
 import {
   compressEventStream,
   eventDisplayType,
+  flattenStreamItems,
   forkGroupLabel,
   isPlumbingEvent,
   isSentinelDate,
@@ -238,6 +239,114 @@ describe("compressEventStream rewound branches", () => {
     );
 
     expect(items.map((item) => item.kind)).toEqual(["event", "event", "event"]);
+  });
+});
+
+describe("flattenStreamItems", () => {
+  const abandoned = (id: string, seq: number): TelemetryEvent =>
+    event({
+      id,
+      seq,
+      type: "assistant_message",
+      branch: "abandoned",
+      fork_id: "fork-a",
+      payload: { _summary: true, text: `abandoned ${id}` },
+    });
+  const plumbing = (id: string, seq: number): TelemetryEvent =>
+    event({ id, seq, type: "token_usage" });
+  const active = (id: string, seq: number): TelemetryEvent =>
+    event({ id, seq, type: "user_message" });
+
+  const forkStream = () =>
+    compressEventStream(
+      Array.from({ length: 5 }, (_, i) => abandoned(`f${i + 1}`, i + 1)),
+    );
+
+  const collapsed = () => false;
+  const expanded = () => true;
+
+  it("keeps a collapsed group as one row and points its members at the header", () => {
+    // A deep link into a collapsed group has to land on SOMETHING the reader
+    // can open — the member row does not exist yet.
+    const { items, bySeq } = flattenStreamItems(forkStream(), collapsed);
+
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ kind: "group-header", groupKind: "fork", expanded: false });
+    expect(items[0].kind === "group-header" && items[0].events).toHaveLength(5);
+    for (let seq = 1; seq <= 5; seq += 1) {
+      expect(bySeq.get(seq)?.index).toBe(0);
+      expect(bySeq.get(seq)?.event.id).toBe(`f${seq}`);
+    }
+  });
+
+  it("gives every member of an expanded group its own row and index", () => {
+    const { items, bySeq } = flattenStreamItems(forkStream(), expanded);
+
+    expect(items).toHaveLength(6);
+    expect(items[0]).toMatchObject({ kind: "group-header", expanded: true });
+    expect(items.slice(1).map((item) => item.kind)).toEqual(Array(5).fill("group-member"));
+    expect(items[1]).toMatchObject({ kind: "group-member", isFirst: true, isLast: false });
+    expect(items[5]).toMatchObject({ kind: "group-member", isFirst: false, isLast: true });
+    for (let seq = 1; seq <= 5; seq += 1) {
+      expect(bySeq.get(seq)?.index).toBe(seq);
+      expect(bySeq.get(seq)?.event.id).toBe(`f${seq}`);
+    }
+  });
+
+  it("keeps file order across a plumbing group, an event, and a fork", () => {
+    const grouped = compressEventStream([
+      plumbing("p1", 1),
+      plumbing("p2", 2),
+      active("u1", 3),
+      abandoned("f1", 4),
+      abandoned("f2", 5),
+    ]);
+    const { items, bySeq } = flattenStreamItems(grouped, (item) => item.kind === "fork");
+
+    expect(items.map((item) => item.kind)).toEqual([
+      "group-header",
+      "event",
+      "group-header",
+      "group-member",
+      "group-member",
+    ]);
+    expect(items[0]).toMatchObject({ groupKind: "group" });
+    expect(items[2]).toMatchObject({ groupKind: "fork", forkId: "fork-a" });
+    // Collapsed plumbing: both seqs resolve to its header. Expanded fork:
+    // each member resolves to itself.
+    expect([1, 2, 3, 4, 5].map((seq) => bySeq.get(seq)?.index)).toEqual([0, 0, 1, 3, 4]);
+  });
+
+  it("gives a member the same id on every re-derive", () => {
+    const ids = (items: ReturnType<typeof flattenStreamItems>["items"]) =>
+      items.map((item) => (item.kind === "event" ? `event:${item.event.id}` : item.id));
+    const first = ids(flattenStreamItems(forkStream(), expanded).items);
+    const second = ids(flattenStreamItems(forkStream(), expanded).items);
+
+    expect(second).toEqual(first);
+    expect(first[1]).toBe(`${first[0]}:f1`);
+  });
+
+  it("prefers the first index when a seq is delivered twice", () => {
+    // A page boundary can re-deliver an event; the earlier row is the one the
+    // reader is already looking at.
+    const { bySeq } = flattenStreamItems(
+      compressEventStream([active("u1", 3), active("u1-again", 3)]),
+      collapsed,
+    );
+
+    expect(bySeq.get(3)?.index).toBe(0);
+    expect(bySeq.get(3)?.event.id).toBe("u1");
+  });
+
+  it("emits nothing for an empty group", () => {
+    const { items, bySeq } = flattenStreamItems(
+      [{ kind: "group", id: "group-empty", events: [], counts: {} }],
+      expanded,
+    );
+
+    expect(items).toEqual([]);
+    expect(bySeq.size).toBe(0);
   });
 });
 

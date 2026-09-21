@@ -2,7 +2,7 @@ import React, { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, type Root } from "react-dom/client";
 
-import TranscriptDetailPage from "./page";
+import TranscriptDetailPage, { isSessionLive } from "./page";
 import {
   useTelemetryEventPayload,
   useTelemetryEvents,
@@ -11,9 +11,11 @@ import {
   useTelemetrySessionMemory,
   useTelemetrySessionSpace,
   useTelemetryRepoSpace,
+  useTelemetrySessionBranches,
   useTelemetrySessionEventSearch,
   useTelemetrySessionTree,
   type SessionEventSearchResponse,
+  type TelemetrySessionBranchMap,
 } from "@/lib/api/telemetry";
 
 let mockParamsId = "session-1";
@@ -74,6 +76,7 @@ vi.mock("@/lib/api/telemetry", async () => {
     useTelemetrySessionSpace: vi.fn(),
     useTelemetryRepoSpace: vi.fn(),
     useTelemetrySessionEventSearch: vi.fn(),
+    useTelemetrySessionBranches: vi.fn(),
   };
 });
 
@@ -86,6 +89,22 @@ const useTelemetrySessionMemoryMock = vi.mocked(useTelemetrySessionMemory);
 const useTelemetrySessionSpaceMock = vi.mocked(useTelemetrySessionSpace);
 const useTelemetryRepoSpaceMock = vi.mocked(useTelemetryRepoSpace);
 const useTelemetrySessionEventSearchMock = vi.mocked(useTelemetrySessionEventSearch);
+const useTelemetrySessionBranchesMock = vi.mocked(useTelemetrySessionBranches);
+
+/** Handed back by `mockBranchMap` so a test can assert on the refresh call. */
+let branchMapMutate = vi.fn();
+
+/** Whole-session branch map (Project 031, item B1); `undefined` = not loaded. */
+function mockBranchMap(data: TelemetrySessionBranchMap | undefined, error?: unknown) {
+  branchMapMutate = vi.fn();
+  useTelemetrySessionBranchesMock.mockReturnValue({
+    data,
+    error,
+    isLoading: false,
+    isValidating: false,
+    mutate: branchMapMutate,
+  } as unknown as ReturnType<typeof useTelemetrySessionBranches>);
+}
 
 const toolCallEvent = (
   id: string,
@@ -232,6 +251,7 @@ describe("TranscriptDetailPage", () => {
       isLoading: false,
     } as ReturnType<typeof useTelemetryRepoSpace>);
     mockSessionSearch(undefined);
+    mockBranchMap(undefined);
   });
 
   afterEach(() => {
@@ -377,6 +397,63 @@ describe("TranscriptDetailPage", () => {
       payloadMode: "summary",
       toolClass: undefined,
     });
+  });
+
+  it("does not filter on lineage identifiers the reader cannot see", async () => {
+    // Summary payloads now carry `uuid`/`parentUuid` (for the Gantt) and
+    // `isSidechain`. None of them is rendered in a row, and a short hex query
+    // occurs in any given pair of UUIDs with probability ≈22% — so including
+    // them in the filter haystack reports roughly one row in five as a match
+    // with nothing highlighted in it, and over-reports the counter to match.
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          {
+            id: "u-1",
+            session_id: "session-1",
+            seq: 1,
+            type: "user_message" as const,
+            payload: {
+              _summary: true,
+              text: "Nothing hexadecimal here.",
+              uuid: "cafe0000-0000-4000-8000-000000000001",
+              parentUuid: "beef0000-0000-4000-8000-000000000002",
+              isSidechain: true,
+            },
+            payload_mode: "summary" as const,
+            occurred_at: "2026-06-02T12:00:00Z",
+            ingested_at: "2026-06-02T12:00:01Z",
+          },
+          {
+            id: "u-2",
+            session_id: "session-1",
+            seq: 2,
+            type: "user_message" as const,
+            payload: { _summary: true, text: "Talk about cafe culture." },
+            payload_mode: "summary" as const,
+            occurred_at: "2026-06-02T12:00:02Z",
+            ingested_at: "2026-06-02T12:00:03Z",
+          },
+        ],
+        next_after_seq: null,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await typeEventSearch(container, "cafe");
+
+    const rows = [...container.querySelectorAll("[data-testid='transcripts-event-row']")];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.textContent).toContain("cafe culture");
+    expect(
+      container.querySelector("[data-testid='transcripts-event-search-count']")?.textContent,
+    ).toBe("1 match in loaded events");
   });
 
   it("shows an empty state when no loaded events match", async () => {
@@ -1178,10 +1255,19 @@ describe("TranscriptDetailPage", () => {
 
     expect(container.textContent).toContain("DISCARDED REWOUND TURN");
     expect(container.textContent).toContain("ALSO DISCARDED");
-    const forkRows = container
-      .querySelector("[data-testid='transcripts-fork-group']")
-      ?.querySelectorAll("[data-testid='transcripts-event-row']");
+    // Members are virtual rows in their own right now, so they are SIBLINGS of
+    // the header rather than its children; each carries the fork frame.
+    const forkRows = container.querySelectorAll(
+      "[data-testid='transcripts-fork-group-member'] [data-testid='transcripts-event-row']",
+    );
     expect(forkRows).toHaveLength(2);
+    // Still visibly one rewind: the explanation is said once, on the first
+    // member, exactly as it was said once per expanded group before.
+    const members = [
+      ...container.querySelectorAll("[data-testid='transcripts-fork-group-member']"),
+    ];
+    expect(members[0]?.textContent).toContain("undone by a rewind");
+    expect(members[1]?.textContent).not.toContain("undone by a rewind");
 
     // Rows inside a fork keep full inspector behaviour.
     await act(async () => {
@@ -1320,11 +1406,580 @@ describe("TranscriptDetailPage", () => {
     const fork = container.querySelector("[data-testid='transcripts-fork-group']");
     expect(fork).toBeTruthy();
     // The match is shown, but inside the labelled fork — never as conversation.
+    // The header carries the label; the match sits in a member row under it.
     expect(fork?.textContent).toContain("Rewound branch");
-    expect(fork?.textContent).toContain("DISCARDED REWOUND TURN");
+    const members = [
+      ...container.querySelectorAll("[data-testid='transcripts-fork-group-member']"),
+    ];
+    expect(members.map((member) => member.textContent).join(" ")).toContain(
+      "DISCARDED REWOUND TURN",
+    );
+    // No match is rendered outside the fork frame.
+    expect(
+      [...container.querySelectorAll("[data-testid='transcripts-event-row']")].every(
+        (row) => row.closest("[data-testid='transcripts-fork-group-member']") !== null,
+      ),
+    ).toBe(true);
     expect(
       container.querySelectorAll("[data-testid='transcripts-event-row']"),
     ).toHaveLength(2);
+  });
+
+  // -------------------------------------------------------------------------
+  // Expanded groups as virtual rows (Project 031, item B2 follow-up)
+  // -------------------------------------------------------------------------
+
+  function forkMembers(): HTMLElement[] {
+    return [
+      ...container.querySelectorAll<HTMLElement>(
+        "[data-testid='transcripts-fork-group-member']",
+      ),
+    ];
+  }
+
+  function forkToggle(): Element | null {
+    return container.querySelector("[data-testid='transcripts-fork-group-toggle']");
+  }
+
+  it("scrolls a ?seq= deep link to the member row, not to the group wrapper", async () => {
+    // The lookup used to return the GROUP's index for a member seq, so a deep
+    // link into a rewind selected and scrolled to the wrapper while the event
+    // it named sat somewhere inside it.
+    mockSearchParams = "seq=3";
+    mockBranchedEvents("computed", FORK_INVENTORY);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    // The fork auto-opens because it HOLDS the target...
+    expect(forkMembers()).toHaveLength(2);
+    const selected = [
+      ...container.querySelectorAll("[role='option'][aria-selected='true']"),
+    ];
+    expect(selected).toHaveLength(1);
+    // ...and the selected option is the member's own row.
+    expect(selected[0].textContent).toContain("ALSO DISCARDED");
+    expect(selected[0].textContent).toContain("#3");
+    expect(selected[0].textContent).not.toContain("Rewound branch");
+    expect(
+      selected[0].querySelector("[data-testid='transcripts-fork-group-member']"),
+    ).toBeTruthy();
+    expect(useTelemetryEventPayloadMock).toHaveBeenCalledWith("session-1", 3, true);
+  });
+
+  it("keeps the mounted row count bounded when a large fork is expanded", async () => {
+    // The virtualization proof: expanding used to map every member inside ONE
+    // virtual item, so a 400-event rewind mounted 400 rows in a single row.
+    const big = Array.from({ length: 400 }, (_, i) => ({
+      id: `gone-${i + 1}`,
+      session_id: "session-1",
+      seq: i + 2,
+      type: "user_message" as const,
+      payload: { _summary: true, text: `REWOUND ${i + 1}` },
+      payload_mode: "summary" as const,
+      occurred_at: "2026-06-02T12:00:02Z",
+      ingested_at: "2026-06-02T12:00:03Z",
+      branch: "abandoned" as const,
+      fork_id: "fork-a",
+    }));
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [branchedEvents[0], ...big],
+        next_after_seq: null,
+        branching: "computed",
+        forks: [
+          { fork_id: "fork-a", start_seq: 2, end_seq: 401, event_count: 400, rejoin_seq: 402 },
+        ],
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await act(async () => {
+      forkToggle()?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    // Opened — the first members really are on screen...
+    expect(container.textContent).toContain("REWOUND 1");
+    // ...but only a window of them.
+    expect(forkMembers().length).toBeGreaterThan(0);
+    expect(forkMembers().length).toBeLessThan(100);
+    expect(rows().length).toBeLessThan(100);
+    expect(container.textContent).not.toContain("REWOUND 400");
+  });
+
+  it("steps into an expanded fork with the arrow keys", async () => {
+    mockBranchedEvents("computed", FORK_INVENTORY);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await act(async () => {
+      forkToggle()?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    const list = container.querySelector("[data-testid='transcripts-event-list']");
+    // The toggle parks the focus on the header it opened; one step down is the
+    // first member, which the old whole-group item skipped entirely.
+    await pressKey(list, "ArrowDown");
+    expect(document.activeElement?.closest(
+      "[data-testid='transcripts-fork-group-member']",
+    )).toBe(forkMembers()[0]);
+    expect(document.activeElement?.textContent).toContain("DISCARDED REWOUND TURN");
+
+    await pressKey(list, "ArrowDown");
+    expect(document.activeElement?.textContent).toContain("ALSO DISCARDED");
+    // Enter on a member opens that member, with its own index recorded.
+    await pressKey(document.activeElement, "Enter");
+    expect(useTelemetryEventPayloadMock).toHaveBeenLastCalledWith("session-1", 3, true);
+  });
+
+  it("collapses back to a header row and keeps that choice across a re-derive", async () => {
+    mockBranchedEvents("computed", FORK_INVENTORY);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    await act(async () => {
+      forkToggle()?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(forkMembers()).toHaveLength(2);
+
+    await act(async () => {
+      forkToggle()?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(forkMembers()).toHaveLength(0);
+    expect(container.querySelector("[data-testid='transcripts-fork-group']")).toBeTruthy();
+    expect(container.textContent).not.toContain("DISCARDED REWOUND TURN");
+
+    // Searching normally opens every group by default; an explicit collapse is
+    // the reader's answer and survives the stream being re-derived under them.
+    await typeEventSearch(container, "DISCARDED");
+    expect(container.querySelector("[data-testid='transcripts-fork-group']")).toBeTruthy();
+    expect(forkMembers()).toHaveLength(0);
+    expect(container.textContent).not.toContain("DISCARDED REWOUND TURN");
+  });
+
+  // -------------------------------------------------------------------------
+  // Whole-session branch map re-stamping (Project 031, item B1)
+  // -------------------------------------------------------------------------
+
+  /** A later active turn, so a NEW classification has somewhere to move to. */
+  const laterTurn = {
+    id: "user-3",
+    session_id: "session-1",
+    seq: 7,
+    type: "user_message" as const,
+    payload: { _summary: true, text: "LATER TURN SEVEN" },
+    payload_mode: "summary" as const,
+    occurred_at: "2026-06-02T12:00:08Z",
+    ingested_at: "2026-06-02T12:00:09Z",
+    branch: "active" as const,
+  };
+
+  /** The accumulated page, stamped by whatever classification was current. */
+  function mockStampedPage(branchVersion: string) {
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [...branchedEvents, laterTurn],
+        next_after_seq: null,
+        branching: "computed",
+        forks: FORK_INVENTORY,
+        branch_version: branchVersion,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+  }
+
+  function forkGroupText(): string {
+    return (
+      container.querySelector("[data-testid='transcripts-fork-group']")?.textContent ?? ""
+    );
+  }
+
+  it("re-stamps retained events when the classification version changes", async () => {
+    // A rewind that lands mid-read re-walks the lineage: what was abandoned is
+    // now active and vice versa. The per-page stamps the reader already
+    // collected describe a session shape that no longer exists.
+    mockStampedPage("v1");
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    expect(forkGroupText()).toContain("#2–#3");
+    expect(container.textContent).not.toContain("DISCARDED REWOUND TURN");
+    const listBefore = container.querySelector("[data-testid='transcripts-event-list']");
+
+    // New version, whole-session map: only seq 7 is abandoned now.
+    mockStampedPage("v2");
+    mockBranchMap({
+      branching: "computed",
+      branch_version: "v2",
+      abandoned: [{ seq: 7, fork_id: "fork-b" }],
+    });
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    // Seq 2/3 are ordinary conversation again — the stale abandoned stamp is
+    // CLEARED, not just supplemented.
+    expect(container.textContent).toContain("DISCARDED REWOUND TURN");
+    expect(container.textContent).toContain("ALSO DISCARDED");
+    // ...and the newly abandoned seq 7 is behind the fork group.
+    expect(forkGroupText()).toContain("#7–#7");
+    expect(container.textContent).not.toContain("LATER TURN SEVEN");
+    // No remount: the same list node, so no scroll reset and no reload.
+    expect(container.querySelector("[data-testid='transcripts-event-list']")).toBe(
+      listBefore,
+    );
+  });
+
+  it("keeps the per-page stamps when the branch map fails to load", async () => {
+    mockStampedPage("v1");
+    mockBranchMap(undefined, { status: 500, message: "boom" });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    // Exactly the un-mapped rendering: the stream never blanks on a map error.
+    expect(forkGroupText()).toContain("Rewound branch · 2 events · #2–#3");
+    expect(container.textContent).not.toContain("DISCARDED REWOUND TURN");
+    expect(container.textContent).toContain("LATER TURN SEVEN");
+  });
+
+  it("applies positive marks only from a truncated branch map", async () => {
+    // Once the abandoned list was clipped, absence stops meaning active, so a
+    // stamp the map does not mention must survive.
+    mockStampedPage("v2");
+    mockBranchMap({
+      branching: "computed",
+      branch_version: "v2",
+      abandoned: [{ seq: 7, fork_id: "fork-b" }],
+      truncated: true,
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(container.textContent).not.toContain("LATER TURN SEVEN");
+    expect(container.textContent).not.toContain("DISCARDED REWOUND TURN");
+    const groups = container.querySelectorAll("[data-testid='transcripts-fork-group']");
+    expect(groups).toHaveLength(2);
+  });
+
+  it("keeps the per-page stamps when the payload carries no version", async () => {
+    mockBranchedEvents("computed", FORK_INVENTORY);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    // Empty version: an older backend or a tool with no lineage. The map is
+    // still asked for — it is keyed on the session, not the version — and
+    // with none loaded the rendering is byte-for-byte what it was before B1.
+    expect(useTelemetrySessionBranchesMock).toHaveBeenLastCalledWith(
+      "session-1",
+      expect.objectContaining({ live: expect.any(Boolean) }),
+    );
+    expect(forkGroupText()).toContain("Rewound branch · 2 events · #2–#3");
+  });
+
+  it("re-stamps when only the branch map moves, with the events page frozen", async () => {
+    // The trigger that has to work on its own. `useTelemetryEvents` does not
+    // revalidate on focus and has no refresh interval, and a session that fits
+    // in one page renders no "Load more" button — so if the map only refetched
+    // when an event page reported a new version, a rewind on a live session
+    // would never surface at all.
+    mockStampedPage("v1");
+    mockBranchMap({
+      branching: "computed",
+      branch_version: "v1",
+      abandoned: [{ seq: 2, fork_id: "fork-a" }, { seq: 3, fork_id: "fork-a" }],
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    expect(forkGroupText()).toContain("#2–#3");
+    expect(container.textContent).toContain("LATER TURN SEVEN");
+
+    // The events hook does not move at all. Only the poll landed.
+    mockBranchMap({
+      branching: "computed",
+      branch_version: "v2",
+      abandoned: [{ seq: 7, fork_id: "fork-b" }],
+    });
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(forkGroupText()).toContain("#7–#7");
+    expect(container.textContent).not.toContain("LATER TURN SEVEN");
+    expect(container.textContent).toContain("DISCARDED REWOUND TURN");
+  });
+
+  it("asks the branch map to refresh once when a page names a newer version", async () => {
+    mockStampedPage("v2");
+    mockBranchMap({
+      branching: "computed",
+      branch_version: "v1",
+      abandoned: [{ seq: 2, fork_id: "fork-a" }, { seq: 3, fork_id: "fork-a" }],
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    expect(branchMapMutate).toHaveBeenCalledTimes(1);
+
+    // Re-rendering against the same pair must NOT ask again: the backend can
+    // legitimately keep serving v1 from its 30s classification cache, and a
+    // refresh-per-render would be an unbounded loop.
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    expect(branchMapMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the re-stamped classification while a Load more is in flight", async () => {
+    // `useTelemetryEvents` has no `keepPreviousData`, so `data` is `undefined`
+    // for the whole duration of a page fetch. Deriving the branch map's key
+    // from it meant the map — and the corrected stamps with it — withdrew
+    // exactly while the page that might reveal a rewind was loading: fork
+    // groups dissolved and re-formed, and `focusedIndex` (an index into the
+    // flattened rows) pointed at a different row for the duration.
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [...branchedEvents, laterTurn],
+        next_after_seq: 7,
+        branching: "computed",
+        forks: FORK_INVENTORY,
+        branch_version: "v2",
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+    mockBranchMap({
+      branching: "computed",
+      branch_version: "v2",
+      abandoned: [{ seq: 7, fork_id: "fork-b" }],
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    expect(forkGroupText()).toContain("#7–#7");
+    expect(container.textContent).toContain("DISCARDED REWOUND TURN");
+
+    // Click "Load more": the current page folds into `pages` and the hook
+    // re-keys, so it reports `data: undefined` until the next page lands.
+    const loadMore = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Load more"),
+    );
+    expect(loadMore).toBeTruthy();
+    useTelemetryEventsMock.mockReturnValue({
+      data: undefined,
+      error: undefined,
+      isLoading: true,
+      isValidating: true,
+      mutate: vi.fn(),
+    } as unknown as ReturnType<typeof useTelemetryEvents>);
+    await act(async () => {
+      loadMore!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    // The corrected stamps survive the in-flight page.
+    expect(forkGroupText()).toContain("#7–#7");
+    expect(container.textContent).toContain("DISCARDED REWOUND TURN");
+    expect(container.textContent).not.toContain("LATER TURN SEVEN");
+    // ...and the map is still being asked for with the same input. Deriving
+    // that input from `data` is what nulled the key mid-fetch; this is the
+    // page-level half of the guard whose hook-level half lives in
+    // `payload-routes.test.ts` ("keys the whole-session branch map on the
+    // session alone").
+    expect(useTelemetrySessionBranchesMock).toHaveBeenLastCalledWith(
+      "session-1",
+      expect.objectContaining({ live: expect.any(Boolean) }),
+    );
+  });
+
+  it("keeps fork grouping off across a Load more when the walk is unavailable", async () => {
+    // The same withdrawal, on the path where no map ever loads: `branching`
+    // read from `data` alone goes undefined for the duration of the fetch, and
+    // `groupForks` defaults to TRUE — so a session whose lineage walk is
+    // unavailable sprouts fork groups mid-fetch and loses them again.
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [...branchedEvents, laterTurn],
+        next_after_seq: 7,
+        branching: "unavailable",
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+    mockBranchMap(undefined);
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    expect(container.querySelector("[data-testid='transcripts-fork-group']")).toBeNull();
+    expect(container.textContent).toContain("DISCARDED REWOUND TURN");
+
+    const loadMore = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Load more"),
+    );
+    useTelemetryEventsMock.mockReturnValue({
+      data: undefined,
+      error: undefined,
+      isLoading: true,
+      isValidating: true,
+      mutate: vi.fn(),
+    } as unknown as ReturnType<typeof useTelemetryEvents>);
+    await act(async () => {
+      loadMore!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(container.querySelector("[data-testid='transcripts-fork-group']")).toBeNull();
+    expect(container.textContent).toContain("DISCARDED REWOUND TURN");
+  });
+
+  for (const status of ["unavailable", "degraded"] as const) {
+    it(`ignores a branch map whose own walk is ${status}`, async () => {
+      // The route's degrade path is HTTP 200 with an EMPTY abandoned list and
+      // `truncated:false` — field for field indistinguishable from "the walk
+      // ran and nothing is abandoned". Read as the latter it does not merely
+      // fail to help: it CLEARS stamps the events page got right, so two
+      // discarded turns come back as ordinary conversation, the fork frame
+      // around them disappears, and nothing on the page says so.
+      mockStampedPage("v1");
+      mockBranchMap({
+        branching: status,
+        branch_version: "",
+        abandoned: [],
+        truncated: false,
+      });
+
+      await act(async () => {
+        root.render(<TranscriptDetailPage />);
+      });
+
+      expect(forkGroupText()).toContain("Rewound branch · 2 events · #2–#3");
+      expect(container.textContent).not.toContain("DISCARDED REWOUND TURN");
+      expect(container.textContent).toContain("LATER TURN SEVEN");
+    });
+  }
+
+  it("does not put an older classification back over newer page stamps", async () => {
+    // Two processes can hold different cached classifications of one session,
+    // so the map can answer with one the events page has already moved past.
+    // `branch_classified_at` is what orders them: these stamps were computed
+    // LATER, so for the rows this page delivered they win, and the map must
+    // not reinstate the pre-rewind shape over them.
+    useTelemetryEventsMock.mockReturnValue({
+      data: {
+        events: [
+          ...branchedEvents.map((event) => ({
+            ...event,
+            branch: "active" as const,
+            fork_id: undefined,
+          })),
+          { ...laterTurn, branch: "abandoned" as const, fork_id: "fork-b" },
+        ],
+        next_after_seq: null,
+        branching: "computed",
+        forks: [{ fork_id: "fork-b", start_seq: 7, end_seq: 7, event_count: 1, rejoin_seq: 7 }],
+        branch_version: "v2",
+        branch_classified_at: 2_000,
+      },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+    mockBranchMap({
+      branching: "computed",
+      branch_version: "v1",
+      branch_classified_at: 1_000,
+      abandoned: [
+        { seq: 2, fork_id: "fork-a" },
+        { seq: 3, fork_id: "fork-a" },
+      ],
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(forkGroupText()).toContain("#7–#7");
+    expect(container.textContent).not.toContain("LATER TURN SEVEN");
+    expect(container.textContent).toContain("DISCARDED REWOUND TURN");
+  });
+
+  it("drops the focused row when a new classification reshapes the stream", async () => {
+    // `focusedIndex` is an index into the flattened virtual rows, and a
+    // re-stamp is a reshape like any other: rows above the cursor collapse
+    // into a fork header and every index after them means something else.
+    mockStampedPage("v1");
+    mockBranchMap({
+      branching: "computed",
+      branch_version: "v1",
+      branch_classified_at: 1_000,
+      abandoned: [],
+    });
+
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+    const eventRows = () => [
+      ...container.querySelectorAll<HTMLElement>("[data-testid='transcripts-event-row']"),
+    ];
+    expect(container.querySelector("[data-testid='transcripts-fork-group']")).toBeNull();
+    expect(eventRows()).toHaveLength(5);
+
+    // Park the cursor on the LAST row.
+    await act(async () => {
+      eventRows()[4].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(eventRows()[4].getAttribute("tabindex")).toBe("0");
+
+    // A poll reclassifies seqs 1–3 as abandoned. Three rows above the cursor
+    // collapse into one header, so index 4 is now past the end.
+    mockBranchMap({
+      branching: "computed",
+      branch_version: "v2",
+      branch_classified_at: 2_000,
+      abandoned: [
+        { seq: 1, fork_id: "fork-a" },
+        { seq: 2, fork_id: "fork-a" },
+        { seq: 3, fork_id: "fork-a" },
+      ],
+    });
+    await act(async () => {
+      root.render(<TranscriptDetailPage />);
+    });
+
+    expect(eventRows()).toHaveLength(2);
+    // Without the reset the roving tabindex points past the end: no row is
+    // tabbable at all, `aria-selected` is on nothing, and the next ArrowUp
+    // targets an index that still does not exist, so it moves nothing.
+    expect(
+      container.querySelectorAll("[role='option'] [tabindex='0']"),
+    ).toHaveLength(1);
+    expect(container.querySelectorAll("[aria-selected='true']")).toHaveLength(0);
   });
 
   // -------------------------------------------------------------------------
@@ -2145,5 +2800,34 @@ describe("TranscriptDetailPage", () => {
     expect(
       container.querySelector("[data-testid='transcripts-session-error-retry']"),
     ).toBeNull();
+  });
+});
+
+// `live` is what decides whether the branch map polls at all, and the page
+// tests only assert that *a* boolean reaches the hook. These pin the rule
+// itself, including the three "we cannot tell" cases, which all lean towards
+// polling — the cheap direction to be wrong in.
+describe("isSessionLive", () => {
+  const now = new Date("2026-06-02T12:00:00Z").getTime();
+
+  it("is live inside the 15-minute window", () => {
+    expect(isSessionLive({ last_event_at: "2026-06-02T11:50:00Z" }, now)).toBe(true);
+  });
+
+  it("is not live once the window has passed", () => {
+    expect(isSessionLive({ last_event_at: "2026-06-02T11:40:00Z" }, now)).toBe(false);
+  });
+
+  it("assumes live when the session records no last event", () => {
+    expect(isSessionLive({ last_event_at: null }, now)).toBe(true);
+  });
+
+  it("assumes live when the timestamp is unparseable", () => {
+    expect(isSessionLive({ last_event_at: "not-a-date" }, now)).toBe(true);
+  });
+
+  it("is not live with no session at all — there is nothing to poll for", () => {
+    expect(isSessionLive(null, now)).toBe(false);
+    expect(isSessionLive(undefined, now)).toBe(false);
   });
 });
