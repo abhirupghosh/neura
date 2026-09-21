@@ -4,7 +4,7 @@
  * Tab navigation under `/transcripts` (NEURA-652).
  *
  * Two tabs:
- *   - Repos     → /transcripts (existing repo-grouped landing)
+ *   - Recent    → /transcripts (the recent-sessions landing list)
  *   - Analytics → /transcripts/analytics (new composer-driven view)
  *
  * Rendered at the top of each top-level transcripts page (not the
@@ -24,7 +24,7 @@ import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
 
 const TABS = [
-  { href: "/transcripts", label: "Repos" },
+  { href: "/transcripts", label: "Recent" },
   { href: "/transcripts/analytics", label: "Analytics" },
 ] as const;
 

@@ -76,6 +76,20 @@ vi.mock("@/lib/api/telemetry", async (importOriginal) => {
       }
       return mockMessageSearchResult;
     },
+    // The landing body is the recent-sessions list now (Project 031). Stub it
+    // so these cases stay about the search panel and never hit the network.
+    useTelemetrySessions: () => ({
+      data: { sessions: [], next_cursor: null },
+      error: undefined,
+      isLoading: false,
+      mutate: () => {},
+    }),
+    useTelemetrySessionTree: () => ({
+      data: undefined,
+      error: undefined,
+      isLoading: false,
+      mutate: () => {},
+    }),
     useTelemetryRepoSpace: () => ({
       data: undefined,
       error: undefined,
