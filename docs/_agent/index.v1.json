@@ -7361,7 +7361,7 @@
       "chunk_hashes": [
         "945f15485389db9141511081d6deae9b412b887ded6036770cafe35a6943b2d1"
       ],
-      "content_hash": "542a793a3beb046467e51ab180da599541a9bb7f0118d80989866a44b16c5c99",
+      "content_hash": "d27bbe659b993553b1d16f678a1395e9e44056c464cd530f7b61b2c3a006a395",
       "disclosure_group": "reference",
       "doc_id": "encyclopedia.db.users",
       "doc_kind": "encyclopedia_concept",
@@ -7371,7 +7371,7 @@
       },
       "excerpt": "users table Companion HTML: Authoritative user records. One row per human or agent identity. Holds Better Auth password material, the rotating per user API token (stored as a SHA 256 fingerprint when minted via /api/me/api token), and the role enum that gates admin endpoints. agent slot distinguishes ambient agent identities from human users. Source of truth Migration: [004 users.py][mig] ORM model: not yet a SQLAlch",
       "last_reviewed_at": "2026-05-23",
-      "last_updated": "2026-05-23",
+      "last_updated": "2026-09-21",
       "machine_summary": "Migration 004 creates the users table. Holds email + bcrypt password_hash + legacy api_token column (new tokens live in user_api_tokens); role enum (admin/agent/member); agent_slot for default-bound agent identity.",
       "metadata_quality": {
         "inferred_from": [],
