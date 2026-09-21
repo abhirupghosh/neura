@@ -138,9 +138,16 @@ describe("SessionHeader child sessions", () => {
 
     const panel = container.querySelector("[data-testid='conversation-header-children']");
     expect(panel).toBeTruthy();
-    expect(panel?.querySelectorAll("a").length).toBeLessThanOrEqual(8);
+    const links = Array.from(panel!.querySelectorAll("a"));
+    // Eight children, plus the tail. The tail used to be a dead `<p>`: a
+    // reader who scrolled to the bottom of the panel looking for the other
+    // 102 runs found a sentence instead of a destination.
+    expect(links.length).toBe(9);
     expect(panel?.textContent).toContain("worker-0");
     expect(panel?.textContent).toContain("+102 more");
+    expect(links[links.length - 1].getAttribute("href")).toContain("/graph");
+    // Each row says what state the run is in, not just its name.
+    expect(links[0].querySelector("[data-status]")).not.toBeNull();
     expect(subagentButton()?.getAttribute("aria-expanded")).toBe("true");
     expect(subagentButton()?.getAttribute("aria-controls")).toBe(panel?.getAttribute("id"));
   });

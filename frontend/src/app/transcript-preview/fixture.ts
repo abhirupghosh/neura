@@ -89,6 +89,36 @@ export const PREVIEW_READ_INPUT_SUMMARY =
 export const PREVIEW_EDIT_INPUT_SUMMARY =
   "file_path=src/neura/server/webhooks_github.py lines_added=12 lines_removed=3";
 
+/**
+ * The hunk the backend precomputes for an edit (`diff_preview`), as it
+ * arrives: already `-`/`+` prefixed, alongside `input_summary` rather than
+ * inside it. Summary mode drops the raw `old_string`/`new_string`, so this is
+ * the ONLY thing a reader's diff pane has to draw from on the shipped path —
+ * a fixture without it is a preview in which the Edit card can never be
+ * looked at.
+ *
+ * Three lines out, twelve in, matching the `lines_added=12 lines_removed=3`
+ * above: a fixture whose hunk disagreed with its own diffstat would make the
+ * card look correct while hiding the one bug the pane exists to prevent.
+ */
+export const PREVIEW_EDIT_DIFF_PREVIEW = [
+  "-    await dispatch_webhook(payload)  # no retry, no ceiling",
+  "-",
+  "-",
+  "+    await _dispatch_with_retry(payload)",
+  "+",
+  "+",
+  "+async def _dispatch_with_retry(",
+  "+    payload: dict[str, Any],",
+  "+    *,",
+  "+    attempts: int = 3,",
+  "+    ceiling_seconds: float = 8.0,",
+  "+) -> None:",
+  "+    deadline = time.monotonic() + ceiling_seconds",
+  "+    for attempt in range(attempts):",
+  "+        await dispatch_webhook(payload)",
+].join("\n");
+
 /** Children on the preview's session tree — the count measured on the real parent. */
 export const PREVIEW_CHILD_COUNT = 110;
 /**
@@ -545,6 +575,9 @@ function buildEventSpecs(): EventSpec[] {
         type: "tool_use",
         id: "toolu_abandoned_edit",
         name: "Edit",
+        // No `diff_preview` and no churn: the shape an edit takes when the
+        // harness reported neither, which must render as a plain card rather
+        // than as a promise of a diff nobody can open.
         input_summary: "file_path=src/neura/server/webhooks_github.py",
       },
     ]),
@@ -636,6 +669,7 @@ function buildEventSpecs(): EventSpec[] {
         id: "toolu_final_edit",
         name: "Edit",
         input_summary: PREVIEW_EDIT_INPUT_SUMMARY,
+        diff_preview: PREVIEW_EDIT_DIFF_PREVIEW,
       },
     ]),
   );
@@ -740,6 +774,31 @@ const CHILD_NICKS = [
   "coverage top-up",
 ] as const;
 
+/**
+ * A word, not a number, to make each of the 110 nicks unique.
+ *
+ * `webhook fixtures 2` reads as "two webhook-fixture runs" — the trailing
+ * index looked exactly like the count the disclosure beside it reports. A
+ * nick is a NAME; nothing in it should look countable.
+ */
+const CHILD_QUALIFIERS = [
+  "alpha",
+  "beta",
+  "gamma",
+  "delta",
+  "epsilon",
+  "zeta",
+  "eta",
+  "theta",
+  "iota",
+  "kappa",
+  "lambda",
+  "mu",
+  "nu",
+  "xi",
+  "omicron",
+] as const;
+
 function previewChild(index: number, startedAt: string, endedAt: string): TelemetrySession {
   return {
     id: `33333333-3333-4333-8333-${String(index).padStart(12, "0")}`,
@@ -764,7 +823,9 @@ function previewChild(index: number, startedAt: string, endedAt: string): Teleme
     family_id: PREVIEW_SESSION_ID,
     parent_external_id: "preview-external-session",
     workflow_id: null,
-    nick: `${CHILD_NICKS[index % CHILD_NICKS.length]} ${index}`,
+    nick: `${CHILD_NICKS[index % CHILD_NICKS.length]} ${
+      CHILD_QUALIFIERS[Math.floor(index / CHILD_NICKS.length) % CHILD_QUALIFIERS.length]
+    }`,
     originator: "agent",
     github_issue: null,
     first_speaker: "parent_agent",

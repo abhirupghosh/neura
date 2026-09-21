@@ -51,6 +51,19 @@ export type ConversationMarkerVariant =
   | "orphan_result"
   | "other";
 
+/**
+ * One marker behind a disclosure: what it was, what it said, and where to
+ * find it. A merged `System (2)` row carries two of these, so it expands to
+ * two labelled rows rather than to its members' details run together.
+ */
+export interface ConversationMarkerEntry {
+  id: string;
+  seq: number;
+  /** The payload's own name — the event type, for a system marker. */
+  label: string | null;
+  detail: string | null;
+}
+
 /** A tool call's outcome, folded onto the call it belongs to. */
 export interface ConversationToolResult {
   seq: number;
@@ -70,7 +83,18 @@ export interface ConversationToolResult {
 }
 
 export type ConversationBlock =
-  | { kind: "text"; id: string; seq: number; text: string }
+  | {
+      kind: "text";
+      id: string;
+      seq: number;
+      text: string;
+      /**
+       * The instant the event carried, for the hover meta line. A text block
+       * showed `#4` where the tool card beside it showed `#4 · 17:30:04`,
+       * for no better reason than that nobody threaded the prop.
+       */
+      occurredAt: string | null;
+    }
   | {
       kind: "thinking";
       id: string;
@@ -89,6 +113,12 @@ export type ConversationBlock =
       toolClass: TelemetryToolClass;
       inputSummary: string | null;
       input: unknown;
+      /**
+       * The edit hunk the backend precomputed (`diff_preview`), `-`/`+`
+       * prefixed. Summary mode is the only mode this view requests and it
+       * drops `input`, so without this an edit card had no diff to draw.
+       */
+      diffPreview: string | null;
       callEvent: TelemetryEvent;
       /** Null while the call is unresolved — no result event arrived. */
       result: ConversationToolResult | null;
@@ -115,6 +145,20 @@ export type ConversationBlock =
       variant: ConversationMarkerVariant;
       label: string;
       detail: string | null;
+      /**
+       * What the payload behind this marker IS, for the expanded row's left
+       * column — the event type for a system marker, null when the label
+       * already says it. `System (2)` used to expand to the two bare words
+       * `session_meta` / `turn_context`, which told the reader nothing they
+       * did not already have from the label.
+       */
+      detailLabel: string | null;
+      /**
+       * One entry per marker this row stands for, so a merged group expands
+       * to labelled rows rather than to its members' details concatenated.
+       * Set by `collapseMarkerRuns`; always at least one entry there.
+       */
+      entries?: ConversationMarkerEntry[];
       event: TelemetryEvent;
       /**
        * True for structure a reader does not need in order to follow the
@@ -251,6 +295,84 @@ function markerDetail(event: TelemetryEvent): string | null {
   return readString(payload, "text", "message", "reason", "status", "mode", "type");
 }
 
+/** `12.4k`, `940` — token counts, at the precision anyone reads them at. */
+function compactCount(value: unknown): string | null {
+  const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
+  if (!Number.isFinite(n)) return null;
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(Math.trunc(n));
+}
+
+/** The last two path segments — a cwd is identified by its tail, not its root. */
+function tailPath(value: string): string {
+  const parts = value.split("/").filter(Boolean);
+  return parts.length <= 2 ? value : `…/${parts.slice(-2).join("/")}`;
+}
+
+/**
+ * What a plumbing event actually SAYS, in one line.
+ *
+ * `System (2)` expanding to the two words `session_meta` / `turn_context` is
+ * a disclosure that costs a click and repays nothing: the reader already had
+ * the type from the label. These events all carry numbers or identifiers that
+ * are the whole reason anyone opens the row — which model, which directory,
+ * how many tokens — so this reads them out per type, and a type it does not
+ * know falls back to a bounded dump of the payload rather than to the type
+ * name a second time.
+ */
+export function summarizePlumbing(event: TelemetryEvent): string | null {
+  const payload = (event.payload ?? {}) as Record<string, unknown>;
+
+  if (event.type === "token_usage") {
+    const parts = (
+      [
+        ["in", compactCount(payload.input_tokens)],
+        ["out", compactCount(payload.output_tokens)],
+        ["cache", compactCount(payload.cache_read_input_tokens ?? payload.cache_tokens)],
+      ] as [string, string | null][]
+    )
+      .filter((pair): pair is [string, string] => pair[1] !== null)
+      .map(([label, value]) => `${label} ${value}`);
+    if (parts.length > 0) return parts.join(" · ");
+  }
+
+  if (event.type === "session_meta") {
+    const parts: string[] = [];
+    const model = readString(payload, "model");
+    if (model) parts.push(`model ${model}`);
+    const cwd = readString(payload, "cwd");
+    if (cwd) parts.push(`cwd ${tailPath(cwd)}`);
+    const version = readString(payload, "version", "cli_version");
+    if (version) parts.push(`v${version}`);
+    if (payload.ended === true) parts.push("session ended");
+    if (parts.length > 0) return parts.join(" · ");
+  }
+
+  if (event.type === "turn_context") {
+    const parts: string[] = [];
+    const turn = readString(payload, "turn_id", "turnId", "uuid");
+    if (turn) parts.push(`turn ${turn}`);
+    const mode = readString(payload, "permission_mode", "permissionMode");
+    if (mode) parts.push(`permission ${mode}`);
+    const trigger = readString(payload, "trigger", "source");
+    if (trigger) parts.push(trigger);
+    if (parts.length > 0) return parts.join(" · ");
+  }
+
+  const stated = markerDetail(event);
+  // `markerDetail` reads `type` LAST, so on a plumbing event carrying nothing
+  // else it hands back the type string — exactly the useless body this
+  // function exists to replace.
+  if (stated && stated !== event.type) return stated;
+
+  try {
+    const dumped = JSON.stringify(payload);
+    if (!dumped || dumped.length <= 2) return null;
+    return dumped.length > 200 ? `${dumped.slice(0, 199)}…` : dumped;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Plumbing-by-default for a type nobody named explicitly. Narrative wins over
  * plumbing, the same precedence `isPlumbingEvent` uses in the Events view.
@@ -322,6 +444,8 @@ export function buildConversation(
     plumbing: boolean,
     detail: string | null,
     label?: string,
+    /** The payload's own name, for the expanded row's left column. */
+    detailLabel: string | null = null,
   ) => {
     const ordinal = markerCountByEvent.get(event.id) ?? 0;
     markerCountByEvent.set(event.id, ordinal + 1);
@@ -332,6 +456,7 @@ export function buildConversation(
       variant,
       label: label ?? MARKER_LABELS[variant],
       detail,
+      detailLabel,
       event,
       plumbing,
     });
@@ -514,7 +639,13 @@ export function buildConversation(
         // Already folded into the compaction marker's `detail` above; a
         // thinking or tool block on the same event still lands normally.
         if (compaction) continue;
-        turn.blocks.push({ kind: "text", id, seq: event.seq, text: block.text });
+        turn.blocks.push({
+          kind: "text",
+          id,
+          seq: event.seq,
+          text: block.text,
+          occurredAt: event.occurred_at ?? null,
+        });
         produced = true;
       } else if (block.kind === "thinking") {
         // Deliberate departure from the Events view: `reasoning` is in
@@ -539,6 +670,7 @@ export function buildConversation(
           toolClass: classifyEventToolClassKey(event.type, block.name),
           inputSummary: block.inputSummary,
           input: block.input,
+          diffPreview: block.diffPreview,
           callEvent: event,
           result: null,
           ...(toolUseCount > 1 ? { parallelCall: true } : {}),
@@ -607,13 +739,21 @@ export function buildConversation(
       const variant: ConversationMarkerVariant = SYSTEM_MARKER_TYPES.has(event.type)
         ? "system"
         : "other";
+      /*
+       * The payload, read out — never the type string over again. A `System`
+       * row whose body is the word `session_meta` is a disclosure that costs
+       * a click and repays nothing; `summarizePlumbing` reads out the model,
+       * the cwd, the token counts that are the reason anyone opens it, and
+       * names the type in the row's LEFT column instead.
+       */
       pushMarker(
         turn,
         event,
         variant,
         variant === "system" ? true : defaultPlumbing(event),
-        markerDetail(event),
+        summarizePlumbing(event),
         variant === "other" ? event.type : undefined,
+        event.type,
       );
     }
   }
@@ -668,6 +808,7 @@ function foldRewoundRun(
         id: `blk-${turn.prompt.event.id}-rewound-prompt`,
         seq: turn.prompt.seq,
         text: turn.prompt.text,
+        occurredAt: turn.prompt.occurredAt ?? null,
       });
     }
     blocks.push(...turn.blocks);
@@ -813,18 +954,33 @@ export function collapseMarkerRuns(
     // A compaction run collapses without a count — see `isCollapsibleMarker`.
     const counted = isMergeableMarker(block);
     let rowBlock = block;
-    if (members.length > 1) {
-      // Every member's detail survives behind the one disclosure; dropping
-      // all but the first would hide payload the group exists to surface.
+    if (block.kind === "marker") {
+      /*
+       * Every member as its own labelled entry, ALWAYS — including a run of
+       * one. Concatenating the details (which is what this did) is how
+       * `System (2)` came to expand into an unattributed wall: two payloads
+       * separated by a blank line, with nothing saying which was which or
+       * which event either came from.
+       */
+      const entries: ConversationMarkerEntry[] = members.map((member) => {
+        const marker = member as ConversationMarkerBlock;
+        return {
+          id: marker.id,
+          seq: marker.seq,
+          label: marker.detailLabel,
+          detail: marker.detail,
+        };
+      });
       const detail =
-        members
-          .map((member) => (member.kind === "marker" ? member.detail : null))
+        entries
+          .map((entry) => entry.detail)
           .filter((text): text is string => Boolean(text))
           .join("\n\n") || null;
       rowBlock = {
-        ...(block as ConversationMarkerBlock),
+        ...block,
         detail,
-        ...(counted ? { mergedCount: members.length } : {}),
+        entries,
+        ...(counted && members.length > 1 ? { mergedCount: members.length } : {}),
       };
     }
 

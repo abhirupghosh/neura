@@ -36,9 +36,15 @@ import {
 
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
-import type { TelemetryToolClass } from "@/lib/api/telemetry";
+import {
+  matchFetchedTelemetryEvent,
+  useTelemetryEventPayload,
+  type TelemetryEvent,
+  type TelemetryToolClass,
+} from "@/lib/api/telemetry";
 
 import { EventTime } from "./event-time";
+import { DISCLOSURE_FOCUS } from "./markers";
 import type {
   ConversationBlock,
   ConversationSubagentBlock,
@@ -47,15 +53,18 @@ import type {
 } from "./model";
 import {
   asRecord,
+  extractBlocks,
   parseInputSummary,
   readString,
   summarizeToolInput,
   truncateInline,
 } from "./payload";
 
-/** The one focus ring every control in this file wears. */
-const FOCUS_RING =
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1";
+/**
+ * The one focus ring every control in this file wears — the same one every
+ * other disclosure in the conversation wears, imported rather than re-spelled.
+ */
+const FOCUS_RING = DISCLOSURE_FOCUS;
 
 // ---------------------------------------------------------------------------
 // Tool-class presentation
@@ -308,7 +317,67 @@ function toolInputText(
  * `summarizeToolInput` pulled out of the arguments, so the conversation view
  * and the Events view always say the same thing.
  */
-export function toolCardTitle(block: ConversationToolBlock): string {
+export interface ToolCardTitleParts {
+  /**
+   * The part a reader can afford to lose: the verb and the DIRECTORY. Wears
+   * the `truncate`, so a narrow column eats the middle of a path.
+   */
+  head: string;
+  /**
+   * The part the title exists to show: the basename, the line range, the
+   * `+a −b`. Never truncated. At 390px the old single-span title rendered
+   * `Edit src/neura/server/webhooks_github.…` — every word that answered the
+   * reader's question was in the ellipsis.
+   */
+  tail: string;
+  /** Hover copy, when the head dropped something (shell env assignments). */
+  title?: string;
+}
+
+/** `VAR=1 OTHER=2 uv run pytest` → `uv run pytest`, plus what was stripped. */
+function stripEnvAssignments(command: string): { command: string; stripped: string } {
+  const match = /^((?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)+)/.exec(command);
+  if (!match) return { command, stripped: "" };
+  return { command: command.slice(match[0].length), stripped: match[1].trim() };
+}
+
+/** `src/a/b.py` → head `src/a/`, tail `b.py`. A bare name is all tail. */
+function splitPath(path: string): { dir: string; base: string } {
+  const cut = path.lastIndexOf("/");
+  return cut === -1
+    ? { dir: "", base: path }
+    : { dir: path.slice(0, cut + 1), base: path.slice(cut + 1) };
+}
+
+/** How long a search path may be before it stops being a protected tail. */
+const MAX_TAIL_PATH = 24;
+
+/**
+ * The gap between the head and the tail, as a NON-BREAKING space.
+ *
+ * The two halves are separate spans inside a flex row, and a flex item's
+ * leading whitespace is collapsed away: a plain `" · src/neura"` rendered as
+ * `Grep "retries="· src/neura`, with the separator welded to the quote.
+ */
+const TAIL_GAP = "\u00A0";
+
+/**
+ * The header line for a tool card, split at the point truncation may cut.
+ *
+ * Search gets its own shape (`Grep "needle" · src/`) because the quotes are
+ * what separate the pattern from the path it ran against; a read carries the
+ * window it read (`Read src/x.py · L1–L121`) and an edit the churn it caused
+ * (`Edit src/x.py +12 −3`), because "which lines" is the question the bare
+ * path leaves open. Every other class is the verb plus whatever
+ * `summarizeToolInput` pulled out of the arguments, so the conversation view
+ * and the Events view always say the same thing.
+ *
+ * Returned in two pieces rather than as one string so the row can truncate
+ * the MIDDLE. A shell call has no tail: its env assignments are lifted into
+ * the hover title so the visible text starts at the binary, which is the
+ * token a reader scans for.
+ */
+export function toolCardTitleParts(block: ConversationToolBlock): ToolCardTitleParts {
   const key = block.toolClass;
   const verb = toolVerb(block.name, key);
 
@@ -316,13 +385,17 @@ export function toolCardTitle(block: ConversationToolBlock): string {
     const record = toolInputRecord(block);
     const query = record ? readString(record, ...SEARCH_QUERY_KEYS) : null;
     const path = record ? readString(record, ...SEARCH_PATH_KEYS) : null;
-    if (query && path) return `${verb} "${query}" · ${path}`;
-    if (query) return `${verb} "${query}"`;
-    if (path) return `${verb} ${path}`;
-    return block.inputSummary ? `${verb} ${block.inputSummary}` : verb;
+    if (query && path) {
+      return path.length <= MAX_TAIL_PATH
+        ? { head: `${verb} "${query}"`, tail: `${TAIL_GAP}· ${path}` }
+        : { head: `${verb} "${query}" · ${path}`, tail: "" };
+    }
+    if (query) return { head: `${verb} "${query}"`, tail: "" };
+    if (path) return { head: verb, tail: `${TAIL_GAP}${path}` };
+    return { head: block.inputSummary ? `${verb} ${block.inputSummary}` : verb, tail: "" };
   }
 
-  if (key === "file_read" || key === "file_edit") {
+  if (key === "file_read" || key === "file_edit" || key === "file_write") {
     const record = toolInputRecord(block);
     const path = record ? readString(record, ...FILE_PATH_KEYS) : null;
     // Built from the path rather than from `summarizeToolInput`, whose edit
@@ -331,14 +404,40 @@ export function toolCardTitle(block: ConversationToolBlock): string {
       const suffix =
         key === "file_read"
           ? readRangeSuffix(record)
-          : editChurnSuffix(record, asRecord(block.input));
-      return `${verb} ${path}${suffix}`;
+          : key === "file_edit"
+            ? editChurnSuffix(record, asRecord(block.input))
+            : "";
+      const { dir, base } = splitPath(path);
+      return { head: `${verb} ${dir}`, tail: `${base}${suffix}` };
+    }
+  }
+
+  if (key === "shell") {
+    const record = toolInputRecord(block);
+    const command = rawField(record, "command", "cmd");
+    if (command) {
+      const { command: bare, stripped } = stripEnvAssignments(command.trim());
+      const visible = bare || command.trim();
+      return {
+        head: `${verb}: ${truncateInline(visible, 180)}`,
+        tail: "",
+        ...(stripped ? { title: command.trim() } : {}),
+      };
     }
   }
 
   const summary = toolInputText(block, key);
-  if (!summary) return verb;
-  return COLON_CLASSES.has(key) ? `${verb}: ${summary}` : `${verb} ${summary}`;
+  if (!summary) return { head: verb, tail: "" };
+  return {
+    head: COLON_CLASSES.has(key) ? `${verb}: ${summary}` : `${verb} ${summary}`,
+    tail: "",
+  };
+}
+
+/** The whole line, for callers (and tests) that want one string. */
+export function toolCardTitle(block: ConversationToolBlock): string {
+  const parts = toolCardTitleParts(block);
+  return `${parts.head}${parts.tail}`;
 }
 
 /**
@@ -346,9 +445,9 @@ export function toolCardTitle(block: ConversationToolBlock): string {
  * `subagent_spawn` block carries no tool class and no arguments — only the
  * type the harness named and the description it was given.
  */
-export function subagentCardTitle(block: ConversationSubagentBlock): string {
+export function subagentCardTitle(block: ConversationSubagentBlock): ToolCardTitleParts {
   const detail = block.description ?? block.subagentType;
-  return detail ? `Subagent: ${detail}` : "Subagent";
+  return { head: detail ? `Subagent: ${detail}` : "Subagent", tail: "" };
 }
 
 // ---------------------------------------------------------------------------
@@ -362,6 +461,10 @@ function formatDuration(ms: number): string {
   const seconds = Math.round((ms % 60_000) / 1000);
   return `${minutes}m ${seconds}s`;
 }
+
+/** Why a `≈` duration is not a measurement, said where the reader can find it. */
+const DERIVED_DURATION_TITLE =
+  "Approximate: measured between the call event and its result, because the harness reported no duration.";
 
 /** Longer than this and the two timestamps are not one call. */
 const MAX_DERIVED_DURATION_MS = 6 * 60 * 60 * 1000;
@@ -407,62 +510,75 @@ function toolDuration(block: ConversationToolBlock): ToolDuration | null {
   return { ms: delta, derived: true };
 }
 
-/** `1.2 KB` / `840 B` — bytes approximated by characters, close enough here. */
-function formatSize(chars: number): string {
-  return chars >= 1024 ? `${(chars / 1024).toFixed(1)} KB` : `${chars} B`;
-}
-
-/** "How big was the answer", when nothing more specific is known. */
-function resultSize(result: ConversationToolResult): string | null {
+/** How many lines the tool answered with. Null when it answered with nothing. */
+function resultLines(result: ConversationToolResult): number | null {
   const text = result.text;
   if (!text) return null;
-  const lines = text.split("\n").length;
-  return lines > 1 ? `${lines} lines` : formatSize(text.length);
+  // A trailing newline is punctuation, not a line: `"a\nb\n"` is two lines.
+  return text.replace(/\n+$/, "").split("\n").length;
 }
 
 /**
  * What the header says on the right, as words.
  *
- * A finished call ALWAYS says something: the previous rule ("exit code or
- * literal duration, else nothing") left every non-failing card in production
- * blank, because summary payloads carry neither. Failures lead with `error`;
- * everything else reports the facts it has — exit status, how long it took —
- * and falls back to the size of the output, then to a bare `done`.
+ * ONE VOCABULARY PER CARD KIND. The rule, in order:
+ *
+ *   failed call      → `error`, plus `exit N` when the harness reported one
+ *   exit code known  → `exit N`
+ *   MEASURED duration→ `1.2s` — only a literal `duration_ms`, never a guess
+ *   file read        → `N lines` of the RESULT
+ *   search           → `N matches`
+ *   file edit/write  → nothing; the `+a −b` is already in the title
+ *   anything else    → `N lines`, else `done`
+ *   no result yet    → `running`
+ *
+ * Three things this deliberately does NOT do. It never prints bytes: `49 B`
+ * on a file read reads as the size of the file and is actually the size of an
+ * elided preview. It never prints a tilde: a duration derived from two event
+ * timestamps is an estimate, and an estimate in the same badge as a
+ * measurement reads as a measurement — the derived figure goes to the row's
+ * hover meta, labelled, where it belongs. And it never stacks two units: the
+ * chip is a single primary fact, so three adjacent cards can be compared
+ * down the column instead of each meaning something different.
  */
+type StatusKind = "exit" | "duration" | "lines" | "matches" | "state";
+
 interface StatusPart {
   text: string;
-  /** Hover copy, for a value whose provenance the badge cannot show. */
-  title?: string;
+  kind: StatusKind;
 }
-
-/** A derived duration wears a `~` and says why on hover. */
-const DERIVED_DURATION_TITLE =
-  "Measured between the call event and its result — the harness reported no duration.";
 
 function statusParts(
   result: ConversationToolResult | null,
   duration: ToolDuration | null,
+  toolClass: TelemetryToolClass,
 ): StatusPart[] {
   if (!result) return [];
   if (isFailure(result)) {
     return result.exitCode !== null
-      ? [{ text: "error" }, { text: `exit ${result.exitCode}` }]
-      : [{ text: "error" }];
+      ? [
+          { text: "error", kind: "state" },
+          { text: `exit ${result.exitCode}`, kind: "exit" },
+        ]
+      : [{ text: "error", kind: "state" }];
   }
-  const parts: StatusPart[] = [];
-  if (result.exitCode === 0) parts.push({ text: "exit 0" });
-  if (duration !== null) {
-    parts.push(
-      duration.derived
-        ? { text: `~${formatDuration(duration.ms)}`, title: DERIVED_DURATION_TITLE }
-        : { text: formatDuration(duration.ms) },
-    );
+  if (result.exitCode !== null) {
+    return [{ text: `exit ${result.exitCode}`, kind: "exit" }];
   }
-  if (parts.length === 0) {
-    const size = resultSize(result);
-    parts.push({ text: size ?? "done" });
+  if (duration !== null && !duration.derived) {
+    return [{ text: formatDuration(duration.ms), kind: "duration" }];
   }
-  return parts;
+
+  // The churn is already on an edit's title; a second number beside it would
+  // be the same fact twice, in a different unit.
+  if (toolClass === "file_edit" || toolClass === "file_write") return [];
+
+  const lines = resultLines(result);
+  if (lines === null) return [{ text: "done", kind: "state" }];
+  if (toolClass === "search") {
+    return [{ text: `${lines} ${lines === 1 ? "match" : "matches"}`, kind: "matches" }];
+  }
+  return [{ text: `${lines} ${lines === 1 ? "line" : "lines"}`, kind: "lines" }];
 }
 
 function isFailure(result: ConversationToolResult | null): boolean {
@@ -480,18 +596,32 @@ function cardStatus(result: ConversationToolResult | null, pending: boolean): To
 /**
  * Right-aligned outcome. Never colour alone: a failed call carries the word
  * `error`, a call with no result yet carries the word `running`.
+ *
+ * ONLY A FAILURE GETS COLOUR. In dark mode the neutral chip was near-white
+ * text on the card surface — about 17:1, brighter than the title it sits
+ * beside and far brighter than the muted text around it — so the eye landed
+ * on `56 lines` before it landed on which file had been read. A secondary
+ * fact should read as secondary: muted foreground on a hairline border, the
+ * same 7:1-ish weight as the rest of the row's metadata, with the
+ * `destructive` variant left exactly as it was.
  */
 function ToolStatus({
   result,
   pending,
   duration,
+  toolClass,
 }: {
   result: ConversationToolResult | null;
   /** Is a result still expected? False for a spawn, which never gets one. */
   pending: boolean;
   duration: ToolDuration | null;
+  toolClass: TelemetryToolClass;
 }) {
-  const parts = result ? statusParts(result, duration) : pending ? [{ text: "running" }] : [];
+  const parts: StatusPart[] = result
+    ? statusParts(result, duration, toolClass)
+    : pending
+      ? [{ text: "running", kind: "state" }]
+      : [];
   if (parts.length === 0) return null;
   const failed = isFailure(result);
   return (
@@ -500,8 +630,13 @@ function ToolStatus({
         <Badge
           key={part.text}
           variant={failed ? "destructive" : "outline"}
-          className={cn("h-4 px-1 font-mono text-[10px]", failed && "font-medium")}
-          title={part.title}
+          data-status-kind={part.kind}
+          className={cn(
+            "h-4 px-1 font-mono text-[10px]",
+            failed
+              ? "font-medium"
+              : "border-border/60 bg-transparent text-muted-foreground",
+          )}
         >
           {part.text}
         </Badge>
@@ -538,6 +673,12 @@ interface ToolInputPresentation {
   /** Leftover arguments, as a label/value list. */
   fields: [string, string][];
   diff: ToolDiff | null;
+  /**
+   * The title promises `+a −b` but no hunk reached the browser. The card owes
+   * the reader an explanation and a way to get the diff, not a silent Output
+   * pane reading `Edit applied to …`.
+   */
+  diffMissing: boolean;
 }
 
 /**
@@ -556,24 +697,18 @@ function toolInputPresentation(block: ConversationToolBlock): ToolInputPresentat
 
   if (block.toolClass === "shell") {
     const command = rawField(record, "command", "cmd");
-    if (command) return { text: `$ ${command}`, fields: [], diff: null };
+    if (command) return { text: `$ ${command}`, fields: [], diff: null, diffMissing: false };
   }
 
   const covered = TITLE_KEYS[block.toolClass];
   if (covered && record) {
-    const oldText = block.toolClass === "file_edit" ? rawField(raw, "old_string") : null;
-    const newText = block.toolClass === "file_edit" ? rawField(raw, "new_string") : null;
     const fields: [string, string][] = [];
     for (const [key, value] of Object.entries(record)) {
       if (covered.includes(key)) continue;
       const text = typeof value === "string" ? value : formatInput(value);
       if (text.trim()) fields.push([key, truncateInline(text, 180)]);
     }
-    return {
-      text: "",
-      fields,
-      diff: oldText !== null && newText !== null ? { oldText, newText } : null,
-    };
+    return { text: "", fields, diff: editDiff(block, raw), diffMissing: diffIsMissing(block) };
   }
 
   // Raw JSON when the reader has it, the backend's `key=value` summary when it
@@ -582,23 +717,61 @@ function toolInputPresentation(block: ConversationToolBlock): ToolInputPresentat
     text: formatInput(block.input) || (block.inputSummary ?? ""),
     fields: [],
     diff: null,
+    diffMissing: false,
   };
 }
 
-/** A replace-style diff: the old lines, then the new ones. */
-export interface ToolDiff {
-  oldText: string;
-  newText: string;
+/**
+ * What an edit changed, from whichever of the two sources exists.
+ *
+ * Full-payload mode carries `old_string`/`new_string` and the pane can render
+ * both sides itself; summary mode — the only mode this view requests — drops
+ * `input` entirely, which is why the pane had nothing to draw and an `Edit`
+ * card promising `+12 −3` expanded to `Edit applied to …`. `diff_preview` is
+ * the backend's precomputed hunk for exactly that case.
+ */
+function editDiff(
+  block: ConversationToolBlock,
+  raw: Record<string, unknown> | null,
+): ToolDiff | null {
+  if (block.toolClass !== "file_edit") return null;
+  const oldText = rawField(raw, "old_string");
+  const newText = rawField(raw, "new_string");
+  if (oldText !== null && newText !== null) return { kind: "replace", oldText, newText };
+  if (block.diffPreview) return { kind: "preview", text: block.diffPreview };
+  return null;
 }
+
+/** An edit whose title claims churn but whose payload carried no hunk. */
+function diffIsMissing(block: ConversationToolBlock): boolean {
+  if (block.toolClass !== "file_edit") return false;
+  if (editDiff(block, asRecord(block.input)) !== null) return false;
+  return editChurnSuffix(toolInputRecord(block), asRecord(block.input)) !== "";
+}
+
+/**
+ * The two shapes a diff reaches the pane in.
+ *
+ * `replace` is the raw pair, rendered every-old-line-out then
+ * every-new-line-in — what the harness said happened (a `replace(old, new)`
+ * call) and what `+a −b` counts. `preview` is the backend's already-prefixed
+ * hunk, drawn verbatim so the two can never disagree.
+ */
+export type ToolDiff =
+  | { kind: "replace"; oldText: string; newText: string }
+  | { kind: "preview"; text: string };
 
 function ToolCardShell({
   Icon,
   title,
   result,
   pending = true,
+  toolClass = "other",
   inputText,
   inputFields,
   diff,
+  diffFallback,
+  status,
   duration = null,
   occurredAt,
   seq,
@@ -607,14 +780,21 @@ function ToolCardShell({
   testId,
 }: {
   Icon: LucideIcon;
-  title: string;
+  /** Split at the point truncation may cut — see `toolCardTitleParts`. */
+  title: ToolCardTitleParts;
   result: ConversationToolResult | null;
   pending?: boolean;
+  /** Decides the status vocabulary: `N lines` vs `N matches` vs nothing. */
+  toolClass?: TelemetryToolClass;
   /** Already rendered to text by the caller — summary mode has no JSON. */
   inputText: string;
   /** Arguments the title does NOT already say, as a label/value list. */
   inputFields?: [string, string][];
   diff?: ToolDiff | null;
+  /** Shown in the diff's place when the payload carried no hunk. */
+  diffFallback?: React.ReactNode;
+  /** Overrides the derived status entirely — used by a spawn, which has none. */
+  status?: React.ReactNode;
   /** Derived by the caller — the model only has it when a payload said so. */
   duration?: ToolDuration | null;
   /** The call's own instant, for the hover meta line. */
@@ -648,6 +828,16 @@ function ToolCardShell({
           className="absolute right-0 -top-4 font-mono text-[10px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
         >
           #{seq} · <EventTime iso={occurredAt} />
+          {/*
+            A DERIVED duration lives here and nowhere else. It is the gap
+            between the call event and its result, not a number anyone
+            measured, and in the status badge — same shape, same place as a
+            reported `duration_ms` — it read as a measurement. Demoted to the
+            overhead line, marked `≈`, and told to say so on hover.
+          */}
+          {duration?.derived ? (
+            <span title={DERIVED_DURATION_TITLE}> · ≈{formatDuration(duration.ms)}</span>
+          ) : null}
         </span>
       ) : null}
       <button
@@ -674,8 +864,29 @@ function ToolCardShell({
           className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")}
         />
         <Icon aria-hidden className="size-3.5 shrink-0" />
-        <span className="min-w-0 flex-1 truncate font-mono text-[11px]">{title}</span>
-        <ToolStatus result={result} pending={pending} duration={duration} />
+        {/*
+          MIDDLE truncation, not tail truncation. One span wearing `truncate`
+          ate exactly the words the title exists for: at 390px the row read
+          `Edit src/neura/server/webhooks_github.…` — no basename, no line
+          range, no `+12 −3`. The directory is what a narrow column can
+          afford to lose, so it wears the ellipsis and the tail does not.
+        */}
+        <span
+          className="flex min-w-0 flex-1 items-baseline font-mono text-[11px]"
+          data-testid="conversation-tool-title"
+          title={title.title}
+        >
+          <span className="min-w-0 truncate">{title.head}</span>
+          {title.tail ? <span className="shrink-0">{title.tail}</span> : null}
+        </span>
+        {status ?? (
+          <ToolStatus
+            result={result}
+            pending={pending}
+            duration={duration}
+            toolClass={toolClass}
+          />
+        )}
       </button>
       <div id={bodyId} hidden={!open}>
         {open ? (
@@ -684,8 +895,14 @@ function ToolCardShell({
               <InputFields fields={inputFields} />
             ) : null}
             {inputText ? <ToolPane label="Input" text={inputText} /> : null}
-            {diff ? <DiffPane diff={diff} /> : null}
-            {resultText ? (
+            {diff ? <DiffPane diff={diff} /> : diffFallback}
+            {/*
+              A successful edit's output is `Edit applied to <path>` — the
+              title, again, with less in it. Once the diff is on screen the
+              pane is noise, so the diff replaces it. A FAILED call always
+              shows its error.
+            */}
+            {resultText && (!diff || isFailure(result)) ? (
               <ToolPane
                 label={isFailure(result) ? "Error" : "Output"}
                 text={resultText}
@@ -808,9 +1025,16 @@ function ToolPane({
  * unchanged lines would need a real diff algorithm and would then disagree
  * with the `+a −b` in the title; that is a separate piece of work.
  */
+function diffLines(diff: ToolDiff): string[] {
+  if (diff.kind === "preview") return diff.text.split("\n");
+  return [
+    ...diff.oldText.split("\n").map((line) => `-${line}`),
+    ...diff.newText.split("\n").map((line) => `+${line}`),
+  ];
+}
+
 function DiffPane({ diff }: { diff: ToolDiff }) {
-  const removed = diff.oldText.split("\n");
-  const added = diff.newText.split("\n");
+  const lines = diffLines(diff);
   return (
     <div>
       <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
@@ -821,24 +1045,96 @@ function DiffPane({ diff }: { diff: ToolDiff }) {
           data-testid="conversation-diff-pane"
           className="max-h-80 overflow-auto rounded bg-muted p-2 font-mono text-[11px] leading-5 whitespace-pre-wrap"
         >
-          {removed.map((line, index) => (
-            <div key={`-${index}`} className="text-destructive">
-              -{line}
-            </div>
-          ))}
-          {added.map((line, index) => (
-            <div key={`+${index}`} className="text-tone-success-text">
-              +{line}
+          {lines.map((line, index) => (
+            <div
+              key={index}
+              className={cn(
+                "diff-line",
+                line.startsWith("-")
+                  ? "diff-del bg-destructive/5 text-destructive"
+                  : line.startsWith("+")
+                    ? "diff-add bg-tone-success-bg text-tone-success-text"
+                    : "text-muted-foreground",
+              )}
+            >
+              {line}
             </div>
           ))}
         </pre>
-        <CopyButton
-          text={[...removed.map((l) => `-${l}`), ...added.map((l) => `+${l}`)].join("\n")}
-          label="Copy output"
-        />
+        <CopyButton text={lines.join("\n")} label="Copy output" />
       </div>
     </div>
   );
+}
+
+/**
+ * The honest version of a missing diff.
+ *
+ * An `Edit` card whose title says `+12 −3` and whose body says only
+ * `Edit applied to …` has told the reader nothing they did not already know,
+ * and left them no way to find out. The hint names WHY (the hunk is not in
+ * the summary payload) and the button goes and gets it — one request, on
+ * demand, against the event the card is already sitting on.
+ */
+function MissingDiffNotice({
+  sessionId,
+  event,
+  toolUseId,
+  seq,
+}: {
+  sessionId: string;
+  event: TelemetryEvent;
+  toolUseId: string | null;
+  seq: number;
+}) {
+  const [requested, setRequested] = useState(false);
+  const { data, error, isLoading } = useTelemetryEventPayload(sessionId, seq, requested);
+  const fetched = matchFetchedTelemetryEvent(data, event);
+  const diff = fetched ? fullPayloadDiff(fetched, toolUseId) : null;
+
+  if (diff) return <DiffPane diff={diff} />;
+
+  return (
+    <div className="space-y-1" data-testid="conversation-diff-missing">
+      <p className="text-[10px] text-muted-foreground">
+        {error
+          ? `The full payload could not be loaded: ${error.message}`
+          : requested && fetched
+            ? "The full payload carries no diff for this edit."
+            : "Diff not stored for this event — the summary payload carries the counts only."}
+      </p>
+      {!requested || error ? (
+        <button
+          type="button"
+          className={cn(
+            "text-[10px] text-muted-foreground underline-offset-2 hover:underline",
+            FOCUS_RING,
+          )}
+          onClick={() => setRequested(true)}
+        >
+          {error ? "Try again" : "View full diff"}
+        </button>
+      ) : isLoading ? (
+        <p className="text-[10px] text-muted-foreground">Loading the full payload…</p>
+      ) : null}
+    </div>
+  );
+}
+
+/** The `old_string`/`new_string` pair on a full-mode event, if it has one. */
+function fullPayloadDiff(event: TelemetryEvent, toolUseId: string | null): ToolDiff | null {
+  for (const block of extractBlocks(event, "unknown")) {
+    if (block.kind !== "tool_use") continue;
+    // A round of parallel calls arrives on ONE event, so the id is what says
+    // which of them this card is; a call with no id at all can only be the
+    // single-call case, where the first block is the right one.
+    if (toolUseId !== null && block.toolUseId !== null && block.toolUseId !== toolUseId) continue;
+    const record = asRecord(block.input);
+    const oldText = rawField(record, "old_string");
+    const newText = rawField(record, "new_string");
+    if (oldText !== null && newText !== null) return { kind: "replace", oldText, newText };
+  }
+  return null;
 }
 
 /** The arguments the title did not already say, one per row. */
@@ -873,7 +1169,7 @@ export const ToolCard = memo(function ToolCard({
 }) {
   const presentation = TOOL_CLASS_PRESENTATION[block.toolClass] ?? TOOL_CLASS_PRESENTATION.other;
   // eslint-disable-next-line react-hooks/exhaustive-deps -- a block is immutable per id.
-  const title = useMemo(() => toolCardTitle(block), [block.id]);
+  const title = useMemo(() => toolCardTitleParts(block), [block.id]);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- a block is immutable per id.
   const input = useMemo(() => toolInputPresentation(block), [block.id]);
   const duration = toolDuration(block);
@@ -883,9 +1179,20 @@ export const ToolCard = memo(function ToolCard({
       Icon={presentation.Icon}
       title={title}
       result={block.result}
+      toolClass={block.toolClass}
       inputText={input.text}
       inputFields={input.fields}
       diff={input.diff}
+      diffFallback={
+        input.diffMissing ? (
+          <MissingDiffNotice
+            sessionId={block.callEvent.session_id}
+            event={block.callEvent}
+            toolUseId={block.toolUseId}
+            seq={block.seq}
+          />
+        ) : null
+      }
       duration={duration}
       occurredAt={block.callEvent.occurred_at}
       seq={block.seq}
@@ -906,12 +1213,22 @@ export const ToolCard = memo(function ToolCard({
 export function SubagentCard({
   block,
   childHref,
+  child,
 }: {
   block: ConversationSubagentBlock;
   childHref?: string | null;
+  /** What the tree knows about the session this spawn started, when it knows any. */
+  child?: SubagentChildSummary | null;
 }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- a block is immutable per id.
   const title = useMemo(() => subagentCardTitle(block), [block.id]);
+  /*
+   * The description is already the title (`Subagent: write the exhausted-
+   * retries test`), so an Input pane repeating it is a disclosure that opens
+   * onto the line the reader just clicked.
+   */
+  const description = block.description?.trim() ?? "";
+  const inputText = title.head === `Subagent: ${description}` ? "" : description;
 
   return (
     <ToolCardShell
@@ -919,7 +1236,25 @@ export function SubagentCard({
       title={title}
       result={null}
       pending={false}
-      inputText={block.description ?? ""}
+      inputText={inputText}
+      // A spawn has no tool result to derive a status from — what it has is a
+      // CHILD SESSION, and its state and length are the two facts a reader
+      // scanning the column wants. The only card with an empty right side was
+      // the one card whose work happened somewhere else.
+      status={
+        child ? (
+          <span className="flex shrink-0 items-center gap-1">
+            <Badge
+              variant="outline"
+              data-status={child.status}
+              data-status-kind="state"
+              className="h-4 border-border/60 bg-transparent px-1 font-mono text-[10px] text-muted-foreground"
+            >
+              {child.duration ? `${child.status} · ${child.duration}` : child.status}
+            </Badge>
+          </span>
+        ) : undefined
+      }
       occurredAt={block.event.occurred_at}
       seq={block.seq}
       testId="conversation-subagent-card"
@@ -927,14 +1262,24 @@ export function SubagentCard({
         childHref ? (
           <Link
             href={childHref}
-            className="inline-block text-[10px] text-muted-foreground underline-offset-2 hover:underline"
+            className={cn(
+              "inline-block text-[10px] text-muted-foreground underline-offset-2 hover:underline",
+              FOCUS_RING,
+            )}
           >
-            Open subagent transcript
+            Open subagent transcript ↗
           </Link>
         ) : null
       }
     />
   );
+}
+
+/** What the session tree can say about a spawned child, at a glance. */
+export interface SubagentChildSummary {
+  status: "running" | "done";
+  /** `2m`, `45s` — null when the session's own timestamps do not support one. */
+  duration: string | null;
 }
 
 /** Narrowing helper for callers folding a mixed block list. */

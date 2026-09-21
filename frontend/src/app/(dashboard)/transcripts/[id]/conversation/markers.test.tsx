@@ -100,12 +100,41 @@ describe("InlineMarker — disclosures", () => {
   });
 
   it("offers no disclosure when there is no detail behind it", async () => {
-    const [block] = markerRows([ev(1, "token_usage", { input_tokens: 10 })]);
+    // An event carrying NOTHING. A disclosure that opens onto nothing is
+    // worse than a quiet line.
+    const [block] = markerRows([ev(1, "response_item", {})]);
     expect(block.detail).toBeNull();
 
     await mount(<InlineMarker block={block} />);
     expect(container.querySelector("button")).toBeNull();
     expect(container.textContent).toContain("System");
+  });
+
+  it("expands a plumbing run to one labelled row per event, never a type name", async () => {
+    /*
+     * `System (2)` used to expand to the two words `session_meta` /
+     * `turn_context` — the reader paid a click and learned what the label
+     * already said. Each row now names the payload on the left and reads it
+     * out on the right, with the seq that cites it.
+     */
+    const [block] = markerRows([
+      ev(1, "session_meta", { model: "claude-opus-4-7", cwd: "/home/dev/code/neura" }),
+      ev(2, "token_usage", { input_tokens: 12400, output_tokens: 1100 }),
+    ]);
+    await mount(<InlineMarker block={block} />);
+
+    const button = container.querySelector("button[aria-expanded]")!;
+    await click(button);
+    const body = container.querySelector(`#${CSS.escape(button.getAttribute("aria-controls")!)}`)!;
+
+    const rows = Array.from(body.querySelectorAll("dt")).map((dt) => dt.textContent);
+    expect(rows).toEqual(["session_meta", "token_usage"]);
+    expect(body.textContent).toContain("model claude-opus-4-7");
+    expect(body.textContent).toContain("cwd …/code/neura");
+    expect(body.textContent).toContain("in 12.4k");
+    expect(body.textContent).toContain("out 1.1k");
+    // The body is never merely the event type over again.
+    expect(body.textContent).not.toBe("session_meta");
   });
 
   it("renders an explicit count only when the row stands for several markers", async () => {

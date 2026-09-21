@@ -82,7 +82,13 @@ function markerFrom(events: TelemetryEvent[]): ConversationMarkerBlock {
 }
 
 function textBlock(text: string): ConversationTextBlock {
-  return { kind: "text", id: "blk-e1-0", seq: 1, text };
+  return {
+    kind: "text",
+    id: "blk-e1-0",
+    seq: 1,
+    text,
+    occurredAt: "2026-05-30T12:00:04.000Z",
+  };
 }
 
 function thinkingBlock(
@@ -140,13 +146,31 @@ describe("TextBlockView", () => {
   });
 
   it("holds model headings below the page's own title size", async () => {
-    // `prose-sm` alone renders an `h2` at ~20px, over the 14px page title.
-    expect(MARKDOWN_CLASS).toContain("prose-h2:text-[15px]");
-    expect(MARKDOWN_CLASS).toContain("prose-h1:text-base");
+    /*
+     * WRITTEN AS DESCENDANT SELECTORS, and that is the whole test. The
+     * obvious `prose-h2:text-[15px]` compiles to a `:where()` target with
+     * zero specificity, and Streamdown emits `<h2 class="… text-2xl">` — an
+     * element class at (0,1,0), which wins. The round-1 fix was there and
+     * the headings still rendered at 24px.
+     *
+     * `[&_h2]:…` compiles to `.<class> h2`, (0,1,1), which outranks it
+     * without `!important`. Asserted on the class string because jsdom
+     * runs no Tailwind; the computed 15px is pinned in the Playwright spec,
+     * which has a real cascade.
+     */
+    expect(MARKDOWN_CLASS).toContain("[&_h2]:text-[15px]");
+    expect(MARKDOWN_CLASS).toContain("[&_h1]:text-base");
+    expect(MARKDOWN_CLASS).toContain("[&_h3]:text-sm");
+    // The dead round-1 utilities are gone rather than left to confuse.
+    expect(MARKDOWN_CLASS).not.toContain("prose-h2:");
+    expect(MARKDOWN_CLASS).not.toContain("prose-h1:");
 
     await mount(<TextBlockView block={textBlock("## Findings\n\nthe migration is safe")} />);
     const heading = container.querySelector("h2")!;
     expect(heading.textContent).toContain("Findings");
+    // The override has to reach THIS element: it is a descendant of the
+    // Streamdown root that carries the class.
+    expect(heading.closest("[class*='[&_h2]:text-[15px]']")).not.toBeNull();
   });
 
   it("offers copy on a code fence but no download", async () => {
@@ -163,7 +187,10 @@ describe("TextBlockView", () => {
   it("exposes the sequence number as quiet hover/focus metadata", async () => {
     await mount(<TextBlockView block={textBlock("a claim")} />);
     const rowMeta = container.querySelector("[data-testid=conversation-row-meta]")!;
-    expect(rowMeta.textContent).toBe("#1");
+    // Seq AND time, the same line a tool card shows. The time was never
+    // missing from the model, only from the props — a reader comparing prose
+    // against the call under it should not have to change surfaces for it.
+    expect(rowMeta.textContent).toMatch(/^#1 · \d{2}:\d{2}:\d{2}$/);
     // Quiet until the row is hovered or something inside it takes focus.
     expect(rowMeta.className).toContain("opacity-0");
     expect(rowMeta.className).toContain("group-hover:opacity-100");
@@ -293,10 +320,16 @@ describe("InlineMarker", () => {
     expect(block.plumbing).toBe(false);
 
     await mount(<InlineMarker block={block} />);
-    const line = container.querySelector("p")!;
-    expect(line.textContent).not.toContain("\n");
-    expect(line.textContent?.toLowerCase()).toContain("hook blocked");
-    expect(line.getAttribute("title")).toContain("E501");
+    // The bar IS the summary row of a disclosure now: it was the one marker
+    // with no way to reach the raw hook payload.
+    const button = container.querySelector("button[aria-expanded]")!;
+    expect(button.textContent).not.toContain("\n");
+    expect(button.textContent?.toLowerCase()).toContain("hook blocked");
+    await act(async () => {
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    const body = container.querySelector(`#${CSS.escape(button.getAttribute("aria-controls")!)}`)!;
+    expect(body.textContent).toContain("E501");
   });
 
   it("names an interruption rather than reading `event`", async () => {

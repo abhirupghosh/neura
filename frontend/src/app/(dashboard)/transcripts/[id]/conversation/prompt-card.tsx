@@ -21,6 +21,7 @@ import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
 import { EventTime } from "./event-time";
+import { DISCLOSURE_FOCUS } from "./markers";
 import type { ConversationTurn } from "./model";
 
 export function PromptCard({ turn, query }: { turn: ConversationTurn; query?: string }) {
@@ -66,7 +67,10 @@ export function PromptCard({ turn, query }: { turn: ConversationTurn; query?: st
       {injected ? (
         <button
           type="button"
-          className="mt-1 text-[10px] text-muted-foreground underline-offset-2 hover:underline"
+          className={cn(
+            "mt-1 text-[10px] text-muted-foreground underline-offset-2 hover:underline",
+            DISCLOSURE_FOCUS,
+          )}
           aria-expanded={expanded}
           aria-controls={bodyId}
           onClick={() => setExpanded((value) => !value)}

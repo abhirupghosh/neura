@@ -21,7 +21,13 @@ import { createRoot, type Root } from "react-dom/client";
 
 import type { TelemetryEvent } from "@/lib/api/telemetry";
 
-import { SubagentCard, ToolCard, subagentCardTitle, toolCardTitle } from "./tool-card";
+import {
+  SubagentCard,
+  ToolCard,
+  subagentCardTitle,
+  toolCardTitle,
+  toolCardTitleParts,
+} from "./tool-card";
 import { buildConversation } from "./model";
 import type { ConversationSubagentBlock, ConversationToolBlock } from "./model";
 
@@ -326,7 +332,17 @@ describe("ToolCard", () => {
     );
     // `~` because nobody measured it: the number is the gap between two
     // events, and the badge must not read like a reported `duration_ms`.
-    expect(container.textContent).toContain("~1.2s");
+    // In the row's hover META, marked `≈` and explained — never in the status
+    // badge, where an estimate in a measurement's clothes reads as measured.
+    expect(container.textContent).toContain("≈1.2s");
+    const meta = container.querySelector("[data-testid=conversation-row-meta]")!;
+    expect(meta.textContent).toContain("≈1.2s");
+    expect(
+      Array.from(meta.querySelectorAll("[title]")).some((node) =>
+        /approximate/i.test(node.getAttribute("title") ?? ""),
+      ),
+    ).toBe(true);
+    expect(container.querySelector("[data-status-kind=duration]")).toBeNull();
   });
 
   it("claims no duration for either half of a parallel pair", async () => {
@@ -529,7 +545,9 @@ describe("toolCardTitle", () => {
     // Two keys in one summary string, and a value that contains spaces: the
     // only way back is to split on the known keys, never on whitespace.
     expect(toolCardTitle(toolBlock("Grep", "path=src/ pattern=def main"))).toBe(
-      'Grep "def main" · src/',
+      // A NON-BREAKING space: the head and the tail are separate flex items,
+      // and a plain leading space on the tail is collapsed away.
+      'Grep "def main"\u00A0· src/',
     );
   });
 
@@ -584,11 +602,11 @@ describe("SubagentCard", () => {
       subagent_type: "backend-testing",
       description: "audit the branch graph",
     });
-    expect(subagentCardTitle(block)).toBe("Subagent: audit the branch graph");
+    expect(subagentCardTitle(block).head).toBe("Subagent: audit the branch graph");
   });
 
   it("falls back to the subagent type when there is no description", () => {
-    expect(subagentCardTitle(subagentBlock({ subagent_type: "backend-testing" }))).toBe(
+    expect(subagentCardTitle(subagentBlock({ subagent_type: "backend-testing" })).head).toBe(
       "Subagent: backend-testing",
     );
   });
@@ -606,5 +624,208 @@ describe("SubagentCard", () => {
     await mount(<SubagentCard block={block} />);
     await click();
     expect(container.querySelector("a")).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Round-2 critique: status vocabulary, diff, truncation, focus
+// ---------------------------------------------------------------------------
+
+/** A summary-mode tool block carrying the backend's precomputed hunk. */
+function editBlockWithPreview(diffPreview: string | null): ConversationToolBlock {
+  const call: Record<string, unknown> = {
+    type: "tool_use",
+    id: "toolu_1",
+    name: "Edit",
+    input_summary: "file_path=src/neura/server/webhooks_github.py lines_added=12 lines_removed=3",
+    ...(diffPreview ? { diff_preview: diffPreview } : {}),
+  };
+  const model = buildConversation(
+    [
+      ev(2, "assistant_message", { blocks: [call] }),
+      ev(3, "user_message", {
+        blocks: [
+          {
+            type: "tool_result",
+            tool_use_id: "toolu_1",
+            text: "Edit applied to src/neura/server/webhooks_github.py",
+          },
+        ],
+      }),
+    ],
+    { tool: "claude", groupRewinds: true },
+  );
+  const block = model.turns[0].blocks.find(
+    (b): b is ConversationToolBlock => b.kind === "tool",
+  );
+  if (!block) throw new Error("builder produced no tool block");
+  return block;
+}
+
+async function open(): Promise<void> {
+  const header = container.querySelector("button[aria-expanded]")!;
+  await act(async () => {
+    header.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+}
+
+describe("ToolCard — the edit diff (D1)", () => {
+  it("draws the backend's hunk when the payload carries one", async () => {
+    await mount(<ToolCard block={editBlockWithPreview("-old line\n+new line\n+another")} />);
+    await open();
+
+    const pane = container.querySelector("[data-testid=conversation-diff-pane]")!;
+    expect(pane).not.toBeNull();
+    expect(pane.querySelectorAll(".diff-del").length).toBe(1);
+    expect(pane.querySelectorAll(".diff-add").length).toBe(2);
+    // The Output pane said `Edit applied to …` — the title again, with less
+    // in it. Once the diff is on screen it is noise.
+    expect(container.textContent).not.toContain("Edit applied to");
+  });
+
+  it("explains itself and offers the full payload when no hunk arrived", async () => {
+    await mount(<ToolCard block={editBlockWithPreview(null)} />);
+    await open();
+
+    expect(container.querySelector("[data-testid=conversation-diff-pane]")).toBeNull();
+    const notice = container.querySelector("[data-testid=conversation-diff-missing]")!;
+    expect(notice.textContent).toContain("Diff not stored");
+    expect(notice.querySelector("button")?.textContent).toBe("View full diff");
+  });
+
+  it("still renders the raw pair in full-payload mode", async () => {
+    await mount(
+      <ToolCard
+        block={rawToolBlock("Edit", {
+          file_path: "a.py",
+          old_string: "x",
+          new_string: "y\nz",
+        })}
+      />,
+    );
+    await open();
+
+    const pane = container.querySelector("[data-testid=conversation-diff-pane]")!;
+    expect(pane.querySelectorAll(".diff-del").length).toBe(1);
+    expect(pane.querySelectorAll(".diff-add").length).toBe(2);
+  });
+});
+
+describe("ToolCard — one status vocabulary per kind (D2, D4)", () => {
+  it("counts a read's answer in lines and a search's in matches", async () => {
+    await mount(
+      <ToolCard block={toolBlock("Read", "file_path=a.py", { text: "l1\nl2\nl3", durationMs: null })} />,
+    );
+    const read = container.querySelector("[data-status-kind]")!;
+    expect(read.getAttribute("data-status-kind")).toBe("lines");
+    expect(read.textContent).toBe("3 lines");
+
+    await mount(
+      <ToolCard block={toolBlock("Grep", "pattern=needle", { text: "a.py:1:needle", durationMs: null })} />,
+    );
+    const grep = container.querySelector("[data-status-kind]")!;
+    expect(grep.getAttribute("data-status-kind")).toBe("matches");
+    expect(grep.textContent).toBe("1 match");
+  });
+
+  it("never reports bytes and never wears a tilde", async () => {
+    // `49 B` on a file read reads as the size of the FILE and is actually the
+    // size of an elided preview; a `~` duration is an estimate wearing a
+    // measurement's badge.
+    await mount(<ToolCard block={toolBlock("Read", "file_path=a.py", { text: "one", durationMs: null })} />);
+    const chip = container.querySelector("[data-status-kind]")!;
+    expect(chip.textContent).not.toMatch(/\d+ B$/);
+    expect(chip.textContent).not.toContain("~");
+  });
+
+  it("leaves an edit's right side empty — the churn is already in the title", async () => {
+    await mount(<ToolCard block={editBlockWithPreview("-a\n+b")} />);
+    expect(container.querySelector("[data-status-kind]")).toBeNull();
+    expect(container.textContent).toContain("+12 −3");
+  });
+
+  it("leads a failure with the word, and keeps colour for failures alone", async () => {
+    await mount(
+      <ToolCard
+        block={toolBlock("Bash", "command=ruff check", {
+          text: "E501",
+          isError: true,
+          exitCode: 1,
+          durationMs: null,
+        })}
+      />,
+    );
+    const chips = Array.from(container.querySelectorAll("[data-status-kind]"));
+    expect(chips.map((c) => c.textContent)).toEqual(["error", "exit 1"]);
+
+    // A neutral chip is SECONDARY: muted foreground on a hairline border. In
+    // dark mode the old near-white-on-card chip out-ranked the title it sat
+    // beside at roughly 17:1.
+    await mount(<ToolCard block={toolBlock("Read", "file_path=a.py", { text: "a\nb", durationMs: null })} />);
+    const neutral = container.querySelector("[data-status-kind]")!;
+    expect(neutral.className).toContain("text-muted-foreground");
+    expect(neutral.className).toContain("border-border/60");
+  });
+});
+
+describe("ToolCard — the title survives a narrow column (D10)", () => {
+  it("puts the directory in the truncating half and the basename in the fixed one", () => {
+    const parts = toolCardTitleParts(
+      toolBlock("Edit", "file_path=src/neura/server/webhooks_github.py lines_added=12 lines_removed=3"),
+    );
+    expect(parts.head).toBe("Edit src/neura/server/");
+    // The basename and the churn are what the title exists to show, so they
+    // are never what the ellipsis eats.
+    expect(parts.tail).toBe("webhooks_github.py +12 −3");
+  });
+
+  it("starts a shell title at the binary and keeps the env in the hover", () => {
+    const parts = toolCardTitleParts(
+      toolBlock("Bash", "command=GITHUB_WEBHOOK_SECRET=x uv run pytest -q"),
+    );
+    expect(parts.head).toBe("Bash: uv run pytest -q");
+    expect(parts.title).toBe("GITHUB_WEBHOOK_SECRET=x uv run pytest -q");
+  });
+
+  it("keeps the whole line for callers that want one string", () => {
+    expect(toolCardTitle(toolBlock("Read", "file_path=src/a.py offset=1 limit=120"))).toBe(
+      "Read src/a.py · L1–L120",
+    );
+  });
+});
+
+describe("SubagentCard — the body is not the title again (D7)", () => {
+  it("drops the Input pane that repeated the spawn's description", async () => {
+    const block = subagentBlock({ description: "write the exhausted-retries test" });
+    await mount(<SubagentCard block={block} />);
+    await open();
+    expect(container.textContent).toContain("Subagent: write the exhausted-retries test");
+    // Once, not twice: the disclosure opened onto the line just clicked.
+    expect(container.querySelectorAll("[data-testid=conversation-tool-pane]").length).toBe(0);
+    expect(container.textContent?.match(/write the exhausted-retries test/g)?.length).toBe(1);
+  });
+
+  it("reports the child session's state when the tree knows one", async () => {
+    await mount(
+      <SubagentCard
+        block={subagentBlock({ description: "write the test" })}
+        child={{ status: "done", duration: "45s" }}
+      />,
+    );
+    const chip = container.querySelector("[data-status-kind=state][data-status]")!;
+    expect(chip.getAttribute("data-status")).toBe("done");
+    expect(chip.textContent).toBe("done · 45s");
+  });
+});
+
+describe("every disclosure wears the same focus ring (D6)", () => {
+  it("puts focus-visible on every expandable control the card renders", async () => {
+    await mount(<ToolCard block={editBlockWithPreview(null)} />);
+    await open();
+    const buttons = Array.from(container.querySelectorAll("button"));
+    expect(buttons.length).toBeGreaterThan(1);
+    for (const button of buttons) {
+      expect(button.className).toContain("focus-visible:ring");
+    }
   });
 });

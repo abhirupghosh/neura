@@ -257,6 +257,12 @@ export type ExtractedBlock =
       name: string | null;
       inputSummary: string | null;
       input: unknown;
+      /**
+       * The edit hunk the backend precomputed, `-`/`+` prefixed. Null on
+       * every non-edit and on a backend predating `diff_preview`; full-payload
+       * mode carries `old_string`/`new_string` on `input` instead.
+       */
+      diffPreview: string | null;
     }
   | { kind: "tool_result"; toolUseId: string | null; text: string | null; isError: boolean }
   | { kind: "truncated"; dropped: number };
@@ -318,6 +324,7 @@ function toolUseBlock(
     inputSummary:
       input === undefined ? null : summarizeToolInput(input, classifyToolClassKey(name)),
     input,
+    diffPreview: null,
   };
 }
 
@@ -350,6 +357,7 @@ function fromSummaryBlocks(blocks: unknown[]): ExtractedBlock[] {
           // against the full payload, not against this.
           inputSummary: rawString(record.input_summary),
           input: undefined,
+          diffPreview: rawString(record.diff_preview),
         });
         break;
       case "tool_result":
@@ -405,6 +413,9 @@ function fromLegacySummary(
         name,
         inputSummary,
         input: undefined,
+        // The legacy flat summary predates per-block projection entirely, so
+        // it can never carry a hunk.
+        diffPreview: null,
       },
     ];
   }

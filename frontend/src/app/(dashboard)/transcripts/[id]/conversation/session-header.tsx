@@ -143,7 +143,26 @@ function childLabel(node: TelemetrySessionTree["children"][number]): string {
  * the nearest positioned ancestor, `sticky` — which is the clip's PARENT, so
  * the clip does not reach it.
  */
-function ChildSessions({ nodes }: { nodes: TelemetrySessionTree["children"] }) {
+/** `done · 45s` / `running` — what the tree row itself can say about a child. */
+function childState(node: TelemetrySessionTree["children"][number]): {
+  status: "running" | "done";
+  duration: string | null;
+} {
+  const { started_at: startedAt, last_event_at: lastEventAt } = node.session;
+  const duration = formatDuration(startedAt, lastEventAt);
+  // A session whose last event is its start has not finished anything yet;
+  // every other shape here is a run that produced something and stopped.
+  return { status: duration === null ? "running" : "done", duration };
+}
+
+function ChildSessions({
+  nodes,
+  graphHref,
+}: {
+  nodes: TelemetrySessionTree["children"];
+  /** Where `+N more` goes — the one surface that can show a list this long. */
+  graphHref: string;
+}) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
 
@@ -181,7 +200,7 @@ function ChildSessions({ nodes }: { nodes: TelemetrySessionTree["children"] }) {
         aria-label={`${nodes.length} subagent runs`}
         data-testid="conversation-header-subagents"
         onClick={() => setOpen((previous) => !previous)}
-        className="inline-flex shrink-0 items-center gap-1 rounded text-[11px] text-muted-foreground hover:text-foreground"
+        className="inline-flex shrink-0 items-center gap-1 rounded text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <ChevronRight
           aria-hidden
@@ -202,21 +221,54 @@ function ChildSessions({ nodes }: { nodes: TelemetrySessionTree["children"] }) {
           id={panelId}
           aria-label="Child sessions"
           data-testid="conversation-header-children"
-          className="absolute left-1 top-full z-20 mt-1 max-h-40 w-64 overflow-auto rounded-md border bg-background p-1 text-[11px] shadow-md"
+          /*
+            `shadow-lg ring-1` rather than `shadow-md`: the panel opens over
+            the conversation, and against a translucent header a hairline
+            shadow left the prose underneath showing through the list of
+            places to go.
+          */
+          className="absolute left-1 top-full z-20 mt-1 max-h-40 w-64 overflow-auto rounded-md border bg-background p-1 text-[11px] shadow-lg ring-1 ring-border"
         >
-          {nodes.slice(0, MAX_LISTED_CHILDREN).map((node) => (
-            <Link
-              key={node.session.id}
-              href={sessionHref(node.session)}
-              className="block truncate rounded px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-            >
-              {childLabel(node)}
-            </Link>
-          ))}
+          {nodes.slice(0, MAX_LISTED_CHILDREN).map((node) => {
+            const state = childState(node);
+            return (
+              <Link
+                key={node.session.id}
+                href={sessionHref(node.session)}
+                className="flex items-center gap-1.5 truncate rounded px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                {/*
+                  A name alone does not say which of 110 runs is worth
+                  opening. The dot and the length do — and they are already
+                  on the tree row this link is built from.
+                */}
+                <span
+                  aria-hidden
+                  data-status={state.status}
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    state.status === "running" ? "bg-primary" : "bg-muted-foreground/50",
+                  )}
+                />
+                <span className="min-w-0 flex-1 truncate">{childLabel(node)}</span>
+                <span className="shrink-0 font-mono text-[10px] text-muted-foreground/70">
+                  {state.duration ?? state.status}
+                </span>
+              </Link>
+            );
+          })}
+          {/*
+            The tail was a dead `<p>`: a reader who scrolled the panel to the
+            bottom looking for the other 102 runs found a sentence. The graph
+            is where a list that long is actually navigable.
+          */}
           {nodes.length > MAX_LISTED_CHILDREN ? (
-            <p className="px-1.5 py-1 text-muted-foreground/70">
-              +{nodes.length - MAX_LISTED_CHILDREN} more
-            </p>
+            <Link
+              href={`${graphHref}`}
+              className="block rounded px-1.5 py-1 text-muted-foreground/70 underline-offset-2 hover:bg-muted hover:text-foreground hover:underline"
+            >
+              +{nodes.length - MAX_LISTED_CHILDREN} more — see them all in the graph
+            </Link>
           ) : null}
         </nav>
       ) : null}
@@ -250,7 +302,14 @@ export function SessionHeader({
 
   return (
     <header
-      className="sticky top-0 z-10 border-b bg-background/80 backdrop-blur supports-[backdrop-filter]:bg-background/60"
+      /*
+        OPAQUE below `md`, translucent above it. On a 390px column the blur
+        reads as a bug rather than as depth: the bar is two rows tall and
+        the prompt text scrolling under it stayed legible THROUGH the repo
+        name and the subagent disclosure. A phone has no room for a
+        see-through header, and nothing is gained by pretending it does.
+      */
+      className="sticky top-0 z-10 border-b bg-background md:bg-background/80 md:backdrop-blur md:supports-[backdrop-filter]:bg-background/60"
       data-testid="conversation-session-header"
     >
       <div className="flex items-start gap-2 px-1 py-1.5 sm:py-2">
@@ -358,7 +417,7 @@ export function SessionHeader({
                 </span>
               </>
             ) : null}
-            <ChildSessions nodes={children} />
+            <ChildSessions nodes={children} graphHref={`${baseHref}/graph`} />
           </div>
         </div>
 

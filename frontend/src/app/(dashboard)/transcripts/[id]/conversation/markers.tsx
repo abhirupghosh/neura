@@ -18,9 +18,21 @@ import { cn } from "@/lib/utils";
 
 import type {
   ConversationMarkerBlock,
+  ConversationMarkerEntry,
   ConversationMarkerVariant,
   ConversationRewindBlock,
 } from "./model";
+
+/**
+ * The one focus ring every disclosure in the conversation wears.
+ *
+ * Shared rather than repeated: six of the twenty-three disclosures — the
+ * three `Thinking` buttons, two `Show less` and the rewind group — had no
+ * `focus-visible` rule at all, so a keyboard reader tabbing the transcript
+ * lost the caret at exactly the rows that open onto something.
+ */
+export const DISCLOSURE_FOCUS =
+  "rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /** Said the same way here as in the Events view, deliberately. */
 const FORK_EXPLANATION =
@@ -103,7 +115,10 @@ export const InlineMarker = memo(function InlineMarker({
           {block.detail ? (
             <button
               type="button"
-              className="flex items-center gap-1 rounded text-[10px] uppercase tracking-wide text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className={cn(
+                "flex items-center gap-1 text-[10px] uppercase tracking-wide text-muted-foreground hover:text-foreground",
+                DISCLOSURE_FOCUS,
+              )}
               aria-expanded={open}
               aria-controls={bodyId}
               onClick={setOpen}
@@ -133,16 +148,54 @@ export const InlineMarker = memo(function InlineMarker({
   }
 
   if (block.variant === "hook_blocked") {
+    /*
+     * The bar IS the summary row of a disclosure, rather than a paragraph.
+     * At ≥800px the whole message fits on it, which is why it looked
+     * finished — but this was the one marker with no `aria-expanded` and no
+     * way to reach the raw hook payload (which hook, on which file), and at
+     * a narrower width the message is simply truncated with nowhere to go.
+     */
     const detail = block.detail ? oneLine(block.detail) : null;
+    const summary = detail ? `${label} · ${detail}` : label;
+    if (!block.detail) {
+      return (
+        <p
+          className="truncate rounded-md border border-surface-warning-border bg-surface-warning px-2 py-1 text-[11px] text-surface-warning-foreground"
+          data-testid="conversation-marker"
+          data-variant={block.variant}
+        >
+          {summary}
+        </p>
+      );
+    }
     return (
-      <p
-        className="truncate rounded-md border border-surface-warning-border bg-surface-warning px-2 py-1 text-[11px] text-surface-warning-foreground"
-        data-testid="conversation-marker"
-        data-variant={block.variant}
-        title={block.detail ?? undefined}
-      >
-        {detail ? `${label} · ${detail}` : label}
-      </p>
+      <div data-testid="conversation-marker" data-variant={block.variant}>
+        <button
+          type="button"
+          className={cn(
+            "flex w-full items-center gap-1.5 rounded-md border border-surface-warning-border bg-surface-warning px-2 py-1 text-left text-[11px] text-surface-warning-foreground",
+            DISCLOSURE_FOCUS,
+          )}
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={setOpen}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              setOpen();
+            }
+          }}
+        >
+          <ChevronRight
+            aria-hidden
+            className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")}
+          />
+          <span className="min-w-0 flex-1 truncate">{summary}</span>
+        </button>
+        <div id={bodyId} hidden={!open}>
+          {open ? <MarkerBody block={block} /> : null}
+        </div>
+      </div>
     );
   }
 
@@ -177,7 +230,10 @@ export const InlineMarker = memo(function InlineMarker({
     <div data-testid="conversation-marker" data-variant={block.variant}>
       <button
         type="button"
-        className="flex h-6 items-center gap-1.5 rounded text-[11px] text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        className={cn(
+          "flex h-6 items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground",
+          DISCLOSURE_FOCUS,
+        )}
         aria-expanded={open}
         aria-controls={bodyId}
         onClick={setOpen}
@@ -198,15 +254,55 @@ export const InlineMarker = memo(function InlineMarker({
         <span className="min-w-0 truncate">{label}</span>
       </button>
       <div id={bodyId} hidden={!open}>
-        {open ? (
-          <pre className="mt-1 max-w-[72ch] overflow-x-auto border-l pl-3 text-[11px] leading-5 whitespace-pre-wrap text-muted-foreground">
-            {block.detail}
-          </pre>
-        ) : null}
+        {open ? <MarkerBody block={block} /> : null}
       </div>
     </div>
   );
 });
+
+/**
+ * What is behind a marker's chevron.
+ *
+ * Two shapes, chosen by whether the payload has a NAME. A run of plumbing
+ * events does — `session_meta`, `token_usage` — and each one's summary line
+ * belongs beside the type it came from, with the seq that cites it; that is
+ * the row `System (2)` should always have expanded to, instead of the two
+ * bare words it showed. Everything else (an orphaned tool result, a hook's
+ * stderr) is one block of output with nothing to label, so it keeps the
+ * `<pre>`.
+ */
+function MarkerBody({ block }: { block: ConversationMarkerBlock }) {
+  const entries: ConversationMarkerEntry[] = block.entries ?? [
+    { id: block.id, seq: block.seq, label: block.detailLabel, detail: block.detail },
+  ];
+  const labelled = entries.filter((entry) => entry.label !== null);
+
+  if (labelled.length === 0) {
+    if (!block.detail) return null;
+    return (
+      <pre className="mt-1 max-w-[72ch] overflow-x-auto border-l pl-3 text-[11px] leading-5 whitespace-pre-wrap text-muted-foreground">
+        {block.detail}
+      </pre>
+    );
+  }
+
+  return (
+    <dl
+      className="mt-1 grid max-w-[72ch] grid-cols-[max-content_1fr_max-content] items-baseline gap-x-3 gap-y-1 border-l pl-3 text-[11px] leading-5"
+      data-testid="conversation-marker-entries"
+    >
+      {entries.map((entry) => (
+        <div key={entry.id} className="contents">
+          <dt className="font-mono text-muted-foreground">{entry.label ?? "payload"}</dt>
+          <dd className="min-w-0 break-words text-foreground">
+            {entry.detail ?? <span className="text-muted-foreground">no payload recorded</span>}
+          </dd>
+          <span className="font-mono text-[10px] text-muted-foreground/70">#{entry.seq}</span>
+        </div>
+      ))}
+    </dl>
+  );
+}
 
 /**
  * A rewound run, collapsed. Dashed and explicitly labelled so nobody reads
@@ -241,7 +337,10 @@ export function RewindGroup({
     >
       <button
         type="button"
-        className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-xs text-muted-foreground hover:text-foreground"
+        className={cn(
+          "flex w-full items-center gap-2 px-2 py-1.5 text-left text-xs text-muted-foreground hover:text-foreground",
+          DISCLOSURE_FOCUS,
+        )}
         aria-expanded={expanded}
         aria-controls={bodyId}
         aria-label={`${label}. ${FORK_EXPLANATION}`}

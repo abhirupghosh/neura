@@ -716,3 +716,21 @@ body {
     filter: blur(0);
   }
 }
+
+@layer components {
+  /*
+   * The transcript's markdown renderer ships controls we do not author.
+   *
+   * Streamdown puts a copy button on every code fence and styles it itself;
+   * it carries no `focus-visible` rule, so a keyboard reader tabbing a
+   * transcript lost the caret every time they passed a fence. The transcript
+   * supplies the ring instead — scoped to `.conversation-markdown` (the hook
+   * `ConversationMarkdown` adds) rather than sprayed at every `button`, and
+   * spelled with the same `--ring` token every disclosure in the view uses.
+   */
+  .conversation-markdown button:focus-visible {
+    outline: none;
+    border-radius: 0.25rem;
+    box-shadow: 0 0 0 2px var(--ring);
+  }
+}

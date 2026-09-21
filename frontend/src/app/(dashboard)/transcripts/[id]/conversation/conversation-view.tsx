@@ -56,7 +56,7 @@ import {
 } from "./model";
 import { PromptCard } from "./prompt-card";
 import { SessionHeader } from "./session-header";
-import { SubagentCard, ToolCard } from "./tool-card";
+import { SubagentCard, ToolCard, type SubagentChildSummary } from "./tool-card";
 import { isSessionLive } from "../page";
 import { useSessionEvents } from "./use-session-events";
 
@@ -104,11 +104,17 @@ const subscribeNever = () => () => {};
  * transcript and says nothing about being a guess; a missing link costs them
  * one click through the child chips in the header.
  */
+export interface SubagentLink {
+  href: string;
+  /** What the child session's own timestamps say about it. */
+  child: SubagentChildSummary;
+}
+
 function subagentHrefByBlockId(
   model: ConversationModel,
   children: { session: TelemetrySession }[],
-): Map<string, string> {
-  const hrefs = new Map<string, string>();
+): Map<string, SubagentLink> {
+  const hrefs = new Map<string, SubagentLink>();
   if (children.length === 0) return hrefs;
 
   const spawns: ConversationSubagentBlock[] = [];
@@ -140,11 +146,30 @@ function subagentHrefByBlockId(
       if (delta > SUBAGENT_LINK_WINDOW_MS) break;
       if (claimed.has(index)) continue;
       claimed.add(index);
-      hrefs.set(spawn.id, sessionHref(candidates[index].session));
+      const session = candidates[index].session;
+      const ms =
+        Date.parse(session.last_event_at ?? "") - Date.parse(session.started_at ?? "");
+      hrefs.set(spawn.id, {
+        href: sessionHref(session),
+        child: {
+          // A child whose last event IS its first has not reported finishing
+          // anything; anything else is a run that produced work and stopped.
+          status: Number.isFinite(ms) && ms > 0 ? "done" : "running",
+          duration: Number.isFinite(ms) && ms > 0 ? formatChildDuration(ms) : null,
+        },
+      });
       break;
     }
   }
   return hrefs;
+}
+
+/** `2m 5s`, `45s` — a spawn's length, at the precision a scan needs. */
+function formatChildDuration(ms: number): string {
+  if (ms < 60_000) return `${Math.max(1, Math.round(ms / 1000))}s`;
+  const minutes = Math.floor(ms / 60_000);
+  const seconds = Math.round((ms % 60_000) / 1000);
+  return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
 }
 
 export function ConversationView({
@@ -439,7 +464,7 @@ export function ConversationView({
         ) : (
           <BlockView
             block={row.block}
-            childHref={subagentHrefs.get(row.block.id) ?? null}
+            childLink={subagentHrefs.get(row.block.id) ?? null}
             expandedMarkers={expandedMarkers}
             onToggleMarker={toggleMarker}
           />
@@ -529,9 +554,15 @@ export function ConversationView({
           onClick={() => setShowPlumbing((value) => !value)}
           data-testid="transcripts-show-plumbing"
         >
-          {showPlumbing
-            ? "Hide plumbing"
-            : `Show plumbing${model.counts.plumbing ? ` (${model.counts.plumbing})` : ""}`}
+          {/*
+            The count stays in BOTH states. Dropped on the way in, the label
+            stopped saying how much the toggle is about — a reader who has
+            shown the plumbing can no longer tell whether they are looking at
+            seven hidden rows or seventy.
+          */}
+          {`${showPlumbing ? "Hide" : "Show"} plumbing${
+            model.counts.plumbing ? ` (${model.counts.plumbing})` : ""
+          }`}
         </Button>
         <SearchField
           ref={searchRef}
@@ -697,12 +728,12 @@ function RewindRow({
 function BlockView({
   block,
   /** Resolved by `subagentHrefByBlockId`; null whenever the match was not safe. */
-  childHref = null,
+  childLink = null,
   expandedMarkers,
   onToggleMarker,
 }: {
   block: ConversationBlock;
-  childHref?: string | null;
+  childLink?: SubagentLink | null;
   /** Marker disclosure state, held by the view — see `expandedMarkers` there. */
   expandedMarkers: Record<string, boolean>;
   onToggleMarker: (id: string) => void;
@@ -710,7 +741,15 @@ function BlockView({
   if (block.kind === "text") return <TextBlockView block={block} />;
   if (block.kind === "thinking") return <ThinkingBlockView block={block} />;
   if (block.kind === "tool") return <ToolCard block={block} />;
-  if (block.kind === "subagent") return <SubagentCard block={block} childHref={childHref} />;
+  if (block.kind === "subagent") {
+    return (
+      <SubagentCard
+        block={block}
+        childHref={childLink?.href ?? null}
+        child={childLink?.child ?? null}
+      />
+    );
+  }
   if (block.kind === "marker") {
     return (
       <InlineMarker

@@ -371,3 +371,186 @@ test("every tool card open, plumbing shown", async ({ page }) => {
   await page.waitForTimeout(400);
   await page.screenshot({ path: `${SHOT_DIR}/expanded-tools-1280.png`, fullPage: false });
 });
+
+/*
+ * ---------------------------------------------------------------------------
+ * Round-2 critique acceptance.
+ *
+ * Everything below needs a REAL CASCADE, which is exactly why the round-1
+ * heading fix shipped green and rendered at 24px: `prose-h2:` compiles to a
+ * zero-specificity `:where()` rule, Streamdown emits its own `text-2xl` on
+ * the element, and no unit test in jsdom can see which of the two won. These
+ * assertions read `getComputedStyle`.
+ * ---------------------------------------------------------------------------
+ */
+
+/** Wheel the column until a locator has at least one match, then return it. */
+async function reveal(page: Page, target: Locator): Promise<Locator> {
+  await scrollListUntilFound(page, page.getByTestId("transcripts-conversation-list"), target);
+  return target;
+}
+
+test("markdown headings stay under the page title", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openPreview(page);
+
+  const heading = await reveal(
+    page,
+    page.locator("[data-testid=conversation-text-block] h2").first(),
+  );
+  const sizes = await heading.evaluate((node) => {
+    const h2 = getComputedStyle(node).fontSize;
+    const h3 = node.parentElement?.querySelector("h3");
+    return { h2, h3: h3 ? getComputedStyle(h3).fontSize : null };
+  });
+  // A transcript has no headline. 15px for an h2, under the 14px-ish page
+  // identity rather than three times it.
+  expect(sizes.h2).toBe("15px");
+});
+
+test("an edit card opens onto its diff", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openPreview(page);
+
+  const edit = await reveal(
+    page,
+    page.getByTestId("conversation-tool-card").filter({ hasText: "+12 −3" }).first(),
+  );
+  await edit.locator("button").first().click();
+
+  const pane = page.getByTestId("conversation-diff-pane");
+  await expect(pane).toBeVisible();
+  expect(await pane.locator(".diff-add").count()).toBeGreaterThan(0);
+  expect(await pane.locator(".diff-del").count()).toBeGreaterThan(0);
+});
+
+test("neutral status chips stay secondary in dark mode", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openPreview(page, "?theme=dark");
+
+  const chip = await reveal(page, page.locator("[data-status-kind=lines]").first());
+  const relative = await chip.evaluate((node) => {
+    /*
+     * Measured by PAINTING each colour into a 1×1 canvas and reading the
+     * pixel back, rather than by regexing the computed string. This theme
+     * resolves to `oklab(…)` / `lab(…)`, whose three numbers are not r,g,b —
+     * reading them as if they were is how a chip at 7:1 measured 1.2.
+     */
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    const rgb = (value: string): [number, number, number] => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = value;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      return [r, g, b];
+    };
+    const luminance = (value: string) =>
+      rgb(value)
+        .map((channel) => channel / 255)
+        .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+        .reduce((sum, c, index) => sum + c * [0.2126, 0.7152, 0.0722][index], 0);
+
+    // The chip is transparent, so its background is whatever is painted
+    // behind it — walk up until something actually paints.
+    let surface: HTMLElement | null = node as HTMLElement;
+    let background = "";
+    while (surface) {
+      const value = getComputedStyle(surface).backgroundColor;
+      if (!/rgba\(0, 0, 0, 0\)|transparent/.test(value)) {
+        background = value;
+        break;
+      }
+      surface = surface.parentElement;
+    }
+    const fg = luminance(getComputedStyle(node).color);
+    const bg = luminance(background || "#000000");
+    const [hi, lo] = fg > bg ? [fg, bg] : [bg, fg];
+    return (hi + 0.05) / (lo + 0.05);
+  });
+
+  // Readable (AA at small text), but nowhere near the ~17:1 near-white chip
+  // that used to out-rank the title beside it.
+  expect(relative).toBeGreaterThanOrEqual(4.5);
+  expect(relative).toBeLessThanOrEqual(12);
+});
+
+test("the phone header is opaque and the titles keep their tails", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openPreview(page);
+
+  // A two-row see-through header over scrolling prose reads as a bug, not as
+  // depth: the prompt text stayed legible THROUGH the repo name.
+  const alpha = await page
+    .getByTestId("conversation-session-header")
+    .evaluate((node) => {
+      const background = getComputedStyle(node).backgroundColor;
+      const parts = background.match(/[\d.]+/g)!.map(Number);
+      return parts.length < 4 ? 1 : parts[3];
+    });
+  expect(alpha).toBe(1);
+
+  const edit = await reveal(
+    page,
+    page.getByTestId("conversation-tool-card").filter({ hasText: "+12 −3" }).first(),
+  );
+  const title = edit.getByTestId("conversation-tool-title");
+  const tail = title.locator("span").nth(1);
+  // The basename and the churn are the two things the title exists to show,
+  // and tail-truncation ate both: `Edit src/neura/server/webhooks_github.…`.
+  await expect(tail).toHaveText(/webhooks_github\.py \+12 −3/);
+  const clipped = await tail.evaluate((node) => node.scrollWidth - node.clientWidth);
+  expect(clipped).toBeLessThanOrEqual(1);
+});
+
+test("every disclosure in the stream can be seen to have focus", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openPreview(page, "?plumbing=1");
+
+  // Walked rather than sampled: the six without a ring were exactly the ones
+  // nobody had walked — `Thinking`, `Show less`, the rewind group.
+  const list = page.getByTestId("transcripts-conversation-list");
+  const unringed = new Set<string>();
+  for (let step = 0; step < 40; step += 1) {
+    for (const name of await list.evaluate((node) =>
+      Array.from(node.querySelectorAll("button"))
+        // Streamdown renders (and styles) its own copy control inside a code
+        // fence; its ring comes from the scoped rule in `globals.css`, not
+        // from a utility we can put on its className.
+        .filter((button) => !button.closest(".conversation-markdown"))
+        .filter((button) => !/focus-visible:ring/.test(button.className))
+        .map((button) => button.textContent?.trim().slice(0, 40) || "(unnamed)"),
+    )) {
+      unringed.add(name);
+    }
+    const atEnd = await list.evaluate(
+      (node) => node.scrollTop + node.clientHeight >= node.scrollHeight - 2,
+    );
+    if (atEnd) break;
+    await list.evaluate((node) => node.scrollBy(0, 400));
+    await page.waitForTimeout(60);
+  }
+  expect(Array.from(unringed)).toEqual([]);
+});
+
+test("every row's meta line carries a seq and a clock", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openPreview(page);
+
+  const metas = await page
+    .getByTestId("transcripts-conversation-list")
+    .evaluate((node) =>
+      Array.from(node.querySelectorAll("[data-testid=conversation-row-meta]")).map(
+        (span) => span.textContent?.trim() ?? "",
+      ),
+    );
+  expect(metas.length).toBeGreaterThan(0);
+  for (const meta of metas) {
+    expect(meta).toMatch(/^#\d+ · \d{2}:\d{2}:\d{2}/);
+  }
+});
+
+test("the plumbing toggle keeps its count in both states", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openPreview(page, "?plumbing=1");
+  await expect(page.getByTestId("transcripts-show-plumbing")).toHaveText(/plumbing \(\d+\)/);
+});

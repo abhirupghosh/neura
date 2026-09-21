@@ -206,7 +206,20 @@ export type TelemetrySpeaker =
 export type TelemetrySummaryBlock =
   | { type: "text"; text: string }
   | { type: "thinking"; text?: string; redacted?: true }
-  | { type: "tool_use"; id?: string; name: string; input_summary?: string }
+  | {
+      type: "tool_use";
+      id?: string;
+      name: string;
+      input_summary?: string;
+      /**
+       * A replace-style hunk for an edit: every old line `-`-prefixed, every
+       * new line `+`-prefixed, capped server-side at 40 lines. Rides NEXT TO
+       * `input_summary` rather than inside it — that string has a strict
+       * `key=value` grammar the reader parses by splitting on known keys, so
+       * a multi-line value there would break every card in the session.
+       */
+      diff_preview?: string;
+    }
   | { type: "tool_result"; tool_use_id?: string; is_error?: true; text?: string }
   | { type: "truncated"; dropped: number };
 

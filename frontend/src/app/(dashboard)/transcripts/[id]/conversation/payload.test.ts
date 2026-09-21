@@ -73,6 +73,7 @@ describe("extractBlocks — path 1 (structured summary blocks)", () => {
         name: "Bash",
         inputSummary: "ls",
         input: undefined,
+        diffPreview: null,
       },
       { kind: "tool_result", toolUseId: "toolu_1", text: "out", isError: true },
       { kind: "truncated", dropped: 17 },
@@ -119,6 +120,7 @@ describe("extractBlocks — path 2 (legacy flattened summary)", () => {
         name: "Bash",
         inputSummary: "git status",
         input: undefined,
+        diffPreview: null,
       },
     ]);
   });
@@ -154,6 +156,7 @@ describe("extractBlocks — path 3 (raw payloads, per provider)", () => {
         name: "Read",
         inputSummary: "/a.py",
         input: { file_path: "/a.py" },
+        diffPreview: null,
       },
     ]);
   });
@@ -202,6 +205,7 @@ describe("extractBlocks — path 3 (raw payloads, per provider)", () => {
         name: "exec_command",
         inputSummary: "git status --short",
         input: { command: "git status --short", workdir: "/work" },
+        diffPreview: null,
       },
     ]);
 
@@ -268,6 +272,7 @@ describe("extractBlocks — path 3 (raw payloads, per provider)", () => {
         name: "read_file",
         inputSummary: "/work/src/app.py",
         input: { target_file: "/work/src/app.py" },
+        diffPreview: null,
       },
     ]);
   });

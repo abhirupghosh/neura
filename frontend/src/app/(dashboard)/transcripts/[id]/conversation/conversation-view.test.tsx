@@ -558,7 +558,7 @@ describe("ConversationView", () => {
     expect(testIds("conversation-marker").at(-1)?.textContent).toMatch(/System \(2\)/);
     expect(
       container.querySelector("[data-testid='transcripts-show-plumbing']")?.textContent,
-    ).toBe("Hide plumbing");
+    ).toBe("Hide plumbing (2)");
     // Flattening is cheap, folding is not: the toggle must not re-run it.
     expect(buildSpy.mock.calls.length).toBe(buildsBefore);
   });
