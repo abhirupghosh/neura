@@ -173,10 +173,33 @@ _TABLES = (
 _SCHEMA_INSTALLED = False
 
 
-async def _register_codecs(conn: asyncpg.Connection) -> None:
-    """Match the production pool's JSON codec registration."""
-    await conn.set_type_codec("jsonb", encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
-    await conn.set_type_codec("json", encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
+async def _init_connection(conn: asyncpg.Connection) -> None:
+    """Match the telemetry pool's connection setup — i.e. do nothing.
+
+    This used to register ``json.dumps``/``json.loads`` codecs for
+    ``json``/``jsonb`` under the banner of "match the production pool".
+    It did the opposite. :class:`neura.db.connection.DatabasePool` —
+    which is what :mod:`neura.db.telemetry_pool` builds — passes no
+    ``init`` to ``asyncpg.create_pool`` and registers no type codecs;
+    only the ``agent_orchestrator`` / ``agent_workbench`` pools do.
+
+    The mismatch silently corrupted every insert in this module.
+    ``_payload_for_jsonb`` already returns a JSON **string** (asyncpg's
+    default ``jsonb`` encoder wants ``str``), so a ``json.dumps``
+    encoder on top of it double-encoded: ``{"uuid": "u0"}`` landed as
+    the jsonb *scalar string* ``"{\\"uuid\\": \\"u0\\"}"`` instead of a
+    jsonb object. ``jsonb_typeof`` said ``string``, and every
+    ``payload->>'key'`` in the repository's SQL returned NULL.
+
+    Round-tripping tests never noticed — the decoder unwrapped the
+    outer layer and ``_decode_event_row`` parsed the inner string back
+    into a dict — but anything asserting on SQL-side JSON extraction
+    (branch lineage, tool-class filters) failed against a real DB while
+    passing against fakes. Production was never affected: the real pool
+    has no codec, so the bound string is parsed by Postgres into a
+    genuine jsonb object.
+    """
+    return None
 
 
 class _DatabasePoolAdapter:
@@ -208,7 +231,7 @@ async def pool() -> AsyncIterator[asyncpg.Pool]:
     """A pooled connection to the test database, freshly truncated."""
     global _SCHEMA_INSTALLED
     assert _DSN is not None
-    pg_pool = await asyncpg.create_pool(dsn=_DSN, min_size=1, max_size=4, init=_register_codecs)
+    pg_pool = await asyncpg.create_pool(dsn=_DSN, min_size=1, max_size=4, init=_init_connection)
     try:
         if not _SCHEMA_INSTALLED:
             async with pg_pool.acquire() as conn:
