@@ -5,9 +5,14 @@
  * replaced the repo grid with a facet rail, so every case here is the
  * like-for-like successor of the card case it came from — same claim, new
  * markup:
- *   - matched   → canonical `owner/repo` label + GitHub link (target/rel set)
+ *   - matched   → canonical identity on the row: bare label, full `owner/repo`
+ *                 in `title` and the accessible name. The card's GitHub link
+ *                 did *not* survive the move — a navigation action inside a
+ *                 filter control fires a different verb than every other row
+ *                 and eats the label's width, so repo → GitHub now lives only
+ *                 in the repo page header.
  *   - unmatched → bare derived key under "Not linked", with the new tooltip
- *   - ambiguous → "ambiguous" marker, no GitHub link, owner hidden
+ *   - ambiguous → "ambiguous" marker, owner hidden
  *   - __none__  → rendered as "Unattributed" inside the same group
  * plus the session count, which the card carried and the facet still does.
  *
@@ -162,9 +167,10 @@ function repoRow(repoKey: string): HTMLElement | null {
 }
 
 /**
- * The repo facet's "open on GitHub" affordance. Scoped to the rail: the empty
- * session list also links to github.com (the install doc), and that link is
- * not what any of these cases is about.
+ * Any GitHub link inside the rail. The card had one per repo; the facet has
+ * none, so every case asserts this is null. Scoped to the rail because the
+ * empty session list also links to github.com (the install doc), and that
+ * link is not what any of these cases is about.
  */
 function githubLink(): HTMLAnchorElement | null {
   return container.querySelector(
@@ -186,7 +192,7 @@ function markerFor(repoKey: string): HTMLElement | null {
 // ---------- Tests ----------
 
 describe("repo facet — matched", () => {
-  it("renders the canonical owner/repo and a GitHub link", async () => {
+  it("renders the canonical identity and no navigation affordance", async () => {
     await renderWithRepos([
       makeRepo({
         repo_key: "neura",
@@ -213,13 +219,10 @@ describe("repo facet — matched", () => {
       row?.querySelector("[data-testid='session-facet-repo-owner']"),
     ).toBeNull();
 
-    const link = githubLink();
-    expect(link).not.toBeNull();
-    expect(link?.getAttribute("href")).toBe(
-      "https://github.com/abhirupghosh/neura",
-    );
-    expect(link?.getAttribute("target")).toBe("_blank");
-    expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
+    // The card's per-repo GitHub link did not come along: the row is a filter,
+    // and a second, differently-verbed target inside it cost ~20px of the
+    // label's width for an action the repo page header already offers.
+    expect(githubLink()).toBeNull();
 
     // A linked repo is never filed under "Not linked".
     expect(notLinkedGroup()).toBeNull();
@@ -274,7 +277,14 @@ describe("repo facet — unmatched", () => {
     expect(group).not.toBeNull();
     // Collapsed by default — unresolvable keys are the long tail, not the lede.
     expect(group?.open).toBeFalsy();
-    expect(group?.querySelector("summary")?.textContent).toBe("Not linked (1)");
+    // The summary is shaped like the facet rows above it: label on the left,
+    // count in its own fixed column — not a parenthesised caption.
+    const summary = group?.querySelector("summary");
+    expect(summary?.textContent).toContain("Not linked");
+    expect(
+      summary?.querySelector("[data-testid='session-facet-not-linked-count']")
+        ?.textContent,
+    ).toBe("1");
 
     // The row label is the raw derived key, untouched.
     expect(repoRow("acme/internal-tool")?.textContent).toContain(

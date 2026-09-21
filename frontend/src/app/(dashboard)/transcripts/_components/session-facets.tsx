@@ -16,7 +16,7 @@
  */
 
 import { useState } from "react";
-import { ExternalLink, FolderGit2, Lock, SlidersHorizontal } from "lucide-react";
+import { ChevronRight, FolderGit2, Lock, SlidersHorizontal } from "lucide-react";
 
 import {
   UNATTRIBUTED_REPO_KEY,
@@ -145,8 +145,8 @@ export function repoFacetCountTitle(repo: TelemetryRepo): string | undefined {
 /**
  * Bare repo name for the rail, plus the owner only when it disambiguates.
  *
- * The rail is 240px wide and also spends width on a folder icon, a count
- * column and a link button. Rendering the full `owner/repo` there truncated
+ * The rail is 240px wide and also spends width on a folder icon and a count
+ * column. Rendering the full `owner/repo` there truncated
  * every repo in one org to the same prefix — "abhirupghosh/sai…",
  * "abhirupghosh/sain…", "abhirupghosh/age…" — so the control that replaced the
  * repo grid could not be used to pick a repo. The owner is near-constant
@@ -346,40 +346,56 @@ export function SessionFacets({
           {linked.map((repo) => {
             const { label, owner } = repoFacetLabel(repo, linked);
             return (
-              <div key={repo.repo_key} className="flex items-center gap-1">
-                <FacetRow
-                  className="min-w-0 flex-1"
-                  icon={<FolderGit2 aria-hidden className="size-3.5 shrink-0" />}
-                  label={label}
-                  // The truncated label can never be the only copy of the
-                  // full identity — hover and the a11y name both carry it.
-                  labelTitle={repo.repo_full_name ?? repo.repo_key}
-                  owner={owner}
-                  count={repoFacetCount(repo)}
-                  countTitle={repoFacetCountTitle(repo)}
-                  selected={value.repoKey === repo.repo_key}
-                  disabled={disabled}
-                  onSelect={() => patch({ repoKey: repo.repo_key })}
-                  testId="session-facet-repo"
-                  repoKey={repo.repo_key}
-                />
-                <a
-                  href={`https://github.com/${repo.repo_full_name}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={`Open ${repo.repo_full_name} on GitHub`}
-                  className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                >
-                  <ExternalLink aria-hidden className="size-3.5" />
-                </a>
-              </div>
+              // No GitHub link here on purpose: a navigation action sitting
+              // inside a filter control steals ~20px from the label it is
+              // meant to annotate, and it fires a different verb than every
+              // other row in the rail. Repo → GitHub lives in the repo page
+              // header (`transcripts/repo/[repo_key]`), one click away.
+              <FacetRow
+                key={repo.repo_key}
+                icon={<FolderGit2 aria-hidden className="size-3.5 shrink-0" />}
+                label={label}
+                // The truncated label can never be the only copy of the
+                // full identity — hover and the a11y name both carry it.
+                labelTitle={repo.repo_full_name ?? repo.repo_key}
+                owner={owner}
+                count={repoFacetCount(repo)}
+                countTitle={repoFacetCountTitle(repo)}
+                selected={value.repoKey === repo.repo_key}
+                disabled={disabled}
+                onSelect={() => patch({ repoKey: repo.repo_key })}
+                testId="session-facet-repo"
+                repoKey={repo.repo_key}
+              />
             );
           })}
 
           {notLinked.length > 0 && (
-            <details className="pt-1" data-testid="session-facet-not-linked">
-              <summary className="cursor-pointer list-none text-xs text-muted-foreground hover:text-foreground">
-                Not linked ({notLinked.length})
+            // Shaped like a facet row, not like a caption: it *is* one more
+            // way to narrow the list, and styling it as fine print told the
+            // reader the opposite. `group` sits on the <details> so
+            // `group-open:` can rotate the chevron; `list-none` plus the
+            // explicit ::-webkit-details-marker reset kills the default
+            // disclosure triangle, since we draw our own.
+            <details
+              className="group pt-1"
+              data-testid="session-facet-not-linked"
+            >
+              <summary className="flex min-h-[32px] w-full cursor-pointer list-none items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground [&::-webkit-details-marker]:hidden">
+                <ChevronRight
+                  aria-hidden
+                  className="size-3.5 shrink-0 transition-transform group-open:rotate-90"
+                />
+                <span className="min-w-0 flex-1 truncate">Not linked</span>
+                <span
+                  // Same fixed column as the linked rows above, so the two
+                  // groups' counts line up down the rail.
+                  className="w-9 shrink-0 text-right text-xs"
+                  style={{ fontVariantNumeric: "tabular-nums" }}
+                  data-testid="session-facet-not-linked-count"
+                >
+                  {notLinked.length}
+                </span>
               </summary>
               <div className="space-y-0.5 pt-1">
                 {notLinked.map((repo) => (
@@ -517,7 +533,6 @@ function FacetRow({
   onSelect,
   testId,
   repoKey,
-  className,
 }: {
   label: string;
   /** Full identity behind a truncated label — hover *and* accessible name. */
@@ -533,7 +548,6 @@ function FacetRow({
   onSelect: () => void;
   testId: string;
   repoKey?: string;
-  className?: string;
 }) {
   return (
     <button
@@ -550,10 +564,17 @@ function FacetRow({
       className={cn(
         "flex min-h-[32px] w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-sm transition-colors",
         "disabled:pointer-events-none disabled:opacity-50",
+        // Three distinct fills, strongest first: selected (`accent`) >
+        // hovered-unselected (`accent/60`) > resting (none). Full-strength
+        // `hover:bg-accent` on the unselected branch was byte-identical to the
+        // selected branch, which left `font-medium` at 14px as the only cue
+        // separating the active filter from whatever the pointer was over —
+        // and the selected row, carrying no hover style at all, went inert
+        // under the pointer. `accent/60` still beats the old `accent/50`
+        // resting-vs-hover contrast the rail was fixed for.
         selected
-          ? "bg-accent font-medium text-accent-foreground"
-          : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-        className,
+          ? "bg-accent font-medium text-accent-foreground hover:bg-accent/80"
+          : "text-muted-foreground hover:bg-accent/60 hover:text-accent-foreground",
       )}
     >
       {icon}
