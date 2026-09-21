@@ -104,6 +104,31 @@ def _raise_if_inactive_user(user: object) -> None:
         raise HTTPException(status_code=403, detail="Account is inactive")
 
 
+def _warn_on_role_header_mismatch(request: Request, user: object | None) -> None:
+    """Log when ``X-User-Role`` claims admin but the stored role disagrees.
+
+    The header is never authority (see :func:`_populate_user_from_proxy`), but
+    a request that *claims* admin while the ``users`` row says otherwise is
+    either a stale Better Auth session or someone probing the gate with the
+    shared token. Either is worth a warning; neither changes the outcome.
+
+    ``user`` is ``None`` on the no-DB fallback path, where the effective role
+    is always ``viewer``.
+    """
+    header_role = request.headers.get("x-user-role")
+    if header_role != "admin":
+        return
+    stored_role = _user_value(user, "role") if user is not None else "viewer"
+    if stored_role == "admin":
+        return
+    raw_user_id = request.headers.get("x-user-id") or ""
+    logger.warning(
+        "api.role_header_claimed_admin_but_stored_role_differs",
+        user_id=raw_user_id[:8],
+        stored_role=stored_role,
+    )
+
+
 async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
     """Set request.state.user from a proxy-forwarded Better Auth user ID.
 
@@ -115,11 +140,22 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
     db_pool = _get_db_pool(request)
     email = request.headers.get("x-user-email", "")
     name = request.headers.get("x-user-name", "") or email or "Unknown User"
-    role = request.headers.get("x-user-role", "viewer")
     is_active = _proxy_user_is_active(request)
 
     def apply_proxy_user_fields(user):
-        user.role = role
+        """Apply the proxy headers that are *allowed* to affect this request.
+
+        Only ``X-User-Id`` is HMAC-signed (key: ``API_AUTH_TOKEN``). Every
+        other proxy header is attacker-controlled for anyone holding that
+        shared token, so the only one honoured here is the one that can
+        *reduce* privilege: ``X-User-Is-Active: false`` deactivates.
+
+        ``user.role`` is deliberately left alone — it is whatever the
+        ``users`` row says. Signing ``X-User-Role`` would not help: the
+        signing key *is* the shared token, so a caller who can sign a user
+        id can sign any role. Authority for role is the stored column.
+        """
+        _warn_on_role_header_mismatch(request, user)
         if not is_active:
             user.is_active = False
         return user
@@ -213,11 +249,16 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
 
     # Better Auth user — proxy forwards identity headers alongside X-User-Id.
     # Build a minimal user dict so downstream code (e.g. _get_user_id) works.
+    #
+    # ``role`` is hard-coded to ``viewer``: with no db_pool there is no stored
+    # row to read authority from, and the only other candidate is the unsigned
+    # ``X-User-Role`` header. Fail closed rather than let a header decide.
+    _warn_on_role_header_mismatch(request, None)
     request.state.user = {
         "id": user_id,
         "email": email,
         "name": name,
-        "role": role,
+        "role": "viewer",
         "is_active": is_active,
     }
 

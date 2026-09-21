@@ -203,7 +203,14 @@ class TestPopulateUserFromProxy:
         repo.create.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_proxy_role_overrides_existing_user_by_id(self) -> None:
+    async def test_proxy_role_header_cannot_escalate_stored_viewer_by_id(self) -> None:
+        """``X-User-Role: admin`` must not make a stored viewer an admin.
+
+        The header is unsigned. Anyone holding ``API_AUTH_TOKEN`` can send it
+        alongside a validly signed ``X-User-Id``, so if it landed on
+        ``request.state.user.role`` every ``_require_admin`` gate in the app
+        would read the spoof back as authority.
+        """
         request = self._request(
             {
                 "x-user-email": "abhirup.ghosh@abhirupghosh.com",
@@ -220,12 +227,39 @@ class TestPopulateUserFromProxy:
             await _populate_user_from_proxy(request, "legacy-id")
 
         assert request.state.user is user
-        assert request.state.user.role == "admin"
+        assert request.state.user.role == "viewer"
         repo.get_by_email_any_status.assert_not_awaited()
         repo.create.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_proxy_role_header_cannot_demote_stored_admin_by_id(self) -> None:
+        """The header is not authority in *either* direction.
+
+        A stored admin sending ``X-User-Role: viewer`` keeps admin. This is
+        intended: the ``users`` row is the single source of truth, and letting
+        the header demote would leave the gate's answer depending on an
+        untrusted input even where it happens to fail closed.
+        """
+        request = self._request(
+            {
+                "x-user-email": "abhirup.ghosh@abhirupghosh.com",
+                "x-user-name": "Abhirup Ghosh",
+                "x-user-role": "viewer",
+            }
+        )
+        user = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
+        user.role = "admin"
+        repo = AsyncMock()
+        repo.get_by_id.return_value = user
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "legacy-id")
+
+        assert request.state.user.role == "admin"
+
+    @pytest.mark.asyncio
     async def test_proxy_inactive_flag_overrides_existing_user_by_id(self) -> None:
+        """``X-User-Is-Active: false`` still deactivates — it only *reduces*."""
         request = self._request(
             {
                 "x-user-email": "abhirup.ghosh@abhirupghosh.com",
@@ -243,7 +277,7 @@ class TestPopulateUserFromProxy:
             await _populate_user_from_proxy(request, "legacy-id")
 
         assert request.state.user is user
-        assert request.state.user.role == "admin"
+        assert request.state.user.role == "viewer"
         assert request.state.user.is_active is False
         repo.reactivate.assert_not_awaited()
 
@@ -270,7 +304,8 @@ class TestPopulateUserFromProxy:
         repo.create.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_proxy_role_overrides_existing_user_by_email(self) -> None:
+    async def test_proxy_role_header_cannot_escalate_stored_viewer_by_email(self) -> None:
+        """Same rule on the email-match path as on the id-match path."""
         request = self._request(
             {
                 "x-user-email": "abhirup.ghosh@abhirupghosh.com",
@@ -290,7 +325,7 @@ class TestPopulateUserFromProxy:
             await _populate_user_from_proxy(request, "better-auth-user-id")
 
         assert request.state.user is legacy_user
-        assert request.state.user.role == "admin"
+        assert request.state.user.role == "viewer"
         repo.create.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -369,7 +404,7 @@ class TestPopulateUserFromProxy:
             await _populate_user_from_proxy(request, "better-auth-user-id")
 
         assert request.state.user == inactive_user
-        assert request.state.user.role == "admin"
+        assert request.state.user.role == "viewer"
         assert request.state.user.is_active is False
         repo.reactivate.assert_not_awaited()
         repo.create.assert_not_awaited()
@@ -503,6 +538,27 @@ class TestPopulateUserFromProxy:
             "role": "viewer",
             "is_active": True,
         }
+
+    @pytest.mark.asyncio
+    async def test_no_db_fallback_user_is_always_viewer(self) -> None:
+        """No stored row → no authority to read → fail closed at ``viewer``.
+
+        Without a ``db_pool`` the only role candidate is the unsigned header,
+        so the fallback dict hard-codes ``viewer`` rather than let a
+        shared-token caller hand themselves ``admin`` on a DB-less deploy.
+        """
+        request = self._request(
+            {
+                "x-user-email": "proxy@abhirupghosh.com",
+                "x-user-name": "Proxy User",
+                "x-user-role": "admin",
+            },
+            db_pool=None,
+        )
+
+        await _populate_user_from_proxy(request, "proxy-uid")
+
+        assert request.state.user["role"] == "viewer"
 
     @pytest.mark.asyncio
     async def test_sets_inactive_dict_user_from_proxy_header_without_db_pool(self) -> None:
