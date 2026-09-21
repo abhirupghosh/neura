@@ -339,8 +339,21 @@ class TelemetryAggregateRepository(BaseRepository):
     # Phase 7 health snapshot (NEURA-653)
     # ------------------------------------------------------------------
 
-    async def get_substrate_health(self) -> dict[str, Any]:
+    async def get_substrate_health(self, *, include_type_breakdown: bool = False) -> dict[str, Any]:
         """Return a single snapshot of the analytics substrate's freshness.
+
+        *include_type_breakdown* controls whether the per-provider
+        ``"<provider>:<original_type>"`` drift breakdown is computed at
+        all. It defaults to False because the route only ever *shows*
+        that field to an org admin, and the breakdown is the expensive
+        half of read 5: a ``JOIN telemetry_sessions`` plus a
+        ``GROUP BY`` that detoasts every JSONB payload in the 24h
+        window. The documented external uptime monitor holds the shared
+        ``API_AUTH_TOKEN``, is never an org admin, and must not pay for
+        a scan whose result it is never handed. The integer totals
+        (``unknown_event_count_24h`` / ``unknown_event_rate_24h``) are
+        computed either way — they are org-wide counts with no tenant
+        strings in them.
 
         Backs ``GET /api/telemetry/health``. Reads, in order, against the
         same Timescale instance the analytics endpoints already hit:
@@ -485,23 +498,27 @@ class TelemetryAggregateRepository(BaseRepository):
             )
             drift_totals = totals_rows[0] if totals_rows else {}
             # Breakdown is capped at 20 rows: this is an alerting hint,
-            # not a report, and the response must stay bounded.
-            breakdown_rows = await self._execute_timed(
-                "SELECT s.tool AS provider, "
-                "       e.payload->>'_neura_original_type' AS original_type, "
-                "       count(*)::bigint AS c "
-                "FROM telemetry_events e "
-                "JOIN telemetry_sessions s ON s.id = e.session_id "
-                "WHERE e.ingested_at >= now() - INTERVAL '24 hours' "
-                "  AND e.payload->>'_neura_original_type' IS NOT NULL "
-                "GROUP BY 1, 2 "
-                "ORDER BY c DESC "
-                "LIMIT 20",
-                timeout_ms=DRIFT_SCAN_TIMEOUT_MS,
-            )
-            drift_breakdown = {
-                f"{row['provider']}:{row['original_type']}": int(row["c"]) for row in breakdown_rows
-            }
+            # not a report, and the response must stay bounded. Skipped
+            # entirely for a caller who would not be shown it — see the
+            # ``include_type_breakdown`` note in the method docstring.
+            if include_type_breakdown:
+                breakdown_rows = await self._execute_timed(
+                    "SELECT s.tool AS provider, "
+                    "       e.payload->>'_neura_original_type' AS original_type, "
+                    "       count(*)::bigint AS c "
+                    "FROM telemetry_events e "
+                    "JOIN telemetry_sessions s ON s.id = e.session_id "
+                    "WHERE e.ingested_at >= now() - INTERVAL '24 hours' "
+                    "  AND e.payload->>'_neura_original_type' IS NOT NULL "
+                    "GROUP BY 1, 2 "
+                    "ORDER BY c DESC "
+                    "LIMIT 20",
+                    timeout_ms=DRIFT_SCAN_TIMEOUT_MS,
+                )
+                drift_breakdown = {
+                    f"{row['provider']}:{row['original_type']}": int(row["c"])
+                    for row in breakdown_rows
+                }
         except Exception as exc:
             if not _is_query_canceled(exc):
                 raise

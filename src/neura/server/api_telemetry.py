@@ -3343,13 +3343,22 @@ async def get_telemetry_health(request: Request) -> TelemetryHealthResponse:
     unset), mirroring the contract on every other ``/agg/*`` route.
     """
     repo = _agg_repo(request)
-    snapshot = await repo.get_substrate_health()
     # Server-side role check, default-deny. ``_is_org_admin`` re-reads
     # ``users.role`` from the main app DB keyed by the *signed* user id,
     # so a caller cannot promote themselves with an ``X-User-Role``
     # header; it fails closed to False on any error. Non-admins keep the
     # integer aggregates and lose only the cross-tenant string keys.
-    unknown_types = snapshot["unknown_event_types_24h"] if await _is_org_admin(request) else None
+    #
+    # Resolved BEFORE the snapshot, not after, so the gate skips the
+    # *work* and not just the field. The breakdown query detoasts every
+    # JSONB payload in the 24h window to read
+    # ``payload->>'_neura_original_type'``; the documented external
+    # uptime monitor holds the shared ``API_AUTH_TOKEN``, is never an
+    # org admin, and would otherwise pay for that scan on every poll for
+    # a value it is never shown.
+    is_org_admin = await _is_org_admin(request)
+    snapshot = await repo.get_substrate_health(include_type_breakdown=is_org_admin)
+    unknown_types = snapshot["unknown_event_types_24h"] if is_org_admin else None
     return TelemetryHealthResponse(
         events_count=snapshot["events_count"],
         fact_events_count=snapshot["fact_events_count"],

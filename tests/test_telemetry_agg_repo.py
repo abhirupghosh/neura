@@ -801,7 +801,7 @@ async def test_substrate_health_reports_vendor_drift(
     salt = uuid.uuid4().hex[:8]
     await _clear_drift_window(pool, user_ids=(user_id,))
     try:
-        before = await repo.get_substrate_health()
+        before = await repo.get_substrate_health(include_type_breakdown=True)
         assert before["unknown_scan"] == "ok"
 
         claude_sid = await _seed_session(pool, user_id=user_id, repo_name="repo-D", tool="claude")
@@ -848,7 +848,7 @@ async def test_substrate_health_reports_vendor_drift(
             payload={"_neura_original_type": f"ancient_class_{salt}"},
         )
 
-        health = await repo.get_substrate_health()
+        health = await repo.get_substrate_health(include_type_breakdown=True)
 
         assert health["unknown_scan"] == "ok"
         assert (health["unknown_event_count_24h"] - before["unknown_event_count_24h"]) == 6
@@ -887,7 +887,7 @@ async def test_drift_window_follows_ingested_at_not_occurred_at(
     salt = uuid.uuid4().hex[:8]
     await _clear_drift_window(pool, user_ids=(user_id,))
     try:
-        before = await repo.get_substrate_health()
+        before = await repo.get_substrate_health(include_type_breakdown=True)
         sid = await _seed_session(pool, user_id=user_id, repo_name="repo-W", tool="claude")
 
         # Replayed backlog: old client timestamp, ingested just now.
@@ -906,7 +906,7 @@ async def test_drift_window_follows_ingested_at_not_occurred_at(
             payload={"_neura_original_type": f"forged_{salt}"},
         )
 
-        health = await repo.get_substrate_health()
+        health = await repo.get_substrate_health(include_type_breakdown=True)
 
         assert (health["unknown_event_count_24h"] - before["unknown_event_count_24h"]) == 1
         breakdown = health["unknown_event_types_24h"]
@@ -944,7 +944,7 @@ async def test_substrate_health_drift_rate_is_none_on_an_empty_window(
 
     empty_repo._execute_timed = _empty.__get__(empty_repo)  # type: ignore[attr-defined]
 
-    health = await empty_repo.get_substrate_health()
+    health = await empty_repo.get_substrate_health(include_type_breakdown=True)
 
     assert health["unknown_scan"] == "ok"
     assert health["unknown_event_count_24h"] == 0
@@ -985,7 +985,7 @@ async def test_substrate_health_degrades_when_the_drift_scan_times_out(
     assert agg_module.DRIFT_SCAN_TIMEOUT_MS == 3_000
     slow_repo._execute_timed = _slow.__get__(slow_repo)  # type: ignore[method-assign]
 
-    health = await slow_repo.get_substrate_health()
+    health = await slow_repo.get_substrate_health(include_type_breakdown=True)
 
     assert health["unknown_scan"] == "timed_out"
     assert health["unknown_event_count_24h"] == 0
@@ -1449,3 +1449,40 @@ class TestParallelismScopeSql:
         sql, args = db.calls[0]
         assert "WHERE fe.user_id = %s" in sql
         assert args == ("u", 3)
+
+
+@_requires_dsn
+@pytest.mark.asyncio
+async def test_substrate_health_skips_the_breakdown_scan_for_non_admins(
+    pool: asyncpg.Pool,
+) -> None:
+    """The admin gate has to skip the WORK, not just the field.
+
+    ``/health`` is documented as reachable by an external uptime monitor
+    holding only the shared ``API_AUTH_TOKEN``. That caller is never an
+    org admin, so ``unknown_event_types_24h`` is always ``None`` for it —
+    but the breakdown query behind that field is the expensive half of
+    the drift scan (a ``JOIN telemetry_sessions`` + ``GROUP BY`` that
+    detoasts every JSONB payload in the 24h window). Running it on every
+    30s poll for a value the caller is never shown is pure waste, and
+    it lands on the hot ingest table.
+    """
+    probe_repo = TelemetryAggregateRepository(_DBPoolAdapter(pool))  # type: ignore[arg-type]
+    original = TelemetryAggregateRepository._execute_timed
+    seen: list[str] = []
+
+    async def _record(self, query: str, args: tuple = (), *, timeout_ms: int) -> list[dict]:
+        seen.append(query)
+        return await original(self, query, args, timeout_ms=timeout_ms)
+
+    probe_repo._execute_timed = _record.__get__(probe_repo)  # type: ignore[method-assign]
+
+    health = await probe_repo.get_substrate_health()
+
+    assert health["unknown_scan"] == "ok"
+    # The cheap totals query still runs — it carries no tenant strings.
+    assert any("total_24h" in q for q in seen)
+    # The breakdown does not.
+    assert not any("JOIN telemetry_sessions" in q for q in seen)
+    assert health["unknown_event_types_24h"] is None
+    assert isinstance(health["unknown_event_count_24h"], int)
