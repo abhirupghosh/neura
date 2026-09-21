@@ -1,0 +1,100 @@
+<!---
+doc_id: docs.runbooks.github-review-comment-backfill
+title: "Runbook — GitHub Review-Comment Backfill"
+section: runbooks
+type: runbook
+doc_kind: runbook
+status: draft
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-09-21'
+last_updated: '2026-09-21'
+last_reviewed_at: '2026-09-21'
+review_due_at: '2026-12-20'
+review_cadence: 90d
+human_summary: Runbook for backfilling the GitHub review-feedback corpus — run the PR backfill first, then the resumable comment backfill, with rate-limit budgeting, GraphQL-unavailable degradation, and migration rollback.
+machine_summary: Two-step GitHub backfill runbook — backfill_github_prs.py then backfill_github_pr_comments.py — covering migration 073 prerequisites, resume semantics via github_prs.comments_synced_at, 3 REST + 1 GraphQL calls per PR rate-limit arithmetic, NULL resolution columns when GraphQL is unavailable, and downgrade rollback.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- operator
+systems:
+- github
+- database
+- ops
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to: []
+disclosure_group: reference
+source_paths:
+  md: docs/runbooks/github-review-comment-backfill.md
+  html: docs/runbooks/github-review-comment-backfill.html
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - .docs-pairs.yaml
+  - neura docs new
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+changelog:
+- date: '2026-09-21'
+  author: neura-docs-cli
+  change_type: created
+  summary: Created paired Markdown and HTML documentation scaffold.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 999
+summary: Backfill the GitHub review-feedback corpus into github_pr_comments — PR rows first, then the resumable, rate-limit-aware comment pass.
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Runbook &mdash; GitHub Review-Comment Backfill</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>Runbook &mdash; GitHub Review-Comment Backfill</h1>
+<p><strong>Nobody has run this yet.</strong> The runbook was written alongside the script on a feature branch that never contacted github.com or any production database. Treat the first production run as the validation run.</p>
+<p>See the <a href="github-review-comment-backfill.md">Markdown source</a> for the full runbook body.</p>
+<h2>Two scripts, in order</h2>
+<ol>
+<li><code>scripts/backfill_github_prs.py</code> &mdash; lands <code>github_prs</code> rows; deliberately skips comments.</li>
+<li><code>scripts/backfill_github_pr_comments.py</code> &mdash; reads those rows and fills <code>github_pr_comments</code>.</li>
+</ol>
+<pre><code>infisical run -- uv run python scripts/backfill_github_prs.py --since-days 90
+infisical run -- uv run python scripts/backfill_github_pr_comments.py --since-days 90</code></pre>
+<h2>Prerequisites</h2>
+<ul>
+<li>Migration <code>073_github_pr_comment_mining</code> applied to the main app DB (adds the corpus columns and <code>github_prs.comments_synced_at</code>).</li>
+<li>GitHub App installed on every org to walk; credentials in <code>github_app_config</code>.</li>
+<li>GraphQL scope for <code>reviewThreads</code> &mdash; optional, see below.</li>
+</ul>
+<h2>Resume semantics</h2>
+<p>Each synced PR stamps <code>github_prs.comments_synced_at = now()</code>. A PR is skipped while <code>comments_synced_at &gt;= updated_at_remote</code>, so aborting is cheap, rerunning is free (zero writes), and new activity is picked up. <code>--force</code> ignores the marker.</p>
+<h2>When GraphQL is unavailable</h2>
+<p><code>_sync_review_threads</code> swallows <code>GitHubAPIError</code> 403 and 502, logs <code>github.sync_review_threads_unavailable</code>, and returns 0. Every REST comment row still lands; the six resolution columns stay NULL and <code>threads</code> stays 0 in the summary. A thread failure is never a PR failure. Grant the scope and rerun with <code>--force</code> to fill them.</p>
+<h2>Rate-limit budget</h2>
+<p>3 REST calls + 1 GraphQL call per PR, on separate budgets. At 5,000 REST requests/hour that is roughly 1,660 PRs/hour, or ~1,200 conservatively once paginated comment surfaces are counted. <code>GitHubClient._request</code> already honours <code>Retry-After</code> up to 120s; on top of that, two consecutive rate-limit signals stop the run cleanly with <code>"rate_limited": true</code> and exit status 0. A signal is a 403 <code>GitHubAPIError</code> <em>or</em> the bare <code>TypeError</code> the client raises once its rate-limit retries are exhausted. Read <code>prs_remaining</code> (the aborted repo's tail) together with <code>repos_remaining</code> (repos never listed). <code>--dry-run</code> writes nothing and fetches no comments; with <code>--repo</code> it makes no HTTP call at all, but repo discovery without <code>--repo</code> still calls GitHub read-only. <code>--max-prs</code> caps the PRs <em>synced</em>, applied after the resume filter, so repeated runs advance through the backlog.</p>
+<h2>Rollback</h2>
+<p>The backfill writes only cache rows &mdash; nothing to undo. To remove the schema: <code>infisical run -- uv run alembic downgrade 072_gitnexus_snapshots</code>.</p>
+<h2>Changelog</h2>
+<table>
+<thead><tr><th>Date</th><th>Author</th><th>Kind</th><th>Summary</th><th>Content changed</th><th>Reviewers</th></tr></thead>
+<tbody><tr><td>2026-09-21</td><td>neura-docs-cli</td><td>created</td><td>Created paired Markdown and HTML documentation scaffold.</td><td>true</td><td></td></tr></tbody>
+</table>
+</body>
+</html>
