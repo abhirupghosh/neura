@@ -9,10 +9,16 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useMemo } from "react";
-import { ArrowLeft, Boxes, ExternalLink } from "lucide-react";
+import { ArrowLeft, Boxes, ExternalLink, MoreHorizontal } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { UNATTRIBUTED_REPO_KEY, useTelemetryRepos } from "@/lib/api/telemetry";
 
 import { SessionsList } from "../../_components/sessions-list";
@@ -101,29 +107,45 @@ export default function RepoTranscriptsPage() {
         <p className="text-sm text-muted-foreground">
           {isUnattributed
             ? "Sessions where we couldn't identify the repo."
-            : "Telemetry sessions for this repo, newest first."}
+            : "Sessions in this repository, newest first."}
         </p>
         {!isUnattributed ? (
           <div className="mt-3 flex flex-wrap gap-2">
             {isCanonical && canonicalName ? (
               <Button asChild variant="outline" size="sm" className="h-8 gap-1.5">
                 <Link
-                  href={`/repos/${canonicalName.split("/").map(encodeURIComponent).join("/")}`}
+                  href={`/repos/${canonicalName.split("/").map(encodeURIComponent).join("/")}?tab=prs`}
                   data-testid="open-repo-hub"
                 >
-                  Repository view
+                  Pull requests
                 </Link>
               </Button>
             ) : null}
-            <Button asChild variant="outline" size="sm" className="h-8 gap-1.5">
-              <Link
-                href={`/transcripts/repo/${encodeURIComponent(repoKey)}/graph`}
-                data-testid="open-repo-graph"
-              >
-                <Boxes className="size-3.5" />
-                Session space
-              </Link>
-            </Button>
+            {/* The 3D file map is exploratory, so it lives one click deeper
+                rather than competing with the primary action. */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 w-8 p-0"
+                  aria-label="More actions"
+                >
+                  <MoreHorizontal className="size-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start">
+                <DropdownMenuItem asChild>
+                  <Link
+                    href={`/transcripts/repo/${encodeURIComponent(repoKey)}/graph`}
+                    data-testid="open-repo-graph"
+                  >
+                    <Boxes className="size-3.5" />
+                    3D file map (experimental)
+                  </Link>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         ) : null}
       </div>

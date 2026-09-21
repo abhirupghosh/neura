@@ -36,7 +36,7 @@ const GLOBAL_NAV_ITEMS = [
   { href: "/repos", label: "Repositories", icon: FolderGit2 },
   { href: "/sales", label: "Sales", icon: Target },
   { href: "/inquiries", label: "Inquiries", icon: Inbox },
-  { href: "/transcripts", label: "Transcripts", icon: MessageSquareText },
+  { href: "/transcripts", label: "Sessions", icon: MessageSquareText },
   { href: "/library", label: "Library", icon: BookOpen },
   { href: "/settings", label: "Settings", icon: Settings },
 ];

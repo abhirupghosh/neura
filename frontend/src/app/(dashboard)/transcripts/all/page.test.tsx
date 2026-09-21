@@ -67,4 +67,10 @@ describe("AllTranscriptsPage", () => {
     });
     expect(container.textContent).toContain("All runs");
   });
+
+  it("no longer surfaces a Graph link in the header", async () => {
+    await mount(<AllTranscriptsPage />);
+
+    expect(container.querySelector("a[href='/transcripts/graph']")).toBeNull();
+  });
 });
