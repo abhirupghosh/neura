@@ -1365,6 +1365,63 @@ def _summarize_content_blocks(blocks: Any) -> str | None:
     return _truncate_summary_text(joined) if joined else None
 
 
+#: Free-form tool-input keys, in the order the summary emits them. Order is
+#: part of the wire contract: a value can contain spaces (``command=uv run
+#: pytest -q``), so the reader's parser (``SUMMARY_INPUT_KEYS`` in
+#: ``payload.ts``) can only split the summary on the known keys.
+_TOOL_INPUT_TEXT_KEYS: tuple[str, ...] = (
+    "cmd",
+    "command",
+    "path",
+    "file_path",
+    "target_file",
+    "pattern",
+    "query",
+    "q",
+    "url",
+)
+
+#: Integer keys, emitted LAST and always as a bare integer: a Read's line
+#: window and an Edit's churn. The reader can only tell a genuine
+#: ``offset=1 limit=120`` tail from an ``offset=``-shaped fragment inside a
+#: shell command by requiring the whole tail to be well-formed integers
+#: running to the end of the summary, so anything else must not be emitted
+#: under these names.
+_TOOL_INPUT_INT_KEYS: tuple[str, ...] = ("offset", "limit", "lines_added", "lines_removed")
+
+
+def _summary_int_field(value: Any) -> str | None:
+    """An integer key's value as text — never ``True``, never a float."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return str(value)
+
+
+def _edit_churn(value: dict[str, Any]) -> tuple[int, int] | None:
+    """
+    ``(lines_added, lines_removed)`` for a replace-style edit, or ``None``.
+
+    Claude's ``Edit`` tool ships ``old_string``/``new_string`` and no counts,
+    and nothing else in the pipeline ever puts ``lines_added`` in a tool
+    input — so without deriving here an edit's churn was unreachable on every
+    production path: the conversation reader only requests
+    ``payload_mode=summary``, which drops the raw ``input`` the frontend would
+    otherwise have counted from.
+
+    Counted the way the reader's diff pane RENDERS it — every old line out,
+    every new line in — so the ``+a −b`` in the card title can never disagree
+    with the pane below it. Deliberately not an LCS diff: a one-line change
+    inside a three-line hunk reads as ``+3 −3``.
+    """
+    old = value.get("old_string")
+    new = value.get("new_string")
+    if not isinstance(old, str) or not isinstance(new, str):
+        return None
+    added = len(new.split("\n")) if new else 0
+    removed = len(old.split("\n")) if old else 0
+    return added, removed
+
+
 def _summarize_tool_input(value: Any) -> str | None:
     if isinstance(value, str):
         trimmed = value.strip()
@@ -1379,19 +1436,21 @@ def _summarize_tool_input(value: Any) -> str | None:
         return _summary_string(value)
     if isinstance(value, dict):
         parts: list[str] = []
-        for key in (
-            "cmd",
-            "command",
-            "path",
-            "file_path",
-            "target_file",
-            "pattern",
-            "query",
-            "q",
-            "url",
-        ):
+        for key in _TOOL_INPUT_TEXT_KEYS:
             text = _summary_string(value.get(key))
             if text:
+                parts.append(f"{key}={text}")
+        churn = _edit_churn(value)
+        for key in _TOOL_INPUT_INT_KEYS:
+            text = _summary_int_field(value.get(key))
+            # A count the harness supplied wins; the derived pair only fills
+            # the gap Claude's Edit leaves.
+            if text is None and churn is not None:
+                if key == "lines_added":
+                    text = str(churn[0])
+                elif key == "lines_removed":
+                    text = str(churn[1])
+            if text is not None:
                 parts.append(f"{key}={text}")
         if parts:
             return _truncate_summary_text(" ".join(parts))

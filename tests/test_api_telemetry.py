@@ -66,6 +66,7 @@ from neura.server.api_telemetry import (
     MIN_SUMMARY_BLOCK_TEXT_CHARS,
     EventUpload,
     _bound_event_payload,
+    _summarize_tool_input,
     reset_branch_cache,
     telemetry_read_router,
     telemetry_router,
@@ -2282,10 +2283,89 @@ class TestListSessionEvents:
         assert r.status_code == 200
         rows = r.json()["events"]
         assert rows[0]["payload"]["name"] == "str_replace"
-        assert rows[0]["payload"]["input_summary"] == "target_file=src/neura/main.py"
+        # A ``str_replace`` IS an edit, so the summary now carries the churn
+        # ``_edit_churn`` counts off ``old_string``/``new_string`` — one line
+        # out, one line in. The reader renders it as ``Edit … +1 −1``.
+        assert (
+            rows[0]["payload"]["input_summary"]
+            == "target_file=src/neura/main.py lines_added=1 lines_removed=1"
+        )
         assert rows[0]["payload"]["type"] == "assistant"
         assert rows[1]["payload"]["name"] == "read_file"
         assert rows[1]["payload"]["input_summary"] == "target_file=src/neura/config.py"
+
+    def test_summarize_tool_input_carries_a_read_line_window(self) -> None:
+        # The conversation reader turns this back into `Read a.py · L10-L59`.
+        assert (
+            _summarize_tool_input({"file_path": "a.py", "offset": 10, "limit": 50})
+            == "file_path=a.py offset=10 limit=50"
+        )
+
+    def test_summarize_tool_input_carries_edit_churn_when_the_harness_supplies_it(
+        self,
+    ) -> None:
+        assert (
+            _summarize_tool_input({"file_path": "a.py", "lines_added": 12, "lines_removed": 3})
+            == "file_path=a.py lines_added=12 lines_removed=3"
+        )
+
+    def test_summarize_tool_input_derives_edit_churn_from_a_real_edit_input(self) -> None:
+        """
+        The shape Claude's ``Edit`` tool actually emits.
+
+        Without deriving here the reader can never show an edit's churn: it
+        only requests ``payload_mode=summary``, which drops the raw ``input``
+        it would otherwise have counted from, and nothing anywhere in the
+        pipeline puts ``lines_added`` in a tool input. Replace-style counts,
+        so the card title agrees with the diff pane under it.
+        """
+        assert (
+            _summarize_tool_input(
+                {"file_path": "a.py", "old_string": "x\ny", "new_string": "x\nz\nw"}
+            )
+            == "file_path=a.py lines_added=3 lines_removed=2"
+        )
+
+    def test_summarize_tool_input_counts_a_pure_insertion_as_removing_nothing(self) -> None:
+        # An empty ``old_string`` is an insertion, not the removal of one
+        # blank line — ``"".split("\\n")`` would say 1.
+        assert (
+            _summarize_tool_input({"file_path": "a.py", "old_string": "", "new_string": "x\ny"})
+            == "file_path=a.py lines_added=2 lines_removed=0"
+        )
+
+    def test_summarize_tool_input_prefers_counts_the_harness_supplied(self) -> None:
+        assert (
+            _summarize_tool_input(
+                {
+                    "file_path": "a.py",
+                    "old_string": "x\ny",
+                    "new_string": "x\nz\nw",
+                    "lines_added": 1,
+                    "lines_removed": 1,
+                }
+            )
+            == "file_path=a.py lines_added=1 lines_removed=1"
+        )
+
+    def test_summarize_tool_input_leaves_a_shell_command_whole(self) -> None:
+        # No numeric keys are invented for a command, and the value is never
+        # split: the reader's parser treats an integer tail as a read window,
+        # so a command that happens to end in one must not gain extra keys.
+        assert (
+            _summarize_tool_input(
+                {"command": "curl -s https://api.example.com/v1 -d offset=0 -d limit=50"}
+            )
+            == "command=curl -s https://api.example.com/v1 -d offset=0 -d limit=50"
+        )
+
+    def test_summarize_tool_input_ignores_a_non_integer_line_window(self) -> None:
+        # ``offset=True`` would serialise as ``offset=True`` and break the
+        # reader's "the tail is integers to the end" test for the whole tail.
+        assert (
+            _summarize_tool_input({"file_path": "a.py", "offset": True, "limit": "lots"})
+            == "file_path=a.py"
+        )
 
     def test_summary_payload_reduces_serialized_event_bytes(self) -> None:
         sessions = AsyncMock()
