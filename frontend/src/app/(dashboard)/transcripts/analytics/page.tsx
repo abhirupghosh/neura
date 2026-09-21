@@ -16,7 +16,7 @@
  *   └────────────┴──────────────────────────────────────┘
  *
  * URL state contract:
- *   ?preset=<key>&primitive=<…>&dim=<…>&window=<…>&bucket=<…>&viz=<…>&repo=<…>&user_id=<…>&err=1
+ *   ?preset=<key>&primitive=<…>&dim=<…>&window=<…>&bucket=<…>&repo=<…>&user_id=<…>&err=1
  *
  * - The state is fully owned by the URL (search params). Changes from
  *   the Composer / Preset Rail call `router.replace()` so the back
@@ -41,6 +41,8 @@ import {
   type ComposerState,
   type PresetKey,
 } from "@/lib/composer";
+import { useCanReadOrg, useOwnUserId } from "@/lib/api/telemetry-agg";
+import { UNATTRIBUTED_REPO_KEY, useTelemetryRepos } from "@/lib/api/telemetry";
 import { cn } from "@/lib/utils";
 
 import { ActiveFilters } from "../_components/active-filters";
@@ -71,12 +73,71 @@ function AnalyticsPageInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  const { state, presetKey } = useMemo(() => {
+  const { state: urlState, presetKey } = useMemo(() => {
     return deserializeFromUrl(new URLSearchParams(searchParams.toString()));
   }, [searchParams]);
 
   const activePresetKey: PresetKey = presetKey ?? DEFAULT_PRESET;
   const ActivePreset = PRESET_COMPONENTS[activePresetKey];
+
+  // ---- Repo filter options ---------------------------------------
+  //
+  // `repo_key` is exactly what the agg endpoints filter on: the
+  // backend derives it as COALESCE(s.repo_name, '__none__') and the
+  // composer's `filters.repo` is threaded straight through as
+  // `repo_name`. Two kinds of key can't match a CAGG row, and both are
+  // dropped here rather than offered and then silently matching
+  // nothing:
+  //
+  // - The `__none__` sentinel stands for "no repo attribution" and is
+  //   not a real `repo_name`.
+  // - An extra-only key (`is_primary === false`). The CAGGs stamp
+  //   `telemetry_fact_events.repo_name` from the session's *primary*
+  //   repo, and extras are recorded precisely when they differ from
+  //   it, so an extra-only key matches zero rows by construction.
+  //
+  // While the SWR call is loading or errored, `data` is undefined and
+  // this is `[]`, which the Composer reads as "no repo filter to
+  // offer" and simply doesn't render the control.
+  const { data: reposData } = useTelemetryRepos();
+  const repoOptions = useMemo(
+    () =>
+      reposData?.repos
+        ?.filter((r) => r.repo_key !== UNATTRIBUTED_REPO_KEY)
+        .filter((r) => r.is_primary !== false)
+        .map((r) => r.repo_key) ?? [],
+    [reposData],
+  );
+
+  // ---- User filter: only if the caller may actually read that user -
+  //
+  // `?user_id=` can name anybody — a link shared by an admin, a saved
+  // preset, a hand-edited URL. Reading someone else's rows needs the
+  // admin role, resolved server-side. Without it we drop the filter
+  // *at the single point every consumer reads from*, so the chip
+  // strip, the Composer and the preset all agree, and say so in a
+  // banner.
+  //
+  // The alternative shapes are both dishonest: forwarding it renders
+  // "Couldn't load…" on every panel with no explanation of why, and
+  // keeping the chip while quietly querying `self` puts the caller's
+  // own numbers under another engineer's label.
+  const canReadOrg = useCanReadOrg();
+  const ownUserId = useOwnUserId();
+  const foreignUserFilter =
+    !canReadOrg &&
+    Boolean(urlState.filters.user) &&
+    // `ownUserId` is undefined while the probe is in flight; treat the
+    // filter as foreign until we know otherwise (fail closed, and the
+    // banner disappears on its own if it turns out to be the caller).
+    urlState.filters.user !== ownUserId;
+  const state: ComposerState = useMemo(
+    () =>
+      foreignUserFilter
+        ? { ...urlState, filters: { ...urlState.filters, user: undefined } }
+        : urlState,
+    [urlState, foreignUserFilter],
+  );
 
   // ---- URL writers ------------------------------------------------
   const writeState = useCallback(
@@ -231,6 +292,7 @@ function AnalyticsPageInner() {
             state={state}
             onChange={onComposerChange}
             onSavePreset={onSavePreset}
+            repoOptions={repoOptions}
           />
           <ScrollArea className="flex-1 rounded-2xl border bg-card/30 p-4 shadow-[0_1px_2px_-1px_oklch(0_0_0/0.06)]">
             <div className="mb-3 flex items-baseline justify-between gap-3">
@@ -243,6 +305,21 @@ function AnalyticsPageInner() {
                 onClearAll={onClearAllFilters}
               />
             </div>
+            {foreignUserFilter ? (
+              // Named, not implied: the URL asked for someone else and
+              // this page is not showing them.
+              <p
+                role="status"
+                className="mb-3 rounded-xl border border-dashed px-3 py-2 text-xs text-muted-foreground [text-wrap:pretty]"
+              >
+                Showing your own sessions. Viewing another engineer&apos;s
+                telemetry requires an admin role, so the{" "}
+                <span style={{ fontVariantNumeric: "tabular-nums" }}>
+                  user = {urlState.filters.user?.slice(0, 8)}…
+                </span>{" "}
+                filter was not applied.
+              </p>
+            ) : null}
             <ActivePreset state={state} onDrilldown={onDrilldown} />
           </ScrollArea>
         </section>
