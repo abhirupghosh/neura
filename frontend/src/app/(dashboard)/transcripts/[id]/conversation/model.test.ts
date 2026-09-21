@@ -278,6 +278,31 @@ describe("buildConversation — turns", () => {
     expect(model.turns.map((t) => t.prompt?.injected)).toEqual([true, false, false, false]);
   });
 
+  it("treats a teammate and a parent_agent as people, not as harness noise", () => {
+    // `teammate` is another engineer's or agent's ACTUAL typed message and
+    // `parent_agent` is an orchestrator delegating. Folding all four
+    // non-human speakers into `injected` captioned them "injected by the
+    // harness", clamped them to three lines, and left them out of the
+    // header's "turns a person took" count.
+    nextSeq = 1;
+    const model = build([
+      prompt("from a teammate", "teammate"),
+      prompt("from the orchestrator", "parent_agent"),
+      prompt("a system reminder", "system"),
+      prompt("a harness injection", "injected"),
+      prompt("typed by hand", "human"),
+    ]);
+    expect(model.turns.map((t) => t.prompt?.injected)).toEqual([
+      false,
+      false,
+      true,
+      true,
+      false,
+    ]);
+    // Three real turns: teammate, orchestrator, human.
+    expect(model.counts.turns).toBe(3);
+  });
+
   it("marks a turn as sidechain only when every event is sidechain", () => {
     nextSeq = 1;
     const sidechain = (text: string) =>

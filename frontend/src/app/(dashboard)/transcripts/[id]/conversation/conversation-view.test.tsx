@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot, type Root } from "react-dom/client";
 
 import {
+  useTelemetryEventPayload,
   useTelemetryEvents,
   useTelemetrySession,
   useTelemetrySessionBranches,
@@ -38,16 +39,18 @@ vi.mock("next/navigation", () => ({
 }));
 
 vi.mock("next/link", () => ({
+  // Spreads the REST of the props: destructuring only `href`/`className`
+  // silently swallowed everything else a link carries (`title`, `data-*`),
+  // so an assertion about them could never fail here no matter what shipped.
   default: ({
     children,
     href,
-    className,
+    ...rest
   }: {
     children: React.ReactNode;
     href: string;
-    className?: string;
-  }) => (
-    <a href={href} className={className}>
+  } & React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
+    <a href={href} {...rest}>
       {children}
     </a>
   ),
@@ -72,6 +75,7 @@ vi.mock("@/lib/api/telemetry", async () => {
   };
 });
 
+const useTelemetryEventPayloadMock = vi.mocked(useTelemetryEventPayload);
 const useTelemetryEventsMock = vi.mocked(useTelemetryEvents);
 const useTelemetrySessionMock = vi.mocked(useTelemetrySession);
 const useTelemetrySessionTreeMock = vi.mocked(useTelemetrySessionTree);
@@ -166,6 +170,22 @@ function mockEvents(
   } as unknown as ReturnType<typeof useTelemetryEvents>);
 }
 
+/** The on-demand `payload_mode=full` fetch behind a full diff / a clipped block. */
+function mockEventPayload(state: {
+  event?: TelemetryEvent;
+  error?: { message: string };
+  isLoading?: boolean;
+  mutate?: () => void;
+}) {
+  useTelemetryEventPayloadMock.mockReturnValue({
+    data: state.event ? { events: [state.event], next_after_seq: null } : undefined,
+    error: state.error,
+    isLoading: state.isLoading ?? false,
+    isValidating: false,
+    mutate: state.mutate ?? vi.fn(),
+  } as unknown as ReturnType<typeof useTelemetryEventPayload>);
+}
+
 function mockSessionSearch(data: SessionEventSearchResponse | undefined) {
   useTelemetrySessionEventSearchMock.mockReturnValue({
     data,
@@ -213,6 +233,7 @@ describe("ConversationView", () => {
       mutate: vi.fn(),
     } as unknown as ReturnType<typeof useTelemetrySessionBranches>);
     mockSessionSearch(undefined);
+    mockEventPayload({});
   });
 
   afterEach(async () => {
@@ -473,6 +494,115 @@ describe("ConversationView", () => {
     await click(plumbing());
 
     expect(marker()?.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  describe("content the summary payload clipped", () => {
+    const clipped = (seq: number) =>
+      event(seq, "assistant_message", {
+        _summary: true,
+        blocks: [{ type: "text", text: "the first 500 chars", truncated: true }],
+      });
+
+    it("says the block was clipped and offers the rest", async () => {
+      mockEvents({ events: [prompt(1, "explain the handler"), clipped(2)] });
+      await render();
+
+      const notice = container.querySelector("[data-testid='conversation-text-truncated']");
+      expect(notice?.textContent).toContain("Truncated by the summary payload");
+      expect(notice?.querySelector("button")?.textContent).toBe("Show the full text");
+    });
+
+    it("shows the full text once the full payload arrives", async () => {
+      mockEvents({ events: [prompt(1, "explain the handler"), clipped(2)] });
+      await render();
+      // The same event in FULL mode — no `_summary`, the raw message shape.
+      mockEventPayload({
+        event: {
+          ...event(2, "assistant_message", {}),
+          payload_mode: "full",
+          payload: {
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: "the first 500 chars and then the rest of it" }],
+            },
+          },
+        } as TelemetryEvent,
+      });
+      await click(
+        container
+          .querySelector("[data-testid='conversation-text-truncated']")
+          ?.querySelector("button"),
+      );
+
+      expect(container.textContent).toContain("and then the rest of it");
+      expect(container.querySelector("[data-testid='conversation-text-truncated']")).toBeNull();
+    });
+
+    it("retries a FAILED full-payload fetch through mutate", async () => {
+      // `setRequested(true)` when it is already true leaves the SWR key
+      // unchanged, so "Try again" issued no request at all.
+      const mutate = vi.fn();
+      mockEvents({ events: [prompt(1, "explain the handler"), clipped(2)] });
+      await render();
+      mockEventPayload({ error: { message: "boom" }, mutate });
+      await click(
+        container
+          .querySelector("[data-testid='conversation-text-truncated']")
+          ?.querySelector("button"),
+      );
+
+      const retry = container
+        .querySelector("[data-testid='conversation-text-truncated']")
+        ?.querySelector("button");
+      expect(retry?.textContent).toBe("Try again");
+      await click(retry);
+      expect(mutate).toHaveBeenCalled();
+    });
+  });
+
+  it("keeps a BOUNDED viewport below md so paging cannot run away", async () => {
+    /*
+     * The dashboard shell is `min-h-dvh` with `md:h-dvh md:overflow-hidden`,
+     * so below `md` the DOCUMENT scrolls and nothing above this has a
+     * resolved height. With `h-full` alone the list's `overflow-auto` never
+     * became a scrollport, the virtualizer measured the ever-growing list as
+     * its own viewport, and its last mounted row sat permanently past the
+     * paging threshold — page after page fetched with the reader never
+     * touching the screen.
+     *
+     * jsdom computes no layout, so this pins the CONTRACT: a definite height
+     * below `md`, the flex shell above it.
+     */
+    mockEvents({ events: [prompt(1, "hello")] });
+    await render();
+
+    const root = container.querySelector("[data-testid='transcripts-conversation']");
+    const classes = root?.getAttribute("class") ?? "";
+    expect(classes).toContain("md:h-full");
+    expect(classes).toMatch(/\bh-\[calc\(100dvh-[^\]]+\)\]/);
+  });
+
+  it("goes back to the START, not back to the ?seq= window", async () => {
+    // A `?seq=` the loaded page does not contain makes the loader fetch a
+    // window around it, which is what raises the "Showing events around #N"
+    // banner. Clearing `jump` alone re-activated the still-set `initialSeq`,
+    // so the banner came straight back and the view reloaded the same
+    // deep-link window "Back to start" had just left.
+    mockEvents({ events: [prompt(1, "the top of the session")] });
+    const handle = React.createRef<import("./conversation-view").ConversationViewHandle>();
+    await render({ initialSeq: 900, handleRef: handle });
+
+    const anchor = () => container.querySelector("[data-testid='transcripts-window-anchor']");
+    expect(anchor()).toBeTruthy();
+
+    // Jump on from the deep link, the way a search hit does: the fetch guard
+    // now holds THAT ask, so nothing stops the stale `?seq=` from being
+    // honoured all over again once the jump is cleared.
+    await act(async () => handle.current?.scrollToSeq(1500));
+
+    await click(container.querySelector("[data-testid='transcripts-window-anchor-reset']"));
+    await act(async () => {});
+    expect(anchor()).toBeNull();
   });
 
   /*
@@ -845,22 +975,23 @@ describe("ConversationView", () => {
         { occurred_at: occurredAt },
       );
 
-    function mockChild(startedAt: string) {
+    function mockChildren(
+      children: { id: string; nick: string; startedAt: string; lastEventAt?: string }[],
+    ) {
       useTelemetrySessionTreeMock.mockReturnValue({
         data: {
           session: { id: "session-1" },
           ancestors: [],
-          children: [
-            {
-              session: {
-                id: "child-1",
-                nick: "reviewer",
-                tool: "claude",
-                kind: "spawned_subagent",
-                started_at: startedAt,
-              },
+          children: children.map((child) => ({
+            session: {
+              id: child.id,
+              nick: child.nick,
+              tool: "claude",
+              kind: "spawned_subagent",
+              started_at: child.startedAt,
+              last_event_at: child.lastEventAt ?? child.startedAt,
             },
-          ],
+          })),
         },
         error: undefined,
         isLoading: false,
@@ -881,27 +1012,43 @@ describe("ConversationView", () => {
       );
     }
 
-    it("links a spawn to the child that started moments after it", async () => {
+    it("links a spawn to the child whose nick IS its agent type", async () => {
       mockEvents({
         events: [prompt(1, "delegate the review"), spawn(2, "2026-06-02T12:00:00Z")],
       });
-      mockChild("2026-06-02T12:00:02Z");
+      mockChildren([{ id: "child-1", nick: "reviewer", startedAt: "2026-06-02T12:00:02Z" }]);
       await render();
 
       const links = await subagentCardLinks();
       expect(links).toHaveLength(1);
       expect(links[0].getAttribute("href")).toBe("/transcripts/agents/child-1");
+      // A name match is a join, not a guess — it must not be hedged.
       expect(links[0].textContent).toContain("Open subagent transcript");
+      expect(links[0].getAttribute("data-inferred")).toBeNull();
     });
 
-    it("links nothing when the only child started long after the spawn", async () => {
+    it("links nothing when no name matches and the child is outside the window", async () => {
       mockEvents({
         events: [prompt(1, "delegate the review"), spawn(2, "2026-06-02T12:00:00Z")],
       });
-      mockChild("2026-06-02T12:10:00Z");
+      mockChildren([{ id: "child-1", nick: "unrelated", startedAt: "2026-06-02T12:10:00Z" }]);
       await render();
 
       expect(await subagentCardLinks()).toHaveLength(0);
+    });
+
+    it("marks a time-matched link as a guess", async () => {
+      mockEvents({
+        events: [prompt(1, "delegate the review"), spawn(2, "2026-06-02T12:00:00Z")],
+      });
+      // No name in common: the only evidence left is that it started next.
+      mockChildren([{ id: "child-1", nick: "somebody-else", startedAt: "2026-06-02T12:00:02Z" }]);
+      await render();
+
+      const links = await subagentCardLinks();
+      expect(links).toHaveLength(1);
+      expect(links[0].getAttribute("data-inferred")).toBe("true");
+      expect(links[0].textContent).toContain("likely");
     });
   });
 

@@ -28,6 +28,7 @@ import {
   toolCardTitle,
   toolCardTitleParts,
 } from "./tool-card";
+import { DisclosureProvider } from "./disclosure";
 import { buildConversation } from "./model";
 import type { ConversationSubagentBlock, ConversationToolBlock } from "./model";
 
@@ -827,5 +828,45 @@ describe("every disclosure wears the same focus ring (D6)", () => {
     for (const button of buttons) {
       expect(button.className).toContain("focus-visible:ring");
     }
+  });
+});
+
+describe("disclosure state and the virtualizer", () => {
+  /**
+   * The list unmounts every row more than `OVERSCAN` outside the window, so
+   * state held INSIDE a tool card is state the reader loses by scrolling
+   * past their own open card and back — and on an `Edit` that also throws
+   * away a full payload they already waited for. `expandedRewinds` and
+   * `expandedMarkers` were lifted into `ConversationView` for exactly this
+   * reason; the densest rows in the view were left behind.
+   */
+  it("restores a card's open state after its row is unmounted and remounted", async () => {
+    const block = toolBlock("Bash", "command=uv run pytest -q");
+    const Row = ({ mounted }: { mounted: boolean }) => (
+      <DisclosureProvider>{mounted ? <ToolCard block={block} /> : null}</DisclosureProvider>
+    );
+
+    await mount(<Row mounted />);
+    const card = () => container.querySelector("[data-testid='conversation-tool-card'] button");
+    await act(async () => {
+      card()?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(card()?.getAttribute("aria-expanded")).toBe("true");
+
+    // Out of the window…
+    await mount(<Row mounted={false} />);
+    expect(card()).toBeNull();
+    // …and back.
+    await mount(<Row mounted />);
+    expect(card()?.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("falls back to local state with no provider, so a bare card still opens", async () => {
+    await mount(<ToolCard block={toolBlock("Bash", "command=ls")} />);
+    const card = () => container.querySelector("[data-testid='conversation-tool-card'] button");
+    await act(async () => {
+      card()?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(card()?.getAttribute("aria-expanded")).toBe("true");
   });
 });

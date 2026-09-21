@@ -89,6 +89,15 @@ export type ConversationBlock =
       seq: number;
       text: string;
       /**
+       * The server CLIPPED this text (summary mode caps a block at 500
+       * chars). The view offers the full payload off this flag — without it
+       * a long answer simply ended, and a search hit past the cut pointed at
+       * text that could never be displayed.
+       */
+      truncated: boolean;
+      /** Carried so the view can fetch `payload_mode=full` for the tail. */
+      event: TelemetryEvent;
+      /**
        * The instant the event carried, for the hover meta line. A text block
        * showed `#4` where the tool card beside it showed `#4 · 17:30:04`,
        * for no better reason than that nobody threaded the prop.
@@ -101,6 +110,9 @@ export type ConversationBlock =
       seq: number;
       text: string | null;
       redacted: boolean;
+      /** Same contract as a text block's. */
+      truncated: boolean;
+      event: TelemetryEvent;
       /** Null unless the event carried one — most providers do not. */
       durationMs: number | null;
     }
@@ -546,7 +558,15 @@ export function buildConversation(
         // `speaker` is on the wire (derived by `classify_speaker`); never
         // guess from the text. `unknown` is the normal human case for
         // Codex/Grok, which emit no userType at all.
-        injected: speaker !== null && speaker !== "human" && speaker !== "unknown",
+        //
+        // ONLY `injected` and `system` are the harness talking to itself. A
+        // `teammate` message is another engineer's or agent's actual typed
+        // message and `parent_agent` is an orchestrator's delegation —
+        // folding all four together captioned a real message "injected by
+        // the harness", clamped it to three lines, and left it out of the
+        // header's turn count. The Events view has kept them apart from the
+        // start (`SPEAKER_LABEL` in page.tsx).
+        injected: speaker === "injected" || speaker === "system",
         occurredAt: event.occurred_at,
       });
       attribute(turn, event);
@@ -559,6 +579,8 @@ export function buildConversation(
           seq: event.seq,
           text: block.text,
           redacted: block.redacted,
+          truncated: block.truncated === true,
+          event,
           durationMs: extractDurationMs(event),
         });
       }
@@ -644,6 +666,8 @@ export function buildConversation(
           id,
           seq: event.seq,
           text: block.text,
+          truncated: block.truncated === true,
+          event,
           occurredAt: event.occurred_at ?? null,
         });
         produced = true;
@@ -657,6 +681,8 @@ export function buildConversation(
           seq: event.seq,
           text: block.text,
           redacted: block.redacted,
+          truncated: block.truncated === true,
+          event,
           durationMs: extractDurationMs(event),
         });
         produced = true;
@@ -808,6 +834,10 @@ function foldRewoundRun(
         id: `blk-${turn.prompt.event.id}-rewound-prompt`,
         seq: turn.prompt.seq,
         text: turn.prompt.text,
+        // A rewound prompt is reconstructed from the turn, not from one
+        // block, so there is no single clipped string to offer a tail for.
+        truncated: false,
+        event: turn.prompt.event,
         occurredAt: turn.prompt.occurredAt ?? null,
       });
     }

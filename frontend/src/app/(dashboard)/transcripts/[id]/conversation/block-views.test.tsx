@@ -81,13 +81,19 @@ function markerFrom(events: TelemetryEvent[]): ConversationMarkerBlock {
   throw new Error("builder produced no marker");
 }
 
-function textBlock(text: string): ConversationTextBlock {
+function textBlock(
+  text: string,
+  overrides: Partial<ConversationTextBlock> = {},
+): ConversationTextBlock {
   return {
     kind: "text",
     id: "blk-e1-0",
     seq: 1,
     text,
+    truncated: false,
+    event: ev(1, "assistant_message", {}),
     occurredAt: "2026-05-30T12:00:04.000Z",
+    ...overrides,
   };
 }
 
@@ -100,6 +106,8 @@ function thinkingBlock(
     seq: 2,
     text: "weighing the two migrations",
     redacted: false,
+    truncated: false,
+    event: ev(2, "assistant_message", {}),
     durationMs: null,
     ...overrides,
   };

@@ -15,22 +15,38 @@
  * height they are usually longer than the turn they opened.
  */
 
-import { useId, useState, type ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
+import { useDisclosure } from "./disclosure";
 import { EventTime } from "./event-time";
 import { DISCLOSURE_FOCUS } from "./markers";
 import type { ConversationTurn } from "./model";
 
+/**
+ * Who typed it, when that is not the reader.
+ *
+ * A `teammate` message is another engineer's or agent's actual message and
+ * `parent_agent` is an orchestrator delegating — both are turns somebody
+ * took, so neither is "You" and neither is harness noise. Worded to match
+ * the Events view's `SPEAKER_LABEL`, which has kept them apart all along.
+ */
+const SPEAKER_CAPTION: Record<string, string> = {
+  teammate: "teammate",
+  parent_agent: "orchestrator (A2A)",
+  tool_result: "tool output",
+};
+
 export function PromptCard({ turn, query }: { turn: ConversationTurn; query?: string }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, toggleExpanded] = useDisclosure(`prompt-${turn.id}`);
   const bodyId = useId();
   const prompt = turn.prompt;
   if (!prompt) return null;
 
   const injected = prompt.injected;
+  const caption = SPEAKER_CAPTION[prompt.speaker ?? ""] ?? "You";
 
   return (
     <div
@@ -49,7 +65,7 @@ export function PromptCard({ turn, query }: { turn: ConversationTurn; query?: st
             injected by the harness
           </Badge>
         ) : (
-          <span>You</span>
+          <span data-testid="conversation-prompt-speaker">{caption}</span>
         )}
         <EventTime iso={prompt.occurredAt} />
         <span className="font-mono">#{prompt.seq}</span>
@@ -73,13 +89,13 @@ export function PromptCard({ turn, query }: { turn: ConversationTurn; query?: st
           )}
           aria-expanded={expanded}
           aria-controls={bodyId}
-          onClick={() => setExpanded((value) => !value)}
+          onClick={toggleExpanded}
           onKeyDown={(event) => {
             // Explicit, with `preventDefault`, so the browser does not also
             // synthesise a click and toggle twice.
             if (event.key === "Enter" || event.key === " ") {
               event.preventDefault();
-              setExpanded((value) => !value);
+              toggleExpanded();
             }
           }}
         >

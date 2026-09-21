@@ -409,6 +409,35 @@ describe("parseInputSummary", () => {
     });
   });
 
+  it("keeps a shell command whole when its arguments contain key tokens", () => {
+    // The backend emits `cmd`/`command` FIRST and a shell input carries no
+    // other key from `_TOOL_INPUT_TEXT_KEYS`, so the whole remainder IS the
+    // command. Splitting on the first recognised token it happened to
+    // contain rewrote the command shown in the title, the `$ …` pane and the
+    // Copy button — a transcript that says a different thing ran.
+    expect(
+      parseInputSummary("command=gh api graphql -f query='query { viewer { login } }'"),
+    ).toEqual({ command: "gh api graphql -f query='query { viewer { login } }'" });
+    expect(parseInputSummary("command=curl -sG https://example.com/s -d q=needle")).toEqual({
+      command: "curl -sG https://example.com/s -d q=needle",
+    });
+    expect(parseInputSummary("command=rg --json pattern=foo src")).toEqual({
+      command: "rg --json pattern=foo src",
+    });
+    expect(parseInputSummary("cmd=make install path=/usr/local")).toEqual({
+      cmd: "make install path=/usr/local",
+    });
+    // And the numeric veto it already had still holds.
+    expect(parseInputSummary("command=sed -n offset=1 limit=120")).toEqual({
+      command: "sed -n offset=1 limit=120",
+    });
+    // A key the backend emitted BEFORE the command still parses.
+    expect(parseInputSummary("file_path=a.py command=ls -la a.py")).toEqual({
+      file_path: "a.py",
+      command: "ls -la a.py",
+    });
+  });
+
   it("reads an Edit's churn", () => {
     expect(parseInputSummary("file_path=a.py lines_added=12 lines_removed=3")).toEqual({
       file_path: "a.py",
@@ -449,5 +478,49 @@ describe("parseInputSummary", () => {
 
   it("returns null for anything that is not a key=value projection", () => {
     expect(parseInputSummary('{"stdin":"y"}')).toBeNull();
+  });
+});
+
+describe("summary-mode gaps the backend now fills", () => {
+  it("keeps Grok prose beside its tool calls", () => {
+    // `grok/assistant_message.json` carries BOTH. Returning as soon as the
+    // calls were collected dropped the model's own words entirely.
+    const blocks = extractBlocks(
+      ev("assistant_message", {
+        role: "assistant",
+        content: "Reading the entrypoint.",
+        tool_calls: [{ name: "read_file", arguments: { target_file: "a.py" } }],
+      }),
+      "grok",
+    );
+    expect(blocks[0]).toEqual({ kind: "text", text: "Reading the entrypoint." });
+    expect(blocks[1].kind).toBe("tool_use");
+  });
+
+  it("carries the server's truncation flag onto a text block", () => {
+    const [block] = extractBlocks(
+      ev("assistant_message", {
+        _summary: true,
+        blocks: [{ type: "text", text: "the first 500 chars", truncated: true }],
+      }),
+      "claude",
+    );
+    expect(block).toEqual({ kind: "text", text: "the first 500 chars", truncated: true });
+  });
+
+  it("pairs a flat tool_result by the id the server now emits", () => {
+    const [block] = extractBlocks(
+      ev("tool_result", {
+        _summary: true,
+        blocks: [{ type: "tool_result", tool_use_id: "call_B", text: "B" }],
+      }),
+      "grok",
+    );
+    expect(block).toEqual({
+      kind: "tool_result",
+      toolUseId: "call_B",
+      text: "B",
+      isError: false,
+    });
   });
 });

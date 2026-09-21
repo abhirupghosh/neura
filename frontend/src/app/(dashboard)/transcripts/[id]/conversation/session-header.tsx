@@ -35,6 +35,9 @@ import type { TelemetrySession, TelemetrySessionTree } from "@/lib/api/telemetry
 
 import { isSentinelDate } from "../../_components/event-stream";
 import { sessionHref, toolBadgeClass } from "../../_components/session-chrome";
+// Same module cycle `conversation-view.tsx` already relies on: both bindings
+// are hoisted declarations read at render time, never at module evaluation.
+import { isSessionLive } from "../page";
 
 export type SessionHeaderView = "conversation" | "events";
 
@@ -150,9 +153,12 @@ function childState(node: TelemetrySessionTree["children"][number]): {
 } {
   const { started_at: startedAt, last_event_at: lastEventAt } = node.session;
   const duration = formatDuration(startedAt, lastEventAt);
-  // A session whose last event is its start has not finished anything yet;
-  // every other shape here is a run that produced something and stopped.
-  return { status: duration === null ? "running" : "done", duration };
+  // ELAPSED TIME IS NOT EVIDENCE OF COMPLETION. Every session that produced
+  // an event has some, so `lastEventAt > startedAt` labelled a subagent still
+  // actively working "done" — and a legitimately instant one "running". The
+  // honest question is the one the live poll already asks: has anything
+  // arrived recently?
+  return { status: isSessionLive(node.session) ? "running" : "done", duration };
 }
 
 function ChildSessions({

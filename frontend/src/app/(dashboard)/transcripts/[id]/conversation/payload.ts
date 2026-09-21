@@ -187,25 +187,49 @@ export function parseInputSummary(summary: string): Record<string, string> | nul
   const record: Record<string, string> = {};
 
   /*
-   * Peel the numeric tail off FIRST, so the free-form keys below never have
-   * to reason about it — and only when the whole tail is well-formed. A
-   * summary carrying a shell command is a shell call, which the backend never
-   * pairs with a line window, so a `command=`/`cmd=` key vetoes the split
-   * outright: that is the case where a bare `offset=0` at the end of an
-   * argument list would otherwise look exactly like a read window.
+   * A SHELL COMMAND IS OPAQUE. Everything from a `cmd=`/`command=` key to
+   * the end of the summary is its value, verbatim — nothing inside it is a
+   * key, and nothing after it belongs to anything else.
+   *
+   * The command can contain any of the tokens this file splits on: `gh api
+   * graphql -f query=…`, `curl -d q=…`, `rg --json pattern=…`, `make install
+   * path=/usr/local`, `sed -n offset=1`. Splitting on the first one it
+   * happened to contain cut the command there, and the card title, the `$ …`
+   * input pane and the Copy button then all showed a command that never ran
+   * — the one failure an auditor reading a transcript cannot detect.
+   *
+   * It vetoes the numeric tail for the same reason (a bare `offset=0` at the
+   * end of an argument list looks exactly like a read window), and the head
+   * BEFORE the command key still parses normally, so a hypothetical input
+   * carrying both keeps whichever the backend emitted first.
    */
-  let head = summary;
-  const tail = SUMMARY_NUMERIC_TAIL.exec(summary);
-  if (tail && !SUMMARY_COMMAND_KEYS.has(firstSummaryKey(summary) ?? "")) {
-    head = summary.slice(0, tail.index);
-    for (const pair of tail[1].split(" ")) {
-      const separator = pair.indexOf("=");
-      record[pair.slice(0, separator)] = pair.slice(separator + 1);
+  const command = SUMMARY_COMMAND_KEY_PATTERN.exec(summary);
+  const head = command ? summary.slice(0, command.index) : summary;
+  if (command) {
+    const value = summary.slice(command.index + command[0].length).trim();
+    if (value) record[command[1]] = value;
+  } else {
+    // Peel the numeric tail off FIRST, so the free-form keys below never have
+    // to reason about it — and only when the whole tail is well-formed.
+    const tail = SUMMARY_NUMERIC_TAIL.exec(summary);
+    if (tail) {
+      for (const pair of tail[1].split(" ")) {
+        const separator = pair.indexOf("=");
+        record[pair.slice(0, separator)] = pair.slice(separator + 1);
+      }
+      return parseFreeFormKeys(summary.slice(0, tail.index), record);
     }
   }
 
+  return parseFreeFormKeys(head, record);
+}
+
+/** Split a command-free stretch of summary on the known free-form keys. */
+function parseFreeFormKeys(
+  head: string,
+  record: Record<string, string>,
+): Record<string, string> | null {
   const matches = Array.from(head.matchAll(SUMMARY_INPUT_PATTERN));
-  if (matches.length === 0) return Object.keys(record).length > 0 ? record : null;
   matches.forEach((match, index) => {
     const key = match[1];
     const start = (match.index ?? 0) + match[0].length;
@@ -217,15 +241,13 @@ export function parseInputSummary(summary: string): Record<string, string> | nul
 }
 
 /**
- * The first free-form key the summary declares, or null for a non-summary
- * string. Its own non-global regex: `exec` on `SUMMARY_INPUT_PATTERN` would
- * advance that shared object's `lastIndex`.
+ * The first `cmd=`/`command=` in a summary — everything after it is its value.
+ * Its own non-global regex: `exec` on `SUMMARY_INPUT_PATTERN` would advance
+ * that shared object's `lastIndex`.
  */
-const SUMMARY_FIRST_KEY_PATTERN = new RegExp(`(?:^|\\s)(${SUMMARY_INPUT_KEYS.join("|")})=`);
-
-function firstSummaryKey(summary: string): string | null {
-  return SUMMARY_FIRST_KEY_PATTERN.exec(summary)?.[1] ?? null;
-}
+const SUMMARY_COMMAND_KEY_PATTERN = new RegExp(
+  `(?:^|\\s)(${[...SUMMARY_COMMAND_KEYS].join("|")})=`,
+);
 
 /** An integer that is genuinely an integer: `true` is a malformed exit code. */
 function readInt(value: unknown): number | null {
@@ -249,8 +271,14 @@ function rawString(value: unknown): string | null {
 // ---------------------------------------------------------------------------
 
 export type ExtractedBlock =
-  | { kind: "text"; text: string }
-  | { kind: "thinking"; text: string | null; redacted: boolean }
+  /**
+   * `truncated` is the backend saying it CLIPPED this text (summary mode is
+   * the only mode this view requests, and its cap is 500 chars). Without it
+   * a 4 KB answer ended mid-sentence with nothing on screen admitting the
+   * rest existed, and no way to ask for it.
+   */
+  | { kind: "text"; text: string; truncated?: boolean }
+  | { kind: "thinking"; text: string | null; redacted: boolean; truncated?: boolean }
   | {
       kind: "tool_use";
       toolUseId: string | null;
@@ -337,7 +365,15 @@ function fromSummaryBlocks(blocks: unknown[]): ExtractedBlock[] {
     switch (record.type) {
       case "text": {
         const text = rawString(record.text);
-        if (text) out.push({ kind: "text", text });
+        // Only when the server SAID so — an absent flag must not read as a
+        // deliberate "this is complete".
+        if (text) {
+          out.push(
+            readFlag(record.truncated)
+              ? { kind: "text", text, truncated: true }
+              : { kind: "text", text },
+          );
+        }
         break;
       }
       case "thinking":
@@ -345,6 +381,7 @@ function fromSummaryBlocks(blocks: unknown[]): ExtractedBlock[] {
           kind: "thinking",
           text: rawString(record.text),
           redacted: readFlag(record.redacted),
+          ...(readFlag(record.truncated) ? { truncated: true } : {}),
         });
         break;
       case "tool_use":
@@ -552,6 +589,12 @@ function fromGrok(payload: Record<string, unknown>, eventType: string): Extracte
   const out: ExtractedBlock[] = [];
   const calls = payload.tool_calls;
   if (Array.isArray(calls)) {
+    // Grok carries the assistant's prose in a SIBLING `content` string —
+    // `grok/assistant_message.json` has both — and returning as soon as the
+    // calls were collected dropped the model's own words from the transcript
+    // entirely. Prose first: it is what the calls below it were for.
+    const prose = rawString(payload.content);
+    if (prose) out.push({ kind: "text", text: prose });
     for (const call of calls) {
       const record = asRecord(call);
       if (!record) continue;

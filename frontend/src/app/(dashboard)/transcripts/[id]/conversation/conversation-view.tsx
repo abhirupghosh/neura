@@ -43,6 +43,7 @@ import { SessionSearchPanel } from "../../_components/session-search-panel";
 
 import { TextBlockView, ThinkingBlockView } from "./block-views";
 import { ConversationList } from "./conversation-list";
+import { DisclosureProvider } from "./disclosure";
 import { InlineMarker, RewindGroup } from "./markers";
 import {
   buildConversation,
@@ -87,27 +88,43 @@ const SUBAGENT_LINK_WINDOW_MS = 120_000;
 const subscribeNever = () => () => {};
 
 /**
- * Match `subagent` blocks to the child sessions in the tree, by time.
+ * Match `subagent` blocks to the child sessions in the tree.
  *
- * There is no id to join on. A spawn block carries `subagentType`,
- * `description` and its event and nothing else (`extractSubagentSpawn` reads
- * `subagent_type`/`description`), and the `/tree` endpoint builds each child
- * from `session` + `rel` — `via` is never populated. So this is a heuristic,
- * and it is deliberately a conservative one: greedy nearest-after, each child
- * claimable once, nothing linked outside a two-minute window.
+ * There is no id to join on, so this is two passes, strongest evidence
+ * first:
+ *
+ *  1. BY NAME. `TelemetrySession.nick` is derived server-side from the
+ *     child's own `description`/`subagent_type` (`nick_from_payload`,
+ *     `src/neura/telemetry/chat_network.py`) — the same two fields the spawn
+ *     block carries. An exact match on either is a join, not a guess, and it
+ *     is what makes parallel spawns work at all.
+ *  2. BY TIME, for whatever is left: greedy nearest-after, each child
+ *     claimable once, nothing linked outside a two-minute window. Marked
+ *     `inferred` and rendered as a best match, because with several agents
+ *     launched in ONE assistant message — the normal multi-agent shape this
+ *     product exists to read — every spawn shares an `occurred_at` and the
+ *     order the hosts happened to register in carries no information. Up to
+ *     two links in three were simply wrong, and nothing on screen said so.
  *
  * FAILURE MODE, accepted: a child whose `started_at` precedes its spawn
  * event's `occurred_at` — clock skew between the harness and the child's own
  * host, or a spawn logged after the fact — gets no link at all, and so does
  * any spawn whose child took longer than the window to register. That is the
- * side to fail on. A wrong link sends the reader into a different agent's
- * transcript and says nothing about being a guess; a missing link costs them
- * one click through the child chips in the header.
+ * side to fail on: a missing link costs the reader one click through the
+ * child chips in the header.
  */
 export interface SubagentLink {
   href: string;
   /** What the child session's own timestamps say about it. */
   child: SubagentChildSummary;
+  /** Matched by TIME, not by name — the label says so. */
+  inferred: boolean;
+}
+
+/** Comparable form of a spawn's or a child's name. */
+function normalizeNick(value: string | null | undefined): string | null {
+  const text = value?.trim().toLowerCase() ?? "";
+  return text ? text : null;
 }
 
 function subagentHrefByBlockId(
@@ -135,7 +152,43 @@ function subagentHrefByBlockId(
     .sort((a, b) => a.at - b.at);
   const claimed = new Set<number>();
 
+  const link = (spawn: ConversationSubagentBlock, index: number, inferred: boolean) => {
+    claimed.add(index);
+    const session = candidates[index].session;
+    const ms = Date.parse(session.last_event_at ?? "") - Date.parse(session.started_at ?? "");
+    hrefs.set(spawn.id, {
+      href: sessionHref(session),
+      child: {
+        // Elapsed time is not evidence of COMPLETION — every session that
+        // produced one event has some — so this asks the same question the
+        // live poll asks: has anything arrived recently? A subagent whose
+        // last event was seconds ago is still working, however long it has
+        // been going.
+        status: isSessionLive(session) ? "running" : "done",
+        duration: Number.isFinite(ms) && ms > 0 ? formatChildDuration(ms) : null,
+      },
+      inferred,
+    });
+  };
+
+  // Pass 1 — by name. A spawn whose description or agent type IS a child's
+  // nick is joined to it outright, in any order and at any distance.
+  const remaining: ConversationSubagentBlock[] = [];
   for (const spawn of spawns) {
+    const names = [normalizeNick(spawn.description), normalizeNick(spawn.subagentType)].filter(
+      (name): name is string => name !== null,
+    );
+    const index = candidates.findIndex((candidate, position) => {
+      if (claimed.has(position)) return false;
+      const nick = normalizeNick(candidate.session.nick);
+      return nick !== null && names.includes(nick);
+    });
+    if (index === -1) remaining.push(spawn);
+    else link(spawn, index, false);
+  }
+
+  // Pass 2 — by time, for the spawns no name could place.
+  for (const spawn of remaining) {
     const spawnedAt = Date.parse(spawn.event.occurred_at ?? "");
     if (!Number.isFinite(spawnedAt)) continue;
     for (let index = 0; index < candidates.length; index += 1) {
@@ -145,19 +198,7 @@ function subagentHrefByBlockId(
       // every remaining candidate is too.
       if (delta > SUBAGENT_LINK_WINDOW_MS) break;
       if (claimed.has(index)) continue;
-      claimed.add(index);
-      const session = candidates[index].session;
-      const ms =
-        Date.parse(session.last_event_at ?? "") - Date.parse(session.started_at ?? "");
-      hrefs.set(spawn.id, {
-        href: sessionHref(session),
-        child: {
-          // A child whose last event IS its first has not reported finishing
-          // anything; anything else is a run that produced work and stopped.
-          status: Number.isFinite(ms) && ms > 0 ? "done" : "running",
-          duration: Number.isFinite(ms) && ms > 0 ? formatChildDuration(ms) : null,
-        },
-      });
+      link(spawn, index, true);
       break;
     }
   }
@@ -235,6 +276,13 @@ export function ConversationView({
    * list is already parked on still re-scrolls and re-tints.
    */
   const [jump, setJump] = useState<{ seq: number; nonce: number } | null>(null);
+  /*
+   * "Back to start" CLEARED the target, which is not the same as never having
+   * had one. Clearing `jump` alone re-activated the still-set `?seq=` from
+   * the URL, and the fetch guard still held the jumped-to key — so the view
+   * reloaded the original deep-link window instead of the top of the session.
+   */
+  const [targetCleared, setTargetCleared] = useState(false);
   // The `(seq, nonce)` whose tint has already faded. Not a boolean: a new ask
   // has a new key, so it starts lit without an effect to reset anything.
   const [fadedKey, setFadedKey] = useState<string | null>(null);
@@ -274,13 +322,14 @@ export function ConversationView({
   const nonceRef = useRef(0);
   const scrollToSeq = useCallback((seq: number) => {
     nonceRef.current += 1;
+    setTargetCleared(false);
     setJump({ seq, nonce: nonceRef.current });
   }, []);
   useImperativeHandle(handleRef, () => ({ scrollToSeq }), [scrollToSeq]);
 
   // A jump outranks `?seq=`: the URL is where the reader arrived, the jump is
   // where they have since asked to go.
-  const targetSeq = jump?.seq ?? initialSeq;
+  const targetSeq = jump?.seq ?? (targetCleared ? null : initialSeq);
   const targetKey = targetSeq === null ? null : `${targetSeq}:${jump?.nonce ?? 0}`;
   const targetIndex = targetSeq === null ? undefined : rowIndexBySeq.get(targetSeq);
   // The tint is a pointer, not a state: it says "here", then gets out of the
@@ -501,7 +550,26 @@ export function ConversationView({
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3" data-testid="transcripts-conversation">
+    /*
+      A DEFINITE height below `md`, not just `h-full`.
+
+      The dashboard shell is `min-h-dvh` + `md:h-dvh md:overflow-hidden`, so
+      on a phone the DOCUMENT scrolls and nothing above this has a resolved
+      height — `h-full` collapsed to `auto`, the list's `overflow-auto` never
+      became a scrollport, and the virtualizer measured the ever-growing list
+      as its own viewport. Its last mounted row was then permanently past the
+      paging threshold, so page after page was fetched and mounted with the
+      reader never touching the screen.
+
+      `5.5rem` is the mobile chrome this sits under: the `h-14` sticky top bar
+      plus `main`'s `p-4`. Above `md` the flex shell resolves `h-full` as
+      before.
+    */
+    <DisclosureProvider>
+      <div
+        className="flex h-[calc(100dvh-5.5rem)] min-h-0 flex-col gap-3 md:h-full"
+        data-testid="transcripts-conversation"
+      >
       {header}
 
       {sessionError && sessionError.status !== 404 ? (
@@ -536,6 +604,7 @@ export function ConversationView({
               // The target is what put us in this window; dropping it with the
               // window keeps the two from disagreeing about where we are.
               setJump(null);
+              setTargetCleared(true);
               reset();
             }}
             data-testid="transcripts-window-anchor-reset"
@@ -648,9 +717,10 @@ export function ConversationView({
               </Button>
             </div>
           ) : null}
-        </>
-      )}
-    </div>
+          </>
+        )}
+      </div>
+    </DisclosureProvider>
   );
 }
 
@@ -747,6 +817,7 @@ function BlockView({
         block={block}
         childHref={childLink?.href ?? null}
         child={childLink?.child ?? null}
+        inferred={childLink?.inferred ?? false}
       />
     );
   }

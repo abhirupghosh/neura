@@ -43,6 +43,7 @@ import {
   type TelemetryToolClass,
 } from "@/lib/api/telemetry";
 
+import { useDisclosure, useLatch } from "./disclosure";
 import { EventTime } from "./event-time";
 import { DISCLOSURE_FOCUS } from "./markers";
 import type {
@@ -778,6 +779,7 @@ function ToolCardShell({
   onOpenEvent,
   footer,
   testId,
+  disclosureId,
 }: {
   Icon: LucideIcon;
   /** Split at the point truncation may cut — see `toolCardTitleParts`. */
@@ -803,8 +805,14 @@ function ToolCardShell({
   onOpenEvent?: (seq: number) => void;
   footer?: React.ReactNode;
   testId: string;
+  /**
+   * Stable id this card's open state is filed under. The list is
+   * virtualized, so state kept in the row is state the reader loses by
+   * scrolling past their own open card and back.
+   */
+  disclosureId: string;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, toggleOpen] = useDisclosure(disclosureId);
   const bodyId = useId();
   const resultText = result?.text ?? null;
 
@@ -848,14 +856,14 @@ function ToolCardShell({
         )}
         aria-expanded={open}
         aria-controls={bodyId}
-        onClick={() => setOpen((value) => !value)}
+        onClick={toggleOpen}
         onKeyDown={(event) => {
           // Handled explicitly rather than relying on the button's implicit
           // click: `preventDefault` also stops the browser synthesising one,
           // so the handler runs exactly once.
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            setOpen((value) => !value);
+            toggleOpen();
           }
         }}
       >
@@ -1081,14 +1089,17 @@ function MissingDiffNotice({
   event,
   toolUseId,
   seq,
+  disclosureId,
 }: {
   sessionId: string;
   event: TelemetryEvent;
   toolUseId: string | null;
   seq: number;
+  /** Same store as the card's open state — see `useDisclosure`. */
+  disclosureId: string;
 }) {
-  const [requested, setRequested] = useState(false);
-  const { data, error, isLoading } = useTelemetryEventPayload(sessionId, seq, requested);
+  const [requested, request] = useLatch(`${disclosureId}:full-diff`);
+  const { data, error, isLoading, mutate } = useTelemetryEventPayload(sessionId, seq, requested);
   const fetched = matchFetchedTelemetryEvent(data, event);
   const diff = fetched ? fullPayloadDiff(fetched, toolUseId) : null;
 
@@ -1110,7 +1121,13 @@ function MissingDiffNotice({
             "text-[10px] text-muted-foreground underline-offset-2 hover:underline",
             FOCUS_RING,
           )}
-          onClick={() => setRequested(true)}
+          onClick={() => {
+            // `setRequested(true)` when it is ALREADY true leaves the SWR key
+            // unchanged, so the retry issued no request at all and the only
+            // way out of a failed fetch was a page reload.
+            if (requested) void mutate();
+            else request();
+          }}
         >
           {error ? "Try again" : "View full diff"}
         </button>
@@ -1190,6 +1207,7 @@ export const ToolCard = memo(function ToolCard({
             event={block.callEvent}
             toolUseId={block.toolUseId}
             seq={block.seq}
+            disclosureId={block.id}
           />
         ) : null
       }
@@ -1197,6 +1215,7 @@ export const ToolCard = memo(function ToolCard({
       occurredAt={block.callEvent.occurred_at}
       seq={block.seq}
       onOpenEvent={onOpenEvent}
+      disclosureId={block.id}
       testId="conversation-tool-card"
     />
   );
@@ -1210,15 +1229,22 @@ export const ToolCard = memo(function ToolCard({
  * not a tool output — so the status slot stays empty rather than reporting a
  * call that finished hours ago as `running`.
  */
+/** Hover copy for a link the view matched by time rather than by name. */
+const SUBAGENT_INFERRED_TITLE =
+  "Best match: paired with the child session that started next, not by name.";
+
 export function SubagentCard({
   block,
   childHref,
   child,
+  inferred = false,
 }: {
   block: ConversationSubagentBlock;
   childHref?: string | null;
   /** What the tree knows about the session this spawn started, when it knows any. */
   child?: SubagentChildSummary | null;
+  /** The link was matched by TIME — render it as a guess, not a fact. */
+  inferred?: boolean;
 }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- a block is immutable per id.
   const title = useMemo(() => subagentCardTitle(block), [block.id]);
@@ -1257,6 +1283,7 @@ export function SubagentCard({
       }
       occurredAt={block.event.occurred_at}
       seq={block.seq}
+      disclosureId={block.id}
       testId="conversation-subagent-card"
       footer={
         childHref ? (
@@ -1266,8 +1293,14 @@ export function SubagentCard({
               "inline-block text-[10px] text-muted-foreground underline-offset-2 hover:underline",
               FOCUS_RING,
             )}
+            // A time-matched link is a GUESS. Several agents launched in one
+            // assistant message share an `occurred_at`, so the order their
+            // hosts registered in decided the pairing — say so rather than
+            // sending the reader into another agent's transcript as fact.
+            title={inferred ? SUBAGENT_INFERRED_TITLE : undefined}
+            data-inferred={inferred ? "true" : undefined}
           >
-            Open subagent transcript ↗
+            {inferred ? "Open likely subagent transcript ↗" : "Open subagent transcript ↗"}
           </Link>
         ) : null
       }

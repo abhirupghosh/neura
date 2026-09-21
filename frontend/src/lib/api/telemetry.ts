@@ -204,8 +204,14 @@ export type TelemetrySpeaker =
  * `truncated` is the backend's own cap marker (24 blocks per event).
  */
 export type TelemetrySummaryBlock =
-  | { type: "text"; text: string }
-  | { type: "thinking"; text?: string; redacted?: true }
+  /**
+   * `truncated` says the server CLIPPED this text. Summary mode is the only
+   * mode the conversation view requests, so without the flag there is no way
+   * to tell an answer that fit the 500-char cap from one whose tail was
+   * dropped — and no way to offer the full payload that still has it.
+   */
+  | { type: "text"; text: string; truncated?: true }
+  | { type: "thinking"; text?: string; redacted?: true; truncated?: true }
   | {
       type: "tool_use";
       id?: string;
@@ -220,7 +226,13 @@ export type TelemetrySummaryBlock =
        */
       diff_preview?: string;
     }
-  | { type: "tool_result"; tool_use_id?: string; is_error?: true; text?: string }
+  | {
+      type: "tool_result";
+      tool_use_id?: string;
+      is_error?: true;
+      text?: string;
+      truncated?: true;
+    }
   | { type: "truncated"; dropped: number };
 
 /**

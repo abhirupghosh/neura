@@ -9,16 +9,23 @@
  * suspicious of a step, not something to scroll past on the way to the work.
  */
 
-import { memo, useId, useState } from "react";
+import { memo, useId } from "react";
 import { ChevronRight } from "lucide-react";
 import { Streamdown } from "streamdown";
 import { code } from "@streamdown/code";
 
 import { cn } from "@/lib/utils";
+import {
+  matchFetchedTelemetryEvent,
+  useTelemetryEventPayload,
+  type EventListResponse,
+} from "@/lib/api/telemetry";
 
+import { useDisclosure, useLatch } from "./disclosure";
 import { EventTime } from "./event-time";
 import { DISCLOSURE_FOCUS } from "./markers";
 import type { ConversationTextBlock, ConversationThinkingBlock } from "./model";
+import { extractBlocks, inferTool } from "./payload";
 
 /**
  * Matches MessageBubble's assistant markdown so chat and transcript agree,
@@ -109,10 +116,103 @@ export const TextBlockView = memo(function TextBlockView({
           </>
         ) : null}
       </span>
-      <ConversationMarkdown text={block.text} />
+      {block.truncated ? (
+        <HydratedProse block={block} kind="text" />
+      ) : (
+        <ConversationMarkdown text={block.text} />
+      )}
     </div>
   );
 });
+
+/**
+ * A clipped block, plus the tail the summary payload does not carry.
+ *
+ * Summary mode is the ONLY mode this view requests and it caps a block at 500
+ * characters, so a long answer simply ended — nothing on screen said more
+ * existed, and a cross-session search hit past the cut pointed at text that
+ * could never be shown. The backend now SAYS when it clipped (`truncated`);
+ * this goes and gets the rest on demand, the same way `MissingDiffNotice`
+ * already fetches an edit's full hunk.
+ *
+ * Its own component so the 99% of rows that were never clipped keep their
+ * hook count — a transcript is thousands of rows, and a fetch hook on each
+ * one that can never fire is pure overhead.
+ */
+function HydratedProse({
+  block,
+  kind,
+}: {
+  block: ConversationTextBlock | ConversationThinkingBlock;
+  kind: "text" | "thinking";
+}) {
+  const [requested, request] = useLatch(`${block.id}:full-text`);
+  const { data, error, isLoading, mutate } = useTelemetryEventPayload(
+    block.event.session_id,
+    block.seq,
+    requested,
+  );
+  const full = fullBlockText(data, block, kind);
+
+  return (
+    <>
+      <ConversationMarkdown text={full ?? block.text ?? ""} />
+      {full === null ? (
+        <p
+          className="mt-1 text-[10px] text-muted-foreground"
+          data-testid="conversation-text-truncated"
+        >
+          {error
+            ? `The full ${kind} could not be loaded: ${error.message}`
+            : isLoading
+              ? "Loading the full payload…"
+              : requested
+                ? "The full payload carries no more of this block."
+                : "Truncated by the summary payload."}{" "}
+          {!requested || error ? (
+            <button
+              type="button"
+              className={cn("underline-offset-2 hover:underline", DISCLOSURE_FOCUS)}
+              onClick={() => {
+                // Re-setting a latch that is already set leaves the SWR key
+                // unchanged, so a retry has to go through `mutate`.
+                if (requested) void mutate();
+                else request();
+              }}
+            >
+              {error ? "Try again" : "Show the full text"}
+            </button>
+          ) : null}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * The full text for a clipped block, or null while it has not arrived.
+ *
+ * Reads the block back out of the full payload by INDEX within the event: the
+ * ids are `blk-<event.id>-<index>` over the summary projection, and the full
+ * projection walks the same content array in the same order.
+ */
+function fullBlockText(
+  data: EventListResponse | undefined,
+  block: ConversationTextBlock | ConversationThinkingBlock,
+  kind: "text" | "thinking",
+): string | null {
+  const fetched = matchFetchedTelemetryEvent(data, block.event);
+  if (!fetched) return null;
+  const index = Number(block.id.slice(block.id.lastIndexOf("-") + 1));
+  if (!Number.isFinite(index)) return null;
+  const candidate = extractBlocks(fetched, inferTool(fetched))[index];
+  if (!candidate || candidate.kind !== kind) return null;
+  const text = candidate.text;
+  // Only when it genuinely carries MORE: a full payload that happens to be
+  // the same length has nothing to reveal, and swapping it in would make the
+  // notice vanish while the reader looks at identical text.
+  return text && text.length > (block.text?.length ?? 0) ? text : null;
+}
 
 function thinkingLabel(block: ConversationThinkingBlock): string {
   if (block.redacted) return "Thinking (redacted)";
@@ -128,7 +228,7 @@ function thinkingLabel(block: ConversationThinkingBlock): string {
  * nothing behind the disclosure, so it does not get one.
  */
 export function ThinkingBlockView({ block }: { block: ConversationThinkingBlock }) {
-  const [open, setOpen] = useState(false);
+  const [open, toggleOpen] = useDisclosure(block.id);
   const bodyId = useId();
   const label = thinkingLabel(block);
 
@@ -156,13 +256,13 @@ export function ThinkingBlockView({ block }: { block: ConversationThinkingBlock 
         )}
         aria-expanded={open}
         aria-controls={bodyId}
-        onClick={() => setOpen((value) => !value)}
+        onClick={toggleOpen}
         onKeyDown={(event) => {
           // Explicit, with `preventDefault`, so the browser does not also
           // synthesise a click and toggle twice.
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            setOpen((value) => !value);
+            toggleOpen();
           }
         }}
       >
@@ -175,7 +275,11 @@ export function ThinkingBlockView({ block }: { block: ConversationThinkingBlock 
       <div id={bodyId} hidden={!open}>
         {open ? (
           <div className="mt-1 max-w-[72ch] border-l pl-3 text-xs leading-5 text-muted-foreground">
-            <ConversationMarkdown text={block.text} />
+            {block.truncated ? (
+              <HydratedProse block={block} kind="thinking" />
+            ) : (
+              <ConversationMarkdown text={block.text} />
+            )}
           </div>
         ) : null}
       </div>
