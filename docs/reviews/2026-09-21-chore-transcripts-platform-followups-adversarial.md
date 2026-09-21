@@ -23,7 +23,9 @@
     (never run here, against anything);
   - the comment keyset-cursor decode fix in `api_github.py`;
   - telemetry migration `014_split_hook_blocks`, splitting
-    `agg_failures_hourly.hook_blocks` into blocking / non-blocking;
+    `agg_failures_hourly.hook_blocks` into blocking / non-blocking (reviewed
+    as `014`; re-slotted to `015_split_hook_blocks` after the merge — see
+    *Integration with main*);
   - CI gating the frontend on `tsc` / `eslint` / `vitest` plus a new
     auth-server job;
   - the `session-chrome.tsx` set-state-in-effect lint fix;
@@ -161,16 +163,14 @@ have to rediscover which semantics were intended.
 
 Operator steps, in order.
 
-1. **Re-slot the telemetry migration before merging.** Phase 1C lands its own
-   telemetry revision `014` first. In
-   `src/neura/db/migrations_telemetry/versions/014_split_hook_blocks.py`, rename
-   the file to `015_split_hook_blocks.py` and change `revision = "014"` →
-   `"015"` and `down_revision = "013"` → `"014"`. Nothing else in the file
-   refers to either number. Then confirm a single head:
-
-   ```bash
-   infisical run -- uv run alembic -c alembic_telemetry.ini heads
-   ```
+1. ~~**Re-slot the telemetry migration before merging.**~~ **DONE** — carried
+   out in the merge described under *Integration with main (post
+   #381/#383/#384)* below. The file is now
+   `src/neura/db/migrations_telemetry/versions/015_split_hook_blocks.py` with
+   `revision = "015"` / `down_revision = "014"`, and
+   `alembic -c alembic_telemetry.ini heads` reports a single head `015`. No
+   operator action remains; the note is kept so the numbering change is not a
+   surprise to anyone who read the original review.
 
 2. **Confirm `github_pr_comments` is still empty before applying 073.** The
    re-key is a plain constraint swap only because there is nothing to migrate.
@@ -234,3 +234,139 @@ Operator steps, in order.
    will fail on the restored global unique constraint if one repo is linked to
    more than one project — that is a data decision (which copy survives), not a
    schema one; delete the duplicates first.
+
+## Integration with main (post #381/#383/#384)
+
+- Date: 2026-09-21
+- Merge commit: `merge: bring main (#381, #383, #384) into the platform
+  follow-ups`, merge base `dbeeea31`, main at `528c2477`.
+- Strategy: **merge, not rebase** — the eight commits this record reviews stay
+  byte-identical and reviewable.
+
+What arrived from main: **#381** (`users.role` as the sole admin authority, new
+`src/neura/server/authz.py`, `api_auth.py` rewrite, `PROXY_IDENTITY_SIGNING_KEY`),
+**#383** (Phase 1C ingest hardening: telemetry migration
+`014_scope_event_idempotency`, `RequestBodyLimitMiddleware`, `api_telemetry.py`
+ingest changes, `/health` drift fields), **#384** (reader follow-ups:
+`/sessions/{id}/branches`, flattened virtual rows, the Gantt fix, Base UI
+`onSelect` → `onClick`, and the repair of the nine long-red database-views
+tests). 95 files changed on main, 10 of them also touched here.
+
+### Conflicts and how they were resolved
+
+| File | Conflict | Resolution |
+|---|---|---|
+| `docs/_agent/embeddings.v1.jsonl` | **The only textual conflict.** Both sides regenerate the file wholesale | Took ours, then rebuilt the index from the merged docs tree. Hand-merging generated embedding vectors would produce a file neither side's builder would ever emit |
+
+The other nine overlapping files auto-merged. Auto-merge is a statement about
+line proximity, not intent, so each was read back rather than trusted:
+
+| File | Both intents preserved? |
+|---|---|
+| `src/neura/server/api_telemetry.py` | Yes — this branch's `/health` docstring and `hook_blocks` metrics sit beside main's 1C ingest path, the `/health` drift fields and `GET /sessions/{id}/branches` |
+| `src/neura/db/repositories/telemetry_repo.py` | Yes — the tool-class partition SQL beside main's per-session idempotency scoping and the edge upsert/budget helpers |
+| `src/neura/db/repositories/telemetry_agg_repo.py` | Yes — the `hook_blocks` / `hook_non_blocking_errors` split beside main's drift-scan ceiling |
+| `frontend/src/app/(dashboard)/transcripts/[id]/page.tsx` | Yes — the extracted `./tool-class` classifier beside main's branch map, stamp ordering and virtualised stream |
+| `docs/telemetry-analytics.md` | Yes — both migration narratives kept, disambiguated by the re-slot |
+| `tests/test_api_telemetry_agg.py`, `tests/test_telemetry_agg_repo.py`, `docs/_agent/index.v1.json`, `docs/_agent/staleness.v1.json` | Yes |
+
+Hot spots that turned out **not** to conflict: `frontend/package.json` and
+`bun.lock` (main touched neither), `session-chrome.tsx` (main's retry
+affordances landed elsewhere), and `frontend/vitest.config.ts` (untouched by
+both sides).
+
+### The re-slot
+
+Phase 1C's `014_scope_event_idempotency` and this branch's
+`014_split_hook_blocks` were both `revision = "014"`, `down_revision = "013"` —
+a split head that would have made `alembic upgrade head` refuse to run. This
+branch's migration is the one that has not shipped, so it moved:
+`015_split_hook_blocks.py`, `revision = "015"`, `down_revision = "014"`.
+
+**1C's 014 does not touch `agg_failures_hourly`** — it rescopes the
+`telemetry_events` idempotency key and adds `ix_telemetry_events_ingested_at`.
+So 015 still recreates the CAGG from 013's definition, exactly as reviewed; the
+re-slot is a renumbering, not a rebase of the SQL. This is now recorded in the
+migration's own docstring so the next reader does not have to re-derive it.
+
+References updated only where they name *this* migration — every mention of
+1C's own 014 (including `docs/telemetry-analytics.md` §7.3) was left alone:
+`tests/test_telemetry_hook_vocabulary.py`, the `/health` docstring in
+`api_telemetry.py`, the metric comment in `telemetry_agg_repo.py`,
+`docs/telemetry-analytics.md` §CAGG definitions, and
+`frontend/src/lib/api/telemetry-agg.ts`.
+
+### Removed test excludes
+
+`frontend/package.json`'s `test:ci` carried `--exclude` flags for
+`database-views/DatabaseViewSurface.test.tsx` and `DatabaseViewTable.test.tsx`,
+added here because both were long-red on main. #384 fixed them, so both flags
+are gone and `test:ci` is plain `vitest run`. The stale `ci.yml` comment telling
+the next reader to drop them went with it.
+
+No competing vitest setup to reconcile: neither side introduced a shared
+`setupFiles` entry. `IS_REACT_ACT_ENVIRONMENT` is set per test file on both
+sides (`composer.test.tsx` here; `connect-button.test.tsx` and the two
+DatabaseView suites on main), and `vitest.config.ts` is untouched by both.
+
+### Interactions found (semantic, not textual)
+
+1. **`tests/test_telemetry_main_db_guard.py` — real breakage, fixed.** #383 added
+   a guard asserting that the set of backend modules mentioning a telemetry
+   table equals an explicit allowlist, and that allowlist enumerates the
+   telemetry Alembic tree *file by file*. Git merged this branch's new migration
+   cleanly (main never touched it), so nothing conflicted — but the guard failed
+   with `015_split_hook_blocks.py` as an extra item. Allowlisted beside 1C's 014
+   under the existing "whole directory is legitimate" heading; it runs on the
+   Timescale instance via `alembic_telemetry.ini`, so no main-DB access path is
+   reintroduced. **This is the one failure that textual merge review would have
+   missed entirely.**
+2. **`frontend/src/lib/api/telemetry-agg.ts` — stale reference, fixed.** The
+   `hook_non_blocking_errors` doc comment still named migration 014, which after
+   the merge means 1C's idempotency rescope.
+3. **#381 admin authority — no interaction.** This branch's new backend code
+   (`api_github.py`, `scripts/backfill_github_pr_comments.py`, `github/sync.py`,
+   `github/client.py`, `github/reviewer_kind.py`, both comment repositories)
+   contains **no** reference to `role`, `admin`, `is_admin` or
+   `request.state.user`. The two `api_github.py` routers already gate on
+   `Depends(api_auth_dependency)`, which #381 rewrote underneath them; nothing
+   needs routing through `neura.server.authz`. `UserRepository.reactivate` is
+   not called anywhere on this branch.
+4. **auth-server `role` field — no escalation.** This branch's
+   email-verification work sits in the same better-auth config that declares the
+   `role` additional field. That field is `input: false`, so it is not
+   client-writable at sign-up — #381 making `users.role` the sole admin
+   authority does not turn the new sign-up path into an escalation vector. Main
+   did not touch `auth-server/` at all.
+5. **`hook_blocks` key compatibility — unchanged, deliberately.** Backend
+   `_CAGG_SPECS["failures"].metrics` and the frontend `FailuresMetrics` type
+   carry the same five keys in the same order, and the failure-mining preset
+   requests and renders both hook keys. `hook_blocks` is kept as its own key
+   rather than folded into a sum: this review already cleared the rolling
+   deploy on the basis that "the old key is preserved", and because the two
+   counters are disjoint by construction, summing them into the old key would
+   double-count against the new one. An older bundle asking for `hook_blocks`
+   keeps getting a `hook_blocks` number — the blocking half only.
+
+### Gate results (local databases only; no production access)
+
+All gates run against the local `neura-031-ts3` container, never production.
+
+| Gate | Result |
+|---|---|
+| `alembic -c alembic_telemetry.ini heads` | single head `015` |
+| Telemetry `upgrade head` on a fresh `tele_m` | clean 001 → 015 |
+| `downgrade 014` then `upgrade head` | clean round-trip; `agg_failures_hourly` goes 7 cols → 6 (`hook_non_blocking_errors` dropped) → 7 again |
+| Main tree `alembic -c src/neura/db/migrations/alembic.ini upgrade head` on a fresh `neura_main_m` | clean to single head `073_github_pr_comment_mining`. **No re-slot needed** — main added no main-tree migration since the merge base, so 073 is still the only claimant |
+| `ruff check src tests scripts/backfill_github_pr_comments.py` | All checks passed |
+| `ruff format --check src tests` | 812 files already formatted |
+| `pytest tests --no-cov -q` | **4619 passed, 277 skipped, 6 failed** — the 6 are `tests/test_gitnexus_integration.py::TestGitNexusCLI` and are environmental (no GitNexus index in this worktree) |
+| `bunx tsc --noEmit -p .` | clean |
+| `bun run lint` (whole frontend, per the CI workflow) | **0 errors**, 5 warnings — all pre-existing on main (`event-list-virtual.tsx` react-compiler, `flower-engine.ts`, `resolve-test-media-kind.ts`, `avatar.tsx`, `test-media-preview.test.tsx`) |
+| `bun run test:ci` | 61 files, **792 tests passed** — including both formerly excluded DatabaseView suites |
+| `bun run test` | 61 files, 792 tests passed |
+| auth-server job (`bun install --frozen-lockfile`, `bunx tsc --noEmit -p .`, `bun test`) | typecheck clean; **45 pass, 0 fail** |
+
+Not run here: the `e2e:install` / `a11y` / `mobile-e2e` steps (they download
+Chromium and want a running frontend) and anything requiring `infisical` or a
+remote database.
