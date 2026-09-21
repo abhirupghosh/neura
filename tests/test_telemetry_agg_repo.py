@@ -1,9 +1,13 @@
 """Integration tests for ``TelemetryAggregateRepository`` (NEURA-649).
 
 Opt in by exporting ``TELEMETRY_TEST_DATABASE_URL`` to a live
-TimescaleDB instance that has migration ``005_continuous_aggregates``
-applied (a fresh ``timescale/timescaledb:latest-pg17`` container with
+TimescaleDB instance migrated to head (a fresh
+``timescale/timescaledb:latest-pg17`` container with
 ``alembic -c alembic_telemetry.ini upgrade head`` does the job).
+Head matters, not just ``005_continuous_aggregates``:
+``test_hook_blocking_error_counts_as_a_hook_block`` fails on anything
+older than ``013_fix_hook_blocks_vocabulary``, which is the point of
+it.
 
 These tests verify the *SQL contract* the repo produces — the route
 layer uses AsyncMock-backed unit tests (``test_api_telemetry_agg.py``)
@@ -139,10 +143,14 @@ async def _seed_event(
     input_tokens: int | None = None,
     output_tokens: int | None = None,
     model: str | None = None,
+    hook_outcome: str | None = None,
 ) -> None:
     """Insert one telemetry_event + matching fact_event row."""
     ev_id = str(uuid.uuid4())
-    seq = int(occurred_at.timestamp() * 1000) % 2_000_000_000
+    # ``seq`` is unique per (session, event). Two events in the same
+    # millisecond would collide on the session's seq uniqueness, so mix
+    # in a slice of the event UUID.
+    seq = (int(occurred_at.timestamp() * 1000) + int(ev_id[:4], 16)) % 2_000_000_000
     async with pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO telemetry_events "
@@ -159,8 +167,9 @@ async def _seed_event(
             "INSERT INTO telemetry_fact_events "
             "(event_id, session_id, user_id, repo_name, occurred_at, event_type, "
             " provider, tool_name_canonical, error_type, input_tokens, output_tokens, "
-            " gen_ai_request_model, source_event_id) "
-            "VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, 'claude', $6, $7, $8, $9, $10, $11)",
+            " gen_ai_request_model, hook_outcome, source_event_id) "
+            "VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, 'claude', $6, $7, $8, $9, $10, "
+            " $11, $12)",
             session_id,
             user_id,
             repo_name,
@@ -171,6 +180,7 @@ async def _seed_event(
             input_tokens,
             output_tokens,
             model,
+            hook_outcome,
             ev_id,
         )
 
@@ -233,7 +243,7 @@ async def test_sessions_rollup_hour_to_day(
         )
         await _refresh_all(pool)
 
-        rows = await repo.query(
+        rows, truncated = await repo.query(
             kind="sessions",
             bucket="day",
             from_=datetime(2026, 5, 29, 0, 0, tzinfo=UTC),
@@ -246,6 +256,7 @@ async def test_sessions_rollup_hour_to_day(
         # One day-bucket, summing the two hourly session-rows. Same
         # session counted twice across hours — that's the "active
         # session-hours" semantic documented in the repo.
+        assert truncated is False
         assert len(rows) == 1
         assert rows[0]["sessions"] == 2
         assert rows[0]["user_id"] == user_id
@@ -277,7 +288,7 @@ async def test_tool_calls_group_by_tool(
             )
         await _refresh_all(pool)
 
-        rows = await repo.query(
+        rows, truncated = await repo.query(
             kind="tools",
             bucket="hour",
             from_=t0,
@@ -288,6 +299,7 @@ async def test_tool_calls_group_by_tool(
             limit=100,
         )
         # Two tools in one hour → two rows.
+        assert truncated is False
         assert len(rows) == 2
         by_tool = {r["tool_name_canonical"]: r["tool_calls"] for r in rows}
         assert by_tool == {"Bash": 2, "Read": 1}
@@ -330,7 +342,7 @@ async def test_tokens_sums_aggregate_at_day_grain(
         )
         await _refresh_all(pool)
 
-        rows = await repo.query(
+        rows, truncated = await repo.query(
             kind="tokens",
             bucket="day",
             from_=datetime(2026, 5, 29, 0, 0, tzinfo=UTC),
@@ -340,6 +352,7 @@ async def test_tokens_sums_aggregate_at_day_grain(
             group_by=None,
             limit=100,
         )
+        assert truncated is False
         assert len(rows) == 1
         # Decimal / int — either is acceptable. The route layer coerces.
         assert int(rows[0]["input_tokens"]) == 3000
@@ -397,7 +410,7 @@ async def test_failures_filter_isolates_kinds(
         )
         await _refresh_all(pool)
 
-        rows = await repo.query(
+        rows, truncated = await repo.query(
             kind="failures",
             bucket="hour",
             from_=t0,
@@ -407,6 +420,7 @@ async def test_failures_filter_isolates_kinds(
             group_by=None,
             limit=100,
         )
+        assert truncated is False
         assert len(rows) == 1
         assert rows[0]["tool_denials"] == 1
         assert rows[0]["interruptions"] == 2
@@ -447,7 +461,7 @@ async def test_user_id_filter_excludes_other_users(
         )
         await _refresh_all(pool)
 
-        a_rows = await repo.query(
+        a_rows, a_truncated = await repo.query(
             kind="sessions",
             bucket="hour",
             from_=t0,
@@ -457,13 +471,197 @@ async def test_user_id_filter_excludes_other_users(
             group_by=None,
             limit=100,
         )
+        assert a_truncated is False
         assert len(a_rows) == 1
         assert a_rows[0]["user_id"] == a_user
         # No B-user rows leaked across the filter.
         assert all(r["user_id"] == a_user for r in a_rows)
+
+        # The mirror image: B's own read sees B and only B. Asserting
+        # one direction alone would pass a filter that always returned
+        # the *first* seeded user.
+        b_rows, b_truncated = await repo.query(
+            kind="sessions",
+            bucket="hour",
+            from_=t0,
+            to=t0 + timedelta(hours=1),
+            user_id=b_user,
+            repo_name=None,
+            group_by=None,
+            limit=100,
+        )
+        assert b_truncated is False
+        assert [r["user_id"] for r in b_rows] == [b_user]
     finally:
         await _cleanup_user(pool, a_user)
         await _cleanup_user(pool, b_user)
+
+
+@_requires_dsn
+@pytest.mark.asyncio
+async def test_org_scope_returns_every_user(
+    pool: asyncpg.Pool,
+    repo: TelemetryAggregateRepository,
+) -> None:
+    """``user_id=None`` is the org-wide read: no user predicate at all.
+
+    The filter-free branch is the one that leaks if it is wrong, so it
+    is asserted against a live CAGG and not only against the captured
+    SQL string. The read is pinned to a per-run ``repo_name`` so a
+    stale row from another test cannot make it pass by accident.
+    """
+    a_user = f"itest-org-A-{uuid.uuid4().hex[:8]}"
+    b_user = f"itest-org-B-{uuid.uuid4().hex[:8]}"
+    repo_name = f"repo-org-{uuid.uuid4().hex[:8]}"
+    try:
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        for user in (a_user, b_user):
+            sid = await _seed_session(pool, user_id=user, repo_name=repo_name)
+            await _seed_event(
+                pool,
+                session_id=sid,
+                user_id=user,
+                repo_name=repo_name,
+                occurred_at=t0,
+                event_type="user_message",
+            )
+        await _refresh_all(pool)
+
+        rows, truncated = await repo.query(
+            kind="sessions",
+            bucket="hour",
+            from_=t0,
+            to=t0 + timedelta(hours=1),
+            user_id=None,
+            repo_name=repo_name,
+            group_by="user",
+            limit=100,
+        )
+        assert truncated is False
+        assert {r["user_id"] for r in rows} == {a_user, b_user}
+        assert all(int(r["sessions"]) == 1 for r in rows)
+    finally:
+        await _cleanup_user(pool, a_user)
+        await _cleanup_user(pool, b_user)
+
+
+@_requires_dsn
+@pytest.mark.asyncio
+async def test_truncation_boundary_keeps_the_newest_buckets(
+    pool: asyncpg.Pool,
+    repo: TelemetryAggregateRepository,
+) -> None:
+    """Over the limit → flagged, and the rows dropped are the oldest.
+
+    Three hourly buckets, read three ways: under the limit, exactly at
+    it, and one short. Only the third is truncated, and what survives
+    is the right-hand edge of the chart — hours 11 and 12, not 10.
+    """
+    user_id = f"itest-trunc-{uuid.uuid4().hex[:8]}"
+    try:
+        sid = await _seed_session(pool, user_id=user_id, repo_name="repo-F")
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        for hour_offset in (0, 1, 2):
+            await _seed_event(
+                pool,
+                session_id=sid,
+                user_id=user_id,
+                repo_name="repo-F",
+                occurred_at=t0 + timedelta(hours=hour_offset),
+                event_type="user_message",
+            )
+        await _refresh_all(pool)
+
+        kwargs = {
+            "kind": "sessions",
+            "bucket": "hour",
+            "from_": t0,
+            "to": t0 + timedelta(hours=3),
+            "user_id": user_id,
+            "repo_name": None,
+            "group_by": "none",
+        }
+
+        # Room to spare — the probe row never comes back.
+        rows, truncated = await repo.query(limit=10, **kwargs)  # type: ignore[arg-type]
+        assert truncated is False
+        assert [r["bucket"].hour for r in rows] == [10, 11, 12]
+
+        # Exactly at the limit: a full page is not a truncated one.
+        rows, truncated = await repo.query(limit=3, **kwargs)  # type: ignore[arg-type]
+        assert truncated is False
+        assert [r["bucket"].hour for r in rows] == [10, 11, 12]
+
+        # One short: flagged, and hour 10 — the oldest — is what falls off.
+        rows, truncated = await repo.query(limit=2, **kwargs)  # type: ignore[arg-type]
+        assert truncated is True
+        assert [r["bucket"].hour for r in rows] == [11, 12]
+    finally:
+        await _cleanup_user(pool, user_id)
+
+
+@_requires_dsn
+@pytest.mark.asyncio
+async def test_hook_blocking_error_counts_as_a_hook_block(
+    pool: asyncpg.Pool,
+    repo: TelemetryAggregateRepository,
+) -> None:
+    """Migration 013, end to end: a real blocking hook increments hook_blocks.
+
+    005 filtered on ``hook_outcome = 'blocking_error'`` while the
+    derivation writes ``'hook_blocking_error'``, so the counter was
+    structurally always 0. ``test_telemetry_hook_vocabulary.py`` pins
+    the two literals together as strings; this is the assertion that
+    the recreated CAGG actually counts the row. It fails against the
+    pre-013 view.
+    """
+    from neura.telemetry.derivation.event import HOOK_OUTCOME_BLOCKING_ERROR
+
+    user_id = f"itest-hook-{uuid.uuid4().hex[:8]}"
+    try:
+        sid = await _seed_session(pool, user_id=user_id, repo_name="repo-G")
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        await _seed_event(
+            pool,
+            session_id=sid,
+            user_id=user_id,
+            repo_name="repo-G",
+            occurred_at=t0,
+            event_type="hook_event",
+            hook_outcome=HOOK_OUTCOME_BLOCKING_ERROR,
+        )
+        # A non-blocking hook in the same bucket: the filter has to
+        # discriminate, not just count every hook_event.
+        await _seed_event(
+            pool,
+            session_id=sid,
+            user_id=user_id,
+            repo_name="repo-G",
+            occurred_at=t0 + timedelta(minutes=5),
+            event_type="hook_event",
+            hook_outcome="hook_success",
+        )
+        await _refresh_all(pool)
+
+        rows, truncated = await repo.query(
+            kind="failures",
+            bucket="hour",
+            from_=t0,
+            to=t0 + timedelta(hours=1),
+            user_id=user_id,
+            repo_name=None,
+            group_by=None,
+            limit=100,
+        )
+        assert truncated is False
+        assert len(rows) == 1
+        assert int(rows[0]["hook_blocks"]) >= 1
+        # Exactly the blocking one — the successful hook must not count.
+        assert int(rows[0]["hook_blocks"]) == 1
+        assert int(rows[0]["tool_denials"]) == 0
+        assert int(rows[0]["interruptions"]) == 0
+    finally:
+        await _cleanup_user(pool, user_id)
 
 
 # ---------------------------------------------------------------------------
