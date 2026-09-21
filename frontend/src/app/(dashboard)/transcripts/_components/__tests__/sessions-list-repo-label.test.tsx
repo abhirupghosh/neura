@@ -279,7 +279,12 @@ describe("sessionRepoLabel (via SessionsList row)", () => {
       "[data-testid='transcripts-session-link']",
     );
     expect(link?.getAttribute("href")).toBe("/transcripts/agents/child-1");
-    expect(container.textContent).toContain("subagent");
+    // The kind token prints the nick when there is one — it is what tells two
+    // sibling subagents apart, where the literal word "subagent" is already
+    // said by the indent.
+    expect(
+      container.querySelector("[data-testid='session-row-kind']")?.textContent,
+    ).toContain("explore");
     expect(container.textContent).toContain("explore");
     expect(container.textContent).toContain("Read the parser.");
   });
@@ -387,7 +392,10 @@ describe("SessionsList subagent disclosure", () => {
     );
     expect(rows.length).toBe(2);
     expect(rows[1].dataset.depth).toBe("1");
-    expect(rows[1].style.marginLeft).toBe("24px");
+    // A child is indented by the shared left rule it hangs off, not by an
+    // inline margin — the rule is what makes the family read as one block.
+    expect(rows[1].className).toContain("ml-6");
+    expect(rows[1].className).toContain("border-l-2");
     expect(
       rows[1].querySelector("[data-testid='transcripts-session-link']")?.getAttribute("href"),
     ).toBe("/transcripts/agents/child-1");

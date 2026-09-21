@@ -34,6 +34,14 @@ const TOOL_FILTERS: Array<{ label: string; value: TelemetryTool | "" }> = [
 const INSTALL_DOC_URL =
   "https://github.com/abhirupghosh/code-telemetry/blob/main/docs/install-mac.md";
 
+/**
+ * How many subagent runs a family discloses inline before it offers a
+ * "Show N more" row. A peek at what a session spawned must not cost the
+ * reader the rest of the day: an unbounded 15-child family pushes Today's
+ * remaining rows and every later date header below the fold.
+ */
+const INLINE_CHILD_CAP = 5;
+
 interface SessionsListProps {
   /**
    * Controlled tool filter. When provided the list stops rendering its own
@@ -216,24 +224,41 @@ function SessionsListBody({
       ) : sessions.length === 0 ? (
         renderEmpty ?? <EmptyState heading={emptyHeading} body={emptyBody} />
       ) : (
-        <div className="space-y-2">
+        <div>
           {sessionGroups(sessions, groupByDate).map((group) => (
-            <div key={group.label ?? "__all__"} className="space-y-2">
+            // The gap between groups (24px) has to beat the gap between rows
+            // (6px) for a header to read as a band divider instead of an
+            // occasional caption. `label === null` is the ungrouped path — no
+            // header there, so no top margin either, or the flat list opens
+            // with a stray 24px gap.
+            <div
+              key={group.label ?? "__all__"}
+              className={group.label ? "mt-6 first:mt-0" : undefined}
+            >
               {group.label && (
                 <div
-                  className="pt-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground"
+                  className="mb-2 flex items-baseline gap-2 border-b border-border pb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground"
                   data-testid="sessions-date-heading"
                 >
                   {group.label}
+                  {/* The separator is punctuation; only the count is content.
+                      Matching `session-row.tsx`'s `<span aria-hidden>·</span>`
+                      keeps a screen reader on "TODAY, 6" rather than
+                      "TODAY middle dot 6" once per date bucket. */}
+                  <span className="font-normal text-muted-foreground/60">
+                    <span aria-hidden>·</span> {group.sessions.length}
+                  </span>
                 </div>
               )}
-              {group.sessions.map((s) => (
-                <SessionRowWithChildren
-                  key={s.id}
-                  session={s}
-                  showParentChip={Boolean(showSubagentRuns && s.parent_external_id)}
-                />
-              ))}
+              <div className="space-y-1.5">
+                {group.sessions.map((s) => (
+                  <SessionRowWithChildren
+                    key={s.id}
+                    session={s}
+                    showParentChip={Boolean(showSubagentRuns && s.parent_external_id)}
+                  />
+                ))}
+              </div>
             </div>
           ))}
           {nextCursor && (
@@ -267,18 +292,26 @@ function SessionRowWithChildren({
 }) {
   const [expanded, setExpanded] = useState(false);
   return (
-    <div className="space-y-2">
+    <div>
+      {/* `mb-1`: the chip is a label *for* the card, not a member of the
+          family below it. Flush against the card's 1px border it read as
+          clipped text rather than a caption — and the family's `space-y-0`
+          (below) is about the child rows, which the chip is not. */}
       {showParentChip && session.parent_external_id && (
-        <div className="text-[10px] text-muted-foreground" data-testid="session-parent-chip">
+        <div className="mb-1 text-[10px] text-muted-foreground" data-testid="session-parent-chip">
           child of {session.parent_external_id.slice(0, 8)}
         </div>
       )}
-      <SessionRow
-        session={session}
-        expanded={expanded}
-        onToggleChildren={() => setExpanded((prev) => !prev)}
-      />
-      {expanded && <SubagentChildren sessionId={session.id} />}
+      {/* With the child rows de-carded, the left rule is what makes the family
+          read as one block — an 8px gap fragments it. */}
+      <div className="space-y-0">
+        <SessionRow
+          session={session}
+          expanded={expanded}
+          onToggleChildren={() => setExpanded((prev) => !prev)}
+        />
+        {expanded && <SubagentChildren sessionId={session.id} parent={session} />}
+      </div>
     </div>
   );
 }
@@ -288,7 +321,17 @@ function SessionRowWithChildren({
  * per-section retry pattern in `session-chrome`: a failed child fetch is
  * recoverable with `mutate()` alone, never a page reload.
  */
-function SubagentChildren({ sessionId }: { sessionId: string }) {
+function SubagentChildren({
+  sessionId,
+  parent,
+}: {
+  sessionId: string;
+  parent: TelemetrySessionListRow;
+}) {
+  // Declared before the fetch and before every early return below: the
+  // error / loading / empty branches bail out, and a hook after them would
+  // change hook order between renders.
+  const [showAll, setShowAll] = useState(false);
   const { data, error, isLoading, mutate: retryTree } = useTelemetrySessionTree(sessionId);
   if (error) {
     return (
@@ -324,11 +367,24 @@ function SubagentChildren({ sessionId }: { sessionId: string }) {
       </div>
     );
   }
+  const visible = showAll ? children : children.slice(0, INLINE_CHILD_CAP);
+  const hidden = children.length - visible.length;
   return (
-    <div className="space-y-2">
-      {children.map((node) => (
-        <SessionRow key={node.session.id} session={node.session} depth={1} />
+    // `space-y-0`: the family hangs off one left rule, parent included.
+    <div className="space-y-0">
+      {visible.map((node) => (
+        <SessionRow key={node.session.id} session={node.session} depth={1} parent={parent} />
       ))}
+      {hidden > 0 && (
+        <button
+          type="button"
+          onClick={() => setShowAll(true)}
+          className="ml-6 block w-full border-l-2 border-l-border py-1.5 pl-3 text-left text-xs text-muted-foreground hover:bg-accent/40 hover:underline"
+          data-testid="session-children-show-more"
+        >
+          Show {hidden} more subagent run{hidden === 1 ? "" : "s"}
+        </button>
+      )}
     </div>
   );
 }
@@ -359,8 +415,19 @@ function ListSkeleton() {
     <div className="space-y-2">
       {Array.from({ length: 6 }).map((_, i) => (
         <div key={i} className="rounded-lg border p-3">
-          <div className="mb-2 h-4 w-32 animate-pulse rounded bg-muted" />
-          <div className="h-3 w-64 animate-pulse rounded bg-muted" />
+          {/* Pill + title + meta: the anatomy of a real row, so the list does
+              not visibly re-shape itself the moment the fetch lands. The
+              dimensions are the row's, not round numbers: `h-5` is the outline
+              Badge, `mt-1` is line 2's own gap, `h-4` is the 16px meta line —
+              12 + 20 + 4 + 16 + 12 + 2 = 66px, a loaded row exactly. `mb-2`
+              and an `h-4` pill made the skeleton 8px shorter than what
+              replaced it, so the list twitched on every first load.
+              `transcripts-ia-fixture.tsx` mirrors this block; re-sync it. */}
+          <div className="flex items-center gap-2">
+            <div className="h-5 w-14 animate-pulse rounded-full bg-muted" />
+            <div className="h-5 w-full max-w-md animate-pulse rounded bg-muted" />
+          </div>
+          <div className="mt-1 h-4 w-56 animate-pulse rounded bg-muted" />
         </div>
       ))}
     </div>
@@ -423,7 +490,13 @@ function ErrorState({
     <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
       <Activity className="size-8 text-destructive" />
       <p className="text-sm font-medium">Failed to load transcripts</p>
-      <p className="max-w-sm text-xs text-muted-foreground break-all">
+      {/* One line, wrapped at word boundaries — `break-all` used to split the
+          message mid-word. The clamp hides the remainder, so `title` keeps it
+          reachable. */}
+      <p
+        className="line-clamp-1 max-w-sm break-words text-xs text-muted-foreground"
+        title={message}
+      >
         {message}
       </p>
       <Button

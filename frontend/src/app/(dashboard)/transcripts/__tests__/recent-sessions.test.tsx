@@ -199,10 +199,27 @@ afterEach(async () => {
   container.remove();
 });
 
-function dateHeadings(): string[] {
+function dateHeadingEls(): HTMLElement[] {
   return Array.from(
     container.querySelectorAll("[data-testid='sessions-date-heading']"),
-  ).map((el) => el.textContent ?? "");
+  );
+}
+
+/**
+ * A heading reads "Today · 4" — the bucket label plus its size, the size in a
+ * lighter span. Read the two apart, so a label assertion cannot silently
+ * absorb a wrong count.
+ */
+function dateHeadings(): Array<{ label: string; count: string }> {
+  return dateHeadingEls().map((el) => {
+    const countEl = el.querySelector("span");
+    return {
+      label: (el.textContent ?? "")
+        .replace(countEl?.textContent ?? "", "")
+        .trim(),
+      count: (countEl?.textContent ?? "").trim(),
+    };
+  });
 }
 
 function sessionRows(): HTMLElement[] {
@@ -240,7 +257,20 @@ describe("/transcripts — first paint", () => {
     };
     await mount(<TranscriptsPage />);
 
-    expect(dateHeadings()).toEqual(["Today", "Yesterday", "Earlier"]);
+    expect(dateHeadings()).toEqual([
+      { label: "Today", count: "· 2" },
+      { label: "Yesterday", count: "· 1" },
+      { label: "Earlier", count: "· 1" },
+    ]);
+    // The header, not a card border, is the strongest line at a boundary.
+    for (const el of dateHeadingEls()) {
+      expect(el.className).toContain("border-b");
+      // The bucket separator is punctuation, not content: without
+      // `aria-hidden` a screen reader reads "TODAY middle dot 2" once per
+      // band. Only the count is readable, matching `session-row.tsx`.
+      const hidden = el.querySelector("[aria-hidden]");
+      expect(hidden?.textContent).toBe("·");
+    }
     expect(sessionRows()).toHaveLength(4);
     // A repo grid is not what this page is any more.
     expect(
@@ -323,9 +353,15 @@ describe("/transcripts — facet rail", () => {
     const notLinked = container.querySelector(
       "[data-testid='session-facet-not-linked']",
     ) as HTMLDetailsElement | null;
-    expect(notLinked?.querySelector("summary")?.textContent).toBe(
-      "Not linked (2)",
+    // The count is its own span now, so read the label and the count apart
+    // rather than matching the summary's concatenated text.
+    expect(notLinked?.querySelector("summary")?.textContent).toContain(
+      "Not linked",
     );
+    expect(
+      notLinked?.querySelector("[data-testid='session-facet-not-linked-count']")
+        ?.textContent,
+    ).toBe("2");
     expect(notLinked?.open).toBeFalsy();
 
     // Person — a locked chip, not a selector: the endpoint is self-scoped
@@ -531,6 +567,18 @@ describe("/transcripts — list states", () => {
 
     expect(container.textContent).toContain("Failed to load transcripts");
     expect(rail()).not.toBeNull();
+
+    // The message wraps at word boundaries and clamps to one line; `break-all`
+    // used to split it mid-word. The clamped remainder stays reachable via the
+    // title, so clamping costs no information.
+    const errorMessage = Array.from(container.querySelectorAll("p")).find(
+      (p) => p.textContent === "boom",
+    );
+    expect(errorMessage).toBeTruthy();
+    expect(errorMessage?.className).toContain("line-clamp-1");
+    expect(errorMessage?.className).toContain("break-words");
+    expect(errorMessage?.className).not.toContain("break-all");
+    expect(errorMessage?.getAttribute("title")).toBe("boom");
 
     await click(
       container.querySelector(

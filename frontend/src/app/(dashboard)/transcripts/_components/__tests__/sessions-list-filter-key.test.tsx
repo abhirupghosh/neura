@@ -196,6 +196,21 @@ describe("SessionsList — accumulator reset on facet change", () => {
     },
   );
 
+  /**
+   * `groupByDate` off — what `/transcripts/all` and the repo pages render.
+   * `sessionGroups` still yields one group, with `label: null`, and that group
+   * must not pay for the date-band chrome: no header, no hairline, and no
+   * 24px top margin above the very first row.
+   */
+  it("renders no date band when grouping is off", async () => {
+    await mount(<SessionsList tool="" />);
+
+    expect(
+      container.querySelectorAll("[data-testid='sessions-date-heading']"),
+    ).toHaveLength(0);
+    expect(container.querySelector(".mt-6")).toBeNull();
+  });
+
   it("keeps paginating when nothing about the query changed", async () => {
     // The guard must not be so eager that "Load more" resets itself.
     await mount(<SessionsList tool="" />);
