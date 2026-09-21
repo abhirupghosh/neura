@@ -6,6 +6,8 @@ Plain-issue conversation only. PR conversation stays in
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from neura.db.repositories.base import BaseRepository, _validate_column_names
 from neura.db.sql_dialect import upsert_sql
 
@@ -54,11 +56,17 @@ class GitHubIssueCommentRepository(BaseRepository):
         self,
         issue_id: str,
         *,
-        after_created_at: str | None = None,
+        after_created_at: str | datetime | None = None,
         after_id: str | None = None,
         limit: int | None = None,
     ) -> list[dict]:
-        """List comments for an issue oldest-first."""
+        """List comments for an issue oldest-first.
+
+        ``after_created_at`` is the keyset cursor's timestamp half and
+        arrives as an aware ``datetime`` from
+        :func:`neura.server.api_github._decode_comment_cursor` — asyncpg
+        rejects a ``str`` against the ``timestamptz`` column.
+        """
         clauses = ["issue_id = %s"]
         args: list[object] = [issue_id]
         if after_id is not None:

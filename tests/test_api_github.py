@@ -338,7 +338,11 @@ class TestGetPRComments:
         )
         assert r2.status_code == 200
         kwargs = mock_ctx.github_pr_comment_repo.list_by_pr.call_args.kwargs
-        assert kwargs["after_created_at"] == "2026-01-03T00:00:00+00:00"
+        # Bound against the ``timestamptz`` column ``created_at_remote``,
+        # where asyncpg rejects a ``str`` with DataError — so the cursor's
+        # ISO half has to come back out of the decoder already parsed.
+        assert isinstance(kwargs["after_created_at"], datetime)
+        assert kwargs["after_created_at"] == datetime(2026, 1, 3, tzinfo=UTC)
         assert kwargs["after_id"] == "c-uuid-101"
 
     def test_repo_query_param_disambiguates_pr_before_comments(
