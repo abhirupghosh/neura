@@ -16,7 +16,10 @@ per-user token minted at ``/api/me/api-tokens``; the bearer *is* the identity):
   events) of parsed Claude/Codex events. Server upserts the parent
   session row per (user, tool, external_session_id) on the fly so the
   daemon doesn't need a separate ``session_register`` call. Returns
-  ``{accepted, deduped, sessions: {external→internal}}``.
+  ``{accepted, deduped, truncated, rejected, edges_dropped,
+  sessions: {external→internal}}``.
+  Request/decompressed/edge bounds and the truncate-vs-reject contract:
+  ``docs/telemetry-analytics.md`` §7.2.
 * ``GET /api/telemetry/sessions`` — Paginated list of the authenticated
   user's sessions, newest activity first.
 * ``GET /api/telemetry/sessions/search`` — Substring search over
@@ -49,6 +52,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 from collections import OrderedDict
 from dataclasses import asdict
@@ -60,7 +64,8 @@ import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, ValidationError
 
-from neura.db.repositories.telemetry_repo import EventInput
+from neura.config import get_settings
+from neura.db.repositories.telemetry_repo import EventInput, _payload_for_jsonb
 from neura.redis_keys import repos_installation_list
 from neura.server.api_auth import (
     api_auth_dependency,
@@ -96,6 +101,15 @@ log = structlog.get_logger(__name__)
 # Daemon-side batches are ≤500 (per spec). Server caps at 1000 as a
 # defensive backstop against pathological clients.
 MAX_BATCH_SIZE = 1000
+
+# Each daemon-supplied edge costs one awaited round trip in
+# ``upload_events`` (``sessions_repo.upsert_edge``), so an unbounded
+# ``edges`` list is an unbounded number of sequential queries held open
+# by a single request. 2000 is ~4x the largest plausible batch. Excess
+# edges are DROPPED (reported as ``edges_dropped``), never a 422 — the
+# sidecar's edge set only grows, so rejecting on it would wedge a
+# long-lived laptop's event ingest permanently.
+MAX_EDGES_PER_BATCH = 2000
 
 # Sessions list cap matches the cli-sessions UI poll cadence
 # (≤50 visible rows; SWR refreshes every 5s).
@@ -259,8 +273,20 @@ class DeviceResponse(BaseModel):
 
 class EventUpload(BaseModel):
     external_session_id: str | None = Field(default=None, max_length=255)
-    tool: str  # validated against telemetry_sessions CHECK at insert time
-    type: str  # known values insert directly; unknown values normalize to event_msg
+    # Deliberately unbounded at the model layer, and deliberately not a
+    # ``Literal``. Either would make ONE bad event a Pydantic 422 that
+    # rejects the whole batch — including the 999 valid events beside
+    # it, from other sessions — and the daemon re-reads that batch from
+    # the same JSONL offset on every retry
+    # (docs/telemetry-analytics.md §7.2). Both fields are handled
+    # per-event in ``upload_events`` instead: an unknown ``tool`` drops
+    # just that event (counted as ``rejected``), and an unknown ``type``
+    # is absorbed into ``event_msg`` by ``_normalize_upload_event``,
+    # which clips the preserved original to
+    # ``_MAX_ORIGINAL_TYPE_CHARS``. Total wire size is already bounded
+    # by ``RequestBodyLimitMiddleware``.
+    tool: str
+    type: str  # unknown values → event_msg
     occurred_at: datetime
     idempotency_key: str = Field(..., min_length=32, max_length=128)
     payload: dict[str, Any] = Field(default_factory=dict)
@@ -277,14 +303,35 @@ class SessionEdgeUpload(BaseModel):
 
 
 class EventBatchUpload(BaseModel):
-    device_id: str | None = None
+    device_id: str | None = Field(default=None, max_length=64)
     events: list[EventUpload] = Field(..., min_length=1, max_length=MAX_BATCH_SIZE)
+    # No ``max_length``: unlike ``events``, the edge list is not data the
+    # daemon can split. ``telemetry_session_edges`` is a first-wins
+    # ``(src, dst, rel)`` set recomputed from the daemon's sqlite sidecar
+    # on every upload (docs/telemetry-ingest.md), so it only grows — a
+    # Pydantic cap would make every batch from a long-lived laptop a
+    # permanent 422 and stop EVENT ingestion for that user outright.
+    # ``upload_events`` persists the first ``MAX_EDGES_PER_BATCH`` and
+    # reports the remainder as ``edges_dropped``.
     edges: list[SessionEdgeUpload] = Field(default_factory=list)
 
 
 class BatchUploadResponse(BaseModel):
     accepted: int
     deduped: int
+    # Events whose payload was over ``TELEMETRY_MAX_EVENT_PAYLOAD_BYTES``
+    # and was replaced by a truncation marker. Still accepted — see
+    # docs/telemetry-analytics.md §7.2 for why one huge event must never
+    # make a batch permanently un-acceptable. Adding a field is
+    # wire-compatible: Go's encoding/json ignores unknown fields.
+    truncated: int = 0
+    # Events dropped because their ``tool`` is not one the substrate can
+    # store. Reported, not 422'd — see the ``EventUpload.tool`` comment.
+    rejected: int = 0
+    # Daemon-supplied edges past ``MAX_EDGES_PER_BATCH`` that were not
+    # persisted this upload. The sidecar recomputes the full set next
+    # time, so an edge dropped here is not lost forever.
+    edges_dropped: int = 0
     # Maps the daemon's external session UUIDs to the server's internal
     # session UUIDs so the daemon can cache the mapping and short-circuit
     # the session UPSERT on future batches.
@@ -579,6 +626,13 @@ TelemetryEventType = Literal[
     "permission_resolved",
 ]
 _KNOWN_TELEMETRY_EVENT_TYPES = frozenset(get_args(TelemetryEventType))
+
+# DB-side source of truth is the ``ck_telemetry_sessions_tool`` CHECK in
+# ``db/migrations_telemetry/versions/008_chat_network.py`` (``_TOOLS``).
+# Keep the two in sync: an unlisted value used to reach asyncpg and raise
+# CheckViolation → HTTP 500, which a retrying daemon replays forever.
+TelemetryTool = Literal["claude", "codex", "grok", "cursor", "devin"]
+_KNOWN_TELEMETRY_TOOLS = frozenset(get_args(TelemetryTool))
 _MISSING_EXTERNAL_SESSION_ID_VALUES = {
     "",
     "none",
@@ -699,6 +753,28 @@ class TelemetryHealthResponse(BaseModel):
     derivation_gap_count: int
     last_fact_ingested_at: datetime | None
     caggs: dict[str, TelemetryCaggHealth]
+    # Vendor schema drift (trailing 24h). The count and the rate are
+    # plumbing aggregates of the same class as ``events_count`` —
+    # org-wide integers carrying NO user_id / session_id / cwd / repo /
+    # branch / payload text, safe for the shared token.
+    unknown_event_count_24h: int
+    unknown_event_rate_24h: float | None
+    # ``unknown_event_types_24h`` is NOT in that class and must not be
+    # treated as if it were. Its keys are ``"<provider>:<type>"`` where
+    # ``<type>`` is a string some *other* tenant's client chose and the
+    # server merely echoed back (``_neura_original_type``). A branch or
+    # project name smuggled into an event type would otherwise be
+    # readable org-wide by anyone holding any per-user token, since
+    # ``api_auth_dependency`` checks no role. So it is ``None`` for
+    # everyone except an org admin, resolved server-side by
+    # ``_is_org_admin`` (DB-backed role read, never a header). Payload
+    # KEY NAMES remain a structured-log field
+    # (``telemetry.ingest.unknown_shape``) and never an HTTP response
+    # field at all.
+    unknown_event_types_24h: dict[str, int] | None
+    # "ok" | "timed_out" — "timed_out" means the unindexed scan was cut
+    # off, NOT that drift is zero.
+    unknown_scan: str
 
 
 # ``REPO_KEY_NONE_SENTINEL`` (``"__none__"``) is re-exported from
@@ -1309,6 +1385,15 @@ def _summarize_event_payload(event_type: str, payload: dict[str, Any]) -> dict[s
     return summary
 
 
+# Cap on the preserved ``_neura_original_type`` marker. The raw ``type``
+# is a free-form client string, and this marker is the one place it
+# becomes durable: it is stored in JSONB and it keys the
+# ``unknown_event_types_24h`` breakdown on ``/health``. No real vendor
+# event class is anywhere near this long, so clipping costs nothing and
+# keeps an unbounded client string out of the substrate.
+_MAX_ORIGINAL_TYPE_CHARS = 64
+
+
 def _normalize_upload_event(ev: EventUpload) -> EventUpload:
     """Map unsupported raw event classes onto a persistable generic event.
 
@@ -1317,14 +1402,199 @@ def _normalize_upload_event(ev: EventUpload) -> EventUpload:
     constraint and reject an otherwise valid batch, so unknown classes
     land as ``event_msg`` with the original class preserved for later
     extractor or backfill work.
+
+    The preserved original is clipped to ``_MAX_ORIGINAL_TYPE_CHARS``.
+    That is the bound on ``type`` — enforced by absorbing, not by
+    rejecting, so an over-long vendor type name cannot 422 the 999 valid
+    events sitting next to it.
     """
     if ev.type in _KNOWN_TELEMETRY_EVENT_TYPES:
         return ev
 
+    original_type = _clip(ev.type, _MAX_ORIGINAL_TYPE_CHARS)
     payload = dict(ev.payload)
-    payload.setdefault("type", ev.type)
-    payload["_neura_original_type"] = ev.type
+    payload.setdefault("type", original_type)
+    payload["_neura_original_type"] = original_type
     return ev.model_copy(update={"type": "event_msg", "payload": payload})
+
+
+# Cap on the key names carried in one drift log record. A pathological
+# payload with thousands of top-level keys must not turn a warning into
+# a log bomb; the hash still fingerprints the *full* key set, so two
+# shapes that differ past the cap remain distinguishable.
+_UNKNOWN_SHAPE_MAX_KEYS = 40
+# Cap on the *length* of each displayed key name, and on the displayed
+# ``provider`` / ``event_type``. Every one of these is a client-chosen
+# string, so without a cap a single event carrying one 500 kB key name
+# writes 500 kB into the structured-log pipeline. The full key set is
+# still fingerprinted by the hash, so a truncated display name costs
+# nothing in distinguishability.
+_UNKNOWN_SHAPE_MAX_KEY_CHARS = 64
+# Cap on how many distinct shapes actually get a log record. Grouping
+# bounds cardinality by *distinct* shapes, but ``type`` is client-chosen
+# and a batch may carry MAX_BATCH_SIZE distinct ones — which is a
+# thousand warning records from one request, and a way to drown the
+# genuine drift signal this exists to surface. Past the cap we emit one
+# summary record instead.
+_UNKNOWN_SHAPE_MAX_GROUPS = 20
+
+
+def _unknown_shape_key_hash(sorted_keys: list[str]) -> str:
+    """Stable 12-hex fingerprint of a payload's full top-level key set."""
+    joined = " ".join(sorted_keys)
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:12]
+
+
+def _clip(value: str, limit: int = _UNKNOWN_SHAPE_MAX_KEY_CHARS) -> str:
+    """Trim a client-supplied string down to a log-safe display length."""
+    return value if len(value) <= limit else value[:limit] + "…"
+
+
+def _log_unknown_shapes(events: list[EventUpload], *, user_id: str | None) -> None:
+    """Emit one drift warning per distinct ``(provider, type, key-set)``.
+
+    ``_normalize_upload_event`` absorbs an unrecognised ``type`` into a
+    generic ``event_msg`` so one vendor JSONL change cannot reject an
+    otherwise valid batch. That is the right ingest behaviour and it is
+    deliberately silent — which means without this, a Claude Code /
+    Codex / Grok schema change lands with no operator-visible signal at
+    all.
+
+    Grouping is per *shape*, not per event: a 500-event batch of one new
+    class produces one record carrying ``count=500``.
+
+    Grouping alone is not a bound, though. ``type`` and ``tool`` are
+    client-chosen, so a hostile (or merely broken) daemon can mint
+    ``MAX_BATCH_SIZE`` distinct shapes in one request. Two hard caps
+    make the log output per request O(1) regardless of input:
+
+    * at most ``_UNKNOWN_SHAPE_MAX_GROUPS`` shape records, ordered by
+      count descending so the loudest real drift is the part that
+      survives, plus one ``telemetry.ingest.unknown_shape_suppressed``
+      summary carrying the shapes and events that did not fit;
+    * every client-supplied string in the record —
+      ``provider``, ``event_type`` and each key name — clipped to
+      ``_UNKNOWN_SHAPE_MAX_KEY_CHARS``.
+
+    Key *names* only — no values. A payload value can hold prompt text,
+    paths or secrets; a key name is schema, which is exactly what an
+    operator needs to see to write the extractor.
+    """
+    groups: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for ev in events:
+        if ev.type in _KNOWN_TELEMETRY_EVENT_TYPES:
+            continue
+        payload = ev.payload if isinstance(ev.payload, dict) else {}
+        sorted_keys = sorted(str(k) for k in payload)
+        key_hash = _unknown_shape_key_hash(sorted_keys)
+        group_key = (ev.tool, ev.type, key_hash)
+        group = groups.get(group_key)
+        if group is None:
+            groups[group_key] = {
+                "top_level_keys": [_clip(k) for k in sorted_keys[:_UNKNOWN_SHAPE_MAX_KEYS]],
+                "count": 1,
+            }
+        else:
+            group["count"] += 1
+
+    ranked = sorted(groups.items(), key=lambda item: item[1]["count"], reverse=True)
+    for (provider, original_type, key_hash), group in ranked[:_UNKNOWN_SHAPE_MAX_GROUPS]:
+        log.warning(
+            "telemetry.ingest.unknown_shape",
+            provider=_clip(provider),
+            event_type=_clip(original_type),
+            top_level_keys=group["top_level_keys"],
+            top_level_keys_hash=key_hash,
+            count=group["count"],
+            user_id=user_id,
+        )
+
+    suppressed = ranked[_UNKNOWN_SHAPE_MAX_GROUPS:]
+    if suppressed:
+        log.warning(
+            "telemetry.ingest.unknown_shape_suppressed",
+            suppressed_shapes=len(suppressed),
+            suppressed_events=sum(group["count"] for _key, group in suppressed),
+            logged_shapes=_UNKNOWN_SHAPE_MAX_GROUPS,
+            user_id=user_id,
+        )
+
+
+# Keys a truncation marker must carry through: without them
+# ``neura.telemetry.branching`` (uuid/parentUuid/isSidechain) and the repo
+# derivation (cwd/gitBranch) stop working on the truncated event.
+_TRUNCATION_PRESERVED_KEYS = (
+    "type",
+    "_neura_original_type",
+    "cwd",
+    "gitBranch",
+    "uuid",
+    "parentUuid",
+    "isSidechain",
+)
+_TRUNCATION_PREVIEW_CHARS = 4096
+# A short scalar is cheap to copy; anything longer is exactly the bloat we
+# are trying to shed, so it does not survive into the marker.
+_TRUNCATION_PRESERVED_MAX_CHARS = 512
+
+
+def _bound_event_payload(ev: EventUpload, *, limit: int) -> tuple[EventUpload, int, str | None]:
+    """Replace an oversized payload with a truncation marker.
+
+    Returns ``(event, original_bytes, payload_json)``. ``original_bytes``
+    is 0 when the payload was under *limit* and the event is returned
+    unchanged. ``payload_json`` is the encoding of the *returned*
+    event's payload, threaded onto :class:`EventInput` so
+    ``_payload_for_jsonb`` in the repository can bind it straight to the
+    ``jsonb`` parameter instead of serializing the identical dict a
+    second time. Measuring and storing used to be two independent
+    ``json.dumps`` passes over the same data, which doubled JSON work on
+    the hottest ingest path — synchronously, on the event loop, with no
+    thread offload — for a batch that may carry tens of megabytes.
+
+    The encoder is :func:`_payload_for_jsonb` itself, not a bare
+    ``json.dumps``: it is what actually lands in the column (it strips
+    NULs and lone surrogates first), so measuring with it makes the
+    limit check agree with the stored size, and makes the reused string
+    byte-identical to what the repo would have produced.
+
+    Over-limit events are never rejected. One huge event must not make a
+    whole batch permanently un-acceptable, because the daemon re-reads it
+    from the same JSONL offset on every retry (docs/telemetry-analytics.md §7.2).
+
+    A payload the encoder refuses is treated as over-limit (with
+    ``original_bytes`` reported as ``-1``) rather than allowed to raise
+    mid-handler. Nothing arriving over HTTP reaches that branch — it
+    already survived a JSON decode, and ``json.dumps`` escapes lone
+    surrogates instead of raising — but a marker plus a log line beats a
+    500.
+    """
+    try:
+        encoded: str | None = _payload_for_jsonb(ev.payload)
+    except (TypeError, ValueError):
+        encoded = None
+    else:
+        if encoded is not None and len(encoded) <= limit:
+            return ev, 0, encoded
+
+    marker: dict[str, Any] = {}
+    for key in _TRUNCATION_PRESERVED_KEYS:
+        value = ev.payload.get(key)
+        if isinstance(value, bool) or (
+            isinstance(value, str) and len(value) <= _TRUNCATION_PRESERVED_MAX_CHARS
+        ):
+            marker[key] = value
+    marker["_neura_truncated"] = True
+    marker["_neura_original_bytes"] = len(encoded) if encoded is not None else -1
+    marker["_neura_truncated_at"] = limit
+    marker["_neura_truncated_preview"] = (
+        encoded[:_TRUNCATION_PREVIEW_CHARS] if encoded is not None else ""
+    )
+    return (
+        ev.model_copy(update={"payload": marker}),
+        marker["_neura_original_bytes"],
+        _payload_for_jsonb(marker),
+    )
 
 
 def _clean_external_session_id(value: Any) -> str | None:
@@ -1416,12 +1686,18 @@ async def upload_events(
     user_id = _user_id(request)
     sessions_repo = _sessions_repo(request)
     events_repo = _events_repo(request)
+    # Clipped and count-capped for the same reason as the drift record
+    # below: ``type`` is a client-chosen string with no model-layer
+    # bound, so a batch of 1000 distinct 500 kB types would otherwise
+    # land whole in one structured-log field. The count beside it stays
+    # exact.
     unknown_event_types = sorted(
-        {ev.type for ev in body.events if ev.type not in _KNOWN_TELEMETRY_EVENT_TYPES}
-    )
+        {_clip(ev.type) for ev in body.events if ev.type not in _KNOWN_TELEMETRY_EVENT_TYPES}
+    )[:_UNKNOWN_SHAPE_MAX_GROUPS]
     unknown_event_type_count = sum(
         1 for ev in body.events if ev.type not in _KNOWN_TELEMETRY_EVENT_TYPES
     )
+    _log_unknown_shapes(body.events, user_id=user_id)
     canonicalized_events = [_canonicalize_upload_session_id(ev) for ev in body.events]
     recovered_session_id_count = sum(
         1
@@ -1430,6 +1706,36 @@ async def upload_events(
         and canonicalized.external_session_id is not None
     )
     normalized_events = [_normalize_upload_event(ev) for ev in canonicalized_events]
+
+    # Drop events with an unknown ``tool`` — per event, never per batch.
+    # Left to asyncpg an unknown tool trips ``ck_telemetry_sessions_tool``
+    # and surfaces as a 500, which a retrying daemon replays byte-for-byte
+    # forever. But a whole-batch 422 is not the fix: when a daemon build
+    # starts emitting a runtime the server has not been widened for yet
+    # (CLAUDE.md names OpenCode and Pi as P2 runtimes), every mixed batch
+    # would take 999 perfectly valid claude/codex events down with it, and
+    # per §7.2 a conforming client does not replay a 4xx — so those
+    # siblings would be lost outright. Drop the offenders, ingest the rest,
+    # and report the count.
+    rejected_tool_counts: dict[str, int] = {}
+    ingestable_events: list[EventUpload] = []
+    for ev in normalized_events:
+        if ev.tool in _KNOWN_TELEMETRY_TOOLS:
+            ingestable_events.append(ev)
+        else:
+            display = _clip(ev.tool)
+            rejected_tool_counts[display] = rejected_tool_counts.get(display, 0) + 1
+    normalized_events = ingestable_events
+    rejected_event_count = sum(rejected_tool_counts.values())
+    if rejected_tool_counts:
+        log.warning(
+            "telemetry.ingest.unknown_tool",
+            user_id=user_id,
+            tools=sorted(rejected_tool_counts),
+            rejected=rejected_event_count,
+            ingested=len(normalized_events),
+            allowed=sorted(_KNOWN_TELEMETRY_TOOLS),
+        )
 
     # Validate device_id (if supplied) belongs to this user — otherwise
     # treat as None and proceed. We don't 403 because a stale daemon
@@ -1480,19 +1786,44 @@ async def upload_events(
         session_mapping[key] = session_row
 
     # 2. Build EventInput list with internal session_id stamped in.
+    #
+    #    Payload truncation happens HERE and nowhere earlier. Everything that
+    #    reads the *whole* payload has already run against the original:
+    #    ``_canonicalize_upload_session_id`` (needs all eleven session-id
+    #    candidate keys), ``_normalize_upload_event`` (stamps
+    #    ``_neura_original_type``) and ``session_identity_from_payloads``
+    #    above; ``edges_from_payload`` in step 4 below still iterates
+    #    ``normalized_events``, i.e. the untruncated payloads. Only storage
+    #    and fact derivation see the marker. Truncate any earlier and session
+    #    identity silently collapses.
+    payload_limit = get_settings().TELEMETRY_MAX_EVENT_PAYLOAD_BYTES
     event_inputs: list[EventInput] = []
+    truncated_event_count = 0
     for ev in normalized_events:
         external_session_id = ev.external_session_id
         if external_session_id is None:
             raise HTTPException(422, "external_session_id could not be resolved")
         session_row = session_mapping[(ev.tool, external_session_id)]
+        stored, original_bytes, payload_json = _bound_event_payload(ev, limit=payload_limit)
+        if original_bytes:
+            truncated_event_count += 1
+            log.warning(
+                "telemetry.ingest.payload_truncated",
+                user_id=user_id,
+                event_type=stored.type,
+                original_bytes=original_bytes,
+                limit=payload_limit,
+            )
         event_inputs.append(
             EventInput(
                 session_id=str(session_row["id"]),
-                type=ev.type,
-                payload=ev.payload,
-                occurred_at=ev.occurred_at,
-                idempotency_key=ev.idempotency_key,
+                type=stored.type,
+                payload=stored.payload,
+                occurred_at=stored.occurred_at,
+                idempotency_key=stored.idempotency_key,
+                # Already encoded during the size check above; handing it
+                # over saves the repository a second identical dumps.
+                payload_json=payload_json,
             )
         )
 
@@ -1523,7 +1854,20 @@ async def upload_events(
                 label=edge.get("label") or None,
                 occurred_at=ev.occurred_at,
             )
-    for edge in body.edges:
+    # Cap the daemon-supplied edges, do not reject the batch over them.
+    # Each edge costs one awaited round trip, so the cap is real work
+    # control; but the sidecar recomputes the whole set next upload, so
+    # a dropped edge reappears rather than being lost.
+    edges_dropped = max(0, len(body.edges) - MAX_EDGES_PER_BATCH)
+    if edges_dropped:
+        log.warning(
+            "telemetry.ingest.edges_truncated",
+            user_id=user_id,
+            supplied=len(body.edges),
+            persisted=MAX_EDGES_PER_BATCH,
+            dropped=edges_dropped,
+        )
+    for edge in body.edges[:MAX_EDGES_PER_BATCH]:
         matched = {
             edge.src_external_id,
             edge.dst_external_id,
@@ -1562,11 +1906,17 @@ async def upload_events(
         unknown_event_type_count=unknown_event_type_count,
         unknown_event_types=unknown_event_types,
         recovered_session_id_count=recovered_session_id_count,
+        truncated_event_count=truncated_event_count,
+        rejected_event_count=rejected_event_count,
+        edges_dropped=edges_dropped,
     )
 
     return BatchUploadResponse(
         accepted=result.accepted,
         deduped=result.deduped,
+        truncated=truncated_event_count,
+        rejected=rejected_event_count,
+        edges_dropped=edges_dropped,
         sessions={
             ext_id: str(session_row["id"])
             for (_tool, ext_id), session_row in session_mapping.items()
@@ -2836,10 +3186,18 @@ async def get_telemetry_capabilities(request: Request) -> TelemetryCapabilities:
 # Not user-scoped. Returns row counts, derivation lag, derivation gap,
 # and per-CAGG lag in one round trip. Auth model is the shared
 # ``API_AUTH_TOKEN`` (the router's ``api_auth_dependency`` already
-# accepts that path); no per-user identity is required because the
-# response carries no user-scoped data — only aggregate plumbing
-# metrics. This makes the endpoint reachable from an external uptime
-# monitor authenticated with the shared token alone.
+# accepts that path); no per-user identity is required because every
+# field in the base response is an aggregate plumbing metric — integers
+# and timestamps, no user-scoped data. This makes the endpoint reachable
+# from an external uptime monitor authenticated with the shared token
+# alone.
+#
+# One field is the exception and is gated accordingly:
+# ``unknown_event_types_24h`` echoes client-chosen ``type`` strings from
+# across the org, so it is populated only when ``_is_org_admin`` says
+# yes and is ``None`` for the shared token and for every non-admin
+# per-user token. That is the whole of the cross-user read surface here;
+# everything else stays identity-free by construction.
 
 
 @telemetry_read_router.get(
@@ -2867,6 +3225,26 @@ async def get_telemetry_health(request: Request) -> TelemetryHealthResponse:
        value monotonically growing past 90 minutes is the signal that
        a refresh policy has stalled.
 
+    3. *Are the vendors drifting?* ``unknown_event_rate_24h`` is the
+       share of the trailing 24h of raw events whose ``type`` the
+       ingest route did not recognise and rewrote to ``event_msg``.
+       A rising rate means Claude Code / Codex / Grok changed their
+       JSONL. ``unknown_event_types_24h`` names which
+       ``provider:type`` pairs — **org admins only**; every other
+       caller gets ``None`` there, because those keys echo strings
+       other tenants' clients chose (see the field comment on
+       :class:`TelemetryHealthResponse`). The payload *shape* behind
+       each pair is in the ``telemetry.ingest.unknown_shape``
+       structured log, not here. ``unknown_scan == "timed_out"`` means
+       the drift scan was cut off — read it as "unknown", never as
+       "drift is zero".
+
+       The window is ``ingested_at`` (server clock), not
+       ``occurred_at`` (client-supplied and unvalidated): a laptop
+       replaying three-day-old JSONL is drift that arrived *today*,
+       and a client with a skewed clock must not be able to move the
+       denominator.
+
     The ``derivation_gap_count`` is the trailing-24h count of raw
     events that don't yet have a paired fact row. A non-zero value is
     the cue to run ``scripts/backfill_fact_events.py`` (per ADR-0023
@@ -2878,6 +3256,12 @@ async def get_telemetry_health(request: Request) -> TelemetryHealthResponse:
     """
     repo = _agg_repo(request)
     snapshot = await repo.get_substrate_health()
+    # Server-side role check, default-deny. ``_is_org_admin`` re-reads
+    # ``users.role`` from the main app DB keyed by the *signed* user id,
+    # so a caller cannot promote themselves with an ``X-User-Role``
+    # header; it fails closed to False on any error. Non-admins keep the
+    # integer aggregates and lose only the cross-tenant string keys.
+    unknown_types = snapshot["unknown_event_types_24h"] if await _is_org_admin(request) else None
     return TelemetryHealthResponse(
         events_count=snapshot["events_count"],
         fact_events_count=snapshot["fact_events_count"],
@@ -2894,6 +3278,10 @@ async def get_telemetry_health(request: Request) -> TelemetryHealthResponse:
             )
             for name, payload in snapshot["caggs"].items()
         },
+        unknown_event_count_24h=snapshot["unknown_event_count_24h"],
+        unknown_event_rate_24h=snapshot["unknown_event_rate_24h"],
+        unknown_event_types_24h=unknown_types,
+        unknown_scan=snapshot["unknown_scan"],
     )
 
 

@@ -9,12 +9,12 @@ Provides:
 
 from __future__ import annotations
 
-import gzip
 import hashlib
 import hmac
 import ipaddress
 import logging
 import time
+import zlib
 from collections import defaultdict
 from typing import Any
 
@@ -76,11 +76,160 @@ def _forwarded_global_client_ip(request: Request) -> str | None:
     return None
 
 
+# Output slice size for incremental inflation. Small enough that the cap
+# check runs often, large enough that a real batch inflates in a few passes.
+_INFLATE_CHUNK_BYTES = 64 * 1024
+
+
+class _DecompressedBodyTooLargeError(Exception):
+    """Inflating the request body crossed the decompressed-size cap."""
+
+
+def _inflate_bounded(raw: bytes, *, max_bytes: int) -> bytes:
+    """Gunzip *raw*, aborting as soon as the output crosses *max_bytes*.
+
+    ``zlib.decompressobj(16 + MAX_WBITS)`` is the gzip-wrapper form of a
+    streaming inflater. Asking for at most ``_INFLATE_CHUNK_BYTES`` per
+    call parks the still-compressed remainder in ``unconsumed_tail``, so
+    a zip bomb is detected after one chunk of work instead of after a
+    gigabyte of allocation.
+
+    Multi-member streams are handled explicitly. A ``decompressobj``
+    stops at the end of the FIRST gzip member and parks everything after
+    it in ``unused_data``; the member-restart loop below is what makes
+    this equivalent to the ``gzip.decompress`` it replaced. Concatenated
+    members are ordinary output from Go's ``gzip.Writer`` when a pooled
+    writer is ``Reset`` per chunk, and from any intermediary that
+    re-frames the stream — dropping the tail would 422 a batch the
+    daemon then replays from the same JSONL offset forever
+    (docs/telemetry-analytics.md §7.2).
+    """
+    out = bytearray()
+    data = raw
+    while data:
+        decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        while True:
+            piece = decomp.decompress(data, max_length=_INFLATE_CHUNK_BYTES)
+            out.extend(piece)
+            if len(out) > max_bytes:
+                raise _DecompressedBodyTooLargeError
+            if decomp.eof:
+                # Member complete. ``unconsumed_tail`` is NOT empty here
+                # — it still holds the following members — so this check
+                # has to come before the tail check, or the loop would
+                # re-feed a finished decompressor and stall.
+                break
+            tail = decomp.unconsumed_tail
+            if not tail or tail == data:
+                # Input exhausted before the member trailer, or no
+                # progress possible: a truncated body. ``gzip.decompress``
+                # raised here too, so the caller still 400s.
+                raise zlib.error("incomplete gzip stream")
+            data = tail
+        # Anything past this member's trailer is the next member; a
+        # non-gzip remainder raises on the next header read, matching
+        # ``gzip.decompress``'s BadGzipFile. NUL bytes between members
+        # are stripped rather than parsed: block-oriented writers pad a
+        # member out to a boundary, and ``gzip.decompress`` skips that
+        # padding too (CPython ``gzip.decompress``:
+        # ``data = do.unused_data[8:].lstrip(b"\x00")``). Without the
+        # strip a padded-but-valid body 400s, and per
+        # docs/telemetry-analytics.md §7.2 a conforming client does not
+        # replay a 4xx — the batch would be lost outright.
+        data = decomp.unused_data.lstrip(b"\x00")
+    return bytes(out)
+
+
+class RequestBodyLimitMiddleware:
+    """Cap the wire bytes of a request body on selected path prefixes.
+
+    Pure ASGI (not BaseHTTPMiddleware) for the same reason as
+    :class:`GzipRequestMiddleware`: TestClient and uvicorn then agree on
+    what the downstream app receives.
+
+    Scoped to *path_prefixes* on purpose — document and S3 upload routes
+    stream large bodies and must not be buffered here. A declared
+    ``content-length`` over the cap is rejected without reading anything;
+    a small or absent declared length is never trusted, so a lying header
+    or a chunked body still hits the running counter. Worst-case buffered
+    size is ``max_bytes`` plus one ASGI chunk — which is what Starlette
+    would have buffered anyway before any handler could look.
+    """
+
+    def __init__(
+        self,
+        app: Any,
+        *,
+        max_bytes: int,
+        path_prefixes: tuple[str, ...] = ("/api/telemetry/",),
+    ) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+        self.path_prefixes = path_prefixes
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path") or ""
+        if not path.startswith(self.path_prefixes):
+            await self.app(scope, receive, send)
+            return
+
+        too_large = Response(
+            f"request body exceeds {self.max_bytes} bytes",
+            status_code=413,
+            media_type="text/plain",
+        )
+
+        for key, value in scope.get("headers") or []:
+            if key == b"content-length":
+                declared = value.decode("latin-1").strip()
+                if declared.isdigit() and int(declared) > self.max_bytes:
+                    await too_large(scope, receive, send)
+                    return
+                break
+
+        raw = bytearray()
+        while True:
+            message = await receive()
+            raw.extend(message.get("body") or b"")
+            if len(raw) > self.max_bytes:
+                await too_large(scope, receive, send)
+                return
+            if not message.get("more_body"):
+                break
+
+        body = bytes(raw)
+        sent = False
+
+        async def new_receive() -> Message:
+            nonlocal sent
+            if sent:
+                return {"type": "http.request", "body": b"", "more_body": False}
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        await self.app(scope, new_receive, send)
+
+
 class GzipRequestMiddleware:
     """Inflate ``Content-Encoding: gzip`` request bodies before routing.
 
     Pure ASGI (not BaseHTTPMiddleware) so TestClient and uvicorn both see
     the inflated body. The code-telemetry daemon gzips event batches.
+
+    Only ``gzip`` is handled — a ``deflate`` (raw zlib) or ``br`` body is
+    passed through untouched, exactly as before, because no client we
+    speak to sends one. An absent or empty ``content-encoding`` is a
+    no-op short-circuit.
+
+    Inflation is incremental and bounded by
+    ``TELEMETRY_MAX_DECOMPRESSED_BYTES``: a one-shot
+    ``gzip.decompress`` would materialise a ~1 GB zip bomb from a ~1 MB
+    body long before Pydantic's batch limit was ever consulted. The
+    *compressed* side is bounded by :class:`RequestBodyLimitMiddleware`,
+    which must be registered outside this one.
     """
 
     def __init__(self, app: Any) -> None:
@@ -98,6 +247,14 @@ class GzipRequestMiddleware:
         if b"gzip" not in encoding:
             await self.app(scope, receive, send)
             return
+
+        # Lazy import: ``get_settings`` is lru-cached, and importing at call
+        # time keeps this module importable without a configured environment
+        # (and lets tests monkeypatch the caps).
+        from neura.config import get_settings
+
+        max_decompressed = get_settings().TELEMETRY_MAX_DECOMPRESSED_BYTES
+
         raw = bytearray()
         while True:
             message = await receive()
@@ -105,8 +262,15 @@ class GzipRequestMiddleware:
             if not message.get("more_body"):
                 break
         try:
-            inflated = gzip.decompress(bytes(raw))
-        except OSError:
+            inflated = _inflate_bounded(bytes(raw), max_bytes=max_decompressed)
+        except _DecompressedBodyTooLargeError:
+            await Response(
+                f"decompressed request body exceeds {max_decompressed} bytes",
+                status_code=413,
+                media_type="text/plain",
+            )(scope, receive, send)
+            return
+        except (OSError, zlib.error):
             await Response("invalid gzip body", status_code=400, media_type="text/plain")(
                 scope, receive, send
             )

@@ -115,22 +115,105 @@ async def repo(pool: asyncpg.Pool) -> TelemetryAggregateRepository:
 # ---------------------------------------------------------------------------
 
 
-async def _seed_session(pool: asyncpg.Pool, *, user_id: str, repo_name: str) -> str:
+async def _seed_session(
+    pool: asyncpg.Pool, *, user_id: str, repo_name: str, tool: str = "claude"
+) -> str:
     """Insert a session row + return its UUID."""
     sid = str(uuid.uuid4())
     async with pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO telemetry_sessions "
             "(id, user_id, tool, external_session_id, started_at, last_event_at, repo_name) "
-            "VALUES ($1, $2, 'claude', $3, $4, $5, $6)",
+            "VALUES ($1, $2, $7, $3, $4, $5, $6)",
             sid,
             user_id,
             f"ext-{sid[:8]}",
             datetime(2026, 5, 29, 10, 0, tzinfo=UTC),
             datetime(2026, 5, 29, 14, 0, tzinfo=UTC),
             repo_name,
+            tool,
         )
     return sid
+
+
+async def _seed_raw_event(
+    pool: asyncpg.Pool,
+    *,
+    session_id: str,
+    occurred_at: datetime,
+    ingested_at: datetime | None = None,
+    payload: dict | None = None,
+    event_type: str = "event_msg",
+) -> str:
+    """Insert one raw ``telemetry_events`` row (no fact row).
+
+    The drift scan reads ``telemetry_events`` alone, so these rows
+    deliberately have no ``telemetry_fact_events`` counterpart — that
+    also matches reality for an unknown-shaped event the derivation
+    step could not project.
+
+    ``occurred_at`` is the client's timestamp and ``ingested_at`` the
+    server's; the drift scan windows on the latter, so the two are
+    settable independently here. ``None`` leaves the column's
+    ``DEFAULT CURRENT_TIMESTAMP`` in place, i.e. "arrived now".
+    """
+    ev_id = str(uuid.uuid4())
+    seq = (int(occurred_at.timestamp() * 1000) + int(ev_id[:4], 16)) % 2_000_000_000
+    async with pool.acquire() as conn:
+        if ingested_at is None:
+            await conn.execute(
+                "INSERT INTO telemetry_events "
+                "(id, session_id, seq, idempotency_key, type, occurred_at, payload) "
+                "VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                ev_id,
+                session_id,
+                seq,
+                f"k-{ev_id}",
+                event_type,
+                occurred_at,
+                payload or {},
+            )
+        else:
+            await conn.execute(
+                "INSERT INTO telemetry_events "
+                "(id, session_id, seq, idempotency_key, type, occurred_at, payload, ingested_at) "
+                "VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                ev_id,
+                session_id,
+                seq,
+                f"k-{ev_id}",
+                event_type,
+                occurred_at,
+                payload or {},
+                ingested_at,
+            )
+    return ev_id
+
+
+async def _clear_drift_window(pool: asyncpg.Pool, *, user_ids: tuple[str, ...]) -> None:
+    """Drop this test's own in-window sessions before it seeds.
+
+    Deleting the owning session cascades to its events
+    (``fk_telemetry_events_session ON DELETE CASCADE``).
+
+    ``user_ids`` is mandatory, and that is the whole point. This used to
+    issue an unfiltered ``DELETE FROM telemetry_sessions`` for anything
+    carrying an in-window event, so it reached across into rows another
+    module's fixtures had just written to the same database — surfacing
+    as load-dependent failures attributed to the wrong test. Drift
+    assertions are deltas against a baseline read instead, so no test
+    needs the window globally empty.
+    """
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "DELETE FROM telemetry_sessions s "
+            "WHERE s.user_id = ANY($1) AND EXISTS ("
+            "  SELECT 1 FROM telemetry_events e "
+            "  WHERE e.session_id = s.id "
+            "    AND e.ingested_at >= now() - INTERVAL '24 hours'"
+            ")",
+            list(user_ids),
+        )
 
 
 async def _seed_event(
@@ -694,6 +777,223 @@ class _CapturingPool:
     async def execute(self, query: str, args: tuple = ()) -> list[dict]:
         self.calls.append((query, args))
         return self.rows
+
+
+@_requires_dsn
+@pytest.mark.asyncio
+async def test_substrate_health_reports_vendor_drift(
+    pool: asyncpg.Pool,
+    repo: TelemetryAggregateRepository,
+) -> None:
+    """Drift count / rate / breakdown over the trailing 24h.
+
+    Seeds two providers, a mix of marked (``_neura_original_type``) and
+    unmarked events inside the window, plus a marked event *outside*
+    it that must not be counted.
+
+    Assertions are deltas against a baseline read, and the marker
+    strings are salted per run. ``get_substrate_health`` is an org-wide
+    probe with no user filter, so pinning absolute totals would mean
+    emptying the whole table first — which is what made these tests
+    reach across into a neighbouring module's rows.
+    """
+    user_id = f"itest-drift-{uuid.uuid4().hex[:8]}"
+    salt = uuid.uuid4().hex[:8]
+    await _clear_drift_window(pool, user_ids=(user_id,))
+    try:
+        before = await repo.get_substrate_health()
+        assert before["unknown_scan"] == "ok"
+
+        claude_sid = await _seed_session(pool, user_id=user_id, repo_name="repo-D", tool="claude")
+        codex_sid = await _seed_session(pool, user_id=user_id, repo_name="repo-D", tool="codex")
+        recent = datetime.now(UTC) - timedelta(hours=2)
+        stale = datetime.now(UTC) - timedelta(hours=30)
+
+        # 3 claude:widget_open + 1 claude:other + 2 codex:turn_diff
+        # marked, 4 unmarked → 6 unknown of 10 in-window rows.
+        for i in range(3):
+            await _seed_raw_event(
+                pool,
+                session_id=claude_sid,
+                occurred_at=recent + timedelta(seconds=i),
+                payload={"_neura_original_type": f"widget_open_{salt}"},
+            )
+        await _seed_raw_event(
+            pool,
+            session_id=claude_sid,
+            occurred_at=recent + timedelta(seconds=10),
+            payload={"_neura_original_type": f"other_class_{salt}"},
+        )
+        for i in range(2):
+            await _seed_raw_event(
+                pool,
+                session_id=codex_sid,
+                occurred_at=recent + timedelta(seconds=20 + i),
+                payload={"_neura_original_type": f"turn_diff_{salt}"},
+            )
+        for i in range(4):
+            await _seed_raw_event(
+                pool,
+                session_id=claude_sid,
+                occurred_at=recent + timedelta(seconds=30 + i),
+                payload={"note": "known shape"},
+                event_type="user_message",
+            )
+        # Ingested outside the window — marked, but must not be counted.
+        await _seed_raw_event(
+            pool,
+            session_id=codex_sid,
+            occurred_at=stale,
+            ingested_at=stale,
+            payload={"_neura_original_type": f"ancient_class_{salt}"},
+        )
+
+        health = await repo.get_substrate_health()
+
+        assert health["unknown_scan"] == "ok"
+        assert (health["unknown_event_count_24h"] - before["unknown_event_count_24h"]) == 6
+        # 6 unknown of 10 new rows, so the rate has to sit strictly
+        # between the empty-window undefined case and 1.0.
+        assert 0.0 < health["unknown_event_rate_24h"] <= 1.0
+        breakdown = health["unknown_event_types_24h"]
+        assert breakdown[f"claude:widget_open_{salt}"] == 3
+        assert breakdown[f"codex:turn_diff_{salt}"] == 2
+        assert breakdown[f"claude:other_class_{salt}"] == 1
+        # The breakdown is bounded by the LIMIT 20 in the query.
+        assert len(breakdown) <= 20
+        assert f"ancient_class_{salt}" not in " ".join(breakdown)
+    finally:
+        await _cleanup_user(pool, user_id)
+
+
+@_requires_dsn
+@pytest.mark.asyncio
+async def test_drift_window_follows_ingested_at_not_occurred_at(
+    pool: asyncpg.Pool,
+    repo: TelemetryAggregateRepository,
+) -> None:
+    """A replayed backlog is drift that arrived *today*.
+
+    ``occurred_at`` is client-supplied and validated nowhere, so it
+    breaks the probe in both directions. A laptop that was offline for
+    three days replays its JSONL from byte 0 and the brand-new vendor
+    event class lands stamped three days ago — windowing on
+    ``occurred_at`` reports "no drift" on the exact day the vendor
+    drifted. And a clock-skewed client stamping 2030 would sit inside
+    ``>= now() - 24h`` forever, permanently inflating the denominator
+    for everyone.
+    """
+    user_id = f"itest-drift-win-{uuid.uuid4().hex[:8]}"
+    salt = uuid.uuid4().hex[:8]
+    await _clear_drift_window(pool, user_ids=(user_id,))
+    try:
+        before = await repo.get_substrate_health()
+        sid = await _seed_session(pool, user_id=user_id, repo_name="repo-W", tool="claude")
+
+        # Replayed backlog: old client timestamp, ingested just now.
+        await _seed_raw_event(
+            pool,
+            session_id=sid,
+            occurred_at=datetime.now(UTC) - timedelta(days=3),
+            payload={"_neura_original_type": f"replayed_{salt}"},
+        )
+        # Forged future timestamp, ingested long ago — must NOT count.
+        await _seed_raw_event(
+            pool,
+            session_id=sid,
+            occurred_at=datetime(2030, 1, 1, tzinfo=UTC),
+            ingested_at=datetime.now(UTC) - timedelta(days=5),
+            payload={"_neura_original_type": f"forged_{salt}"},
+        )
+
+        health = await repo.get_substrate_health()
+
+        assert (health["unknown_event_count_24h"] - before["unknown_event_count_24h"]) == 1
+        breakdown = health["unknown_event_types_24h"]
+        assert breakdown[f"claude:replayed_{salt}"] == 1
+        assert f"claude:forged_{salt}" not in breakdown
+    finally:
+        await _cleanup_user(pool, user_id)
+
+
+@_requires_dsn
+@pytest.mark.asyncio
+async def test_substrate_health_drift_rate_is_none_on_an_empty_window(
+    pool: asyncpg.Pool,
+) -> None:
+    """Zero in-window rows → rate ``None``, count 0, no ZeroDivisionError.
+
+    ``None`` rather than ``0.0`` on purpose: a rate over zero events is
+    undefined, and 0.0 would read as "verified no drift" on a substrate
+    that ingested nothing at all.
+
+    The empty window is simulated at the query boundary rather than by
+    truncating the shared table: this module is not the only one writing
+    to this database, and an unfiltered delete to satisfy one assertion
+    is how a neighbouring module's test starts failing under load.
+    """
+    empty_repo = TelemetryAggregateRepository(_DBPoolAdapter(pool))  # type: ignore[arg-type]
+    original = TelemetryAggregateRepository._execute_timed
+
+    async def _empty(self, query: str, args: tuple = (), *, timeout_ms: int) -> list[dict]:
+        if "_neura_original_type" not in query:
+            return await original(self, query, args, timeout_ms=timeout_ms)
+        if "total_24h" in query:
+            return [{"total_24h": 0, "unknown_24h": 0}]
+        return []
+
+    empty_repo._execute_timed = _empty.__get__(empty_repo)  # type: ignore[attr-defined]
+
+    health = await empty_repo.get_substrate_health()
+
+    assert health["unknown_scan"] == "ok"
+    assert health["unknown_event_count_24h"] == 0
+    assert health["unknown_event_rate_24h"] is None
+    assert health["unknown_event_types_24h"] == {}
+
+
+@_requires_dsn
+@pytest.mark.asyncio
+async def test_substrate_health_degrades_when_the_drift_scan_times_out(
+    pool: asyncpg.Pool,
+) -> None:
+    """A canceled drift scan yields ``timed_out`` + nulls, never a 500.
+
+    Forced with a real 1 ms statement timeout over a ``pg_sleep`` so
+    Postgres cancels the statement the same way it would cancel an
+    unindexed 24h scan over a large ``telemetry_events``.
+    """
+    import neura.db.repositories.telemetry_agg_repo as agg_module
+
+    slow_repo = TelemetryAggregateRepository(_DBPoolAdapter(pool))  # type: ignore[arg-type]
+    original = TelemetryAggregateRepository._execute_timed
+
+    async def _slow(self, query: str, args: tuple = (), *, timeout_ms: int) -> list[dict]:
+        if "_neura_original_type" in query:
+            return await original(
+                self,
+                # Unconditional sleep rather than a predicate over
+                # telemetry_events: that table may legitimately be
+                # empty, in which case pg_sleep would never evaluate
+                # and the "timeout" would be silently fictional.
+                "SELECT count(*) AS total_24h FROM (SELECT pg_sleep(1)) s",
+                (),
+                timeout_ms=1,
+            )
+        return await original(self, query, args, timeout_ms=timeout_ms)
+
+    assert agg_module.DRIFT_SCAN_TIMEOUT_MS == 3_000
+    slow_repo._execute_timed = _slow.__get__(slow_repo)  # type: ignore[method-assign]
+
+    health = await slow_repo.get_substrate_health()
+
+    assert health["unknown_scan"] == "timed_out"
+    assert health["unknown_event_count_24h"] == 0
+    assert health["unknown_event_rate_24h"] is None
+    assert health["unknown_event_types_24h"] is None
+    # The non-drift reads are unaffected — /health still answers.
+    assert isinstance(health["events_count"], int)
+    assert set(health["caggs"]) >= {"agg_sessions_hourly"}
 
 
 class TestQueryUserScopeSql:

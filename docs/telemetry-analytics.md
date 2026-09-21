@@ -66,7 +66,7 @@ raw log is the source of truth for anything.
 
 | # | Primitive                  | Storage             | What it contains                                                                                 | Refreshed                              | Recomputable from |
 |---|----------------------------|---------------------|--------------------------------------------------------------------------------------------------|----------------------------------------|-------------------|
-| 0 | `telemetry_events`         | Hypertable (raw)    | Append-only event log keyed on `idempotency_key`. Source of truth for everything else.           | Per-batch on `POST /api/telemetry/events`. | — (this is the source) |
+| 0 | `telemetry_events`         | Regular table (raw) | Append-only event log keyed on `idempotency_key`. Source of truth for everything else. **Not** a hypertable, and it has no index on `occurred_at` — a time-ranged scan over it is sequential. | Per-batch on `POST /api/telemetry/events`. | — (this is the source) |
 | 0 | `telemetry_sessions`       | Regular table       | One row per `(user, tool, external_session_id)`. Carries `cwd`, `repo_owner`, `repo_name`, `branch`. | Per-batch UPSERT inside the same tx as events. | `telemetry_events` payloads |
 | 0 | `telemetry_devices`        | Regular table       | One row per `(user, hostname)`. Pure binding so ops can attribute swapped laptops.               | Per-batch UPSERT via `POST /devices/register`. | — |
 | 1 | `telemetry_fact_events`    | Hypertable (derived) | One row per raw event projected onto the OTEL `gen_ai.*` model + tool taxonomy + skill detection. | Per-batch derivation in `EventRepository._derive_and_insert_fact_events` (same tx). | `telemetry_events` + `tool_taxonomy` (`scripts/backfill_fact_events.py`) |
@@ -420,7 +420,7 @@ instance, disaster-recovery scenario), here's the runbook in order.
    ```
    Production `neura-api` now runs this at container start when
    `TELEMETRY_DATABASE_URL` is set (head ≥ `012`). This creates
-   `telemetry_events` (hypertable), `telemetry_sessions`,
+   `telemetry_events` (plain table), `telemetry_sessions`,
    `telemetry_devices`, `telemetry_fact_events`, `telemetry_fact_sessions`,
    `telemetry_fact_parallelism`, `telemetry_fact_transitions`,
    `telemetry_fact_knowledge_touch` (011; `telemetry_fact_file_access`
@@ -492,9 +492,30 @@ healthy?" in one round trip:
     "agg_skill_invocations_hourly": {"latest_bucket": "2026-05-31T05:00:00Z", "lag_minutes": 63.2},
     "agg_tokens_hourly":            {"latest_bucket": "2026-05-31T05:00:00Z", "lag_minutes": 63.2},
     "agg_failures_hourly":          {"latest_bucket": "2026-05-31T05:00:00Z", "lag_minutes": 63.2}
-  }
+  },
+  "unknown_event_count_24h": 12,
+  "unknown_event_rate_24h": 0.0021,
+  "unknown_event_types_24h": {"claude:widget_open": 9, "codex:turn_diff": 3},
+  "unknown_scan": "ok"
 }
 ```
+
+Every field above except one is identity-free — the endpoint is
+reachable with the shared `API_AUTH_TOKEN` and no per-user header, so
+it carries no `user_id`, `session_id`, `cwd`, repo name, branch or
+payload text. Payload **key names** go to the structured log, never to
+this response.
+
+**`unknown_event_types_24h` is the exception, and it is admin-gated.**
+Its keys embed `payload->>'_neura_original_type'`, which is copied
+verbatim from whatever a client put in `EventUpload.type` — free-form
+text, from *any* tenant, on an endpoint whose query has no user filter.
+So it is populated only when `api_telemetry._is_org_admin` says yes (a
+server-side `users.role` read keyed by the signed user id, never a
+header), and is `null` for the shared token and for every non-admin
+per-user token. The counts and the rate beside it stay visible to
+everyone. To see the breakdown without an admin role, read the
+`telemetry.ingest.unknown_shape` log instead.
 
 Healthy thresholds:
 
@@ -519,6 +540,67 @@ Healthy thresholds:
   `SELECT * FROM timescaledb_information.continuous_aggregates;` and
   `SELECT * FROM timescaledb_information.jobs;` (expect **two** policy
   rows per CAGG — the 1-minute live one and the 1-day historical one).
+- **Drift:** `unknown_event_rate_24h` is the share of the trailing 24h
+  of raw events whose `type` the ingest route did not recognise — it
+  rewrites them to `event_msg` and stamps the original under
+  `payload._neura_original_type` (see
+  `_normalize_upload_event`). A baseline near 0 is normal; a **rising**
+  rate means Claude Code / Codex / Grok changed their JSONL and we are
+  absorbing a new shape as a generic event, which silently starves
+  derivation of whatever that shape carried.
+  `unknown_event_types_24h` names the `provider:type` pairs (top 20 by
+  count) **for org admins only** — see the note under the sample
+  response. The rate is `null` when the window held zero events — that
+  is "undefined", not "no drift".
+  The trailing-24h window is `telemetry_events.ingested_at` (server
+  clock, `DEFAULT CURRENT_TIMESTAMP`), **not** `occurred_at`.
+  `occurred_at` is whatever the daemon wrote and is validated nowhere,
+  which breaks the probe in both directions: a laptop that was offline
+  for three days replays its JSONL from byte 0, so a brand-new vendor
+  class arrives *today* stamped three days ago and would fall outside
+  an `occurred_at` window — the probe would read "no drift" on the exact
+  day the vendor drifted; and one client with a clock set to 2030 would
+  park rows inside the window forever and permanently inflate the
+  denominator for everyone. "Trailing 24h of ingest" means ingest.
+  `unknown_scan: "timed_out"` means the scan was **cut off**, not that
+  drift is zero. `telemetry_events` is a plain table, so migration
+  `014` adds `ix_telemetry_events_ingested_at` to keep both drift
+  queries index-ranged rather than sequential; the 3s
+  `statement_timeout` (`DRIFT_SCAN_TIMEOUT_MS` in
+  `telemetry_agg_repo.py`) stays as a backstop for a half-migrated
+  database. Treat a sustained `timed_out` as "the drift signal is
+  unavailable" and read the log instead.
+
+To see *what changed*, read the structured log rather than the probe —
+the ingest route emits one `telemetry.ingest.unknown_shape` **warning**
+per distinct `(provider, original_type, top_level_keys_hash)` per batch
+(not one per event), carrying `provider`, `event_type`,
+`top_level_keys` (sorted, capped at 40), `top_level_keys_hash` (12 hex
+chars of sha256 over the full key set), `count` and `user_id`.
+
+Both axes are hard-capped, because `tool` and `type` are client-chosen
+and grouping alone is therefore not a bound: at most **20** distinct
+shapes get a record per request (the loudest first, by count), followed
+by a single `telemetry.ingest.unknown_shape_suppressed` record carrying
+`suppressed_shapes` / `suppressed_events`; and every client-supplied
+string in a record — `provider`, `event_type`, each key name — is
+clipped to 64 characters. The hash still fingerprints the *full* key
+set, so a clipped display name loses nothing.
+
+```
+# every drift signal in the last hour
+event="telemetry.ingest.unknown_shape"
+
+# one vendor only
+event="telemetry.ingest.unknown_shape" AND provider="codex"
+
+# has the shape changed again, or is it the same new class?
+event="telemetry.ingest.unknown_shape" AND top_level_keys_hash="9f2a71c4b0de"
+```
+
+A stable `top_level_keys_hash` across days means one new event class to
+write an extractor for; a hash that keeps changing means the vendor is
+still iterating and it is worth waiting.
 
 ### 7.1 Enabling the Phase-5 rollups
 
@@ -633,6 +715,120 @@ left behind.
   but the cron is still gated off, or you set the flag on a service
   that does not run the arq worker.
 
+### 7.2 Ingest bounds and the wedge-safe rejection contract
+
+`POST /api/telemetry/events` is the one route an unattended daemon
+hammers, so every axis of the payload is bounded. Nothing here is
+tuned to shape normal traffic — a real batch is ≤500 events
+(`docs/telemetry-ingest.md`), so all four defaults ship dark.
+
+| Limit | Setting | Default | Enforced by | Response |
+|---|---|---|---|---|
+| Wire bytes (pre-inflate) | `TELEMETRY_MAX_REQUEST_BYTES` | 32 MB | `RequestBodyLimitMiddleware` (`server/middleware.py`) | `413 request body exceeds <n> bytes` (text/plain) |
+| Decompressed bytes | `TELEMETRY_MAX_DECOMPRESSED_BYTES` | 64 MB | `GzipRequestMiddleware` | `413 decompressed request body exceeds <n> bytes` (text/plain) |
+| Events per batch | `MAX_BATCH_SIZE` (constant) | 1000 | Pydantic `EventBatchUpload.events` | `422` with `loc: ["body","events"]` |
+| Edges per batch | `MAX_EDGES_PER_BATCH` (constant) | 2000 | `upload_events` | **`200`** — excess dropped, counted in `edges_dropped` |
+| `idempotency_key` length | — | 32–128 chars | Pydantic `EventUpload` | `422` with `loc` naming the event index |
+| `type` length | `_MAX_ORIGINAL_TYPE_CHARS` | 64 chars | `_normalize_upload_event` | **`200`** — absorbed as `event_msg`, original clipped |
+| Unknown `tool` | — | `claude`, `codex`, `grok`, `cursor`, `devin` | `upload_events` | **`200`** — event dropped, counted in `rejected` |
+| Per-event payload bytes | `TELEMETRY_MAX_EVENT_PAYLOAD_BYTES` | 1 MB | `_bound_event_payload` | **`200`** — truncated, counted in `truncated` |
+| Distinct drift shapes logged per request | `_UNKNOWN_SHAPE_MAX_GROUPS` | 20 | `_log_unknown_shapes` | n/a — remainder summarised in one record |
+| Client strings in a drift log record | `_UNKNOWN_SHAPE_MAX_KEY_CHARS` | 64 chars | `_log_unknown_shapes` | n/a — clipped |
+
+**Middleware ordering is load-bearing.** `main.py` registers
+`RequestBodyLimitMiddleware` *after* `GzipRequestMiddleware`, and
+Starlette runs the last-registered middleware outermost, so the wire-byte
+cap sees the compressed bytes before anything inflates them. Swap the
+two lines and a gzip bomb sails past the byte cap. The decompressed cap
+is enforced incrementally (`zlib.decompressobj`, 64 KB output slices),
+not by a one-shot `gzip.decompress`: a ~1 MB gzip of zeros used to
+inflate to ~1 GB of resident memory before Pydantic's batch limit was
+ever consulted. It is otherwise byte-for-byte equivalent to the
+`gzip.decompress` it replaced, **including multi-member streams** — a
+bare `decompressobj` stops at the first member's trailer and parks the
+rest in `unused_data`, so `_inflate_bounded` restarts the decompressor
+on each member and keeps accumulating into the same bounded buffer.
+Concatenated members are what Go's `gzip.Writer` emits when a pooled
+writer is `Reset` per chunk, and what any intermediary that re-frames
+the stream produces; truncating them would 422 a batch the daemon
+re-reads from the same offset forever. NUL bytes between or after
+members are stripped rather than parsed, matching CPython's
+`gzip.decompress` (`do.unused_data[8:].lstrip(b"\x00")`) — a
+block-oriented writer that pads a member out to a boundary must not get
+a 400. Only `gzip` is handled;
+`deflate` and `br` pass through untouched, as they always have.
+
+**Why truncate per-event but reject per-request.** The Go daemon is a
+private submodule that is not checked out here, and neither
+`daemons/README.md` nor `docs/telemetry-ingest.md` specifies a 4xx/5xx
+retry policy — the only retry mention is scar #3 / cutover step 4,
+"the daemon retries in-flight batches". Because its 4xx behaviour is
+unknown, the rule below is the one that cannot wedge the queue under
+*either* policy:
+
+- **One oversized event → never reject.** The daemon re-reads that event
+  from the same JSONL offset forever, so a rejection makes the batch
+  permanently un-acceptable and the queue never advances. It is accepted
+  with the payload replaced by a marker, and the response carries
+  `truncated: <n>`.
+- **One unstorable event → drop that event, keep the batch.** An
+  unknown `tool` cannot be written (it trips
+  `ck_telemetry_sessions_tool`, which used to surface as a 500 a
+  retrying daemon replayed forever), and an over-long `type` is not
+  something the substrate should store verbatim. Neither is a reason to
+  reject the 999 valid sibling events beside it, from other sessions:
+  per the rule above a conforming client does not replay a 4xx, so a
+  whole-batch rejection **loses** those siblings rather than retrying
+  them. When a daemon build starts emitting a runtime the server has
+  not been widened for — CLAUDE.md names OpenCode and Pi as P2 runtimes
+  — that would stop claude/codex ingest for that user outright. So the
+  offending events are dropped and counted in `rejected`; an unknown
+  `type` is absorbed as `event_msg` with the original clipped to 64
+  chars under `_neura_original_type`. A batch in which *nothing* is
+  ingestable is still a `200` with `accepted: 0`.
+- **Excess edges → drop, never reject.** `telemetry_session_edges` is a
+  first-wins `(src, dst, rel)` set recomputed from the daemon's sqlite
+  sidecar on every upload, so it only grows and is not something the
+  daemon can split across batches. A Pydantic cap on it made every
+  batch from a long-lived laptop a permanent 422 that took all EVENT
+  ingestion down with it. The first `MAX_EDGES_PER_BATCH` are
+  persisted, the remainder are reported as `edges_dropped`, and the
+  sidecar re-offers them next upload.
+- **Whole-request overage → hard 413/422.** Wire bytes, decompressed
+  bytes, batch length, `idempotency_key` length. These are framing
+  decisions the client can fix by splitting, a dumb retry loop against
+  them is bounded by the existing 100/60s write rate limiter, and a
+  4xx — unlike a 500 — is the only response that tells a client "do not
+  replay this byte-for-byte".
+
+**Truncation marker.** The oversized payload is replaced by
+`{_neura_truncated: true, _neura_original_bytes, _neura_truncated_at,
+_neura_truncated_preview}` (first 4096 chars of the JSON text) plus any
+of `type`, `_neura_original_type`, `cwd`, `gitBranch`, `uuid`,
+`parentUuid`, `isSidechain` that were present as short scalars.
+Preserving `uuid`/`parentUuid`/`isSidechain` keeps
+`neura.telemetry.branching` and the rewind reader working on a truncated
+event; `cwd`/`gitBranch` keep repo derivation working.
+
+**Truncation runs last, deliberately.** In `upload_events` it happens at
+the `EventInput` build — *after* `_canonicalize_upload_session_id` (which
+needs all eleven session-id candidate keys, any of which can sit deep in
+a huge payload), after `_normalize_upload_event`, after
+`session_identity_from_payloads`, and the edge pass still reads the
+untruncated payloads. Only storage and fact derivation see the marker.
+Truncating earlier silently destroys session identity.
+
+`BatchUploadResponse` gained `truncated: int`, `rejected: int` and
+`edges_dropped: int`. That is wire-compatible in both directions: Go's
+`encoding/json` ignores unknown fields on decode, and the daemon never
+sends this model. Each truncated event also emits
+`log.warning("telemetry.ingest.payload_truncated", user_id, event_type,
+original_bytes, limit)`; a batch carrying an unknown tool emits one
+`telemetry.ingest.unknown_tool` (with the tool names, the rejected and
+the ingested counts); an over-long edge list emits one
+`telemetry.ingest.edges_truncated`. The batch log line carries
+`truncated_event_count`, `rejected_event_count` and `edges_dropped`.
+
 ### Structlog signals
 
 The derivation path emits these warning-level signals when something
@@ -677,6 +873,137 @@ The combination is sufficient for a team of three. Cross-team read
 access to someone else's substrate slice is no longer a design on
 paper — it shipped as the `scope` model documented in §3.1, gated on
 an `admin` role read server-side from `users.role`.
+
+## 8. Retiring the duplicate main-DB telemetry tables
+
+### 8.1 The split
+
+Migration `053_telemetry_ingestion` created `telemetry_devices`,
+`telemetry_sessions` and `telemetry_events` on the **main app DB**
+(`DATABASE_URL`); `054_widen_telemetry_event_types` widened the
+event-type CHECK there. The NEURA-646 cutover (§6) then moved ingestion
+to the Timescale instance: `neura.bootstrap` builds
+`build_telemetry_pool()` and constructs every telemetry repository
+against it, so all ingest writes and the `/api/telemetry/*` reads go to
+`TELEMETRY_DATABASE_URL`. When that DSN is unset the repo handles stay
+`None` and the routes 503 rather than falling back.
+
+The main-DB copies were left in place. They now confuse anyone who
+greps for a telemetry table name and lands on the wrong database.
+
+### 8.2 Blocker: they are not actually dead yet
+
+**Do not drop these tables today.** Verified 2026-09-21 by grepping
+`src/neura` and tracing the pool bindings:
+
+`DatabaseViewRepository` is constructed as `DatabaseViewRepository(db_pool)`
+— the **main** pool — and its SQL still reads the main-DB copies:
+
+| Site in `src/neura/db/repositories/database_views.py` | Reads |
+|---|---|
+| `_telemetry_session_base_sql` | `FROM telemetry_sessions` |
+| `_telemetry_event_base_sql` | `FROM telemetry_events` |
+| `_telemetry_session_evidence` | `telemetry_sessions`, `telemetry_events` |
+| `_telemetry_event_evidence` | `telemetry_events`, `telemetry_sessions` |
+| `link_telemetry_sessions_to_projects` | `FROM telemetry_sessions` |
+
+These are reachable over HTTP: `list_execution_rows` and
+`get_execution_row_evidence` are both called from
+`src/neura/server/api_database_views.py`. So the `telemetry_session` /
+`telemetry_event` resource families in database views are querying
+tables that have received no writes since the cutover — they return
+stale or empty rows rather than erroring. Two further notes:
+
+- The same repository's `_telemetry_fact_base_sql` reads
+  `telemetry_fact_events`, which only exists on the **Timescale**
+  instance — that query cannot succeed on the main pool at all.
+- Repointing `DatabaseViewRepository` (or at least its telemetry
+  fragments) at the telemetry pool is therefore a **precondition** for
+  the drop, and is a live correctness bug independent of it.
+
+### 8.3 Verification SQL
+
+Run every statement below **against `DATABASE_URL` (the main app DB),
+NOT the telemetry instance.** Confirm the target first:
+
+```sql
+SELECT current_database(), inet_server_addr();
+```
+
+Row counts across the three tables:
+
+```sql
+SELECT 'telemetry_events'   AS table_name, count(*) FROM telemetry_events
+UNION ALL
+SELECT 'telemetry_sessions' AS table_name, count(*) FROM telemetry_sessions
+UNION ALL
+SELECT 'telemetry_devices'  AS table_name, count(*) FROM telemetry_devices;
+```
+
+Newest ingest timestamp — must predate the §6 cutover:
+
+```sql
+SELECT max(ingested_at) FROM telemetry_events;
+```
+
+The real proof that nothing writes them is the **`n_tup_ins` delta**
+over a window, not a single count:
+
+```sql
+SELECT relname, seq_scan, idx_scan,
+       n_tup_ins, n_tup_upd, n_tup_del,
+       n_live_tup, last_autoanalyze
+FROM pg_stat_user_tables
+WHERE relname LIKE 'telemetry\_%';
+```
+
+Record the output, wait, and read it again. `n_tup_ins` unchanged
+across the two readings means no inserts landed in between. Note that
+`seq_scan` / `idx_scan` **will** keep climbing while §8.2 is
+unresolved — that is the database-views read path, and it is the signal
+to fix that before dropping anything.
+
+### 8.4 Preconditions for the drop
+
+All of the following must hold:
+
+1. §8.2 is resolved — no module reads the main-DB copies. The guard
+   test `tests/test_telemetry_main_db_guard.py` no longer allowlists
+   `src/neura/db/repositories/database_views.py`.
+2. All three counts are `0` — **or** a `pg_dump` of the three tables
+   has been archived to R2 and its object path recorded in this
+   section.
+3. `n_tup_ins` is unchanged across two readings taken **≥ 7 days
+   apart**.
+4. `tests/test_telemetry_main_db_guard.py` is green on `main`.
+
+### 8.5 Drop-migration plan
+
+A new revision in the **main** Alembic tree
+(`src/neura/db/migrations/versions/`, `alembic.ini`), slotted after the
+then-current head: use the next free number after whatever
+`alembic heads` reports — at the time of writing the head is
+`072_gitnexus_snapshots.py`, so currently `073`.
+
+Drop in FK order (children before parents):
+
+```sql
+DROP TABLE IF EXISTS telemetry_events;
+DROP TABLE IF EXISTS telemetry_sessions;
+DROP TABLE IF EXISTS telemetry_devices;
+```
+
+**Rollback:** re-run the body of `053_telemetry_ingestion.upgrade()`
+(plus `054`'s CHECK widening). The tables come back empty; there is no
+data to restore, because precondition 2 is that they were already
+empty — or that a dump exists to reload from.
+
+### 8.6 Scope of this workstream
+
+This workstream **deliberately dropped nothing and added no
+migration.** Production emptiness is unverified from here, and §8.2
+shows the tables are still being read. What shipped is the guard test
+and this plan.
 
 ## Related
 
