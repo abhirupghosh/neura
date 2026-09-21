@@ -3469,7 +3469,7 @@ async def get_telemetry_health(request: Request) -> TelemetryHealthResponse:
     2. *Are the continuous aggregates refreshing?* Each ``caggs.<name>.lag_minutes``
        is ``now() - max(bucket)``. Every ``agg_*_hourly`` CAGG carries
        **two** refresh policies (attached in telemetry migration 005,
-       re-attached by 013/014 after the ``agg_failures_hourly``
+       re-attached by 013/015 after the ``agg_failures_hourly``
        recreates): a *live* one — ``start_offset`` 7 days,
        ``end_offset`` 1 hour, ``schedule_interval`` 1 minute — and a
        *historical* one — ``start_offset`` NULL, ``end_offset`` 7 days,

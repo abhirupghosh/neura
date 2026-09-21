@@ -7,14 +7,14 @@ only writer of that column —
 Claude's ``attachment.type`` verbatim, and the blocking value there is
 ``'hook_blocking_error'``. The counter was structurally always 0.
 Migration 013 recreates the CAGG with the right literal, and migration
-014 splits the counter in two: ``hook_blocks`` keeps the blocking
+015 splits the counter in two: ``hook_blocks`` keeps the blocking
 literal while ``hook_non_blocking_errors`` picks up
 ``'hook_non_blocking_error'``, the other half of the vocabulary the
 derivation has always written.
 
 This module is the guard that stops the two sides drifting apart
 again: it derives real hook facts through the production entry point,
-renders the SQL migrations 013 and 014 would actually execute, and
+renders the SQL migrations 013 and 015 would actually execute, and
 asserts they agree. Pure Python — no database, no alembic runner.
 """
 
@@ -35,7 +35,7 @@ from neura.telemetry.derivation import event as event_module
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _VERSIONS_DIR = _REPO_ROOT / "src" / "neura" / "db" / "migrations_telemetry" / "versions"
 _MIGRATION_013 = _VERSIONS_DIR / "013_fix_hook_blocks_vocabulary.py"
-_MIGRATION_014 = _VERSIONS_DIR / "014_split_hook_blocks.py"
+_MIGRATION_015 = _VERSIONS_DIR / "015_split_hook_blocks.py"
 _MIGRATION_005 = _VERSIONS_DIR / "005_continuous_aggregates.py"
 
 # ``'blocking_error'`` as a *standalone* SQL value — the leading
@@ -77,8 +77,8 @@ def migration_013() -> ModuleType:
 
 
 @pytest.fixture
-def migration_014() -> ModuleType:
-    return _load_migration(_MIGRATION_014, "telemetry_migration_014")
+def migration_015() -> ModuleType:
+    return _load_migration(_MIGRATION_015, "telemetry_migration_015")
 
 
 def _render(module: ModuleType, direction: str, dialect: str = "postgresql") -> list[str]:
@@ -142,31 +142,31 @@ class TestRenderedSql:
         assert _render(migration_013, direction, dialect="sqlite") == []
 
 
-class TestMigration014Identity:
-    def test_sits_on_top_of_013(self, migration_014):
-        assert migration_014.revision == "014"
-        assert migration_014.down_revision == "013"
-        assert migration_014.branch_labels is None
-        assert migration_014.depends_on is None
+class TestMigration015Identity:
+    def test_sits_on_top_of_1cs_014(self, migration_015):
+        assert migration_015.revision == "015"
+        assert migration_015.down_revision == "014"
+        assert migration_015.branch_labels is None
+        assert migration_015.depends_on is None
 
-    def test_both_constants_match_derivation(self, migration_014):
-        assert migration_014._HOOK_BLOCKING_OUTCOME == event_module.HOOK_OUTCOME_BLOCKING_ERROR
+    def test_both_constants_match_derivation(self, migration_015):
+        assert migration_015._HOOK_BLOCKING_OUTCOME == event_module.HOOK_OUTCOME_BLOCKING_ERROR
         assert (
-            migration_014._HOOK_NON_BLOCKING_OUTCOME == event_module.HOOK_OUTCOME_NON_BLOCKING_ERROR
+            migration_015._HOOK_NON_BLOCKING_OUTCOME == event_module.HOOK_OUTCOME_NON_BLOCKING_ERROR
         )
 
 
-class TestMigration014RenderedSql:
-    """The SQL 014 would actually execute, with no DB in the loop."""
+class TestMigration015RenderedSql:
+    """The SQL 015 would actually execute, with no DB in the loop."""
 
-    def test_upgrade_filters_on_both_derivation_literals(self, migration_014):
-        sql = "\n".join(_render(migration_014, "upgrade"))
+    def test_upgrade_filters_on_both_derivation_literals(self, migration_015):
+        sql = "\n".join(_render(migration_015, "upgrade"))
         assert f"hook_outcome = '{event_module.HOOK_OUTCOME_BLOCKING_ERROR}'" in sql
         assert f"hook_outcome = '{event_module.HOOK_OUTCOME_NON_BLOCKING_ERROR}'" in sql
         assert not _LEGACY_LITERAL_RE.search(sql)
 
-    def test_upgrade_recreates_with_five_metric_columns(self, migration_014):
-        statements = _render(migration_014, "upgrade")
+    def test_upgrade_recreates_with_five_metric_columns(self, migration_015):
+        statements = _render(migration_015, "upgrade")
         sql = "\n".join(statements)
         assert "DROP MATERIALIZED VIEW IF EXISTS agg_failures_hourly CASCADE" in statements[0]
         assert "CREATE MATERIALIZED VIEW agg_failures_hourly" in sql
@@ -182,17 +182,17 @@ class TestMigration014RenderedSql:
         ):
             assert f"AS {column}" in sql
 
-    def test_upgrade_readds_both_refresh_policies(self, migration_014):
-        """``CASCADE`` on the drop takes both policies down — 014 must re-add them."""
-        sql = "\n".join(_render(migration_014, "upgrade"))
+    def test_upgrade_readds_both_refresh_policies(self, migration_015):
+        """``CASCADE`` on the drop takes both policies down — 015 must re-add them."""
+        sql = "\n".join(_render(migration_015, "upgrade"))
         assert sql.count("add_continuous_aggregate_policy") == 2
         assert "schedule_interval => INTERVAL '1 minute'" in sql
         assert "schedule_interval => INTERVAL '1 day'" in sql
         assert "start_offset => NULL" in sql
         assert sql.count("if_not_exists => TRUE") == 2
 
-    def test_downgrade_restores_013s_four_column_view(self, migration_014):
-        sql = "\n".join(_render(migration_014, "downgrade"))
+    def test_downgrade_restores_013s_four_column_view(self, migration_015):
+        sql = "\n".join(_render(migration_015, "downgrade"))
         assert f"hook_outcome = '{event_module.HOOK_OUTCOME_BLOCKING_ERROR}'" in sql
         assert "hook_non_blocking_errors" not in sql
         assert f"'{event_module.HOOK_OUTCOME_NON_BLOCKING_ERROR}'" not in sql
@@ -201,8 +201,8 @@ class TestMigration014RenderedSql:
         assert sql.count("add_continuous_aggregate_policy") == 2
 
     @pytest.mark.parametrize("direction", ["upgrade", "downgrade"])
-    def test_noop_on_non_postgres(self, migration_014, direction):
-        assert _render(migration_014, direction, dialect="sqlite") == []
+    def test_noop_on_non_postgres(self, migration_015, direction):
+        assert _render(migration_015, direction, dialect="sqlite") == []
 
 
 class TestDerivationParity:
@@ -232,8 +232,8 @@ class TestDerivationParity:
         assert fact.hook_outcome == migration_013._HOOK_BLOCKING_OUTCOME
         assert fact.error_type == event_module.HOOK_OUTCOME_BLOCKING_ERROR
 
-    def test_claude_non_blocking_hook_writes_014s_literal(self, migration_014):
-        """The half 013 left unaggregated — 014 is what finally counts it."""
+    def test_claude_non_blocking_hook_writes_015s_literal(self, migration_015):
+        """The half 013 left unaggregated — 015 is what finally counts it."""
         fact = derive(
             event_id="00000000-0000-0000-0000-000000000ccc",
             session_id="00000000-0000-0000-0000-000000000aaa",
@@ -253,7 +253,7 @@ class TestDerivationParity:
             },
             taxonomy={("claude", "Edit"): TaxonomyEntry("file_edit", "filesystem")},
         )
-        assert fact.hook_outcome == migration_014._HOOK_NON_BLOCKING_OUTCOME
+        assert fact.hook_outcome == migration_015._HOOK_NON_BLOCKING_OUTCOME
         assert fact.error_type == event_module.HOOK_OUTCOME_NON_BLOCKING_ERROR
         # Non-blocking hooks carry no block reason — only the blocking
         # branch of ``_extract_claude_hook`` fills ``denied_reason``.
@@ -273,12 +273,12 @@ class TestOtherWritersOfTheSameVocabulary:
         )
 
     def test_013_was_not_widened_in_place(self):
-        """013 is applied too: the split ships as 014, never as an edit to 013."""
+        """013 is applied too: the split ships as 015, never as an edit to 013."""
         source = _MIGRATION_013.read_text(encoding="utf-8")
         assert "AS hook_non_blocking_errors" not in source, (
             "013_fix_hook_blocks_vocabulary.py was edited in place — it is "
             "already applied, so an in-place edit is a silent no-op. The "
-            "split ships as 014_split_hook_blocks.py."
+            "split ships as 015_split_hook_blocks.py."
         )
 
     @pytest.mark.parametrize(

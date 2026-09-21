@@ -1,7 +1,15 @@
 """Split ``agg_failures_hourly.hook_blocks`` into blocking / non-blocking.
 
-Revision ID: 014
-Revises: 013
+Revision ID: 015
+Revises: 014
+
+Slotted above 014. This migration was authored as ``014`` and re-slotted
+to ``015`` when Phase 1C's ``014_scope_event_idempotency`` landed on
+``013`` first. 014 is orthogonal to this one: it rescopes the
+``telemetry_events`` idempotency key and adds
+``ix_telemetry_events_ingested_at``, and never reads, drops or recreates
+``agg_failures_hourly``. So the definition this migration recreates
+from is still 013's, exactly as when it was written.
 
 What 013 left on the table. ``_extract_claude_hook`` copies Claude's
 ``attachment.type`` verbatim onto ``FactEvent.hook_outcome``, and the
@@ -49,8 +57,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "014"
-down_revision = "013"
+revision = "015"
+down_revision = "014"
 branch_labels = None
 depends_on = None
 

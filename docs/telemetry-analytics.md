@@ -78,7 +78,7 @@ raw log is the source of truth for anything.
 Read the columns on each `agg_*_hourly` view in
 `src/neura/db/migrations_telemetry/versions/005_continuous_aggregates.py`
 (and, for `agg_failures_hourly`, the recreates in
-`013_fix_hook_blocks_vocabulary.py` and `014_split_hook_blocks.py` — `014` is
+`013_fix_hook_blocks_vocabulary.py` and `015_split_hook_blocks.py` — `015` is
 the current definition) — they are the dimension/metric contract the
 `/api/telemetry/agg/*` endpoints expose. Both refresh policies are attached in
 the same `005` migration; read them there before believing any cadence quoted
@@ -87,7 +87,7 @@ elsewhere.
 > **`agg_failures_hourly` hook counters.** Migration `013` drops and
 > recreates that CAGG to fix the `hook_outcome` literal `hook_blocks`
 > filters on — before `013` the column was structurally always `0`.
-> Migration `014` recreates it again to split the non-blocking half out
+> Migration `015` recreates it again to split the non-blocking half out
 > into `hook_non_blocking_errors`, so `hook_blocks` now counts
 > `hook_outcome = 'hook_blocking_error'` only and the two counters are
 > disjoint. Because a recreated CAGG starts empty, a
