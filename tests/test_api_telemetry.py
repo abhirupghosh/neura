@@ -29,6 +29,7 @@ import json
 import zlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
 from typing import Any
@@ -58,7 +59,11 @@ from neura.server.api_telemetry import (
     _UNKNOWN_SHAPE_MAX_GROUPS,
     _UNKNOWN_SHAPE_MAX_KEY_CHARS,
     MAX_EDGES_PER_BATCH,
+    MAX_SUMMARY_BLOCKS,
+    MAX_SUMMARY_BLOCKS_TEXT_CHARS,
     MAX_SUMMARY_LINEAGE_CHARS,
+    MAX_SUMMARY_TEXT_CHARS,
+    MIN_SUMMARY_BLOCK_TEXT_CHARS,
     EventUpload,
     _bound_event_payload,
     reset_branch_cache,
@@ -1780,12 +1785,283 @@ class TestListSessionEvents:
         assert r.status_code == 200
         event = r.json()["events"][0]
         assert event["payload_mode"] == "summary"
+        # Exact equality is the point of this test: nothing but the
+        # projected keys survives. ``blocks`` joined them when the
+        # conversation reader needed per-block structure to pair a tool
+        # call with its result.
         assert event["payload"] == {
             "_summary": True,
             "text": "[tool_use Bash]",
             "name": "Bash",
             "input_summary": "cmd=printf hello",
+            "blocks": [{"type": "tool_use", "name": "Bash", "input_summary": "cmd=printf hello"}],
         }
+
+    # -- structured blocks projection (Project 031, conversation reader) --
+
+    def _blocks_client(self, payload: dict[str, object], event_type: str = "assistant_message"):
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        events.list_for_session.return_value = [
+            {
+                "id": "evt-0",
+                "session_id": "s1",
+                "seq": 0,
+                "idempotency_key": "k0",
+                "type": event_type,
+                "payload": payload,
+                "occurred_at": t0,
+                "ingested_at": t0,
+            }
+        ]
+        return _client(sessions=sessions, events=events)
+
+    def _summary_payload(
+        self, payload: dict[str, object], event_type: str = "assistant_message"
+    ) -> dict[str, Any]:
+        client = self._blocks_client(payload, event_type)
+        r = client.get("/api/telemetry/sessions/s1/events?payload_mode=summary")
+        assert r.status_code == 200
+        return r.json()["events"][0]["payload"]
+
+    @staticmethod
+    def _fixture_payload(relative: str) -> dict[str, Any]:
+        path = Path(__file__).parent / "fixtures" / "telemetry" / relative
+        return json.loads(path.read_text())["payload"]
+
+    def test_summary_payload_carries_parallel_tool_use_blocks_with_ids(self) -> None:
+        # The legacy ``name`` key stops at the first tool_use, so a turn
+        # that fans out three calls looked like one call to the reader.
+        payload = self._summary_payload(
+            {
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "text", "text": "Reading both files."},
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_1",
+                            "name": "Read",
+                            "input": {"file_path": "src/a.py"},
+                        },
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_2",
+                            "name": "Grep",
+                            "input": {"pattern": "def main"},
+                        },
+                    ],
+                },
+            }
+        )
+
+        assert payload["blocks"] == [
+            {"type": "text", "text": "Reading both files."},
+            {
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "Read",
+                "input_summary": "file_path=src/a.py",
+            },
+            {
+                "type": "tool_use",
+                "id": "toolu_2",
+                "name": "Grep",
+                "input_summary": "pattern=def main",
+            },
+        ]
+        # Legacy keys unchanged: first tool wins, flattened text as before.
+        assert payload["name"] == "Read"
+        assert payload["text"] == "Reading both files.\n\n[tool_use Read]\n\n[tool_use Grep]"
+
+    def test_summary_payload_carries_tool_result_pairing_id_and_error(self) -> None:
+        payload = self._summary_payload(
+            self._fixture_payload("claude/user_tool_result_error.json"),
+            event_type="user_message",
+        )
+
+        assert payload["blocks"] == [
+            {
+                "type": "tool_result",
+                "tool_use_id": "toolu_00000000000000000001",
+                "is_error": True,
+                "text": "Command exited with code 1",
+            }
+        ]
+
+    def test_summary_payload_carries_thinking_blocks(self) -> None:
+        payload = self._summary_payload(
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": "Weighing two options."},
+                        {"type": "text", "text": "Going with the second."},
+                    ],
+                }
+            }
+        )
+
+        assert payload["blocks"] == [
+            {"type": "thinking", "text": "Weighing two options."},
+            {"type": "text", "text": "Going with the second."},
+        ]
+        # Thinking stays out of the flattened legacy text, as it always has.
+        assert payload["text"] == "Going with the second."
+
+    def test_summary_payload_carries_codex_call_id_and_exit_code(self) -> None:
+        call = self._summary_payload(
+            self._fixture_payload("codex/tool_call_exec_command.json"),
+            event_type="tool_call",
+        )
+        assert call["blocks"][0]["id"] == "call_00000000000000000001"
+        assert call["blocks"][0]["name"] == "exec_command"
+
+        raw_result = self._fixture_payload("codex/tool_result_nonzero_exit.json")
+        raw_result["payload"]["exit_code"] = 2
+        result = self._summary_payload(raw_result, event_type="tool_result")
+
+        assert result["blocks"] == [
+            {
+                "type": "tool_result",
+                "tool_use_id": "call_00000000000000000001",
+                "text": "process exited with code 2\nusage: example",
+                "is_error": True,
+            }
+        ]
+        assert result["exit_code"] == 2
+
+    def test_summary_payload_carries_every_grok_tool_call(self) -> None:
+        payload = self._summary_payload(
+            {
+                "type": "assistant",
+                "tool_calls": [
+                    {"id": "call_a", "name": "read_file", "arguments": {"target_file": "a.py"}},
+                    {"id": "call_b", "name": "read_file", "arguments": {"target_file": "b.py"}},
+                ],
+            },
+            event_type="tool_call",
+        )
+
+        assert payload["blocks"] == [
+            {
+                "type": "tool_use",
+                "id": "call_a",
+                "name": "read_file",
+                "input_summary": "target_file=a.py",
+            },
+            {
+                "type": "tool_use",
+                "id": "call_b",
+                "name": "read_file",
+                "input_summary": "target_file=b.py",
+            },
+        ]
+        assert payload["name"] == "read_file"
+
+    def test_summary_payload_caps_block_count(self) -> None:
+        payload = self._summary_payload(
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": f"line {i}"} for i in range(40)],
+                }
+            }
+        )
+
+        blocks = payload["blocks"]
+        assert len(blocks) == 24
+        assert blocks[-1] == {"type": "truncated", "dropped": 17}
+
+    def test_summary_payload_marks_a_compaction_boundary(self) -> None:
+        boundary = self._summary_payload(
+            {"type": "system", "subtype": "compact_boundary"}, event_type="system"
+        )
+        assert boundary["type"] == "system"
+        assert boundary["subtype"] == "compact_boundary"
+
+        compacted = self._summary_payload(
+            {
+                "type": "user",
+                "isCompactSummary": "true",
+                "message": {"role": "user", "content": "summary of prior context"},
+            },
+            event_type="user_message",
+        )
+        assert compacted["isCompactSummary"] is True
+
+    def test_summary_payload_omits_blocks_for_plain_string_content(self) -> None:
+        # A bare-string ``content`` has no block structure to project;
+        # emitting an empty or synthesised ``blocks`` here would break
+        # the exact-equality lineage assertions below.
+        payload = self._summary_payload(
+            {"message": {"role": "user", "content": "hi"}}, event_type="user_message"
+        )
+
+        assert "blocks" not in payload
+
+    def test_summary_payload_carries_a_blocking_hook_attachment(self) -> None:
+        # A Claude hook line's top-level ``type`` is "system", so without
+        # the attachment the reader cannot tell a hook that BLOCKED a step
+        # from one that merely ran — and renders the blocked one as hidden
+        # plumbing.
+        payload = self._summary_payload(
+            self._fixture_payload("claude/hook_blocking.json"), event_type="hook_event"
+        )
+
+        assert payload["attachment"] == {
+            "type": "hook_blocking_error",
+            "stderr": "PreToolUse hook blocked the edit: feature branch required",
+        }
+
+    def test_summary_payload_ignores_a_non_hook_attachment(self) -> None:
+        payload = self._summary_payload(
+            {"type": "system", "attachment": {"type": "file_edit", "stderr": "noise"}},
+            event_type="system",
+        )
+
+        assert "attachment" not in payload
+
+    def test_summary_payload_bounds_block_text_on_a_tool_fan_out(self) -> None:
+        # Each block re-applying MAX_SUMMARY_TEXT_CHARS independently made
+        # one event's ceiling ~12 KB, and the loader asks for 200 events a
+        # page. The budget is per event, spent in payload order.
+        fan_out = self._summary_payload(
+            {
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": f"toolu_{i}", "content": "x" * 900}
+                        for i in range(40)
+                    ],
+                }
+            },
+            event_type="user_message",
+        )
+
+        block_text = sum(len(b.get("text", "")) for b in fan_out["blocks"])
+        assert block_text <= (
+            MAX_SUMMARY_BLOCKS_TEXT_CHARS + MAX_SUMMARY_BLOCKS * MIN_SUMMARY_BLOCK_TEXT_CHARS
+        )
+        assert len(json.dumps(fan_out)) < 8_000
+        # The budget is spent, not merely truncated to a floor: the first
+        # block still reads at full length, the tail degrades to a stub.
+        assert len(fan_out["blocks"][0]["text"]) == MAX_SUMMARY_TEXT_CHARS
+        assert len(fan_out["blocks"][-2]["text"]) == MIN_SUMMARY_BLOCK_TEXT_CHARS
+
+    def test_summary_payload_does_not_truncate_a_lone_prose_block(self) -> None:
+        # The budget must not cost the common case anything: one assistant
+        # paragraph still gets the full per-block allowance.
+        payload = self._summary_payload(
+            {"message": {"role": "assistant", "content": [{"type": "text", "text": "y" * 400}]}}
+        )
+
+        assert payload["blocks"] == [{"type": "text", "text": "y" * 400}]
 
     @staticmethod
     def _lineage_event(payload: dict[str, object]) -> dict[str, object]:

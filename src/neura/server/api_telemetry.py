@@ -118,6 +118,24 @@ MAX_EDGES_PER_BATCH = 2000
 MAX_SESSIONS_LIMIT = 200
 MAX_EVENTS_LIMIT = 500
 MAX_SUMMARY_TEXT_CHARS = 500
+# Per-event cap on the structured ``blocks`` projection summary mode
+# emits for the conversation reader. A real turn is a handful of blocks;
+# the cap exists so a pathological line — a fan-out of hundreds of
+# parallel tool calls, or a hand-rolled client — cannot turn one event
+# into an unbounded list. Past the cap the tail collapses into a single
+# ``{"type": "truncated", "dropped": N}`` entry so the reader can say
+# so instead of silently rendering a partial turn.
+MAX_SUMMARY_BLOCKS = 24
+# Per-EVENT budget for the text carried inside ``blocks``. Without it
+# every block re-applies ``MAX_SUMMARY_TEXT_CHARS`` independently, so a
+# routine 10-way parallel tool batch multiplies the serialized event by
+# an order of magnitude and a 40-way one by ~24x — and the loader asks
+# for 200 events a page. The budget is spent in payload order (the first
+# blocks are the ones a reader actually reads) and every block past it
+# still gets ``MIN_SUMMARY_BLOCK_TEXT_CHARS`` so a fan-out degrades to
+# short stubs rather than to silence.
+MAX_SUMMARY_BLOCKS_TEXT_CHARS = 2000
+MIN_SUMMARY_BLOCK_TEXT_CHARS = 64
 # Lineage identifiers are UUIDs — 36 characters in every legitimate
 # case. ``EventUpload.payload`` is an unvalidated ``dict[str, Any]``, so
 # without a bound of their own the two lineage keys would be the only
@@ -1383,6 +1401,207 @@ def _summarize_tool_input(value: Any) -> str | None:
     return _truncate_summary_text(json.dumps(value, separators=(",", ":"), default=str))
 
 
+_CODEX_TOOL_CALL_TYPES: frozenset[str] = frozenset(
+    {"function_call", "local_shell_call", "custom_tool_call"}
+)
+_CODEX_TOOL_OUTPUT_TYPES: frozenset[str] = frozenset(
+    {"function_call_output", "local_shell_call_output", "custom_tool_call_output"}
+)
+
+
+def _summary_flag(value: Any) -> bool:
+    """True for a real ``True`` or the JSONB text projection ``"true"``."""
+    return value is True or (isinstance(value, str) and value.strip().lower() == "true")
+
+
+def _summary_int(value: Any) -> int | None:
+    # ``bool`` is an ``int`` subclass; an ``exit_code`` of ``True`` is a
+    # malformed payload, not exit status 1.
+    if isinstance(value, bool):
+        return None
+    return value if isinstance(value, int) else None
+
+
+def _summarize_reasoning_text(value: Any) -> str | None:
+    """Flatten a Codex ``reasoning`` summary/content field to one string."""
+    if isinstance(value, str):
+        return _summary_string(value)
+    if not isinstance(value, list):
+        return None
+    parts: list[str] = []
+    for entry in value:
+        if isinstance(entry, str):
+            parts.append(entry)
+            continue
+        record = _summary_record(entry)
+        if not record:
+            continue
+        text = _first_summary_string(record, "text", "summary", "content")
+        if text:
+            parts.append(text)
+    joined = "\n\n".join(p for p in parts if p)
+    return _truncate_summary_text(joined) if joined else None
+
+
+def _claude_content_block(record: dict[str, Any]) -> dict[str, Any] | None:
+    """Project one Claude ``message.content`` entry to a reader block.
+
+    Unrecognised block types return ``None`` — the reader renders what
+    it understands, and an unknown block is better dropped than shown
+    as an empty bubble.
+    """
+    block_type = record.get("type")
+    if block_type == "text":
+        text = _summary_string(record.get("text"))
+        return {"type": "text", "text": text} if text else None
+    if block_type == "redacted_thinking":
+        return {"type": "thinking", "redacted": True}
+    if block_type == "thinking":
+        text = _first_summary_string(record, "thinking", "text")
+        return {"type": "thinking", "text": text} if text else None
+    if block_type == "tool_use":
+        block: dict[str, Any] = {"type": "tool_use"}
+        block_id = _summary_string(record.get("id"))
+        if block_id:
+            block["id"] = block_id
+        block["name"] = _summary_string(record.get("name")) or "tool"
+        input_summary = _summarize_tool_input(record.get("input"))
+        if input_summary:
+            block["input_summary"] = input_summary
+        return block
+    if block_type == "tool_result":
+        block = {"type": "tool_result"}
+        tool_use_id = _summary_string(record.get("tool_use_id"))
+        if tool_use_id:
+            block["tool_use_id"] = tool_use_id
+        if _summary_flag(record.get("is_error")):
+            block["is_error"] = True
+        text = _summarize_content_blocks(record.get("content"))
+        if text:
+            block["text"] = text
+        return block
+    return None
+
+
+def _codex_inner_blocks(inner: dict[str, Any]) -> list[dict[str, Any]]:
+    """Project a Codex ``payload.payload`` response item to reader blocks."""
+    inner_type = _summary_string(inner.get("type"))
+    if inner_type in _CODEX_TOOL_CALL_TYPES:
+        block: dict[str, Any] = {"type": "tool_use"}
+        call_id = _first_summary_string(inner, "call_id", "id")
+        if call_id:
+            block["id"] = call_id
+        block["name"] = _first_summary_string(inner, "name", "tool", "tool_name") or "tool"
+        input_summary = _summarize_tool_input(
+            inner.get("arguments")
+            if inner.get("arguments") is not None
+            else inner.get("input")
+            if inner.get("input") is not None
+            else inner.get("action")
+        )
+        if input_summary:
+            block["input_summary"] = input_summary
+        return [block]
+    if inner_type in _CODEX_TOOL_OUTPUT_TYPES:
+        block = {"type": "tool_result"}
+        call_id = _first_summary_string(inner, "call_id", "id")
+        if call_id:
+            block["tool_use_id"] = call_id
+        text = _first_summary_string(inner, "output", "content", "text", "stdout", "stderr")
+        if text:
+            block["text"] = text
+        exit_code = _summary_int(inner.get("exit_code") or inner.get("exitCode"))
+        if exit_code:
+            block["is_error"] = True
+        return [block]
+    if inner_type == "reasoning":
+        for key in ("summary", "content", "text"):
+            text = _summarize_reasoning_text(inner.get(key))
+            if text:
+                return [{"type": "thinking", "text": text}]
+    return []
+
+
+def _grok_tool_call_blocks(calls: list[Any]) -> list[dict[str, Any]]:
+    """One block per Grok ``tool_calls`` entry, not just the first."""
+    blocks: list[dict[str, Any]] = []
+    for call in calls:
+        record = _summary_record(call)
+        if not record:
+            continue
+        block: dict[str, Any] = {"type": "tool_use"}
+        call_id = _first_summary_string(record, "id", "tool_call_id", "call_id")
+        if call_id:
+            block["id"] = call_id
+        block["name"] = _first_summary_string(record, "name", "tool", "tool_name") or "tool"
+        raw_input = record.get("arguments")
+        if raw_input is None:
+            raw_input = record.get("input")
+        input_summary = _summarize_tool_input(raw_input)
+        if input_summary:
+            block["input_summary"] = input_summary
+        blocks.append(block)
+    return blocks
+
+
+def _cap_summary_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if len(blocks) <= MAX_SUMMARY_BLOCKS:
+        return blocks
+    kept = MAX_SUMMARY_BLOCKS - 1
+    return [*blocks[:kept], {"type": "truncated", "dropped": len(blocks) - kept}]
+
+
+def _cap_summary_block_text(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Spend one per-event text budget across a block list, in order.
+
+    The count cap above bounds how MANY blocks an event carries; this
+    bounds how much text they carry between them. Applied after the
+    projection rather than inside it so every provider branch is covered
+    by one rule.
+    """
+    remaining = MAX_SUMMARY_BLOCKS_TEXT_CHARS
+    for block in blocks:
+        for key in ("text", "input_summary"):
+            value = block.get(key)
+            if not isinstance(value, str) or not value:
+                continue
+            allowance = min(MAX_SUMMARY_TEXT_CHARS, max(MIN_SUMMARY_BLOCK_TEXT_CHARS, remaining))
+            block[key] = _truncate_summary_text(value, allowance)
+            remaining -= len(block[key])
+    return blocks
+
+
+def _summarize_payload_blocks(
+    payload: dict[str, Any],
+    message: dict[str, Any] | None,
+    inner: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Structured per-block projection, or ``[]`` when there is none.
+
+    The legacy summary keys flatten a turn to one ``text`` string plus
+    at most one tool name, which cannot pair a call with its result,
+    show parallel calls, or show thinking. This is the additive
+    structure the conversation reader pairs on. Empty when the payload
+    carries no genuine block structure (a bare-string ``content``), so
+    callers can keep treating ``blocks`` as optional.
+    """
+    blocks: list[dict[str, Any]] = []
+    if message and isinstance(message.get("content"), list):
+        for entry in message["content"]:
+            record = _summary_record(entry)
+            if not record:
+                continue
+            block = _claude_content_block(record)
+            if block:
+                blocks.append(block)
+    if inner:
+        blocks.extend(_codex_inner_blocks(inner))
+    calls = payload.get("tool_calls")
+    if isinstance(calls, list):
+        blocks.extend(_grok_tool_call_blocks(calls))
+    return _cap_summary_block_text(_cap_summary_blocks(blocks))
+
+
 def _summarize_event_payload(event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Return a compact, renderer-friendly payload summary.
 
@@ -1447,6 +1666,59 @@ def _summarize_event_payload(event_type: str, payload: dict[str, Any]) -> dict[s
     meta = _first_summary_string(payload, "type", "status", "event", "subtype")
     if meta:
         summary.setdefault("type", meta)
+
+    # A Claude hook line says nothing about itself at the top level — its
+    # ``type`` is ``"system"``, so ``meta`` above resolves to "system" and
+    # the only part that says a hook BLOCKED the step lives in
+    # ``payload.attachment``. Carried additively, and only for a
+    # ``hook_*`` attachment: the reader shows ``hook_blocking_error`` by
+    # default and leaves every other hook behind "show plumbing", which
+    # it cannot do if summary mode has already thrown the distinction
+    # away.
+    attachment = _summary_record(payload.get("attachment"))
+    if attachment:
+        attachment_type = _summary_string(attachment.get("type"))
+        if attachment_type and attachment_type.startswith("hook_"):
+            carried: dict[str, Any] = {"type": attachment_type}
+            for stream in ("stderr", "stdout"):
+                text = _summary_string(attachment.get(stream))
+                if text:
+                    carried[stream] = text
+                    break
+            summary["attachment"] = carried
+
+    # Additive structure for the conversation reader. Every key above
+    # keeps its legacy value; these only add what a flat ``text`` +
+    # single tool name cannot express: call/result pairing, parallel
+    # calls, thinking, and compaction boundaries.
+    blocks = _summarize_payload_blocks(payload, message, inner)
+    if blocks:
+        summary["blocks"] = blocks
+
+    for source in (payload, inner or {}):
+        exit_code = _summary_int(source.get("exit_code"))
+        if exit_code is None:
+            exit_code = _summary_int(source.get("exitCode"))
+        if exit_code is not None:
+            summary["exit_code"] = exit_code
+        duration = _summary_int(source.get("duration_ms"))
+        if duration is None:
+            duration = _summary_int(source.get("durationMs"))
+        if duration is not None:
+            summary["duration_ms"] = duration
+
+    # ``meta`` above takes the FIRST of type/status/event/subtype, so a
+    # Claude ``{"type": "system", "subtype": "compact_boundary"}`` line
+    # resolves to "system" and loses the only part that says a
+    # compaction happened. Carry the subtype when it adds something.
+    subtype = _summary_string(payload.get("subtype"))
+    if subtype and subtype != summary.get("type"):
+        summary["subtype"] = subtype
+
+    # The post-compaction summary turn. Same JSONB-string tolerance as
+    # ``isSidechain`` below.
+    if _summary_flag(payload.get("isCompactSummary")):
+        summary["isCompactSummary"] = True
 
     # Lineage identity, carried through summary mode on purpose: the
     # reader's Gantt threads subagent nesting on parentUuid, and a

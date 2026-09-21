@@ -193,6 +193,54 @@ export type TelemetrySpeaker =
   | "tool_result"
   | "unknown";
 
+/**
+ * One block of a turn, as projected by the backend's summary mode
+ * (`_summarize_payload_blocks` in `src/neura/server/api_telemetry.py`).
+ *
+ * Vendor-neutral: a Claude `message.content` entry, a Codex response
+ * item, and a Grok `tool_calls` entry all land in the same four shapes,
+ * so the conversation reader pairs `tool_use.id` to
+ * `tool_result.tool_use_id` without caring which CLI produced the line.
+ * `truncated` is the backend's own cap marker (24 blocks per event).
+ */
+export type TelemetrySummaryBlock =
+  | { type: "text"; text: string }
+  | { type: "thinking"; text?: string; redacted?: true }
+  | { type: "tool_use"; id?: string; name: string; input_summary?: string }
+  | { type: "tool_result"; tool_use_id?: string; is_error?: true; text?: string }
+  | { type: "truncated"; dropped: number };
+
+/**
+ * A *view* over `TelemetryEvent.payload` when `payload_mode === "summary"`,
+ * not a replacement for it: the payload stays `Record<string, unknown>` on
+ * the wire and several call sites index it freely. The extractor in the
+ * conversation reader applies this shape after checking `_summary`.
+ *
+ * Every field is optional because the backend only emits what the raw
+ * line actually carried.
+ */
+export interface TelemetrySummaryPayload {
+  _summary: true;
+  /** Flattened turn text — legacy, kept for the scanning views. */
+  text?: string;
+  role?: string;
+  /** First tool name only; `blocks` carries every call. */
+  name?: string;
+  input_summary?: string;
+  type?: string;
+  status?: string;
+  /** Present when it adds to `type` — e.g. `compact_boundary`. */
+  subtype?: string;
+  blocks?: TelemetrySummaryBlock[];
+  exit_code?: number;
+  duration_ms?: number;
+  /** The post-compaction summary turn. */
+  isCompactSummary?: true;
+  uuid?: string;
+  parentUuid?: string;
+  isSidechain?: true;
+}
+
 export interface TelemetryEvent {
   id: string;
   session_id: string;
