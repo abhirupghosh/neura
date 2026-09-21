@@ -1,0 +1,12 @@
+{
+  "event_type": "response_item",
+  "provider": "codex",
+  "payload": {
+    "type": "response_item",
+    "timestamp": "2026-05-30T12:00:04Z",
+    "payload": {
+      "type": "reasoning",
+      "summary": []
+    }
+  }
+}

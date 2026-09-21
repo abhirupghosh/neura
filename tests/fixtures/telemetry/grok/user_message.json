@@ -1,0 +1,9 @@
+{
+  "event_type": "user_message",
+  "provider": "grok",
+  "payload": {
+    "role": "user",
+    "userType": "external",
+    "content": "Please open the entrypoint module and summarise it."
+  }
+}

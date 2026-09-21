@@ -133,6 +133,41 @@ Only **newly accepted** events produce rows.
 If a field is undeclared-but-real (Claude `workflow_progress`), parse it
 defensively and keep the raw payload.
 
+### Golden derivation fixtures
+
+Step 1 above has a second half: every new provider shape also needs a
+**golden pair** under `tests/fixtures/telemetry/`.
+
+* `tests/fixtures/telemetry/<provider>/<name>.json` — the input, shaped
+  like the daemon's upload: `{event_type, provider, payload}`, where
+  `payload` is verbatim `EventUpload.payload`.
+* `tests/fixtures/telemetry/expected/<provider>__<name>.json` — the full
+  derived `FactEvent`, all 32 persisted columns, **including the NULL
+  ones**. The NULLs are the point: a vendor that starts nulling a column
+  nobody asserts on is otherwise invisible.
+
+`tests/test_telemetry_golden_fixtures.py` discovers both sides by glob —
+dropping a file in is enough, there is no list to maintain — drives the
+real `neura.telemetry.derivation.derive`, and asserts full-dict equality
+so pytest prints a readable diff.
+
+Fixtures must be **synthetic**: no real prompt text, repo or file paths
+(use `/work/example-repo/src/app.py`), branch names (`feature/example`),
+hostnames, emails or key-shaped strings; UUIDs are deterministic
+literals.
+
+After an *intentional* derivation change, regenerate:
+
+```bash
+NEURA_UPDATE_GOLDEN=1 GITHUB_WEBHOOK_SECRET=x \
+  uv run pytest tests/test_telemetry_golden_fixtures.py --no-cov
+```
+
+Without that env var the test only asserts and never writes. A golden
+diff you did **not** intend is the signal that a vendor changed its
+JSONL — read it alongside the `telemetry.ingest.unknown_shape` log line
+and the `/health` shape-drift fields before touching the extractor.
+
 ## 7. Tests to run
 
 ```bash
