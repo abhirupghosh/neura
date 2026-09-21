@@ -58,11 +58,14 @@ from neura.server.api_telemetry import (
     _KNOWN_TELEMETRY_TOOLS,
     _UNKNOWN_SHAPE_MAX_GROUPS,
     _UNKNOWN_SHAPE_MAX_KEY_CHARS,
+    MAX_DIFF_PREVIEW_CHARS,
     MAX_EDGES_PER_BATCH,
     MAX_SUMMARY_BLOCKS,
+    MAX_SUMMARY_BLOCKS_DIFF_CHARS,
     MAX_SUMMARY_BLOCKS_TEXT_CHARS,
     MAX_SUMMARY_LINEAGE_CHARS,
     MAX_SUMMARY_TEXT_CHARS,
+    MIN_SUMMARY_BLOCK_DIFF_CHARS,
     MIN_SUMMARY_BLOCK_TEXT_CHARS,
     EventUpload,
     _bound_event_payload,
@@ -1925,9 +1928,15 @@ class TestListSessionEvents:
         assert call["blocks"][0]["id"] == "call_00000000000000000001"
         assert call["blocks"][0]["name"] == "exec_command"
 
-        raw_result = self._fixture_payload("codex/tool_result_nonzero_exit.json")
-        raw_result["payload"]["exit_code"] = 2
-        result = self._summary_payload(raw_result, event_type="tool_result")
+        # The fixture UNMODIFIED. Codex ships no ``exit_code`` and no
+        # ``is_error`` on a ``function_call_output``: the failure lives only
+        # in the output text. Injecting ``exit_code=2`` here (as this test
+        # once did) exercised a shape production never emits, and let every
+        # failed Codex shell call render as ``data-status="ok"``.
+        result = self._summary_payload(
+            self._fixture_payload("codex/tool_result_nonzero_exit.json"),
+            event_type="tool_result",
+        )
 
         assert result["blocks"] == [
             {
@@ -1937,7 +1946,160 @@ class TestListSessionEvents:
                 "is_error": True,
             }
         ]
-        assert result["exit_code"] == 2
+
+    def test_summary_payload_leaves_a_clean_codex_exit_unflagged(self) -> None:
+        # The other half of the rule: a success must not be flagged as an
+        # error just because its output mentions an exit code.
+        result = self._summary_payload(
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call_output",
+                    "call_id": "call_ok",
+                    "output": "process exited with code 0",
+                },
+            },
+            event_type="tool_result",
+        )
+        assert "is_error" not in result["blocks"][0]
+
+    def test_summary_payload_carries_tool_use_id_on_a_flat_tool_result(self) -> None:
+        # The pairing blocker. A standalone ``tool_result`` event carries its
+        # identity at the TOP level (Grok, and the flat Claude shape), and
+        # summary mode used to copy only the output text — so the reader fell
+        # back to pairing by arrival order and attached the outputs of two
+        # concurrent calls to each other's cards.
+        result = self._summary_payload(
+            {"tool_call_id": "call_B", "content": "B", "exit_code": 0},
+            event_type="tool_result",
+        )
+        assert result["blocks"] == [{"type": "tool_result", "tool_use_id": "call_B", "text": "B"}]
+
+        call = self._summary_payload(
+            {"tool_call_id": "call_B", "tool_name": "bash", "arguments": {"command": "echo B"}},
+            event_type="tool_call",
+        )
+        assert call["blocks"] == [
+            {
+                "type": "tool_use",
+                "name": "bash",
+                "id": "call_B",
+                "input_summary": "command=echo B",
+            }
+        ]
+
+    def test_summary_payload_carries_marker_scalars(self) -> None:
+        # Every one of these reduced to ``{"_summary": true, "type": "<t>"}``,
+        # so the reader's disclosure opened onto the event-type word it
+        # already had from the label.
+        denial = self._summary_payload(
+            {"type": "tool_denial", "reason": "blocked by the branch-protection hook"},
+            event_type="tool_denial",
+        )
+        assert denial["reason"] == "blocked by the branch-protection hook"
+
+        mode = self._summary_payload(
+            {"type": "permission_mode_change", "mode": "acceptEdits"},
+            event_type="permission_mode_change",
+        )
+        assert mode["mode"] == "acceptEdits"
+
+        usage = self._summary_payload(
+            {
+                "type": "token_usage",
+                "input_tokens": 12400,
+                "output_tokens": 940,
+                "cache_read_input_tokens": 8000,
+            },
+            event_type="token_usage",
+        )
+        # Kept as integers: the reader formats them, and the string `"12400"`
+        # would make its numeric reads meaningless.
+        assert usage["input_tokens"] == 12400
+        assert usage["output_tokens"] == 940
+        assert usage["cache_read_input_tokens"] == 8000
+
+        meta = self._summary_payload(
+            {"type": "session_meta", "model": "claude-opus-5", "cwd": "/w/repo", "version": "2.1"},
+            event_type="session_meta",
+        )
+        assert (meta["model"], meta["cwd"], meta["version"]) == (
+            "claude-opus-5",
+            "/w/repo",
+            "2.1",
+        )
+
+        turn = self._summary_payload(
+            {"type": "turn_context", "turn_id": "t1", "permission_mode": "plan"},
+            event_type="turn_context",
+        )
+        assert (turn["turn_id"], turn["permission_mode"]) == ("t1", "plan")
+
+    def test_summary_payload_carries_subagent_identity(self) -> None:
+        # Without these the card's entire content is the word "Subagent".
+        payload = self._summary_payload(
+            {
+                "subagent_type": "backend-testing",
+                "description": "write the exhausted-retries test",
+                "uuid": "u2",
+            },
+            event_type="subagent_spawn",
+        )
+        assert payload["subagent_type"] == "backend-testing"
+        assert payload["description"] == "write the exhausted-retries test"
+
+    def test_summary_payload_flags_truncated_prose(self) -> None:
+        # Summary mode is the ONLY mode the conversation view requests, so a
+        # clipped answer with no flag is content the reader can never reach.
+        payload = self._summary_payload(
+            {"message": {"role": "assistant", "content": [{"type": "text", "text": "A" * 4000}]}}
+        )
+        block = payload["blocks"][0]
+        assert block["truncated"] is True
+        assert len(block["text"]) == MAX_SUMMARY_TEXT_CHARS
+
+        short = self._summary_payload(
+            {"message": {"role": "assistant", "content": [{"type": "text", "text": "short"}]}}
+        )
+        assert "truncated" not in short["blocks"][0]
+
+    def test_summary_payload_bounds_parallel_edit_diff_previews(self) -> None:
+        # ``diff_preview`` sat outside the per-event text budget, so 24
+        # parallel Edit blocks serialized to ~96 KB — 19 MB for a 200-event
+        # page against a nominal 2,000-char budget.
+        old = "\n".join("x" * 60 for _ in range(200))
+        new = "\n".join("y" * 60 for _ in range(200))
+
+        def _edit(index: int) -> dict[str, Any]:
+            return {
+                "type": "tool_use",
+                "id": f"toolu_{index}",
+                "name": "Edit",
+                "input": {"file_path": "a.py", "old_string": old, "new_string": new},
+            }
+
+        payload = self._summary_payload(
+            {"message": {"role": "assistant", "content": [_edit(i) for i in range(24)]}}
+        )
+        total = sum(len(b.get("diff_preview", "")) for b in payload["blocks"])
+        assert total <= MAX_SUMMARY_BLOCKS_DIFF_CHARS + 24 * MIN_SUMMARY_BLOCK_DIFF_CHARS
+        assert len(json.dumps(payload)) < 20_000
+
+        # A single edit — the overwhelmingly common case — comes out
+        # byte-identical to what the unbudgeted projection produced.
+        single = self._summary_payload({"message": {"role": "assistant", "content": [_edit(1)]}})
+        assert single["blocks"][0]["diff_preview"] == _edit_diff_preview(_edit(1)["input"])
+        assert len(single["blocks"][0]["diff_preview"]) <= MAX_DIFF_PREVIEW_CHARS
+
+    def test_summary_payload_keeps_grok_prose_beside_its_tool_calls(self) -> None:
+        # ``grok/assistant_message.json`` carries BOTH; emitting only the
+        # calls dropped the assistant's own words from the transcript.
+        payload = self._summary_payload(
+            self._fixture_payload("grok/assistant_message.json"),
+            event_type="assistant_message",
+        )
+        assert payload["blocks"][0] == {"type": "text", "text": "Reading the entrypoint."}
+        assert payload["blocks"][1]["type"] == "tool_use"
 
     def test_summary_payload_carries_every_grok_tool_call(self) -> None:
         payload = self._summary_payload(
