@@ -1112,7 +1112,7 @@
       "review_due_at": "2026-12-20"
     },
     {
-      "content_hash": "06278486dcd3190de03c2f08e527d631131ba79fbf50aa36955ca01847bb8a52",
+      "content_hash": "e669c02ee83354f735b97aff20b614aa9d507b54a0c2f60194e5e13add3b9451",
       "doc_id": "docs.runbooks.github-review-comment-backfill",
       "embedding_coverage": {
         "expected_chunks": 1,

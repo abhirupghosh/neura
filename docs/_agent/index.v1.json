@@ -4305,9 +4305,9 @@
       "chunk_count": 1,
       "chunk_file": "chunks/docs.runbooks.github-review-comment-backfill.jsonl",
       "chunk_hashes": [
-        "284d8475de1184e7fd8ffe19808c269e5d0ca639cae56f06c9882dd49a886c6c"
+        "bf753f2442736e8aafe61bc68c44cb87f84e61745e775c966bc40651c8f94782"
       ],
-      "content_hash": "06278486dcd3190de03c2f08e527d631131ba79fbf50aa36955ca01847bb8a52",
+      "content_hash": "e669c02ee83354f735b97aff20b614aa9d507b54a0c2f60194e5e13add3b9451",
       "disclosure_group": "reference",
       "doc_id": "docs.runbooks.github-review-comment-backfill",
       "doc_kind": "runbook",
@@ -4318,7 +4318,7 @@
       "excerpt": "Runbook \u2014 GitHub Review Comment Backfill Nobody has run this yet. This runbook was written alongside the script on a feature branch that never contacted github.com or any production database. Every command below is unexercised against the real world; the behaviour described is what the code does under respx mocked tests. Treat the first production run as the validation run: start with dry run and a single repo. Scope",
       "last_reviewed_at": "2026-09-21",
       "last_updated": "2026-09-21",
-      "machine_summary": "Two-step GitHub backfill runbook \u2014 backfill_github_prs.py then backfill_github_pr_comments.py \u2014 covering migration 073 prerequisites, resume semantics via github_prs.comments_synced_at, 3 REST + 1 GraphQL calls per PR rate-limit arithmetic, NULL resolution columns when GraphQL is unavailable, and downgrade rollback.",
+      "machine_summary": "Two-step GitHub backfill runbook \u2014 backfill_github_prs.py then backfill_github_pr_comments.py \u2014 covering migration 073 prerequisites, resume semantics via a fetch-start github_prs.comments_synced_at marker, the per-PR 3 REST requests + ~52 GraphQL points arithmetic that makes GraphQL (~95 PRs/hour) the binding budget, NULL resolution columns and threads_incomplete when the GraphQL pass is unavailable or truncated, rate-limit versus permission-403 handling, and downgrade rollback.",
       "metadata_quality": {
         "inferred_from": [
           ".docs-pairs.yaml",
