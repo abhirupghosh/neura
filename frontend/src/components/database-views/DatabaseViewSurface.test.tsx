@@ -3,6 +3,16 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 import { DatabaseViewSurface } from "./DatabaseViewSurface";
+
+// React 19 only flushes updates synchronously inside `act()` when this flag is
+// set. `vitest.config.ts` declares no `setupFiles`, so without it every `act()`
+// call below is a no-op wrapper: state set inside it (e.g. the Base UI
+// `Menu` open flag) never commits and the menu content is never
+// portalled into `document.body`. Scoped to this file on purpose — flipping it
+// globally would turn silent act warnings into failures across the rest of the
+// suite.
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
 import type {
   DatabaseFieldDefinition,
   DatabaseRowsResponse,

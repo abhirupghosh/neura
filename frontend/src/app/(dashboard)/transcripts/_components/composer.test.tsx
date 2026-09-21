@@ -7,17 +7,32 @@
  * Viz dropdown is gone (nothing read it), and the Repo filter only
  * appears when the caller actually has repos to offer.
  *
- * Doesn't drive interactions through Radix dropdowns (those need
- * pointer + portal plumbing happy-dom can't replicate); the
- * smoke-test value is "this component renders for every preset
- * without throwing and surfaces the expected labels."
+ * Mostly smoke tests — "renders for every preset without throwing and
+ * surfaces the expected labels" — plus ONE real interaction test at the
+ * bottom. That one exists because the smoke tests could not catch the
+ * defect they were most likely to hide: a `Picker` item wired to
+ * `onSelect`, which Base UI's `Menu.Item` does not have, so React binds
+ * it to the DOM text-selection event and the dropdown does nothing at
+ * all. Every "the control renders" assertion stays green through that;
+ * only opening the menu and clicking an item catches it.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
-import { presetTemplates, PRIMITIVE_LABELS, WINDOW_LABELS } from "@/lib/composer";
+// React 19 only flushes updates synchronously inside `act()` when this flag is
+// set, and `vitest.config.ts` declares no `setupFiles`. Without it the Base UI
+// `Menu` open flag never commits and the menu content is never portalled into
+// `document.body`. Scoped to this file, as in the database-views suites.
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+import {
+  presetTemplates,
+  PRIMITIVE_LABELS,
+  WINDOW_LABELS,
+  type ComposerState,
+} from "@/lib/composer";
 
 import { Composer } from "./composer";
 
@@ -213,5 +228,49 @@ describe("Composer", () => {
     );
     expect(container.textContent).toContain("Dimension:");
     expect(container.textContent).toContain("User");
+  });
+});
+
+describe("Composer — Picker dropdowns actually fire", () => {
+  /** Base UI menus open on pointerdown. */
+  function openPicker(label: string): void {
+    const group = Array.from(container.querySelectorAll("div")).find(
+      (el) => el.firstElementChild?.textContent === label,
+    );
+    if (!group) throw new Error(`picker not found: ${label}`);
+    const trigger = group.querySelector("button");
+    if (!trigger) throw new Error(`picker trigger not found: ${label}`);
+    act(() => {
+      trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      trigger.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+      trigger.click();
+    });
+  }
+
+  /** Base UI `Menu.Item` selects on click. */
+  function clickMenuItem(text: string): void {
+    const item = Array.from(
+      document.body.querySelectorAll('[data-slot="dropdown-menu-item"]'),
+    ).find((el) => el.textContent?.includes(text)) as HTMLElement | undefined;
+    if (!item) throw new Error(`menu item not found: ${text}`);
+    act(() => {
+      item.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      item.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+      item.click();
+    });
+  }
+
+  it("raises onChange when a Window option is clicked", async () => {
+    const onChange = vi.fn();
+    const state: ComposerState = presetTemplates["team-productivity"];
+    await mount(<Composer state={state} onChange={onChange} />);
+
+    openPicker("Window");
+    clickMenuItem(WINDOW_LABELS["24h"]);
+
+    // The whole point: with `onSelect` this is 0 calls and the label snaps
+    // back to the old window with no chart re-query.
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0][0]).toMatchObject({ window: "24h" });
   });
 });
