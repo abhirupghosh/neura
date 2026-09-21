@@ -762,9 +762,7 @@ class TestSyncReviewThreads:
         assert "thread_id" not in issue
 
     @respx.mock
-    async def test_graphql_rate_limit_is_a_pr_failure(
-        self, github_client: GitHubClient
-    ) -> None:
+    async def test_graphql_rate_limit_is_a_pr_failure(self, github_client: GitHubClient) -> None:
         """A GraphQL rate limit propagates instead of reading as "no threads".
 
         This query costs ~52 of the 5,000 GraphQL points/hour, so a loop

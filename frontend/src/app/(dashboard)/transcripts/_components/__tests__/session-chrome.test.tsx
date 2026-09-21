@@ -362,6 +362,18 @@ describe("SessionNetworkChrome", () => {
       root.render(<SessionNetworkChrome session={rootSession} sessionId="session-2" />);
     });
     expect(container.textContent).not.toContain("One level of this child");
+
+    // Returning restores it. This is a deliberate difference from the
+    // reset effect this replaced, which discarded the expansion on every
+    // sessionId change: the app-router page is reconciled rather than
+    // remounted on navigation, so keying by sessionId means each session
+    // keeps its own expansion instead of all of them sharing one slot.
+    // Nothing downstream can go stale — the chip only renders when the
+    // id is still among the current session's children.
+    await act(async () => {
+      root.render(<SessionNetworkChrome session={rootSession} sessionId="session-1" />);
+    });
+    expect(container.textContent).toContain("One level of this child");
   });
 
   it("shows a child-events error instead of an empty preview list", async () => {

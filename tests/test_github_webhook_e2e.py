@@ -901,9 +901,7 @@ class TestMultiProjectFanOut:
     def client(self, app: FastAPI) -> TestClient:
         return TestClient(app)
 
-    def test_both_projects_see_the_review_comment(
-        self, client: TestClient, app: FastAPI
-    ) -> None:
+    def test_both_projects_see_the_review_comment(self, client: TestClient, app: FastAPI) -> None:
         _post(
             client,
             {
@@ -969,8 +967,12 @@ class TestMultiProjectFanOut:
         }
         _post(
             client,
-            {"action": "created", "repository": _repo_block(), "issue": issue_block,
-             "comment": comment},
+            {
+                "action": "created",
+                "repository": _repo_block(),
+                "issue": issue_block,
+                "comment": comment,
+            },
             "issue_comment",
         )
         comment_repo: FakeCommentRepo = app.state.ctx.github_pr_comment_repo
@@ -978,8 +980,12 @@ class TestMultiProjectFanOut:
 
         _post(
             client,
-            {"action": "deleted", "repository": _repo_block(), "issue": issue_block,
-             "comment": comment},
+            {
+                "action": "deleted",
+                "repository": _repo_block(),
+                "issue": issue_block,
+                "comment": comment,
+            },
             "issue_comment",
         )
         assert comment_repo.rows == []

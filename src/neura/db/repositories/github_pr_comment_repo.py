@@ -125,8 +125,7 @@ class GitHubPRCommentRepository(BaseRepository):
         await self._execute(sql, tuple(vals))
 
         rows = await self._execute(
-            f"SELECT * FROM {self.TABLE} "
-            "WHERE pr_id = %s AND github_comment_id = %s AND kind = %s",
+            f"SELECT * FROM {self.TABLE} WHERE pr_id = %s AND github_comment_id = %s AND kind = %s",
             (pr_id, github_comment_id, kind),
         )
         if rows:

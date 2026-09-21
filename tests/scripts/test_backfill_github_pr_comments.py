@@ -704,9 +704,7 @@ class TestRateLimitAndResilience:
         assert totals["prs_remaining"] == 3
 
     @respx.mock
-    def test_rate_limit_stop_reports_untouched_repos(
-        self, capsys: Any, monkeypatch: Any
-    ) -> None:
+    def test_rate_limit_stop_reports_untouched_repos(self, capsys: Any, monkeypatch: Any) -> None:
         """A repo abandoned mid-way is not "walked", and repo #2 is owed."""
         monkeypatch.setattr(asyncio, "sleep", _no_sleep)
         for number in (41, 42):
