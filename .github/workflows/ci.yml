@@ -191,6 +191,26 @@ jobs:
         working-directory: frontend
         run: bun install --frozen-lockfile
 
+      # Type + lint gates run before the browser download so a type error
+      # fails in seconds rather than after a Chromium install.
+      - name: Typecheck frontend
+        working-directory: frontend
+        run: bunx tsc --noEmit -p .
+
+      - name: Lint frontend
+        working-directory: frontend
+        run: bun run lint
+
+      # Vitest, before the Chromium download for the same reason. This is the
+      # frontend half of the tool-class taxonomy parity gate
+      # (tests/fixtures/tool_class_taxonomy.json — the backend half runs in
+      # `test`); without it a classifier edit that only one side follows lands
+      # green. `test:ci` excludes two DatabaseView suites that are red on main;
+      # drop the exclusion from frontend/package.json once they are fixed.
+      - name: Unit-test frontend
+        working-directory: frontend
+        run: bun run test:ci
+
       - name: Install Playwright Chromium
         working-directory: frontend
         run: bun run e2e:install
@@ -200,6 +220,36 @@ jobs:
         env:
           CI: "true"
         run: bun run a11y
+
+  auth-server:
+    name: Auth Server Unit Tests
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 10
+    # The auth-server is a standalone Bun service with its own lockfile, so it
+    # needs its own job rather than a step on frontend-a11y. Its suite covers
+    # the sign-up domain gate and the email-verification policy helpers —
+    # including that the `emailVerification` block stays absent when
+    # AUTH_REQUIRE_EMAIL_VERIFICATION is unset, which is what keeps
+    # better-auth's public /send-verification-email route disabled by default.
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.2.18"
+
+      - name: Install auth-server dependencies
+        working-directory: auth-server
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck auth-server
+        working-directory: auth-server
+        run: bunx tsc --noEmit -p .
+
+      - name: Run auth-server tests
+        working-directory: auth-server
+        run: bun test
 
   mobile-e2e:
     name: Mobile E2E

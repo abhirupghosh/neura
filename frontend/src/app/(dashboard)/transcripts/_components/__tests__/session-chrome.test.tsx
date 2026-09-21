@@ -336,6 +336,34 @@ describe("SessionNetworkChrome", () => {
     });
   });
 
+  it("collapses the expanded child when the session changes", async () => {
+    useTelemetryEventsMock.mockReturnValue({
+      data: { events: [], next_after_seq: null },
+      error: undefined,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    } as ReturnType<typeof useTelemetryEvents>);
+
+    await act(async () => {
+      root.render(<SessionNetworkChrome session={rootSession} sessionId="session-1" />);
+    });
+    const chip = [...container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("explore"),
+    );
+    await act(async () => {
+      chip?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(container.textContent).toContain("One level of this child");
+
+    // Expansion is keyed by session id, so navigating to a sibling session
+    // drops the preview without needing a reset effect.
+    await act(async () => {
+      root.render(<SessionNetworkChrome session={rootSession} sessionId="session-2" />);
+    });
+    expect(container.textContent).not.toContain("One level of this child");
+  });
+
   it("shows a child-events error instead of an empty preview list", async () => {
     useTelemetryEventsMock.mockReturnValue({
       data: undefined,

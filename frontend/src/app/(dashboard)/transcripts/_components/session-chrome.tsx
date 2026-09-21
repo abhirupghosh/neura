@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Check, ChevronRight, Copy, FileText, X } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -203,7 +203,13 @@ export function SessionNetworkChrome({
     useTelemetrySessionFiles(sessionId);
   const { data: memory, error: memoryError, isLoading: memoryLoading, mutate: retryMemory } =
     useTelemetrySessionMemory(sessionId);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  // Expansion is keyed by the session it belongs to, so navigating to another
+  // session collapses it during the same render instead of one render later.
+  const [expanded, setExpanded] = useState<{ sessionId: string; id: string | null }>({
+    sessionId,
+    id: null,
+  });
+  const expandedId = expanded.sessionId === sessionId ? expanded.id : null;
   const current = tree?.session ?? session;
   const ancestors = treeError ? [] : (tree?.ancestors ?? []);
   const children = treeError ? [] : (tree?.children ?? []);
@@ -214,10 +220,6 @@ export function SessionNetworkChrome({
   const lastEventAt = current?.last_event_at ? new Date(current.last_event_at) : null;
   const repoLabel = current ? formatRepoOrCwd(current) : null;
   const resume = session?.resume ?? current?.resume;
-
-  useEffect(() => {
-    setExpandedId(null);
-  }, [sessionId]);
 
   return (
     <div className="space-y-3 rounded-lg border p-4">
@@ -347,7 +349,7 @@ export function SessionNetworkChrome({
                 <button
                   key={child.id}
                   type="button"
-                  onClick={() => setExpandedId(active ? null : child.id)}
+                  onClick={() => setExpanded({ sessionId, id: active ? null : child.id })}
                   className={cn(
                     "rounded-full border px-2 py-0.5 text-[11px] transition-colors",
                     active
