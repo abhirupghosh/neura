@@ -26,10 +26,13 @@
  * utility reads. `layout.tsx`'s own theme script toggles `documentElement` for
  * the same reason; this mirrors it.
  *
- * The skeleton / empty / filtered-empty / error blocks below are copies of the
- * markup in `sessions-list.tsx` and `transcripts/page.tsx`, where those states
- * are module-private. They are copied rather than exported because this file
- * does not own those modules; if the originals change, re-sync them here.
+ * The skeleton / empty / filtered-empty / error blocks below — and the date
+ * heading, the family container and the "Show N more" row in the list itself —
+ * are copies of the markup in `sessions-list.tsx` and `transcripts/page.tsx`,
+ * where those states are module-private. They are copied rather than exported
+ * because this file does not own those modules; if the originals change,
+ * re-sync them here. A fixture that has drifted from the thing it mirrors is
+ * worse than no fixture: it makes a screenshot of a layout nobody ships.
  */
 
 import { useEffect, useMemo, useState } from "react";
@@ -60,11 +63,28 @@ const DAY_MS = 24 * HOUR_MS;
 const INSTALL_DOC_URL =
   "https://github.com/abhirupghosh/code-telemetry/blob/main/docs/install-mac.md";
 
+/**
+ * The 15-child family rendered *collapsed* on load. It carries a real child
+ * list all the same: production's disclosure always opens onto either rows or
+ * the "No subagent runs recorded." branch, never onto nothing, and a fixture
+ * whose chevron rotates into a blank gap is screenshotting a state the app
+ * cannot reach.
+ */
+const COLLAPSED_PARENT_ID = "row-parent-collapsed";
+
 /** The row whose fifteen children are rendered expanded on load. */
 const EXPANDED_PARENT_ID = "row-parent-expanded";
 
 /** A second expanded family, three children deep. */
 const SMALL_PARENT_ID = "row-parent-small";
+
+/**
+ * Mirrors `INLINE_CHILD_CAP` in `sessions-list.tsx`. The whole point of the
+ * cap is that an unbounded 15-child family pushes the rest of the day below
+ * the fold, so a fixture that renders all fifteen is screenshotting the bug
+ * the cap exists to fix.
+ */
+const INLINE_CHILD_CAP = 5;
 
 // ---------------------------------------------------------------------------
 // Synthetic data
@@ -108,7 +128,7 @@ function buildRows(now: Date): TelemetrySessionListRow[] {
     // Harness-relayed title with a bracketed prefix + a 15-child parent,
     // collapsed.
     row(now, {
-      id: "row-parent-collapsed",
+      id: COLLAPSED_PARENT_ID,
       first_prompt_preview:
         "[Workflow harness — user request] can you parallelize more? use a fable subagent to actually critique the UI screens in the transcript and create guided feedback for opus subagents to later implement after driving the UI",
       branch: "feat/transcripts-information-architecture",
@@ -145,12 +165,15 @@ function buildRows(now: Date): TelemetrySessionListRow[] {
       child_count: 3,
       outcome: "ended",
     }),
-    // An interrupted Codex run carrying a GitHub issue reference.
+    // An interrupted Codex run carrying a GitHub issue reference. Title is the
+    // middle of the three length regimes (~140 chars): long enough to truncate
+    // at 768, short enough to survive at 1280 — which is the only way a
+    // screenshot shows that the breakpoint, not the title, is doing the work.
     row(now, {
       id: "row-interrupted",
       tool: "codex",
       first_prompt_preview:
-        "Fix the flaky telemetry ingest test that fails only when the Timescale fixture is cold",
+        "Fix the flaky telemetry ingest test that fails only when the Timescale fixture is cold, then add a warm-up step so CI stops re-running it",
       branch: "fix/telemetry-ingest-flake",
       last_event_at: new Date(now.getTime() - 3 * HOUR_MS).toISOString(),
       duration_sec: 420,
@@ -172,8 +195,8 @@ function buildRows(now: Date): TelemetrySessionListRow[] {
       stuck: true,
       outcome: "stuck",
     }),
-    // A title long enough to prove the single-line truncation, plus the
-    // issue chip it must not collide with.
+    // The longest of the three regimes (~280 chars): truncates at every width,
+    // and carries the issue chip it must not collide with.
     row(now, {
       id: "row-long-title",
       first_prompt_preview:
@@ -185,10 +208,13 @@ function buildRows(now: Date): TelemetrySessionListRow[] {
       outcome: "ended",
     }),
     // No repo attribution at all: the row falls back to the cwd basename.
+    // Shortest of the three regimes (~30 chars) — it leaves the title line
+    // visibly half empty, which is what proves the truncation on the other two
+    // is the line running out of room rather than the row clipping everything.
     row(now, {
       id: "row-unattributed",
       tool: "codex",
-      first_prompt_preview: "Sketch a Modal sandbox runner for the browser-use spike",
+      first_prompt_preview: "Sketch a Modal sandbox runner",
       cwd: "/home/abhirup/scratch/prototypes/telemetry-spike",
       repo_owner: null,
       repo_name: null,
@@ -241,12 +267,16 @@ function childTitle(nick: string, index: number): string {
 }
 
 /**
- * Children disclosed under {@link EXPANDED_PARENT_ID}. Exactly as many as the
- * parent's `child_count` claims: a disclosure that says "15 subagent runs" and
- * opens onto four is a fixture that hides the real cost of expanding — which
- * is that one expanded family pushes the whole rest of the day off-screen.
+ * Children for a 15-child parent. Exactly as many as the parent's
+ * `child_count` claims: a disclosure that says "15 subagent runs" and opens
+ * onto four is a fixture that hides the real cost of expanding — which is that
+ * one expanded family pushes the whole rest of the day off-screen.
+ *
+ * `parentId` keys both the ids and `parent_external_id`, so the two 15-child
+ * families on the page are genuine peers rather than the same rows rendered
+ * twice.
  */
-function buildChildren(now: Date): TelemetrySessionListRow[] {
+function buildChildren(now: Date, parentId: string): TelemetrySessionListRow[] {
   const nicks = [
     "explore",
     "backend",
@@ -266,14 +296,14 @@ function buildChildren(now: Date): TelemetrySessionListRow[] {
   ];
   return nicks.map((nick, index) =>
     row(now, {
-      id: `row-child-${nick}`,
+      id: `${parentId}-child-${nick}`,
       kind: "spawned_subagent",
       nick,
       // Not every child runs the parent's tool — a Claude root routinely hands
       // a lane to Codex. The row has to survive two different tool badges in
       // one family.
       tool: index === 1 ? "codex" : "claude",
-      parent_external_id: `${EXPANDED_PARENT_ID}-0f3a91c47b2e5d68`,
+      parent_external_id: `${parentId}-0f3a91c47b2e5d68`,
       first_prompt_preview: childTitle(nick, index),
       branch: "feat/transcripts-information-architecture",
       last_event_at: new Date(now.getTime() - (50 + index * 3) * MINUTE_MS).toISOString(),
@@ -393,7 +423,8 @@ export function TranscriptsIaFixture() {
   const rows = useMemo(() => buildRows(now), [now]);
   const childrenByParent = useMemo<Record<string, TelemetrySessionListRow[]>>(
     () => ({
-      [EXPANDED_PARENT_ID]: buildChildren(now),
+      [COLLAPSED_PARENT_ID]: buildChildren(now, COLLAPSED_PARENT_ID),
+      [EXPANDED_PARENT_ID]: buildChildren(now, EXPANDED_PARENT_ID),
       [SMALL_PARENT_ID]: buildSmallFamily(now),
     }),
     [now],
@@ -454,35 +485,45 @@ export function TranscriptsIaFixture() {
                 canReadOrg={false}
                 className="lg:border-r lg:pr-4"
               />
-              <div className="min-w-0 space-y-2">
+              {/* The list column, tagged so the fold budget in
+                  `e2e/transcripts-ia.spec.ts` can be measured from the top of
+                  the list rather than the top of this gallery page. */}
+              <div className="min-w-0" data-testid="transcripts-ia-fixture-list">
                 {groups.map((group) => (
-                  <div key={group.bucket} className="space-y-2">
+                  <div key={group.bucket} className="mt-6 first:mt-0">
                     <div
-                      className="pt-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground"
+                      className="mb-2 flex items-baseline gap-2 border-b border-border pb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground"
                       data-testid="sessions-date-heading"
                     >
                       {group.bucket}
+                      <span className="font-normal text-muted-foreground/60">
+                        <span aria-hidden>·</span> {group.sessions.length}
+                      </span>
                     </div>
-                    {group.sessions.map((session) => (
-                      <div key={session.id} className="space-y-2">
-                        <SessionRow
-                          session={session}
-                          expanded={Boolean(expanded[session.id])}
-                          onToggleChildren={() =>
-                            setExpanded((prev) => ({
-                              ...prev,
-                              [session.id]: !prev[session.id],
-                            }))
-                          }
-                        />
-                        {/* Children come from synthetic rows rather than the
-                            tree hook — the fixture has no network. */}
-                        {expanded[session.id] &&
-                          (childrenByParent[session.id] ?? []).map((child) => (
-                            <SessionRow key={child.id} session={child} depth={1} />
-                          ))}
-                      </div>
-                    ))}
+                    <div className="space-y-1.5">
+                      {group.sessions.map((session) => (
+                        // `space-y-0`: with the child rows de-carded, the left
+                        // rule is what makes the family read as one block.
+                        <div key={session.id} className="space-y-0">
+                          <SessionRow
+                            session={session}
+                            expanded={Boolean(expanded[session.id])}
+                            onToggleChildren={() =>
+                              setExpanded((prev) => ({
+                                ...prev,
+                                [session.id]: !prev[session.id],
+                              }))
+                            }
+                          />
+                          {expanded[session.id] && (
+                            <FixtureChildren
+                              parent={session}
+                              rows={childrenByParent[session.id] ?? []}
+                            />
+                          )}
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 ))}
                 <div className="flex justify-center pt-3">
@@ -516,6 +557,53 @@ export function TranscriptsIaFixture() {
   );
 }
 
+/**
+ * Mirror of `SubagentChildren` in `sessions-list.tsx`, minus the fetch: the
+ * fixture has no network, so the children arrive as props and only the
+ * `INLINE_CHILD_CAP` / "Show N more" policy is reproduced. The cap and the
+ * button markup are the part under review, so they are copied verbatim.
+ */
+function FixtureChildren({
+  parent,
+  rows,
+}: {
+  parent: TelemetrySessionListRow;
+  rows: TelemetrySessionListRow[];
+}) {
+  const [showAll, setShowAll] = useState(false);
+  // Mirrors `SubagentChildren`'s empty branch. No fixture row reaches it today
+  // (every parent with a `child_count` has a child list), but the mirror is
+  // the point: the day someone adds a childless parent here, the fixture shows
+  // what production shows instead of an empty box.
+  if (rows.length === 0) {
+    return (
+      <div className="pl-6 text-xs text-muted-foreground" data-testid="session-children-empty">
+        No subagent runs recorded.
+      </div>
+    );
+  }
+  const visible = showAll ? rows : rows.slice(0, INLINE_CHILD_CAP);
+  const hidden = rows.length - visible.length;
+  return (
+    // `space-y-0`: the family hangs off one left rule, parent included.
+    <div className="space-y-0">
+      {visible.map((node) => (
+        <SessionRow key={node.id} session={node} depth={1} parent={parent} />
+      ))}
+      {hidden > 0 && (
+        <button
+          type="button"
+          onClick={() => setShowAll(true)}
+          className="ml-6 block w-full border-l-2 border-l-border py-1.5 pl-3 text-left text-xs text-muted-foreground hover:bg-accent/40 hover:underline"
+          data-testid="session-children-show-more"
+        >
+          Show {hidden} more subagent run{hidden === 1 ? "" : "s"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function Section({
   caption,
   note,
@@ -545,12 +633,19 @@ function Section({
 function ListSkeleton() {
   return (
     <div className="space-y-2">
-      {/* Six, matching `sessions-list.tsx` exactly — the fixture is a mirror of
-          that state, not a prettier version of it. */}
+      {/* Six bars, and every dimension below copied from `sessions-list.tsx`
+          verbatim — the fixture is a mirror of that state, not a prettier
+          version of it. A `w-56` title stub next to a `h-5` pill is a
+          different silhouette from the `w-full max-w-md` bar production
+          renders, and this page is the surface the design critique grades
+          screenshots from. */}
       {Array.from({ length: 6 }).map((_, i) => (
         <div key={i} className="rounded-lg border p-3">
-          <div className="mb-2 h-4 w-32 animate-pulse rounded bg-muted" />
-          <div className="h-3 w-64 animate-pulse rounded bg-muted" />
+          <div className="flex items-center gap-2">
+            <div className="h-5 w-14 animate-pulse rounded-full bg-muted" />
+            <div className="h-5 w-full max-w-md animate-pulse rounded bg-muted" />
+          </div>
+          <div className="mt-1 h-4 w-56 animate-pulse rounded bg-muted" />
         </div>
       ))}
     </div>
@@ -603,7 +698,15 @@ function ErrorState({ message }: { message: string }) {
     <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
       <Activity className="size-8 text-destructive" />
       <p className="text-sm font-medium">Failed to load transcripts</p>
-      <p className="max-w-sm break-all text-xs text-muted-foreground">{message}</p>
+      {/* `line-clamp-1 break-words`, not `break-all`: a 300-char upstream
+          message used to unroll into a wall of mid-word fragments and shove
+          Retry off the fold. The full text stays reachable in the tooltip. */}
+      <p
+        className="line-clamp-1 max-w-sm break-words text-xs text-muted-foreground"
+        title={message}
+      >
+        {message}
+      </p>
       <Button type="button" variant="ghost" size="sm">
         Retry
       </Button>
