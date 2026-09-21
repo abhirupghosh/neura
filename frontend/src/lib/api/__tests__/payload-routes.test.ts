@@ -25,7 +25,11 @@ import {
   useTelemetrySessions,
   useTelemetrySessionTree,
   useTelemetryRepoSpace,
+  useTelemetrySessionBranches,
+  messageSearchKey,
+  BRANCH_MAP_REFRESH_MS,
   type EventListResponse,
+  type TelemetrySessionBranchMap,
 } from "../telemetry";
 import useSWR from "swr";
 
@@ -390,6 +394,10 @@ describe("branching contract", () => {
     expect(legacy.branching).toBeUndefined();
     expect(legacy.forks).toBeUndefined();
     expect(legacy.events[0].branch).toBeUndefined();
+    // `branch_version` came later still; a response predating it must remain a
+    // valid payload, and its absence is what tells the reader not to fetch the
+    // whole-session map at all.
+    expect(legacy.branch_version).toBeUndefined();
 
     const branched: EventListResponse = {
       ...legacy,
@@ -401,6 +409,86 @@ describe("branching contract", () => {
     };
     expect(branched.forks?.[0].rejoin_seq).toBe(2);
     expect(branched.events[0].branch).toBe("abandoned");
+  });
+
+  it("describes the whole-session branch map as sparse unless truncated", () => {
+    const map: TelemetrySessionBranchMap = {
+      branching: "computed",
+      branch_version: "v2",
+      abandoned: [
+        { seq: 2, fork_id: "fork-a" },
+        { seq: 3, fork_id: "fork-a" },
+      ],
+    };
+    // Sparse and complete: listed seqs are abandoned, every other seq in the
+    // session is active — which is what licenses CLEARING a stale stamp.
+    expect(map.abandoned?.map((a) => a.seq)).toEqual([2, 3]);
+    expect(map.truncated).toBeUndefined();
+
+    // Clipped: the positive marks still hold, but absence means nothing, so a
+    // stamp the map does not mention must be left alone.
+    const clipped: TelemetrySessionBranchMap = { ...map, truncated: true };
+    expect(clipped.truncated).toBe(true);
+  });
+
+  it("keys the whole-session branch map on the session alone", () => {
+    useTelemetrySessionBranches("s1");
+
+    // NOT on the classification version. The version is an output of this
+    // route, and keying on the one the events page reported made the map's key
+    // go null — and the re-stamp with it — for the whole duration of every
+    // "Load more", which is exactly when a rewind would surface.
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      "/api/proxy/telemetry/sessions/s1/branches",
+      expect.any(Function),
+      expect.objectContaining({ dedupingInterval: 8000, refreshInterval: 0 }),
+    );
+  });
+
+  it("polls the branch map only while the session is live", () => {
+    useTelemetrySessionBranches("s1", { live: true });
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      "/api/proxy/telemetry/sessions/s1/branches",
+      expect.any(Function),
+      expect.objectContaining({ refreshInterval: BRANCH_MAP_REFRESH_MS }),
+    );
+
+    useTelemetrySessionBranches("s1", { live: false });
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      "/api/proxy/telemetry/sessions/s1/branches",
+      expect.any(Function),
+      expect.objectContaining({ refreshInterval: 0 }),
+    );
+  });
+
+  it("does not fetch the branch map without a session id", () => {
+    useTelemetrySessionBranches(undefined, { live: true });
+    expect(useSWRMock).toHaveBeenLastCalledWith(
+      null,
+      expect.any(Function),
+      expect.objectContaining({ dedupingInterval: 8000 }),
+    );
+  });
+});
+
+describe("messageSearchKey", () => {
+  it("omits days entirely when the reader has not narrowed the window", () => {
+    // Load-bearing: `handleRetry` rebuilds the page-1 key from scratch, so an
+    // unnarrowed search has to produce the byte-identical string the hook did.
+    expect(messageSearchKey("deploy", { limit: 30 })).toBe(
+      messageSearchKey("deploy", { limit: 30, days: undefined }),
+    );
+    expect(messageSearchKey("deploy", { limit: 30 })).not.toContain("days=");
+  });
+
+  it("clamps days into the range the backend accepts", () => {
+    // `days: int = Query(default=90, ge=1, le=365)` — out of range is a 422,
+    // not a wider scan, so the key must never carry one.
+    expect(messageSearchKey("deploy", { days: 0 })).toContain("days=1");
+    expect(messageSearchKey("deploy", { days: -30 })).toContain("days=1");
+    expect(messageSearchKey("deploy", { days: 4000 })).toContain("days=365");
+    expect(messageSearchKey("deploy", { days: 7.6 })).toContain("days=8");
+    expect(messageSearchKey("deploy", { days: Number.NaN })).not.toContain("days=");
   });
 });
 
