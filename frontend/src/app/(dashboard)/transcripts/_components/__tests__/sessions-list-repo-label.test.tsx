@@ -31,6 +31,8 @@ let mockSessionsResult: {
   data?: SessionListResponse;
   error?: TelemetryApiError;
   isLoading: boolean;
+  /** SWR's revalidate handle — the list Retry button calls this. */
+  mutate?: () => void;
 };
 
 vi.mock("@/lib/api/telemetry", async (importOriginal) => {
@@ -92,7 +94,12 @@ async function mount(element: React.ReactElement): Promise<void> {
 }
 
 beforeEach(() => {
-  mockSessionsResult = { data: undefined, error: undefined, isLoading: false };
+  mockSessionsResult = {
+    data: undefined,
+    error: undefined,
+    isLoading: false,
+    mutate: vi.fn(),
+  };
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -263,5 +270,59 @@ describe("formatRepoOrCwd (via SessionsList row)", () => {
     expect(container.textContent).toContain("subagent");
     expect(container.textContent).toContain("explore");
     expect(container.textContent).toContain("Read the parser.");
+  });
+});
+
+describe("SessionsList error state", () => {
+  it("offers a Retry that re-runs only the list fetch", async () => {
+    const mutate = vi.fn();
+    mockSessionsResult = {
+      data: undefined,
+      error: Object.assign(new Error("sessions unavailable"), {
+        status: 503,
+      }) as TelemetryApiError,
+      isLoading: false,
+      mutate,
+    };
+    await mount(<SessionsList />);
+
+    expect(container.textContent).toContain("Failed to load transcripts");
+    expect(container.textContent).toContain("sessions unavailable");
+
+    const retry = container.querySelector(
+      "[data-testid='transcripts-sessions-error-retry']",
+    );
+    expect(retry).toBeTruthy();
+    // A real <button>, so it is reachable by keyboard, not just by pointer.
+    expect(retry?.tagName).toBe("BUTTON");
+    await act(async () => {
+      retry?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(mutate).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not render retry chrome on the loading or empty states", async () => {
+    mockSessionsResult = {
+      data: undefined,
+      error: undefined,
+      isLoading: true,
+      mutate: vi.fn(),
+    };
+    await mount(<SessionsList />);
+    expect(
+      container.querySelector("[data-testid='transcripts-sessions-error-retry']"),
+    ).toBeNull();
+
+    mockSessionsResult = {
+      data: { sessions: [], next_cursor: null },
+      error: undefined,
+      isLoading: false,
+      mutate: vi.fn(),
+    };
+    await mount(<SessionsList />);
+    expect(container.textContent).toContain("No transcripts yet");
+    expect(
+      container.querySelector("[data-testid='transcripts-sessions-error-retry']"),
+    ).toBeNull();
   });
 });

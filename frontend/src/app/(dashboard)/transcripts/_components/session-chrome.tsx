@@ -84,6 +84,33 @@ export function toolBadgeClass(tool: TelemetryTool | string): string {
   return "border-surface-info-border bg-surface-info text-surface-info-foreground";
 }
 
+/**
+ * Every per-section fetch in this file is an independent SWR hook, so a failed
+ * section is recoverable without a page reload — `mutate()` re-runs only that
+ * request. Rendered as a sibling of the error text (never a child) so the
+ * existing `data-testid` error nodes keep asserting on the message alone.
+ */
+function SectionRetry({
+  onRetry,
+  testId,
+}: {
+  onRetry: () => void;
+  testId: string;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="h-7 px-2 text-xs"
+      onClick={onRetry}
+      data-testid={testId}
+    >
+      Retry
+    </Button>
+  );
+}
+
 const LOCAL_COPY_VALUE = "local";
 
 export function ResumeCopyControl({ resume }: { resume: TelemetrySessionResume }) {
@@ -170,11 +197,11 @@ export function SessionNetworkChrome({
   sessionId: string;
 }) {
   const pathname = usePathname();
-  const { data: tree, error: treeError, isLoading: treeLoading } =
+  const { data: tree, error: treeError, isLoading: treeLoading, mutate: retryTree } =
     useTelemetrySessionTree(sessionId);
-  const { data: files, error: filesError, isLoading: filesLoading } =
+  const { data: files, error: filesError, isLoading: filesLoading, mutate: retryFiles } =
     useTelemetrySessionFiles(sessionId);
-  const { data: memory, error: memoryError, isLoading: memoryLoading } =
+  const { data: memory, error: memoryError, isLoading: memoryLoading, mutate: retryMemory } =
     useTelemetrySessionMemory(sessionId);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const current = tree?.session ?? session;
@@ -292,8 +319,14 @@ export function SessionNetworkChrome({
       {resume && <ResumeCopyControl resume={resume} />}
 
       {treeError ? (
-        <div className="text-sm text-destructive" data-testid="session-tree-error">
-          {treeError.message || "Failed to load session family."}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="text-sm text-destructive" data-testid="session-tree-error">
+            {treeError.message || "Failed to load session family."}
+          </div>
+          <SectionRetry
+            onRetry={() => void retryTree()}
+            testId="session-tree-error-retry"
+          />
         </div>
       ) : treeLoading && !tree ? (
         <div className="text-xs text-muted-foreground" data-testid="session-tree-loading">
@@ -336,8 +369,14 @@ export function SessionNetworkChrome({
       )}
 
       {filesError ? (
-        <div className="text-sm text-destructive" data-testid="session-files-error">
-          {filesError.message || "Failed to load file hotspots."}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="text-sm text-destructive" data-testid="session-files-error">
+            {filesError.message || "Failed to load file hotspots."}
+          </div>
+          <SectionRetry
+            onRetry={() => void retryFiles()}
+            testId="session-files-error-retry"
+          />
         </div>
       ) : filesLoading && !files ? (
         <div className="text-xs text-muted-foreground" data-testid="session-files-loading">
@@ -348,8 +387,14 @@ export function SessionNetworkChrome({
       )}
 
       {memoryError ? (
-        <div className="text-sm text-destructive" data-testid="session-memory-error">
-          {memoryError.message || "Failed to load memory files."}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="text-sm text-destructive" data-testid="session-memory-error">
+            {memoryError.message || "Failed to load memory files."}
+          </div>
+          <SectionRetry
+            onRetry={() => void retryMemory()}
+            testId="session-memory-error-retry"
+          />
         </div>
       ) : memoryLoading && !memory ? (
         <div className="text-xs text-muted-foreground" data-testid="session-memory-loading">
@@ -363,7 +408,7 @@ export function SessionNetworkChrome({
 }
 
 function ChildPreview({ childId, href }: { childId: string; href: string }) {
-  const { data, error, isLoading } = useTelemetryEvents(childId, {
+  const { data, error, isLoading, mutate: retryEvents } = useTelemetryEvents(childId, {
     limit: 8,
     payloadMode: "summary",
   });
@@ -377,8 +422,14 @@ function ChildPreview({ childId, href }: { childId: string; href: string }) {
         </Link>
       </div>
       {error ? (
-        <div className="text-xs text-destructive" data-testid="session-child-events-error">
-          {error.message || "Failed to load child events."}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="text-xs text-destructive" data-testid="session-child-events-error">
+            {error.message || "Failed to load child events."}
+          </div>
+          <SectionRetry
+            onRetry={() => void retryEvents()}
+            testId="session-child-events-error-retry"
+          />
         </div>
       ) : isLoading ? (
         <div className="text-xs text-muted-foreground">Loading…</div>
@@ -475,7 +526,7 @@ export function EventInspector({
   onClose: () => void;
 }) {
   const enabled = event != null;
-  const { data, error, isLoading } = useTelemetryEventPayload(
+  const { data, error, isLoading, mutate: retryPayload } = useTelemetryEventPayload(
     event?.session_id,
     event?.seq,
     enabled,
@@ -502,12 +553,27 @@ export function EventInspector({
           {formatRelative(new Date(event.occurred_at))}
         </div>
         {error ? (
-          <div className="text-xs text-destructive" data-testid="event-payload-error">
-            {error.message || "Failed to load full payload."}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="text-xs text-destructive" data-testid="event-payload-error">
+              {error.message || "Failed to load full payload."}
+            </div>
+            <SectionRetry
+              onRetry={() => void retryPayload()}
+              testId="event-payload-error-retry"
+            />
           </div>
         ) : mismatched ? (
-          <div className="text-xs text-destructive" data-testid="event-payload-mismatch">
-            Full payload did not match this event.
+          // The `after_seq = seq - 1` lookup can legitimately land on the next
+          // row when a page boundary shifts under us, so a re-fetch is a real
+          // fix here — not just a retry of a hard failure.
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="text-xs text-destructive" data-testid="event-payload-mismatch">
+              Full payload did not match this event.
+            </div>
+            <SectionRetry
+              onRetry={() => void retryPayload()}
+              testId="event-payload-mismatch-retry"
+            />
           </div>
         ) : isLoading ? (
           <div className="text-xs text-muted-foreground">Loading full payload…</div>
