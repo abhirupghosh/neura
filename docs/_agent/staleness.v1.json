@@ -1089,6 +1089,52 @@
       "review_due_at": "2026-06-23"
     },
     {
+      "content_hash": "67730bf284837cecfd1c600dc825d8a675edbfd61ce219b7ab5c6ad5ff7dc488",
+      "doc_id": "docs.runbooks.auth-email-verification",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-09-21",
+      "metadata_quality": {
+        "inferred_from": [
+          ".docs-pairs.yaml",
+          "neura docs new"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-12-20"
+    },
+    {
+      "content_hash": "06278486dcd3190de03c2f08e527d631131ba79fbf50aa36955ca01847bb8a52",
+      "doc_id": "docs.runbooks.github-review-comment-backfill",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-09-21",
+      "metadata_quality": {
+        "inferred_from": [
+          ".docs-pairs.yaml",
+          "neura docs new"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-12-20"
+    },
+    {
       "content_hash": "5c2157dcf5f9544d84ff441f45f349e13c42081b07a7030235981a441cbb1964",
       "doc_id": "encyclopedia.agent-orchestration",
       "embedding_coverage": {

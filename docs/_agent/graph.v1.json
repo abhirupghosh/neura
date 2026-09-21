@@ -4719,6 +4719,24 @@
       "title": "Neura \u2014 Documentation Index"
     },
     {
+      "doc_id": "docs.runbooks.auth-email-verification",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/auth-email-verification.html",
+        "md": "docs/runbooks/auth-email-verification.md"
+      },
+      "title": "Runbook \u2014 Auth Email Verification Gate"
+    },
+    {
+      "doc_id": "docs.runbooks.github-review-comment-backfill",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/github-review-comment-backfill.html",
+        "md": "docs/runbooks/github-review-comment-backfill.md"
+      },
+      "title": "Runbook \u2014 GitHub Review-Comment Backfill"
+    },
+    {
       "doc_id": "encyclopedia.agent-orchestration",
       "section": "encyclopedia",
       "source_paths": {

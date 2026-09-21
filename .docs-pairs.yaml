@@ -311,9 +311,9 @@ pairs:
   section: decisions
   title: "0028. Website Inquiry Ingest \u2014 Neura Is the Store of Record"
   order: 28
-  summary: "Architecture decision \u2014 marketing-site leads are HMAC-posted to neura-api
-    and stored in a plain website_inquiries table on the main app DB. Neura is the
-    store of record; the website's Slack rescue is the fallback."
+  summary: "Architecture decision \u2014 marketing-site leads are HMAC-posted to neura-api\
+    \ and stored in a plain website_inquiries table on the main app DB. Neura is the\
+    \ store of record; the website's Slack rescue is the fallback."
 - md_path: docs/decisions/CLAUDE.md
   html_path: docs/decisions/CLAUDE.html
   section: decisions
@@ -1259,7 +1259,8 @@ pairs:
   section: api
   title: GitHub PR Cache Router - cached PR lists and comments
   order: 10
-  summary: Cached GitHub PR list, detail, summary projection, cursor, and comment pagination endpoints.
+  summary: Cached GitHub PR list, detail, summary projection, cursor, and comment
+    pagination endpoints.
 - md_path: docs/api/github-app.md
   html_path: docs/api/github-app.html
   section: api
@@ -1272,7 +1273,8 @@ pairs:
   section: api
   title: Agent Orchestrator Router - board overlays
   order: 8
-  summary: Project, ticket, and team board overlay endpoints with summary payload modes.
+  summary: Project, ticket, and team board overlay endpoints with summary payload
+    modes.
 - md_path: docs/api/linear.md
   html_path: docs/api/linear.html
   section: api
@@ -1431,7 +1433,8 @@ pairs:
   section: runbooks
   title: Runbook - Railway Private Backend Routing
   order: 107
-  summary: Procedure for switching frontend server-side backend traffic to Railway private networking, measuring latency, and rolling back.
+  summary: Procedure for switching frontend server-side backend traffic to Railway
+    private networking, measuring latency, and rolling back.
 - md_path: docs/runbooks/railway-preview-envs.md
   html_path: docs/runbooks/railway-preview-envs.html
   section: runbooks
@@ -1476,8 +1479,8 @@ pairs:
   section: runbooks
   title: Runbook - Unified Intelligence Activation
   order: 108
-  summary: Operator runbook for enabling the unified Neura intelligence, memory,
-    source-refresh, Slack control, and schedule-adoption surfaces behind feature flags.
+  summary: Operator runbook for enabling the unified Neura intelligence, memory, source-refresh,
+    Slack control, and schedule-adoption surfaces behind feature flags.
 - md_path: docs/pr/66-driver-config.md
   html_path: docs/pr/66-driver-config.html
   section: reviews
@@ -1530,9 +1533,9 @@ pairs:
 - md_path: docs/projects/016-neura-todo-layer/spec.md
   html_path: docs/projects/016-neura-todo-layer/spec.html
   section: projects
-  title: "016 — Neura To-Do Layer"
+  title: "016 \u2014 Neura To-Do Layer"
   order: 16
-  summary: "Per-user to-do layer — event-sourced commitment schema, Slack @mention\
+  summary: "Per-user to-do layer \u2014 event-sourced commitment schema, Slack @mention\
     \ capture, confirm-everything loop, brief delivered via the Automations primitive\
     \ (in-app run-is-a-chat + Slack DM). Wedge is the founder as user zero. Evolves\
     \ toward an org PA."
@@ -1556,6 +1559,16 @@ pairs:
   section: projects
   title: "030 \u2014 Website Inquiries"
   order: 30
-  summary: "Marketing-site lead ingest \u2014 HMAC webhook into a plain website_inquiries
-    table on the main app DB, requestId idempotency, deferred PostHog snapshot. Neura
-    is the store of record."
+  summary: "Marketing-site lead ingest \u2014 HMAC webhook into a plain website_inquiries\
+    \ table on the main app DB, requestId idempotency, deferred PostHog snapshot.\
+    \ Neura is the store of record."
+- md_path: docs/runbooks/github-review-comment-backfill.md
+  html_path: docs/runbooks/github-review-comment-backfill.html
+  section: runbooks
+  title: Github Review Comment Backfill
+  summary: Github Review Comment Backfill.
+- md_path: docs/runbooks/auth-email-verification.md
+  html_path: docs/runbooks/auth-email-verification.html
+  section: runbooks
+  title: Auth Email Verification
+  summary: Auth Email Verification.
