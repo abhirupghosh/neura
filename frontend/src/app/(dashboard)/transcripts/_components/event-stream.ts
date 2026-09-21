@@ -6,7 +6,7 @@ import type { TelemetryEvent } from "@/lib/api/telemetry";
  * the stream should show as a card vs a collapsed group.
  */
 
-const PLUMBING_TYPES = new Set([
+export const PLUMBING_TYPES = new Set([
   "session_meta",
   "turn_context",
   "token_usage",
@@ -22,7 +22,7 @@ const PLUMBING_TYPES = new Set([
   "system",
 ]);
 
-const NARRATIVE_TYPES = new Set([
+export const NARRATIVE_TYPES = new Set([
   "user_message",
   "assistant_message",
   "tool_call",
