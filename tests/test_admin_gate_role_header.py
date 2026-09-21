@@ -498,3 +498,126 @@ def test_signed_id_of_a_stored_admin_is_still_that_admin() -> None:
 
     assert response.status_code == 200
     assert len(service.preview_calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# Telemetry read scopes — api_telemetry._is_org_admin
+# ---------------------------------------------------------------------------
+#
+# The gates above all answer "may this caller act?". These answer "whose rows
+# may this caller read?" — and they are the ones the identity-substitution
+# fix could have been silently undone by.
+#
+# ``_is_org_admin`` used to re-read ``users.role`` through
+# ``ctx.user_repo.get_by_id`` keyed by the signed id. That was the right
+# defence while the unsigned ``X-User-Role`` header could overwrite the
+# in-memory role. Once ``api_auth`` stopped honouring the header and started
+# *demoting* an admin row adopted by the unsigned ``X-User-Email``
+# (``_drop_admin_on_unverified_email_link``), the re-read inverted: it
+# returned the stored ``admin`` and threw the demotion away. An attacker who
+# signed an unused id and sent an admin's address would have been demoted to
+# viewer for every ``_require_admin`` route in this file, and then handed
+# ``scope=org`` and every other user's telemetry anyway.
+#
+# So these drive the real ``api_auth_dependency``, exactly like the rest of
+# the file — a stub on ``request.state.user`` cannot express the bug.
+
+
+def _telemetry_read_client() -> tuple[TestClient, AsyncMock]:
+    from neura.db.repositories.telemetry_agg_repo import TelemetryAggregateRepository
+    from neura.server.api_telemetry import telemetry_read_router
+
+    real = TelemetryAggregateRepository(db=None)  # type: ignore[arg-type]
+    agg_repo = AsyncMock(spec=TelemetryAggregateRepository)
+    agg_repo.spec.side_effect = real.spec
+    agg_repo.kind_supports_group_by.side_effect = real.kind_supports_group_by
+    agg_repo.query.return_value = ([], False)
+    app = _app(telemetry_read_router, {"telemetry_agg_repo": agg_repo})
+    return TestClient(app), agg_repo
+
+
+def test_capabilities_denies_org_read_to_an_unverified_email_link() -> None:
+    """The signed id is unknown; the admin row is reached by email alone.
+
+    ``/capabilities`` is what the dashboard branches on, so it has to report
+    the demotion rather than the stored row — otherwise the UI offers an
+    org-wide preset that the enforcing gate will 403.
+    """
+    client, _ = _telemetry_read_client()
+
+    with _stored_admin_reachable_only_by_email() as repo:
+        response = client.get(
+            "/api/telemetry/capabilities",
+            headers=_headers_for("random-unused-uuid", email="abhirup.ghosh@abhirupghosh.com"),
+        )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["is_admin"] is False
+    assert body["can_read_org"] is False
+    # Identity was resolved once, by the signed id then the email — the read
+    # scope gate adds no lookup of its own, which is the whole point.
+    assert [call[0] for call in repo.mock_calls] == [
+        "get_by_id",
+        "get_by_email_any_status",
+    ]
+
+
+def test_scope_org_rejects_an_unverified_email_link() -> None:
+    """The enforcing half of the same question: no cross-user rows."""
+    client, agg_repo = _telemetry_read_client()
+
+    with _stored_admin_reachable_only_by_email():
+        response = client.get(
+            "/api/telemetry/agg/sessions?scope=org",
+            headers=_headers_for("random-unused-uuid", email="abhirup.ghosh@abhirupghosh.com"),
+        )
+
+    assert response.status_code == 403
+    assert "admin" in response.json()["detail"].lower()
+    agg_repo.query.assert_not_awaited()
+
+
+def test_capabilities_allows_a_genuine_stored_admin() -> None:
+    """Signed id == ``users.id`` of an admin row → the real thing."""
+    client, _ = _telemetry_read_client()
+
+    with _stored_role("admin"):
+        response = client.get(
+            "/api/telemetry/capabilities",
+            headers=_headers(header_role="viewer"),
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["is_admin"] is True
+    assert response.json()["can_read_org"] is True
+
+
+def test_scope_org_allows_a_genuine_stored_admin() -> None:
+    client, agg_repo = _telemetry_read_client()
+
+    with _stored_role("admin"):
+        response = client.get(
+            "/api/telemetry/agg/sessions?scope=org",
+            headers=_headers(header_role="viewer"),
+        )
+
+    assert response.status_code == 200, response.text
+    agg_repo.query.assert_awaited_once()
+    # ``scope=org`` means no user predicate at all — the admin read really
+    # did widen, so the 403 above is denying something real.
+    assert agg_repo.query.await_args.kwargs["user_id"] is None
+
+
+def test_spoofed_role_header_cannot_buy_an_org_read() -> None:
+    """The original bug, restated at the scope gate rather than a 403 route."""
+    client, agg_repo = _telemetry_read_client()
+
+    with _stored_role("viewer"):
+        response = client.get(
+            "/api/telemetry/agg/sessions?scope=org",
+            headers=_headers(header_role="admin"),
+        )
+
+    assert response.status_code == 403
+    agg_repo.query.assert_not_awaited()

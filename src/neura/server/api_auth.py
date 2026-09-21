@@ -289,14 +289,15 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
                         # header, and this INSERT is the only place it could
                         # become *persisted* state now that the email-match
                         # branch above adopts the stored row without writing to
-                        # it. Server-side role checks that re-read ``users.role``
-                        # to avoid trusting that header (e.g.
-                        # ``api_telemetry._require_admin``, which gates
-                        # ``POST /api/telemetry/admin/purge``) would otherwise be
-                        # defeated by anyone who can sign an unseen user id:
-                        # first request mints an admin row, every later request
-                        # reads it back. Promotion to admin is an explicit grant
-                        # on the row, never a header.
+                        # it. Every admin gate in the app now reads the role
+                        # off this row via ``neura.server.authz`` — the purge
+                        # routes, the automations org scope, and the telemetry
+                        # read scopes (``api_telemetry._is_org_admin``). If the
+                        # INSERT took the header, anyone who can sign an unseen
+                        # user id would defeat all of them at once: first
+                        # request mints an admin row, every later request reads
+                        # it straight back. Promotion to admin is an explicit
+                        # grant on the row, never a header.
                         role="viewer",
                         agent_slot=None,
                         is_active=is_active,
