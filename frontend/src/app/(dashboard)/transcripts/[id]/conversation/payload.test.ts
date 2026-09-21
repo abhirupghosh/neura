@@ -11,6 +11,7 @@ import {
   extractSubtype,
   inferTool,
   isCompactionEvent,
+  parseInputSummary,
 } from "./payload";
 
 /** Minimal event literal — only the fields the extractors read. */
@@ -389,5 +390,59 @@ describe("extractSubagentSpawn", () => {
     expect(
       extractSubagentSpawn(ev("tool_call", { tool_name: "read_file", arguments: {} })),
     ).toBeNull();
+  });
+});
+
+describe("parseInputSummary", () => {
+  it("reads a Read's line window", () => {
+    // `offset`/`limit` follow the path in `_summarize_tool_input`'s key
+    // order; the card turns them into `· L1–L120`.
+    expect(parseInputSummary("file_path=a.py offset=1 limit=120")).toEqual({
+      file_path: "a.py",
+      offset: "1",
+      limit: "120",
+    });
+  });
+
+  it("reads an Edit's churn", () => {
+    expect(parseInputSummary("file_path=a.py lines_added=12 lines_removed=3")).toEqual({
+      file_path: "a.py",
+      lines_added: "12",
+      lines_removed: "3",
+    });
+  });
+
+  it("keeps a spaced value whole when a new key follows it", () => {
+    // Splitting on whitespace would make the pattern `TODO` and lose the
+    // rest; the split is on the KNOWN keys, in the backend's order.
+    expect(parseInputSummary("pattern=TODO or FIXME path=src/neura")).toEqual({
+      pattern: "TODO or FIXME",
+      path: "src/neura",
+    });
+  });
+
+  it("never splits a shell command at an `offset=`-shaped argument", () => {
+    /*
+     * The numeric keys are exactly the shape a command line is full of.
+     * Split greedily, this told the reader `Bash: curl … -d` was the command
+     * that ran — in the card title, in the expanded `$ …` pane, and in what
+     * the Copy button put on their clipboard. A command is one value.
+     */
+    const summary = "command=curl -s https://api.example.com/v1/items -d offset=0 -d limit=50";
+    expect(parseInputSummary(summary)).toEqual({
+      command: "curl -s https://api.example.com/v1/items -d offset=0 -d limit=50",
+    });
+  });
+
+  it("ignores a numeric key whose tail is not a well-formed run", () => {
+    // `offset=3 --json` is an argument list, not a read window: the tail has
+    // to be integers all the way to the end before it is taken as one.
+    expect(parseInputSummary("query=rg offset=3 --json")).toEqual({
+      query: "rg offset=3 --json",
+    });
+  });
+
+  it("returns null for anything that is not a key=value projection", () => {
+    expect(parseInputSummary('{"stdin":"y"}')).toBeNull();
   });
 });

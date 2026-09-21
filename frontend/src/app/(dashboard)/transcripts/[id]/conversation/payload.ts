@@ -135,10 +135,43 @@ const SUMMARY_INPUT_KEYS = [
   "url",
 ] as const;
 
+/**
+ * A Read's line window and an Edit's churn — the backend's LAST four keys.
+ *
+ * Split off from the text keys because they cannot be parsed the same way.
+ * Every key above takes a free-form value, so the only way back is to split
+ * on the next known key; these four take an integer, and an integer key is
+ * exactly the shape a shell argument or an API query string is full of
+ * (`curl … -d offset=0 -d limit=50`). Matched greedily, `offset=` inside a
+ * `command=` value silently truncated the command the card showed, the
+ * command the `$ …` pane showed, and the command the Copy button copied —
+ * a reader auditing what ran was shown something that never ran.
+ */
+const SUMMARY_NUMERIC_KEYS = ["offset", "limit", "lines_added", "lines_removed"] as const;
+
 const SUMMARY_INPUT_PATTERN = new RegExp(
   `(?:^|\\s)(${SUMMARY_INPUT_KEYS.join("|")})=`,
   "g",
 );
+
+/**
+ * The numeric tail, as the backend can only ever emit it: those four keys, in
+ * that order, each with a bare integer, running to the end of the summary.
+ *
+ * Anchored at `$` and requiring the WHOLE tail to be well-formed is what
+ * rejects the shell case: `command=curl … -d offset=0 -d limit=50` has ` -d `
+ * between the pairs, so no numeric split is taken at all and the command
+ * survives intact. `_summarize_tool_input` emits keys in a fixed order and
+ * these four are last, so a genuine read window always matches.
+ */
+const SUMMARY_NUMERIC_TAIL = new RegExp(
+  `(?:^|\\s)((?:${SUMMARY_NUMERIC_KEYS.join("|")})=-?\\d+(?:\\s(?:${SUMMARY_NUMERIC_KEYS.join(
+    "|",
+  )})=-?\\d+)*)$`,
+);
+
+/** Keys whose value is a shell command — never paired with a read window. */
+const SUMMARY_COMMAND_KEYS = new Set<string>(["cmd", "command"]);
 
 /**
  * The inverse of the backend's `key=value` tool-input summary.
@@ -151,17 +184,47 @@ const SUMMARY_INPUT_PATTERN = new RegExp(
  * bare string), so callers can fall back to the summary verbatim.
  */
 export function parseInputSummary(summary: string): Record<string, string> | null {
-  const matches = Array.from(summary.matchAll(SUMMARY_INPUT_PATTERN));
-  if (matches.length === 0) return null;
   const record: Record<string, string> = {};
+
+  /*
+   * Peel the numeric tail off FIRST, so the free-form keys below never have
+   * to reason about it — and only when the whole tail is well-formed. A
+   * summary carrying a shell command is a shell call, which the backend never
+   * pairs with a line window, so a `command=`/`cmd=` key vetoes the split
+   * outright: that is the case where a bare `offset=0` at the end of an
+   * argument list would otherwise look exactly like a read window.
+   */
+  let head = summary;
+  const tail = SUMMARY_NUMERIC_TAIL.exec(summary);
+  if (tail && !SUMMARY_COMMAND_KEYS.has(firstSummaryKey(summary) ?? "")) {
+    head = summary.slice(0, tail.index);
+    for (const pair of tail[1].split(" ")) {
+      const separator = pair.indexOf("=");
+      record[pair.slice(0, separator)] = pair.slice(separator + 1);
+    }
+  }
+
+  const matches = Array.from(head.matchAll(SUMMARY_INPUT_PATTERN));
+  if (matches.length === 0) return Object.keys(record).length > 0 ? record : null;
   matches.forEach((match, index) => {
     const key = match[1];
     const start = (match.index ?? 0) + match[0].length;
-    const end = index + 1 < matches.length ? matches[index + 1].index : summary.length;
-    const value = summary.slice(start, end ?? summary.length).trim();
+    const end = index + 1 < matches.length ? matches[index + 1].index : head.length;
+    const value = head.slice(start, end ?? head.length).trim();
     if (value) record[key] = value;
   });
   return Object.keys(record).length > 0 ? record : null;
+}
+
+/**
+ * The first free-form key the summary declares, or null for a non-summary
+ * string. Its own non-global regex: `exec` on `SUMMARY_INPUT_PATTERN` would
+ * advance that shared object's `lastIndex`.
+ */
+const SUMMARY_FIRST_KEY_PATTERN = new RegExp(`(?:^|\\s)(${SUMMARY_INPUT_KEYS.join("|")})=`);
+
+function firstSummaryKey(summary: string): string | null {
+  return SUMMARY_FIRST_KEY_PATTERN.exec(summary)?.[1] ?? null;
 }
 
 /** An integer that is genuinely an integer: `true` is a malformed exit code. */
