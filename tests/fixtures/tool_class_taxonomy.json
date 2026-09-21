@@ -49,9 +49,10 @@
     "plan_update": "plan",
     "mcp_call": "mcp"
   },
-  "$event_types_comment": "Three event types carry their class in `type`, not in a tool name: their payloads have no name/tool field (a subagent_spawn carries subagent_type, a plan_update carries the plan), so the two rule families never collide on one event. Backend: the `type = '...'` disjuncts in _tool_class_clause. Frontend: classifyEventToolClassKey in tool-class.ts. A case with a `type` and a null `name` pins this dimension.",
+  "$event_types_comment": "Three event types carry their class in `type`, not in a tool name. The type wins outright: an mcp_call whose payload DOES carry a name ('read', 'browser_click') is still 'mcp' on both sides. Backend: the `type = '...'` disjuncts in _tool_class_clause plus the _NOT_TYPE_CLASSIFIED guard every name predicate carries. Frontend: classifyEventToolClassKey in tool-class.ts. The cases pairing a special type with a conflicting name pin this dimension.",
   "precedence": ["event_type", "exact", "mcp", "browser", "subagent-substring", "other"],
   "$precedence_comment": "The event type wins first, then exact names, then the mcp rules, then the browser rules, then the bare 'agent' substring, then 'other'. This makes the classes a partition: an MCP tool whose name happens to contain 'agent' (mcp__exa__agent_run) is an MCP call, not a subagent spawn, and a Playwright tool exposed over MCP (mcp__playwright__browser_click) is an MCP call, not a browser call.",
+  "$literal_underscore_comment": "The mcp/browser prefix and substring rules match a LITERAL underscore. SQL LIKE reads a bare `_` as a single-character wildcard, so the backend escapes it (`%mcp\\_%`, `browser\\_%`) while the frontend compares literally. 'neura-mcp-ping', 'mcpx_tool' and 'browserXagent_step' below are the cases that go red if either side drops the escape.",
   "$cases_comment": "`type` defaults to 'tool_call' when omitted; `name` may be null for a type-classified event.",
   "cases": [
     { "name": "Bash", "class": "shell" },
@@ -88,9 +89,19 @@
     { "name": "weather", "class": "network" },
     { "name": "SomethingElse", "class": "other" },
     { "name": "compile_report", "class": "other" },
+    { "name": "neura-mcp-ping", "class": "other" },
+    { "name": "mcp-registry", "class": "other" },
+    { "name": "mcpx_tool", "class": "other" },
+    { "name": "browserXagent_step", "class": "subagent" },
+    { "name": "browserXclick", "class": "other" },
     { "type": "subagent_spawn", "name": null, "class": "subagent" },
     { "type": "plan_update", "name": null, "class": "plan" },
     { "type": "mcp_call", "name": null, "class": "mcp" },
-    { "type": "assistant_message", "name": null, "class": "other" }
+    { "type": "mcp_call", "name": "read", "class": "mcp" },
+    { "type": "mcp_call", "name": "browser_click", "class": "mcp" },
+    { "type": "subagent_spawn", "name": "bash", "class": "subagent" },
+    { "type": "plan_update", "name": "mcp__linear__list_issues", "class": "plan" },
+    { "type": "assistant_message", "name": null, "class": "other" },
+    { "type": "assistant_message", "name": "Bash", "class": "shell" }
   ]
 }

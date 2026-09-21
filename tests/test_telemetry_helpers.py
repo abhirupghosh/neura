@@ -293,9 +293,25 @@ def _load_taxonomy() -> dict:
 
 
 def _like_matches(value: str, pattern: str) -> bool:
-    """Evaluate a SQL ``LIKE`` pattern in Python (``%`` and ``_`` wildcards)."""
-    regex = "".join(".*" if ch == "%" else "." if ch == "_" else re.escape(ch) for ch in pattern)
-    return re.fullmatch(regex, value) is not None
+    r"""Evaluate a SQL ``LIKE`` pattern in Python.
+
+    Models all three of LIKE's constructs: ``%`` (any run), ``_`` (any one
+    character) and the default backslash escape, which makes the next
+    character literal. The escape is what stops ``'%mcp\_%'`` from
+    matching ``neura-mcp-ping`` — the divergence from the frontend's
+    literal ``includes("mcp_")`` that this helper exists to catch.
+    """
+    parts: list[str] = []
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\" and index + 1 < len(pattern):
+            parts.append(re.escape(pattern[index + 1]))
+            index += 2
+            continue
+        parts.append(".*" if char == "%" else "." if char == "_" else re.escape(char))
+        index += 1
+    return re.fullmatch("".join(parts), value) is not None
 
 
 class _ClausePredicate:
@@ -488,6 +504,49 @@ class TestToolClassTaxonomyParity:
         assert not _class_of("other", None, "subagent_spawn")
         assert _class_of("plan", None, "plan_update")
         assert not _class_of("other", None, "plan_update")
+
+    def test_underscore_in_a_pattern_is_literal_not_a_wildcard(self) -> None:
+        r"""``LIKE '%mcp_%'`` matched hyphenated MCP server names.
+
+        A bare ``_`` is LIKE's single-character wildcard, so the
+        unescaped pattern claimed ``neura-mcp-ping`` for ``mcp``
+        server-side while the frontend's literal ``includes("mcp_")``
+        called it ``other`` — the "Other" chip counted a row the
+        ``other`` filter then refused to return, and vice versa.
+        Hyphenated names are the norm here (``mcp-registry``,
+        ``claude-in-chrome``, ``neura-agent-memory``).
+        """
+        for name in ("neura-mcp-ping", "mcp-registry", "mcpx_tool"):
+            assert not _class_of("mcp", name), f"{name!r} must not be mcp"
+            assert _class_of("other", name), f"{name!r} must be other"
+        # Literal underscores still match — the escape must not over-fire.
+        assert _class_of("mcp", "neura_mcp_ping")
+        assert _class_of("mcp", "mcp__linear__list_issues")
+
+        # Same wildcard bug on the browser prefix: ``browser_%`` matched
+        # ``browserXagent_step``, which the frontend calls ``subagent``.
+        assert not _class_of("browser", "browserXagent_step")
+        assert _class_of("subagent", "browserXagent_step")
+        assert _class_of("browser", "browser_click")
+
+    def test_event_type_outranks_a_conflicting_tool_name(self) -> None:
+        """A type-classified event must not also match a name predicate.
+
+        The frontend resolves ``type`` first and stops, so an
+        ``mcp_call`` carrying the tool name ``read`` counts under "MCP".
+        Before the ``_NOT_TYPE_CLASSIFIED`` guard the SQL matched it for
+        ``mcp`` *and* ``file_read``: one event, two chips, and the class
+        counts no longer summed to the total.
+        """
+        assert _class_of("mcp", "read", "mcp_call")
+        assert not _class_of("file_read", "read", "mcp_call")
+        assert not _class_of("browser", "browser_click", "mcp_call")
+        assert _class_of("subagent", "bash", "subagent_spawn")
+        assert not _class_of("shell", "bash", "subagent_spawn")
+        assert _class_of("plan", "mcp__linear__list_issues", "plan_update")
+        assert not _class_of("mcp", "mcp__linear__list_issues", "plan_update")
+        # An ordinary event type still classifies on its name.
+        assert _class_of("shell", "bash", "tool_call")
 
 
 class TestMessageSearchHelpers:
