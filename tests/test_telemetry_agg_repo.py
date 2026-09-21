@@ -45,7 +45,10 @@ def _resolve_test_dsn() -> str | None:
 
 _DSN = _resolve_test_dsn()
 
-pytestmark = pytest.mark.skipif(
+# Applied per-test rather than as a module-level ``pytestmark`` so the
+# SQL-construction tests at the bottom of this file (which need no DB
+# at all) still run in the default suite.
+_requires_dsn = pytest.mark.skipif(
     _DSN is None,
     reason=(
         "telemetry aggregate integration tests require a TimescaleDB DSN with "
@@ -201,6 +204,7 @@ async def _cleanup_user(pool: asyncpg.Pool, user_id: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+@_requires_dsn
 @pytest.mark.asyncio
 async def test_sessions_rollup_hour_to_day(
     pool: asyncpg.Pool,
@@ -250,6 +254,7 @@ async def test_sessions_rollup_hour_to_day(
         await _cleanup_user(pool, user_id)
 
 
+@_requires_dsn
 @pytest.mark.asyncio
 async def test_tool_calls_group_by_tool(
     pool: asyncpg.Pool,
@@ -290,6 +295,7 @@ async def test_tool_calls_group_by_tool(
         await _cleanup_user(pool, user_id)
 
 
+@_requires_dsn
 @pytest.mark.asyncio
 async def test_tokens_sums_aggregate_at_day_grain(
     pool: asyncpg.Pool,
@@ -343,6 +349,7 @@ async def test_tokens_sums_aggregate_at_day_grain(
         await _cleanup_user(pool, user_id)
 
 
+@_requires_dsn
 @pytest.mark.asyncio
 async def test_failures_filter_isolates_kinds(
     pool: asyncpg.Pool,
@@ -409,6 +416,7 @@ async def test_failures_filter_isolates_kinds(
         await _cleanup_user(pool, user_id)
 
 
+@_requires_dsn
 @pytest.mark.asyncio
 async def test_user_id_filter_excludes_other_users(
     pool: asyncpg.Pool,
@@ -456,3 +464,322 @@ async def test_user_id_filter_excludes_other_users(
     finally:
         await _cleanup_user(pool, a_user)
         await _cleanup_user(pool, b_user)
+
+
+# ---------------------------------------------------------------------------
+# SQL construction — no DB required
+# ---------------------------------------------------------------------------
+#
+# The integration tests above need a live Timescale. The scope contract
+# (``user_id=None`` → org-wide, no ``user_id`` predicate) is a pure
+# string-assembly property, so it is asserted here against a capturing
+# fake pool and runs in the default suite.
+
+
+class _CapturingPool:
+    """``_DBPoolAdapter``-shaped fake that records (sql, args) and returns rows.
+
+    ``rows`` defaults to empty; pass a list to drive the repo's
+    truncation arithmetic without a live Timescale.
+    """
+
+    dialect = "postgres"
+
+    def __init__(self, rows: list[dict] | None = None) -> None:
+        self.pool = self  # base-repo checks ``self._db.pool``
+        self.calls: list[tuple[str, tuple]] = []
+        self.rows = rows or []
+
+    async def execute(self, query: str, args: tuple = ()) -> list[dict]:
+        self.calls.append((query, args))
+        return self.rows
+
+
+class TestQueryUserScopeSql:
+    @pytest.mark.asyncio
+    async def test_user_id_none_omits_the_user_predicate(self) -> None:
+        """Org-wide scope emits no ``user_id = %s`` and binds one fewer arg."""
+        db = _CapturingPool()
+        repo = TelemetryAggregateRepository(db)  # type: ignore[arg-type]
+        await repo.query(
+            kind="sessions",
+            bucket="day",
+            from_=datetime(2026, 5, 29, tzinfo=UTC),
+            to=datetime(2026, 5, 30, tzinfo=UTC),
+            user_id=None,
+            repo_name=None,
+            group_by=None,
+            limit=10,
+        )
+        sql, args = db.calls[0]
+        assert "user_id = " not in sql
+        # ``user_id`` still projects as a GROUP BY dimension — it is the
+        # filter that is gone, not the column.
+        assert "SELECT" in sql and "user_id" in sql
+        # from, to, limit + 1 (the truncation probe row) — no user arg.
+        assert args == (
+            datetime(2026, 5, 29, tzinfo=UTC),
+            datetime(2026, 5, 30, tzinfo=UTC),
+            11,
+        )
+
+    @pytest.mark.asyncio
+    async def test_user_id_set_keeps_the_user_predicate(self) -> None:
+        db = _CapturingPool()
+        repo = TelemetryAggregateRepository(db)  # type: ignore[arg-type]
+        await repo.query(
+            kind="sessions",
+            bucket="day",
+            from_=datetime(2026, 5, 29, tzinfo=UTC),
+            to=datetime(2026, 5, 30, tzinfo=UTC),
+            user_id="u",
+            repo_name=None,
+            group_by=None,
+            limit=10,
+        )
+        sql, args = db.calls[0]
+        assert "user_id = %s" in sql
+        assert args == (
+            datetime(2026, 5, 29, tzinfo=UTC),
+            datetime(2026, 5, 30, tzinfo=UTC),
+            "u",
+            11,
+        )
+
+    @pytest.mark.asyncio
+    async def test_org_scope_still_applies_the_repo_name_filter(self) -> None:
+        """Dropping the user predicate must not drop the others."""
+        db = _CapturingPool()
+        repo = TelemetryAggregateRepository(db)  # type: ignore[arg-type]
+        await repo.query(
+            kind="tools",
+            bucket="day",
+            from_=datetime(2026, 5, 29, tzinfo=UTC),
+            to=datetime(2026, 5, 30, tzinfo=UTC),
+            user_id=None,
+            repo_name="neura",
+            group_by="user",
+            limit=5,
+        )
+        sql, args = db.calls[0]
+        assert "user_id = " not in sql
+        assert "repo_name = %s" in sql
+        assert "bucket >= %s" in sql and "bucket < %s" in sql
+        assert args[2] == "neura"
+
+
+class TestQueryTruncation:
+    """``scope=org`` makes ``limit`` reachable — the envelope must say so.
+
+    Two properties, both regressions of a silent failure: the rows that
+    fall off the end are the *oldest* (the chart's left edge, not its
+    right), and hitting the cap is reported rather than inferred.
+    """
+
+    _KWARGS = {
+        "kind": "sessions",
+        "bucket": "day",
+        "from_": datetime(2026, 5, 1, tzinfo=UTC),
+        "to": datetime(2026, 5, 30, tzinfo=UTC),
+        "user_id": None,
+        "repo_name": None,
+        "group_by": "user",
+    }
+
+    @staticmethod
+    def _row(day: int) -> dict:
+        return {"bucket": datetime(2026, 5, day, tzinfo=UTC), "user_id": f"u{day}"}
+
+    @pytest.mark.asyncio
+    async def test_orders_newest_first_so_truncation_costs_the_oldest(self) -> None:
+        db = _CapturingPool()
+        repo = TelemetryAggregateRepository(db)  # type: ignore[arg-type]
+        await repo.query(limit=10, **self._KWARGS)  # type: ignore[arg-type]
+        sql, _ = db.calls[0]
+        assert "ORDER BY bucket DESC" in sql
+        assert "ORDER BY bucket ASC" not in sql
+
+    @pytest.mark.asyncio
+    async def test_under_limit_is_not_truncated_and_reads_oldest_first(self) -> None:
+        # DB order is DESC; the repo hands back ASC.
+        db = _CapturingPool([self._row(3), self._row(2), self._row(1)])
+        repo = TelemetryAggregateRepository(db)  # type: ignore[arg-type]
+        rows, truncated = await repo.query(limit=10, **self._KWARGS)  # type: ignore[arg-type]
+        assert truncated is False
+        assert [r["bucket"].day for r in rows] == [1, 2, 3]
+
+    @pytest.mark.asyncio
+    async def test_over_limit_flags_truncation_and_keeps_the_newest(self) -> None:
+        """limit=2 with 3 rows available: drop day 1, keep 2 and 3, say so."""
+        db = _CapturingPool([self._row(3), self._row(2), self._row(1)])
+        repo = TelemetryAggregateRepository(db)  # type: ignore[arg-type]
+        rows, truncated = await repo.query(limit=2, **self._KWARGS)  # type: ignore[arg-type]
+        assert truncated is True
+        assert len(rows) == 2
+        assert [r["bucket"].day for r in rows] == [2, 3]
+
+    @pytest.mark.asyncio
+    async def test_exactly_at_limit_is_not_truncated(self) -> None:
+        """The probe row is what distinguishes "full" from "cut off"."""
+        db = _CapturingPool([self._row(3), self._row(2)])
+        repo = TelemetryAggregateRepository(db)  # type: ignore[arg-type]
+        rows, truncated = await repo.query(limit=2, **self._KWARGS)  # type: ignore[arg-type]
+        assert truncated is False
+        assert len(rows) == 2
+
+    @pytest.mark.asyncio
+    async def test_binds_limit_plus_one_as_the_probe(self) -> None:
+        db = _CapturingPool()
+        repo = TelemetryAggregateRepository(db)  # type: ignore[arg-type]
+        await repo.query(limit=1000, **self._KWARGS)  # type: ignore[arg-type]
+        _, args = db.calls[0]
+        assert args[-1] == 1001
+
+
+class TestParallelismScopeSql:
+    @pytest.mark.asyncio
+    async def test_list_parallelism_org_scope_emits_no_where_clause(self) -> None:
+        """No user + no day bounds → the WHERE keyword is omitted entirely.
+
+        The LIMIT is what keeps that predicate-free read bounded, so it
+        is asserted in the same breath.
+        """
+        from neura.db.repositories.telemetry_parallelism_repo import (
+            TelemetryParallelismRepository,
+        )
+
+        db = _CapturingPool()
+        repo = TelemetryParallelismRepository(db)  # type: ignore[arg-type]
+        await repo.list_parallelism(user_id=None, from_day=None, to_day=None, limit=500)
+        sql, args = db.calls[0]
+        assert "WHERE" not in sql
+        assert sql.endswith("LIMIT %s")
+        assert args == (500,)
+
+    @pytest.mark.asyncio
+    async def test_list_parallelism_org_scope_keeps_day_bounds(self) -> None:
+        from datetime import date
+
+        from neura.db.repositories.telemetry_parallelism_repo import (
+            TelemetryParallelismRepository,
+        )
+
+        db = _CapturingPool()
+        repo = TelemetryParallelismRepository(db)  # type: ignore[arg-type]
+        await repo.list_parallelism(
+            user_id=None,
+            from_day=date(2026, 5, 29),
+            to_day=date(2026, 5, 30),
+            limit=10,
+        )
+        sql, args = db.calls[0]
+        assert "user_id = %s" not in sql
+        assert "WHERE day >= %s AND day <= %s" in sql
+        assert args == (date(2026, 5, 29), date(2026, 5, 30), 10)
+
+    @pytest.mark.asyncio
+    async def test_list_parallelism_self_scope_keeps_user_predicate(self) -> None:
+        from neura.db.repositories.telemetry_parallelism_repo import (
+            TelemetryParallelismRepository,
+        )
+
+        db = _CapturingPool()
+        repo = TelemetryParallelismRepository(db)  # type: ignore[arg-type]
+        await repo.list_parallelism(user_id="u", from_day=None, to_day=None, limit=10)
+        sql, args = db.calls[0]
+        assert "WHERE user_id = %s" in sql
+        assert args == ("u", 10)
+
+    @pytest.mark.asyncio
+    async def test_list_parallelism_limit_is_always_emitted(self) -> None:
+        """Every shape of the query carries a LIMIT — none of them can run away."""
+        from datetime import date
+
+        from neura.db.repositories.telemetry_parallelism_repo import (
+            TelemetryParallelismRepository,
+        )
+
+        shapes = [
+            {"user_id": None, "from_day": None, "to_day": None},
+            {"user_id": "u", "from_day": None, "to_day": None},
+            {"user_id": None, "from_day": date(2026, 5, 1), "to_day": None},
+            {"user_id": "u", "from_day": date(2026, 5, 1), "to_day": date(2026, 5, 2)},
+        ]
+        for shape in shapes:
+            db = _CapturingPool()
+            repo = TelemetryParallelismRepository(db)  # type: ignore[arg-type]
+            await repo.list_parallelism(limit=42, **shape)  # type: ignore[arg-type]
+            sql, args = db.calls[0]
+            assert sql.endswith("LIMIT %s"), shape
+            assert args[-1] == 42, shape
+
+    @pytest.mark.asyncio
+    async def test_aggregate_transitions_org_scope_drops_only_the_user_predicate(
+        self,
+    ) -> None:
+        from neura.db.repositories.telemetry_parallelism_repo import (
+            TelemetryParallelismRepository,
+        )
+
+        db = _CapturingPool()
+        repo = TelemetryParallelismRepository(db)  # type: ignore[arg-type]
+        await repo.aggregate_transitions(
+            user_id=None,
+            from_node="Read",
+            to_node=None,
+            from_ts=None,
+            to_ts=None,
+            limit=7,
+        )
+        sql, args = db.calls[0]
+        assert "fe.user_id = %s" not in sql
+        assert "JOIN telemetry_fact_events fe" in sql
+        assert "WHERE t.from_node = %s" in sql
+        assert args == ("Read", 7)
+
+    @pytest.mark.asyncio
+    async def test_aggregate_transitions_org_scope_with_no_filters_has_no_where(
+        self,
+    ) -> None:
+        from neura.db.repositories.telemetry_parallelism_repo import (
+            TelemetryParallelismRepository,
+        )
+
+        db = _CapturingPool()
+        repo = TelemetryParallelismRepository(db)  # type: ignore[arg-type]
+        await repo.aggregate_transitions(
+            user_id=None,
+            from_node=None,
+            to_node=None,
+            from_ts=None,
+            to_ts=None,
+            limit=3,
+        )
+        sql, args = db.calls[0]
+        # The only WHERE left is the aggregate's ``FILTER (WHERE ...)``
+        # inside the SELECT list; the clause slot between the JOIN and
+        # the GROUP BY is empty, so no bare ``WHERE`` was emitted.
+        assert "ON fe.event_id = t.to_event_id GROUP BY " in sql
+        assert sql.count("WHERE") == 1
+        assert "FILTER (WHERE t.is_identical_repeat = true)" in sql
+        assert args == (3,)
+
+    @pytest.mark.asyncio
+    async def test_aggregate_transitions_self_scope_keeps_user_predicate(self) -> None:
+        from neura.db.repositories.telemetry_parallelism_repo import (
+            TelemetryParallelismRepository,
+        )
+
+        db = _CapturingPool()
+        repo = TelemetryParallelismRepository(db)  # type: ignore[arg-type]
+        await repo.aggregate_transitions(
+            user_id="u",
+            from_node=None,
+            to_node=None,
+            from_ts=None,
+            to_ts=None,
+            limit=3,
+        )
+        sql, args = db.calls[0]
+        assert "WHERE fe.user_id = %s" in sql
+        assert args == ("u", 3)

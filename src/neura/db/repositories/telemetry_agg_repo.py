@@ -18,10 +18,14 @@ Why one repo for all five CAGGs.
   keeps the per-CAGG dimension list as a class attribute so the
   ``group_by`` collapse + dimension projection stay declarative.
 
-Security: ``user_id`` filter is required for every query. The route
-layer pulls ``user_id`` from ``request.state.user`` (per-user identity
-required) and passes it down; this repo never trusts a caller-supplied
-``user_id`` without that auth context.
+Security: the ``user_id`` filter is *resolved by the route layer*, never
+by this repo. ``api_telemetry._resolve_read_scope`` turns the requested
+``scope`` (self / user / org) plus the caller's identity plus a
+server-side ``users.role`` lookup into either a concrete user id or
+``None`` (org-wide, no user predicate). This repo applies whatever it
+is handed: a string adds a ``user_id = %s`` predicate, ``None`` omits
+it. Passing ``None`` from a route that has not run that check is a
+cross-user data leak — don't.
 
 Time-bucket caveat: ``time_bucket(INTERVAL '1 day', bucket)`` cannot
 take a parameterised interval (it must be a literal). We resolve the
@@ -117,11 +121,12 @@ GroupByKey = Literal["user", "repo", "tool", "skill", "model", "none"]
 class TelemetryAggregateRepository(BaseRepository):
     """Read-only repository over the five continuous aggregates.
 
-    All queries are explicitly user-scoped — the route handler must
-    pass the authenticated ``user_id`` even on the "everyone" case
-    (callers can pass ``user_id=None`` only when the route handler has
-    already enforced an org-admin scope, which the current Phase 4
-    routes do not).
+    Queries are user-scoped when the route handler hands down a
+    ``user_id`` and org-wide when it hands down ``None``. Which of the
+    two happens is decided entirely at the route layer by
+    ``api_telemetry._resolve_read_scope``, which only yields ``None``
+    after a server-side ``users.role == 'admin'`` check. The repo does
+    not re-derive scope.
     """
 
     def kind_supports_group_by(self, kind: CaggKind, group_by: str | None) -> bool:
@@ -147,27 +152,46 @@ class TelemetryAggregateRepository(BaseRepository):
         bucket: str,
         from_: datetime,
         to: datetime,
-        user_id: str,
+        user_id: str | None,
         repo_name: str | None,
         group_by: str | None,
         limit: int,
-    ) -> list[dict[str, Any]]:
-        """Run the rollup query and return raw rows.
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Run the rollup query and return ``(rows, truncated)``.
 
-        Returns one dict per row with keys ``bucket`` + every dimension
-        + every metric. The route handler is responsible for splitting
-        dimensions vs. metrics into the :class:`AggBucketRow` envelope.
+        Rows are one dict each with keys ``bucket`` + every dimension
+        + every metric, ordered ``bucket`` ASC. The route handler is
+        responsible for splitting dimensions vs. metrics into the
+        :class:`AggBucketRow` envelope.
+
+        Truncation contract. Row cardinality is buckets × dimensions,
+        and ``scope=org`` multiplies the dimension side by the number
+        of users, so ``limit`` is reachable on an ordinary org read.
+        Two things follow:
+
+        * The SQL orders ``bucket DESC`` and we reverse in Python, so
+          the rows that fall off the end are the **oldest**. Ordering
+          ASC in SQL silently amputated the right-hand edge of every
+          chart — the newest buckets — which reads as "activity
+          stopped" rather than "we sent you a prefix".
+        * We ask for ``limit + 1`` rows and return ``truncated=True``
+          when the extra one comes back, so the caller can say so out
+          loud instead of letting a short response pass for a complete
+          one. The extra row is dropped before returning: the caller
+          still gets at most ``limit`` rows.
 
         Parameter shape (all ``%s`` for the asyncpg adapter):
 
         1. ``from_`` (timestamptz)
         2. ``to`` (timestamptz)
-        3. ``user_id`` (text) — always bound; the CAGG always carries
-           ``user_id`` so a per-user filter is always valid.
+        3. ``user_id`` (text) — bound only when non-None. ``None``
+           means the route layer resolved an org-wide scope
+           (``scope=org`` + admin), so no ``user_id`` predicate is
+           emitted at all and rows for every user survive.
         4. ``repo_name`` (text or NULL) — when non-None we add an ``=
            %s`` clause; when None we add no clause so rows with
            ``repo_name IS NULL`` survive the filter.
-        5. ``limit`` (int)
+        5. ``limit + 1`` (int) — the probe row, see above.
         """
         spec = self.spec(kind)
         interval = _BUCKET_INTERVAL[bucket]
@@ -209,13 +233,17 @@ class TelemetryAggregateRepository(BaseRepository):
             *projected_dims,
         ]
 
-        # WHERE clause — time range + user + optional repo.
+        # WHERE clause — time range + optional user + optional repo.
+        # ``user_id is None`` is the org-wide scope: omit the predicate
+        # rather than binding NULL (``user_id = NULL`` matches nothing).
         where_parts: list[str] = [
             "bucket >= %s",
             "bucket < %s",
-            "user_id = %s",
         ]
-        args: list[Any] = [from_, to, user_id]
+        args: list[Any] = [from_, to]
+        if user_id is not None:
+            where_parts.append("user_id = %s")
+            args.append(user_id)
         if repo_name is not None:
             where_parts.append("repo_name = %s")
             args.append(repo_name)
@@ -225,13 +253,17 @@ class TelemetryAggregateRepository(BaseRepository):
             f"FROM {spec.name} "
             f"WHERE {' AND '.join(where_parts)} "
             f"GROUP BY {', '.join(group_by_parts)} "
-            f"ORDER BY bucket ASC "
+            # DESC + reverse-in-Python: truncation must cost the oldest
+            # buckets, never the newest ones. See the docstring.
+            f"ORDER BY bucket DESC "
             f"LIMIT %s"
         )
-        args.append(limit)
+        args.append(limit + 1)
 
         rows = await self._execute(sql, tuple(args))
-        return [dict(r) for r in rows]
+        truncated = len(rows) > limit
+        kept = rows[:limit] if truncated else rows
+        return [dict(r) for r in reversed(kept)], truncated
 
     # ------------------------------------------------------------------
     # Phase 7 health snapshot (NEURA-653)

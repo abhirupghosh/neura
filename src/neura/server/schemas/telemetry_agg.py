@@ -51,6 +51,43 @@ BucketGrain = Literal["hour", "day", "week"]
 # validates the (kind, group_by) pair and 422s on a mismatch.
 GroupByKey = Literal["user", "repo", "tool", "skill", "model", "none"]
 
+# Read scope literal — who the returned rows are allowed to be about.
+#
+# * ``self`` (default) — the authenticated user's own rows. Needs no
+#   role. A ``user_id`` other than the caller's is a 403, never a
+#   silent downgrade to self.
+# * ``user`` — one named user's rows, via a required ``user_id``. Free
+#   when it is the caller's own id; otherwise org-admin only.
+# * ``org`` — every user's rows (no ``user_id`` predicate at all).
+#   Org-admin only, and ``user_id`` must be absent.
+#
+# The admin role is resolved server-side from ``users.role`` (see
+# ``api_telemetry._is_org_admin``), never from the unsigned
+# ``X-User-Role`` proxy header.
+ReadScope = Literal["self", "user", "org"]
+
+
+class TelemetryCapabilities(BaseModel):
+    """Answer to ``GET /api/telemetry/capabilities``.
+
+    Tells the caller which read scopes it is allowed to ask for, so
+    the UI stops guessing. Without it the dashboard presets assert
+    ``scope=org`` unconditionally and render a flat-zero ghost line
+    for every non-admin.
+
+    ``can_read_org`` is deliberately a separate field from
+    ``is_admin`` even though the two always agree today: the first is
+    the *policy* answer a client should branch on, the second is the
+    *role* fact. A future "admins, but not org-wide reads" policy is
+    then a server-side change, not a client rev.
+    """
+
+    user_id: str
+    is_admin: bool
+    can_read_org: bool
+    # Echoed so a client never has to hardcode the safe default.
+    default_scope: Literal["self"] = "self"
+
 
 class AggQuery(BaseModel):
     """Shared query-parameter envelope for ``GET /api/telemetry/agg/*``.
@@ -73,7 +110,25 @@ class AggQuery(BaseModel):
         default=None,
         description="Upper bound (exclusive) on ``bucket``. Defaults to ``now``.",
     )
-    user_id: str | None = Field(default=None)
+    scope: ReadScope = Field(
+        default="self",
+        description=(
+            "Who the rows are about. ``self`` (default) is the "
+            "authenticated user. ``user`` reads one ``user_id`` "
+            "(org-admin unless it is the caller's own). ``org`` reads "
+            "every user and requires an org-admin role plus an absent "
+            "``user_id``. A cross-user read without the role is 403, "
+            "never a silent fall back to ``self``."
+        ),
+    )
+    user_id: str | None = Field(
+        default=None,
+        description=(
+            "The user whose rows to read. Required with "
+            "``scope=user``; rejected with ``scope=org``; must equal "
+            "the caller under ``scope=self``."
+        ),
+    )
     repo_name: str | None = Field(default=None)
     group_by: GroupByKey | None = Field(
         default=None,
@@ -116,6 +171,11 @@ class AggResponse(BaseModel):
     ``total_buckets`` / ``total_dimensions`` are cheap O(rows) counts
     server-side — useful for dashboards that want to size a viewport
     before fetching another page.
+
+    ``rows`` are ordered ``bucket`` ascending. When ``truncated`` is
+    true the *oldest* buckets were dropped to fit ``limit`` (the SQL
+    sorts descending and the repo reverses), so the series starts
+    later than the requested window — it never ends early.
     """
 
     rows: list[AggBucketRow]
@@ -124,6 +184,13 @@ class AggResponse(BaseModel):
     to: datetime
     total_buckets: int
     total_dimensions: int
+    # True when the query hit ``limit`` and older buckets were
+    # dropped. ``scope=org`` multiplies row cardinality by the number
+    # of users, so the 1000-row default is reachable on an ordinary
+    # org read; without this flag a short response is indistinguishable
+    # from a complete one. Defaulted, so a client that predates it
+    # still deserialises.
+    truncated: bool = False
 
     model_config = ConfigDict(populate_by_name=True)
 

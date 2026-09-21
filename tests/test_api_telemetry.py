@@ -1652,6 +1652,56 @@ class TestListRepos:
         r = client.get("/api/telemetry/repos")
         assert r.status_code == 401
 
+    def test_is_primary_distinguishes_extra_only_repos(self) -> None:
+        """Extra-only keys are surfaced but flagged.
+
+        Only a session's *primary* repo reaches
+        ``telemetry_fact_events.repo_name``, so an extra-only key can
+        never match an ``/agg/*`` ``repo_name`` filter. The analytics
+        Repo dropdown reads this flag rather than offering a choice
+        that always renders an empty chart.
+        """
+        sessions = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        sessions.list_repos_for_user.return_value = [
+            {
+                "repo_key": "neura",
+                "session_count": 12,
+                "last_event_at": t0,
+                "tools": ["claude"],
+                "is_primary": True,
+            },
+            {
+                "repo_key": "agent-skills",
+                "session_count": 4,
+                "last_event_at": t0,
+                "tools": ["claude"],
+                "is_primary": False,
+            },
+        ]
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/repos")
+        assert r.status_code == 200
+        by_key = {repo["repo_key"]: repo for repo in r.json()["repos"]}
+        assert by_key["neura"]["is_primary"] is True
+        assert by_key["agent-skills"]["is_primary"] is False
+
+    def test_is_primary_defaults_true_when_the_column_is_absent(self) -> None:
+        """A row from the no-extras-table fallback carries primaries only."""
+        sessions = AsyncMock()
+        sessions.list_repos_for_user.return_value = [
+            {
+                "repo_key": "neura",
+                "session_count": 1,
+                "last_event_at": datetime(2026, 5, 29, tzinfo=UTC),
+                "tools": ["claude"],
+            }
+        ]
+        client = _client(sessions=sessions)
+        r = client.get("/api/telemetry/repos")
+        assert r.status_code == 200
+        assert r.json()["repos"][0]["is_primary"] is True
+
     def test_tolerates_null_tools_array(self) -> None:
         sessions = AsyncMock()
         sessions.list_repos_for_user.return_value = [
@@ -1693,6 +1743,10 @@ class TestListRepos:
                     "repo_owner": None,
                     "matched": False,
                     "ambiguous": False,
+                    # The sentinel bucket comes from the primary branch
+                    # (``COALESCE(repo_name, '__none__')``), so it is
+                    # "primary" even though it names no repo.
+                    "is_primary": True,
                 }
             ]
         }

@@ -20,6 +20,8 @@ Coverage matrix:
 * :class:`TestAggFailures` — failure-kind metrics + 4-column envelope.
 * :class:`TestAggQueryParams` — bucket grain validation, group_by /
   CAGG compatibility 422, time window resolution.
+* :class:`TestTelemetryCapabilities` — ``/capabilities`` advertises
+  the caller's read scopes from the same server-side role lookup.
 """
 
 from __future__ import annotations
@@ -58,16 +60,38 @@ class _U:
 _UNSET: Any = object()
 
 
+def _fake_user_repo(row: _U | None) -> AsyncMock:
+    """A ``ctx.user_repo`` stand-in whose ``get_by_id`` returns ``row``.
+
+    ``_is_org_admin`` resolves the role from here rather than from
+    ``request.state.user`` (on the proxy path an unsigned
+    ``X-User-Role`` header can overwrite that), so the role that
+    decides a cross-user read is whatever this fake returns.
+    """
+    repo = AsyncMock()
+    repo.get_by_id.return_value = row
+    return repo
+
+
 def _client(
     *,
     agg: object | None = None,
     parallelism: object | None = None,
     user: _U | None | Any = _UNSET,
+    user_repo: object | None | Any = _UNSET,
     auth: bool = True,
 ) -> TestClient:
-    """Build a TestClient with the agg repo and (optional) user stamped."""
+    """Build a TestClient with the agg repo and (optional) user stamped.
+
+    ``user_repo`` defaults to a fake echoing the stamped ``user`` back
+    as the DB row. Pass ``user_repo=None`` for an unwired context
+    (``_is_org_admin`` must fail closed), or an explicit fake to make
+    the DB role differ from the request-state one.
+    """
     if user is _UNSET:
         user = _U()
+    if user_repo is _UNSET:
+        user_repo = _fake_user_repo(user if isinstance(user, _U) else None)
     app = FastAPI()
     app.include_router(telemetry_router)
     app.include_router(telemetry_read_router)
@@ -89,6 +113,7 @@ def _client(
         telemetry_event_repo=None,
         telemetry_agg_repo=agg,
         telemetry_parallelism_repo=parallelism,
+        user_repo=user_repo,
     )
     return TestClient(app)
 
@@ -97,12 +122,17 @@ def _fake_agg_repo(
     *,
     rows: list[dict[str, Any]] | None = None,
     supports_group_by: bool = True,
+    truncated: bool = False,
 ) -> AsyncMock:
     """Build an AsyncMock that satisfies the route's repo contract.
 
     Wraps a real ``TelemetryAggregateRepository`` instance for the
     sync ``spec()`` + ``kind_supports_group_by()`` methods (those are
     pure functions over class data — no DB), but mocks ``query()``.
+
+    ``query()`` returns the ``(rows, truncated)`` pair the real repo
+    returns — ``truncated`` says the row cap was hit and the oldest
+    buckets were dropped.
     """
     repo = AsyncMock(spec=TelemetryAggregateRepository)
     real = TelemetryAggregateRepository(db=None)  # type: ignore[arg-type]
@@ -110,7 +140,7 @@ def _fake_agg_repo(
     repo.kind_supports_group_by.side_effect = (
         real.kind_supports_group_by if supports_group_by else lambda *a, **k: False
     )
-    repo.query.return_value = rows or []
+    repo.query.return_value = (rows or [], truncated)
     return repo
 
 
@@ -429,16 +459,20 @@ class TestAggQueryParams:
             assert r.status_code == 200
             assert repo.query.await_args.kwargs["bucket"] == bucket
 
-    def test_caller_user_id_query_param_ignored_in_favor_of_auth(self) -> None:
-        """``user_id=`` query-string is silently ignored — auth wins."""
+    def test_caller_user_id_without_scope_is_forbidden_not_silently_self(self) -> None:
+        """A bare ``user_id=`` naming somebody else is 403, not a relabelled self-read.
+
+        Replaces the pre-scope test that asserted the parameter was
+        silently ignored — returning 200 with the caller's own rows
+        under another user's label is the bug this contract fixes.
+        """
         repo = _fake_agg_repo()
         client = _client(agg=repo)
         r = client.get("/api/telemetry/agg/sessions?user_id=someone-else")
-        assert r.status_code == 200
-        # The repo always sees the authenticated user_id ("user-1"
-        # from the default `_U()` fixture), never the query-string
-        # value.
-        assert repo.query.await_args.kwargs["user_id"] == "user-1"
+        assert r.status_code == 403
+        assert "admin" in r.json()["detail"].lower()
+        # No repo round-trip at all — no rows to relabel.
+        repo.query.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -544,8 +578,12 @@ class TestAggBatchHappyPath:
         for call in repo.query.await_args_list:
             assert call.kwargs["user_id"] == "user-1"
 
-    def test_caller_user_id_in_sub_params_is_ignored_for_agg(self) -> None:
-        """The /agg/* family ignores user_id in sub-query params (matches GET behaviour)."""
+    def test_caller_user_id_in_sub_params_is_forbidden_for_agg(self) -> None:
+        """A cross-user /agg/* sub-query is a forbidden slot, not a relabelled self-read.
+
+        Replaces the pre-scope test that asserted the sub-query
+        ``user_id`` was silently dropped in favour of the auth user.
+        """
         repo = _fake_agg_repo(rows=[])
         client = _client(agg=repo)
         body = {
@@ -555,8 +593,10 @@ class TestAggBatchHappyPath:
         }
         r = client.post("/api/telemetry/agg/batch", json=body)
         assert r.status_code == 200
-        # Auth user wins, query-string value silently dropped.
-        assert repo.query.await_args.kwargs["user_id"] == "user-1"
+        item = r.json()["responses"][0]
+        assert item["error"]["code"] == "forbidden"
+        assert item["response"] is None
+        repo.query.assert_not_awaited()
 
     def test_parallelism_subquery_routes_to_parallelism_repo(self) -> None:
         """A 'parallelism' primitive lands on the parallelism repo, not the agg one."""
@@ -761,3 +801,605 @@ class TestAggBatchAuth:
         assert r.status_code == 200
         item = r.json()["responses"][0]
         assert item["error"]["code"] == "forbidden"
+
+
+# ---------------------------------------------------------------------------
+# scope= self / user / org — cross-user read contract
+# ---------------------------------------------------------------------------
+#
+# The role that gates a cross-user read is read server-side from
+# ``users.role`` via ``ctx.user_repo``, NOT from
+# ``request.state.user.role`` — on the proxy auth path the latter comes
+# from the unsigned ``X-User-Role`` header. The tests below therefore
+# vary the row ``user_repo.get_by_id`` returns, and one of them proves
+# a header-only "admin" on the request user does not buy access.
+
+
+_ADMIN = _U(id="user-1", role="admin")
+_VIEWER = _U(id="user-1", role="viewer")
+
+_AGG_PATHS = [
+    "/api/telemetry/agg/sessions",
+    "/api/telemetry/agg/tools",
+    "/api/telemetry/agg/skills",
+    "/api/telemetry/agg/tokens",
+    "/api/telemetry/agg/failures",
+]
+
+
+class TestAggScopeSelf:
+    def test_no_scope_param_keeps_auth_user_scoping(self) -> None:
+        """Omitting ``scope`` reproduces the pre-change behaviour exactly."""
+        repo = _fake_agg_repo()
+        client = _client(agg=repo)
+        for path in _AGG_PATHS:
+            r = client.get(path)
+            assert r.status_code == 200, f"{path}: {r.text}"
+            assert repo.query.await_args.kwargs["user_id"] == "user-1"
+
+    def test_scope_self_with_own_user_id_is_allowed(self) -> None:
+        """``scope=self&user_id=<me>`` is a no-op pass-through."""
+        repo = _fake_agg_repo()
+        client = _client(agg=repo)
+        r = client.get("/api/telemetry/agg/sessions?scope=self&user_id=user-1")
+        assert r.status_code == 200
+        assert repo.query.await_args.kwargs["user_id"] == "user-1"
+
+    def test_admin_with_scope_self_still_gets_only_own_rows(self) -> None:
+        """An admin asking for ``scope=self`` is not silently widened."""
+        repo = _fake_agg_repo()
+        client = _client(agg=repo, user=_ADMIN)
+        r = client.get("/api/telemetry/agg/sessions?scope=self")
+        assert r.status_code == 200
+        assert repo.query.await_args.kwargs["user_id"] == "user-1"
+
+    def test_non_admin_cross_user_is_403_on_every_agg_path(self) -> None:
+        """No agg endpoint leaks another user's rows — or the caller's relabelled."""
+        repo = _fake_agg_repo(rows=[{"bucket": datetime(2026, 5, 29, tzinfo=UTC)}])
+        client = _client(agg=repo, user=_VIEWER)
+        for path in _AGG_PATHS:
+            r = client.get(f"{path}?scope=user&user_id=other-user")
+            assert r.status_code == 403, f"{path}: {r.text}"
+            assert "rows" not in r.text
+        repo.query.assert_not_awaited()
+
+    def test_invalid_scope_value_returns_422(self) -> None:
+        client = _client(agg=_fake_agg_repo())
+        r = client.get("/api/telemetry/agg/sessions?scope=everyone")
+        assert r.status_code == 422
+
+
+class TestAggScopeUserAndOrg:
+    def test_admin_scope_user_other_reaches_repo_with_that_user(self) -> None:
+        repo = _fake_agg_repo()
+        client = _client(agg=repo, user=_ADMIN)
+        r = client.get("/api/telemetry/agg/sessions?scope=user&user_id=other-user")
+        assert r.status_code == 200, r.text
+        assert repo.query.await_args.kwargs["user_id"] == "other-user"
+
+    def test_admin_scope_org_reaches_repo_with_none(self) -> None:
+        """``scope=org`` drops the user predicate entirely (repo gets None)."""
+        repo = _fake_agg_repo()
+        client = _client(agg=repo, user=_ADMIN)
+        r = client.get("/api/telemetry/agg/sessions?scope=org")
+        assert r.status_code == 200, r.text
+        assert repo.query.await_args.kwargs["user_id"] is None
+
+    def test_admin_scope_org_with_group_by_user_is_allowed(self) -> None:
+        """Per-user rows for an admin is the whole point of scope=org."""
+        repo = _fake_agg_repo()
+        client = _client(agg=repo, user=_ADMIN)
+        r = client.get("/api/telemetry/agg/sessions?scope=org&group_by=user")
+        assert r.status_code == 200, r.text
+        assert repo.query.await_args.kwargs["user_id"] is None
+        assert repo.query.await_args.kwargs["group_by"] == "user"
+
+    def test_admin_scope_org_still_422s_on_unsupported_group_by(self) -> None:
+        """The (kind, group_by) compatibility gate is not bypassed by scope=org."""
+        repo = _fake_agg_repo()
+        client = _client(agg=repo, user=_ADMIN)
+        r = client.get("/api/telemetry/agg/sessions?scope=org&group_by=tool")
+        assert r.status_code == 422
+
+    def test_non_admin_scope_org_is_403(self) -> None:
+        repo = _fake_agg_repo()
+        client = _client(agg=repo, user=_VIEWER)
+        r = client.get("/api/telemetry/agg/sessions?scope=org")
+        assert r.status_code == 403
+        assert "admin" in r.json()["detail"].lower()
+        repo.query.assert_not_awaited()
+
+    def test_scope_user_without_user_id_is_400(self) -> None:
+        client = _client(agg=_fake_agg_repo(), user=_ADMIN)
+        r = client.get("/api/telemetry/agg/sessions?scope=user")
+        assert r.status_code == 400
+
+    def test_scope_org_with_user_id_is_400(self) -> None:
+        client = _client(agg=_fake_agg_repo(), user=_ADMIN)
+        r = client.get("/api/telemetry/agg/sessions?scope=org&user_id=other-user")
+        assert r.status_code == 400
+
+    def test_scope_user_with_own_id_needs_no_admin_role(self) -> None:
+        repo = _fake_agg_repo()
+        client = _client(agg=repo, user=_VIEWER)
+        r = client.get("/api/telemetry/agg/sessions?scope=user&user_id=user-1")
+        assert r.status_code == 200, r.text
+        assert repo.query.await_args.kwargs["user_id"] == "user-1"
+
+
+class TestAggScopeFailsClosed:
+    def test_missing_user_repo_forbids_scope_org(self) -> None:
+        """No ``ctx.user_repo`` → 403, not 500 and not org-wide data."""
+        repo = _fake_agg_repo()
+        client = _client(agg=repo, user=_ADMIN, user_repo=None)
+        r = client.get("/api/telemetry/agg/sessions?scope=org")
+        assert r.status_code == 403
+        repo.query.assert_not_awaited()
+
+    def test_user_repo_error_forbids_scope_org(self) -> None:
+        """A raising role lookup degrades to 403, never 500."""
+        repo = _fake_agg_repo()
+        broken = AsyncMock()
+        broken.get_by_id.side_effect = RuntimeError("db down")
+        client = _client(agg=repo, user=_ADMIN, user_repo=broken)
+        r = client.get("/api/telemetry/agg/sessions?scope=org")
+        assert r.status_code == 403
+        repo.query.assert_not_awaited()
+
+    def test_role_comes_from_db_row_not_request_state(self) -> None:
+        """A header-driven 'admin' on request.state.user buys nothing.
+
+        ``request.state.user`` claims admin (as the unsigned
+        ``X-User-Role`` proxy header could); the DB row says viewer.
+        The DB row wins.
+        """
+        repo = _fake_agg_repo()
+        client = _client(
+            agg=repo,
+            user=_ADMIN,
+            user_repo=_fake_user_repo(_U(id="user-1", role="viewer")),
+        )
+        r = client.get("/api/telemetry/agg/sessions?scope=org")
+        assert r.status_code == 403
+        repo.query.assert_not_awaited()
+
+    def test_deactivated_admin_is_not_an_admin(self) -> None:
+        repo = _fake_agg_repo()
+        client = _client(
+            agg=repo,
+            user=_ADMIN,
+            user_repo=_fake_user_repo(_U(id="user-1", role="admin", is_active=False)),
+        )
+        r = client.get("/api/telemetry/agg/sessions?scope=org")
+        assert r.status_code == 403
+
+    def test_missing_user_row_is_not_an_admin(self) -> None:
+        repo = _fake_agg_repo()
+        client = _client(agg=repo, user=_ADMIN, user_repo=_fake_user_repo(None))
+        r = client.get("/api/telemetry/agg/sessions?scope=org")
+        assert r.status_code == 403
+
+
+class TestParallelismAndTransitionsScope:
+    def test_parallelism_default_scope_uses_auth_user(self) -> None:
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism)
+        r = client.get("/api/telemetry/parallelism")
+        assert r.status_code == 200, r.text
+        assert parallelism.list_parallelism.await_args.kwargs["user_id"] == "user-1"
+
+    def test_parallelism_non_admin_cross_user_is_403(self) -> None:
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism, user=_VIEWER)
+        r = client.get("/api/telemetry/parallelism?scope=user&user_id=other-user")
+        assert r.status_code == 403
+        parallelism.list_parallelism.assert_not_awaited()
+
+    def test_parallelism_bare_other_user_id_is_403(self) -> None:
+        """The pre-scope 403 on a mismatched bare ``user_id`` still holds."""
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism, user=_VIEWER)
+        r = client.get("/api/telemetry/parallelism?user_id=other-user")
+        assert r.status_code == 403
+
+    def test_parallelism_admin_org_scope_passes_none(self) -> None:
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism, user=_ADMIN)
+        r = client.get("/api/telemetry/parallelism?scope=org")
+        assert r.status_code == 200, r.text
+        assert parallelism.list_parallelism.await_args.kwargs["user_id"] is None
+
+    def test_parallelism_admin_user_scope_passes_that_user(self) -> None:
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism, user=_ADMIN)
+        r = client.get("/api/telemetry/parallelism?scope=user&user_id=other-user")
+        assert r.status_code == 200, r.text
+        assert parallelism.list_parallelism.await_args.kwargs["user_id"] == "other-user"
+
+    def test_transitions_aggregated_default_scope_uses_auth_user(self) -> None:
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism)
+        r = client.get("/api/telemetry/transitions/aggregated")
+        assert r.status_code == 200, r.text
+        assert parallelism.aggregate_transitions.await_args.kwargs["user_id"] == "user-1"
+
+    def test_transitions_aggregated_non_admin_cross_user_is_403(self) -> None:
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism, user=_VIEWER)
+        r = client.get("/api/telemetry/transitions/aggregated?scope=user&user_id=other-user")
+        assert r.status_code == 403
+        parallelism.aggregate_transitions.assert_not_awaited()
+
+    def test_transitions_aggregated_admin_org_scope_passes_none(self) -> None:
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism, user=_ADMIN)
+        r = client.get("/api/telemetry/transitions/aggregated?scope=org")
+        assert r.status_code == 200, r.text
+        assert parallelism.aggregate_transitions.await_args.kwargs["user_id"] is None
+
+    def test_transitions_aggregated_non_admin_org_scope_is_403(self) -> None:
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism, user=_VIEWER)
+        r = client.get("/api/telemetry/transitions/aggregated?scope=org")
+        assert r.status_code == 403
+        parallelism.aggregate_transitions.assert_not_awaited()
+
+
+class TestBatchScope:
+    def test_forbidden_slot_does_not_collapse_the_batch(self) -> None:
+        """One cross-user sub-query 403s; the other slots still return data."""
+        agg = _fake_agg_repo(rows=[])
+        client = _client(agg=agg, user=_VIEWER)
+        body = {
+            "queries": [
+                {"primitive": "sessions", "params": {}},
+                {
+                    "primitive": "tools",
+                    "params": {"scope": "user", "user_id": "other-user"},
+                },
+                {"primitive": "failures", "params": {}},
+            ]
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200, r.text
+        items = r.json()["responses"]
+        assert items[0]["error"] is None and items[0]["response"] is not None
+        assert items[1]["error"]["code"] == "forbidden"
+        assert items[1]["response"] is None
+        assert items[2]["error"] is None and items[2]["response"] is not None
+        # Only the two permitted sub-queries hit the repo.
+        assert agg.query.await_count == 2
+
+    def test_admin_org_scope_in_batch_reaches_repo_with_none(self) -> None:
+        agg = _fake_agg_repo(rows=[])
+        client = _client(agg=agg, user=_ADMIN)
+        body = {"queries": [{"primitive": "sessions", "params": {"scope": "org"}}]}
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200, r.text
+        assert r.json()["responses"][0]["error"] is None
+        assert agg.query.await_args.kwargs["user_id"] is None
+
+    def test_invalid_scope_in_batch_is_invalid_params(self) -> None:
+        agg = _fake_agg_repo(rows=[])
+        client = _client(agg=agg)
+        body = {"queries": [{"primitive": "sessions", "params": {"scope": "everyone"}}]}
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200
+        assert r.json()["responses"][0]["error"]["code"] == "invalid_params"
+
+    def test_parallelism_org_scope_in_batch(self) -> None:
+        agg = _fake_agg_repo(rows=[])
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=agg, parallelism=parallelism, user=_ADMIN)
+        body = {"queries": [{"primitive": "parallelism", "params": {"scope": "org"}}]}
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200, r.text
+        assert parallelism.list_parallelism.await_args.kwargs["user_id"] is None
+
+    def test_transitions_aggregated_org_scope_in_batch(self) -> None:
+        agg = _fake_agg_repo(rows=[])
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=agg, parallelism=parallelism, user=_ADMIN)
+        body = {"queries": [{"primitive": "transitions_aggregated", "params": {"scope": "org"}}]}
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200, r.text
+        assert parallelism.aggregate_transitions.await_args.kwargs["user_id"] is None
+
+
+# ---------------------------------------------------------------------------
+# /capabilities — the UI asks instead of guessing
+# ---------------------------------------------------------------------------
+
+
+class TestTelemetryCapabilities:
+    """``GET /api/telemetry/capabilities`` — advertises the read scopes.
+
+    Same server-side ``users.role`` lookup that *enforces* cross-user
+    reads, so the two can't drift: whatever this endpoint promises,
+    ``_resolve_read_scope`` honours.
+    """
+
+    _PATH = "/api/telemetry/capabilities"
+
+    def test_admin_row_can_read_org(self) -> None:
+        client = _client(agg=_fake_agg_repo(), user=_ADMIN)
+        r = client.get(self._PATH)
+        assert r.status_code == 200, r.text
+        assert r.json() == {
+            "user_id": "user-1",
+            "is_admin": True,
+            "can_read_org": True,
+            "default_scope": "self",
+        }
+
+    def test_viewer_row_cannot_read_org(self) -> None:
+        client = _client(agg=_fake_agg_repo(), user=_VIEWER)
+        r = client.get(self._PATH)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["is_admin"] is False
+        assert body["can_read_org"] is False
+        assert body["default_scope"] == "self"
+
+    def test_spoofed_admin_header_loses_to_the_db_row(self) -> None:
+        """``request.state.user.role`` is unsigned — the DB row decides.
+
+        A proxy caller setting ``X-User-Role: admin`` lands as an
+        admin on ``request.state.user``; ``users.role`` still says
+        viewer, so the capability answer stays false.
+        """
+        client = _client(
+            agg=_fake_agg_repo(),
+            user=_ADMIN,
+            user_repo=_fake_user_repo(_VIEWER),
+        )
+        r = client.get(self._PATH)
+        assert r.status_code == 200, r.text
+        assert r.json()["is_admin"] is False
+        assert r.json()["can_read_org"] is False
+
+    def test_missing_user_repo_fails_closed(self) -> None:
+        """Unwired ``ctx.user_repo`` → not admin, but still a 200."""
+        client = _client(agg=_fake_agg_repo(), user=_ADMIN, user_repo=None)
+        r = client.get(self._PATH)
+        assert r.status_code == 200, r.text
+        assert r.json()["is_admin"] is False
+        assert r.json()["can_read_org"] is False
+
+    def test_missing_user_state_returns_401(self) -> None:
+        client = _client(agg=_fake_agg_repo(), user=None)
+        r = client.get(self._PATH)
+        assert r.status_code == 401
+        assert "per-user identity" in r.json()["detail"].lower()
+
+    def test_200_without_the_agg_repo(self) -> None:
+        """No ``TELEMETRY_DATABASE_URL`` must not 503 the capability probe.
+
+        The UI reads this before it knows whether the substrate is
+        wired; a 503 would push it back to guessing the scope.
+        """
+        client = _client(agg=None, user=_ADMIN)
+        r = client.get(self._PATH)
+        assert r.status_code == 200, r.text
+        assert r.json()["can_read_org"] is True
+
+
+# ---------------------------------------------------------------------------
+# Read bounds — scope=org removed the predicate that used to bound these
+# ---------------------------------------------------------------------------
+#
+# Before ``scope``, every one of these reads was bounded by a mandatory
+# ``user_id`` predicate: worst case, one employee's history. ``scope=org``
+# drops it, so each route needs a bound of its own — a default window, a
+# row cap, or both — and the ``/agg/*`` envelope needs to admit when the
+# cap bit.
+
+
+class TestParallelismReadBounds:
+    def test_open_window_defaults_to_trailing_30_days(self) -> None:
+        """No ``from``/``to`` must not mean "every (user, day) ever"."""
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism, user=_ADMIN)
+        r = client.get("/api/telemetry/parallelism?scope=org")
+        assert r.status_code == 200, r.text
+        kwargs = parallelism.list_parallelism.await_args.kwargs
+        assert kwargs["from_day"] is not None
+        assert kwargs["to_day"] is not None
+        assert (kwargs["to_day"] - kwargs["from_day"]).days == 30
+
+    def test_open_window_is_bounded_on_the_self_path_too(self) -> None:
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism)
+        r = client.get("/api/telemetry/parallelism")
+        assert r.status_code == 200, r.text
+        assert parallelism.list_parallelism.await_args.kwargs["from_day"] is not None
+
+    def test_explicit_bounds_pass_through_untouched(self) -> None:
+        from datetime import date as _date
+
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism)
+        r = client.get("/api/telemetry/parallelism?from=2026-01-01&to=2026-02-01")
+        assert r.status_code == 200, r.text
+        kwargs = parallelism.list_parallelism.await_args.kwargs
+        assert kwargs["from_day"] == _date(2026, 1, 1)
+        assert kwargs["to_day"] == _date(2026, 2, 1)
+
+    def test_upper_bound_only_backfills_the_missing_floor(self) -> None:
+        """``to`` alone would otherwise leave the read unbounded below."""
+        from datetime import date as _date
+
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism)
+        r = client.get("/api/telemetry/parallelism?to=2026-02-01")
+        assert r.status_code == 200, r.text
+        kwargs = parallelism.list_parallelism.await_args.kwargs
+        assert kwargs["from_day"] == _date(2026, 1, 2)
+        assert kwargs["to_day"] == _date(2026, 2, 1)
+
+    def test_limit_defaults_to_1000_and_is_forwarded(self) -> None:
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism)
+        r = client.get("/api/telemetry/parallelism")
+        assert r.status_code == 200, r.text
+        assert parallelism.list_parallelism.await_args.kwargs["limit"] == 1000
+
+    def test_explicit_limit_is_forwarded(self) -> None:
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism)
+        r = client.get("/api/telemetry/parallelism?limit=25")
+        assert r.status_code == 200, r.text
+        assert parallelism.list_parallelism.await_args.kwargs["limit"] == 25
+
+    def test_out_of_range_limit_is_422(self) -> None:
+        client = _client(agg=_fake_agg_repo(), parallelism=_fake_parallelism_repo())
+        assert client.get("/api/telemetry/parallelism?limit=0").status_code == 422
+        assert client.get("/api/telemetry/parallelism?limit=10001").status_code == 422
+
+    def test_batch_slot_gets_the_same_window_and_cap(self) -> None:
+        """The batch layer is not a way around the GET route's bounds."""
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(rows=[]), parallelism=parallelism, user=_ADMIN)
+        body = {"queries": [{"primitive": "parallelism", "params": {"scope": "org"}}]}
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200, r.text
+        kwargs = parallelism.list_parallelism.await_args.kwargs
+        assert kwargs["limit"] == 1000
+        assert (kwargs["to_day"] - kwargs["from_day"]).days == 30
+
+    def test_batch_slot_rejects_an_out_of_range_limit(self) -> None:
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(rows=[]), parallelism=parallelism)
+        body = {"queries": [{"primitive": "parallelism", "params": {"limit": 99999}}]}
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200
+        assert r.json()["responses"][0]["error"]["code"] == "invalid_params"
+        parallelism.list_parallelism.assert_not_awaited()
+
+
+class TestTransitionsAggregatedReadBounds:
+    def test_open_window_defaults_to_trailing_30_days(self) -> None:
+        """An org-wide transitions ⋈ events JOIN is always time-boxed."""
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism, user=_ADMIN)
+        r = client.get("/api/telemetry/transitions/aggregated?scope=org")
+        assert r.status_code == 200, r.text
+        kwargs = parallelism.aggregate_transitions.await_args.kwargs
+        assert kwargs["from_ts"] is not None
+        assert kwargs["to_ts"] is not None
+        assert (kwargs["to_ts"] - kwargs["from_ts"]).days == 30
+
+    def test_explicit_bounds_pass_through_untouched(self) -> None:
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism)
+        r = client.get(
+            "/api/telemetry/transitions/aggregated"
+            "?from=2026-01-01T00:00:00Z&to=2026-01-02T00:00:00Z"
+        )
+        assert r.status_code == 200, r.text
+        kwargs = parallelism.aggregate_transitions.await_args.kwargs
+        assert kwargs["from_ts"] == datetime(2026, 1, 1, tzinfo=UTC)
+        assert kwargs["to_ts"] == datetime(2026, 1, 2, tzinfo=UTC)
+
+    def test_inverted_window_is_still_400(self) -> None:
+        client = _client(agg=_fake_agg_repo(), parallelism=_fake_parallelism_repo())
+        r = client.get(
+            "/api/telemetry/transitions/aggregated"
+            "?from=2026-01-02T00:00:00Z&to=2026-01-01T00:00:00Z"
+        )
+        assert r.status_code == 400
+
+    def test_batch_slot_gets_the_same_default_window(self) -> None:
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(rows=[]), parallelism=parallelism, user=_ADMIN)
+        body = {"queries": [{"primitive": "transitions_aggregated", "params": {"scope": "org"}}]}
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200, r.text
+        kwargs = parallelism.aggregate_transitions.await_args.kwargs
+        assert (kwargs["to_ts"] - kwargs["from_ts"]).days == 30
+
+    def test_batch_slot_inverted_window_is_invalid_params(self) -> None:
+        parallelism = _fake_parallelism_repo()
+        client = _client(agg=_fake_agg_repo(rows=[]), parallelism=parallelism)
+        body = {
+            "queries": [
+                {
+                    "primitive": "transitions_aggregated",
+                    "params": {"from": "2026-01-02T00:00:00Z", "to": "2026-01-01T00:00:00Z"},
+                }
+            ]
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200
+        assert r.json()["responses"][0]["error"]["code"] == "invalid_params"
+
+
+class TestAggTruncationFlag:
+    """A short response must not pass for a complete one."""
+
+    def test_truncated_false_by_default(self) -> None:
+        client = _client(agg=_fake_agg_repo(rows=[]))
+        r = client.get("/api/telemetry/agg/sessions")
+        assert r.status_code == 200, r.text
+        assert r.json()["truncated"] is False
+
+    def test_truncated_flag_surfaces_on_every_agg_path(self) -> None:
+        for path in _AGG_PATHS:
+            client = _client(agg=_fake_agg_repo(rows=[], truncated=True))
+            r = client.get(path)
+            assert r.status_code == 200, f"{path}: {r.text}"
+            assert r.json()["truncated"] is True, path
+
+    def test_truncated_flag_survives_the_batch_envelope(self) -> None:
+        client = _client(agg=_fake_agg_repo(rows=[], truncated=True))
+        body = {"queries": [{"primitive": "sessions", "params": {}}]}
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200, r.text
+        assert r.json()["responses"][0]["response"]["truncated"] is True
+
+
+class TestAdminLookupIsResolvedOncePerRequest:
+    """The role cannot change mid-request — so neither should the lookup.
+
+    A 10-slot batch used to fire ten identical ``users`` reads against
+    the OLTP pool to answer one boolean.
+    """
+
+    def test_batch_resolves_the_role_once(self) -> None:
+        user_repo = _fake_user_repo(_ADMIN)
+        client = _client(agg=_fake_agg_repo(rows=[]), user=_ADMIN, user_repo=user_repo)
+        body = {
+            "queries": [
+                {"primitive": "sessions", "params": {"scope": "org"}},
+                {"primitive": "tools", "params": {"scope": "org"}},
+                {"primitive": "failures", "params": {"scope": "org"}},
+            ]
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200, r.text
+        assert [i["error"] for i in r.json()["responses"]] == [None, None, None]
+        assert user_repo.get_by_id.await_count == 1
+
+    def test_a_second_request_re_resolves_it(self) -> None:
+        """Memoisation is per-request state, not a process-wide cache."""
+        user_repo = _fake_user_repo(_ADMIN)
+        client = _client(agg=_fake_agg_repo(rows=[]), user=_ADMIN, user_repo=user_repo)
+        client.get("/api/telemetry/agg/sessions?scope=org")
+        client.get("/api/telemetry/agg/sessions?scope=org")
+        assert user_repo.get_by_id.await_count == 2
+
+    def test_a_failed_lookup_is_not_cached_as_false(self) -> None:
+        """A transient DB blip on slot 0 must not pin later slots to non-admin."""
+        user_repo = AsyncMock()
+        user_repo.get_by_id.side_effect = [RuntimeError("blip"), _ADMIN]
+        client = _client(agg=_fake_agg_repo(rows=[]), user=_ADMIN, user_repo=user_repo)
+        body = {
+            "queries": [
+                {"primitive": "sessions", "params": {"scope": "org"}},
+                {"primitive": "tools", "params": {"scope": "org"}},
+            ]
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        items = r.json()["responses"]
+        assert items[0]["error"]["code"] == "forbidden"
+        assert items[1]["error"] is None
