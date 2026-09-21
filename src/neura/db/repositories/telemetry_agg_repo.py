@@ -118,6 +118,43 @@ CaggKind = Literal["sessions", "tools", "skills", "tokens", "failures"]
 GroupByKey = Literal["user", "repo", "tool", "skill", "model", "none"]
 
 
+def _drop_partial_leading_group(
+    rows: list[Any],
+    probe: Any,
+    key: str,
+) -> list[Any]:
+    """Drop the trailing group of ``rows`` when the cut landed inside it.
+
+    ``rows`` is the kept slice of a ``ORDER BY <key> DESC LIMIT n+1``
+    read and ``probe`` is the ``n+1``-th row that proved the result was
+    truncated. Both are ordered newest-first, so the *last* element of
+    ``rows`` is the oldest surviving group.
+
+    A ``LIMIT`` counts rows, but a chart bucket (or a parallelism day)
+    is a *group* of rows — one per dimension value. When ``probe``
+    shares its ``key`` with the last kept row, the cut fell in the
+    middle of that group: some of its rows made the limit and the rest
+    did not, so its totals are understated by an arbitrary, ordering-
+    dependent amount. Returning it would make a truncation flag that
+    promises "the oldest groups were dropped" false — the oldest
+    *surviving* group is wrong too, which is worse, because nothing
+    marks it.
+
+    So it is removed whole. When the probe starts a new group the cut
+    was already aligned and ``rows`` is returned unchanged.
+
+    Shared by :meth:`TelemetryAggregateRepository.query` (``key="bucket"``)
+    and ``TelemetryParallelismRepository.list_parallelism``
+    (``key="day"``) so the two read paths truncate identically.
+    """
+    if not rows:
+        return rows
+    boundary = probe[key]
+    if rows[-1][key] != boundary:
+        return rows
+    return [r for r in rows if r[key] != boundary]
+
+
 class TelemetryAggregateRepository(BaseRepository):
     """Read-only repository over the five continuous aggregates.
 
@@ -179,6 +216,20 @@ class TelemetryAggregateRepository(BaseRepository):
           loud instead of letting a short response pass for a complete
           one. The extra row is dropped before returning: the caller
           still gets at most ``limit`` rows.
+        * The cut is then aligned to a **bucket boundary**. ``LIMIT``
+          counts rows, not buckets, and row cardinality is buckets ×
+          dimensions, so on any ``group_by`` with more than one
+          dimension value the cut lands *inside* a bucket: that
+          bucket comes back holding an arbitrary subset of its
+          dimension rows and its totals are silently understated.
+          ``truncated=True`` would then mean "older buckets are
+          missing" while the oldest surviving bucket was also a lie.
+          :func:`_drop_partial_leading_group` removes it whole, so
+          every bucket we return is complete and ``truncated`` means
+          exactly one thing: the series starts later than you asked.
+          A ``limit`` smaller than a single bucket's dimension count
+          therefore returns zero rows with ``truncated=True`` — an
+          empty honest answer rather than a populated dishonest one.
 
         Parameter shape (all ``%s`` for the asyncpg adapter):
 
@@ -262,8 +313,12 @@ class TelemetryAggregateRepository(BaseRepository):
 
         rows = await self._execute(sql, tuple(args))
         truncated = len(rows) > limit
-        kept = rows[:limit] if truncated else rows
-        return [dict(r) for r in reversed(kept)], truncated
+        if not truncated:
+            return [dict(r) for r in reversed(rows)], False
+        # ``rows[limit]`` is the probe. Align the cut to a whole bucket
+        # so no returned bucket is a partial sum — see the docstring.
+        kept = _drop_partial_leading_group(rows[:limit], rows[limit], "bucket")
+        return [dict(r) for r in reversed(kept)], True
 
     # ------------------------------------------------------------------
     # Phase 7 health snapshot (NEURA-653)

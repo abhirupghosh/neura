@@ -514,7 +514,9 @@ def _fake_parallelism_repo(
 ) -> AsyncMock:
     """Build an AsyncMock for the parallelism / transitions repo."""
     repo = AsyncMock()
-    repo.list_parallelism.return_value = parallelism_rows or []
+    # (rows, truncated) — the repo signals a capped read the same way
+    # ``TelemetryAggregateRepository.query`` does.
+    repo.list_parallelism.return_value = (parallelism_rows or [], False)
     repo.aggregate_transitions.return_value = aggregated_rows or []
     repo.get_session_owner.return_value = session_owner
     repo.list_transitions_for_session.return_value = transition_rows or []
@@ -1277,6 +1279,59 @@ class TestParallelismReadBounds:
         parallelism.list_parallelism.assert_not_awaited()
 
 
+class TestParallelismTruncationIsReported:
+    """A capped parallelism read must say so, exactly like ``/agg/*``.
+
+    ``/parallelism`` shipped the row cap without the flag, so the
+    "top parallel days" panel ranked whatever survived the cut and
+    presented it as the whole window — the day with the actual highest
+    peak could sit in the dropped tail with nothing on screen to say
+    it existed.
+    """
+
+    @staticmethod
+    def _rows() -> list[dict[str, Any]]:
+        from datetime import date as _date
+
+        return [
+            {
+                "user_id": "user-1",
+                "day": _date(2026, 5, 29),
+                "peak_concurrent_sessions": 3,
+                "total_overlap_minutes": 40,
+                "longest_overlap_minutes": 20,
+                "sessions_with_overlap": 2,
+                "sessions_total": 4,
+                "computed_at": datetime(2026, 5, 30, tzinfo=UTC),
+            }
+        ]
+
+    def test_complete_read_reports_false(self) -> None:
+        parallelism = _fake_parallelism_repo(parallelism_rows=self._rows())
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism)
+        r = client.get("/api/telemetry/parallelism")
+        assert r.status_code == 200, r.text
+        assert r.json()["truncated"] is False
+
+    def test_capped_read_reports_true(self) -> None:
+        parallelism = _fake_parallelism_repo()
+        parallelism.list_parallelism.return_value = (self._rows(), True)
+        client = _client(agg=_fake_agg_repo(), parallelism=parallelism)
+        r = client.get("/api/telemetry/parallelism")
+        assert r.status_code == 200, r.text
+        assert r.json()["truncated"] is True
+
+    def test_the_batch_slot_carries_the_flag_too(self) -> None:
+        """The preset reads parallelism through the batch, not the GET."""
+        parallelism = _fake_parallelism_repo()
+        parallelism.list_parallelism.return_value = (self._rows(), True)
+        client = _client(agg=_fake_agg_repo(rows=[]), parallelism=parallelism)
+        body = {"queries": [{"primitive": "parallelism", "params": {}}]}
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200, r.text
+        assert r.json()["responses"][0]["response"]["truncated"] is True
+
+
 class TestTransitionsAggregatedReadBounds:
     def test_open_window_defaults_to_trailing_30_days(self) -> None:
         """An org-wide transitions ⋈ events JOIN is always time-boxed."""
@@ -1389,9 +1444,15 @@ class TestAdminLookupIsResolvedOncePerRequest:
         assert user_repo.get_by_id.await_count == 2
 
     def test_a_failed_lookup_is_not_cached_as_false(self) -> None:
-        """A transient DB blip on slot 0 must not pin later slots to non-admin."""
+        """A transient DB blip must not pin the rest of the batch to non-admin.
+
+        The blip now lands on the pre-gather prime, which deliberately
+        does not cache its failure — so the sub-queries re-derive and
+        the batch still answers. Before the prime existed the blip hit
+        slot 0 and that slot alone came back ``forbidden``.
+        """
         user_repo = AsyncMock()
-        user_repo.get_by_id.side_effect = [RuntimeError("blip"), _ADMIN]
+        user_repo.get_by_id.side_effect = [RuntimeError("blip"), _ADMIN, _ADMIN]
         client = _client(agg=_fake_agg_repo(rows=[]), user=_ADMIN, user_repo=user_repo)
         body = {
             "queries": [
@@ -1401,5 +1462,23 @@ class TestAdminLookupIsResolvedOncePerRequest:
         }
         r = client.post("/api/telemetry/agg/batch", json=body)
         items = r.json()["responses"]
-        assert items[0]["error"]["code"] == "forbidden"
-        assert items[1]["error"] is None
+        assert [i["error"] for i in items] == [None, None]
+
+    def test_the_memo_is_primed_before_the_gather(self) -> None:
+        """Regression: ``asyncio.gather`` made the memo structurally useless.
+
+        Every sub-query reached ``get_by_id`` before any of them
+        returned to fill ``request.state``, so a 10-slot batch issued
+        10 identical OLTP lookups per POST while the docstring claimed
+        one. The prime is what makes the claim true — this pins it at
+        the batch size where the old shape was most expensive.
+        """
+        user_repo = _fake_user_repo(_ADMIN)
+        client = _client(agg=_fake_agg_repo(rows=[]), user=_ADMIN, user_repo=user_repo)
+        body = {
+            "queries": [{"primitive": "sessions", "params": {"scope": "org"}} for _ in range(10)]
+        }
+        r = client.post("/api/telemetry/agg/batch", json=body)
+        assert r.status_code == 200, r.text
+        assert [i["error"] for i in r.json()["responses"]] == [None] * 10
+        assert user_repo.get_by_id.await_count == 1

@@ -38,6 +38,7 @@ from datetime import date, datetime
 from typing import Any
 
 from neura.db.repositories.base import BaseRepository
+from neura.db.repositories.telemetry_agg_repo import _drop_partial_leading_group
 
 
 def _where_clause(where_parts: list[str]) -> str:
@@ -66,8 +67,8 @@ class TelemetryParallelismRepository(BaseRepository):
         from_day: date | None,
         to_day: date | None,
         limit: int,
-    ) -> list[dict[str, Any]]:
-        """Return parallelism rows for ``user_id`` in ``[from_day, to_day]``.
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Return ``(rows, truncated)`` for ``user_id`` in ``[from_day, to_day]``.
 
         Inclusive bounds — the daily grain is a date column, so the
         most natural read is a closed range. Returns rows ordered by
@@ -82,6 +83,17 @@ class TelemetryParallelismRepository(BaseRepository):
         for all history. The route pairs it with a default day window;
         the LIMIT is the backstop that survives a caller who widens
         that window.
+
+        Truncation contract — identical to
+        :meth:`TelemetryAggregateRepository.query`, because the failure
+        mode is identical. Org-wide cardinality is days × users (90d ×
+        12 engineers already exceeds the default 1000), and the caller
+        cannot tell a capped response from a complete one unless we say
+        so. We read ``limit + 1`` rows, return ``truncated=True`` when
+        the probe comes back, and drop the oldest day whole when the cut
+        landed inside it — otherwise that day holds an arbitrary subset
+        of its users and "top parallel days" would rank a partial day
+        against complete ones.
         """
         where_parts: list[str] = []
         args: list[Any] = []
@@ -107,9 +119,13 @@ class TelemetryParallelismRepository(BaseRepository):
             "ORDER BY day DESC, user_id ASC "
             "LIMIT %s"
         )
-        args.append(limit)
+        args.append(limit + 1)
         rows = await self._execute(sql, tuple(args))
-        return [dict(r) for r in rows]
+        truncated = len(rows) > limit
+        if not truncated:
+            return [dict(r) for r in rows], False
+        kept = _drop_partial_leading_group(rows[:limit], rows[limit], "day")
+        return [dict(r) for r in kept], True
 
     # ---------------------------------------------------------------------
     # Per-session transitions

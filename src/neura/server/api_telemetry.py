@@ -479,6 +479,25 @@ class ParallelismRow(BaseModel):
 
 class ParallelismListResponse(BaseModel):
     rows: list[ParallelismRow]
+    truncated: bool = False
+    """True when the row cap dropped days older than ``rows[-1].day``.
+
+    Same contract and the same reason as :attr:`AggResponse.truncated`.
+    Org-wide cardinality here is days × users, so a 90-day window over
+    a dozen engineers passes the default 1000 on its own. Without this
+    flag the "top parallel days" panel ranks whatever survived the cut
+    and presents it as the whole window — a day from the dropped tail
+    that actually held the highest peak is simply absent, and nothing
+    on the screen says so.
+
+    Ordering is ``day DESC``, so what falls off is the oldest days.
+    The repo also drops a day whose rows were cut in half, so every
+    returned day carries every user that was active on it.
+
+    Defaults to ``False`` so a client reading this field against an
+    older deployment that doesn't send it sees "complete", matching
+    what that deployment believed it was returning.
+    """
 
 
 class TransitionRow(BaseModel):
@@ -713,6 +732,13 @@ async def _is_org_admin(request: Request) -> bool:
     scope once per sub-query (up to ``MAX_BATCH_QUERIES``), which
     would otherwise be ten identical ``users`` lookups per POST on the
     OLTP pool.
+
+    The memo only helps if something writes it before the sub-queries
+    run. ``post_telemetry_agg_batch`` dispatches them through
+    ``asyncio.gather``, so all ten coroutines reach the ``get_by_id``
+    await before any of them returns to fill the cache — a cold memo
+    every time. It therefore primes this function once, ahead of the
+    gather, and every slot then reads the cached answer.
     """
     cached = getattr(request.state, "_telemetry_is_org_admin", None)
     if cached is not None:
@@ -2399,7 +2425,8 @@ async def list_parallelism(
     to a trailing 30-day window when neither is given
     (:func:`_resolve_day_window`) and ``limit`` caps the row count at
     1000 by default. Ordering is ``day DESC``, so a truncated read
-    keeps the newest days.
+    keeps the newest days — and says so via ``truncated`` rather than
+    letting a capped window pass for the whole one.
     """
     scoped_user_id = await _resolve_read_scope(
         request,
@@ -2408,13 +2435,14 @@ async def list_parallelism(
     )
     from_day, to_day = _resolve_day_window(from_, to)
     repo = _parallelism_repo(request)
-    rows = await repo.list_parallelism(
+    rows, truncated = await repo.list_parallelism(
         user_id=scoped_user_id,
         from_day=from_day,
         to_day=to_day,
         limit=limit,
     )
     return ParallelismListResponse(
+        truncated=truncated,
         rows=[
             ParallelismRow(
                 user_id=row["user_id"],
@@ -2427,7 +2455,7 @@ async def list_parallelism(
                 computed_at=row["computed_at"],
             )
             for row in rows
-        ]
+        ],
     )
 
 
@@ -2751,13 +2779,14 @@ async def _dispatch_parallelism(
     )
 
     repo = _parallelism_repo(request)
-    rows = await repo.list_parallelism(
+    rows, truncated = await repo.list_parallelism(
         user_id=scoped_user_id,
         from_day=from_day,
         to_day=to_day,
         limit=limit,
     )
     return ParallelismListResponse(
+        truncated=truncated,
         rows=[
             ParallelismRow(
                 user_id=row["user_id"],
@@ -2770,7 +2799,7 @@ async def _dispatch_parallelism(
                 computed_at=row["computed_at"],
             )
             for row in rows
-        ]
+        ],
     )
 
 
@@ -3000,6 +3029,15 @@ async def post_telemetry_agg_batch(
     # ``_agg_repo`` is a cheap presence-check so the whole batch can
     # fail fast when the substrate is unwired.
     _agg_repo(request)
+
+    # Prime the org-admin memo before the gather. Every sub-query that
+    # carries a ``scope`` resolves it through ``_is_org_admin``, and
+    # under ``asyncio.gather`` they all reach the ``users`` lookup
+    # before any of them writes the cache — so without this line a
+    # 10-slot batch issues 10 identical OLTP round-trips per POST.
+    # It cannot raise: ``_is_org_admin`` fails closed on every error
+    # path, and ``_user_id`` has already been resolved above.
+    await _is_org_admin(request)
 
     results = await asyncio.gather(
         *(_dispatch_one(request, q) for q in body.queries),
