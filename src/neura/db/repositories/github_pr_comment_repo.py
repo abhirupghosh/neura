@@ -1,10 +1,13 @@
 """Repository for the ``github_pr_comments`` cache table.
 
-Mirrors :class:`GitHubPRRepository` — one row per cached comment across
-the three GitHub surfaces (``issue_comment`` / ``review_comment`` /
-``review``). Natural key is ``(github_comment_id, kind)`` because
-GitHub does not guarantee that comment IDs are unique across the three
-APIs.
+Mirrors :class:`GitHubPRRepository` — one row per cached comment per
+cached PR row, across the three GitHub surfaces (``issue_comment`` /
+``review_comment`` / ``review``). Natural key is
+``(pr_id, github_comment_id, kind)``: ``kind`` because GitHub does not
+guarantee comment IDs are unique across the three APIs, and ``pr_id``
+because one repo fans out to one ``github_prs`` row per linked project
+(migration ``073`` — before it, the last project in a writer's loop stole
+the row from the others).
 
 Migration ``073_github_pr_comment_mining`` widened the table into a
 review-feedback corpus (inline anchors, threading, ``reviewer_kind``,
@@ -87,17 +90,25 @@ class GitHubPRCommentRepository(BaseRepository):
     ) -> dict:
         """Insert or update a single cached comment.
 
-        Conflict target is ``(github_comment_id, kind)`` matching the
-        unique constraint installed by migration ``040``.
+        Conflict target is ``(pr_id, github_comment_id, kind)``, matching
+        the unique constraint migration ``073`` installed in place of
+        ``040``'s global ``(github_comment_id, kind)``.
+
+        ``pr_id`` is part of the key, not merely part of the row. One repo
+        fans out to several ``github_prs`` rows — one per linked project,
+        plus a ``project_id IS NULL`` row for webhooks that arrived before
+        the repo was linked to anything — and every comment writer loops
+        over them. Under the global key each iteration's ``ON CONFLICT``
+        moved the single comment row to the latest ``pr_id``, so every PR
+        row but the last was left with a comment *count* and no comments.
         """
         _validate_column_names(fields.keys())
 
-        natural_cols = ["github_comment_id", "kind"]
-        # pr_id participates in the row but not in the conflict target —
-        # if a comment ever moved PRs (it cannot, in practice), we'd
-        # update the linkage too.
-        insert_cols = [*natural_cols, "pr_id", *fields.keys()]
-        update_cols = ["pr_id", *fields.keys()] if fields else ["pr_id"]
+        natural_cols = ["pr_id", "github_comment_id", "kind"]
+        insert_cols = [*natural_cols, *fields.keys()]
+        # Nothing outside the key to update on a pure-key row; repeat one
+        # key column so the statement stays a valid DO UPDATE.
+        update_cols = list(fields.keys()) or ["pr_id"]
         sql = upsert_sql(
             table=self.TABLE,
             insert_columns=insert_cols,
@@ -106,16 +117,17 @@ class GitHubPRCommentRepository(BaseRepository):
             dialect=self._dialect,
         )
         vals: list[object] = [
+            pr_id,
             github_comment_id,
             kind,
-            pr_id,
             *(_encode(col, val) for col, val in fields.items()),
         ]
         await self._execute(sql, tuple(vals))
 
         rows = await self._execute(
-            f"SELECT * FROM {self.TABLE} WHERE github_comment_id = %s AND kind = %s",
-            (github_comment_id, kind),
+            f"SELECT * FROM {self.TABLE} "
+            "WHERE pr_id = %s AND github_comment_id = %s AND kind = %s",
+            (pr_id, github_comment_id, kind),
         )
         if rows:
             return _decode_row(rows[0])
@@ -186,7 +198,12 @@ class GitHubPRCommentRepository(BaseRepository):
         ``is_outdated`` / ``is_minimized`` — those live only in the
         GraphQL ``ReviewThread`` type. The GraphQL pass therefore runs
         second and patches rows already written by REST, addressing them
-        by the same ``(github_comment_id, kind)`` natural key.
+        by ``(github_comment_id, kind)``.
+
+        Deliberately **not** scoped to one ``pr_id``: since ``073`` the
+        same GitHub comment has one row per linked project's PR row, and
+        thread-resolution state is a property of the comment on GitHub,
+        not of our fan-out. One patch updates every copy.
 
         A no-op when ``fields`` is empty.
         """
@@ -203,10 +220,12 @@ class GitHubPRCommentRepository(BaseRepository):
         )
 
     async def delete(self, github_comment_id: int, kind: str) -> None:
-        """Delete a cached comment by its natural key.
+        """Delete a cached comment across every PR row that holds a copy.
 
         The webhook payload always carries ``(id, kind)`` for deletion
         events; we never need to resolve via the server-generated ``id``.
+        A comment deleted on GitHub is gone for every linked project, so
+        this is intentionally not scoped to one ``pr_id``.
         """
         await self._execute(
             f"DELETE FROM {self.TABLE} WHERE github_comment_id = %s AND kind = %s",

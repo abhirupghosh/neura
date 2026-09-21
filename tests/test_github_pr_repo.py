@@ -307,19 +307,19 @@ class TestGitHubPRRecountAccuracy:
                 # Pull (github_comment_id, kind, pr_id) from positional args.
                 store["comments"].append(
                     {
-                        "github_comment_id": args[0],
-                        "kind": args[1],
-                        "pr_id": args[2],
+                        "pr_id": args[0],
+                        "github_comment_id": args[1],
+                        "kind": args[2],
                     }
                 )
                 return []
             if q.startswith("SELECT * FROM github_pr_comments"):
                 # Used by the comment upsert's post-write SELECT.
-                gid, kind = args
+                pr_id, gid, kind = args
                 return [
                     c
                     for c in store["comments"]
-                    if c["github_comment_id"] == gid and c["kind"] == kind
+                    if c["pr_id"] == pr_id and c["github_comment_id"] == gid and c["kind"] == kind
                 ]
             if q.startswith("UPDATE github_prs SET"):
                 pr_id = args[-1]
@@ -373,7 +373,7 @@ class TestGitHubPRRecountAccuracy:
 
 
 class TestGitHubPRCommentRepo:
-    async def test_upsert_conflict_target_is_id_and_kind(self, mock_db: AsyncMock) -> None:
+    async def test_upsert_conflict_target_is_pr_id_and_kind(self, mock_db: AsyncMock) -> None:
         repo = GitHubPRCommentRepository(mock_db)
         mock_db.execute.side_effect = [
             [],
@@ -398,7 +398,10 @@ class TestGitHubPRCommentRepo:
         assert result["body"] == "hi"
         sql = mock_db.execute.call_args_list[0].args[0]
         assert "INSERT INTO github_pr_comments" in sql
-        assert "ON CONFLICT (github_comment_id, kind)" in sql
+        # ``pr_id`` is in the key since 073: one repo fans out to one
+        # github_prs row per linked project, and the old global key let the
+        # last project in a writer's loop steal the row from the others.
+        assert "ON CONFLICT (pr_id, github_comment_id, kind)" in sql
 
     async def test_list_by_pr_orders_oldest_first(self, mock_db: AsyncMock) -> None:
         repo = GitHubPRCommentRepository(mock_db)
