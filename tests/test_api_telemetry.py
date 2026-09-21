@@ -66,6 +66,8 @@ from neura.server.api_telemetry import (
     MIN_SUMMARY_BLOCK_TEXT_CHARS,
     EventUpload,
     _bound_event_payload,
+    _claude_content_block,
+    _edit_diff_preview,
     _summarize_tool_input,
     reset_branch_cache,
     telemetry_read_router,
@@ -2347,6 +2349,64 @@ class TestListSessionEvents:
             )
             == "file_path=a.py lines_added=1 lines_removed=1"
         )
+
+    def test_edit_diff_preview_renders_the_replaced_lines(self) -> None:
+        """
+        The hunk the reader's diff pane draws, shipped in summary mode.
+
+        Without it an ``Edit`` card whose title promised ``+12 −3`` expanded
+        to the single line ``Edit applied to …``: summary mode drops the raw
+        ``input``, so ``old_string``/``new_string`` never reached the browser.
+        """
+        assert (
+            _edit_diff_preview({"file_path": "a.py", "old_string": "x\ny", "new_string": "z"})
+            == "-x\n-y\n+z"
+        )
+
+    def test_edit_diff_preview_is_absent_without_both_sides(self) -> None:
+        # A write (``content``, no ``old_string``) has nothing to diff against,
+        # and the card must fall back to its Output pane rather than draw an
+        # all-additions hunk that claims to be a replacement.
+        assert _edit_diff_preview({"file_path": "a.py", "content": "x"}) is None
+        assert _edit_diff_preview({"file_path": "a.py", "old_string": "", "new_string": ""}) is None
+        assert _edit_diff_preview("not a mapping") is None
+
+    def test_edit_diff_preview_caps_both_halves(self) -> None:
+        """
+        A 2,000-line rewrite must not turn one event into a megabyte of JSON.
+
+        Budgeted evenly rather than first-come: spending the whole cap on the
+        removals would show none of what replaced them, which is the half the
+        reader opened the card for.
+        """
+        preview = _edit_diff_preview(
+            {
+                "old_string": "\n".join(f"old{i}" for i in range(100)),
+                "new_string": "\n".join(f"new{i}" for i in range(100)),
+            }
+        )
+        assert preview is not None
+        lines = preview.split("\n")
+        assert lines.count("-old0") == 1
+        assert "… 80 more removed lines" in lines
+        assert "… 80 more added lines" in lines
+        assert any(line.startswith("+new") for line in lines)
+
+    def test_summary_block_carries_the_edit_diff_preview(self) -> None:
+        block = _claude_content_block(
+            {
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "Edit",
+                "input": {"file_path": "a.py", "old_string": "x", "new_string": "y"},
+            }
+        )
+        assert block is not None
+        # Next to ``input_summary``, never inside it: that string has a strict
+        # ``key=value`` grammar the reader parses by splitting on known keys,
+        # and a multi-line value would break every card in the session.
+        assert block["input_summary"] == "file_path=a.py lines_added=1 lines_removed=1"
+        assert block["diff_preview"] == "-x\n+y"
 
     def test_summarize_tool_input_leaves_a_shell_command_whole(self) -> None:
         # No numeric keys are invented for a command, and the value is never

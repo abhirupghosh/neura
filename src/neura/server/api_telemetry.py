@@ -1422,6 +1422,74 @@ def _edit_churn(value: dict[str, Any]) -> tuple[int, int] | None:
     return added, removed
 
 
+#: How many diff lines a summary-mode edit block carries. The reader's pane
+#: scrolls, so this is a payload budget rather than a layout one: a 2,000-line
+#: rewrite must not turn one event into a megabyte of JSON on a page of 200.
+MAX_DIFF_PREVIEW_LINES = 40
+
+#: A hunk is many short lines, so it needs a bigger budget than the 500-char
+#: cap every other summary string wears — 40 lines of code do not fit in 500.
+MAX_DIFF_PREVIEW_CHARS = 4000
+
+
+def _decoded_tool_input(value: Any) -> Any:
+    """Tool arguments as a mapping, decoding the JSON-string form on the way."""
+    if isinstance(value, str):
+        trimmed = value.strip()
+        if trimmed.startswith("{"):
+            try:
+                return json.loads(trimmed)
+            except json.JSONDecodeError:
+                return None
+        return None
+    return value
+
+
+def _edit_diff_preview(value: Any) -> str | None:
+    """
+    A replace-style hunk for an edit, or ``None``.
+
+    Summary mode drops the raw ``input``, so ``old_string``/``new_string``
+    never reach the reader and its diff pane had nothing to draw — an ``Edit``
+    card whose title promised ``+12 −3`` expanded to the single line
+    ``Edit applied to …``. This ships the hunk itself, next to (not inside)
+    ``input_summary``: that string has a strict ``key=value`` grammar the
+    reader parses by splitting on known keys, and a multi-line value would
+    break every card in the session, not just this one.
+
+    Prefixed the way the pane RENDERS it and the way ``_edit_churn`` COUNTS
+    it — every old line out, then every new line in. Deliberately not an LCS
+    diff, so the hunk can never disagree with the ``+a −b`` above it.
+    """
+    if not isinstance(value, dict):
+        return None
+    old = value.get("old_string")
+    new = value.get("new_string")
+    if not isinstance(old, str) or not isinstance(new, str):
+        return None
+    if not old and not new:
+        return None
+
+    lines: list[str] = []
+    removed = old.split("\n") if old else []
+    added = new.split("\n") if new else []
+    budget = MAX_DIFF_PREVIEW_LINES
+    # Split evenly rather than first-come: a big deletion followed by a small
+    # insertion would otherwise spend the whole budget on the removals and
+    # show none of what replaced them, which is the half a reader came for.
+    old_budget = min(len(removed), max(1, budget // 2)) if added else min(len(removed), budget)
+    new_budget = budget - old_budget
+    for line in removed[:old_budget]:
+        lines.append(f"-{line}")
+    if len(removed) > old_budget:
+        lines.append(f"… {len(removed) - old_budget} more removed lines")
+    for line in added[:new_budget]:
+        lines.append(f"+{line}")
+    if len(added) > new_budget:
+        lines.append(f"… {len(added) - new_budget} more added lines")
+    return _truncate_summary_text("\n".join(lines), MAX_DIFF_PREVIEW_CHARS)
+
+
 def _summarize_tool_input(value: Any) -> str | None:
     if isinstance(value, str):
         trimmed = value.strip()
@@ -1524,9 +1592,13 @@ def _claude_content_block(record: dict[str, Any]) -> dict[str, Any] | None:
         if block_id:
             block["id"] = block_id
         block["name"] = _summary_string(record.get("name")) or "tool"
-        input_summary = _summarize_tool_input(record.get("input"))
+        raw_input = record.get("input")
+        input_summary = _summarize_tool_input(raw_input)
         if input_summary:
             block["input_summary"] = input_summary
+        diff_preview = _edit_diff_preview(raw_input)
+        if diff_preview:
+            block["diff_preview"] = diff_preview
         return block
     if block_type == "tool_result":
         block = {"type": "tool_result"}
@@ -1551,15 +1623,21 @@ def _codex_inner_blocks(inner: dict[str, Any]) -> list[dict[str, Any]]:
         if call_id:
             block["id"] = call_id
         block["name"] = _first_summary_string(inner, "name", "tool", "tool_name") or "tool"
-        input_summary = _summarize_tool_input(
+        raw_input = (
             inner.get("arguments")
             if inner.get("arguments") is not None
             else inner.get("input")
             if inner.get("input") is not None
             else inner.get("action")
         )
+        input_summary = _summarize_tool_input(raw_input)
         if input_summary:
             block["input_summary"] = input_summary
+        # Codex ships its edit arguments as a JSON STRING, so the raw value is
+        # the wrong shape for the dict-only reader above until it is decoded.
+        diff_preview = _edit_diff_preview(_decoded_tool_input(raw_input))
+        if diff_preview:
+            block["diff_preview"] = diff_preview
         return [block]
     if inner_type in _CODEX_TOOL_OUTPUT_TYPES:
         block = {"type": "tool_result"}
@@ -1599,6 +1677,9 @@ def _grok_tool_call_blocks(calls: list[Any]) -> list[dict[str, Any]]:
         input_summary = _summarize_tool_input(raw_input)
         if input_summary:
             block["input_summary"] = input_summary
+        diff_preview = _edit_diff_preview(_decoded_tool_input(raw_input))
+        if diff_preview:
+            block["diff_preview"] = diff_preview
         blocks.append(block)
     return blocks
 
