@@ -422,6 +422,28 @@ test("an edit card opens onto its diff", async ({ page }) => {
   await expect(pane).toBeVisible();
   expect(await pane.locator(".diff-add").count()).toBeGreaterThan(0);
   expect(await pane.locator(".diff-del").count()).toBeGreaterThan(0);
+
+  // The picture is the point: a pane that exists in the DOM and renders as
+  // an undifferentiated grey block is not the fix anybody asked for.
+  await page.screenshot({ path: `${SHOT_DIR}/edit-diff-1280.png`, fullPage: false });
+});
+
+test("a plumbing run opens onto what it actually says", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openPreview(page, "?plumbing=1");
+
+  const marker = await reveal(
+    page,
+    page.locator("[data-testid=conversation-marker][data-variant=system]").first(),
+  );
+  await marker.locator("button").first().click();
+
+  const entries = page.getByTestId("conversation-marker-entries").first();
+  await expect(entries).toBeVisible();
+  // Never the event type over again — the numbers and identifiers are the
+  // whole reason anyone opens one of these rows.
+  await expect(entries).toContainText(/model|cwd|in \d|turn|permission/i);
+  await page.screenshot({ path: `${SHOT_DIR}/plumbing-detail-1280.png`, fullPage: false });
 });
 
 test("neutral status chips stay secondary in dark mode", async ({ page }) => {
