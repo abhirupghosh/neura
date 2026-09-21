@@ -6,13 +6,17 @@
  * actually depends on (SWR cache keys, share-link round-trips).
  */
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { SWRConfig } from "swr";
 
 import {
   batchCacheKey,
   selectFromBatch,
   TelemetryAggApiError,
   buildAggUrl,
+  useCanReadOrg,
   type BatchAggQuery,
   type BatchAggResponse,
 } from "./telemetry-agg";
@@ -184,5 +188,106 @@ describe("selectFromBatch", () => {
 
   it("returns null when the index is out of range", () => {
     expect(selectFromBatch(fakeResponse, 99)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Read-scope capability probe
+// ---------------------------------------------------------------------------
+
+describe("useCanReadOrg", () => {
+  // Drives the real hook through real SWR against a stubbed `fetch`,
+  // so the "closed by default" contract is exercised end to end
+  // rather than asserted against a hand-built SWR response object.
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  async function renderProbe(): Promise<{
+    values: boolean[];
+    cleanup: () => Promise<void>;
+  }> {
+    const values: boolean[] = [];
+    function Probe() {
+      values.push(useCanReadOrg());
+      return null;
+    }
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        // Fresh cache per test so one case can't observe another's data.
+        createElement(
+          SWRConfig,
+          { value: { provider: () => new Map() } },
+          createElement(Probe),
+        ),
+      );
+    });
+    return {
+      values,
+      cleanup: async () => {
+        await act(async () => {
+          root.unmount();
+        });
+        container.remove();
+      },
+    };
+  }
+
+  it("is false on the first render, before the probe resolves", async () => {
+    // A never-settling fetch pins the hook in its loading state.
+    vi.stubGlobal("fetch", () => new Promise(() => {}));
+    const { values, cleanup } = await renderProbe();
+    expect(values[0]).toBe(false);
+    expect(values.every((v) => v === false)).toBe(true);
+    await cleanup();
+  });
+
+  it("is false when the endpoint 403s the caller", async () => {
+    vi.stubGlobal("fetch", async () =>
+      new Response("forbidden", { status: 403 }),
+    );
+    const { values, cleanup } = await renderProbe();
+    expect(values.every((v) => v === false)).toBe(true);
+    await cleanup();
+  });
+
+  it("is false when the endpoint is missing entirely (404)", async () => {
+    // A deployment without the capability route degrades to
+    // non-admin, never to an unearned org claim.
+    vi.stubGlobal("fetch", async () => new Response("", { status: 404 }));
+    const { values, cleanup } = await renderProbe();
+    expect(values.every((v) => v === false)).toBe(true);
+    await cleanup();
+  });
+
+  it("is false when the fetch itself rejects", async () => {
+    vi.stubGlobal("fetch", async () => {
+      throw new TypeError("network down");
+    });
+    const { values, cleanup } = await renderProbe();
+    expect(values.every((v) => v === false)).toBe(true);
+    await cleanup();
+  });
+
+  it("is true only when the server says can_read_org", async () => {
+    vi.stubGlobal("fetch", async () =>
+      new Response(
+        JSON.stringify({
+          user_id: "u-1",
+          is_admin: true,
+          can_read_org: true,
+          default_scope: "self",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const { values, cleanup } = await renderProbe();
+    expect(values.at(-1)).toBe(true);
+    // Still closed on the very first paint.
+    expect(values[0]).toBe(false);
+    await cleanup();
   });
 });
