@@ -12,16 +12,20 @@
  * away through the segmented control.
  *
  * Child sessions are the one exception — they are places to GO from here, not
- * metadata about here — and they only earn their row when there are any.
+ * metadata about here — and they only earn their row when there are any. One
+ * chip per child was fine for the three-child sessions it was designed
+ * against and a ~470px wall on the real 110-child parent, which is why the
+ * list now collapses behind a disclosure and the whole bar is height-capped.
  *
  * Tokens and cost are deliberately absent: the summary payload drops
  * `message.usage` (`api_telemetry.py` reads only `content` and `role`), so
  * there is nothing to show that would not be invented.
  */
 
+import { useId, useState } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { ArrowLeft, Boxes, GitBranch } from "lucide-react";
+import { ArrowLeft, Boxes, ChevronRight, GitBranch, Users } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -88,11 +92,135 @@ function useSeqParam(): string | null {
   return raw && /^\d+$/.test(raw) ? raw : null;
 }
 
-function Separator() {
+function Separator({ className }: { className?: string }) {
   return (
-    <span aria-hidden className="text-muted-foreground/40">
+    <span aria-hidden className={cn("text-muted-foreground/40", className)}>
       ·
     </span>
+  );
+}
+
+/**
+ * How many children the disclosure lists before it stops counting.
+ *
+ * The panel scrolls, so this is not a layout constraint — it is a reading
+ * one. Nobody picks a destination out of 110 anchors, and rendering them all
+ * is exactly the wall this component just stopped building. Eight is roughly
+ * the panel's height at `max-h-40`; past that a reader wants the graph view,
+ * which is one click away in the same bar.
+ */
+const MAX_LISTED_CHILDREN = 8;
+
+/**
+ * At or below this many children the names go straight in the bar.
+ *
+ * A disclosure that hides one name behind a click labelled "1 subagent run"
+ * trades a known destination for an unknown one and saves no space — a single
+ * chip row is ~18px. So the fold only earns itself once there is a list worth
+ * folding. Bounded by construction (`slice`), so no session can widen it.
+ */
+const INLINE_CHILD_MAX = 2;
+
+function childLabel(node: TelemetrySessionTree["children"][number]): string {
+  return node.session.nick || node.rel || node.session.tool;
+}
+
+/**
+ * The child-session list: inline for one or two, folded past that.
+ *
+ * Both forms sit IN the identity line rather than under it. A second flow row
+ * is what the 110 chips were, and the bar's whole claim is to be one line.
+ * Not in the control group either, tempting as that is: the group is
+ * `shrink-0`, so anything put there comes straight out of the identity
+ * column's width — parked beside the view toggle this left the repo name 101px
+ * at 390px wide and cost more wrapped rows than it saved.
+ *
+ * The open panel is ABSOLUTELY POSITIONED against the header. Two reasons,
+ * and either alone would decide it: the header clips its own flow content to
+ * `max-h-[88px]` (see `SessionHeader`), so a panel in the flow would be
+ * erased; and opening a list of places to go should not shove the
+ * conversation down the screen. Its containing block is the header itself —
+ * the nearest positioned ancestor, `sticky` — which is the clip's PARENT, so
+ * the clip does not reach it.
+ */
+function ChildSessions({ nodes }: { nodes: TelemetrySessionTree["children"] }) {
+  const [open, setOpen] = useState(false);
+  const panelId = useId();
+
+  if (nodes.length === 0) return null;
+
+  if (nodes.length <= INLINE_CHILD_MAX) {
+    return (
+      <nav
+        className="flex min-w-0 items-center gap-1 text-[11px]"
+        aria-label="Child sessions"
+        data-testid="conversation-header-children"
+      >
+        {nodes.slice(0, INLINE_CHILD_MAX).map((node) => (
+          <Link
+            key={node.session.id}
+            href={sessionHref(node.session)}
+            // Two 12rem chips do not fit the ~374px line a 390px viewport
+            // leaves, so at that width they were what pushed the bar past its
+            // cap. Narrower below `sm`, full width once there is room.
+            className="max-w-[7rem] truncate rounded border px-1.5 py-0.5 text-muted-foreground hover:text-foreground sm:max-w-[12rem]"
+          >
+            {childLabel(node)}
+          </Link>
+        ))}
+      </nav>
+    );
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={panelId}
+        aria-label={`${nodes.length} subagent runs`}
+        data-testid="conversation-header-subagents"
+        onClick={() => setOpen((previous) => !previous)}
+        className="inline-flex shrink-0 items-center gap-1 rounded text-[11px] text-muted-foreground hover:text-foreground"
+      >
+        <ChevronRight
+          aria-hidden
+          className={cn("size-3 transition-transform", open && "rotate-90")}
+        />
+        {/*
+          Icon-and-count below `sm`, for the same reason the Graph link drops
+          its word there: spelled out, this control is ~120px of a ~374px bar
+          and it takes the space out of the repo name beside it. `aria-label`
+          keeps the full phrase for a screen reader at every width.
+        */}
+        <Users aria-hidden className="size-3" />
+        {nodes.length}
+        <span className="hidden sm:inline">subagent runs</span>
+      </button>
+      {open ? (
+        <nav
+          id={panelId}
+          aria-label="Child sessions"
+          data-testid="conversation-header-children"
+          className="absolute left-1 top-full z-20 mt-1 max-h-40 w-64 overflow-auto rounded-md border bg-background p-1 text-[11px] shadow-md"
+        >
+          {nodes.slice(0, MAX_LISTED_CHILDREN).map((node) => (
+            <Link
+              key={node.session.id}
+              href={sessionHref(node.session)}
+              className="block truncate rounded px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              {childLabel(node)}
+            </Link>
+          ))}
+          {nodes.length > MAX_LISTED_CHILDREN ? (
+            <p className="px-1.5 py-1 text-muted-foreground/70">
+              +{nodes.length - MAX_LISTED_CHILDREN} more
+            </p>
+          ) : null}
+        </nav>
+      ) : null}
+    </>
   );
 }
 
@@ -125,90 +253,153 @@ export function SessionHeader({
       className="sticky top-0 z-10 border-b bg-background/80 backdrop-blur supports-[backdrop-filter]:bg-background/60"
       data-testid="conversation-session-header"
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 py-2 text-xs text-muted-foreground">
-        <Link
-          href="/transcripts"
-          className="inline-flex shrink-0 items-center gap-1 hover:text-foreground"
-        >
-          <ArrowLeft aria-hidden className="size-3" />
-          Transcripts
-        </Link>
-        {repoLabel ? (
-          <>
-            <Separator />
-            <span
-              className="min-w-0 truncate font-medium text-foreground"
-              data-testid="conversation-header-repo"
-              title={repoLabel}
-            >
-              {repoLabel}
-            </span>
-          </>
-        ) : null}
-        {current?.branch ? (
-          <span
-            className="inline-flex min-w-0 shrink items-center gap-1"
-            data-testid="conversation-header-branch"
-          >
-            <GitBranch aria-hidden className="size-3 shrink-0" />
-            <span className="truncate">{current.branch}</span>
-          </span>
-        ) : null}
-        {current?.tool ? (
-          <Badge
-            variant="outline"
-            className={cn("h-5 px-1.5 text-[10px]", toolBadgeClass(current.tool))}
-            data-testid="conversation-header-tool"
-          >
-            {current.tool}
-          </Badge>
-        ) : null}
-        {started ? (
-          <>
-            <Separator />
-            <span data-testid="conversation-header-started">{started}</span>
-          </>
-        ) : null}
-        {duration ? (
-          <>
-            <Separator />
-            <span data-testid="conversation-header-duration">{duration}</span>
-          </>
-        ) : null}
+      <div className="flex items-start gap-2 px-1 py-1.5 sm:py-2">
+        {/*
+          THE CLIP COVERS IDENTITY ONLY — never a control.
 
-        <div className="ml-auto flex shrink-0 items-center gap-1">
+          The cap keeps the bar one line-ish instead of the ~470px wall it
+          replaced, and it lives here rather than on the <header> so the
+          child-session disclosure panel (absolutely positioned against the
+          header, which is the clip's PARENT) can hang below it instead of
+          being erased by it.
+
+          What it must NOT contain is the view toggle and the Graph link. They
+          were last in flow order inside the clip, so they were the first
+          thing `overflow-hidden` ate: two child sessions with long nicks push
+          the wrapper to ~109px at 390px wide and the whole control group ends
+          up below the cap, unreachable — `overflow-hidden` means there is
+          nothing to scroll to, and clicks at that height land on the
+          conversation underneath. Identity degrades gracefully when it is
+          clipped; controls do not degrade, they disappear.
+
+          88px is the whole budget for the HEADER, bottom rule included, so
+          the cap is that minus what the header adds AROUND it — which is why
+          it tracks the padding: `py-1.5` (12px) plus the 1px rule below `sm`,
+          `py-2` (16px) plus the rule above it. Capping the clip at the full
+          88 ignored that and let the header measure 92px, which is the budget
+          accounting the e2e assertion caught. Measured header: 45px at 1280,
+          57px at 768, 88px at 390. `min-h-7` matches the control group's
+          height so a single-line bar still reads as one row.
+        */}
+        <div
+          className="max-h-[75px] min-w-0 flex-1 overflow-hidden sm:max-h-[71px]"
+          data-testid="conversation-header-identity"
+        >
+          <div className="flex min-h-7 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            {/*
+              Below `sm` the arrow carries the link alone: the word costs ~70px
+              of a 358px line, and a back arrow is the one label a phone reader
+              does not need spelled out. `aria-label` keeps it named anyway.
+            */}
+            <Link
+              href="/transcripts"
+              aria-label="Transcripts"
+              className="inline-flex items-center gap-1 hover:text-foreground"
+            >
+              <ArrowLeft aria-hidden className="size-3" />
+              <span className="hidden sm:inline">Transcripts</span>
+            </Link>
+            {repoLabel ? (
+              <>
+                {/*
+                  Dropped below `sm` along with the back link's word: the dot
+                  plus its two gaps is 20px of a ~101px identity column, and
+                  with it there the repo cannot shrink onto the arrow's line
+                  and takes a wrapped row of its own.
+                */}
+                <Separator className="hidden sm:inline" />
+                <span
+                  className="min-w-0 truncate font-medium text-foreground"
+                  data-testid="conversation-header-repo"
+                  title={repoLabel}
+                >
+                  {repoLabel}
+                </span>
+              </>
+            ) : null}
+            {current?.branch ? (
+              <span
+                className="inline-flex min-w-0 items-center gap-1"
+                data-testid="conversation-header-branch"
+              >
+                <GitBranch aria-hidden className="size-3 shrink-0" />
+                <span className="truncate">{current.branch}</span>
+              </span>
+            ) : null}
+            {current?.tool ? (
+              <Badge
+                variant="outline"
+                className={cn("h-5 px-1.5 text-[10px]", toolBadgeClass(current.tool))}
+                data-testid="conversation-header-tool"
+              >
+                {current.tool}
+              </Badge>
+            ) : null}
+            {/*
+              Below `sm` the bar is ~390px wide and every item in it is
+              competing: repo, branch, tool, the view toggle and Graph. `started`
+              and `duration` are the two a reader can get elsewhere (the Events
+              view shows both), so they are what goes — hidden rather than
+              truncated, because half a duration is worse than none.
+            */}
+            {started ? (
+              <>
+                <Separator className="hidden sm:inline" />
+                <span className="hidden sm:inline" data-testid="conversation-header-started">
+                  {started}
+                </span>
+              </>
+            ) : null}
+            {duration ? (
+              <>
+                <Separator className="hidden sm:inline" />
+                <span className="hidden sm:inline" data-testid="conversation-header-duration">
+                  {duration}
+                </span>
+              </>
+            ) : null}
+            <ChildSessions nodes={children} />
+          </div>
+        </div>
+
+        <div
+          className="flex shrink-0 items-center gap-1"
+          data-testid="conversation-header-controls"
+        >
           <ViewToggle
             baseHref={baseHref}
             seq={seq}
             view={view}
             onViewChange={onViewChange}
           />
-          <Button asChild variant="ghost" size="sm" className="h-7 gap-1.5 px-2 text-xs">
-            <Link href={`${baseHref}/graph`} data-testid="open-session-graph">
+          {/*
+            `nativeButton={false}`: the child is an anchor, and Base UI
+            otherwise logs "a component that acts as a button expected a
+            native <button>" on every load of this route.
+          */}
+          <Button
+            asChild
+            nativeButton={false}
+            variant="ghost"
+            size="sm"
+            className="h-7 gap-1.5 px-2 text-xs"
+          >
+            <Link
+              href={`${baseHref}/graph`}
+              aria-label="Graph"
+              data-testid="open-session-graph"
+            >
               <Boxes aria-hidden className="size-3.5" />
-              Graph
+              {/*
+                Icon-only below `sm`, for the same 358px budget as the back
+                link: with the word, this row wraps to a third line and the
+                bar outgrows its 88px cap.
+              */}
+              <span className="hidden sm:inline">Graph</span>
             </Link>
           </Button>
         </div>
       </div>
-
-      {children.length > 0 ? (
-        <nav
-          className="flex flex-wrap items-center gap-1 px-1 pb-2 text-[11px]"
-          aria-label="Child sessions"
-          data-testid="conversation-header-children"
-        >
-          {children.map((node) => (
-            <Link
-              key={node.session.id}
-              href={sessionHref(node.session)}
-              className="rounded border px-1.5 py-0.5 text-muted-foreground hover:text-foreground"
-            >
-              {node.session.nick || node.rel || node.session.tool}
-            </Link>
-          ))}
-        </nav>
-      ) : null}
     </header>
   );
 }

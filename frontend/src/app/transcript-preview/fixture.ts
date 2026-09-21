@@ -29,6 +29,7 @@
 import type {
   TelemetryEvent,
   TelemetrySession,
+  TelemetrySessionTree,
   TelemetrySummaryBlock,
   TelemetrySummaryPayload,
 } from "@/lib/api/telemetry";
@@ -66,6 +67,38 @@ export const PREVIEW_PARALLEL_TOOL_USE_IDS = [
   "toolu_parallel_grep",
   "toolu_parallel_bash",
 ] as const;
+
+/**
+ * The two `input_summary` strings the tool-card lane parses, pinned here
+ * because they are a CROSS-LANE CONTRACT rather than decoration.
+ *
+ * They are wire strings, not display strings: the backend emits
+ * `"<key>=<value> <key>=<value>"` over the key set `_summarize_tool_input`
+ * knows, in that order. The card reads `offset`/`limit` off a Read and
+ * `lines_added`/`lines_removed` off an Edit to render a range and a diffstat,
+ * so re-ordering or re-spelling these keys silently blanks that chrome.
+ *
+ * Both are shapes `_summarize_tool_input` genuinely produces: the read window
+ * is a straight passthrough of Claude's `Read` arguments, and the churn is
+ * DERIVED there from `old_string`/`new_string` (`_edit_churn`) — a fixture
+ * that pinned a wire format the backend could not emit was how the edit
+ * diffstat came to be green in tests and absent in production.
+ */
+export const PREVIEW_READ_INPUT_SUMMARY =
+  "file_path=src/neura/server/webhooks_github.py offset=1 limit=120";
+export const PREVIEW_EDIT_INPUT_SUMMARY =
+  "file_path=src/neura/server/webhooks_github.py lines_added=12 lines_removed=3";
+
+/** Children on the preview's session tree — the count measured on the real parent. */
+export const PREVIEW_CHILD_COUNT = 110;
+/**
+ * The one child whose `started_at` lands just after the `subagent_spawn`
+ * event, so the nearest-after matcher that links a spawn to the session it
+ * spawned has exactly one candidate to resolve.
+ */
+export const PREVIEW_SPAWNED_CHILD_ID = "33333333-3333-4333-8333-000000000001";
+/** How long after the spawn event that child's session starts. */
+const PREVIEW_SPAWN_TO_CHILD_MS = 2000;
 
 const BASE_TIME_MS = Date.UTC(2026, 4, 30, 12, 0, 0);
 const CWD = "/home/dev/code/neura";
@@ -310,7 +343,7 @@ function buildEventSpecs(): EventSpec[] {
         type: "tool_use",
         id: "toolu_read_handler",
         name: "Read",
-        input_summary: "file_path=src/neura/server/webhooks_github.py",
+        input_summary: PREVIEW_READ_INPUT_SUMMARY,
       },
     ]),
   );
@@ -602,7 +635,7 @@ function buildEventSpecs(): EventSpec[] {
         type: "tool_use",
         id: "toolu_final_edit",
         name: "Edit",
-        input_summary: "file_path=src/neura/server/webhooks_github.py",
+        input_summary: PREVIEW_EDIT_INPUT_SUMMARY,
       },
     ]),
   );
@@ -689,6 +722,99 @@ export function buildPreviewSession(): PreviewSession {
   };
 
   return { session, events };
+}
+
+// ---------------------------------------------------------------------------
+// The session tree
+// ---------------------------------------------------------------------------
+
+/** Nicks for the children, cycled so 110 rows are not 110 copies of one word. */
+const CHILD_NICKS = [
+  "retry ceiling test",
+  "webhook fixtures",
+  "hmac guard audit",
+  "merge cleanup trace",
+  "transport retry sweep",
+  "backoff math check",
+  "timeout repro",
+  "coverage top-up",
+] as const;
+
+function previewChild(index: number, startedAt: string, endedAt: string): TelemetrySession {
+  return {
+    id: `33333333-3333-4333-8333-${String(index).padStart(12, "0")}`,
+    user_id: "22222222-2222-4222-8222-222222222222",
+    device_id: "preview-device",
+    hostname: "preview-host",
+    resume: null,
+    tool: "claude",
+    external_session_id: `preview-child-${String(index).padStart(3, "0")}`,
+    started_at: startedAt,
+    last_event_at: endedAt,
+    cwd: CWD,
+    repo_owner: "abhirupghosh",
+    repo_name: "neura",
+    branch: PREVIEW_BRANCH,
+    base_commit: "0000000000000000000000000000000000000000",
+    created_at: startedAt,
+    repo_full_name: PREVIEW_REPO_FULL_NAME,
+    repo_owner_canonical: "abhirupghosh",
+    repo_matched: true,
+    kind: "agent",
+    family_id: PREVIEW_SESSION_ID,
+    parent_external_id: "preview-external-session",
+    workflow_id: null,
+    nick: `${CHILD_NICKS[index % CHILD_NICKS.length]} ${index}`,
+    originator: "agent",
+    github_issue: null,
+    first_speaker: "parent_agent",
+    first_prompt_preview: "Write a pytest case asserting the handler raises after three attempts.",
+  };
+}
+
+/**
+ * The preview's session tree: {@link PREVIEW_CHILD_COUNT} children under the
+ * one root.
+ *
+ * 110 is not an arbitrary stress number — it is what the critic measured on
+ * the real parent session, and it is the case the header has to survive: a
+ * child list that renders one chip per child is a wall of chrome above the
+ * conversation, which is exactly the acceptance the preview exists to let
+ * someone LOOK at.
+ *
+ * Child #1 starts {@link PREVIEW_SPAWN_TO_CHILD_MS} after the session's
+ * `subagent_spawn` event so a nearest-after matcher linking spawn → session
+ * resolves it. Every other child starts well past the parent's
+ * `last_event_at`, so none of them can be mistaken for that one.
+ */
+export function buildPreviewTree(): TelemetrySessionTree {
+  const { session, events } = buildPreviewSession();
+  const spawn = events.find((event) => event.type === "subagent_spawn");
+  if (!spawn) throw new Error("preview fixture lost its subagent_spawn event");
+
+  const spawnedAt = new Date(
+    new Date(spawn.occurred_at).getTime() + PREVIEW_SPAWN_TO_CHILD_MS,
+  ).toISOString();
+  // An hour past the parent's last event: far enough that "nearest session
+  // started after the spawn" cannot land here even if the ordering changes.
+  const laterBase = new Date(
+    new Date(session.last_event_at ?? session.started_at ?? new Date(BASE_TIME_MS)).getTime() +
+      60 * 60 * 1000,
+  ).getTime();
+
+  const children = Array.from({ length: PREVIEW_CHILD_COUNT }, (_, offset) => {
+    const index = offset + 1;
+    const startedAt =
+      index === 1 ? spawnedAt : new Date(laterBase + offset * 60_000).toISOString();
+    const endedAt = new Date(new Date(startedAt).getTime() + 45_000).toISOString();
+    return { session: previewChild(index, startedAt, endedAt), rel: "child", via: "spawn" };
+  });
+
+  if (children[0].session.id !== PREVIEW_SPAWNED_CHILD_ID) {
+    throw new Error("PREVIEW_SPAWNED_CHILD_ID no longer names the first child");
+  }
+
+  return { session, ancestors: [], children };
 }
 
 /** Every block on an event, or `[]` when the payload carries none. */

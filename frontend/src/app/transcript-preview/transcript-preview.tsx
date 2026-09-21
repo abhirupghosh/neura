@@ -10,119 +10,166 @@
  * on one page at once. It backs Playwright capture the same way
  * `/source-pill-fixture` backs `e2e/source-pill.spec.ts`.
  *
- * Deliberately does NOT import a `ConversationView`: that component owns the
- * SWR hooks, and a preview that fetches is not a preview. It calls the real
- * `buildConversation` / `flattenConversation` and renders the real row
- * components, so what you see here is what the live reader does — the only
- * thing swapped out is where the events came from.
+ * It mounts the REAL `ConversationView`. The earlier round of this file
+ * deliberately did not — it hand-rolled a header and a static column on the
+ * grounds that "a component that owns SWR hooks cannot be previewed without
+ * fetching" — and that turned out to be false. Every telemetry hook the view
+ * uses is a plain `useSWR(<deterministic string key>, fetcher, …)` that sets
+ * only `revalidateOnFocus` / `dedupingInterval`, so an `SWRConfig` `fallback`
+ * plus `revalidateOnMount: false` seeds all four keys and nothing is ever
+ * requested. The cost of the hand-rolled version was that the preview could
+ * not show the shipped chrome: no `SessionHeader`, no virtualiser, no height
+ * chain, no plumbing toggle, no search — i.e. none of the things a reviewer
+ * actually needed to look at.
  *
  * URL controls, so Playwright captures states without clicking:
  *   ?theme=dark    — renders inside the `dark` class
- *   ?plumbing=1    — shows the plumbing rows the reader hides by default
+ *   ?plumbing=1    — clicks the view's own plumbing toggle once after mount
  *   ?expand=tools  — opens every tool card
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useSearchParams } from "next/navigation";
+import { SWRConfig } from "swr";
 
-import { cn } from "@/lib/utils";
-import {
-  TextBlockView,
-  ThinkingBlockView,
-} from "@/app/(dashboard)/transcripts/[id]/conversation/block-views";
-import {
-  InlineMarker,
-  RewindGroup,
-} from "@/app/(dashboard)/transcripts/[id]/conversation/markers";
-import { PromptCard } from "@/app/(dashboard)/transcripts/[id]/conversation/prompt-card";
-import {
-  SubagentCard,
-  ToolCard,
-} from "@/app/(dashboard)/transcripts/[id]/conversation/tool-card";
-import {
-  buildConversation,
-  flattenConversation,
-  type ConversationBlock,
-  type ConversationRow,
-} from "@/app/(dashboard)/transcripts/[id]/conversation/model";
+import { ConversationView } from "@/app/(dashboard)/transcripts/[id]/conversation/conversation-view";
+import type {
+  EventListResponse,
+  TelemetrySessionBranchMap,
+} from "@/lib/api/telemetry";
 
-import { buildPreviewSession } from "./fixture";
+import {
+  PREVIEW_FORK_ID,
+  PREVIEW_SESSION_ID,
+  buildPreviewSession,
+  buildPreviewTree,
+} from "./fixture";
 
 // ---------------------------------------------------------------------------
-// Rendering
+// The SWR seed
 // ---------------------------------------------------------------------------
+
+const SESSION_KEY = `/api/proxy/telemetry/sessions/${PREVIEW_SESSION_ID}`;
+const TREE_KEY = `${SESSION_KEY}/tree`;
+const BRANCHES_KEY = `${SESSION_KEY}/branches`;
+/*
+ * Byte-exact, and derived the same way `useTelemetryEvents` derives it:
+ * `afterSeq` is undefined and `toolClass` unset on first load, so its
+ * `URLSearchParams` emits `payload_mode` then `limit` and nothing else. A key
+ * that differs by one character is a cache miss, which SWR answers with a
+ * real fetch to a proxy this route has no session for.
+ */
+const EVENTS_KEY = `${SESSION_KEY}/events?payload_mode=summary&limit=200`;
 
 /**
- * The single reading column, shared by the sticky header and the rows so the
- * two line up on the same left edge.
+ * One classification identity, shared by the events page and the branch map.
  *
- * 44rem less the 1.5rem gutters is ~656px, which is where `max-w-[72ch]` puts
- * assistant prose at `text-sm`. Matching them deliberately: a tool card wider
- * than the paragraph above it reads as a different kind of object.
+ * `useSessionEvents` only lets the map re-stamp events when the two agree (or
+ * the map is newer) — `branchMapAuthoritative`. Seed them with different
+ * versions and the map is silently discarded, the rewind stops grouping, and
+ * the preview quietly shows a shape the real reader never renders.
  */
-const COLUMN = "mx-auto w-full max-w-[44rem] px-6";
+const PREVIEW_BRANCH_VERSION = "preview-1";
+const PREVIEW_BRANCH_CLASSIFIED_AT = 1780000000;
 
-/** True when this row and the one above it are both tool-ish cards. */
-function isToolRun(rows: ConversationRow[], index: number): boolean {
-  const isCard = (row: ConversationRow | undefined) =>
-    row?.kind === "block" && (row.block.kind === "tool" || row.block.kind === "subagent");
-  return isCard(rows[index]) && isCard(rows[index - 1]);
+function buildFallback(): Record<string, unknown> {
+  const { session, events } = buildPreviewSession();
+  const abandoned = events
+    .filter((event) => event.branch === "abandoned")
+    .map((event) => ({ seq: event.seq, fork_id: PREVIEW_FORK_ID }));
+
+  const branches: TelemetrySessionBranchMap = {
+    branching: "computed",
+    branch_version: PREVIEW_BRANCH_VERSION,
+    branch_classified_at: PREVIEW_BRANCH_CLASSIFIED_AT,
+    truncated: false,
+    abandoned,
+  };
+
+  const page: EventListResponse = {
+    events,
+    // The fixture is one page. `null` is what keeps "Load more" off the
+    // screen, which is also what the real reader shows for a session this
+    // size.
+    next_after_seq: null,
+    branching: "computed",
+    branch_version: PREVIEW_BRANCH_VERSION,
+    branch_classified_at: PREVIEW_BRANCH_CLASSIFIED_AT,
+  };
+
+  return {
+    [SESSION_KEY]: session,
+    [TREE_KEY]: buildPreviewTree(),
+    [BRANCHES_KEY]: branches,
+    [EVENTS_KEY]: page,
+  };
 }
 
-function BlockView({ block }: { block: ConversationBlock }) {
-  switch (block.kind) {
-    case "text":
-      return <TextBlockView block={block} />;
-    case "thinking":
-      return <ThinkingBlockView block={block} />;
-    case "tool":
-      return <ToolCard block={block} />;
-    case "subagent":
-      return <SubagentCard block={block} />;
-    case "rewind":
-      return <RewindBlock block={block} />;
-    case "marker":
-      return <InlineMarker block={block} />;
-  }
-}
+// ---------------------------------------------------------------------------
+// URL controls
+// ---------------------------------------------------------------------------
 
 /**
- * A rewound run. The builder hands back the abandoned EVENTS rather than
- * folded blocks, so the preview shows the run's shape (type and seq per
- * event) instead of pretending it rendered work that was undone.
+ * Run `apply` against this preview's subtree until it reports it found
+ * something to do, and keep running it as the subtree changes.
+ *
+ * Both controls need this for the same reason: the list is VIRTUALISED. At
+ * the first effect tick the scroll container has not been measured, so zero
+ * rows are mounted and a one-shot querySelectorAll matches nothing; and later,
+ * scrolling mounts cards that were never on screen when the URL was read. The
+ * observer covers both without polling. Every `apply` here is guarded on the
+ * DOM state it is about to change, so re-running it is a no-op rather than a
+ * toggle — which is what stops the observer's own mutations from looping.
  */
-function RewindBlock({ block }: { block: Extract<ConversationBlock, { kind: "rewind" }> }) {
-  const [expanded, setExpanded] = useState(false);
-  return (
-    <RewindGroup block={block} expanded={expanded} onToggle={() => setExpanded((v) => !v)}>
-      <ul className="space-y-0.5">
-        {block.events.map((event) => (
-          <li key={event.id} className="font-mono text-[10px] text-muted-foreground">
-            #{event.seq} {event.type}
-          </li>
-        ))}
-      </ul>
-    </RewindGroup>
-  );
+function useApplyToSubtree(
+  root: React.RefObject<HTMLElement | null>,
+  enabled: boolean,
+  apply: (root: HTMLElement) => void,
+) {
+  // `apply` is a module-level function at both call sites, so it belongs in
+  // the dep list rather than behind a ref — there is nothing to stabilise.
+  useEffect(() => {
+    const element = root.current;
+    if (!enabled || !element) return;
+    const run = () => apply(element);
+    run();
+    const observer = new MutationObserver(run);
+    observer.observe(element, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [root, enabled, apply]);
 }
 
 /**
  * `?expand=tools`. The tool card owns its own open state — `ToolCardShell`
  * takes no `defaultOpen` — so the only way to drive it from the URL without
- * editing a component this route does not own is to click the headers once
- * after mount. Scoped to this preview's subtree and guarded on
- * `aria-expanded`, so it is idempotent.
+ * editing a component this route does not own is to click the headers.
+ * Scoped to this preview's subtree and guarded on `aria-expanded`.
  */
-function useExpandAllTools(root: React.RefObject<HTMLDivElement | null>, enabled: boolean) {
-  useEffect(() => {
-    if (!enabled || !root.current) return;
-    root.current
-      .querySelectorAll<HTMLButtonElement>(
-        '[data-testid="conversation-tool-card"] > button[aria-expanded="false"],' +
-          '[data-testid="conversation-subagent-card"] > button[aria-expanded="false"]',
-      )
-      .forEach((button) => button.click());
-  }, [root, enabled]);
+function expandAllTools(root: HTMLElement): void {
+  root
+    .querySelectorAll<HTMLButtonElement>(
+      '[data-testid="conversation-tool-card"] > button[aria-expanded="false"],' +
+        '[data-testid="conversation-subagent-card"] > button[aria-expanded="false"]',
+    )
+    .forEach((button) => button.click());
+}
+
+/**
+ * `?plumbing=1`. Plumbing is `ConversationView`'s own state now, reachable
+ * only through its toggle, so the URL control is one click on that button.
+ *
+ * Guarded on the button's label rather than on a class: `variant` is rendered
+ * as a bag of utility classes that a restyle is free to change, while the
+ * label is the button's contract with the reader — "Hide plumbing" can only
+ * mean the rows are already shown.
+ */
+function showPlumbingOnce(root: HTMLElement): void {
+  const button = root.querySelector<HTMLButtonElement>(
+    '[data-testid="transcripts-show-plumbing"]',
+  );
+  if (!button) return;
+  if ((button.textContent ?? "").trim().startsWith("Hide")) return;
+  button.click();
 }
 
 /**
@@ -155,114 +202,65 @@ export function TranscriptPreview() {
   const dark = params.get("theme") === "dark";
   const showPlumbing = params.get("plumbing") === "1";
   const expandTools = params.get("expand") === "tools";
-  const root = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLElement>(null);
 
-  const { session, events } = useMemo(() => buildPreviewSession(), []);
-  const model = useMemo(
-    () => buildConversation(events, { tool: session.tool, groupRewinds: true }),
-    [events, session.tool],
-  );
-  const { rows } = useMemo(
-    () => flattenConversation(model, { showPlumbing }),
-    [model, showPlumbing],
-  );
+  const fallback = useMemo(() => buildFallback(), []);
 
-  useExpandAllTools(root, expandTools);
+  useApplyToSubtree(root, expandTools, expandAllTools);
+  useApplyToSubtree(root, showPlumbing, showPlumbingOnce);
   useDocumentDarkClass(dark);
 
   return (
-    <div className={cn(dark && "dark")}>
-      <main
-        ref={root}
-        className="min-h-screen bg-background pb-24 text-foreground"
-        data-testid="transcript-preview"
-        // The three URL controls, mirrored into the DOM. `?expand=tools` is
-        // applied by clicking headers after mount, so without this there is
-        // nothing in the markup distinguishing "expand requested" from
-        // "expand happened to open nothing" — and a capture cannot assert it.
-        data-theme={dark ? "dark" : "light"}
-        data-plumbing={showPlumbing ? "on" : "off"}
-        data-expand={expandTools ? "tools" : "none"}
-      >
-        {/*
-          Sticky, because the only thing telling a reader whose work this is
-          sits at the very top of a page that is thousands of pixels long.
-          Opaque rather than blurred: there is no depth to suggest here, and a
-          translucent bar over scrolling monospace shimmers.
-        */}
-        <header
-          className="sticky top-0 z-10 border-b bg-background"
-          data-testid="preview-session-header"
-        >
-          <div className={cn(COLUMN, "flex items-baseline gap-3 py-2.5")}>
-            <h1 className="shrink-0 text-sm font-semibold">{session.nick}</h1>
-            {/*
-              One row, not a wrapping one. Round 2 let this wrap, and the
-              counts landed right-aligned on a second line under the title —
-              an orphan that read as a separate element. The repo line is the
-              part that can afford to lose characters, so it is the only thing
-              that truncates.
-            */}
-            <p className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
-              {session.repo_full_name} · {session.branch} · {session.tool}
-            </p>
-            {/*
-              Counts, not prose. The round-1 sentence ("Synthetic fixture. No
-              network…") restated the route's own name and pushed the first
-              prompt toward the fold, which is the one thing this header must
-              not do.
-            */}
-            <p className="shrink-0 font-mono text-[11px] text-muted-foreground">
-              {model.counts.turns} turns · {model.counts.tools} tools ·{" "}
-              {model.counts.toolErrors} failed · {model.counts.rewound} rewound
-              {showPlumbing ? ` · ${model.counts.plumbing} plumbing` : ""}
-            </p>
-          </div>
-        </header>
+    <SWRConfig
+      value={{
+        fallback,
+        // Belt and braces around the fallback: the seed answers the first
+        // render, and these stop SWR asking the proxy for a second opinion it
+        // would answer with a redirect to /login.
+        revalidateOnMount: false,
+        revalidateIfStale: false,
+        revalidateOnReconnect: false,
+        revalidateOnFocus: false,
+        shouldRetryOnError: false,
+        refreshInterval: 0,
+        // A cache private to this subtree, so a preview never writes the
+        // fixture into the cache a real session would read.
+        provider: () => new Map(),
+      }}
+    >
+      {/*
+        The dashboard shell's own classes, copied verbatim from
+        `(dashboard)/layout.tsx` rather than approximated. This IS the height
+        chain the reader depends on — `ConversationView`'s root is `h-full
+        min-h-0`, and the virtualised column under it is `flex-1 overflow-auto`
+        — so a preview that wrapped it in anything else would be verifying a
+        layout that does not ship.
 
-        {/*
-          ONE column, at the prose measure.
-          Round 1 ran the rows at full container width while `TextBlockView`
-          and `PromptCard` clamp themselves to `max-w-[72ch]`. The result was
-          two measures on one page: paragraphs ending a third of the way
-          across, and every tool card and prompt tint stretching the whole
-          1216px behind them — a wall of chrome around a narrow ribbon of
-          text. Constraining the container instead makes prose, prompts and
-          tool cards share an edge, which is what makes the page read as a
-          conversation rather than a log with quotes in it.
-        */}
-        <div className={cn(COLUMN, "pt-4")}>
-          {rows.map((row, index) =>
-            row.kind === "prompt" ? (
-              // A prompt opens a turn: give the section the turn's testid so
-              // Playwright can address turns, not rows. The generous top
-              // padding is the turn boundary — a rule here would compete with
-              // the markers, which are already hairlines.
-              <section
-                key={row.rowId}
-                className="pt-10 first:pt-0"
-                data-testid={`preview-turn-${row.turnIndex}`}
-              >
-                <PromptCard turn={row.turn} />
-              </section>
-            ) : (
-              <div
-                key={row.rowId}
-                // A run of back-to-back tool calls is one action, so it gets
-                // one gap. Round 2 spaced every row equally and three
-                // consecutive cards read as three separate events stacked in
-                // a wall; tightening the run lets the eye take it as a single
-                // quiet block and skip it.
-                className={cn(isToolRun(rows, index) ? "mt-1" : "mt-3")}
-                data-testid={`preview-row-${index}`}
-                data-row-kind={row.block.kind}
-              >
-                <BlockView block={row.block} />
-              </div>
-            ),
-          )}
-        </div>
-      </main>
-    </div>
+        Note what it is NOT: height-definite below `md`. The outer div is
+        `min-h-dvh` and only `md:h-dvh`, so at narrow widths `main` has no
+        resolved height and `h-full` inside it falls back to auto — the column
+        stops owning the scroll and the page scrolls as a whole. That is the
+        shared layout's behaviour, not this route's; do not "fix" it here.
+
+        There is no `Sidebar` because the preview is outside `(dashboard)`.
+        The classes are what the chain is made of, not the sibling.
+      */}
+      <div className="flex min-h-dvh flex-col md:h-dvh md:flex-row md:overflow-hidden">
+        <main
+          ref={root}
+          className="flex min-w-0 flex-1 flex-col p-4 md:overflow-y-auto md:p-6"
+          data-testid="transcript-preview"
+          // The three URL controls, mirrored into the DOM. `?expand=tools` and
+          // `?plumbing=1` are applied by clicking after mount, so without this
+          // there is nothing in the markup distinguishing "requested" from
+          // "happened to do nothing" — and a capture cannot assert it.
+          data-theme={dark ? "dark" : "light"}
+          data-plumbing={showPlumbing ? "on" : "off"}
+          data-expand={expandTools ? "tools" : "none"}
+        >
+          <ConversationView sessionId={PREVIEW_SESSION_ID} />
+        </main>
+      </div>
+    </SWRConfig>
   );
 }

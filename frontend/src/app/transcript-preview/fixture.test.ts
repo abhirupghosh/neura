@@ -27,12 +27,17 @@ import { describe, expect, it } from "vitest";
 import type { TelemetrySummaryBlock } from "@/lib/api/telemetry";
 
 import {
+  PREVIEW_CHILD_COUNT,
+  PREVIEW_EDIT_INPUT_SUMMARY,
   PREVIEW_FORK_ID,
   PREVIEW_ORPHAN_TOOL_USE_ID,
   PREVIEW_PARALLEL_TOOL_USE_IDS,
+  PREVIEW_READ_INPUT_SUMMARY,
   PREVIEW_REWIND_EVENT_COUNT,
   PREVIEW_SESSION_ID,
+  PREVIEW_SPAWNED_CHILD_ID,
   buildPreviewSession,
+  buildPreviewTree,
   previewBlocks,
 } from "./fixture";
 
@@ -205,5 +210,70 @@ describe("markers", () => {
       ["token_usage", "turn_context", "session_meta"].includes(e.type),
     );
     expect(plumbing.length).toBeGreaterThanOrEqual(5);
+  });
+});
+
+describe("tool input_summary cross-lane contract", () => {
+  /*
+   * These two strings are read by the tool-card lane, which parses the wire
+   * `"<key>=<value>"` form to render a line range and a diffstat. Asserted as
+   * whole strings AND as ordered key fragments: the first catches a rewrite,
+   * the second says which key moved when it breaks.
+   */
+  it("gives the first Read call an offset and a limit, after file_path", () => {
+    const read = toolUseBlocks().find((b) => b.name === "Read");
+    expect(read?.input_summary).toBe(PREVIEW_READ_INPUT_SUMMARY);
+    expect(read?.input_summary).toContain("offset=1 limit=120");
+    expect(read!.input_summary!.indexOf("file_path=")).toBeLessThan(
+      read!.input_summary!.indexOf("offset="),
+    );
+  });
+
+  it("gives the surviving Edit call a diffstat, after file_path", () => {
+    const edit = toolUseBlocks().find((b) => b.id === "toolu_final_edit");
+    expect(edit?.input_summary).toBe(PREVIEW_EDIT_INPUT_SUMMARY);
+    expect(edit?.input_summary).toContain("lines_added=12 lines_removed=3");
+    expect(edit!.input_summary!.indexOf("file_path=")).toBeLessThan(
+      edit!.input_summary!.indexOf("lines_added="),
+    );
+  });
+});
+
+describe("buildPreviewTree", () => {
+  const tree = buildPreviewTree();
+
+  it("is deterministic and hangs the fixture's own session at the root", () => {
+    expect(buildPreviewTree()).toEqual(tree);
+    expect(tree.session.id).toBe(PREVIEW_SESSION_ID);
+    expect(tree.ancestors).toEqual([]);
+  });
+
+  it("carries the measured child count, all distinct agents of this parent", () => {
+    expect(tree.children).toHaveLength(PREVIEW_CHILD_COUNT);
+    expect(new Set(tree.children.map((c) => c.session.id)).size).toBe(PREVIEW_CHILD_COUNT);
+    expect(tree.children.every((c) => c.session.kind === "agent")).toBe(true);
+    expect(
+      tree.children.every((c) => c.session.parent_external_id === "preview-external-session"),
+    ).toBe(true);
+    expect(tree.children.every((c) => (c.session.nick ?? "").length > 0)).toBe(true);
+  });
+
+  it("starts exactly one child just after the spawn, and the rest long after", () => {
+    const spawn = events.find((e) => e.type === "subagent_spawn");
+    expect(spawn).toBeDefined();
+    const spawnedAt = new Date(spawn!.occurred_at).getTime();
+
+    const first = tree.children[0].session;
+    expect(first.id).toBe(PREVIEW_SPAWNED_CHILD_ID);
+    expect(new Date(first.started_at!).getTime()).toBeGreaterThan(spawnedAt);
+
+    // Nothing else may compete for "nearest session started after the spawn":
+    // every other child begins past the parent's last event.
+    const lastEventAt = new Date(session.last_event_at!).getTime();
+    const others = tree.children.slice(1);
+    expect(
+      others.every((c) => new Date(c.session.started_at!).getTime() > lastEventAt),
+    ).toBe(true);
+    expect(new Date(first.started_at!).getTime()).toBeLessThan(lastEventAt);
   });
 });
