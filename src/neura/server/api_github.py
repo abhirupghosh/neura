@@ -396,7 +396,16 @@ def _encode_comment_cursor(created_at_remote: Any, comment_id: str) -> str:
     return base64.urlsafe_b64encode(payload.encode()).decode().rstrip("=")
 
 
-def _decode_comment_cursor(raw: str) -> tuple[str | None, str] | None:
+def _decode_comment_cursor(raw: str) -> tuple[datetime | None, str] | None:
+    """Inverse of :func:`_encode_comment_cursor`.
+
+    The timestamp half comes back as an aware ``datetime``, not the ISO
+    string it travels as: both comment repositories bind it against the
+    ``timestamptz`` column ``created_at_remote``, and asyncpg rejects a
+    ``str`` there with ``DataError`` — i.e. a 500 on "load more" rather
+    than a second page. An unparseable timestamp degrades to ``None``
+    (start over at page one), the same way a corrupt cursor does.
+    """
     try:
         padded = raw + "=" * (-len(raw) % 4)
         decoded = base64.urlsafe_b64decode(padded.encode()).decode()
@@ -405,9 +414,15 @@ def _decode_comment_cursor(raw: str) -> tuple[str | None, str] | None:
         if not isinstance(comment_id, str):
             return None
         created_at = data.get("c")
-        if created_at is not None and not isinstance(created_at, str):
+        if created_at is None:
+            return (None, comment_id)
+        if not isinstance(created_at, str):
             return None
-        return (created_at, comment_id)
+        try:
+            parsed = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return (parsed, comment_id)
     except Exception:  # noqa: BLE001 — opaque cursor: bad input → start over
         return None
 

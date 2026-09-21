@@ -3467,11 +3467,22 @@ async def get_telemetry_health(request: Request) -> TelemetryHealthResponse:
        failing for every batch (taxonomy load, FK violation, etc.).
 
     2. *Are the continuous aggregates refreshing?* Each ``caggs.<name>.lag_minutes``
-       is ``now() - max(bucket)``. Timescale's default refresh policy
-       lags the latest bucket by one ``schedule_interval`` (30m in our
-       config), so a healthy value is ~30-60 min for hourly CAGGs. A
-       value monotonically growing past 90 minutes is the signal that
-       a refresh policy has stalled.
+       is ``now() - max(bucket)``. Every ``agg_*_hourly`` CAGG carries
+       **two** refresh policies (attached in telemetry migration 005,
+       re-attached by 013/015 after the ``agg_failures_hourly``
+       recreates): a *live* one — ``start_offset`` 7 days,
+       ``end_offset`` 1 hour, ``schedule_interval`` 1 minute — and a
+       *historical* one — ``start_offset`` NULL, ``end_offset`` 7 days,
+       ``schedule_interval`` 1 day.
+
+       The floor on ``lag_minutes`` therefore comes from the live
+       policy's ``end_offset``, not from its cadence: the live job runs
+       every minute but refuses to materialise the last hour, so the
+       newest complete bucket is always ~60-120 min old even when
+       everything is healthy. A value monotonically growing past ~180
+       minutes is the signal that the live policy has stalled; a
+       ``lag_minutes`` in the *days* on a CAGG with no recent events is
+       expected (no rows, no buckets) and is not by itself an alert.
 
     3. *Are the vendors drifting?* ``unknown_event_rate_24h`` is the
        share of the trailing 24h of raw events whose ``type`` the

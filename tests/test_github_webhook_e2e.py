@@ -40,6 +40,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -202,11 +203,17 @@ class FakeCommentRepo:
         pr_id: str,
         **fields: Any,
     ) -> dict[str, Any]:
-        # Natural key in the real schema is (github_comment_id, kind).
+        # Natural key in the real schema is
+        # (pr_id, github_comment_id, kind) since migration 073 — one copy
+        # per cached PR row, because one repo fans out to one github_prs
+        # row per linked project.
         for row in self.rows:
-            if row["github_comment_id"] == github_comment_id and row["kind"] == kind:
+            if (
+                row["pr_id"] == pr_id
+                and row["github_comment_id"] == github_comment_id
+                and row["kind"] == kind
+            ):
                 row.update(fields)
-                row["pr_id"] = pr_id
                 return dict(row)
         new_row = {
             "id": str(uuid.uuid4()),
@@ -540,6 +547,100 @@ class TestGitHubWebhookE2E:
         assert len(body["review_comments"]) == 1
         assert body["review_comments"][0]["path"] == "src/widget.py"
 
+    def test_ai_reviewer_inline_comment_carries_mining_columns(
+        self, client: TestClient, app: FastAPI
+    ) -> None:
+        """Project 031: a greptile-apps[bot] inline comment lands classified.
+
+        The webhook processor does no field plumbing of its own — it
+        delegates to ``_map_review_comment_fields`` — so this asserts the
+        corpus columns survive the full HTTP -> processor -> repo path.
+        """
+        _post(
+            client,
+            {
+                "action": "opened",
+                "repository": _repo_block(),
+                "pull_request": _pr_payload(101),
+            },
+            "pull_request",
+        )
+
+        payload = {
+            "action": "created",
+            "repository": _repo_block(),
+            "pull_request": _pr_payload(101),
+            "comment": {
+                "id": 8888,
+                "user": {
+                    "login": "greptile-apps[bot]",
+                    "avatar_url": "https://a/greptile.png",
+                    "type": "Bot",
+                },
+                "body": "This swallows the exception silently.",
+                "path": "src/neura/github/sync.py",
+                "diff_hunk": "@@ -300,6 +300,6 @@",
+                "line": 312,
+                "original_line": 310,
+                "side": "RIGHT",
+                "commit_id": "c0ffee1",
+                "original_commit_id": "c0ffee0",
+                "pull_request_review_id": 424242,
+                "in_reply_to_id": 7777,
+                "reactions": {"url": "https://x", "total_count": 1, "+1": 1},
+                "html_url": "https://github.com/acme/widgets/pull/101#rc8888",
+                "created_at": "2026-01-04T00:00:00Z",
+                "updated_at": "2026-01-04T00:00:00Z",
+            },
+        }
+        resp = _post(client, payload, "pull_request_review_comment")
+        assert resp.status_code == 200
+
+        comment_repo: FakeCommentRepo = app.state.ctx.github_pr_comment_repo
+        row = next(r for r in comment_repo.rows if r["github_comment_id"] == 8888)
+        assert row["reviewer_kind"] == "ai_reviewer"
+        assert row["is_bot"] is True
+        assert row["author_type"] == "Bot"
+        assert row["line"] == 312
+        assert row["original_line"] == 310
+        assert row["side"] == "RIGHT"
+        assert row["commit_id"] == "c0ffee1"
+        assert row["pull_request_review_id"] == 424242
+        assert row["in_reply_to_id"] == 7777
+        assert row["reactions_json"] == {"total_count": 1, "+1": 1}
+        # timestamptz columns must be datetimes, not GitHub's ISO strings.
+        assert isinstance(row["created_at_remote"], datetime)
+
+        # The HTTP payload is unchanged: no mining column leaks out.
+        body = client.get("/api/projects/p-acme/prs/101/comments").json()
+        surfaced = body["review_comments"][0]
+        assert "reviewer_kind" not in surfaced
+        assert "line" not in surfaced
+
+    def test_human_issue_comment_fixture_classifies_as_human(
+        self, client: TestClient, app: FastAPI
+    ) -> None:
+        """The canonical ``github_pr_comment.json`` fixture is human feedback."""
+        fixture = json.loads(
+            (Path(__file__).parent / "fixtures" / "github_pr_comment.json").read_text()
+        )
+        # Re-point the fixture at the repo this app's project is wired to.
+        fixture["repository"] = _repo_block()
+
+        resp = _post(client, fixture, "issue_comment")
+        assert resp.status_code == 200
+
+        comment_repo: FakeCommentRepo = app.state.ctx.github_pr_comment_repo
+        row = next(r for r in comment_repo.rows if r["github_comment_id"] == 12345678)
+        assert row["reviewer_kind"] == "human"
+        assert row["is_bot"] is False
+        # The fixture omits `type` entirely — the login alone must carry it.
+        assert row["author_type"] is None
+        assert isinstance(row["created_at_remote"], datetime)
+        # No `updated_at` in the fixture -> nothing to call an edit.
+        assert row["updated_at_remote"] is None
+        assert row["edited_at"] is None
+
     def test_review_submitted_persists_and_lowercases_state(
         self, client: TestClient, app: FastAPI
     ) -> None:
@@ -750,3 +851,144 @@ class TestGitHubWebhookE2E:
         assert len(comments["review_comments"]) == 1
         assert len(comments["reviews"]) == 1
         assert comments["reviews"][0]["state"] == "commented"
+
+
+class TestMultiProjectFanOut:
+    """One repo linked to two projects must not steal comments from itself.
+
+    ``github_prs`` is keyed ``(project_id, repo_full_name, pr_number)``
+    precisely so one repo can fan out to several projects, and every
+    comment handler loops over those PR rows. While
+    ``github_pr_comments`` was keyed globally on
+    ``(github_comment_id, kind)`` the upsert's ``ON CONFLICT`` moved the
+    one comment row to the last ``pr_id`` in the loop — *after* the
+    earlier projects had already recounted. Project A was left rendering
+    a non-zero comment badge over an empty thread, and it compounded with
+    every new comment.
+
+    The bug is as old as migration 040, but it was unreachable: every
+    comment upsert died on a ``DataError`` binding an ISO string into a
+    ``timestamptz``, so the table was structurally empty. Fixing that
+    binding is what made this live.
+    """
+
+    @pytest.fixture
+    def app(self) -> FastAPI:
+        from neura.server.api_auth import api_auth_dependency
+        from neura.server.api_github import github_project_router, github_router
+        from neura.server.app import router as webhook_router
+        from neura.server.middleware import HMACMiddleware
+
+        pr_repo = FakePRRepo()
+        comment_repo = FakeCommentRepo()
+        pr_repo.comment_repo = comment_repo
+        int_repo = FakeIntegrationRepo({"acme/widgets": ["p-one", "p-two"]})
+
+        application = FastAPI()
+        application.include_router(webhook_router)
+        application.include_router(github_project_router)
+        application.include_router(github_router)
+        application.add_middleware(HMACMiddleware, secret=WEBHOOK_SECRET)
+        application.dependency_overrides[api_auth_dependency] = lambda: "test-token"
+        application.state.ctx = FakeCtx(
+            github_pr_repo=pr_repo,
+            github_pr_comment_repo=comment_repo,
+            project_integration_repo=int_repo,
+        )
+        return application
+
+    @pytest.fixture
+    def client(self, app: FastAPI) -> TestClient:
+        return TestClient(app)
+
+    def test_both_projects_see_the_review_comment(self, client: TestClient, app: FastAPI) -> None:
+        _post(
+            client,
+            {
+                "action": "opened",
+                "repository": _repo_block(),
+                "pull_request": _pr_payload(101),
+            },
+            "pull_request",
+        )
+        _post(
+            client,
+            {
+                "action": "created",
+                "repository": _repo_block(),
+                "pull_request": _pr_payload(101),
+                "comment": {
+                    "id": 7777,
+                    "user": {"login": "carol", "avatar_url": ""},
+                    "body": "nit: rename this",
+                    "path": "src/widget.py",
+                    "html_url": "https://github.com/acme/widgets/pull/101#rc7777",
+                    "created_at": "2026-01-04T00:00:00Z",
+                    "updated_at": "2026-01-04T00:00:00Z",
+                },
+            },
+            "pull_request_review_comment",
+        )
+
+        pr_repo: FakePRRepo = app.state.ctx.github_pr_repo
+        assert len(pr_repo.rows) == 2, "one github_prs row per linked project"
+
+        for project_id in ("p-one", "p-two"):
+            listed = client.get(f"/api/projects/{project_id}/prs").json()
+            summary = listed["prs"][0]
+            comments = client.get(f"/api/projects/{project_id}/prs/101/comments").json()
+            # The count the badge renders and the list the thread renders
+            # have to agree — for *both* projects, not just the last one
+            # the webhook handler happened to write.
+            assert summary["review_comment_count"] == 1, project_id
+            assert len(comments["review_comments"]) == 1, project_id
+            assert comments["review_comments"][0]["github_comment_id"] == 7777
+
+    def test_issue_comment_deletion_clears_both_projects(
+        self, client: TestClient, app: FastAPI
+    ) -> None:
+        """A comment deleted on GitHub is gone for every linked project."""
+        issue_block = {
+            "number": 101,
+            "title": "PR 101",
+            "pull_request": {"url": "https://api.github.com/repos/acme/widgets/pulls/101"},
+            "user": {"login": "alice", "avatar_url": ""},
+            "state": "open",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-02T00:00:00Z",
+        }
+        comment = {
+            "id": 8888,
+            "user": {"login": "bob", "avatar_url": ""},
+            "body": "LGTM",
+            "html_url": "https://github.com/acme/widgets/pull/101#ic8888",
+            "created_at": "2026-01-03T00:00:00Z",
+            "updated_at": "2026-01-03T00:00:00Z",
+        }
+        _post(
+            client,
+            {
+                "action": "created",
+                "repository": _repo_block(),
+                "issue": issue_block,
+                "comment": comment,
+            },
+            "issue_comment",
+        )
+        comment_repo: FakeCommentRepo = app.state.ctx.github_pr_comment_repo
+        assert len(comment_repo.rows) == 2, "one copy per linked project's PR row"
+
+        _post(
+            client,
+            {
+                "action": "deleted",
+                "repository": _repo_block(),
+                "issue": issue_block,
+                "comment": comment,
+            },
+            "issue_comment",
+        )
+        assert comment_repo.rows == []
+        for project_id in ("p-one", "p-two"):
+            comments = client.get(f"/api/projects/{project_id}/prs/101/comments").json()
+            assert comments["issue_comments"] == [], project_id

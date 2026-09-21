@@ -25,7 +25,7 @@
  * | tools    | `{ user_id?, repo_name?, tool_name_canonical }`| `{ tool_calls, tool_errors }`                                        |
  * | skills   | `{ user_id?, repo_name?, skill_name, skill_source }`| `{ invocations }`                                                |
  * | tokens   | `{ user_id?, repo_name?, gen_ai_request_model }`| `{ input_tokens, output_tokens, cache_read_tokens, cache_create_tokens }` |
- * | failures | `{ user_id?, repo_name? }`                     | `{ hook_blocks, tool_denials, interruptions, tool_errors }`          |
+ * | failures | `{ user_id?, repo_name? }`                     | `{ hook_blocks, hook_non_blocking_errors, tool_denials, interruptions, tool_errors }` |
  *
  * Cache strategy: SWR keys are the proxy URL with query string. We use
  * a 60s refresh for the latest day and disable focus revalidation —
@@ -180,6 +180,8 @@ export type FailuresDimensions = {
 } & Record<string, unknown>;
 export type FailuresMetrics = {
   hook_blocks: number;
+  /** Split out of `hook_blocks` by telemetry migration 015 — disjoint from it. */
+  hook_non_blocking_errors: number;
   tool_denials: number;
   interruptions: number;
   tool_errors: number;

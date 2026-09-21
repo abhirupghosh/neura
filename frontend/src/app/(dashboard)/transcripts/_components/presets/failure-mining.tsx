@@ -5,13 +5,13 @@
  *
  * "Where are agents getting stuck, denied, or looping?"
  *
- * Hour-bucketed bar chart of failure metrics (hook_blocks, tool_denials,
- * interruptions, tool_errors), a top error patterns table, and a
- * day-of-week-by-hour heatmap. The Sankey transitions heat-map is a
- * Phase 6 stretch, deferred per Phase 5.5 sign-off.
+ * Hour-bucketed bar chart of failure metrics (hook_blocks,
+ * hook_non_blocking_errors, tool_denials, interruptions, tool_errors), a
+ * top error patterns table, and a day-of-week-by-hour heatmap. The Sankey
+ * transitions heat-map is a Phase 6 stretch, deferred per Phase 5.5 sign-off.
  */
 
-import { AlertOctagon, Slash, ShieldOff, Zap } from "lucide-react";
+import { AlertOctagon, AlertTriangle, Slash, ShieldOff, Zap } from "lucide-react";
 import { useMemo } from "react";
 
 import {
@@ -41,6 +41,7 @@ const FAILURE_METRIC_LABELS: Record<keyof FailuresMetrics, string> = {
   tool_errors: "Tool errors",
   tool_denials: "Tool denials",
   hook_blocks: "Hook blocks",
+  hook_non_blocking_errors: "Hook warnings (non-blocking)",
   interruptions: "Interruptions",
 };
 
@@ -48,6 +49,7 @@ const FAILURE_ICONS = {
   tool_errors: AlertOctagon,
   tool_denials: ShieldOff,
   hook_blocks: Slash,
+  hook_non_blocking_errors: AlertTriangle,
   interruptions: Zap,
 } as const;
 
@@ -93,7 +95,13 @@ export function FailureMiningPreset({ state }: PresetProps) {
     () =>
       pivotAggToChart(
         failuresData ?? undefined,
-        ["tool_errors", "tool_denials", "hook_blocks", "interruptions"],
+        [
+          "tool_errors",
+          "tool_denials",
+          "hook_blocks",
+          "hook_non_blocking_errors",
+          "interruptions",
+        ],
         () => "All",
         (_d, metric) =>
           FAILURE_METRIC_LABELS[metric as keyof FailuresMetrics] ?? metric ?? "",
@@ -107,6 +115,7 @@ export function FailureMiningPreset({ state }: PresetProps) {
       tool_errors: 0,
       tool_denials: 0,
       hook_blocks: 0,
+      hook_non_blocking_errors: 0,
       interruptions: 0,
     };
     for (const row of failuresData?.rows ?? []) {
@@ -239,6 +248,7 @@ export function FailureMiningPreset({ state }: PresetProps) {
             "tool_errors",
             "tool_denials",
             "hook_blocks",
+            "hook_non_blocking_errors",
             "interruptions",
           ]}
         />

@@ -278,62 +278,139 @@ _TOOL_CLASS_NAMES: dict[str, tuple[str, ...]] = {
     "network": ("webfetch", "websearch", "web", "weather", "finance", "sports"),
 }
 
+# Event types that carry their class in ``type`` rather than in a tool
+# name, and the class each one claims. These win over *every* name rule —
+# the same precedence the frontend's ``classifyEventToolClassKey`` applies
+# — so an ``mcp_call`` whose payload happens to carry the tool name
+# ``read`` is an MCP call on both sides rather than an MCP call in the chip
+# count and a file read in the filtered list.
+_TYPE_CLASSES: dict[str, str] = {
+    "subagent_spawn": "subagent",
+    "plan_update": "plan",
+    "mcp_call": "mcp",
+}
+
+# "This event is not classified by its ``type``" — the guard every name
+# predicate carries so the classes genuinely partition the event stream.
+# Spelled ``NOT (type = … OR …)`` rather than ``type NOT IN (…)`` to keep
+# the grammar down to the three operators the parity test's clause
+# evaluator understands (``tests/test_telemetry_helpers.py``).
+_NOT_TYPE_CLASSIFIED = "NOT (" + " OR ".join(f"type = '{t}'" for t in _TYPE_CLASSES) + ")"
+
+# Patterns the ``mcp`` / ``browser`` classes claim. They outrank the bare
+# ``%agent%`` substring rule, so ``mcp__exa__agent_run`` is an MCP call and
+# not a subagent spawn. Precedence is pinned by
+# ``tests/fixtures/tool_class_taxonomy.json``, which the frontend
+# classifier asserts against too.
+#
+# ``\_`` is a **literal** underscore. A bare ``_`` is LIKE's
+# single-character wildcard, so the old ``'%mcp_%'`` also matched
+# ``neura-mcp-ping`` / ``mcp-registry`` — names the frontend's literal
+# ``includes("mcp_")`` calls ``other``. Same story for ``'browser_%'`` vs
+# ``browserXagent_step``. These patterns are bound as parameters, never
+# inlined, so ``standard_conforming_strings`` cannot change how the
+# backslash is read; LIKE's default escape character is a backslash.
+_MCP_PATTERNS: tuple[str, ...] = (r"mcp\_\_%", r"%mcp\_%")
+_BROWSER_PATTERNS: tuple[str, ...] = (r"browser\_%", "%playwright%")
+# ``browser`` has to negate the mcp half too:
+# ``mcp__playwright__browser_click`` matches both families, and the
+# frontend checks mcp first, so without the guard the same event is
+# counted under "mcp" client-side but returned by *both* server-side
+# filters.
+_MCP_BROWSER_PATTERNS: tuple[str, ...] = (*_MCP_PATTERNS, *_BROWSER_PATTERNS)
+_AGENT_PATTERN = "%agent%"
+
 
 def _tool_class_clause(tool_class: str) -> tuple[str, list[Any]]:
-    """Return a SQL predicate for the transcript UI's coarse tool classes."""
+    """Return a SQL predicate for the transcript UI's coarse tool classes.
+
+    The predicate mirrors the frontend classifier exactly (see the module
+    docstring of ``frontend/src/app/(dashboard)/transcripts/[id]/tool-class.ts``):
+    event type first, then exact names, then mcp, then browser, then the
+    bare ``agent`` substring, then ``other``. Both sides are pinned to
+    ``tests/fixtures/tool_class_taxonomy.json``.
+    """
 
     def name_clause(names: tuple[str, ...]) -> tuple[str, list[Any]]:
         placeholders = ", ".join(["%s"] * len(names))
         return f"{_TOOL_NAME_SQL} IN ({placeholders})", list(names)
 
-    def known_clauses() -> tuple[list[str], list[Any]]:
+    def any_like(patterns: tuple[str, ...]) -> tuple[str, list[Any]]:
+        sql = " OR ".join(f"{_TOOL_NAME_SQL} LIKE %s" for _ in patterns)
+        return f"({sql})", list(patterns)
+
+    def not_like(patterns: tuple[str, ...]) -> tuple[str, list[Any]]:
+        sql = " AND ".join(f"{_TOOL_NAME_SQL} NOT LIKE %s" for _ in patterns)
+        return f"({sql})", list(patterns)
+
+    def mcp_clause() -> tuple[str, list[Any]]:
+        sql, args = any_like(_MCP_PATTERNS)
+        return sql, args
+
+    def browser_clause() -> tuple[str, list[Any]]:
+        """Browser names, minus the ones ``mcp`` claims first."""
+        hit_sql, hit_args = any_like(_BROWSER_PATTERNS)
+        guard_sql, guard_args = not_like(_MCP_PATTERNS)
+        return f"({hit_sql} AND {guard_sql})", [*hit_args, *guard_args]
+
+    def agent_clause() -> tuple[str, list[Any]]:
+        """``%agent%`` names, minus the ones mcp/browser claim first."""
+        guard_sql, guard_args = not_like(_MCP_BROWSER_PATTERNS)
+        return (
+            f"({_TOOL_NAME_SQL} LIKE %s AND {guard_sql})",
+            [_AGENT_PATTERN, *guard_args],
+        )
+
+    def every_name_clause() -> tuple[str, list[Any]]:
+        """Every name rule OR'd together — what ``other`` has to negate.
+
+        The mcp/browser/agent de-overlapping guards are irrelevant inside a
+        union, so the raw pattern families are enough here.
+        """
         clauses: list[str] = []
         args: list[Any] = []
         for names in _TOOL_CLASS_NAMES.values():
             clause, clause_args = name_clause(names)
             clauses.append(clause)
             args.extend(clause_args)
-        clauses.extend(
-            [
-                "type = 'subagent_spawn'",
-                "type = 'plan_update'",
-                "type = 'mcp_call'",
-                f"{_TOOL_NAME_SQL} LIKE 'mcp__%'",
-                f"{_TOOL_NAME_SQL} LIKE '%mcp_%'",
-                f"{_TOOL_NAME_SQL} LIKE 'browser_%'",
-                f"{_TOOL_NAME_SQL} LIKE '%playwright%'",
-            ]
-        )
-        return clauses, args
+        for patterns in (_MCP_PATTERNS, _BROWSER_PATTERNS):
+            clause, clause_args = any_like(patterns)
+            clauses.append(clause)
+            args.extend(clause_args)
+        clauses.append(f"{_TOOL_NAME_SQL} LIKE %s")
+        args.append(_AGENT_PATTERN)
+        return "(" + " OR ".join(clauses) + ")", args
+
+    def by_name(sql: str, args: list[Any]) -> tuple[str, list[Any]]:
+        """Guard a name predicate so a type-classified event never matches."""
+        return f"({_NOT_TYPE_CLASSIFIED} AND {sql})", args
+
+    def owned_types(target: str) -> list[str]:
+        return [t for t, cls in _TYPE_CLASSES.items() if cls == target]
+
+    def with_types(target: str, sql: str, args: list[Any]) -> tuple[str, list[Any]]:
+        branches = [f"type = '{t}'" for t in owned_types(target)]
+        guarded_sql, guarded_args = by_name(sql, args)
+        branches.append(guarded_sql)
+        return "(" + " OR ".join(branches) + ")", guarded_args
 
     if tool_class == "other":
-        clauses, args = known_clauses()
-        return "NOT (" + " OR ".join(clauses) + ")", args
+        every_sql, every_args = every_name_clause()
+        return f"({_NOT_TYPE_CLASSIFIED} AND NOT {every_sql})", every_args
 
     if tool_class in _TOOL_CLASS_NAMES:
         clause, args = name_clause(_TOOL_CLASS_NAMES[tool_class])
         if tool_class == "subagent":
-            return f"({clause} OR type = 'subagent_spawn' OR {_TOOL_NAME_SQL} LIKE %s)", [
-                *args,
-                "%agent%",
-            ]
-        if tool_class == "plan":
-            return f"({clause} OR type = 'plan_update')", args
-        return clause, args
+            agent_sql, agent_args = agent_clause()
+            return with_types(tool_class, f"({clause} OR {agent_sql})", [*args, *agent_args])
+        return with_types(tool_class, clause, args)
 
     if tool_class == "mcp":
-        return (
-            "type = 'mcp_call' "
-            f"OR {_TOOL_NAME_SQL} LIKE %s "
-            f"OR {_TOOL_NAME_SQL} LIKE %s "
-            f"OR {_TOOL_NAME_SQL} = %s",
-            ["mcp__%", "%mcp_%", "mcp_call"],
-        )
+        sql, args = mcp_clause()
+        return with_types(tool_class, sql, args)
     if tool_class == "browser":
-        return f"{_TOOL_NAME_SQL} LIKE %s OR {_TOOL_NAME_SQL} LIKE %s", [
-            "browser_%",
-            "%playwright%",
-        ]
+        sql, args = browser_clause()
+        return with_types(tool_class, sql, args)
     raise ValueError(f"Unsupported tool_class: {tool_class!r}")
 
 

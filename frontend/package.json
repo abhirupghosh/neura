@@ -6,6 +6,7 @@
     "sync-design-tokens": "tsx scripts/sync-design-tokens.ts",
     "test:scripts": "node --test scripts/__tests__/**/*.test.mjs",
     "test": "vitest run",
+    "test:ci": "vitest run",
     "test:watch": "vitest",
     "dev": "next dev",
     "build": "next build",

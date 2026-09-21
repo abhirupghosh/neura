@@ -816,6 +816,18 @@ class GitHubClient:
         once on the first page only (PRs almost never need a second page of
         conversation comments and the GraphQL field doesn't share the same
         cursor as ``reviewThreads``).
+
+        The nested ``comments(first: 50)`` connection is **not** paginated,
+        so it carries its own ``pageInfo.hasNextPage`` on each thread node —
+        callers that persist per-comment state (``_sync_review_threads``)
+        read it to tell "this thread has no more replies" apart from "we
+        stopped asking at 50".
+
+        **Cost.** GitHub scores a GraphQL call on the nodes *requested*, not
+        returned: ``ceil((first + first×50 + 100) / 100)`` ≈ **52 points**
+        at the defaults, out of 5,000 points/hour. That is the binding
+        budget for any per-PR loop over this method — roughly 95 PRs/hour —
+        not the separate 5,000 REST requests/hour.
         """
         query = """
         query($owner: String!, $name: String!, $number: Int!, $first: Int!, $after: String) {
@@ -841,6 +853,7 @@ class GitHubClient:
                   diffSide
                   resolvedBy { login }
                   comments(first: 50) {
+                    pageInfo { hasNextPage }
                     nodes {
                       databaseId
                       isMinimized

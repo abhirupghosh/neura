@@ -9,7 +9,9 @@ need a DB belongs here.
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -271,6 +273,280 @@ class TestToolClassSql:
         edit_sql, edit_args = _tool_class_clause("file_edit")
         assert "payload#>>'{tool_calls,0,name}'" in edit_sql
         assert "str_replace" in edit_args
+
+
+# ---------------------------------------------------------------------------
+# Tool-class taxonomy parity
+# ---------------------------------------------------------------------------
+#
+# ``tests/fixtures/tool_class_taxonomy.json`` is the single source of truth
+# for the tool-name -> tool_class mapping. The frontend classifier
+# (``frontend/src/app/(dashboard)/transcripts/[id]/tool-class.ts``) asserts
+# against the same file, so editing it without updating a classifier turns
+# one of the two suites red.
+
+TAXONOMY_PATH = Path(__file__).parent / "fixtures" / "tool_class_taxonomy.json"
+
+
+def _load_taxonomy() -> dict:
+    return json.loads(TAXONOMY_PATH.read_text(encoding="utf-8"))
+
+
+def _like_matches(value: str, pattern: str) -> bool:
+    r"""Evaluate a SQL ``LIKE`` pattern in Python.
+
+    Models all three of LIKE's constructs: ``%`` (any run), ``_`` (any one
+    character) and the default backslash escape, which makes the next
+    character literal. The escape is what stops ``'%mcp\_%'`` from
+    matching ``neura-mcp-ping`` — the divergence from the frontend's
+    literal ``includes("mcp_")`` that this helper exists to catch.
+    """
+    parts: list[str] = []
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\" and index + 1 < len(pattern):
+            parts.append(re.escape(pattern[index + 1]))
+            index += 2
+            continue
+        parts.append(".*" if char == "%" else "." if char == "_" else re.escape(char))
+        index += 1
+    return re.fullmatch("".join(parts), value) is not None
+
+
+class _ClausePredicate:
+    """A tiny recursive-descent evaluator for ``_tool_class_clause`` output.
+
+    The point of the test is to prove the *partition* property, which means
+    actually running the SQL predicate against a tool name rather than
+    grepping the generated string. The grammar produced by
+    ``_tool_class_clause`` is small: ``NAME IN (...)``, ``NAME [NOT] LIKE
+    <pattern>``, ``NAME = <name>``, ``type = '<literal>'``, combined with
+    ``AND`` / ``OR`` / ``NOT`` and parentheses.
+    """
+
+    _TOKEN_RE = re.compile(r"%s|'[^']*'|[A-Za-z_][A-Za-z0-9_]*|[(),=]")
+
+    def __init__(self, sql: str, args: list) -> None:
+        # ``_TOOL_NAME_SQL`` is itself a parenthesised expression; collapse it
+        # to a single token before tokenising so the parens match up.
+        self._tokens = self._TOKEN_RE.findall(sql.replace(_TOOL_NAME_SQL, " NAME "))
+        self._args = list(args)
+        self._pos = 0
+        self._arg_pos = 0
+
+    def matches(self, *, name: str | None, event_type: str) -> bool:
+        self._pos = 0
+        self._arg_pos = 0
+        result = self._expr(name=name, event_type=event_type)
+        assert self._pos == len(self._tokens), f"unparsed tokens: {self._tokens[self._pos :]}"
+        assert self._arg_pos == len(self._args), "unconsumed placeholder args"
+        return result
+
+    # -- parsing helpers ---------------------------------------------------
+
+    def _peek(self) -> str | None:
+        return self._tokens[self._pos] if self._pos < len(self._tokens) else None
+
+    def _next(self) -> str:
+        token = self._tokens[self._pos]
+        self._pos += 1
+        return token
+
+    def _expect(self, token: str) -> None:
+        got = self._next()
+        assert got == token, f"expected {token!r}, got {got!r}"
+
+    def _literal(self) -> str:
+        """Consume either a ``%s`` placeholder or an inline ``'quoted'`` value."""
+        token = self._next()
+        if token == "%s":
+            value = self._args[self._arg_pos]
+            self._arg_pos += 1
+            return value
+        assert token.startswith("'"), f"expected a literal, got {token!r}"
+        return token[1:-1]
+
+    # -- grammar -----------------------------------------------------------
+
+    def _expr(self, *, name: str | None, event_type: str) -> bool:
+        value = self._term(name=name, event_type=event_type)
+        while self._peek() == "OR":
+            self._next()
+            # No short-circuit: every branch must consume its args.
+            value = self._term(name=name, event_type=event_type) or value
+        return value
+
+    def _term(self, *, name: str | None, event_type: str) -> bool:
+        value = self._factor(name=name, event_type=event_type)
+        while self._peek() == "AND":
+            self._next()
+            value = self._factor(name=name, event_type=event_type) and value
+        return value
+
+    def _factor(self, *, name: str | None, event_type: str) -> bool:
+        token = self._peek()
+        if token == "NOT":
+            self._next()
+            return not self._factor(name=name, event_type=event_type)
+        if token == "(":
+            self._next()
+            value = self._expr(name=name, event_type=event_type)
+            self._expect(")")
+            return value
+        return self._predicate(name=name, event_type=event_type)
+
+    def _predicate(self, *, name: str | None, event_type: str) -> bool:
+        subject = self._next()
+        if subject == "type":
+            self._expect("=")
+            return event_type == self._literal()
+        assert subject == "NAME", f"unexpected subject {subject!r}"
+        operator = self._next()
+        if operator == "IN":
+            self._expect("(")
+            values = [self._literal()]
+            while self._peek() == ",":
+                self._next()
+                values.append(self._literal())
+            self._expect(")")
+            return name in values
+        negate = False
+        if operator == "NOT":
+            negate = True
+            operator = self._next()
+        if operator == "LIKE":
+            # Consume the placeholder *before* testing ``name``: the
+            # evaluator has to keep its arg cursor in step even on a
+            # branch whose answer is already known, or a later predicate
+            # reads the wrong argument. (A NULL name is how a
+            # ``subagent_spawn`` event looks — its payload has no tool
+            # name at all.)
+            pattern = self._literal()
+            if name is None:
+                # SQL three-valued logic: ``NULL LIKE x`` and
+                # ``NULL NOT LIKE x`` are both NULL, i.e. not true.
+                return False
+            hit = _like_matches(name, pattern)
+            return not hit if negate else hit
+        assert operator == "=", f"unexpected operator {operator!r}"
+        return name == self._literal()
+
+
+def _class_of(tool_class: str, name: str | None, event_type: str = "tool_call") -> bool:
+    """Does the server-side filter for ``tool_class`` return this event?
+
+    ``_TOOL_NAME_SQL`` ``LOWER()``s the name, so the caller's casing is
+    normalised here. ``name=None`` models an event whose payload carries
+    no tool name at all — the shape of ``subagent_spawn`` / ``plan_update``
+    / ``mcp_call``, which the filter classifies on ``type`` instead.
+    """
+    sql, args = _tool_class_clause(tool_class)
+    lowered = name.lower() if name is not None else None
+    return _ClausePredicate(sql, args).matches(name=lowered, event_type=event_type)
+
+
+class TestToolClassTaxonomyParity:
+    def test_every_fixture_class_is_supported(self) -> None:
+        taxonomy = _load_taxonomy()
+        for tool_class in taxonomy["classes"]:
+            sql, args = _tool_class_clause(tool_class)
+            assert sql, f"{tool_class} produced an empty clause"
+            assert sql.count("%s") == len(args), f"{tool_class} arg/placeholder mismatch"
+
+    def test_exact_names_match_the_runtime_constant(self) -> None:
+        taxonomy = _load_taxonomy()
+        assert {key: sorted(values) for key, values in taxonomy["exact"].items()} == {
+            key: sorted(values) for key, values in _TOOL_CLASS_NAMES.items()
+        }
+
+    def test_event_type_rules_match_the_runtime_clause(self) -> None:
+        """Every ``type``-classified event in the fixture is one the SQL knows."""
+        taxonomy = _load_taxonomy()
+        for event_type, expected in taxonomy["event_types"].items():
+            assert _class_of(expected, None, event_type), (
+                f"type={event_type!r} should match tool_class={expected!r}"
+            )
+
+    def test_fixture_cases_partition_the_classes(self) -> None:
+        taxonomy = _load_taxonomy()
+        classes = taxonomy["classes"]
+        for case in taxonomy["cases"]:
+            name, expected = case["name"], case["class"]
+            event_type = case.get("type", "tool_call")
+            label = f"{name!r}/type={event_type!r}"
+            assert _class_of(expected, name, event_type), (
+                f"{label} should match tool_class={expected!r}"
+            )
+            for other in classes:
+                if other == expected:
+                    continue
+                assert not _class_of(other, name, event_type), (
+                    f"{label} is {expected!r} but also matched tool_class={other!r}"
+                )
+
+    def test_mcp_outranks_browser_and_the_agent_substring(self) -> None:
+        # The divergences this fixture exists to pin down.
+        assert _class_of("mcp", "mcp__exa__agent_run")
+        assert not _class_of("subagent", "mcp__exa__agent_run")
+        assert _class_of("subagent", "agent_run")
+        assert not _class_of("other", "agent_run")
+        # A Playwright tool exposed over MCP is an MCP call on both sides.
+        # The browser filter used to return it as well, so the "browser 0"
+        # chip count and the filtered list could not reconcile.
+        assert _class_of("mcp", "mcp__playwright__browser_click")
+        assert not _class_of("browser", "mcp__playwright__browser_click")
+        assert _class_of("browser", "playwright_navigate")
+
+    def test_subagent_spawn_is_not_other(self) -> None:
+        """The chip-count divergence the ``type`` dimension pins down."""
+        assert _class_of("subagent", None, "subagent_spawn")
+        assert not _class_of("other", None, "subagent_spawn")
+        assert _class_of("plan", None, "plan_update")
+        assert not _class_of("other", None, "plan_update")
+
+    def test_underscore_in_a_pattern_is_literal_not_a_wildcard(self) -> None:
+        r"""``LIKE '%mcp_%'`` matched hyphenated MCP server names.
+
+        A bare ``_`` is LIKE's single-character wildcard, so the
+        unescaped pattern claimed ``neura-mcp-ping`` for ``mcp``
+        server-side while the frontend's literal ``includes("mcp_")``
+        called it ``other`` — the "Other" chip counted a row the
+        ``other`` filter then refused to return, and vice versa.
+        Hyphenated names are the norm here (``mcp-registry``,
+        ``claude-in-chrome``, ``neura-agent-memory``).
+        """
+        for name in ("neura-mcp-ping", "mcp-registry", "mcpx_tool"):
+            assert not _class_of("mcp", name), f"{name!r} must not be mcp"
+            assert _class_of("other", name), f"{name!r} must be other"
+        # Literal underscores still match — the escape must not over-fire.
+        assert _class_of("mcp", "neura_mcp_ping")
+        assert _class_of("mcp", "mcp__linear__list_issues")
+
+        # Same wildcard bug on the browser prefix: ``browser_%`` matched
+        # ``browserXagent_step``, which the frontend calls ``subagent``.
+        assert not _class_of("browser", "browserXagent_step")
+        assert _class_of("subagent", "browserXagent_step")
+        assert _class_of("browser", "browser_click")
+
+    def test_event_type_outranks_a_conflicting_tool_name(self) -> None:
+        """A type-classified event must not also match a name predicate.
+
+        The frontend resolves ``type`` first and stops, so an
+        ``mcp_call`` carrying the tool name ``read`` counts under "MCP".
+        Before the ``_NOT_TYPE_CLASSIFIED`` guard the SQL matched it for
+        ``mcp`` *and* ``file_read``: one event, two chips, and the class
+        counts no longer summed to the total.
+        """
+        assert _class_of("mcp", "read", "mcp_call")
+        assert not _class_of("file_read", "read", "mcp_call")
+        assert not _class_of("browser", "browser_click", "mcp_call")
+        assert _class_of("subagent", "bash", "subagent_spawn")
+        assert not _class_of("shell", "bash", "subagent_spawn")
+        assert _class_of("plan", "mcp__linear__list_issues", "plan_update")
+        assert not _class_of("mcp", "mcp__linear__list_issues", "plan_update")
+        # An ordinary event type still classifies on its name.
+        assert _class_of("shell", "bash", "tool_call")
 
 
 class TestMessageSearchHelpers:

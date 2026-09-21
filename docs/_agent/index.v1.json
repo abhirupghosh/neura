@@ -4236,6 +4236,135 @@
       "audiences": [
         "engineer",
         "agent",
+        "operator"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/docs.runbooks.auth-email-verification.jsonl",
+      "chunk_hashes": [
+        "0ccb75d7697676db2a8e4da2c59dd2252e6ba377c4efb1d25311e0c23be17b13"
+      ],
+      "content_hash": "67730bf284837cecfd1c600dc825d8a675edbfd61ce219b7ab5c6ad5ff7dc488",
+      "disclosure_group": "reference",
+      "doc_id": "docs.runbooks.auth-email-verification",
+      "doc_kind": "runbook",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Runbook \u2014 Auth Email Verification Gate Nobody has run this yet. The flag ships defaulting to off , which is byte for byte today's behaviour. Nothing below has been exercised against production; the first time an operator sets the variable is the validation run. Do it outside a busy sign up window. The gap this closes auth server/src/auth.ts gates /sign up/email, /sign in/email and /sign in/magic link on one predicate",
+      "last_reviewed_at": "2026-09-21",
+      "last_updated": "2026-09-21",
+      "machine_summary": "Operator runbook for AUTH_REQUIRE_EMAIL_VERIFICATION on the auth-server service \u2014 default false preserves today's behaviour; set to 1 to make emailAndPassword.requireEmailVerification true and to add the whole emailVerification block (which is what enables better-auth's public /send-verification-email route), routing verification mail through Resend; a missing RESEND_API_KEY fails closed rather than logging the session-equivalent link; rollback by unsetting and redeploying; residual risk is existing rows with \"emailVerified\" = false, which are not retroactively gated.",
+      "metadata_quality": {
+        "inferred_from": [
+          ".docs-pairs.yaml",
+          "neura docs new"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-12-20",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/auth-email-verification.html",
+        "md": "docs/runbooks/auth-email-verification.md"
+      },
+      "status": "draft",
+      "systems": [
+        "auth",
+        "ops"
+      ],
+      "title": "Runbook \u2014 Auth Email Verification Gate",
+      "type": "runbook"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "operator"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/docs.runbooks.github-review-comment-backfill.jsonl",
+      "chunk_hashes": [
+        "bf753f2442736e8aafe61bc68c44cb87f84e61745e775c966bc40651c8f94782"
+      ],
+      "content_hash": "e669c02ee83354f735b97aff20b614aa9d507b54a0c2f60194e5e13add3b9451",
+      "disclosure_group": "reference",
+      "doc_id": "docs.runbooks.github-review-comment-backfill",
+      "doc_kind": "runbook",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Runbook \u2014 GitHub Review Comment Backfill Nobody has run this yet. This runbook was written alongside the script on a feature branch that never contacted github.com or any production database. Every command below is unexercised against the real world; the behaviour described is what the code does under respx mocked tests. Treat the first production run as the validation run: start with dry run and a single repo. Scope",
+      "last_reviewed_at": "2026-09-21",
+      "last_updated": "2026-09-21",
+      "machine_summary": "Two-step GitHub backfill runbook \u2014 backfill_github_prs.py then backfill_github_pr_comments.py \u2014 covering migration 073 prerequisites, resume semantics via a fetch-start github_prs.comments_synced_at marker, the per-PR 3 REST requests + ~52 GraphQL points arithmetic that makes GraphQL (~95 PRs/hour) the binding budget, NULL resolution columns and threads_incomplete when the GraphQL pass is unavailable or truncated, rate-limit versus permission-403 handling, and downgrade rollback.",
+      "metadata_quality": {
+        "inferred_from": [
+          ".docs-pairs.yaml",
+          "neura docs new"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-12-20",
+      "section": "runbooks",
+      "source_paths": {
+        "html": "docs/runbooks/github-review-comment-backfill.html",
+        "md": "docs/runbooks/github-review-comment-backfill.md"
+      },
+      "status": "draft",
+      "systems": [
+        "github",
+        "database",
+        "ops"
+      ],
+      "title": "Runbook \u2014 GitHub Review-Comment Backfill",
+      "type": "runbook"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
         "reviewer"
       ],
       "chunk_count": 1,
@@ -13222,7 +13351,7 @@
     "path": "docs/_agent/embeddings.v1.jsonl",
     "provider": "ollama",
     "status": "ready",
-    "stored_rows": 218
+    "stored_rows": 220
   },
   "schema": "neura.docs.agent-index.v1",
   "version": 1

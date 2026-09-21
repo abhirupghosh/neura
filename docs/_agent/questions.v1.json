@@ -164,6 +164,7 @@
         "decisions.0004-better-auth-and-per-user-tokens",
         "decisions.0005-postgres-with-rls-for-multitenancy",
         "decisions.0016-github-app-auth-model",
+        "docs.runbooks.auth-email-verification",
         "encyclopedia.auth",
         "encyclopedia.db.browser-test-credentials",
         "encyclopedia.db.github-app-config",
@@ -316,6 +317,7 @@
         "architecture.tenant-context-propagation",
         "decisions.0013-postgres-cutover-from-mysql",
         "decisions.0028-website-inquiry-ingest",
+        "docs.runbooks.github-review-comment-backfill",
         "encyclopedia.agent-orchestration",
         "encyclopedia.db.agent-actions",
         "encyclopedia.db.agent-sessions",
@@ -559,6 +561,7 @@
       "doc_ids": [
         "api.github-prs",
         "decisions.0016-github-app-auth-model",
+        "docs.runbooks.github-review-comment-backfill",
         "runbooks.greptile-review-loop"
       ],
       "id": "fcad65d5ab49c7af",
@@ -796,6 +799,8 @@
     },
     {
       "doc_ids": [
+        "docs.runbooks.auth-email-verification",
+        "docs.runbooks.github-review-comment-backfill",
         "reference.scripts",
         "runbooks.migration-rollback",
         "runbooks.production-deploy",
@@ -1602,6 +1607,20 @@
       ],
       "id": "a6a10ea246cefea3",
       "question": "Explain Neura \u2014 Documentation Index."
+    },
+    {
+      "doc_ids": [
+        "docs.runbooks.auth-email-verification"
+      ],
+      "id": "80fae342e8ccbe58",
+      "question": "Explain Runbook \u2014 Auth Email Verification Gate."
+    },
+    {
+      "doc_ids": [
+        "docs.runbooks.github-review-comment-backfill"
+      ],
+      "id": "e72447de5b71ca2d",
+      "question": "Explain Runbook \u2014 GitHub Review-Comment Backfill."
     },
     {
       "doc_ids": [

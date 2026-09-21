@@ -77,26 +77,23 @@ raw log is the source of truth for anything.
 
 Read the columns on each `agg_*_hourly` view in
 `src/neura/db/migrations_telemetry/versions/005_continuous_aggregates.py`
-(and, for `agg_failures_hourly`, the recreate in `013_fix_hook_blocks_vocabulary.py`) —
-they are the dimension/metric contract the `/api/telemetry/agg/*`
-endpoints expose. Both refresh policies are attached in the same
-`005` migration; read them there before believing any cadence quoted
+(and, for `agg_failures_hourly`, the recreates in
+`013_fix_hook_blocks_vocabulary.py` and `015_split_hook_blocks.py` — `015` is
+the current definition) — they are the dimension/metric contract the
+`/api/telemetry/agg/*` endpoints expose. Both refresh policies are attached in
+the same `005` migration; read them there before believing any cadence quoted
 elsewhere.
 
-> **Stale docstring, tracked separately.** The `/api/telemetry/health`
-> route in `src/neura/server/api_telemetry.py` still describes the CAGG
-> lag as "one `schedule_interval` (30m in our config)" — grep for
-> `30m in our`. That predates the two-policy setup above and is wrong; the
-> code is correct, only the prose is stale. This runbook is the
-> authority until that docstring is fixed.
-
-> **`agg_failures_hourly.hook_blocks`.** Migration `013` drops and
-> recreates that CAGG to fix the `hook_outcome` literal it filters on —
-> before `013` the column was structurally always `0`. Because a
-> recreated CAGG starts empty, a
+> **`agg_failures_hourly` hook counters.** Migration `013` drops and
+> recreates that CAGG to fix the `hook_outcome` literal `hook_blocks`
+> filters on — before `013` the column was structurally always `0`.
+> Migration `015` recreates it again to split the non-blocking half out
+> into `hook_non_blocking_errors`, so `hook_blocks` now counts
+> `hook_outcome = 'hook_blocking_error'` only and the two counters are
+> disjoint. Because a recreated CAGG starts empty, a
 > `scripts/refresh_telemetry_caggs.py` run is **required** after
-> upgrading past `013` or `hook_blocks` keeps reading `0` until the
-> historical policy ticks.
+> upgrading past either migration or both columns keep reading `0`
+> until the historical policy ticks.
 
 ### Phase ledger (live state)
 

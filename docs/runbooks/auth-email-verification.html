@@ -1,0 +1,99 @@
+<!---
+doc_id: docs.runbooks.auth-email-verification
+title: "Runbook — Auth Email Verification Gate"
+section: runbooks
+type: runbook
+doc_kind: runbook
+status: draft
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-09-21'
+last_updated: '2026-09-21'
+last_reviewed_at: '2026-09-21'
+review_due_at: '2026-12-20'
+review_cadence: 90d
+human_summary: How to turn on verified-email sign-up in the Neura auth server — why the @abhirupghosh.com suffix check is not ownership proof, what AUTH_REQUIRE_EMAIL_VERIFICATION changes, the rollout and rollback sequence, and the accounts the flag does not retroactively gate.
+machine_summary: Operator runbook for AUTH_REQUIRE_EMAIL_VERIFICATION on the auth-server service — default false preserves today's behaviour; set to 1 to make emailAndPassword.requireEmailVerification true and to add the whole emailVerification block (which is what enables better-auth's public /send-verification-email route), routing verification mail through Resend; a missing RESEND_API_KEY fails closed rather than logging the session-equivalent link; rollback by unsetting and redeploying; residual risk is existing rows with "emailVerified" = false, which are not retroactively gated.
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- operator
+systems:
+- auth
+- ops
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to: []
+disclosure_group: reference
+source_paths:
+  md: docs/runbooks/auth-email-verification.md
+  html: docs/runbooks/auth-email-verification.html
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - .docs-pairs.yaml
+  - neura docs new
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+changelog:
+- date: '2026-09-21'
+  author: neura-docs-cli
+  change_type: created
+  summary: Created paired Markdown and HTML documentation scaffold.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+order: 999
+summary: Turn on verified-email sign-up in the Neura auth server with AUTH_REQUIRE_EMAIL_VERIFICATION — rollout, rollback, and the accounts it does not retroactively gate.
+--->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Runbook &mdash; Auth Email Verification Gate</title>
+<link rel="stylesheet" href="../_assets/style.css">
+</head>
+<body>
+<h1>Runbook &mdash; Auth Email Verification Gate</h1>
+<p><strong>Nobody has run this yet.</strong> The flag ships defaulting to <em>off</em>, which is byte-for-byte today&rsquo;s behaviour. The first time an operator sets the variable is the validation run.</p>
+<p>See the <a href="auth-email-verification.md">Markdown source</a> for the full runbook body.</p>
+<h2>The gap</h2>
+<p><code>auth-server/src/auth.ts</code> gates <code>/sign-up/email</code>, <code>/sign-in/email</code> and <code>/sign-in/magic-link</code> on one predicate: the address ends in <code>@abhirupghosh.com</code>. A suffix check is not an ownership proof &mdash; on the password paths nothing confirms the person can read mail sent there, and a newly registered address is linked by email to a legacy <code>users</code> row. Magic-link sign-in already proves ownership and stays ungated.</p>
+<h2>The flag</h2>
+<ul>
+<li><code>AUTH_REQUIRE_EMAIL_VERIFICATION</code> on the <code>auth-server</code> service.</li>
+<li>Default unset &rarr; <strong>off</strong>, identical to pre-flag behaviour. On for <code>1</code> / <code>true</code> only (trimmed, case-insensitive).</li>
+<li>On &rarr; <code>emailAndPassword.requireEmailVerification</code> becomes true <em>and</em> the whole <code>emailVerification</code> block appears (<code>emailVerificationOptions()</code> spreads it in, or returns <code>{}</code>); mail goes through the same Resend client and <code>EMAIL_FROM</code> default as the magic link.</li>
+<li>The block is conditional, not just its <code>sendOnSignUp</code>: better-auth mounts <code>POST /api/auth/send-verification-email</code> publicly and gates it only on <code>sendVerificationEmail</code> being defined, and its unauthenticated branch mails any user whose <code>emailVerified</code> is false. With the flag off the key is absent and that route 400s, as on main.</li>
+<li>With the flag on and no <code>RESEND_API_KEY</code>, sign-up <strong>throws</strong> rather than printing the link: the URL embeds a one-shot token that, with <code>autoSignInAfterVerification</code>, is worth a session. <code>AUTH_LOG_VERIFICATION_LINKS=1</code> restores the print, and is local-development only.</li>
+</ul>
+<h2>Rollout</h2>
+<ol>
+<li>Prove Resend is really sending in production (request a magic link, check a real inbox &mdash; not just the logs).</li>
+<li>Count what the flag touches: <code>SELECT count(*) FROM &quot;user&quot; WHERE &quot;emailVerified&quot; = false;</code></li>
+<li>Set <code>AUTH_REQUIRE_EMAIL_VERIFICATION=1</code> on the auth-server service and redeploy &mdash; the value is read once at module load.</li>
+<li>Watch sign-ups for a day. <code>[auth] RESEND_API_KEY is unset but AUTH_REQUIRE_EMAIL_VERIFICATION is on &hellip;</code> means roll back: new sign-ups are 500ing. <code>[auth] AUTH_LOG_VERIFICATION_LINKS is on &hellip;</code> means roll back <em>and</em> treat every logged link as a leaked credential.</li>
+</ol>
+<h2>Rollback</h2>
+<p>Unset the variable (or set <code>0</code>) and redeploy. Both switches revert together; no data migration, nothing to clean up.</p>
+<h2>Residual risk</h2>
+<p>Accounts created during the unverified window are <strong>not</strong> retroactively gated, and no already-issued session is revoked. Find them with <code>SELECT id, email FROM &quot;user&quot; WHERE &quot;emailVerified&quot; = false;</code> and triage by hand. <code>auth-server/src/*.test.ts</code> now runs in CI as the <code>auth-server</code> job.</p>
+<h2>Changelog</h2>
+<table>
+<thead><tr><th>Date</th><th>Author</th><th>Kind</th><th>Summary</th><th>Content changed</th><th>Reviewers</th></tr></thead>
+<tbody><tr><td>2026-09-21</td><td>neura-docs-cli</td><td>created</td><td>Created paired Markdown and HTML documentation scaffold.</td><td>true</td><td></td></tr></tbody>
+</table>
+</body>
+</html>
