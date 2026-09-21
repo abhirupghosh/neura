@@ -29,10 +29,15 @@ cache is at least as fresh as the last remote change we know about.
 ``--force`` ignores the marker. An aborted run is therefore cheap to
 resume and a completed run is a no-op when repeated.
 
-``--max-prs`` caps the PRs *synced* per repo, applied after the
-freshness filter — so chunking a large backlog across several runs
-advances through it instead of re-selecting the same newest-N rows.
-The leftovers are reported as ``prs_remaining``.
+``--max-prs`` caps the PRs *successfully synced* per repo, counted after
+the freshness filter — so chunking a large backlog across several runs
+advances through it instead of re-selecting the same newest-N rows, and
+a PR that fails every time (deleted, transferred, permissions) cannot sit
+at the head of the queue starving everything behind it. Attempts past the
+cap are bounded by ``_FAILURE_ATTEMPT_BUDGET`` so a repo where
+*everything* fails still stops. ``prs_remaining`` counts every stale PR
+this run did not check point — failures included, not just the
+never-attempted tail.
 
 Rate limits
 -----------
@@ -43,9 +48,16 @@ it, it pauses ``--sleep-ms`` between PRs and, after **two consecutive**
 rate-limit signals, stops cleanly: it prints the summary (including
 ``prs_remaining`` for the aborted repo and ``repos_remaining`` for the
 ones never reached) and exits 0 so an operator can simply rerun later.
-See :func:`_is_rate_limit_signal` for what counts as a signal — notably
-the ``TypeError`` ``GitHubClient`` currently raises once its rate-limit
-retries are exhausted.
+:func:`neura.github.sync.is_rate_limit_error` decides what counts — a
+403 alone does not, because the rate-limit 403s are absorbed inside the
+client and the ones that escape are permission errors.
+
+**GraphQL is the binding budget, not REST.** The thread pass costs ~52 of
+the 5,000 GraphQL points/hour against 1 of the 5,000 REST requests, so a
+long run hits the GraphQL ceiling near 95 PRs/hour while REST is barely
+touched. That throttle now propagates as a per-PR failure (so the PR is
+not stamped and the two-strike stop can see it) instead of reading as
+"this PR has no review threads".
 
 Usage
 -----
@@ -79,41 +91,59 @@ from typing import Any
 import structlog
 
 from neura.github.client import GitHubAPIError
+from neura.github.sync import is_rate_limit_error
 
 logger = structlog.get_logger(__name__)
 
-# Two 403s back-to-back means the per-request Retry-After sleep inside
-# GitHubClient did not clear the limit. Stop rather than burn the rest of
-# the budget on calls that will also fail.
+# Two rate-limit signals back-to-back mean the per-request Retry-After
+# sleep inside GitHubClient did not clear the limit. Stop rather than burn
+# the rest of the budget on calls that will also fail.
 _CONSECUTIVE_RATE_LIMITS_BEFORE_STOP = 2
 
-
-def _is_rate_limit_signal(exc: BaseException) -> bool:
-    """Whether ``exc`` means "GitHub is throttling us", not "this PR is bad".
-
-    A 403 is the obvious case. The less obvious one is a bare
-    ``TypeError``: ``GitHubClient._request`` recognises a rate-limit 403
-    by its body, sleeps on ``Retry-After`` and ``continue``s for all
-    ``_MAX_RETRIES`` attempts — then falls off the loop into
-    ``raise last_exc`` with ``last_exc`` still ``None``, which Python
-    reports as ``TypeError: exceptions must derive from BaseException``.
-    That is *exactly* the primary-rate-limit path, so treating it as an
-    ordinary per-PR failure would reset the strike counter and the
-    two-strike stop could never fire on a real rate limit.
-
-    The root cause belongs in ``neura/github/client.py`` (that
-    ``raise last_exc`` should raise a ``GitHubAPIError(403, ...)``);
-    matching the message here keeps the stop honest until it lands, and
-    is harmless afterwards.
-    """
-    if isinstance(exc, GitHubAPIError):
-        return exc.status_code == 403
-    return isinstance(exc, TypeError) and "derive from BaseException" in str(exc)
+# How many failing PRs one repo pass will step over before giving up, on
+# top of the ``--max-prs`` successes it is trying to land. Counting the
+# cap against *successes* is what stops a permanently-broken PR at the
+# head of the stale ordering from starving everything behind it; this
+# budget is what stops the opposite failure — a repo where every PR is
+# broken re-paying three REST calls each, forever, on every run.
+_FAILURE_ATTEMPT_BUDGET = 25
 
 
 def _eprint(*parts: Any) -> None:
     """Stderr-only progress logger — keeps stdout clean for the summary."""
     print(*parts, file=sys.stderr, flush=True)
+
+
+class _CurrentStderr:
+    """A file-like that forwards to whatever ``sys.stderr`` is *right now*.
+
+    Handing ``structlog.PrintLoggerFactory`` the ``sys.stderr`` object
+    itself would capture it at configure time. That is wrong under
+    pytest, whose capture fixtures swap ``sys.stderr`` per test and close
+    the old object — a logger built in one test then raises
+    ``ValueError: I/O operation on closed file`` in the next.
+    """
+
+    def write(self, data: str) -> int:
+        return sys.stderr.write(data)
+
+    def flush(self) -> None:
+        sys.stderr.flush()
+
+
+def _configure_script_logging() -> None:
+    """Send structlog to stderr so stdout stays a single JSON document.
+
+    structlog's default configuration writes to **stdout**, and this
+    script's contract is that stdout parses as one JSON object. One
+    ``logger.warning`` — a failed PR, an aborted run — and a consumer
+    doing ``json.loads(proc.stdout)`` gets a ``JSONDecodeError`` for a
+    run that otherwise worked. Only the standalone-script entry point
+    calls this; importing the module configures nothing.
+    """
+    structlog.configure(
+        logger_factory=structlog.PrintLoggerFactory(file=_CurrentStderr()),
+    )
 
 
 def _as_datetime(value: Any) -> datetime | None:
@@ -195,11 +225,21 @@ class CommentBackfillStore:
         )
         return [dict(row) for row in rows or []]
 
-    async def mark_synced(self, pr_id: str) -> None:
-        """Stamp the resume marker for one PR."""
+    async def mark_synced(self, pr_id: str, synced_at: datetime) -> None:
+        """Stamp the resume marker for one PR.
+
+        ``synced_at`` is captured *before* the fetch, not here. Stamping
+        ``now()`` at completion time claims freshness the data does not
+        have: a comment edited between the REST read and this UPDATE bumps
+        the PR's remote ``updated_at`` to a moment that is still earlier
+        than the marker, so :func:`needs_sync` never re-selects the PR and
+        the edit is lost for good (the webhook is the only other path, and
+        deliveries do get missed). Checkpointing the fetch-start instant
+        makes the worst case a redundant re-sync instead.
+        """
         await self._db.execute(
-            "UPDATE github_prs SET comments_synced_at = now() WHERE id = %s",
-            (pr_id,),
+            "UPDATE github_prs SET comments_synced_at = %s WHERE id = %s",
+            (synced_at, pr_id),
         )
 
 
@@ -232,9 +272,17 @@ def _new_totals() -> dict[str, Any]:
         "prs_seen": 0,
         "prs_skipped": 0,
         "prs_synced": 0,
+        # Every stale PR this run did not check point: failures, resume-marker
+        # failures, the tail past ``--max-prs``, and everything abandoned by
+        # the rate-limit stop. It is "outstanding work", not "untouched work".
         "prs_remaining": 0,
         "comments": 0,
         "threads": 0,
+        # PRs whose GraphQL thread pass was unavailable or truncated. The
+        # REST rows landed and the PR is stamped, but its resolution
+        # columns are NULL — ``threads: 0`` alone cannot say that, because
+        # a PR with no review threads looks identical.
+        "threads_incomplete": 0,
         "rate_limited": False,
         "dry_run": False,
         "errors": [],
@@ -257,6 +305,13 @@ async def backfill_repo(
     Returns ``True`` when the run hit the consecutive-rate-limit stop and
     the caller should abandon the remaining repos. Per-PR failures are
     recorded on ``totals['errors']`` and never propagate.
+
+    ``max_prs`` counts *successful* syncs, not attempts: capping attempts
+    meant a PR that fails every time (deleted, transferred, or in a repo
+    the installation cannot read) stayed the newest stale row forever and
+    no PR behind it was ever reached, however many times the "resumable"
+    backfill was rerun. Attempts are still bounded — the loop gives up
+    after ``_FAILURE_ATTEMPT_BUDGET`` failures beyond the cap.
     """
     owner, _, name = repo_full_name.partition("/")
     if not owner or not name:
@@ -274,11 +329,7 @@ async def backfill_repo(
     totals["prs_seen"] += len(prs)
     stale = [pr for pr in prs if needs_sync(pr, force=force)]
     totals["prs_skipped"] += len(prs) - len(stale)
-    # ``--max-prs`` caps the work, not the scan: applying it before the
-    # freshness filter would re-select the same newest-N rows every run.
-    pending = stale if max_prs is None else stale[:max_prs]
-    totals["prs_remaining"] += len(stale) - len(pending)
-    if not pending:
+    if not stale:
         _eprint(f"  {repo_full_name}: nothing to do ({len(prs)} PR(s) already current)")
         totals["repos_walked"] += 1
         return False
@@ -286,16 +337,20 @@ async def backfill_repo(
     if dry_run:
         # Counted and returned *before* resolve_client, which mints an
         # installation token over the GitHub API. A dry run must not need
-        # working App auth to tell an operator how big the job is.
-        totals["prs_synced"] += len(pending)
+        # working App auth to tell an operator how big the job is. The
+        # optimistic reading — every attempt succeeds — is the right one
+        # for sizing the job.
+        would_sync = len(stale) if max_prs is None else min(len(stale), max_prs)
+        totals["prs_synced"] += would_sync
+        totals["prs_remaining"] += len(stale) - would_sync
         totals["repos_walked"] += 1
-        _eprint(f"  {repo_full_name}: would sync {len(pending)} PR(s)")
+        _eprint(f"  {repo_full_name}: would sync {would_sync} PR(s)")
         return False
 
     client = await deps.resolve_client(repo_full_name)
     if client is None:
         totals["repos_skipped"] += 1
-        totals["prs_remaining"] += len(pending)
+        totals["prs_remaining"] += len(stale)
         totals["errors"].append(f"{repo_full_name}: no GitHub App installation")
         return False
 
@@ -303,24 +358,40 @@ async def backfill_repo(
     consecutive_rate_limits = 0
     stop = False
     repo_synced = 0
+    repo_failed = 0
     repo_comments = 0
     repo_threads = 0
+    attempt_budget = None if max_prs is None else max_prs + _FAILURE_ATTEMPT_BUDGET
     try:
-        for index, pr in enumerate(pending):
+        for index, pr in enumerate(stale):
+            if max_prs is not None and repo_synced >= max_prs:
+                break
+            if attempt_budget is not None and index >= attempt_budget:
+                _eprint(
+                    f"  {repo_full_name}: {repo_failed} failure(s) without reaching "
+                    f"--max-prs {max_prs} — stopping this repo, resume later"
+                )
+                break
+
             pr_number = pr.get("pr_number")
             pr_id = pr.get("id")
             if pr_number is None or not pr_id:
                 totals["errors"].append(f"{repo_full_name}: PR row missing id/number")
+                repo_failed += 1
                 continue
 
+            # Captured before the fetch, stamped after it — see
+            # :meth:`CommentBackfillStore.mark_synced`.
+            fetched_at = datetime.now(UTC)
             try:
-                comments, threads = await sync.sync_pr_comments(
+                comments, thread_outcome = await sync.sync_pr_comments(
                     pr_id=pr_id,
                     owner=owner,
                     repo=name,
                     pr_number=pr_number,
                 )
             except Exception as exc:  # noqa: BLE001 — per-PR resilience
+                repo_failed += 1
                 if not isinstance(exc, GitHubAPIError):
                     logger.warning(
                         "backfill_comments.pr_failed",
@@ -333,11 +404,9 @@ async def backfill_repo(
                     )
                 else:
                     totals["errors"].append(f"{repo_full_name}#{pr_number}: {exc}")
-                if _is_rate_limit_signal(exc):
+                if is_rate_limit_error(exc):
                     consecutive_rate_limits += 1
                     if consecutive_rate_limits >= _CONSECUTIVE_RATE_LIMITS_BEFORE_STOP:
-                        # Everything from this PR onward is still owed.
-                        totals["prs_remaining"] += len(pending) - index
                         totals["rate_limited"] = True
                         _eprint(f"  {repo_full_name}: rate limited twice — stopping, resume later")
                         stop = True
@@ -353,13 +422,16 @@ async def backfill_repo(
             # resume marker is actually stamped — otherwise a rerun would
             # skip a PR whose marker never got written.
             totals["comments"] += comments
-            totals["threads"] += threads
+            totals["threads"] += thread_outcome.patched
+            if not thread_outcome.complete:
+                totals["threads_incomplete"] += 1
             repo_comments += comments
-            repo_threads += threads
+            repo_threads += thread_outcome.patched
             try:
                 await deps.pr_repo.recount(pr_id)
-                await deps.store.mark_synced(pr_id)
+                await deps.store.mark_synced(pr_id, fetched_at)
             except Exception as exc:  # noqa: BLE001 — accounting, not corpus
+                repo_failed += 1
                 logger.warning(
                     "backfill_comments.mark_failed",
                     repo=repo_full_name,
@@ -374,10 +446,16 @@ async def backfill_repo(
             totals["prs_synced"] += 1
             repo_synced += 1
 
-            if sleep_ms > 0 and index < len(pending) - 1:
+            if sleep_ms > 0 and index < len(stale) - 1:
                 await asyncio.sleep(sleep_ms / 1000)
     finally:
         await client.close()
+
+    # Everything stale that did not get a resume marker is still owed —
+    # the capped-out tail, the failures, and whatever the rate-limit stop
+    # abandoned. Counting only the never-attempted tail reported 0
+    # remaining while an unsynced PR sat in the table.
+    totals["prs_remaining"] += len(stale) - repo_synced
 
     # A repo we abandoned mid-way was not walked. Counting it would tell an
     # operator the repo is done when most of its PRs were never attempted.
@@ -557,6 +635,7 @@ async def _run(
 
 
 def main(argv: Sequence[str] | None = None, *, deps: BackfillDeps | None = None) -> int:
+    _configure_script_logging()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--repo",
@@ -576,8 +655,9 @@ def main(argv: Sequence[str] | None = None, *, deps: BackfillDeps | None = None)
         type=int,
         default=None,
         help=(
-            "Cap the number of PRs synced per repo. Applied after the resume "
-            "filter, so repeated runs advance through the backlog."
+            "Cap the number of PRs successfully synced per repo. Applied after "
+            "the resume filter and counted against successes, so a failing PR "
+            "cannot block the ones behind it and repeated runs advance."
         ),
     )
     parser.add_argument(

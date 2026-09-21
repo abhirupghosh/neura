@@ -8,9 +8,15 @@ is respx-mocked. Nothing here touches github.com or a database.
 What matters and is asserted:
 
 * the ``comments_synced_at`` resume marker skips an already-current PR,
+  and records the instant the fetch *started*,
 * ``--force`` overrides the marker,
 * ``--dry-run`` issues zero writes,
-* two consecutive 403s end the run with a JSON summary and exit 0.
+* two consecutive genuine rate-limit signals end the run with a JSON
+  summary and exit 0, while permission 403s are per-PR errors that the
+  run steps over,
+* ``--max-prs`` counts successes, so a permanently failing PR cannot
+  starve the ones behind it,
+* stdout is one JSON document even on a degraded run.
 """
 
 from __future__ import annotations
@@ -61,6 +67,7 @@ class _FakeStore:
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.rows = rows
         self.marked: list[str] = []
+        self.marked_at: list[tuple[str, datetime]] = []
 
     async def list_prs(
         self,
@@ -77,11 +84,12 @@ class _FakeStore:
             and (r["updated_at_remote"] is None or r["updated_at_remote"] >= since)
         ]
 
-    async def mark_synced(self, pr_id: str) -> None:
+    async def mark_synced(self, pr_id: str, synced_at: datetime) -> None:
         self.marked.append(pr_id)
+        self.marked_at.append((pr_id, synced_at))
         for row in self.rows:
             if row["id"] == pr_id:
-                row["comments_synced_at"] = NOW + timedelta(hours=1)
+                row["comments_synced_at"] = synced_at
 
 
 class _FakePRRepo:
@@ -226,11 +234,9 @@ def _mock_graphql(pr_number: int) -> None:
 def _run_main(harness: _Harness, argv: list[str], capsys: Any) -> dict[str, Any]:
     code = backfill.main([*argv, "--sleep-ms", "0"], deps=harness.deps)
     assert code == 0
-    # structlog's default PrintLogger also writes to stdout, so take the
-    # last line rather than the whole buffer. That the summary is the
-    # *only* stdout line on a clean run is asserted separately by
-    # TestSummaryContract.
-    return json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    # The whole of stdout, not its last line: ``main`` routes structlog to
+    # stderr precisely so this holds on a degraded run too.
+    return json.loads(capsys.readouterr().out)
 
 
 # ----------------------------------------------------------------------
@@ -433,15 +439,17 @@ class TestBackfillRun:
         assert harness.store.marked == ["pr-2"]
 
     @respx.mock
-    def test_two_consecutive_rate_limits_stop_the_run(self, capsys: Any) -> None:
-        """A 403 twice in a row ends the run cleanly with exit 0.
+    def test_permission_403s_do_not_stop_the_run(self, capsys: Any) -> None:
+        """A 403 is not evidence of throttling — usually it is the opposite.
 
-        ``GitHubClient._request`` absorbs the 403s whose body says
-        "rate limit" by sleeping on ``Retry-After``; what reaches us is
-        the *other* 403 family (secondary limits, missing scope), which
-        it raises straight through. Either way the script keys on the
-        status code. The summary must still reach stdout, with
-        ``prs_remaining`` telling the operator how much is owed next run.
+        ``GitHubClient._request`` recognises a rate-limit 403 by its body
+        and sleeps/retries on it, so the 403s that actually reach this
+        script are the ones whose body did *not* mention a rate limit:
+        "Resource not accessible by integration", SAML enforcement, a repo
+        on an installation we lack permission for. Reading those as
+        throttling aborted the whole run — including every accessible repo
+        behind the inaccessible one — and every rerun aborted at the same
+        place.
         """
         routes = {
             number: respx.get(f"https://api.github.com/repos/o/r/issues/{number}/comments").mock(
@@ -453,19 +461,18 @@ class TestBackfillRun:
 
         totals = _run_main(harness, ["--repo", "o/r"], capsys)
 
-        assert totals["rate_limited"] is True
+        assert totals["rate_limited"] is False
         assert totals["prs_synced"] == 0
-        # PR #42 (the one that tripped the second 403) and #43 are owed.
-        assert totals["prs_remaining"] == 2
-        assert len(totals["errors"]) == 2
+        # Every PR was attempted, and every one of them is still owed.
+        assert routes[43].call_count == 1
+        assert totals["prs_remaining"] == 3
+        assert len(totals["errors"]) == 3
         assert harness.store.marked == []
-        # The third PR was never attempted.
-        assert routes[43].call_count == 0
         assert harness.clients_closed == 1
 
     @respx.mock
-    def test_isolated_403_does_not_stop_the_run(self, capsys: Any) -> None:
-        """One 403 between two successes is just a per-PR error."""
+    def test_permission_403_between_successes_is_just_an_error(self, capsys: Any) -> None:
+        """One inaccessible PR between two syncable ones."""
         respx.get("https://api.github.com/repos/o/r/issues/41/comments").mock(
             return_value=httpx.Response(403, text="Resource not accessible by integration")
         )
@@ -477,8 +484,94 @@ class TestBackfillRun:
 
         assert totals["rate_limited"] is False
         assert totals["prs_synced"] == 1
-        assert totals["prs_remaining"] == 0
+        # The failure is outstanding work, not finished work.
+        assert totals["prs_remaining"] == 1
         assert len(totals["errors"]) == 1
+
+    @respx.mock
+    def test_permanently_failing_head_pr_does_not_starve_the_backlog(self, capsys: Any) -> None:
+        """``--max-prs`` counts successes, so a poisoned head PR is stepped over.
+
+        With the cap applied to *attempts*, a PR that 404s on every run
+        stayed the newest stale row forever: ``--max-prs 1`` spent its
+        whole budget on it, nothing behind it was ever attempted, and
+        rerunning the "resumable" backfill changed nothing.
+        """
+        respx.get("https://api.github.com/repos/o/r/issues/42/comments").mock(
+            return_value=httpx.Response(404, text="Not Found")
+        )
+        _mock_comment_endpoints(41)
+        _mock_graphql(41)
+        harness = _Harness(
+            [
+                _pr_row("pr-2", 42, updated_at=NOW),
+                _pr_row("pr-1", 41, updated_at=NOW - timedelta(days=1)),
+            ]
+        )
+
+        totals = _run_main(harness, ["--repo", "o/r", "--max-prs", "1"], capsys)
+
+        # The broken PR was attempted, failed, and the healthy one behind
+        # it still got its one slot.
+        assert totals["prs_synced"] == 1
+        assert harness.store.marked == ["pr-1"]
+        assert len(totals["errors"]) == 1
+        assert "o/r#42" in totals["errors"][0]
+        # The broken PR is still owed.
+        assert totals["prs_remaining"] == 1
+
+    @respx.mock
+    def test_attempts_are_still_bounded_when_everything_fails(self, capsys: Any) -> None:
+        """Counting the cap against successes must not mean unbounded attempts."""
+        rows = []
+        for offset in range(backfill._FAILURE_ATTEMPT_BUDGET + 10):
+            number = 100 + offset
+            respx.get(f"https://api.github.com/repos/o/r/issues/{number}/comments").mock(
+                return_value=httpx.Response(404, text="Not Found")
+            )
+            rows.append(_pr_row(f"pr-{number}", number, updated_at=NOW - timedelta(minutes=offset)))
+        harness = _Harness(rows)
+
+        totals = _run_main(harness, ["--repo", "o/r", "--max-prs", "1"], capsys)
+
+        assert totals["prs_synced"] == 0
+        assert len(totals["errors"]) == backfill._FAILURE_ATTEMPT_BUDGET + 1
+        assert totals["prs_remaining"] == len(rows)
+
+    @respx.mock
+    def test_resume_marker_records_the_fetch_start_not_the_finish(self, capsys: Any) -> None:
+        """Checkpointing ``now()`` at completion time drops concurrent edits.
+
+        A comment edited after the REST read but before the checkpoint
+        bumps the PR's remote ``updated_at`` to an instant that is still
+        earlier than a completion-time marker, so ``needs_sync`` never
+        re-selects the PR and the edit is lost. Stamping the instant the
+        fetch *started* makes the worst case a redundant re-sync.
+        """
+        import time
+
+        _mock_comment_endpoints(42)
+        _mock_graphql(42)
+        seen_at: list[datetime] = []
+
+        def _slow_reviews(_request: httpx.Request) -> httpx.Response:
+            time.sleep(0.01)
+            seen_at.append(datetime.now(UTC))
+            return httpx.Response(200, json=[])
+
+        respx.get("https://api.github.com/repos/o/r/pulls/42/reviews").mock(
+            side_effect=_slow_reviews
+        )
+        harness = _Harness([_pr_row("pr-1", 42)])
+
+        totals = _run_main(harness, ["--repo", "o/r"], capsys)
+
+        assert totals["prs_synced"] == 1
+        assert seen_at
+        _, marked_at = harness.store.marked_at[0]
+        assert marked_at < seen_at[0], (
+            "the marker must predate the fetch it checkpoints, not follow it"
+        )
 
 
 class TestSummaryContract:
@@ -497,10 +590,51 @@ class TestSummaryContract:
             "prs_remaining",
             "comments",
             "threads",
+            "threads_incomplete",
             "rate_limited",
             "dry_run",
             "errors",
         }
+
+    @respx.mock
+    def test_stdout_stays_parseable_when_a_pr_fails(self, capsys: Any) -> None:
+        """A degraded run is exactly when the JSON contract used to break.
+
+        structlog's default ``PrintLogger`` writes to **stdout**, so a
+        single ``logger.warning`` from a failed PR interleaved a log line
+        with the summary and ``json.loads(proc.stdout)`` blew up on a run
+        that had otherwise worked.
+        """
+        respx.get("https://api.github.com/repos/o/r/issues/41/comments").mock(
+            return_value=httpx.Response(500, text="boom")
+        )
+        harness = _Harness([_pr_row("pr-1", 41)])
+
+        backfill.main(["--repo", "o/r", "--sleep-ms", "0"], deps=harness.deps)
+        captured = capsys.readouterr()
+
+        parsed = json.loads(captured.out)
+        assert captured.out.count("\n") == 1
+        assert len(parsed["errors"]) == 1
+        # The progress lines went somewhere — just not to stdout.
+        assert "o/r" in captured.err
+
+    @respx.mock
+    def test_incomplete_graphql_pass_is_counted(self, capsys: Any) -> None:
+        """``threads: 0`` cannot distinguish "no threads" from "never asked"."""
+        _mock_comment_endpoints(42)
+        respx.post("https://api.github.com/graphql").mock(
+            return_value=httpx.Response(
+                200, json={"errors": [{"type": "FORBIDDEN", "message": "no scope"}]}
+            )
+        )
+        harness = _Harness([_pr_row("pr-1", 42)])
+
+        totals = _run_main(harness, ["--repo", "o/r"], capsys)
+
+        assert totals["prs_synced"] == 1
+        assert totals["threads"] == 0
+        assert totals["threads_incomplete"] == 1
 
 
 class TestRateLimitAndResilience:
@@ -514,9 +648,9 @@ class TestRateLimitAndResilience:
         sleeps on ``Retry-After`` and retries — and when the retries run
         out it falls into ``raise last_exc`` with ``last_exc`` still
         ``None``, raising ``TypeError`` rather than ``GitHubAPIError``.
-        Before :func:`_is_rate_limit_signal` that landed in the generic
-        handler, which *reset* the strike counter, so the run ground on
-        for hours at ~18 min/PR without ever stopping.
+        Before :func:`neura.github.sync.is_rate_limit_error` that landed
+        in the generic handler, which *reset* the strike counter, so the
+        run ground on for hours at ~18 min/PR without ever stopping.
         """
         monkeypatch.setattr(asyncio, "sleep", _no_sleep)
         routes = {
@@ -535,19 +669,54 @@ class TestRateLimitAndResilience:
 
         assert totals["rate_limited"] is True
         assert totals["prs_synced"] == 0
-        assert totals["prs_remaining"] == 2
+        # All three are owed: the two that failed and the one never reached.
+        assert totals["prs_remaining"] == 3
         assert harness.store.marked == []
         assert routes[43].call_count == 0
 
     @respx.mock
-    def test_rate_limit_stop_reports_untouched_repos(self, capsys: Any) -> None:
+    def test_graphql_rate_limit_stops_the_run(self, capsys: Any, monkeypatch: Any) -> None:
+        """GraphQL is the budget that binds, so its throttle has to count.
+
+        The thread query costs ~52 of the 5,000 GraphQL points/hour
+        against 1 of the 5,000 REST requests, so a long backfill exhausts
+        GraphQL roughly 15x sooner. While ``_sync_review_threads``
+        swallowed the throttle it looked like "this PR has no review
+        threads": every remaining PR got stamped with NULL resolution
+        columns, `threads` stayed plausibly non-zero from the PRs before
+        the limit, and a plain rerun skipped them all.
+        """
+        monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+        for number in (41, 42, 43):
+            _mock_comment_endpoints(number)
+        respx.post("https://api.github.com/graphql").mock(
+            return_value=httpx.Response(
+                200, json={"errors": [{"type": "RATE_LIMITED", "message": "exceeded"}]}
+            )
+        )
+        harness = _Harness([_pr_row("pr-1", 41), _pr_row("pr-2", 42), _pr_row("pr-3", 43)])
+
+        totals = _run_main(harness, ["--repo", "o/r"], capsys)
+
+        assert totals["rate_limited"] is True
+        assert totals["prs_synced"] == 0
+        assert harness.store.marked == []
+        assert totals["prs_remaining"] == 3
+
+    @respx.mock
+    def test_rate_limit_stop_reports_untouched_repos(
+        self, capsys: Any, monkeypatch: Any
+    ) -> None:
         """A repo abandoned mid-way is not "walked", and repo #2 is owed."""
-        respx.get("https://api.github.com/repos/o/r/issues/41/comments").mock(
-            return_value=httpx.Response(403, text="Resource not accessible by integration")
-        )
-        respx.get("https://api.github.com/repos/o/r/issues/42/comments").mock(
-            return_value=httpx.Response(403, text="Resource not accessible by integration")
-        )
+        monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+        for number in (41, 42):
+            respx.get(f"https://api.github.com/repos/o/r/issues/{number}/comments").mock(
+                return_value=httpx.Response(
+                    403,
+                    headers={"Retry-After": "60"},
+                    json={"message": "API rate limit exceeded for installation ID 1."},
+                )
+            )
         harness = _Harness(
             [
                 _pr_row("pr-1", 41),
@@ -575,7 +744,7 @@ class TestRateLimitAndResilience:
         _mock_graphql(42)
         harness = _Harness([_pr_row("pr-1", 42)])
 
-        async def _boom(pr_id: str) -> None:
+        async def _boom(pr_id: str, synced_at: datetime) -> None:
             raise RuntimeError("connection was closed")
 
         harness.store.mark_synced = _boom  # type: ignore[method-assign]

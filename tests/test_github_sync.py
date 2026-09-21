@@ -15,7 +15,7 @@ import httpx
 import pytest
 import respx
 
-from neura.github.client import GitHubClient
+from neura.github.client import GitHubAPIError, GitHubClient
 from neura.github.sync import (
     GitHubRepoSync,
     SyncStats,
@@ -24,6 +24,7 @@ from neura.github.sync import (
     _map_pr_fields,
     _map_review_comment_fields,
     _map_review_fields,
+    is_rate_limit_error,
 )
 
 # ----------------------------------------------------------------------
@@ -761,14 +762,21 @@ class TestSyncReviewThreads:
         assert "thread_id" not in issue
 
     @respx.mock
-    async def test_graphql_rate_limit_leaves_rest_rows_intact(
+    async def test_graphql_rate_limit_is_a_pr_failure(
         self, github_client: GitHubClient
     ) -> None:
-        """A 403 from GraphQL is not a PR failure.
+        """A GraphQL rate limit propagates instead of reading as "no threads".
 
-        GraphQL needs a token scope REST does not. When it is missing (or
-        the GraphQL budget is exhausted) the REST comment rows must still
-        land and the resolution columns simply stay NULL.
+        This query costs ~52 of the 5,000 GraphQL points/hour, so a loop
+        over PRs exhausts GraphQL roughly 15x sooner than the separate
+        REST budget. Swallowing the throttle turned "we are being
+        throttled" into "this PR has no review threads" for every PR after
+        the limit hit — and each was still counted, recounted and (in the
+        backfill) stamped with a resume marker, so a plain rerun skipped
+        them forever.
+
+        The REST rows still land; what changes is that the PR is no longer
+        claimed as synced.
         """
         _mock_pr_with_two_comment_surfaces()
         respx.post("https://api.github.com/graphql").mock(
@@ -783,15 +791,15 @@ class TestSyncReviewThreads:
         )
         stats = await sync.sync_project("p1")
 
-        assert stats.prs == 1
-        assert stats.comments == 3
+        assert stats.prs == 0
         assert stats.threads == 0
-        assert stats.errors == []
+        assert len(stats.errors) == 1
+        assert "rate limit" in stats.errors[0].lower()
+        # The REST rows landed before GraphQL was asked.
         assert sorted(c["github_comment_id"] for c in comment_repo.rows) == [100, 200, 201]
-        # Nothing was patched — the columns stay NULL for a later run.
+        # Nothing was patched, and nothing was claimed as done.
         assert comment_repo.thread_patches == []
-        # The PR still counted as synced and was recounted.
-        assert len(pr_repo.recounted) == 1
+        assert pr_repo.recounted == []
 
     @respx.mock
     async def test_graphql_server_error_is_also_tolerated(
@@ -815,6 +823,124 @@ class TestSyncReviewThreads:
         assert stats.threads == 0
         assert stats.errors == []
         assert comment_repo.thread_patches == []
+        # "0 threads" and "we never asked" are indistinguishable in
+        # ``threads`` alone, so the gap gets its own counter.
+        assert stats.threads_incomplete == 1
+
+    @respx.mock
+    async def test_truncated_thread_page_is_reported_incomplete(
+        self, github_client: GitHubClient
+    ) -> None:
+        """``has_more`` from the thread paginator must not be discarded.
+
+        ``get_review_threads`` caps at 5 pages x 100 threads. Past that,
+        the remaining threads' comments keep NULL ``thread_id`` /
+        ``is_resolved`` — indistinguishable in the corpus from "GraphQL
+        never ran" — while ``threads`` still looks healthy.
+        """
+        _mock_pr_with_two_comment_surfaces()
+        payload = _graphql_payload(
+            threads=[
+                {
+                    "id": "PRRT_kw1",
+                    "isResolved": True,
+                    "isOutdated": False,
+                    "resolvedBy": {"login": "alice"},
+                    "comments": {"nodes": [{"databaseId": 200, "isMinimized": False}]},
+                }
+            ],
+            issue_comments=[],
+        )
+        pr_node = payload["data"]["repository"]["pullRequest"]
+        pr_node["reviewThreads"]["pageInfo"] = {"endCursor": "c5", "hasNextPage": True}
+        respx.post("https://api.github.com/graphql").mock(
+            return_value=httpx.Response(200, json=payload)
+        )
+
+        sync, _, comment_repo = _make_sync(
+            {"type": "github", "repo_full_name": "o/r", "repo_id": 1}, github_client
+        )
+        stats = await sync.sync_project("p1")
+
+        # What we did see was still persisted.
+        assert comment_repo.thread_patches
+        assert stats.threads_incomplete == 1
+
+    @respx.mock
+    async def test_truncated_nested_comments_are_reported_incomplete(
+        self, github_client: GitHubClient
+    ) -> None:
+        """The nested ``comments(first: 50)`` connection is never paginated.
+
+        A thread with more than 50 replies — routine on a bot-reviewed PR
+        — silently drops the tail, so its ``pageInfo.hasNextPage`` is the
+        only signal there is.
+        """
+        _mock_pr_with_two_comment_surfaces()
+        respx.post("https://api.github.com/graphql").mock(
+            return_value=httpx.Response(
+                200,
+                json=_graphql_payload(
+                    threads=[
+                        {
+                            "id": "PRRT_kw1",
+                            "isResolved": False,
+                            "isOutdated": False,
+                            "resolvedBy": None,
+                            "comments": {
+                                "pageInfo": {"hasNextPage": True},
+                                "nodes": [{"databaseId": 200, "isMinimized": False}],
+                            },
+                        }
+                    ],
+                    issue_comments=[],
+                ),
+            )
+        )
+
+        sync, _, comment_repo = _make_sync(
+            {"type": "github", "repo_full_name": "o/r", "repo_id": 1}, github_client
+        )
+        stats = await sync.sync_project("p1")
+
+        assert stats.threads == 1
+        assert stats.threads_incomplete == 1
+        assert comment_repo.thread_patches
+
+    @respx.mock
+    async def test_complete_thread_pass_is_not_flagged_incomplete(
+        self, github_client: GitHubClient
+    ) -> None:
+        """The counter must stay at 0 on the happy path."""
+        _mock_pr_with_two_comment_surfaces()
+        respx.post("https://api.github.com/graphql").mock(
+            return_value=httpx.Response(
+                200,
+                json=_graphql_payload(
+                    threads=[
+                        {
+                            "id": "PRRT_kw1",
+                            "isResolved": True,
+                            "isOutdated": False,
+                            "resolvedBy": {"login": "alice"},
+                            "comments": {
+                                "pageInfo": {"hasNextPage": False},
+                                "nodes": [{"databaseId": 200, "isMinimized": False}],
+                            },
+                        }
+                    ],
+                    issue_comments=[],
+                ),
+            )
+        )
+
+        sync, _, _ = _make_sync(
+            {"type": "github", "repo_full_name": "o/r", "repo_id": 1}, github_client
+        )
+        stats = await sync.sync_project("p1")
+
+        assert stats.threads == 1
+        assert stats.threads_incomplete == 0
 
     @respx.mock
     async def test_comment_node_without_database_id_is_skipped(
@@ -855,3 +981,64 @@ class TestSyncReviewThreads:
         assert [p["github_comment_id"] for p in comment_repo.thread_patches] == [200]
         assert comment_repo.thread_patches[0]["is_outdated"] is True
         assert comment_repo.thread_patches[0]["resolved_by"] is None
+
+
+class TestIsRateLimitError:
+    """Which failures mean "GitHub is throttling us" — and which do not.
+
+    The classifier used to read *every* 403 as a throttle, which is
+    backwards. ``GitHubClient._request`` recognises a rate-limit 403 by
+    its body, sleeps on ``Retry-After`` and retries; only when those
+    retries are exhausted does it fall off the loop into
+    ``raise last_exc`` with ``last_exc`` still ``None``. So a
+    ``GitHubAPIError(403)`` that escapes to a caller is, by construction,
+    a 403 whose body did *not* mention a rate limit — a permission error.
+    Treating those as throttling aborted whole runs on a single
+    inaccessible repo.
+    """
+
+    def test_permission_403_is_not_a_rate_limit(self) -> None:
+        exc = GitHubAPIError(403, "Resource not accessible by integration")
+        assert is_rate_limit_error(exc) is False
+
+    def test_saml_403_is_not_a_rate_limit(self) -> None:
+        exc = GitHubAPIError(403, "Resource protected by organization SAML enforcement")
+        assert is_rate_limit_error(exc) is False
+
+    def test_404_is_not_a_rate_limit(self) -> None:
+        assert is_rate_limit_error(GitHubAPIError(404, "Not Found")) is False
+
+    def test_primary_rate_limit_body_counts(self) -> None:
+        exc = GitHubAPIError(403, '{"message": "API rate limit exceeded for installation"}')
+        assert is_rate_limit_error(exc) is True
+
+    def test_secondary_rate_limit_body_counts(self) -> None:
+        exc = GitHubAPIError(403, "You have exceeded a secondary rate limit")
+        assert is_rate_limit_error(exc) is True
+
+    def test_abuse_detection_body_counts(self) -> None:
+        exc = GitHubAPIError(403, "You have triggered an abuse detection mechanism")
+        assert is_rate_limit_error(exc) is True
+
+    def test_graphql_rate_limit_counts(self) -> None:
+        """``_graphql`` synthesises this from an HTTP-200 RATE_LIMITED body.
+
+        It never passes through ``_request``'s retry loop, so this is the
+        one genuine 403 a caller can see.
+        """
+        exc = GitHubAPIError(403, "GraphQL rate limit: exceeded")
+        assert is_rate_limit_error(exc) is True
+
+    def test_429_counts(self) -> None:
+        assert is_rate_limit_error(GitHubAPIError(429, "Too Many Requests")) is True
+
+    def test_exhausted_retry_typeerror_counts(self) -> None:
+        """``raise last_exc`` with ``last_exc is None`` — the primary path."""
+        exc = TypeError("exceptions must derive from BaseException")
+        assert is_rate_limit_error(exc) is True
+
+    def test_unrelated_typeerror_does_not_count(self) -> None:
+        assert is_rate_limit_error(TypeError("unhashable type: 'dict'")) is False
+
+    def test_unrelated_exception_does_not_count(self) -> None:
+        assert is_rate_limit_error(RuntimeError("boom")) is False
