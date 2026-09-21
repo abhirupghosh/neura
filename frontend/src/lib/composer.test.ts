@@ -12,7 +12,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_PRESET,
+  PRESETS_WITH_FIXED_DIMENSION,
   PRESET_LABELS,
+  VALID_DIMENSIONS,
   deserializeFromUrl,
   dimensionToGroupBy,
   presetTemplates,
@@ -198,5 +200,66 @@ describe("dimensionToGroupBy", () => {
     // `error_kind` is a metric column on the failures CAGG, not a
     // pivot column server-side.
     expect(dimensionToGroupBy("error_kind")).toBeUndefined();
+  });
+});
+
+describe("deserializeFromUrl derives what the URL cannot be trusted for", () => {
+  it("ignores a ?primitive= that contradicts the named preset", () => {
+    // THE REGRESSION THIS TEST EXISTS TO CATCH. `preset` chooses the
+    // component and the component chooses the aggregate, but
+    // `primitive` was read independently — so this URL rendered the
+    // failures preset while the composer advertised "Tokens" and
+    // offered token dimensions, with no control on screen able to
+    // repair the mismatch.
+    const { state, presetKey } = deserializeFromUrl(
+      new URLSearchParams("preset=failure-mining&primitive=tokens&dim=model"),
+    );
+    expect(presetKey).toBe("failure-mining");
+    expect(state.primitive).toBe("failures");
+  });
+
+  it("clamps a dimension the preset's primitive cannot group by", () => {
+    // `model` is a tokens dimension; asking the failures CAGG to group
+    // by it is a 422 the user could not clear from the UI.
+    const { state } = deserializeFromUrl(
+      new URLSearchParams("preset=failure-mining&dim=model"),
+    );
+    expect(VALID_DIMENSIONS[state.primitive]).not.toContain("model");
+    expect(state.dimension).toBe(presetTemplates["failure-mining"].dimension);
+  });
+
+  it("keeps a dimension the preset's primitive does support", () => {
+    const { state } = deserializeFromUrl(
+      new URLSearchParams("preset=failure-mining&dim=repo"),
+    );
+    expect(state.dimension).toBe("repo");
+  });
+
+  it("still honours ?primitive= for a saved view with no preset key", () => {
+    // A saved view serialises without a `preset`, so the URL is the
+    // only source of truth there — clamping it to a default would
+    // break every saved view.
+    const { state, presetKey } = deserializeFromUrl(
+      new URLSearchParams("primitive=tokens&dim=model"),
+    );
+    expect(presetKey).toBeUndefined();
+    expect(state.primitive).toBe("tokens");
+    expect(state.dimension).toBe("model");
+  });
+
+  it("falls back to the default preset for an unknown preset key", () => {
+    const { state } = deserializeFromUrl(new URLSearchParams("preset=nope"));
+    expect(state.primitive).toBe(presetTemplates[DEFAULT_PRESET].primitive);
+  });
+});
+
+describe("PRESETS_WITH_FIXED_DIMENSION", () => {
+  it("names the preset whose group_by is hardcoded in the component", () => {
+    // Per-engineer coaching pins `group_by: "user"` / `"tool"`, so a
+    // live Dimension dropdown there rewrote the URL and issued
+    // byte-identical queries — the dead-control class the viz/dim2
+    // removal was about.
+    expect(PRESETS_WITH_FIXED_DIMENSION.has("per-engineer-coaching")).toBe(true);
+    expect(PRESETS_WITH_FIXED_DIMENSION.has("team-productivity")).toBe(false);
   });
 });

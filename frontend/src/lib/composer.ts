@@ -191,6 +191,42 @@ export const presetTemplates: Record<PresetKey, ComposerState> = {
 /** What loads when the user hits `/transcripts/analytics` cold. */
 export const DEFAULT_PRESET: PresetKey = "team-productivity";
 
+/**
+ * Per-primitive valid dimension set. Mirrors the `group_by` rules the
+ * `/agg/*` handlers enforce via `kind_supports_group_by` — asking for
+ * a dimension outside this set is a 422 (`unsupported`, per slot, on
+ * the batch path).
+ *
+ * Lives here rather than in `composer.tsx` because `deserializeFromUrl`
+ * needs it too: a hand-edited or stale link can name a dimension the
+ * active preset's primitive cannot group by, and the composer's
+ * dropdown is not the only way state arrives.
+ */
+export const VALID_DIMENSIONS: Record<Primitive, Dimension[]> = {
+  sessions: ["none", "time", "user", "repo"],
+  tool_calls: ["none", "time", "tool_canonical", "user", "repo"],
+  skill_invocations: ["none", "time", "skill_name", "user", "repo"],
+  tokens: ["none", "time", "model", "user", "repo"],
+  failures: ["none", "time", "user", "repo", "error_kind"],
+  parallelism: ["none", "user"],
+};
+
+/**
+ * Presets whose queries hardcode their `group_by`, so the Dimension
+ * control cannot change anything they issue.
+ *
+ * Per-engineer coaching is intrinsically per-user (the P50 ghost needs
+ * a per-user breakdown) and its tools slot is intrinsically per-tool,
+ * so both are pinned in the component. Leaving the dropdown live there
+ * gave the user a control that rewrote the URL and produced
+ * byte-identical queries and charts — the same class of dead control
+ * the `viz` / `dim2` removal was about. The composer renders it as a
+ * read-only statement instead, the way it already does `primitive`.
+ */
+export const PRESETS_WITH_FIXED_DIMENSION: ReadonlySet<PresetKey> = new Set([
+  "per-engineer-coaching",
+]);
+
 // ---------------------------------------------------------------------------
 // URL (de)serialization
 // ---------------------------------------------------------------------------
@@ -241,21 +277,43 @@ export function serializeToUrl(
  * contract (`viz`, `dim2` — shipped in NEURA-652, removed once it was
  * clear nothing consumed them) are silently ignored: an old shared
  * link still opens, it just drops the dead keys on the next write.
+ *
+ * Two values are *derived* rather than trusted, because the URL can
+ * name a combination that cannot be rendered:
+ *
+ * - `primitive` follows the named preset. The preset chooses the
+ *   component, and the component chooses the aggregate; the composer
+ *   surfaces `primitive` read-only for exactly that reason. Honouring
+ *   an independent `?primitive=` let `?preset=failure-mining&
+ *   primitive=tokens` render the failures preset while the composer
+ *   advertised "Tokens" and offered token dimensions — with no control
+ *   on screen able to repair the mismatch. The URL value is only
+ *   consulted when no valid preset was named (a saved view).
+ * - `dimension` is clamped to that primitive's `VALID_DIMENSIONS`. The
+ *   same stale link could otherwise seed a `group_by` the CAGG does
+ *   not support, which is a 422 the user cannot clear from the UI.
  */
 export function deserializeFromUrl(params: URLSearchParams): {
   state: ComposerState;
   presetKey: PresetKey | undefined;
 } {
   const presetKey = params.get(URL_KEYS.preset) as PresetKey | null;
-  const base =
-    presetKey && presetKey in presetTemplates
-      ? presetTemplates[presetKey]
-      : presetTemplates[DEFAULT_PRESET];
+  const knownPreset = presetKey && presetKey in presetTemplates ? presetKey : null;
+  const base = knownPreset
+    ? presetTemplates[knownPreset]
+    : presetTemplates[DEFAULT_PRESET];
 
-  const primitive =
-    (params.get(URL_KEYS.primitive) as Primitive | null) ?? base.primitive;
-  const dimension =
+  // A named preset owns its primitive; without one (a saved view) the
+  // URL is the only source there is.
+  const primitive = knownPreset
+    ? base.primitive
+    : ((params.get(URL_KEYS.primitive) as Primitive | null) ?? base.primitive);
+  const requestedDimension =
     (params.get(URL_KEYS.dimension) as Dimension | null) ?? base.dimension;
+  const valid = VALID_DIMENSIONS[primitive] ?? [];
+  const dimension = valid.includes(requestedDimension)
+    ? requestedDimension
+    : base.dimension;
   const window =
     (params.get(URL_KEYS.window) as Window | null) ?? base.window;
   const bucket =

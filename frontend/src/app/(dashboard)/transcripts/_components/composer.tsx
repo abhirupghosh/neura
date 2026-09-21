@@ -33,28 +33,17 @@ import {
   BUCKET_LABELS,
   DIMENSION_LABELS,
   PRIMITIVE_LABELS,
+  VALID_DIMENSIONS,
   WINDOW_LABELS,
   type Bucket,
   type ComposerState,
-  type Dimension,
-  type Primitive,
   type Window,
 } from "@/lib/composer";
 import { cn } from "@/lib/utils";
 
-// ---------------------------------------------------------------------------
-// Per-primitive valid dimension set. Mirrors the backend's
-// `_validate_group_by` rules in `api_telemetry.py`.
-// ---------------------------------------------------------------------------
-
-const VALID_DIMENSIONS: Record<Primitive, Dimension[]> = {
-  sessions: ["none", "time", "user", "repo"],
-  tool_calls: ["none", "time", "tool_canonical", "user", "repo"],
-  skill_invocations: ["none", "time", "skill_name", "user", "repo"],
-  tokens: ["none", "time", "model", "user", "repo"],
-  failures: ["none", "time", "user", "repo", "error_kind"],
-  parallelism: ["none", "user"],
-};
+// `VALID_DIMENSIONS` lives in `@/lib/composer` because
+// `deserializeFromUrl` clamps against it too — the dropdown is not the
+// only way a dimension arrives.
 
 const WINDOWS: Window[] = ["24h", "7d", "30d", "90d"];
 const BUCKETS: Bucket[] = ["hour", "day", "week"];
@@ -140,6 +129,13 @@ export interface ComposerProps {
   onSavePreset?: () => void;
   /** Optional list of distinct repos to populate the repo filter. */
   repoOptions?: string[];
+  /**
+   * The active preset hardcodes its `group_by`, so the Dimension
+   * dropdown would change the URL and nothing else. Render it as a
+   * read-only statement instead — the same treatment `primitive`
+   * already gets, and for the same reason.
+   */
+  dimensionLocked?: boolean;
   className?: string;
 }
 
@@ -148,6 +144,7 @@ export function Composer({
   onChange,
   onSavePreset,
   repoOptions = EMPTY_REPO_OPTIONS,
+  dimensionLocked = false,
   className,
 }: ComposerProps) {
   const [copied, setCopied] = useState(false);
@@ -193,13 +190,22 @@ export function Composer({
             {PRIMITIVE_LABELS[state.primitive]}
           </span>
         </Badge>
-        <Picker
-          label="Dimension"
-          value={state.dimension}
-          options={validDims}
-          optionLabels={DIMENSION_LABELS}
-          onChange={(d) => onChange({ ...state, dimension: d })}
-        />
+        {dimensionLocked ? (
+          <Badge variant="outline" className="h-9 px-3 text-xs font-normal">
+            <span className="text-muted-foreground">Dimension:&nbsp;</span>
+            <span className="font-medium text-foreground">
+              {DIMENSION_LABELS[state.dimension]}
+            </span>
+          </Badge>
+        ) : (
+          <Picker
+            label="Dimension"
+            value={state.dimension}
+            options={validDims}
+            optionLabels={DIMENSION_LABELS}
+            onChange={(d) => onChange({ ...state, dimension: d })}
+          />
+        )}
         <Picker
           label="Window"
           value={state.window}

@@ -185,4 +185,33 @@ describe("Composer", () => {
     );
     expect(container.textContent).not.toContain("Save preset");
   });
+
+  it("renders Dimension as a live dropdown by default", async () => {
+    await mount(
+      <Composer
+        state={presetTemplates["team-productivity"]}
+        onChange={() => {}}
+      />,
+    );
+    // The Picker renders a label span beside a dropdown trigger; the
+    // read-only form renders a single "Dimension:&nbsp;<value>" badge.
+    expect(container.textContent).toContain("Dimension");
+    expect(container.textContent).not.toContain("Dimension:");
+  });
+
+  it("renders Dimension read-only when the preset pins its group_by", async () => {
+    // Same treatment as `primitive`: a statement of what you are
+    // looking at, not a control that rewrites the URL and nothing else.
+    // Per-engineer coaching hardcodes `group_by: "user"` / `"tool"`,
+    // so the dropdown there issued byte-identical queries.
+    await mount(
+      <Composer
+        state={presetTemplates["per-engineer-coaching"]}
+        onChange={() => {}}
+        dimensionLocked
+      />,
+    );
+    expect(container.textContent).toContain("Dimension:");
+    expect(container.textContent).toContain("User");
+  });
 });

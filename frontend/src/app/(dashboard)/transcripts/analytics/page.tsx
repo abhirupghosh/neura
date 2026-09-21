@@ -34,6 +34,7 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   DEFAULT_PRESET,
+  PRESETS_WITH_FIXED_DIMENSION,
   PRESET_LABELS,
   deserializeFromUrl,
   presetTemplates,
@@ -293,6 +294,7 @@ function AnalyticsPageInner() {
             onChange={onComposerChange}
             onSavePreset={onSavePreset}
             repoOptions={repoOptions}
+            dimensionLocked={PRESETS_WITH_FIXED_DIMENSION.has(activePresetKey)}
           />
           <ScrollArea className="flex-1 rounded-2xl border bg-card/30 p-4 shadow-[0_1px_2px_-1px_oklch(0_0_0/0.06)]">
             <div className="mb-3 flex items-baseline justify-between gap-3">

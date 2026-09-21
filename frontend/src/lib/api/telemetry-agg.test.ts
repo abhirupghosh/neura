@@ -7,7 +7,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, createElement } from "react";
+import { act, createElement, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { SWRConfig, useSWRConfig } from "swr";
 
@@ -225,10 +225,15 @@ describe("useCanReadOrg", () => {
     const values: boolean[] = [];
     // `mutate` has to come from *inside* the provider — the module-level
     // export writes to SWR's default cache, not the scoped Map below.
-    let scopedMutate: ((key: string) => Promise<unknown>) | null = null;
+    // Captured in an effect rather than during render — the
+    // react-hooks lint rules treat an outer write in render as a side
+    // effect, and they are right to.
+    const swr: { mutate?: (key: string) => Promise<unknown> } = {};
     function Probe() {
       const { mutate } = useSWRConfig();
-      scopedMutate = mutate as (key: string) => Promise<unknown>;
+      useEffect(() => {
+        swr.mutate = mutate as (key: string) => Promise<unknown>;
+      }, [mutate]);
       values.push(useCanReadOrg());
       return null;
     }
@@ -251,7 +256,7 @@ describe("useCanReadOrg", () => {
       // event / interval tick does in the browser.
       revalidate: async () => {
         await act(async () => {
-          await scopedMutate!("/api/proxy/telemetry/capabilities");
+          await swr.mutate!("/api/proxy/telemetry/capabilities");
         });
       },
       cleanup: async () => {
@@ -346,10 +351,12 @@ describe("useOwnUserId", () => {
       return call === 1 ? adminResponse() : new Response("", { status: 401 });
     });
     const values: (string | undefined)[] = [];
-    let scopedMutate: ((key: string) => Promise<unknown>) | null = null;
+    const swr: { mutate?: (key: string) => Promise<unknown> } = {};
     function Probe() {
       const { mutate } = useSWRConfig();
-      scopedMutate = mutate as (key: string) => Promise<unknown>;
+      useEffect(() => {
+        swr.mutate = mutate as (key: string) => Promise<unknown>;
+      }, [mutate]);
       values.push(useOwnUserId());
       return null;
     }
@@ -367,7 +374,7 @@ describe("useOwnUserId", () => {
     });
     expect(values.at(-1)).toBe("u-1");
     await act(async () => {
-      await scopedMutate!("/api/proxy/telemetry/capabilities");
+      await swr.mutate!("/api/proxy/telemetry/capabilities");
     });
     expect(values.at(-1)).toBeUndefined();
     await act(async () => {
