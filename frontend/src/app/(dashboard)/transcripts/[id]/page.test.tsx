@@ -191,7 +191,9 @@ describe("TranscriptDetailPage", () => {
 
   beforeEach(() => {
     mockParamsId = "session-1";
-    mockSearchParams = "";
+    // The default view is now the conversation; these specs exercise the
+    // Events stream, so they pin `view=events`.
+    mockSearchParams = "view=events";
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -1445,7 +1447,7 @@ describe("TranscriptDetailPage", () => {
     // The lookup used to return the GROUP's index for a member seq, so a deep
     // link into a rewind selected and scrolled to the wrapper while the event
     // it named sat somewhere inside it.
-    mockSearchParams = "seq=3";
+    mockSearchParams = "view=events&seq=3";
     mockBranchedEvents("computed", FORK_INVENTORY);
 
     await act(async () => {
@@ -2222,7 +2224,7 @@ describe("TranscriptDetailPage", () => {
   });
 
   it("selects the event named by a ?seq= deep link", async () => {
-    mockSearchParams = "seq=3";
+    mockSearchParams = "view=events&seq=3";
     mockEvents([messageEvent(1), messageEvent(2), messageEvent(3)]);
 
     await act(async () => {
@@ -2238,7 +2240,7 @@ describe("TranscriptDetailPage", () => {
     // top of the stream with no inspector and no hint the link named
     // anything, and the only way through was ~21 "Load more" clicks. The same
     // seq reached via a search hit already worked.
-    mockSearchParams = "seq=999";
+    mockSearchParams = "view=events&seq=999";
     mockEvents([messageEvent(1), messageEvent(2)]);
 
     await act(async () => {
@@ -2256,7 +2258,7 @@ describe("TranscriptDetailPage", () => {
   });
 
   it("opens the deep-linked event once its window arrives", async () => {
-    mockSearchParams = "seq=999";
+    mockSearchParams = "view=events&seq=999";
     mockEvents([messageEvent(1), messageEvent(2)]);
 
     await act(async () => {
@@ -2277,7 +2279,7 @@ describe("TranscriptDetailPage", () => {
   it("refetches a deep-link window only once when the seq does not exist", async () => {
     // The refetch changes `events`, which re-runs the resolver. Without the
     // once-guard a seq that is not in the session at all loops forever.
-    mockSearchParams = "seq=999";
+    mockSearchParams = "view=events&seq=999";
     mockEvents([messageEvent(1), messageEvent(2)]);
 
     await act(async () => {
@@ -2301,7 +2303,7 @@ describe("TranscriptDetailPage", () => {
   });
 
   it("keeps a ?seq= deep link closed once the reader dismisses it", async () => {
-    mockSearchParams = "seq=2";
+    mockSearchParams = "view=events&seq=2";
     mockEvents([messageEvent(1), messageEvent(2)]);
 
     await act(async () => {
@@ -2800,6 +2802,95 @@ describe("TranscriptDetailPage", () => {
     expect(
       container.querySelector("[data-testid='transcripts-session-error-retry']"),
     ).toBeNull();
+  });
+
+  /*
+   * The URL contract between the two views. `/transcripts/<id>` is the
+   * conversation — a reader arriving at a session wants to read it — and the
+   * daemon's-eye event stream lives at `?view=events`. Everything else in
+   * this file pins the Events view, which is why its `beforeEach` sets that
+   * parameter; these three are the router itself.
+   */
+  describe("view routing", () => {
+    beforeEach(() => {
+      useTelemetryEventsMock.mockReturnValue({
+        data: { events: [toolCallEvent("event-1", 1, "Bash")], next_after_seq: null },
+        error: undefined,
+        isLoading: false,
+        isValidating: false,
+        mutate: vi.fn(),
+      } as ReturnType<typeof useTelemetryEvents>);
+    });
+
+    async function renderPage() {
+      await act(async () => {
+        root.render(<TranscriptDetailPage />);
+      });
+    }
+
+    it("renders the conversation with no view parameter", async () => {
+      mockSearchParams = "";
+      await renderPage();
+
+      expect(
+        container.querySelector("[data-testid='transcripts-conversation']"),
+      ).toBeTruthy();
+      expect(
+        container.querySelector("[data-testid='transcripts-event-list']"),
+      ).toBeNull();
+    });
+
+    it("renders the event stream at ?view=events", async () => {
+      mockSearchParams = "view=events";
+      await renderPage();
+
+      expect(
+        container.querySelector("[data-testid='transcripts-event-list']"),
+      ).toBeTruthy();
+      expect(
+        container.querySelector("[data-testid='transcripts-conversation']"),
+      ).toBeNull();
+    });
+
+    it("falls back to the conversation on an unknown view", async () => {
+      // A typo is not a 404: the reader still gets the session.
+      mockSearchParams = "view=bogus";
+      await renderPage();
+
+      expect(
+        container.querySelector("[data-testid='transcripts-conversation']"),
+      ).toBeTruthy();
+      expect(
+        container.querySelector("[data-testid='transcripts-event-list']"),
+      ).toBeNull();
+    });
+
+    it("links back to the conversation from the event stream", async () => {
+      mockSearchParams = "view=events";
+      await renderPage();
+
+      // The `next/link` mock at the top forwards only `href`/`className`, so
+      // the link is found by its label rather than by its testid.
+      const back = Array.from(container.querySelectorAll("a")).find(
+        (node) => node.textContent === "Conversation",
+      );
+      expect(back?.getAttribute("href")).toBe("/transcripts/session-1");
+    });
+
+    it("carries a ?q= deep link into the conversation's search box", async () => {
+      // `MessageSearchHitRow` on /transcripts links to
+      // `<session>?q=<term>`. The Events view has always seeded its box from
+      // it; making the conversation the default silently dropped the term,
+      // so the hit the reader clicked arrived with an empty search and no
+      // hits listed.
+      mockSearchParams = "q=migration";
+      await renderPage();
+
+      const search = container.querySelector(
+        "[data-testid='transcripts-conversation-search']",
+      ) as HTMLInputElement | null;
+      expect(search?.value).toBe("migration");
+    });
   });
 });
 
