@@ -57,9 +57,19 @@ type RepoLabelRow = Pick<
  * Human label for a session's code context.
  *
  * Precedence: canonical `repo_full_name` (only when the backend actually
- * matched it) → cwd-derived `owner/name` → the cwd's basename → nothing.
- * A raw absolute path is never returned: it is machine-local noise that
- * means nothing to anyone else reading the list, and it swamps the row.
+ * matched it) → cwd-derived `owner/name` → the derived `repo_name` alone →
+ * the cwd's basename → nothing. A raw absolute path is never returned: it
+ * is machine-local noise that means nothing to anyone else reading the
+ * list, and it swamps the row.
+ *
+ * The bare-`repo_name` rung is not a nicety. Ingest fills `repo_owner`
+ * only when the payload carried a git remote, so it is NULL for most
+ * catch-up batches, while `repo_name` is derived from the cwd for
+ * essentially every session. Without this rung those rows fell through to
+ * the basename — which for a worktree checkout is the *branch* directory,
+ * so the row named a branch as if it were the repository, dropped the repo
+ * entirely, and dropped the `#branch` suffix too, all with both values
+ * sitting in the same payload.
  */
 export function sessionRepoLabel(row: RepoLabelRow): string {
   const branchSuffix = row.branch ? `#${row.branch}` : "";
@@ -68,6 +78,9 @@ export function sessionRepoLabel(row: RepoLabelRow): string {
   }
   if (row.repo_owner && row.repo_name) {
     return `${row.repo_owner}/${row.repo_name}${branchSuffix}`;
+  }
+  if (row.repo_name) {
+    return `${row.repo_name}${branchSuffix}`;
   }
   if (row.cwd) {
     const basename = row.cwd.split("/").filter(Boolean).pop();

@@ -105,6 +105,35 @@ describe("sessionRepoLabel", () => {
     ).toBe("acme/widget#main");
   });
 
+  it("names the derived repo when only the owner is missing", () => {
+    // Ingest fills `repo_owner` only from a git remote, so this is the
+    // shape most catch-up batches arrive in. Falling through to the cwd
+    // basename here named the *worktree branch directory* as if it were
+    // the repository, and dropped the branch suffix with it.
+    expect(
+      sessionRepoLabel({
+        ...base,
+        repo_name: "neura",
+        branch: "feat/transcripts-ia",
+        cwd: "/home/dev/code/neura/.worktrees/feat-transcripts-ia",
+      }),
+    ).toBe("neura#feat/transcripts-ia");
+  });
+
+  it("renders a row that carries no repo_matched key at all", () => {
+    // Built without the canonical-match keys rather than with them false:
+    // that is the shape a `view=summary` payload had before the backend
+    // started enriching it, and the label must not claim "Not linked".
+    expect(
+      sessionRepoLabel({
+        repo_owner: null,
+        repo_name: "agent-skills",
+        branch: null,
+        cwd: "/home/dev/code/agent-skills",
+      } as Parameters<typeof sessionRepoLabel>[0]),
+    ).toBe("agent-skills");
+  });
+
   it("degrades a bare cwd to its basename, never the absolute path", () => {
     const label = sessionRepoLabel({ ...base, cwd: "/home/dev/scratch" });
     expect(label).toBe("Not linked · scratch");

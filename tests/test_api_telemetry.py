@@ -1094,7 +1094,8 @@ class TestListSessions:
         body = r.json()
         # Exact on purpose: a new summary key has to be added here
         # deliberately. Widened (not loosened) for the row anatomy —
-        # duration / turns / tool calls / errors / children / outcome.
+        # duration / turns / tool calls / errors / children / outcome — and
+        # again for the canonical-repo match the row's label needs.
         assert set(body["sessions"][0]) == {
             "id",
             "tool",
@@ -1110,6 +1111,9 @@ class TestListSessions:
             "parent_external_id",
             "first_prompt_preview",
             "github_issue",
+            "repo_full_name",
+            "repo_owner_canonical",
+            "repo_matched",
             "duration_sec",
             "turn_count",
             "tool_call_count",
@@ -3137,6 +3141,80 @@ class TestSessionsEnrichment:
         assert rows["s2"]["repo_matched"] is False
         assert rows["s2"]["repo_full_name"] is None
         assert rows["s2"]["repo_owner_canonical"] is None
+
+    def test_summary_view_carries_the_same_canonical_match(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The projection `/transcripts` actually fetches must be enriched too.
+
+        Every surface that renders the new session row asks for
+        ``view=summary``. Unenriched, those rows could never answer "is this
+        repo linked?" — so the list printed "Not linked · <cwd basename>"
+        beside a facet rail, fed by the enriched ``/telemetry/repos``, that
+        named the very same repo as linked.
+        """
+        _set_registry(monkeypatch, [_app_repo("abhirupghosh/neura")])
+        sessions = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        sessions.list_for_user.return_value = [
+            {
+                "id": "s1",
+                "tool": "claude",
+                "external_session_id": "ext",
+                "started_at": t0,
+                "last_event_at": t0,
+                "cwd": "/home/dev/code/neura",
+                # The catch-up shape: ingest fills ``repo_owner`` only when
+                # the payload carried a git remote, so it is NULL far more
+                # often than not, and the cwd rung cannot save the label.
+                "repo_owner": None,
+                "repo_name": "neura",
+                "branch": "main",
+            }
+        ]
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions?limit=10&view=summary")
+
+        assert r.status_code == 200
+        row = r.json()["sessions"][0]
+        assert row["repo_matched"] is True
+        assert row["repo_full_name"] == "abhirupghosh/neura"
+        assert row["repo_owner_canonical"] == "abhirupghosh"
+
+    def test_message_search_hits_carry_the_canonical_match(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A hit renders the same repo label off the same summary row."""
+        _set_registry(monkeypatch, [_app_repo("abhirupghosh/neura")])
+        events = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        events.search_messages_for_user.return_value = [
+            {
+                "id": "s1",
+                "tool": "claude",
+                "external_session_id": "ext",
+                "started_at": t0,
+                "last_event_at": t0,
+                "cwd": "/home/dev/code/neura",
+                "repo_owner": None,
+                "repo_name": "neura",
+                "branch": "main",
+                "event_id": "e1",
+                "seq": 3,
+                "event_type": "user_message",
+                "occurred_at": t0,
+                "snippet": "roll up the subagents",
+            }
+        ]
+        client = _client(events=events)
+
+        r = client.get("/api/telemetry/sessions/search?q=subagents")
+
+        assert r.status_code == 200
+        session = r.json()["hits"][0]["session"]
+        assert session["repo_matched"] is True
+        assert session["repo_full_name"] == "abhirupghosh/neura"
 
     def test_null_repo_name_session_is_unmatched(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _set_registry(monkeypatch, [_app_repo("abhirupghosh/neura")])

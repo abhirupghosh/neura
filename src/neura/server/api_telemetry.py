@@ -473,6 +473,16 @@ class SessionSummaryRow(BaseModel):
     parent_external_id: str | None = None
     first_prompt_preview: str | None = None
     github_issue: str | None = None
+    # Same read-time canonical-repo enrichment as ``SessionRow``, and here
+    # for the reason it exists there: the row renders a repo label, and
+    # without these it can only fall back to the cwd — printing
+    # "Not linked · <dir>" beside a facet rail that, fed by the
+    # registry-enriched ``/telemetry/repos``, names the very same repo as
+    # linked. Every list surface fetches ``view=summary``, so this is the
+    # projection that actually reaches the reader.
+    repo_full_name: str | None = None
+    repo_owner_canonical: str | None = None
+    repo_matched: bool = False
     # Same rollup as ``SessionRow`` — see the note there.
     duration_sec: int | None = None
     turn_count: int | None = None
@@ -1327,9 +1337,11 @@ def _row_to_session(
     )
 
 
-def _row_to_message_search_hit(row: dict[str, Any]) -> SessionMessageSearchHit:
+def _row_to_message_search_hit(
+    row: dict[str, Any], index: RegistryIndex | None = None
+) -> SessionMessageSearchHit:
     return SessionMessageSearchHit(
-        session=_row_to_session_summary(row),
+        session=_row_to_session_summary(row, index),
         event_id=str(row["event_id"]) if row.get("event_id") else None,
         seq=int(row["seq"]),
         event_type=str(row.get("event_type") or "user_message"),
@@ -1340,8 +1352,32 @@ def _row_to_message_search_hit(row: dict[str, Any]) -> SessionMessageSearchHit:
     )
 
 
-def _row_to_session_summary(row: dict[str, Any]) -> SessionSummaryRow:
+def _row_to_session_summary(
+    row: dict[str, Any], index: RegistryIndex | None = None
+) -> SessionSummaryRow:
+    """Project a session row → :class:`SessionSummaryRow`, optionally enriched.
+
+    ``index`` carries the same contract as :func:`_row_to_session`: when
+    present, the cwd-derived ``repo_name`` is matched against the
+    App-accessible repo registry to fill ``repo_full_name`` /
+    ``repo_owner_canonical`` / ``repo_matched``; ``None`` leaves them at
+    their unmatched defaults. Both list surfaces pass one — the summary
+    projection is what `/transcripts` actually renders, and a row that
+    cannot answer "is this repo linked?" prints "Not linked" next to a
+    facet rail that says otherwise.
+    """
+    repo_full_name: str | None = None
+    repo_owner_canonical: str | None = None
+    repo_matched = False
+    if index is not None:
+        m = match(row.get("repo_name"), index)
+        repo_full_name = m.repo_full_name
+        repo_owner_canonical = m.repo_owner
+        repo_matched = m.matched
     return SessionSummaryRow(
+        repo_full_name=repo_full_name,
+        repo_owner_canonical=repo_owner_canonical,
+        repo_matched=repo_matched,
         id=str(row["id"]),
         tool=row["tool"],
         external_session_id=row["external_session_id"],
@@ -2289,13 +2325,17 @@ async def list_sessions(
             row_id=str(last["id"]),
         )
 
+    # Build the canonical-repo registry index ONCE per request and enrich
+    # every row from it, in both projections. The summary path used to skip
+    # it to keep the payload compact; the compactness was real and the cost
+    # was that `/transcripts` — which fetches nothing else — could never say
+    # a repo was linked, and printed "Not linked · <cwd basename>" beside a
+    # facet rail whose counts came from the enriched `/telemetry/repos`.
+    # The index is cached (Redis, else in-process LRU) and never raises.
+    index = await _build_repo_registry_index(request)
     if view == "summary":
-        sessions = [_row_to_session_summary(r) for r in page]
+        sessions = [_row_to_session_summary(r, index) for r in page]
     else:
-        # Build the canonical-repo registry index ONCE per request and enrich
-        # every full row from it. Summary projection intentionally skips this
-        # work to preserve the compact payload path.
-        index = await _build_repo_registry_index(request)
         sessions = [_row_to_session(r, index) for r in page]
 
     body = SessionListResponse(
@@ -2367,8 +2407,11 @@ async def search_session_messages(
             last_event_at=last.get("last_event_at"),
             row_id=str(last["id"]),
         )
+    # A hit renders the same repo label as a list row, off the same summary
+    # projection, so it gets the same per-request enrichment.
+    search_index = await _build_repo_registry_index(request)
     body = SessionMessageSearchResponse(
-        hits=[_row_to_message_search_hit(r) for r in page],
+        hits=[_row_to_message_search_hit(r, search_index) for r in page],
         next_cursor=next_cursor,
         body_scan=found.body_scan,
     )
