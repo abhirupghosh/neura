@@ -1,0 +1,19 @@
+{
+  "event_type": "user_message",
+  "provider": "claude",
+  "payload": {
+    "type": "user",
+    "uuid": "00000000-0000-0000-0000-0000000000c3",
+    "parentUuid": "4760be90-3eb2-4f49-8264-0e1e5082e208",
+    "userType": "external",
+    "message": {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "<command-name>/commit-phase</command-name><command-args>example phase</command-args>"
+        }
+      ]
+    }
+  }
+}

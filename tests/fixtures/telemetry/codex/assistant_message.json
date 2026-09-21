@@ -1,0 +1,12 @@
+{
+  "event_type": "assistant_message",
+  "provider": "codex",
+  "payload": {
+    "type": "event_msg",
+    "timestamp": "2026-05-30T12:00:03Z",
+    "payload": {
+      "type": "agent_message",
+      "message": "Done — the suite is green."
+    }
+  }
+}

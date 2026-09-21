@@ -12,7 +12,17 @@ Process:
        where target_session_id is the id of the row that ACTUALLY ENDS UP
        in target (either the source id, or a pre-existing target id)
   3. events: read source row-by-row, REMAP session_id via the dict, insert
-       with ON CONFLICT (idempotency_key) DO NOTHING
+       with a target-less ON CONFLICT DO NOTHING
+
+The events clause is deliberately target-less. Telemetry migration 014 adds
+``uq_telemetry_events_session_idempotency (session_id, idempotency_key)`` and
+the operator contract step that follows it drops the old global
+``uq_telemetry_events_idempotency``; a clause naming ``(idempotency_key)``
+stops being plannable at that point (SQLSTATE 42P10) and this script would
+die on the first events chunk, after devices and sessions had already been
+written. Target-less is also simply more correct here: the script writes
+explicit ``id`` and ``seq``, so it has to absorb the primary key and
+``(session_id, seq)`` just as much as the idempotency key.
 
 This handles both directions of the natural-key race:
   - source-only session: remap is identity (source_id -> source_id)
@@ -89,7 +99,7 @@ async def main():
         before_e = await _count(tgt, "telemetry_events")
         evt_sql = (f"INSERT INTO telemetry_events ({', '.join(_EVENT_COLS)}) "
                    f"VALUES ({_placeholders(len(_EVENT_COLS))}) "
-                   f"ON CONFLICT (idempotency_key) DO NOTHING")
+                   f"ON CONFLICT DO NOTHING")
         src_total = await _count(src, "telemetry_events")
         print(f"[events] source rows: {src_total}")
         inserted = skipped = 0

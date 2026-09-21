@@ -17,6 +17,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.authz import require_admin
 
 logger = structlog.get_logger(__name__)
 
@@ -145,18 +146,13 @@ def _get_user_id(request: Request) -> str:
 
 
 def _require_admin(request: Request) -> None:
-    """Raise 403 if the current user is not an admin."""
-    user = getattr(request.state, "user", None)
-    if not user:
-        raise HTTPException(401, "Not authenticated")
-    role = getattr(user, "role", None) or (user.get("role") if isinstance(user, dict) else None)
-    if role != "admin":
-        raise HTTPException(403, "Admin access required")
-    is_active = getattr(user, "is_active", None)
-    if is_active is None and isinstance(user, dict):
-        is_active = user.get("is_active", True)
-    if is_active is False:
-        raise HTTPException(403, "Admin account is inactive")
+    """Raise 403 if the current user is not an admin.
+
+    Thin delegate to :func:`neura.server.authz.require_admin` — the role it
+    reads is the stored ``users.role``, never the unsigned ``X-User-Role``
+    header (see that module's docstring).
+    """
+    require_admin(request, inactive_detail="Admin account is inactive")
 
 
 def _get_frontend_origin(request: Request) -> str:

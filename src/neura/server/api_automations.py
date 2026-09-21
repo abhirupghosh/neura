@@ -51,6 +51,7 @@ from neura.automations import (
 from neura.config import get_settings
 from neura.notion import NotionClient
 from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.authz import is_admin
 
 log = structlog.get_logger(__name__)
 
@@ -307,7 +308,12 @@ def _user_attr(user: Any, key: str) -> Any:
 
 
 def _is_admin(user: Any) -> bool:
-    return _user_attr(user, "role") == "admin"
+    """Thin delegate to :func:`neura.server.authz.is_admin`.
+
+    The role it reads is the stored ``users.role``, never the unsigned
+    ``X-User-Role`` header (see that module's docstring).
+    """
+    return is_admin(user)
 
 
 def _row_to_response(row: dict[str, Any]) -> AutomationResponse:

@@ -1,0 +1,14 @@
+{
+  "event_type": "assistant_message",
+  "provider": "grok",
+  "payload": {
+    "role": "assistant",
+    "content": "Reading the entrypoint.",
+    "tool_calls": [
+      {
+        "name": "read_file",
+        "arguments": "{\"target_file\":\"/work/example-repo/src/app.py\"}"
+      }
+    ]
+  }
+}

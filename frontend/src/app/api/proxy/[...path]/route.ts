@@ -36,6 +36,13 @@ import { getSession, type AuthSession } from "@/lib/auth/server";
 const BACKEND_URL = process.env.BACKEND_URL || "http://127.0.0.1:7892";
 const OAUTH_BACKEND_URL = process.env.OAUTH_BACKEND_URL || BACKEND_URL;
 const API_AUTH_TOKEN = process.env.API_AUTH_TOKEN || "";
+// Dedicated key for X-User-Id-Signature. Falls back to API_AUTH_TOKEN so an
+// unconfigured deploy keeps working, but while it does, every holder of the
+// shared bearer (the backend's MCP clients included) can mint an identity for
+// any user id. Set PROXY_IDENTITY_SIGNING_KEY here and on the backend
+// together — the backend reads the same variable.
+const PROXY_IDENTITY_SIGNING_KEY =
+  process.env.PROXY_IDENTITY_SIGNING_KEY || "";
 const BACKEND_MEASUREMENT_HEADERS = [
   "x-neura-row-count",
   "x-neura-serialized-bytes",
@@ -52,10 +59,11 @@ const BACKEND_PROXY_PATHS = new Set(["entities", "meetings", "onboarding", "prs"
 
 /**
  * HMAC-sign the user ID so the backend can verify the proxy is the source.
- * Uses API_AUTH_TOKEN as the signing key — never exposed to the browser.
+ * Uses PROXY_IDENTITY_SIGNING_KEY (falling back to API_AUTH_TOKEN) as the
+ * signing key — never exposed to the browser.
  */
 function signUserId(userId: string): string {
-  const key = API_AUTH_TOKEN || "no-auth-token";
+  const key = PROXY_IDENTITY_SIGNING_KEY || API_AUTH_TOKEN || "no-auth-token";
   return crypto.createHmac("sha256", key).update(userId).digest("hex");
 }
 

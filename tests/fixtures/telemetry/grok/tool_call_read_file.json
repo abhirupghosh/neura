@@ -1,0 +1,8 @@
+{
+  "event_type": "tool_call",
+  "provider": "grok",
+  "payload": {
+    "tool_name": "read_file",
+    "arguments": {"target_file": "/work/example-repo/src/app.py"}
+  }
+}

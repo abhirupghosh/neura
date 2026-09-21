@@ -349,6 +349,11 @@ class Settings(BaseSettings):
 
     # API Authentication
     API_AUTH_TOKEN: str = ""  # Bearer token for /api/ routes; empty = auth disabled
+    # HMAC key for the dashboard proxy's X-User-Id-Signature. Empty falls back
+    # to API_AUTH_TOKEN, which makes the shared bearer token double as an
+    # identity-minting key for everyone holding it (including MCP clients).
+    # Set the same value here and on the proxy to separate the two.
+    PROXY_IDENTITY_SIGNING_KEY: str = ""
 
     # Logging
     LOG_LEVEL: str = "INFO"
@@ -387,6 +392,15 @@ class Settings(BaseSettings):
     PUBLIC_DOCS_BASE_URL: str = ""  # e.g. https://share.neura.abhirupghosh.com
     APP_PUBLIC_BASE_URL: str = ""  # e.g. https://neura.abhirupghosh.com
     DOCUMENTS_MAX_BYTES: int = 5 * 1024 * 1024  # 5 MB — docs are text, not media
+
+    # Telemetry ingest bounds (Project 031, Phase 1C). A real daemon batch is
+    # ≤500 events of JSONL-sized payloads, so every default here sits well
+    # above production traffic — the caps exist to stop a malformed or hostile
+    # client from OOMing the API process, not to shape normal ingest.
+    # Limits, status codes and the truncate-vs-reject rule: docs/telemetry-analytics.md §7.2.
+    TELEMETRY_MAX_REQUEST_BYTES: int = 32 * 1024 * 1024  # wire bytes, pre-inflate
+    TELEMETRY_MAX_DECOMPRESSED_BYTES: int = 64 * 1024 * 1024  # post-gunzip ceiling
+    TELEMETRY_MAX_EVENT_PAYLOAD_BYTES: int = 1 * 1024 * 1024  # per event: truncated, not rejected
 
     @property
     def s3_enabled(self) -> bool:
