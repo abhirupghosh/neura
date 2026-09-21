@@ -582,6 +582,40 @@ describe("ConversationView", () => {
     expect(classes).toMatch(/\bh-\[calc\(100dvh-[^\]]+\)\]/);
   });
 
+  it("retries a FAILED full-DIFF fetch through mutate", async () => {
+    // The notice the reviewer named: `setRequested(true)` on an already-set
+    // flag left the SWR key unchanged, so "Try again" did nothing at all and
+    // the only way out was a page reload.
+    const mutate = vi.fn();
+    mockEvents({
+      events: [
+        prompt(1, "edit the handler"),
+        event(2, "assistant_message", {
+          blocks: [
+            {
+              type: "tool_use",
+              id: "t1",
+              name: "Edit",
+              input_summary: "file_path=a.py lines_added=12 lines_removed=3",
+            },
+          ],
+        }),
+      ],
+    });
+    await render();
+    await click(container.querySelector("[data-testid='conversation-tool-card'] button"));
+
+    const notice = () => container.querySelector("[data-testid='conversation-diff-missing']");
+    expect(notice()?.querySelector("button")?.textContent).toBe("View full diff");
+    mockEventPayload({ error: { message: "boom" }, mutate });
+    await click(notice()?.querySelector("button"));
+
+    const retry = notice()?.querySelector("button");
+    expect(retry?.textContent).toBe("Try again");
+    await click(retry);
+    expect(mutate).toHaveBeenCalled();
+  });
+
   it("goes back to the START, not back to the ?seq= window", async () => {
     // A `?seq=` the loaded page does not contain makes the loader fetch a
     // window around it, which is what raises the "Showing events around #N"
