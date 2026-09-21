@@ -255,6 +255,17 @@ def derive(
 # Claude extractor
 # ---------------------------------------------------------------------------
 
+# Claude hook ``attachment.type`` values that mean "the hook errored".
+# They are copied verbatim onto ``FactEvent.hook_outcome``, so these
+# literals *are* the storage vocabulary every downstream reader filters
+# on — the failures CAGG (telemetry migration 013),
+# ``scripts/backfill_fact_sessions.py`` and
+# :mod:`neura.telemetry.session_shape`. Named here so a rename has one
+# obvious starting point; ``tests/test_telemetry_hook_vocabulary.py``
+# pins the migration side to these constants.
+HOOK_OUTCOME_BLOCKING_ERROR = "hook_blocking_error"
+HOOK_OUTCOME_NON_BLOCKING_ERROR = "hook_non_blocking_error"
+
 
 def _extract_claude(
     event_type: str,
@@ -460,9 +471,9 @@ def _extract_claude_hook(payload: dict[str, Any], fact: FactEvent) -> None:
     outcome = attachment.get("type")
     if isinstance(outcome, str):
         fact.hook_outcome = outcome
-        if outcome in {"hook_blocking_error", "hook_non_blocking_error"}:
+        if outcome in {HOOK_OUTCOME_BLOCKING_ERROR, HOOK_OUTCOME_NON_BLOCKING_ERROR}:
             fact.error_type = outcome
-        if outcome == "hook_blocking_error":
+        if outcome == HOOK_OUTCOME_BLOCKING_ERROR:
             # The block reason is the hook's stdout / stderr text.
             reason = attachment.get("stderr") or attachment.get("stdout")
             if isinstance(reason, str) and reason.strip():
