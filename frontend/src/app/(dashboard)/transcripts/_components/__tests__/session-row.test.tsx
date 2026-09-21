@@ -22,7 +22,25 @@ vi.mock("next/link", () => ({
   ),
 }));
 
-import { SessionRow } from "../session-row";
+import { formatDuration, SessionRow } from "../session-row";
+
+function primary(): HTMLElement {
+  const el = container.querySelector<HTMLElement>("[data-testid='session-row-primary']");
+  if (!el) throw new Error("line 1 not rendered");
+  return el;
+}
+
+function rowEl(): HTMLElement {
+  const el = container.querySelector<HTMLElement>("[data-testid='transcripts-session-row']");
+  if (!el) throw new Error("row not rendered");
+  return el;
+}
+
+function meta(): HTMLElement {
+  const el = container.querySelector<HTMLElement>("[data-testid='session-row-meta']");
+  if (!el) throw new Error("line 2 not rendered");
+  return el;
+}
 
 function makeRow(overrides: Partial<TelemetrySessionListRow> = {}): TelemetrySessionListRow {
   return {
@@ -198,12 +216,15 @@ describe("SessionRow noise removal", () => {
     ).toContain("abcdef012345");
   });
 
-  it("drops the kind badge on a human root but keeps it on a child", async () => {
+  it("drops the kind token on a human root but keeps it on a child", async () => {
     await mount(<SessionRow session={makeRow({ kind: "human_root" })} />);
+    expect(container.querySelector("[data-testid='session-row-kind']")).toBeNull();
     expect(text()).not.toContain("human");
 
     await mount(<SessionRow session={makeRow({ kind: "spawned_subagent" })} />);
-    expect(text()).toContain("subagent");
+    expect(
+      container.querySelector("[data-testid='session-row-kind']")?.textContent,
+    ).toBe("subagent ·");
   });
 });
 
@@ -312,10 +333,11 @@ describe("SessionRow depth", () => {
         depth={1}
       />,
     );
-    const row = container.querySelector<HTMLElement>(
-      "[data-testid='transcripts-session-row']",
-    );
-    expect(row?.style.marginLeft).toBe("24px");
+    const row = rowEl();
+    expect(row.classList.contains("ml-6")).toBe(true);
+    // The indent is a utility class now, not an inline style: one level is
+    // all the list renders, so there is nothing to compute per row.
+    expect(row.style.marginLeft).toBe("");
     expect(
       container.querySelector("[data-testid='transcripts-session-link']")?.getAttribute("href"),
     ).toBe("/transcripts/agents/child-1");
@@ -323,9 +345,370 @@ describe("SessionRow depth", () => {
 
   it("leaves a top-level row unindented", async () => {
     await mount(<SessionRow session={makeRow()} />);
-    const row = container.querySelector<HTMLElement>(
-      "[data-testid='transcripts-session-row']",
+    expect(rowEl().classList.contains("ml-6")).toBe(false);
+  });
+
+  it("de-cards a child: a left rule instead of a bordered, rounded box", async () => {
+    // Fifteen children in card chrome read as fifteen unrelated sessions.
+    await mount(
+      <SessionRow session={makeRow({ kind: "spawned_subagent" })} depth={1} />,
     );
-    expect(row?.style.marginLeft).toBe("");
+    const classes = rowEl().classList;
+    expect(classes.contains("border-l-2")).toBe(true);
+    expect(classes.contains("border-l-border")).toBe(true);
+    expect(classes.contains("rounded-lg")).toBe(false);
+    expect(classes.contains("border")).toBe(false);
+    expect(classes.contains("bg-muted/30")).toBe(false);
+    // The stretched title link is positioned against the row.
+    expect(classes.contains("relative")).toBe(true);
+  });
+
+  it("keeps the card chrome on a root row", async () => {
+    await mount(<SessionRow session={makeRow()} />);
+    const classes = rowEl().classList;
+    expect(classes.contains("rounded-lg")).toBe(true);
+    expect(classes.contains("border")).toBe(true);
+    expect(classes.contains("border-l-2")).toBe(false);
+  });
+
+  it("holds a child to the 46px that keeps a capped family inside 260px", async () => {
+    // Arithmetic, not taste: 4 (`py-1`) + 20 (line 1) + 2 (`mt-0.5`) + 16
+    // (line 2) + 4 = 46, so 5 children plus a 28px "Show N more" is 258 —
+    // inside the round-2 critique's 260px budget for a 15-child family. At
+    // `py-1.5`/`mt-1` the same family measured 288px and the fold test in
+    // `e2e/transcripts-ia.spec.ts` failed by 202px. jsdom does no layout, so
+    // this pins the inputs; the e2e measures the result.
+    await mount(
+      <SessionRow session={makeRow({ kind: "spawned_subagent" })} depth={1} />,
+    );
+    expect(rowEl().classList.contains("py-1")).toBe(true);
+    expect(rowEl().classList.contains("py-1.5")).toBe(false);
+    expect(meta().classList.contains("mt-0.5")).toBe(true);
+  });
+
+  it("leaves a root row's own line-2 gap alone", async () => {
+    await mount(<SessionRow session={makeRow()} />);
+    expect(meta().classList.contains("mt-1")).toBe(true);
+    expect(meta().classList.contains("mt-0.5")).toBe(false);
+  });
+});
+
+describe("SessionRow inherited fields", () => {
+  const parent = makeRow({ tool: "claude" });
+
+  it("drops the tool badge when the child runs on the parent's tool", async () => {
+    await mount(
+      <SessionRow
+        session={makeRow({ kind: "spawned_subagent", tool: "claude" })}
+        depth={1}
+        parent={parent}
+      />,
+    );
+    expect(text()).not.toContain("claude");
+  });
+
+  it("keeps the tool badge when the child runs on a different tool", async () => {
+    await mount(
+      <SessionRow
+        session={makeRow({ kind: "spawned_subagent", tool: "codex" })}
+        depth={1}
+        parent={parent}
+      />,
+    );
+    expect(text()).toContain("codex");
+  });
+
+  it("drops the repo span when the child shares the parent's repo label", async () => {
+    await mount(
+      <SessionRow
+        session={makeRow({ kind: "spawned_subagent" })}
+        depth={1}
+        parent={parent}
+      />,
+    );
+    expect(container.querySelector("[data-testid='session-row-repo']")).toBeNull();
+  });
+
+  it("keeps the repo span when the child ran somewhere else", async () => {
+    await mount(
+      <SessionRow
+        session={makeRow({ kind: "spawned_subagent", branch: "feat/x" })}
+        depth={1}
+        parent={parent}
+      />,
+    );
+    expect(
+      container.querySelector("[data-testid='session-row-repo']")?.textContent,
+    ).toBe("abhirupghosh/neura#feat/x");
+  });
+
+  it("stays fully populated when no parent is wired", async () => {
+    // `sessions-list` passes `parent`, but the fixture page renders orphaned
+    // children. Those must still say what ran and where.
+    await mount(
+      <SessionRow session={makeRow({ kind: "spawned_subagent" })} depth={1} />,
+    );
+    expect(text()).toContain("claude");
+    expect(container.querySelector("[data-testid='session-row-repo']")).not.toBeNull();
+  });
+});
+
+describe("SessionRow kind token", () => {
+  it("prefers the nick and never prints the word 'subagent'", async () => {
+    await mount(
+      <SessionRow
+        session={makeRow({ kind: "spawned_subagent", nick: "explore" })}
+        depth={1}
+        parent={makeRow()}
+      />,
+    );
+    const kind = container.querySelector("[data-testid='session-row-kind']");
+    expect(kind?.textContent).toBe("explore ·");
+    expect(kind?.tagName).toBe("SPAN");
+    expect(text()).not.toContain("subagent");
+  });
+
+  it("falls back to the kind label when the session has no nick", async () => {
+    await mount(
+      <SessionRow session={makeRow({ kind: "workflow_agent", nick: null })} depth={1} />,
+    );
+    expect(
+      container.querySelector("[data-testid='session-row-kind']")?.textContent,
+    ).toBe("wf agent ·");
+  });
+
+  it("renders no kind token at all for a nick-less human root", async () => {
+    await mount(<SessionRow session={makeRow({ kind: "human_root", nick: null })} depth={1} />);
+    expect(container.querySelector("[data-testid='session-row-kind']")).toBeNull();
+  });
+
+  it("hides the token's trailing separator from assistive tech", async () => {
+    // Every other separator on the row is `<span aria-hidden>·</span>`. With
+    // the middot inside the readable text, a screen reader at any punctuation
+    // verbosity above "none" announces "explore middle dot Fix the …" once
+    // per child row — five times per capped family.
+    await mount(
+      <SessionRow
+        session={makeRow({ kind: "spawned_subagent", nick: "explore" })}
+        depth={1}
+        parent={makeRow()}
+      />,
+    );
+    const kind = container.querySelector("[data-testid='session-row-kind']");
+    // Unchanged on screen…
+    expect(kind?.textContent).toBe("explore ·");
+    // …but the dot is punctuation, and only the dot.
+    const hidden = kind?.querySelector("[aria-hidden]");
+    expect(hidden?.textContent).toBe(" ·");
+    expect(kind?.firstChild?.textContent).toBe("explore");
+  });
+});
+
+describe("SessionRow status vs signal", () => {
+  it("renders the blocked signal as text, sharing no colour class with the pill", async () => {
+    await mount(
+      <SessionRow session={makeRow({ error_count: 3, stuck: true, outcome: "stuck" })} />,
+    );
+    const signal = container.querySelector("[data-testid='session-row-blocked']");
+    const pill = container.querySelector("[data-testid='session-row-outcome']");
+    expect(signal?.classList.contains("bg-surface-warning")).toBe(false);
+    expect(pill?.classList.contains("bg-surface-warning")).toBe(true);
+    // A status and a signal must not be legible as the same object. Layout
+    // tokens (`inline-flex`, `shrink-0`, the 10px size) are allowed to
+    // coincide; a shared *colour* is the thing that made them one chip.
+    const shared = [...(signal?.classList ?? [])].filter(
+      (token) =>
+        pill?.classList.contains(token) &&
+        /^(bg|text|border)-/.test(token) &&
+        !token.startsWith("text-["),
+    );
+    expect(shared).toEqual([]);
+  });
+});
+
+describe("SessionRow line ranking", () => {
+  // The round-2 critique: at 768 the title was the only flexible element on
+  // line 1, so it was the only thing that gave up width while `harness` and
+  // the outcome pill sat at full size. Line 1 now carries three things.
+  const loaded = () =>
+    makeRow({
+      // `formatRelative` reads the real clock, so a fixed ISO string would
+      // age out of "Nm ago" into a locale date and break the ordering check.
+      last_event_at: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+      outcome: "active",
+      duration_sec: 3900,
+      turn_count: 12,
+      error_count: 3,
+      child_count: 2,
+      github_issue: "abhirupghosh/neura#412",
+      first_prompt_preview:
+        "[Workflow harness — user request] close the round-2 Fable critique on the transcripts list",
+    });
+
+  it("keeps line 1 to tool, title and outcome", async () => {
+    await mount(<SessionRow session={loaded()} />);
+    const line1 = primary();
+    expect(line1.children).toHaveLength(3);
+    expect(line1.children[1]?.getAttribute("data-testid")).toBe("transcripts-session-link");
+    expect(line1.children[2]?.getAttribute("data-testid")).toBe("session-row-outcome");
+    for (const testid of ["session-row-harness", "session-row-issue", "session-row-blocked"]) {
+      expect(line1.querySelector(`[data-testid='${testid}']`)).toBeNull();
+    }
+  });
+
+  it("moves harness, issue and blocked down to line 2", async () => {
+    await mount(<SessionRow session={loaded()} />);
+    const line2 = meta();
+    for (const testid of [
+      "session-row-harness",
+      "session-row-issue",
+      "session-row-blocked",
+      "session-row-repo",
+    ]) {
+      expect(line2.querySelector(`[data-testid='${testid}']`)).not.toBeNull();
+    }
+  });
+
+  it("ranks line 2 time-first with the repo label last", async () => {
+    await mount(<SessionRow session={loaded()} />);
+    const line2Text = meta().textContent ?? "";
+    const order = [
+      "5m ago",
+      "1h 5m",
+      "12 turns",
+      "harness",
+      "#412",
+      "3 blocked",
+      "abhirupghosh/neura",
+    ].map((token) => line2Text.indexOf(token));
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("makes the repo label the only field on line 2 that gives up width", async () => {
+    await mount(<SessionRow session={loaded()} />);
+    const truncating = [...meta().querySelectorAll("*")].filter((el) =>
+      el.classList.contains("truncate"),
+    );
+    expect(truncating).toHaveLength(1);
+    expect(truncating[0]?.getAttribute("data-testid")).toBe("session-row-repo");
+    // `truncate` alone was not enough: line 2 is `flex-wrap`, so a label
+    // allowed to shrink only to its own content prefers a second line to a
+    // narrower box, and the label measured `scrollWidth === clientWidth` at
+    // every width. `flex-1 min-w-0` drops its min-content contribution to
+    // zero, which is what actually makes it clip. Whether it *does* clip is a
+    // layout question jsdom cannot answer — `e2e/transcripts-ia.spec.ts`
+    // ("the repo label clips instead of wrapping") measures it in a real
+    // engine.
+    expect(truncating[0]?.classList.contains("flex-1")).toBe(true);
+    expect(truncating[0]?.classList.contains("min-w-0")).toBe(true);
+  });
+
+  it("recovers a clipped repo label through the row's own tooltip", async () => {
+    // The span carries no `title` of its own: the stretched `after:inset-0`
+    // link covers line 2, so a pointer over the label hit-tests onto the link
+    // and a tooltip on the span would never fire. The reachable tooltip has
+    // to carry the label instead.
+    await mount(<SessionRow session={loaded()} />);
+    expect(
+      container.querySelector("[data-testid='session-row-repo']")?.getAttribute("title"),
+    ).toBeNull();
+    expect(
+      container
+        .querySelector("[data-testid='transcripts-session-link']")
+        ?.getAttribute("title"),
+    ).toContain("abhirupghosh/neura");
+  });
+
+  it("omits the repo line from the tooltip when the row inherited it", async () => {
+    // A child that dropped the repo span must not advertise a label it never
+    // rendered.
+    await mount(
+      <SessionRow
+        session={makeRow({ kind: "spawned_subagent" })}
+        depth={1}
+        parent={makeRow()}
+      />,
+    );
+    expect(container.querySelector("[data-testid='session-row-repo']")).toBeNull();
+    expect(
+      container
+        .querySelector("[data-testid='transcripts-session-link']")
+        ?.getAttribute("title"),
+    ).not.toContain("abhirupghosh/neura");
+  });
+
+  it("keeps the untruncated prompt on the title link", async () => {
+    await mount(<SessionRow session={loaded()} />);
+    const title = container
+      .querySelector("[data-testid='transcripts-session-link']")
+      ?.getAttribute("title");
+    expect(title).toContain("close the round-2 Fable critique on the transcripts list");
+    // The short id still rides along on the second line of the tooltip.
+    expect(title).toContain("abcdef012345");
+  });
+
+  it("marks a missing prompt as italic placeholder text, not a real title", async () => {
+    await mount(<SessionRow session={makeRow({ first_prompt_preview: null })} />);
+    const link = container.querySelector("[data-testid='transcripts-session-link']");
+    const placeholder = link?.querySelector("span");
+    expect(placeholder?.textContent).toBe("(no prompt captured)");
+    expect(placeholder?.classList.contains("italic")).toBe(true);
+  });
+});
+
+describe("SessionRow line-2 separators", () => {
+  it("gives the disclosure its own trailing slot, with no dangling separator", async () => {
+    await mount(
+      <SessionRow session={makeRow({ child_count: 2 })} onToggleChildren={() => {}} />,
+    );
+    const toggle = container.querySelector("[data-testid='session-row-children-toggle']");
+    expect(toggle?.parentElement?.classList.contains("ml-auto")).toBe(true);
+    expect(toggle?.parentElement?.classList.contains("shrink-0")).toBe(true);
+    expect(text()).not.toContain("· 2 subagent run");
+  });
+
+  it.each([
+    ["everything null", { duration_sec: null, turn_count: null, last_event_at: null }],
+    ["time only", { duration_sec: null, turn_count: null }],
+    ["duration only", { duration_sec: 45, turn_count: null, last_event_at: null }],
+    ["turns only", { duration_sec: null, turn_count: 0, last_event_at: null }],
+    ["time and turns", { duration_sec: null, turn_count: 4 }],
+    ["all three", { duration_sec: 3900, turn_count: 4 }],
+  ] as const)("never leads or dangles a separator — %s", async (_label, overrides) => {
+    await mount(
+      <SessionRow
+        session={makeRow({ ...overrides, child_count: 2 })}
+        onToggleChildren={() => {}}
+      />,
+    );
+    const line2 = (meta().textContent ?? "").trim();
+    expect(line2.startsWith("·")).toBe(false);
+    expect(line2.endsWith("·")).toBe(false);
+  });
+
+  it("still renders a zero turn count — 0 is a fact, not an absence", async () => {
+    await mount(<SessionRow session={makeRow({ turn_count: 0 })} />);
+    expect(meta().textContent).toContain("0 turns");
+  });
+});
+
+describe("formatDuration", () => {
+  it.each([
+    [45, "<1m"],
+    [59, "<1m"],
+    [600, "10m"],
+    [3600, "1h"],
+    [9120, "2h 32m"],
+    [3900, "1h 5m"],
+  ])("formats %ss as %s", (seconds, expected) => {
+    expect(formatDuration(seconds)).toBe(expected);
+  });
+
+  it("returns null for an unusable duration", () => {
+    expect(formatDuration(null)).toBeNull();
+    expect(formatDuration(undefined)).toBeNull();
+    expect(formatDuration(-1)).toBeNull();
+    expect(formatDuration(Number.NaN)).toBeNull();
   });
 });
