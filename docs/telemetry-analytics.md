@@ -287,12 +287,41 @@ of its own:
 | `/parallelism` | trailing 30 days when neither `from` nor `to` is given | `limit`, default 1000 |
 | `/transitions/aggregated` | trailing 30 days when neither bound is given | `limit`, default 1000 |
 
-`/agg/*` responses carry `truncated: true` when the cap was hit. The
-SQL sorts `bucket DESC` and the repo reverses, so truncation drops the
-**oldest** buckets — a truncated chart starts later than the window
-says, it never ends early — and the presets render an explicit notice
-(`_components/charts/truncation-notice.tsx`) rather than letting a
-prefix pass for a complete series.
+`/agg/*` **and** `/parallelism` responses carry `truncated: true` when
+the cap was hit. The SQL sorts newest-first (`bucket DESC` for the
+aggregates, `day DESC, user_id ASC` for parallelism), so truncation
+drops the **oldest** groups — a truncated chart starts later than the
+window says, it never ends early — and the presets render an explicit
+notice (`_components/charts/truncation-notice.tsx`) rather than letting
+a prefix pass for a complete series.
+
+Truncation is **group-aligned**, which is the non-obvious part. `LIMIT`
+counts rows, and row cardinality is buckets × dimensions (days × users
+for parallelism). A naive cut therefore lands *inside* a bucket on any
+multi-dimension `group_by`: that bucket comes back holding an arbitrary
+subset of its rows, its totals are understated, and `truncated: true`
+says only that *older* buckets are gone. `scope=org` + `group_by=user`
++ 40 engineers over 30 daily buckets is 1200 rows against the default
+cap of 1000, so this is an ordinary read, not a pathological one. Both
+repos therefore drop a half-filled boundary group whole
+(`_drop_partial_leading_group` in `telemetry_agg_repo.py`), which buys
+one guarantee worth stating plainly:
+
+> Every bucket in a response is complete. `truncated` means the series
+> starts later than you asked for, and nothing else.
+
+The corollary: a `limit` too small to hold a single bucket returns
+**zero rows with `truncated: true`**. That is deliberate — an empty
+honest answer beats one user's column presented as the whole org's day.
+Raise `limit` or narrow the window.
+
+One filter does not reach one panel: `telemetry_fact_parallelism` is
+keyed `(user_id, day)` and carries **no repo dimension**, so
+`repo_name` has no effect on `/parallelism`. The team-productivity
+preset labels that panel as all-repos whenever a repo filter is active
+rather than letting the filter chip imply a narrowing that never
+happened. Adding a repo dimension to the parallelism rollup is tracked
+as a followup.
 
 ## 4. OTEL `gen_ai.*` alignment
 
