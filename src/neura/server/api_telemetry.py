@@ -73,6 +73,8 @@ from neura.server.schemas.telemetry_agg import (
     BatchAggResponseItem,
     BucketGrain,
     GroupByKey,
+    ReadScope,
+    TelemetryCapabilities,
 )
 from neura.telemetry.attention import build_space, touches_from_rows
 from neura.telemetry.chat_network import (
@@ -396,6 +398,15 @@ class RepoSummary(BaseModel):
     repo_owner: str | None = None
     matched: bool = False
     ambiguous: bool = False
+    # True when this key is some session's own ``repo_name``; False when
+    # it only ever appeared as an ``extra`` path-prefix repo. Only
+    # primary keys land in ``telemetry_fact_events.repo_name``, so only
+    # primary keys can match an ``/agg/*`` ``repo_name`` filter — the
+    # analytics Repo dropdown filters on this rather than offering a
+    # choice that always renders an empty chart. Defaults True so a
+    # caller that predates the column (or the no-extras-table fallback)
+    # keeps every key.
+    is_primary: bool = True
 
 
 class RepoListResponse(BaseModel):
@@ -468,6 +479,25 @@ class ParallelismRow(BaseModel):
 
 class ParallelismListResponse(BaseModel):
     rows: list[ParallelismRow]
+    truncated: bool = False
+    """True when the row cap dropped days older than ``rows[-1].day``.
+
+    Same contract and the same reason as :attr:`AggResponse.truncated`.
+    Org-wide cardinality here is days × users, so a 90-day window over
+    a dozen engineers passes the default 1000 on its own. Without this
+    flag the "top parallel days" panel ranks whatever survived the cut
+    and presents it as the whole window — a day from the dropped tail
+    that actually held the highest peak is simply absent, and nothing
+    on the screen says so.
+
+    Ordering is ``day DESC``, so what falls off is the oldest days.
+    The repo also drops a day whose rows were cut in half, so every
+    returned day carries every user that was active on it.
+
+    Defaults to ``False`` so a client reading this field against an
+    older deployment that doesn't send it sees "complete", matching
+    what that deployment believed it was returning.
+    """
 
 
 class TransitionRow(BaseModel):
@@ -670,6 +700,127 @@ def _require_admin(request: Request) -> None:
     role = user.get("role") if isinstance(user, dict) else getattr(user, "role", None)
     if role != "admin":
         raise HTTPException(403, "admin role required")
+
+
+async def _is_org_admin(request: Request) -> bool:
+    """Resolve "is this caller an org admin?" from the database.
+
+    Deliberately NOT :func:`_require_admin`. That helper reads
+    ``request.state.user.role``, and on the dashboard/proxy auth path
+    ``api_auth._populate_user_from_proxy`` overwrites the DB row's role
+    from the **unsigned** ``X-User-Role`` header — only ``X-User-Id``
+    carries an HMAC. Trusting ``request.state.user.role`` for a
+    cross-user data read would therefore let a caller grant themselves
+    admin by setting a header. So we re-read ``users.role`` from the
+    main app DB keyed by the *signed* user id.
+
+    That guarantee only holds because the row's role is never written
+    from the header either: ``_populate_user_from_proxy`` provisions a
+    first-login row with a hard-coded ``role="viewer"``. Before that
+    fix, a caller holding the shared ``API_AUTH_TOKEN`` could sign an
+    unseen user id and send ``X-User-Role: admin`` — request one
+    minted an admin row, request two read it straight back here. If
+    that INSERT ever starts trusting the header again, this function
+    stops being a defence.
+
+    Fails closed: no ``user_repo`` on the app context, no row, an
+    inactive row, or a DB error all return False. A telemetry read
+    should degrade to 403, never to a 500 or to somebody else's rows.
+
+    Memoised on ``request.state`` — the answer cannot change inside a
+    single request, and ``post_telemetry_agg_batch`` resolves the
+    scope once per sub-query (up to ``MAX_BATCH_QUERIES``), which
+    would otherwise be ten identical ``users`` lookups per POST on the
+    OLTP pool.
+
+    The memo only helps if something writes it before the sub-queries
+    run. ``post_telemetry_agg_batch`` dispatches them through
+    ``asyncio.gather``, so all ten coroutines reach the ``get_by_id``
+    await before any of them returns to fill the cache — a cold memo
+    every time. It therefore primes this function once, ahead of the
+    gather, and every slot then reads the cached answer.
+    """
+    cached = getattr(request.state, "_telemetry_is_org_admin", None)
+    if cached is not None:
+        return cached
+
+    repo = getattr(_ctx(request), "user_repo", None)
+    if repo is None:
+        # Not cached: an unwired context is a property of the app, not
+        # of the request, and re-deriving it costs nothing.
+        return False
+    try:
+        row = await repo.get_by_id(_user_id(request))
+    except Exception as e:
+        log.warning(
+            "telemetry.scope.admin_lookup_failed",
+            exc_type=type(e).__name__,
+            exc_message=str(e),
+        )
+        # Deliberately not cached either — a transient pool blip on
+        # slot 0 of a batch should not pin every later slot to False.
+        return False
+    is_admin = (
+        row is not None and getattr(row, "is_active", True) is not False and row.role == "admin"
+    )
+    request.state._telemetry_is_org_admin = is_admin
+    return is_admin
+
+
+async def _resolve_read_scope(
+    request: Request,
+    *,
+    scope: str,
+    user_id_filter: str | None,
+) -> str | None:
+    """Turn (scope, user_id) + the caller's identity into a repo filter.
+
+    Returns the ``user_id`` the repo should filter on, or ``None`` for
+    an org-wide read (no user predicate). Raises the 4xx directly:
+
+    * ``self`` — the caller's own id. A ``user_id`` naming somebody
+      else is 403. It is *never* downgraded to the caller's own rows
+      under the other user's label.
+    * ``user`` — requires ``user_id`` (400 if missing). The caller's
+      own id needs no role; anybody else's needs org-admin, 403
+      otherwise.
+    * ``org`` — ``user_id`` must be absent (400 if given). Requires
+      org-admin, 403 otherwise. Returns ``None``.
+
+    Anything else raises ``ValueError`` — FastAPI's ``Literal`` binding
+    already 422s on the GET path, and the batch path maps ValueError
+    onto the ``invalid_params`` per-item error.
+    """
+    auth_user_id = _user_id(request)
+
+    if scope == "self":
+        if user_id_filter is not None and user_id_filter != auth_user_id:
+            raise HTTPException(
+                403,
+                "Cross-user telemetry reads require scope=user and an admin role",
+            )
+        return auth_user_id
+
+    if scope == "user":
+        if not user_id_filter:
+            raise HTTPException(400, "scope=user requires a user_id")
+        if user_id_filter == auth_user_id:
+            return auth_user_id
+        if not await _is_org_admin(request):
+            raise HTTPException(
+                403,
+                "Cross-user telemetry reads require scope=user and an admin role",
+            )
+        return user_id_filter
+
+    if scope == "org":
+        if user_id_filter is not None:
+            raise HTTPException(400, "scope=org does not accept a user_id")
+        if not await _is_org_admin(request):
+            raise HTTPException(403, "Org-wide telemetry reads require an admin role")
+        return None
+
+    raise ValueError(f"Invalid scope={scope!r}")
 
 
 def _encode_cursor(*, last_event_at: datetime | None, row_id: str) -> str:
@@ -1500,6 +1651,10 @@ async def list_repos(request: Request) -> RepoListResponse:
             repo_owner=m.repo_owner,
             matched=m.matched,
             ambiguous=m.ambiguous,
+            # Absent key → True, matching the model default: a row
+            # without the column came from a source that only knows
+            # about primary repos.
+            is_primary=bool(row.get("is_primary", True)),
         )
 
     return RepoListResponse(repos=[_enrich(row) for row in rows])
@@ -1766,17 +1921,25 @@ async def list_session_events(
 # ---------------------------------------------------------------------------
 #
 # Five endpoints over the five CAGGs created by migration 005. All share
-# the same query-parameter envelope (bucket / from / to / user_id /
-# repo_name / group_by / limit) — see ``schemas/telemetry_agg.py`` for
-# the model and the dimension/metric column contract per CAGG.
+# the same query-parameter envelope (bucket / from / to / scope /
+# user_id / repo_name / group_by / limit) — see
+# ``schemas/telemetry_agg.py`` for the model and the dimension/metric
+# column contract per CAGG.
 #
 # Auth model is the same as the other ``/api/telemetry/*`` routes — the
 # user must have a per-user identity (per-user API token directly or a
-# shared-token + proxy-signed ``X-User-Id`` header). Even when the
-# request asks for an org-wide rollup (no explicit ``user_id`` filter),
-# we still scope to ``request.state.user.id`` — there is no cross-user
-# read path in Phase 4. NEURA-650 will introduce an admin-scoped variant
-# if we need cross-team rollups.
+# shared-token + proxy-signed ``X-User-Id`` header).
+#
+# Scope model: ``scope`` (self / user / org, default ``self``) plus
+# ``user_id`` decide whose rows come back, resolved by
+# ``_resolve_read_scope``. Omitting ``scope`` keeps the historical
+# behaviour — rows scoped to the authenticated user. Reading anybody
+# else's rows (``scope=user`` with a different ``user_id``) or
+# everybody's (``scope=org``) requires an org-admin role read from
+# ``users.role`` server-side via ``_is_org_admin``; the unsigned
+# ``X-User-Role`` header is not trusted. A cross-user request without
+# the role is a 403, never a silent downgrade to the caller's own rows
+# wearing the other user's label.
 #
 # Default time window: last 7 days. Matches the dashboard's default
 # view and keeps the worst-case row count bounded.
@@ -1804,6 +1967,7 @@ _BucketParam = Annotated[BucketGrain, Query()]
 _FromParam = Annotated[datetime | None, Query(alias="from")]
 _ToParam = Annotated[datetime | None, Query()]
 _UserIdParam = Annotated[str | None, Query()]
+_ScopeParam = Annotated[ReadScope, Query()]
 _RepoNameParam = Annotated[str | None, Query()]
 _GroupByParam = Annotated[GroupByKey | None, Query()]
 _LimitParam = Annotated[int, Query(ge=1, le=10000)]
@@ -1847,6 +2011,7 @@ def _resolve_window(from_: datetime | None, to: datetime | None) -> tuple[dateti
 def _build_agg_response(
     *,
     rows: list[dict[str, Any]],
+    truncated: bool,
     spec_dimensions: tuple[str, ...],
     spec_metrics: tuple[str, ...],
     bucket: BucketGrain,
@@ -1855,6 +2020,11 @@ def _build_agg_response(
     group_by: GroupByKey | None,
 ) -> AggResponse:
     """Project raw CAGG rows onto :class:`AggResponse`.
+
+    ``truncated`` comes straight from the repo — it means the query
+    hit ``limit`` and the oldest buckets were dropped. Passed through
+    verbatim so the UI can say so rather than draw a short window as
+    if it were the whole one.
 
     Split into dimensions vs. metrics using the repo's per-CAGG spec.
     When ``group_by=None`` we surface every natural dimension; when
@@ -1914,6 +2084,7 @@ def _build_agg_response(
         to=to,
         total_buckets=len({r.bucket for r in out_rows}),
         total_dimensions=len(dim_keys),
+        truncated=truncated,
     )
 
 
@@ -1924,6 +2095,7 @@ async def _handle_agg(
     bucket: BucketGrain,
     from_: datetime | None,
     to: datetime | None,
+    scope: str,
     user_id_filter: str | None,
     repo_name: str | None,
     group_by: GroupByKey | None,
@@ -1931,17 +2103,23 @@ async def _handle_agg(
 ) -> AggResponse:
     """Shared handler for every ``/agg/<kind>`` route.
 
-    Pulls the authenticated user_id, resolves the time window, asks the
-    repo for the rows, projects them onto the envelope.
+    Resolves the read scope, resolves the time window, asks the repo
+    for the rows, projects them onto the envelope.
 
-    ``user_id_filter`` is the query-string ``user_id`` parameter — the
-    Phase 4 contract is to silently ignore it (every request is scoped
-    to the authenticated user, which is also how the existing
-    ``/sessions`` / ``/repos`` endpoints behave). The parameter is
-    accepted so the route shape matches the spec; NEURA-650 will turn it
-    into an admin-only override.
+    ``scope`` + ``user_id_filter`` are the query-string ``scope`` /
+    ``user_id`` parameters, handed to :func:`_resolve_read_scope`,
+    which returns the effective user filter (or ``None`` for an
+    admin-approved org-wide read) and raises 400/403 otherwise. The
+    default ``scope="self"`` reproduces the historical behaviour:
+    rows scoped to the authenticated user.
     """
-    auth_user_id = _user_id(request)
+    # Scope first so a missing identity still 401s ahead of the 503
+    # for an unwired substrate, matching the pre-scope ordering.
+    scoped_user_id = await _resolve_read_scope(
+        request,
+        scope=scope,
+        user_id_filter=user_id_filter,
+    )
     repo = _agg_repo(request)
 
     # 422 on a group_by that doesn't match the CAGG's dimension set.
@@ -1953,18 +2131,19 @@ async def _handle_agg(
 
     resolved_from, resolved_to = _resolve_window(from_, to)
     spec = repo.spec(kind)
-    rows = await repo.query(
+    rows, truncated = await repo.query(
         kind=kind,
         bucket=bucket,
         from_=resolved_from,
         to=resolved_to,
-        user_id=auth_user_id,
+        user_id=scoped_user_id,
         repo_name=repo_name,
         group_by=group_by,
         limit=limit,
     )
     return _build_agg_response(
         rows=rows,
+        truncated=truncated,
         spec_dimensions=spec.dimensions,
         spec_metrics=spec.metrics,
         bucket=bucket,
@@ -1984,6 +2163,7 @@ async def agg_sessions(
     bucket: _BucketParam = "day",
     from_: _FromParam = None,
     to: _ToParam = None,
+    scope: _ScopeParam = "self",
     user_id: _UserIdParam = None,
     repo_name: _RepoNameParam = None,
     group_by: _GroupByParam = None,
@@ -1995,6 +2175,7 @@ async def agg_sessions(
         bucket=bucket,
         from_=from_,
         to=to,
+        scope=scope,
         user_id_filter=user_id,
         repo_name=repo_name,
         group_by=group_by,
@@ -2012,6 +2193,7 @@ async def agg_tools(
     bucket: _BucketParam = "day",
     from_: _FromParam = None,
     to: _ToParam = None,
+    scope: _ScopeParam = "self",
     user_id: _UserIdParam = None,
     repo_name: _RepoNameParam = None,
     group_by: _GroupByParam = None,
@@ -2023,6 +2205,7 @@ async def agg_tools(
         bucket=bucket,
         from_=from_,
         to=to,
+        scope=scope,
         user_id_filter=user_id,
         repo_name=repo_name,
         group_by=group_by,
@@ -2040,6 +2223,7 @@ async def agg_skills(
     bucket: _BucketParam = "day",
     from_: _FromParam = None,
     to: _ToParam = None,
+    scope: _ScopeParam = "self",
     user_id: _UserIdParam = None,
     repo_name: _RepoNameParam = None,
     group_by: _GroupByParam = None,
@@ -2051,6 +2235,7 @@ async def agg_skills(
         bucket=bucket,
         from_=from_,
         to=to,
+        scope=scope,
         user_id_filter=user_id,
         repo_name=repo_name,
         group_by=group_by,
@@ -2068,6 +2253,7 @@ async def agg_tokens(
     bucket: _BucketParam = "day",
     from_: _FromParam = None,
     to: _ToParam = None,
+    scope: _ScopeParam = "self",
     user_id: _UserIdParam = None,
     repo_name: _RepoNameParam = None,
     group_by: _GroupByParam = None,
@@ -2079,6 +2265,7 @@ async def agg_tokens(
         bucket=bucket,
         from_=from_,
         to=to,
+        scope=scope,
         user_id_filter=user_id,
         repo_name=repo_name,
         group_by=group_by,
@@ -2096,6 +2283,7 @@ async def agg_failures(
     bucket: _BucketParam = "day",
     from_: _FromParam = None,
     to: _ToParam = None,
+    scope: _ScopeParam = "self",
     user_id: _UserIdParam = None,
     repo_name: _RepoNameParam = None,
     group_by: _GroupByParam = None,
@@ -2107,6 +2295,7 @@ async def agg_failures(
         bucket=bucket,
         from_=from_,
         to=to,
+        scope=scope,
         user_id_filter=user_id,
         repo_name=repo_name,
         group_by=group_by,
@@ -2118,21 +2307,33 @@ async def agg_failures(
 # /parallelism + /transitions* — Phase 5 read endpoints (NEURA-651)
 # ---------------------------------------------------------------------------
 #
-# Three GET endpoints over the NEURA-651 fact tables. Auth model mirrors the
-# /agg/* family — per-user identity required; the ``user_id`` query
-# parameter is accepted for forward-compat with NEURA-650 (admin override),
-# but the current contract is:
+# Three GET endpoints over the NEURA-651 fact tables. Auth model mirrors
+# the /agg/* family — per-user identity required — and so does the
+# scope model:
 #
-# * For ``/parallelism``: if ``user_id`` is provided and matches the
-#   authenticated user, it's a no-op pass-through. If it's provided but
-#   doesn't match, 403 (no cross-user reads yet). If absent, defaults to
-#   the authenticated user.
-# * For ``/transitions``: the session-ownership check (does the
-#   authenticated user own the session?) is enforced via the parallelism
-#   repo's ``get_session_owner`` lookup. 404 on not-owned (don't leak
-#   session existence).
-# * For ``/transitions/aggregated``: always scoped to the authenticated
-#   user via the JOIN to fact_events.user_id inside the repo SQL.
+# * ``/parallelism`` and ``/transitions/aggregated`` take the same
+#   ``scope`` (self / user / org, default ``self``) + ``user_id`` pair
+#   and route it through ``_resolve_read_scope``. Default behaviour is
+#   unchanged: the authenticated user's rows. Reading another user's
+#   rows or the whole org needs an org-admin role resolved from
+#   ``users.role`` server-side (``_is_org_admin``), not from the
+#   unsigned ``X-User-Role`` header. Without it: 403, never a silent
+#   fall back to the caller's own rows under someone else's label.
+# * ``/transitions`` stays session-scoped rather than user-scoped: the
+#   ownership check (does the authenticated user own the session?) is
+#   enforced via the parallelism repo's ``get_session_owner`` lookup,
+#   404 on not-owned so we don't leak session existence. No ``scope``
+#   parameter here — a session belongs to exactly one user, so
+#   "org-wide" has no meaning for it.
+#
+# Read bounds. The per-user predicate used to be the only thing
+# bounding these two reads — worst case, one employee's history.
+# ``scope=org`` removes it, so each grew a bound of its own: a default
+# trailing-30d window when the caller gives neither bound
+# (``_resolve_day_window`` / ``_resolve_transitions_window``) and a
+# ``limit`` (default 1000) that reaches the SQL as a real ``LIMIT``.
+# Both apply on the batch path too — batching is not a way around
+# them.
 
 
 _OptionalUserIdParam = Annotated[str | None, Query()]
@@ -2141,6 +2342,67 @@ _ToDayParam = Annotated[date | None, Query(alias="to")]
 _FromNodeParam = Annotated[str | None, Query()]
 _ToNodeParam = Annotated[str | None, Query()]
 _TransitionsLimitParam = Annotated[int, Query(ge=1, le=10000)]
+_ParallelismLimitParam = Annotated[int, Query(ge=1, le=10000)]
+
+# Default day window for ``/parallelism`` and default time window for
+# ``/transitions/aggregated`` when the caller supplies neither bound.
+#
+# Both queries used to be bounded by their mandatory ``user_id``
+# predicate — worst case, one employee's history. ``scope=org`` drops
+# that predicate, so without a window the parallelism read degenerates
+# to "every (user, day) ever" and the transitions read to an
+# unfiltered ``fact_transitions ⋈ fact_events`` scan (its LIMIT caps
+# the output rows, not the scan). 30 days is wider than the
+# dashboard's own default window, so no existing UI call changes
+# shape; it only bounds the caller who asks for nothing.
+_DEFAULT_UNBOUNDED_LOOKBACK_DAYS = 30
+
+
+def _resolve_day_window(
+    from_day: date | None,
+    to_day: date | None,
+) -> tuple[date | None, date | None]:
+    """Backfill a missing lower bound on a day-grain range.
+
+    Mirrors :func:`_resolve_window`'s shape at day precision:
+
+    * Both unset → ``(today - 30d, today)``.
+    * ``to`` unset → pass through; bounded below is bound enough.
+    * ``from`` unset → ``(to - 30d, to)``.
+
+    No 400 on an inverted range here — ``list_parallelism`` builds a
+    closed ``day >= %s AND day <= %s``, which simply returns nothing.
+    """
+    if from_day is None and to_day is None:
+        today = datetime.now(tz=UTC).date()
+        return (today - timedelta(days=_DEFAULT_UNBOUNDED_LOOKBACK_DAYS), today)
+    if from_day is None:
+        assert to_day is not None
+        return (to_day - timedelta(days=_DEFAULT_UNBOUNDED_LOOKBACK_DAYS), to_day)
+    return (from_day, to_day)
+
+
+def _resolve_transitions_window(
+    from_: datetime | None,
+    to: datetime | None,
+) -> tuple[datetime | None, datetime | None]:
+    """Normalise + bound the ``/transitions/aggregated`` time window.
+
+    Naive datetimes are stamped UTC (the columns are ``timestamptz``).
+    An entirely unbounded ask is given the same trailing-30d floor
+    ``/parallelism`` gets, so the org-wide JOIN is always time-boxed.
+    A caller who supplies either bound is trusted with the other.
+    """
+    if from_ is not None and from_.tzinfo is None:
+        from_ = from_.replace(tzinfo=UTC)
+    if to is not None and to.tzinfo is None:
+        to = to.replace(tzinfo=UTC)
+    if from_ is None and to is None:
+        now = datetime.now(tz=UTC)
+        return (now - timedelta(days=_DEFAULT_UNBOUNDED_LOOKBACK_DAYS), now)
+    if from_ is not None and to is not None and to <= from_:
+        raise HTTPException(400, "Query window 'to' must be > 'from'")
+    return (from_, to)
 
 
 @telemetry_read_router.get(
@@ -2150,27 +2412,37 @@ _TransitionsLimitParam = Annotated[int, Query(ge=1, le=10000)]
 )
 async def list_parallelism(
     request: Request,
+    scope: _ScopeParam = "self",
     user_id: _OptionalUserIdParam = None,
     from_: _FromDayParam = None,
     to: _ToDayParam = None,
+    limit: _ParallelismLimitParam = 1000,
 ) -> ParallelismListResponse:
-    auth_user_id = _user_id(request)
-    if user_id is not None and user_id != auth_user_id:
-        # NEURA-650 will widen this to an admin override. Until then, the
-        # only ``user_id`` that round-trips successfully is the
-        # authenticated user's.
-        raise HTTPException(
-            403,
-            "Cross-user telemetry reads are not available (NEURA-650 will add admin override).",
-        )
+    """Per-(user, day) overlap rollup, newest day first.
 
+    Bounded on both axes, because ``scope=org`` removes the user
+    predicate that used to be the only bound: ``from``/``to`` default
+    to a trailing 30-day window when neither is given
+    (:func:`_resolve_day_window`) and ``limit`` caps the row count at
+    1000 by default. Ordering is ``day DESC``, so a truncated read
+    keeps the newest days — and says so via ``truncated`` rather than
+    letting a capped window pass for the whole one.
+    """
+    scoped_user_id = await _resolve_read_scope(
+        request,
+        scope=scope,
+        user_id_filter=user_id,
+    )
+    from_day, to_day = _resolve_day_window(from_, to)
     repo = _parallelism_repo(request)
-    rows = await repo.list_parallelism(
-        user_id=auth_user_id,
-        from_day=from_,
-        to_day=to,
+    rows, truncated = await repo.list_parallelism(
+        user_id=scoped_user_id,
+        from_day=from_day,
+        to_day=to_day,
+        limit=limit,
     )
     return ParallelismListResponse(
+        truncated=truncated,
         rows=[
             ParallelismRow(
                 user_id=row["user_id"],
@@ -2183,7 +2455,7 @@ async def list_parallelism(
                 computed_at=row["computed_at"],
             )
             for row in rows
-        ]
+        ],
     )
 
 
@@ -2235,21 +2507,23 @@ async def aggregate_transitions(
     to_node: _ToNodeParam = None,
     from_: _FromParam = None,
     to: _ToParam = None,
+    scope: _ScopeParam = "self",
+    user_id: _OptionalUserIdParam = None,
     limit: _TransitionsLimitParam = 1000,
 ) -> AggregatedTransitionListResponse:
-    auth_user_id = _user_id(request)
+    scoped_user_id = await _resolve_read_scope(
+        request,
+        scope=scope,
+        user_id_filter=user_id,
+    )
     repo = _parallelism_repo(request)
 
-    # Resolve UTC-aware bounds when the caller passes naive datetimes.
-    if from_ is not None and from_.tzinfo is None:
-        from_ = from_.replace(tzinfo=UTC)
-    if to is not None and to.tzinfo is None:
-        to = to.replace(tzinfo=UTC)
-    if from_ is not None and to is not None and to <= from_:
-        raise HTTPException(400, "Query window 'to' must be > 'from'")
+    # UTC-stamp naive bounds, and floor a fully-open window so the
+    # org-wide transitions ⋈ events JOIN is never unfiltered.
+    from_, to = _resolve_transitions_window(from_, to)
 
     rows = await repo.aggregate_transitions(
-        user_id=auth_user_id,
+        user_id=scoped_user_id,
         from_node=from_node,
         to_node=to_node,
         from_ts=from_,
@@ -2268,6 +2542,41 @@ async def aggregate_transitions(
             for row in rows
         ]
     )
+
+
+# ---------------------------------------------------------------------------
+# /capabilities — what read scopes this caller may ask for
+# ---------------------------------------------------------------------------
+#
+# The counterpart to ``_resolve_read_scope``: that helper *enforces*
+# the scope rules, this endpoint *advertises* them, so the dashboard
+# can hide an org-wide preset instead of requesting one and rendering
+# a flat-zero ghost line off the 403.
+#
+# User-scoped (unlike ``/health`` below), so it needs a per-user
+# identity — but it touches no telemetry data, only ``users.role``.
+# It deliberately does not call ``_agg_repo``: the answer is the same
+# whether or not ``TELEMETRY_DATABASE_URL`` is wired, and a 503 here
+# would make the UI fall back to guessing again.
+
+
+@telemetry_read_router.get(
+    "/capabilities",
+    response_model=TelemetryCapabilities,
+    summary="Read scopes available to the authenticated caller.",
+)
+async def get_telemetry_capabilities(request: Request) -> TelemetryCapabilities:
+    """Report the caller's telemetry read capabilities.
+
+    ``is_admin`` comes from the same server-side ``users.role`` lookup
+    that gates every cross-user read (:func:`_is_org_admin`), so a
+    spoofed ``X-User-Role`` proxy header cannot flip it. Fails closed
+    the same way: an unwired ``user_repo`` or a DB error answers
+    ``is_admin=false`` rather than 500ing.
+    """
+    user_id = _user_id(request)
+    admin = await _is_org_admin(request)
+    return TelemetryCapabilities(user_id=user_id, is_admin=admin, can_read_org=admin)
 
 
 # ---------------------------------------------------------------------------
@@ -2383,12 +2692,19 @@ async def _dispatch_agg_kind(
 
     Raises ``ValueError`` on unknown parameter names so the dispatcher
     can surface them as ``invalid_params`` rather than swallowing the
-    typo silently.
+    typo silently. ``scope`` is validated here for the same reason —
+    the GET path gets it free from FastAPI's ``Literal`` binding.
+    ``_handle_agg`` then resolves (scope, user_id) exactly as it does
+    for the GET route, so the batch layer widens nothing.
     """
-    allowed = {"bucket", "from", "to", "user_id", "repo_name", "group_by", "limit"}
+    allowed = {"bucket", "from", "to", "scope", "user_id", "repo_name", "group_by", "limit"}
     extras = set(params) - allowed
     if extras:
         raise ValueError(f"Unknown params for {kind!r}: {sorted(extras)}")
+
+    scope = params.get("scope", "self")
+    if scope not in ("self", "user", "org"):
+        raise ValueError(f"Invalid scope={scope!r}")
 
     bucket = params.get("bucket", "day")
     if bucket not in ("hour", "day", "week"):
@@ -2416,6 +2732,7 @@ async def _dispatch_agg_kind(
         bucket=bucket,
         from_=from_,
         to=to,
+        scope=scope,
         user_id_filter=params.get("user_id"),
         repo_name=params.get("repo_name"),
         group_by=group_by,
@@ -2428,32 +2745,48 @@ async def _dispatch_parallelism(
     request: Request,
     params: dict[str, Any],
 ) -> ParallelismListResponse:
-    """Run one /parallelism sub-query at the batch layer."""
-    allowed = {"user_id", "from", "to"}
+    """Run one /parallelism sub-query at the batch layer.
+
+    Same (scope, user_id) contract as the GET route — an unauthorised
+    cross-user ask raises ``HTTPException(403)``, which
+    ``_exception_to_batch_error`` turns into a per-item ``forbidden``
+    slot while the rest of the batch still returns data.
+    """
+    allowed = {"scope", "user_id", "from", "to", "limit"}
     extras = set(params) - allowed
     if extras:
         raise ValueError(f"Unknown params for 'parallelism': {sorted(extras)}")
 
-    auth_user_id = _user_id(request)
-    caller_uid = params.get("user_id")
-    if caller_uid is not None and caller_uid != auth_user_id:
-        # Mirrors the GET handler's 403 contract — the batch layer
-        # does not widen the cross-user read surface.
-        raise HTTPException(
-            403,
-            "Cross-user telemetry reads are not available (NEURA-650 will add admin override).",
-        )
+    scope = params.get("scope", "self")
+    if scope not in ("self", "user", "org"):
+        raise ValueError(f"Invalid scope={scope!r}")
 
-    from_day = _parse_optional_date(params.get("from"))
-    to_day = _parse_optional_date(params.get("to"))
+    limit = int(params.get("limit", 1000))
+    if not (1 <= limit <= 10000):
+        raise ValueError(f"Invalid limit={limit}")
+
+    scoped_user_id = await _resolve_read_scope(
+        request,
+        scope=scope,
+        user_id_filter=params.get("user_id"),
+    )
+
+    # Same default window + row cap as the GET route; a 10-slot batch
+    # of org-wide parallelism reads must not be a way around them.
+    from_day, to_day = _resolve_day_window(
+        _parse_optional_date(params.get("from")),
+        _parse_optional_date(params.get("to")),
+    )
 
     repo = _parallelism_repo(request)
-    rows = await repo.list_parallelism(
-        user_id=auth_user_id,
+    rows, truncated = await repo.list_parallelism(
+        user_id=scoped_user_id,
         from_day=from_day,
         to_day=to_day,
+        limit=limit,
     )
     return ParallelismListResponse(
+        truncated=truncated,
         rows=[
             ParallelismRow(
                 user_id=row["user_id"],
@@ -2466,7 +2799,7 @@ async def _dispatch_parallelism(
                 computed_at=row["computed_at"],
             )
             for row in rows
-        ]
+        ],
     )
 
 
@@ -2518,8 +2851,12 @@ async def _dispatch_transitions_aggregated(
     request: Request,
     params: dict[str, Any],
 ) -> AggregatedTransitionListResponse:
-    """Run one /transitions/aggregated sub-query at the batch layer."""
-    allowed = {"from_node", "to_node", "from", "to", "limit"}
+    """Run one /transitions/aggregated sub-query at the batch layer.
+
+    Same (scope, user_id) contract as the GET route; an unauthorised
+    cross-user ask surfaces as a per-item ``forbidden`` slot.
+    """
+    allowed = {"from_node", "to_node", "from", "to", "scope", "user_id", "limit"}
     extras = set(params) - allowed
     if extras:
         raise ValueError(f"Unknown params for 'transitions_aggregated': {sorted(extras)}")
@@ -2528,16 +2865,28 @@ async def _dispatch_transitions_aggregated(
     if not (1 <= limit <= 10000):
         raise ValueError(f"Invalid limit={limit}")
 
-    auth_user_id = _user_id(request)
+    scope = params.get("scope", "self")
+    if scope not in ("self", "user", "org"):
+        raise ValueError(f"Invalid scope={scope!r}")
+
+    scoped_user_id = await _resolve_read_scope(
+        request,
+        scope=scope,
+        user_id_filter=params.get("user_id"),
+    )
     repo = _parallelism_repo(request)
 
     from_ts = _parse_optional_dt(params.get("from"))
     to_ts = _parse_optional_dt(params.get("to"))
     if from_ts is not None and to_ts is not None and to_ts <= from_ts:
+        # Kept ahead of the shared resolver so an inverted window stays
+        # an ``invalid_params`` slot rather than a 400-shaped one.
         raise ValueError("Query window 'to' must be > 'from'")
+    # Same trailing-30d floor as the GET route on a fully-open window.
+    from_ts, to_ts = _resolve_transitions_window(from_ts, to_ts)
 
     rows = await repo.aggregate_transitions(
-        user_id=auth_user_id,
+        user_id=scoped_user_id,
         from_node=params.get("from_node"),
         to_node=params.get("to_node"),
         from_ts=from_ts,
@@ -2662,11 +3011,13 @@ async def post_telemetry_agg_batch(
     ``BatchAggResponseItem.error`` slots with the same ordering as the
     input ``queries`` list — the client can pair them by index.
 
-    The per-user auth identity applies to every sub-query: ``user_id``
-    in each sub-query's params is treated the same way the per-GET
-    handler treats it (silently ignored for the agg/* family,
-    enforced as auth-user-only for parallelism / transitions). There
-    is no privilege-escalation path through batching.
+    The per-user auth identity applies to every sub-query, and each
+    sub-query's ``scope`` / ``user_id`` params go through the same
+    :func:`_resolve_read_scope` the GET routes use — batching widens
+    nothing. A sub-query asking for data the caller may not read
+    raises 403 inside its dispatcher, which
+    :func:`_exception_to_batch_error` turns into a ``forbidden`` error
+    slot; the other slots still return their data.
     """
     # Resolve auth + ensure the agg repo is wired up front. Either
     # check failing fails the entire batch — the response carries no
@@ -2678,6 +3029,15 @@ async def post_telemetry_agg_batch(
     # ``_agg_repo`` is a cheap presence-check so the whole batch can
     # fail fast when the substrate is unwired.
     _agg_repo(request)
+
+    # Prime the org-admin memo before the gather. Every sub-query that
+    # carries a ``scope`` resolves it through ``_is_org_admin``, and
+    # under ``asyncio.gather`` they all reach the ``users`` lookup
+    # before any of them writes the cache — so without this line a
+    # 10-slot batch issues 10 identical OLTP round-trips per POST.
+    # It cannot raise: ``_is_org_admin`` fails closed on every error
+    # path, and ``_user_id`` has already been resolved above.
+    await _is_org_admin(request)
 
     results = await asyncio.gather(
         *(_dispatch_one(request, q) for q in body.queries),

@@ -143,7 +143,15 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
                 if not is_active:
                     existing = apply_proxy_user_fields(existing)
                 elif not existing.is_active:
-                    existing = await user_repo.reactivate(existing.id, name=name, role=role)
+                    # ``existing.role``, not ``role``: reactivation refreshes
+                    # the proxy-managed display name, but the stored role is
+                    # carried over untouched for the same reason the INSERT
+                    # below hard-codes ``viewer`` — the unsigned
+                    # ``X-User-Role`` header must never reach the column that
+                    # ``api_telemetry._is_org_admin`` reads back as authority.
+                    existing = await user_repo.reactivate(
+                        existing.id, name=name, role=existing.role
+                    )
                 else:
                     existing = apply_proxy_user_fields(existing)
                 if existing:
@@ -160,7 +168,19 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
                         name=name,
                         password_hash=password_hash,
                         api_token=None,
-                        role=role,
+                        # NOT ``role`` — a first-login row is always a viewer.
+                        # ``role`` here comes from the unsigned ``X-User-Role``
+                        # header, and this INSERT is one of the two places it
+                        # could become *persisted* state (the other being the
+                        # ``reactivate`` calls above, which now carry the stored
+                        # role over instead). Server-side role checks that re-read
+                        # ``users.role`` to avoid trusting that header (e.g.
+                        # ``api_telemetry._is_org_admin``, which gates cross-user
+                        # telemetry reads) would otherwise be defeated by anyone
+                        # who can sign an unseen user id: first request mints an
+                        # admin row, every later request reads it back. Promotion
+                        # to admin is an explicit grant on the row, never a header.
+                        role="viewer",
                         agent_slot=None,
                         is_active=is_active,
                         created_at=datetime.now(UTC),
@@ -181,7 +201,11 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
                     if existing and not is_active:
                         existing = apply_proxy_user_fields(existing)
                     elif existing and not existing.is_active:
-                        existing = await user_repo.reactivate(existing.id, name=name, role=role)
+                        # Stored role preserved here too — see the reactivate
+                        # call on the non-race path above.
+                        existing = await user_repo.reactivate(
+                            existing.id, name=name, role=existing.role
+                        )
                 if existing:
                     request.state.user = apply_proxy_user_fields(existing)
                     return

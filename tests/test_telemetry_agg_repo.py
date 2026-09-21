@@ -1,9 +1,13 @@
 """Integration tests for ``TelemetryAggregateRepository`` (NEURA-649).
 
 Opt in by exporting ``TELEMETRY_TEST_DATABASE_URL`` to a live
-TimescaleDB instance that has migration ``005_continuous_aggregates``
-applied (a fresh ``timescale/timescaledb:latest-pg17`` container with
+TimescaleDB instance migrated to head (a fresh
+``timescale/timescaledb:latest-pg17`` container with
 ``alembic -c alembic_telemetry.ini upgrade head`` does the job).
+Head matters, not just ``005_continuous_aggregates``:
+``test_hook_blocking_error_counts_as_a_hook_block`` fails on anything
+older than ``013_fix_hook_blocks_vocabulary``, which is the point of
+it.
 
 These tests verify the *SQL contract* the repo produces — the route
 layer uses AsyncMock-backed unit tests (``test_api_telemetry_agg.py``)
@@ -22,13 +26,16 @@ import json
 import os
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import asyncpg
 import pytest
 import pytest_asyncio
 
 from neura.db.repositories.telemetry_agg_repo import TelemetryAggregateRepository
+from neura.db.repositories.telemetry_parallelism_repo import (
+    TelemetryParallelismRepository,
+)
 
 
 def _resolve_test_dsn() -> str | None:
@@ -45,7 +52,10 @@ def _resolve_test_dsn() -> str | None:
 
 _DSN = _resolve_test_dsn()
 
-pytestmark = pytest.mark.skipif(
+# Applied per-test rather than as a module-level ``pytestmark`` so the
+# SQL-construction tests at the bottom of this file (which need no DB
+# at all) still run in the default suite.
+_requires_dsn = pytest.mark.skipif(
     _DSN is None,
     reason=(
         "telemetry aggregate integration tests require a TimescaleDB DSN with "
@@ -136,10 +146,14 @@ async def _seed_event(
     input_tokens: int | None = None,
     output_tokens: int | None = None,
     model: str | None = None,
+    hook_outcome: str | None = None,
 ) -> None:
     """Insert one telemetry_event + matching fact_event row."""
     ev_id = str(uuid.uuid4())
-    seq = int(occurred_at.timestamp() * 1000) % 2_000_000_000
+    # ``seq`` is unique per (session, event). Two events in the same
+    # millisecond would collide on the session's seq uniqueness, so mix
+    # in a slice of the event UUID.
+    seq = (int(occurred_at.timestamp() * 1000) + int(ev_id[:4], 16)) % 2_000_000_000
     async with pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO telemetry_events "
@@ -156,8 +170,9 @@ async def _seed_event(
             "INSERT INTO telemetry_fact_events "
             "(event_id, session_id, user_id, repo_name, occurred_at, event_type, "
             " provider, tool_name_canonical, error_type, input_tokens, output_tokens, "
-            " gen_ai_request_model, source_event_id) "
-            "VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, 'claude', $6, $7, $8, $9, $10, $11)",
+            " gen_ai_request_model, hook_outcome, source_event_id) "
+            "VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, 'claude', $6, $7, $8, $9, $10, "
+            " $11, $12)",
             session_id,
             user_id,
             repo_name,
@@ -168,6 +183,7 @@ async def _seed_event(
             input_tokens,
             output_tokens,
             model,
+            hook_outcome,
             ev_id,
         )
 
@@ -201,6 +217,7 @@ async def _cleanup_user(pool: asyncpg.Pool, user_id: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+@_requires_dsn
 @pytest.mark.asyncio
 async def test_sessions_rollup_hour_to_day(
     pool: asyncpg.Pool,
@@ -229,7 +246,7 @@ async def test_sessions_rollup_hour_to_day(
         )
         await _refresh_all(pool)
 
-        rows = await repo.query(
+        rows, truncated = await repo.query(
             kind="sessions",
             bucket="day",
             from_=datetime(2026, 5, 29, 0, 0, tzinfo=UTC),
@@ -242,6 +259,7 @@ async def test_sessions_rollup_hour_to_day(
         # One day-bucket, summing the two hourly session-rows. Same
         # session counted twice across hours — that's the "active
         # session-hours" semantic documented in the repo.
+        assert truncated is False
         assert len(rows) == 1
         assert rows[0]["sessions"] == 2
         assert rows[0]["user_id"] == user_id
@@ -250,6 +268,7 @@ async def test_sessions_rollup_hour_to_day(
         await _cleanup_user(pool, user_id)
 
 
+@_requires_dsn
 @pytest.mark.asyncio
 async def test_tool_calls_group_by_tool(
     pool: asyncpg.Pool,
@@ -272,7 +291,7 @@ async def test_tool_calls_group_by_tool(
             )
         await _refresh_all(pool)
 
-        rows = await repo.query(
+        rows, truncated = await repo.query(
             kind="tools",
             bucket="hour",
             from_=t0,
@@ -283,6 +302,7 @@ async def test_tool_calls_group_by_tool(
             limit=100,
         )
         # Two tools in one hour → two rows.
+        assert truncated is False
         assert len(rows) == 2
         by_tool = {r["tool_name_canonical"]: r["tool_calls"] for r in rows}
         assert by_tool == {"Bash": 2, "Read": 1}
@@ -290,6 +310,7 @@ async def test_tool_calls_group_by_tool(
         await _cleanup_user(pool, user_id)
 
 
+@_requires_dsn
 @pytest.mark.asyncio
 async def test_tokens_sums_aggregate_at_day_grain(
     pool: asyncpg.Pool,
@@ -324,7 +345,7 @@ async def test_tokens_sums_aggregate_at_day_grain(
         )
         await _refresh_all(pool)
 
-        rows = await repo.query(
+        rows, truncated = await repo.query(
             kind="tokens",
             bucket="day",
             from_=datetime(2026, 5, 29, 0, 0, tzinfo=UTC),
@@ -334,6 +355,7 @@ async def test_tokens_sums_aggregate_at_day_grain(
             group_by=None,
             limit=100,
         )
+        assert truncated is False
         assert len(rows) == 1
         # Decimal / int — either is acceptable. The route layer coerces.
         assert int(rows[0]["input_tokens"]) == 3000
@@ -343,6 +365,7 @@ async def test_tokens_sums_aggregate_at_day_grain(
         await _cleanup_user(pool, user_id)
 
 
+@_requires_dsn
 @pytest.mark.asyncio
 async def test_failures_filter_isolates_kinds(
     pool: asyncpg.Pool,
@@ -390,7 +413,7 @@ async def test_failures_filter_isolates_kinds(
         )
         await _refresh_all(pool)
 
-        rows = await repo.query(
+        rows, truncated = await repo.query(
             kind="failures",
             bucket="hour",
             from_=t0,
@@ -400,6 +423,7 @@ async def test_failures_filter_isolates_kinds(
             group_by=None,
             limit=100,
         )
+        assert truncated is False
         assert len(rows) == 1
         assert rows[0]["tool_denials"] == 1
         assert rows[0]["interruptions"] == 2
@@ -409,6 +433,7 @@ async def test_failures_filter_isolates_kinds(
         await _cleanup_user(pool, user_id)
 
 
+@_requires_dsn
 @pytest.mark.asyncio
 async def test_user_id_filter_excludes_other_users(
     pool: asyncpg.Pool,
@@ -439,7 +464,7 @@ async def test_user_id_filter_excludes_other_users(
         )
         await _refresh_all(pool)
 
-        a_rows = await repo.query(
+        a_rows, a_truncated = await repo.query(
             kind="sessions",
             bucket="hour",
             from_=t0,
@@ -449,10 +474,678 @@ async def test_user_id_filter_excludes_other_users(
             group_by=None,
             limit=100,
         )
+        assert a_truncated is False
         assert len(a_rows) == 1
         assert a_rows[0]["user_id"] == a_user
         # No B-user rows leaked across the filter.
         assert all(r["user_id"] == a_user for r in a_rows)
+
+        # The mirror image: B's own read sees B and only B. Asserting
+        # one direction alone would pass a filter that always returned
+        # the *first* seeded user.
+        b_rows, b_truncated = await repo.query(
+            kind="sessions",
+            bucket="hour",
+            from_=t0,
+            to=t0 + timedelta(hours=1),
+            user_id=b_user,
+            repo_name=None,
+            group_by=None,
+            limit=100,
+        )
+        assert b_truncated is False
+        assert [r["user_id"] for r in b_rows] == [b_user]
     finally:
         await _cleanup_user(pool, a_user)
         await _cleanup_user(pool, b_user)
+
+
+@_requires_dsn
+@pytest.mark.asyncio
+async def test_org_scope_returns_every_user(
+    pool: asyncpg.Pool,
+    repo: TelemetryAggregateRepository,
+) -> None:
+    """``user_id=None`` is the org-wide read: no user predicate at all.
+
+    The filter-free branch is the one that leaks if it is wrong, so it
+    is asserted against a live CAGG and not only against the captured
+    SQL string. The read is pinned to a per-run ``repo_name`` so a
+    stale row from another test cannot make it pass by accident.
+    """
+    a_user = f"itest-org-A-{uuid.uuid4().hex[:8]}"
+    b_user = f"itest-org-B-{uuid.uuid4().hex[:8]}"
+    repo_name = f"repo-org-{uuid.uuid4().hex[:8]}"
+    try:
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        for user in (a_user, b_user):
+            sid = await _seed_session(pool, user_id=user, repo_name=repo_name)
+            await _seed_event(
+                pool,
+                session_id=sid,
+                user_id=user,
+                repo_name=repo_name,
+                occurred_at=t0,
+                event_type="user_message",
+            )
+        await _refresh_all(pool)
+
+        rows, truncated = await repo.query(
+            kind="sessions",
+            bucket="hour",
+            from_=t0,
+            to=t0 + timedelta(hours=1),
+            user_id=None,
+            repo_name=repo_name,
+            group_by="user",
+            limit=100,
+        )
+        assert truncated is False
+        assert {r["user_id"] for r in rows} == {a_user, b_user}
+        assert all(int(r["sessions"]) == 1 for r in rows)
+    finally:
+        await _cleanup_user(pool, a_user)
+        await _cleanup_user(pool, b_user)
+
+
+@_requires_dsn
+@pytest.mark.asyncio
+async def test_truncation_boundary_keeps_the_newest_buckets(
+    pool: asyncpg.Pool,
+    repo: TelemetryAggregateRepository,
+) -> None:
+    """Over the limit → flagged, and the rows dropped are the oldest.
+
+    Three hourly buckets, read three ways: under the limit, exactly at
+    it, and one short. Only the third is truncated, and what survives
+    is the right-hand edge of the chart — hours 11 and 12, not 10.
+    """
+    user_id = f"itest-trunc-{uuid.uuid4().hex[:8]}"
+    try:
+        sid = await _seed_session(pool, user_id=user_id, repo_name="repo-F")
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        for hour_offset in (0, 1, 2):
+            await _seed_event(
+                pool,
+                session_id=sid,
+                user_id=user_id,
+                repo_name="repo-F",
+                occurred_at=t0 + timedelta(hours=hour_offset),
+                event_type="user_message",
+            )
+        await _refresh_all(pool)
+
+        kwargs = {
+            "kind": "sessions",
+            "bucket": "hour",
+            "from_": t0,
+            "to": t0 + timedelta(hours=3),
+            "user_id": user_id,
+            "repo_name": None,
+            "group_by": "none",
+        }
+
+        # Room to spare — the probe row never comes back.
+        rows, truncated = await repo.query(limit=10, **kwargs)  # type: ignore[arg-type]
+        assert truncated is False
+        assert [r["bucket"].hour for r in rows] == [10, 11, 12]
+
+        # Exactly at the limit: a full page is not a truncated one.
+        rows, truncated = await repo.query(limit=3, **kwargs)  # type: ignore[arg-type]
+        assert truncated is False
+        assert [r["bucket"].hour for r in rows] == [10, 11, 12]
+
+        # One short: flagged, and hour 10 — the oldest — is what falls off.
+        rows, truncated = await repo.query(limit=2, **kwargs)  # type: ignore[arg-type]
+        assert truncated is True
+        assert [r["bucket"].hour for r in rows] == [11, 12]
+    finally:
+        await _cleanup_user(pool, user_id)
+
+
+@_requires_dsn
+@pytest.mark.asyncio
+async def test_hook_blocking_error_counts_as_a_hook_block(
+    pool: asyncpg.Pool,
+    repo: TelemetryAggregateRepository,
+) -> None:
+    """Migration 013, end to end: a real blocking hook increments hook_blocks.
+
+    005 filtered on ``hook_outcome = 'blocking_error'`` while the
+    derivation writes ``'hook_blocking_error'``, so the counter was
+    structurally always 0. ``test_telemetry_hook_vocabulary.py`` pins
+    the two literals together as strings; this is the assertion that
+    the recreated CAGG actually counts the row. It fails against the
+    pre-013 view.
+    """
+    from neura.telemetry.derivation.event import HOOK_OUTCOME_BLOCKING_ERROR
+
+    user_id = f"itest-hook-{uuid.uuid4().hex[:8]}"
+    try:
+        sid = await _seed_session(pool, user_id=user_id, repo_name="repo-G")
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        await _seed_event(
+            pool,
+            session_id=sid,
+            user_id=user_id,
+            repo_name="repo-G",
+            occurred_at=t0,
+            event_type="hook_event",
+            hook_outcome=HOOK_OUTCOME_BLOCKING_ERROR,
+        )
+        # A non-blocking hook in the same bucket: the filter has to
+        # discriminate, not just count every hook_event.
+        await _seed_event(
+            pool,
+            session_id=sid,
+            user_id=user_id,
+            repo_name="repo-G",
+            occurred_at=t0 + timedelta(minutes=5),
+            event_type="hook_event",
+            hook_outcome="hook_success",
+        )
+        await _refresh_all(pool)
+
+        rows, truncated = await repo.query(
+            kind="failures",
+            bucket="hour",
+            from_=t0,
+            to=t0 + timedelta(hours=1),
+            user_id=user_id,
+            repo_name=None,
+            group_by=None,
+            limit=100,
+        )
+        assert truncated is False
+        assert len(rows) == 1
+        assert int(rows[0]["hook_blocks"]) >= 1
+        # Exactly the blocking one — the successful hook must not count.
+        assert int(rows[0]["hook_blocks"]) == 1
+        assert int(rows[0]["tool_denials"]) == 0
+        assert int(rows[0]["interruptions"]) == 0
+    finally:
+        await _cleanup_user(pool, user_id)
+
+
+# ---------------------------------------------------------------------------
+# SQL construction — no DB required
+# ---------------------------------------------------------------------------
+#
+# The integration tests above need a live Timescale. The scope contract
+# (``user_id=None`` → org-wide, no ``user_id`` predicate) is a pure
+# string-assembly property, so it is asserted here against a capturing
+# fake pool and runs in the default suite.
+
+
+class _CapturingPool:
+    """``_DBPoolAdapter``-shaped fake that records (sql, args) and returns rows.
+
+    ``rows`` defaults to empty; pass a list to drive the repo's
+    truncation arithmetic without a live Timescale.
+    """
+
+    dialect = "postgres"
+
+    def __init__(self, rows: list[dict] | None = None) -> None:
+        self.pool = self  # base-repo checks ``self._db.pool``
+        self.calls: list[tuple[str, tuple]] = []
+        self.rows = rows or []
+
+    async def execute(self, query: str, args: tuple = ()) -> list[dict]:
+        self.calls.append((query, args))
+        return self.rows
+
+
+class TestQueryUserScopeSql:
+    @pytest.mark.asyncio
+    async def test_user_id_none_omits_the_user_predicate(self) -> None:
+        """Org-wide scope emits no ``user_id = %s`` and binds one fewer arg."""
+        db = _CapturingPool()
+        repo = TelemetryAggregateRepository(db)  # type: ignore[arg-type]
+        await repo.query(
+            kind="sessions",
+            bucket="day",
+            from_=datetime(2026, 5, 29, tzinfo=UTC),
+            to=datetime(2026, 5, 30, tzinfo=UTC),
+            user_id=None,
+            repo_name=None,
+            group_by=None,
+            limit=10,
+        )
+        sql, args = db.calls[0]
+        assert "user_id = " not in sql
+        # ``user_id`` still projects as a GROUP BY dimension — it is the
+        # filter that is gone, not the column.
+        assert "SELECT" in sql and "user_id" in sql
+        # from, to, limit + 1 (the truncation probe row) — no user arg.
+        assert args == (
+            datetime(2026, 5, 29, tzinfo=UTC),
+            datetime(2026, 5, 30, tzinfo=UTC),
+            11,
+        )
+
+    @pytest.mark.asyncio
+    async def test_user_id_set_keeps_the_user_predicate(self) -> None:
+        db = _CapturingPool()
+        repo = TelemetryAggregateRepository(db)  # type: ignore[arg-type]
+        await repo.query(
+            kind="sessions",
+            bucket="day",
+            from_=datetime(2026, 5, 29, tzinfo=UTC),
+            to=datetime(2026, 5, 30, tzinfo=UTC),
+            user_id="u",
+            repo_name=None,
+            group_by=None,
+            limit=10,
+        )
+        sql, args = db.calls[0]
+        assert "user_id = %s" in sql
+        assert args == (
+            datetime(2026, 5, 29, tzinfo=UTC),
+            datetime(2026, 5, 30, tzinfo=UTC),
+            "u",
+            11,
+        )
+
+    @pytest.mark.asyncio
+    async def test_org_scope_still_applies_the_repo_name_filter(self) -> None:
+        """Dropping the user predicate must not drop the others."""
+        db = _CapturingPool()
+        repo = TelemetryAggregateRepository(db)  # type: ignore[arg-type]
+        await repo.query(
+            kind="tools",
+            bucket="day",
+            from_=datetime(2026, 5, 29, tzinfo=UTC),
+            to=datetime(2026, 5, 30, tzinfo=UTC),
+            user_id=None,
+            repo_name="neura",
+            group_by="user",
+            limit=5,
+        )
+        sql, args = db.calls[0]
+        assert "user_id = " not in sql
+        assert "repo_name = %s" in sql
+        assert "bucket >= %s" in sql and "bucket < %s" in sql
+        assert args[2] == "neura"
+
+
+class TestQueryTruncation:
+    """``scope=org`` makes ``limit`` reachable — the envelope must say so.
+
+    Two properties, both regressions of a silent failure: the rows that
+    fall off the end are the *oldest* (the chart's left edge, not its
+    right), and hitting the cap is reported rather than inferred.
+    """
+
+    _KWARGS = {
+        "kind": "sessions",
+        "bucket": "day",
+        "from_": datetime(2026, 5, 1, tzinfo=UTC),
+        "to": datetime(2026, 5, 30, tzinfo=UTC),
+        "user_id": None,
+        "repo_name": None,
+        "group_by": "user",
+    }
+
+    @staticmethod
+    def _row(day: int) -> dict:
+        return {"bucket": datetime(2026, 5, day, tzinfo=UTC), "user_id": f"u{day}"}
+
+    @pytest.mark.asyncio
+    async def test_orders_newest_first_so_truncation_costs_the_oldest(self) -> None:
+        db = _CapturingPool()
+        repo = TelemetryAggregateRepository(db)  # type: ignore[arg-type]
+        await repo.query(limit=10, **self._KWARGS)  # type: ignore[arg-type]
+        sql, _ = db.calls[0]
+        assert "ORDER BY bucket DESC" in sql
+        assert "ORDER BY bucket ASC" not in sql
+
+    @pytest.mark.asyncio
+    async def test_under_limit_is_not_truncated_and_reads_oldest_first(self) -> None:
+        # DB order is DESC; the repo hands back ASC.
+        db = _CapturingPool([self._row(3), self._row(2), self._row(1)])
+        repo = TelemetryAggregateRepository(db)  # type: ignore[arg-type]
+        rows, truncated = await repo.query(limit=10, **self._KWARGS)  # type: ignore[arg-type]
+        assert truncated is False
+        assert [r["bucket"].day for r in rows] == [1, 2, 3]
+
+    @pytest.mark.asyncio
+    async def test_over_limit_flags_truncation_and_keeps_the_newest(self) -> None:
+        """limit=2 with 3 rows available: drop day 1, keep 2 and 3, say so."""
+        db = _CapturingPool([self._row(3), self._row(2), self._row(1)])
+        repo = TelemetryAggregateRepository(db)  # type: ignore[arg-type]
+        rows, truncated = await repo.query(limit=2, **self._KWARGS)  # type: ignore[arg-type]
+        assert truncated is True
+        assert len(rows) == 2
+        assert [r["bucket"].day for r in rows] == [2, 3]
+
+    @pytest.mark.asyncio
+    async def test_exactly_at_limit_is_not_truncated(self) -> None:
+        """The probe row is what distinguishes "full" from "cut off"."""
+        db = _CapturingPool([self._row(3), self._row(2)])
+        repo = TelemetryAggregateRepository(db)  # type: ignore[arg-type]
+        rows, truncated = await repo.query(limit=2, **self._KWARGS)  # type: ignore[arg-type]
+        assert truncated is False
+        assert len(rows) == 2
+
+    @pytest.mark.asyncio
+    async def test_binds_limit_plus_one_as_the_probe(self) -> None:
+        db = _CapturingPool()
+        repo = TelemetryAggregateRepository(db)  # type: ignore[arg-type]
+        await repo.query(limit=1000, **self._KWARGS)  # type: ignore[arg-type]
+        _, args = db.calls[0]
+        assert args[-1] == 1001
+
+
+class TestQueryTruncationIsBucketAligned:
+    """The cut must land *between* buckets, never inside one.
+
+    ``LIMIT`` counts rows and row cardinality is buckets × dimensions,
+    so on any multi-dimension ``group_by`` the naive cut leaves the
+    oldest surviving bucket holding an arbitrary subset of its rows.
+    That bucket's totals are then understated while ``truncated=True``
+    claims only that *older* buckets are gone — the chart's left-most
+    column plots a fraction of the org and the rest of the users
+    flatline at zero for that day. Same class of silent falsehood as
+    the flat-zero P50 ghost; these tests pin the alignment instead.
+    """
+
+    _KWARGS = {
+        "kind": "sessions",
+        "bucket": "day",
+        "from_": datetime(2026, 5, 1, tzinfo=UTC),
+        "to": datetime(2026, 5, 30, tzinfo=UTC),
+        "user_id": None,
+        "repo_name": None,
+        "group_by": "user",
+    }
+
+    @staticmethod
+    def _row(day: int, user: str) -> dict:
+        return {"bucket": datetime(2026, 5, day, tzinfo=UTC), "user_id": user}
+
+    def _pool(self) -> _CapturingPool:
+        # DB order: bucket DESC. Two users active on each of days 3/2/1.
+        return _CapturingPool(
+            [
+                self._row(3, "a"),
+                self._row(3, "b"),
+                self._row(2, "a"),
+                self._row(2, "b"),
+                self._row(1, "a"),
+                self._row(1, "b"),
+            ]
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_half_filled_bucket_is_dropped_whole(self) -> None:
+        """limit=3 cuts inside day 2 — so day 2 goes, not just day 1."""
+        repo = TelemetryAggregateRepository(self._pool())  # type: ignore[arg-type]
+        rows, truncated = await repo.query(limit=3, **self._KWARGS)  # type: ignore[arg-type]
+        assert truncated is True
+        # Pre-fix this returned [(day2,'a'), (day3,'b'), (day3,'a')] —
+        # day 2 carrying one of its two users. Rows come back bucket-ASC;
+        # intra-bucket order is the DB's, reversed.
+        assert [r["bucket"].day for r in rows] == [3, 3]
+        assert {r["user_id"] for r in rows} == {"a", "b"}
+
+    @pytest.mark.asyncio
+    async def test_a_cut_already_on_a_boundary_keeps_every_whole_bucket(self) -> None:
+        """limit=4 lands exactly between day 2 and day 1 — nothing extra drops."""
+        repo = TelemetryAggregateRepository(self._pool())  # type: ignore[arg-type]
+        rows, truncated = await repo.query(limit=4, **self._KWARGS)  # type: ignore[arg-type]
+        assert truncated is True
+        assert [r["bucket"].day for r in rows] == [2, 2, 3, 3]
+        assert {(r["bucket"].day, r["user_id"]) for r in rows} == {
+            (2, "a"),
+            (2, "b"),
+            (3, "a"),
+            (3, "b"),
+        }
+
+    @pytest.mark.asyncio
+    async def test_every_returned_bucket_carries_every_dimension(self) -> None:
+        """The invariant, stated directly, across every interesting limit."""
+        for limit in (1, 2, 3, 4, 5):
+            repo = TelemetryAggregateRepository(self._pool())  # type: ignore[arg-type]
+            rows, _ = await repo.query(limit=limit, **self._KWARGS)  # type: ignore[arg-type]
+            per_bucket: dict[int, set[str]] = {}
+            for r in rows:
+                per_bucket.setdefault(r["bucket"].day, set()).add(r["user_id"])
+            assert all(v == {"a", "b"} for v in per_bucket.values()), (limit, per_bucket)
+
+    @pytest.mark.asyncio
+    async def test_a_limit_below_one_bucket_returns_nothing_rather_than_a_lie(
+        self,
+    ) -> None:
+        """No complete bucket fits → an empty flagged response.
+
+        Honest and useless beats populated and wrong: the alternative
+        is a single user's column presented as the whole org's day.
+        """
+        repo = TelemetryAggregateRepository(self._pool())  # type: ignore[arg-type]
+        rows, truncated = await repo.query(limit=1, **self._KWARGS)  # type: ignore[arg-type]
+        assert truncated is True
+        assert rows == []
+
+    @pytest.mark.asyncio
+    async def test_group_by_none_is_unaffected(self) -> None:
+        """One row per bucket → the cut is always already aligned."""
+        db = _CapturingPool([{"bucket": datetime(2026, 5, d, tzinfo=UTC)} for d in (3, 2, 1)])
+        repo = TelemetryAggregateRepository(db)  # type: ignore[arg-type]
+        kwargs = {**self._KWARGS, "group_by": "none"}
+        rows, truncated = await repo.query(limit=2, **kwargs)  # type: ignore[arg-type]
+        assert truncated is True
+        assert [r["bucket"].day for r in rows] == [2, 3]
+
+
+class TestParallelismTruncation:
+    """``/parallelism`` gets the same contract, because it has the same hole.
+
+    Org-wide cardinality is days × users, and the caller could not tell
+    a capped response from a complete one: "top parallel days" ranked
+    whatever survived the cut and presented it as the whole window.
+    """
+
+    _KWARGS = {"user_id": None, "from_day": None, "to_day": None}
+
+    @staticmethod
+    def _row(day: int, user: str) -> dict:
+        return {"day": date(2026, 5, day), "user_id": user}
+
+    def _pool(self) -> _CapturingPool:
+        # DB order: day DESC, user_id ASC.
+        return _CapturingPool(
+            [
+                self._row(3, "a"),
+                self._row(3, "b"),
+                self._row(2, "a"),
+                self._row(2, "b"),
+                self._row(1, "a"),
+            ]
+        )
+
+    @pytest.mark.asyncio
+    async def test_under_the_cap_is_not_truncated(self) -> None:
+        repo = TelemetryParallelismRepository(self._pool())  # type: ignore[arg-type]
+        rows, truncated = await repo.list_parallelism(limit=10, **self._KWARGS)  # type: ignore[arg-type]
+        assert truncated is False
+        assert len(rows) == 5
+
+    @pytest.mark.asyncio
+    async def test_over_the_cap_is_flagged_and_keeps_the_newest_days(self) -> None:
+        repo = TelemetryParallelismRepository(self._pool())  # type: ignore[arg-type]
+        rows, truncated = await repo.list_parallelism(limit=4, **self._KWARGS)  # type: ignore[arg-type]
+        assert truncated is True
+        assert [(r["day"].day, r["user_id"]) for r in rows] == [
+            (3, "a"),
+            (3, "b"),
+            (2, "a"),
+            (2, "b"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_half_filled_day_is_dropped_whole(self) -> None:
+        """limit=3 cuts between day 2's two users — day 2 goes entirely."""
+        repo = TelemetryParallelismRepository(self._pool())  # type: ignore[arg-type]
+        rows, truncated = await repo.list_parallelism(limit=3, **self._KWARGS)  # type: ignore[arg-type]
+        assert truncated is True
+        assert [(r["day"].day, r["user_id"]) for r in rows] == [(3, "a"), (3, "b")]
+
+    @pytest.mark.asyncio
+    async def test_exactly_at_the_cap_is_not_truncated(self) -> None:
+        """The probe row is what distinguishes "full" from "cut off"."""
+        repo = TelemetryParallelismRepository(self._pool())  # type: ignore[arg-type]
+        rows, truncated = await repo.list_parallelism(limit=5, **self._KWARGS)  # type: ignore[arg-type]
+        assert truncated is False
+        assert len(rows) == 5
+
+
+class TestParallelismScopeSql:
+    @pytest.mark.asyncio
+    async def test_list_parallelism_org_scope_emits_no_where_clause(self) -> None:
+        """No user + no day bounds → the WHERE keyword is omitted entirely.
+
+        The LIMIT is what keeps that predicate-free read bounded, so it
+        is asserted in the same breath.
+        """
+        from neura.db.repositories.telemetry_parallelism_repo import (
+            TelemetryParallelismRepository,
+        )
+
+        db = _CapturingPool()
+        repo = TelemetryParallelismRepository(db)  # type: ignore[arg-type]
+        await repo.list_parallelism(user_id=None, from_day=None, to_day=None, limit=500)
+        sql, args = db.calls[0]
+        assert "WHERE" not in sql
+        assert sql.endswith("LIMIT %s")
+        # limit + 1: the probe row that answers "was this truncated?".
+        assert args == (501,)
+
+    @pytest.mark.asyncio
+    async def test_list_parallelism_org_scope_keeps_day_bounds(self) -> None:
+        from datetime import date
+
+        from neura.db.repositories.telemetry_parallelism_repo import (
+            TelemetryParallelismRepository,
+        )
+
+        db = _CapturingPool()
+        repo = TelemetryParallelismRepository(db)  # type: ignore[arg-type]
+        await repo.list_parallelism(
+            user_id=None,
+            from_day=date(2026, 5, 29),
+            to_day=date(2026, 5, 30),
+            limit=10,
+        )
+        sql, args = db.calls[0]
+        assert "user_id = %s" not in sql
+        assert "WHERE day >= %s AND day <= %s" in sql
+        assert args == (date(2026, 5, 29), date(2026, 5, 30), 11)
+
+    @pytest.mark.asyncio
+    async def test_list_parallelism_self_scope_keeps_user_predicate(self) -> None:
+        from neura.db.repositories.telemetry_parallelism_repo import (
+            TelemetryParallelismRepository,
+        )
+
+        db = _CapturingPool()
+        repo = TelemetryParallelismRepository(db)  # type: ignore[arg-type]
+        await repo.list_parallelism(user_id="u", from_day=None, to_day=None, limit=10)
+        sql, args = db.calls[0]
+        assert "WHERE user_id = %s" in sql
+        assert args == ("u", 11)
+
+    @pytest.mark.asyncio
+    async def test_list_parallelism_limit_is_always_emitted(self) -> None:
+        """Every shape of the query carries a LIMIT — none of them can run away."""
+        from datetime import date
+
+        from neura.db.repositories.telemetry_parallelism_repo import (
+            TelemetryParallelismRepository,
+        )
+
+        shapes = [
+            {"user_id": None, "from_day": None, "to_day": None},
+            {"user_id": "u", "from_day": None, "to_day": None},
+            {"user_id": None, "from_day": date(2026, 5, 1), "to_day": None},
+            {"user_id": "u", "from_day": date(2026, 5, 1), "to_day": date(2026, 5, 2)},
+        ]
+        for shape in shapes:
+            db = _CapturingPool()
+            repo = TelemetryParallelismRepository(db)  # type: ignore[arg-type]
+            await repo.list_parallelism(limit=42, **shape)  # type: ignore[arg-type]
+            sql, args = db.calls[0]
+            assert sql.endswith("LIMIT %s"), shape
+            assert args[-1] == 43, shape  # limit + 1 probe
+
+    @pytest.mark.asyncio
+    async def test_aggregate_transitions_org_scope_drops_only_the_user_predicate(
+        self,
+    ) -> None:
+        from neura.db.repositories.telemetry_parallelism_repo import (
+            TelemetryParallelismRepository,
+        )
+
+        db = _CapturingPool()
+        repo = TelemetryParallelismRepository(db)  # type: ignore[arg-type]
+        await repo.aggregate_transitions(
+            user_id=None,
+            from_node="Read",
+            to_node=None,
+            from_ts=None,
+            to_ts=None,
+            limit=7,
+        )
+        sql, args = db.calls[0]
+        assert "fe.user_id = %s" not in sql
+        assert "JOIN telemetry_fact_events fe" in sql
+        assert "WHERE t.from_node = %s" in sql
+        assert args == ("Read", 7)
+
+    @pytest.mark.asyncio
+    async def test_aggregate_transitions_org_scope_with_no_filters_has_no_where(
+        self,
+    ) -> None:
+        from neura.db.repositories.telemetry_parallelism_repo import (
+            TelemetryParallelismRepository,
+        )
+
+        db = _CapturingPool()
+        repo = TelemetryParallelismRepository(db)  # type: ignore[arg-type]
+        await repo.aggregate_transitions(
+            user_id=None,
+            from_node=None,
+            to_node=None,
+            from_ts=None,
+            to_ts=None,
+            limit=3,
+        )
+        sql, args = db.calls[0]
+        # The only WHERE left is the aggregate's ``FILTER (WHERE ...)``
+        # inside the SELECT list; the clause slot between the JOIN and
+        # the GROUP BY is empty, so no bare ``WHERE`` was emitted.
+        assert "ON fe.event_id = t.to_event_id GROUP BY " in sql
+        assert sql.count("WHERE") == 1
+        assert "FILTER (WHERE t.is_identical_repeat = true)" in sql
+        assert args == (3,)
+
+    @pytest.mark.asyncio
+    async def test_aggregate_transitions_self_scope_keeps_user_predicate(self) -> None:
+        from neura.db.repositories.telemetry_parallelism_repo import (
+            TelemetryParallelismRepository,
+        )
+
+        db = _CapturingPool()
+        repo = TelemetryParallelismRepository(db)  # type: ignore[arg-type]
+        await repo.aggregate_transitions(
+            user_id="u",
+            from_node=None,
+            to_node=None,
+            from_ts=None,
+            to_ts=None,
+            limit=3,
+        )
+        sql, args = db.calls[0]
+        assert "WHERE fe.user_id = %s" in sql
+        assert args == ("u", 3)

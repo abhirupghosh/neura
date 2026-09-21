@@ -258,6 +258,21 @@ export interface TelemetryRepo {
   repo_owner: string | null;
   matched: boolean;
   ambiguous: boolean;
+  /**
+   * True when this key is some session's own `repo_name`; false when it
+   * only ever appeared as an `extra` path-prefix repo (a session in
+   * `neura` that touched files under `~/code/agent-skills`
+   * records `agent-skills` as an extra).
+   *
+   * Load-bearing for the analytics Repo filter: the CAGGs stamp
+   * `telemetry_fact_events.repo_name` from the *primary* repo only, and
+   * extras are written precisely when they differ from it — so an
+   * extra-only key can never match an `/agg/*` `repo_name` filter.
+   * Offering one would render every chart empty with no explanation.
+   * Optional so an older backend deserialises; treat `undefined` as
+   * primary, matching the server-side default.
+   */
+  is_primary?: boolean;
 }
 
 export interface TelemetryReposResponse {

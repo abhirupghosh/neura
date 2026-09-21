@@ -76,13 +76,43 @@ export interface AggResponse<
   to: string;
   total_buckets: number;
   total_dimensions: number;
+  /**
+   * The query hit its row cap and the server dropped the *oldest*
+   * buckets to fit. Row count is buckets x dimensions, and `scope=org`
+   * multiplies the dimension side by the number of users, so the
+   * 1000-row default is reachable on an ordinary org read.
+   *
+   * Rendering a truncated response as if it were complete is the same
+   * class of silent falsehood as a flat-zero P50 ghost: the chart just
+   * starts later than the window says it does. Presets surface it with
+   * `<TruncationNotice />`. Optional because an older backend omits it.
+   */
+  truncated?: boolean;
 }
+
+/**
+ * Read scope — who the returned rows are allowed to be about.
+ * Mirrors `ReadScope` in `schemas/telemetry_agg.py`:
+ *
+ * - `self` (default) — the caller's own rows. Needs no role.
+ * - `user` — one named user's rows; `user_id` is required. Free when
+ *   it is the caller's own id, org-admin only otherwise.
+ * - `org` — every user's rows; org-admin only and `user_id` must be
+ *   absent.
+ *
+ * A cross-user read without the admin role is a 403 — never a silent
+ * downgrade to `self`. Callers must therefore know whether they hold
+ * the role *before* asking; see `useCanReadOrg` below.
+ */
+export type ReadScope = "self" | "user" | "org";
 
 /** Shared query parameter shape. */
 export interface AggParams {
   bucket?: BucketGrain;
   from?: string;
   to?: string;
+  /** Defaults to `self` server-side when omitted. */
+  scope?: ReadScope;
   user_id?: string;
   repo_name?: string;
   group_by?: GroupByKey;
@@ -174,6 +204,16 @@ export interface ParallelismRow {
 
 export interface ParallelismResponse {
   rows: ParallelismRow[];
+  /**
+   * The row cap dropped days older than the last row. Same meaning as
+   * `AggResponse.truncated`, and rendered the same way — the
+   * concurrency panel ranks "top parallel days" out of what it was
+   * sent, so a capped window must not read as the whole one.
+   *
+   * Optional: a backend older than this field simply omits it, which
+   * reads as `undefined` and renders no notice.
+   */
+  truncated?: boolean;
 }
 
 export type TransitionNodeType = "tool" | "skill" | "event_type";
@@ -239,6 +279,7 @@ function buildAggUrl(kind: string, params: AggParams): string {
   if (params.bucket) qs.set("bucket", params.bucket);
   if (params.from) qs.set("from", params.from);
   if (params.to) qs.set("to", params.to);
+  if (params.scope) qs.set("scope", params.scope);
   if (params.user_id) qs.set("user_id", params.user_id);
   if (params.repo_name) qs.set("repo_name", params.repo_name);
   if (params.group_by) qs.set("group_by", params.group_by);
@@ -261,6 +302,117 @@ const AGG_SWR_OPTS = {
   refreshInterval: 60_000,
   dedupingInterval: 8_000,
 } as const;
+
+// ---------------------------------------------------------------------------
+// Read-scope capability probe
+// ---------------------------------------------------------------------------
+
+/**
+ * Answer to `GET /api/telemetry/capabilities` — what read scopes the
+ * *authenticated caller* may ask for. Resolved server-side from
+ * `users.role`; the client never infers it.
+ */
+export interface TelemetryCapabilities {
+  user_id: string;
+  is_admin: boolean;
+  can_read_org: boolean;
+  default_scope: "self";
+}
+
+async function capabilitiesFetcher(url: string): Promise<TelemetryCapabilities> {
+  const res = await fetch(url);
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new TelemetryAggApiError(res.status, body || `API error ${res.status}`);
+  }
+  return res.json() as Promise<TelemetryCapabilities>;
+}
+
+/**
+ * Hook for the capability probe. Per-session data: it only changes
+ * when someone's role changes, so we skip focus revalidation and
+ * dedupe aggressively rather than polling it on the 60s agg cadence.
+ */
+export function useTelemetryCapabilities(): SWRResponse<
+  TelemetryCapabilities,
+  TelemetryAggApiError
+> {
+  return useSWR<TelemetryCapabilities, TelemetryAggApiError>(
+    "/api/proxy/telemetry/capabilities",
+    capabilitiesFetcher,
+    {
+      revalidateOnFocus: false,
+      dedupingInterval: 300_000,
+    },
+  );
+}
+
+/**
+ * The one question the presets actually ask: may this caller read
+ * org-wide rows?
+ *
+ * Deliberately closed by default. `false` while the probe is still
+ * loading, and `false` on *any* error — 401, 403, a 404 from a
+ * deployment where the endpoint doesn't exist yet, or a network
+ * failure. A UI that claims org scope it cannot back is worse than a
+ * UI that briefly under-claims, so every unknown resolves to
+ * non-admin and SWR re-renders once the truth arrives.
+ *
+ * `error` has to be read for that to hold. SWR keeps the last
+ * successful `data` alongside a new `error`, so reading `data` alone
+ * fails *open* on the transition that matters most: an admin loads
+ * the page, the session later expires, the next revalidation 401s —
+ * and the stale admin payload keeps every panel labelled "org P50"
+ * while the queries behind them 403. Checking `error` first is what
+ * makes "false on any error" true rather than aspirational.
+ */
+export function useCanReadOrg(): boolean {
+  const { data, error } = useTelemetryCapabilities();
+  if (error) return false;
+  return data?.can_read_org === true;
+}
+
+/**
+ * The caller's own user id, or `undefined` until the probe resolves —
+ * and `undefined` again once it starts failing, for the reason in
+ * `useCanReadOrg` above.
+ *
+ * Needed to tell "a `?user_id=` naming me" from "a `?user_id=` naming
+ * a colleague": the first is readable by anyone, the second needs the
+ * admin role. Without it the page can't distinguish a filter it may
+ * apply from one it must visibly refuse. `undefined` is the
+ * fail-closed answer there: the page treats an unresolved id as "not
+ * me" and refuses the filter.
+ */
+export function useOwnUserId(): string | undefined {
+  const { data, error } = useTelemetryCapabilities();
+  if (error) return undefined;
+  return data?.user_id;
+}
+
+/**
+ * Spread this into a batch sub-query's `params` instead of setting
+ * `scope` directly.
+ *
+ * `scope` is a new parameter, and the batch dispatchers reject unknown
+ * parameter names outright (`invalid_params`, per slot). `frontend/`
+ * and `neura-api` are separate Railway services built from separate
+ * Dockerfiles, so one commit produces two independent deploys — and a
+ * browser keeps running an already-downloaded bundle straight through
+ * a backend rollout either way. A bundle that sends `scope:"self"` to
+ * a backend that predates it therefore renders "Couldn't load
+ * sessions: Unknown params for 'sessions': ['scope']" on every panel
+ * of every preset, for admins and non-admins alike, for the length of
+ * the window.
+ *
+ * `self` is the server's default, so omitting it makes a non-admin's
+ * requests byte-identical to the old contract and leaves only the
+ * genuinely new asks — `user` and `org`, which an old backend could
+ * not have served correctly anyway — depending on the new backend.
+ */
+export function scopeParam(scope: ReadScope): { scope?: ReadScope } {
+  return scope === "self" ? {} : { scope };
+}
 
 // ---------------------------------------------------------------------------
 // Parallelism + transitions

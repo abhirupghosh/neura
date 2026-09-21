@@ -15,7 +15,9 @@ import { AlertOctagon, Slash, ShieldOff, Zap } from "lucide-react";
 import { useMemo } from "react";
 
 import {
+  scopeParam,
   selectFromBatch,
+  useCanReadOrg,
   useTelemetryAggBatch,
   type AggResponse,
   type BatchAggQuery,
@@ -32,6 +34,7 @@ import {
 } from "../charts/chart-shared";
 import { Heatmap } from "../charts/heatmap";
 import { StackedBarChart } from "../charts/stacked-bar";
+import { TruncationNotice } from "../charts/truncation-notice";
 import { bucketParam, windowToParams, type PresetProps } from "./preset-shared";
 
 const FAILURE_METRIC_LABELS: Record<keyof FailuresMetrics, string> = {
@@ -51,6 +54,14 @@ const FAILURE_ICONS = {
 export function FailureMiningPreset({ state }: PresetProps) {
   const window = windowToParams(state.window);
   const groupBy = dimensionToGroupBy(state.dimension);
+  // Same scope contract as every other preset: `user_id` alone no
+  // longer means "whatever the server feels like" — it is read against
+  // `scope`, and a foreign id under the default `self` is a 403. An
+  // admin gets the org rollup this preset's framing implies; everyone
+  // else gets their own rows, said out loud in the header.
+  const canReadOrg = useCanReadOrg();
+  const filterUser = state.filters.user;
+  const scope = filterUser ? "user" : canReadOrg ? "org" : "self";
 
   // NEURA-655: even with one primitive, routing through the batch hook
   // keeps every preset on the same data path. Slot 0 = failures.
@@ -62,13 +73,14 @@ export function FailureMiningPreset({ state }: PresetProps) {
           bucket: bucketParam(state),
           from: window.from,
           to: window.to,
-          user_id: state.filters.user,
+          ...scopeParam(scope),
+          user_id: filterUser,
           repo_name: state.filters.repo,
           group_by: groupBy,
         },
       },
     ],
-    [state, window, groupBy],
+    [state, window, groupBy, scope, filterUser],
   );
   const batch = useTelemetryAggBatch(batchQueries);
   const failuresData = selectFromBatch<AggResponse<FailuresDimensions, FailuresMetrics>>(
@@ -140,10 +152,12 @@ export function FailureMiningPreset({ state }: PresetProps) {
 
   return (
     <div className="space-y-8">
+      <TruncationNotice truncated={failuresData?.truncated} />
       <section>
         <header className="mb-2 flex items-baseline justify-between gap-2">
           <h3 className="text-sm font-medium [text-wrap:balance]">
             Failures per {state.bucket}
+            {canReadOrg || filterUser ? "" : " (you)"}
           </h3>
           <span
             className="text-xs text-muted-foreground"

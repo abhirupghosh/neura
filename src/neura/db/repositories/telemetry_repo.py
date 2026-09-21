@@ -1147,17 +1147,29 @@ class TelemetrySessionRepository(BaseRepository):
         repos per user are bounded by how many distinct projects an
         employee touches and aren't expected to exceed single-digit
         hundreds; if that ever changes, a cursor here is a follow-up.
+
+        Each row also carries ``is_primary``: True when the key is some
+        session's own ``repo_name``, False when it only ever appeared as
+        an ``extra`` path-prefix repo. The distinction matters because
+        the analytics substrate stamps ``telemetry_fact_events.repo_name``
+        from the *primary* repo only, so an extra-only key can never
+        match a CAGG row — a repo filter built from one silently returns
+        an empty chart. ``BOOL_OR`` because a repo can be primary for one
+        session and extra for another; primary anywhere makes it usable
+        as a filter.
         """
         extras_sql = (
             "SELECT repo_key, COUNT(*)::int AS session_count, "
             "       MAX(last_event_at) AS last_event_at, "
-            "       ARRAY_AGG(DISTINCT tool) AS tools "
+            "       ARRAY_AGG(DISTINCT tool) AS tools, "
+            "       BOOL_OR(is_primary) AS is_primary "
             "FROM ("
             "  SELECT COALESCE(s.repo_name, '__none__') AS repo_key, "
-            "         s.last_event_at, s.tool, s.id "
+            "         s.last_event_at, s.tool, s.id, TRUE AS is_primary "
             f"  FROM {self.TABLE} s WHERE s.user_id = %s "
             "  UNION "
-            "  SELECT r.repo_name AS repo_key, s.last_event_at, s.tool, s.id "
+            "  SELECT r.repo_name AS repo_key, s.last_event_at, s.tool, s.id, "
+            "         FALSE AS is_primary "
             "  FROM telemetry_session_repos r "
             f"  JOIN {self.TABLE} s ON s.id = r.session_id "
             "  WHERE s.user_id = %s AND r.role = 'extra'"
@@ -1170,11 +1182,14 @@ class TelemetrySessionRepository(BaseRepository):
         except Exception as exc:
             if not _is_undefined_table(exc):
                 raise
+            # No ``telemetry_session_repos`` table → no extras exist, so
+            # every key in this fallback is a primary ``repo_name``.
             rows = await self._execute(
                 f"SELECT COALESCE(repo_name, '__none__') AS repo_key, "
                 "       COUNT(*)::int AS session_count, "
                 "       MAX(last_event_at) AS last_event_at, "
-                "       ARRAY_AGG(DISTINCT tool) AS tools "
+                "       ARRAY_AGG(DISTINCT tool) AS tools, "
+                "       TRUE AS is_primary "
                 f"FROM {self.TABLE} "
                 "WHERE user_id = %s "
                 "GROUP BY COALESCE(repo_name, '__none__') "

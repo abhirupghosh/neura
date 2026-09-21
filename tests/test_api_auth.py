@@ -318,6 +318,37 @@ class TestPopulateUserFromProxy:
         repo.create.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_reactivation_never_persists_a_role_from_the_header(self) -> None:
+        """Reactivation carries the stored role over, not ``X-User-Role``.
+
+        The sibling of ``test_first_login_never_persists_an_admin_role_from_
+        the_header``: ``reactivate`` is the *other* write path that reaches
+        ``users.role``. If it took the header value, anyone who can sign a
+        user id and name a soft-deleted account's email would promote that
+        row to admin, and ``api_telemetry._is_org_admin`` would read the
+        promotion straight back as authority on the next request.
+        """
+        request = self._request(
+            {
+                "x-user-email": "abhirup.ghosh@abhirupghosh.com",
+                "x-user-name": "Abhirup Ghosh",
+                "x-user-role": "admin",
+            }
+        )
+        inactive_user = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
+        inactive_user.is_active = False
+        inactive_user.role = "viewer"
+        repo = AsyncMock()
+        repo.get_by_id.return_value = None
+        repo.get_by_email_any_status.return_value = inactive_user
+        repo.reactivate.return_value = self._user("legacy-id", "abhirup.ghosh@abhirupghosh.com")
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "better-auth-user-id")
+
+        repo.reactivate.assert_awaited_once_with("legacy-id", name="Abhirup Ghosh", role="viewer")
+
+    @pytest.mark.asyncio
     async def test_proxy_inactive_flag_prevents_reactivation_by_email(self) -> None:
         request = self._request(
             {
@@ -395,6 +426,36 @@ class TestPopulateUserFromProxy:
         assert inserted.name == "New Person"
         assert inserted.role == "viewer"
         assert inserted.is_active is True
+
+    @pytest.mark.asyncio
+    async def test_first_login_never_persists_an_admin_role_from_the_header(self) -> None:
+        """``X-User-Role`` is unsigned — it must not mint an admin row.
+
+        Only ``X-User-Id`` carries an HMAC. Server-side role checks that
+        avoid trusting the header by re-reading ``users.role``
+        (``api_telemetry._is_org_admin``, which gates cross-user
+        telemetry reads) are only sound if the header never *writes*
+        that column. Otherwise anyone able to sign an unseen user id
+        provisions themselves an admin row on request one and reads it
+        back as authority on request two.
+        """
+        request = self._request(
+            {
+                "x-user-email": "never.seen@abhirupghosh.com",
+                "x-user-name": "Never Seen",
+                "x-user-role": "admin",
+            }
+        )
+        repo = AsyncMock()
+        repo.get_by_id.return_value = None
+        repo.get_by_email_any_status.return_value = None
+        repo.create.return_value = self._user("unseen-id", "never.seen@abhirupghosh.com")
+
+        with patch("neura.db.repositories.user_repo.UserRepository", return_value=repo):
+            await _populate_user_from_proxy(request, "unseen-id")
+
+        inserted = repo.create.await_args.args[0]
+        assert inserted.role == "viewer"
 
     @pytest.mark.asyncio
     async def test_recovers_when_concurrent_create_wins_race(self) -> None:

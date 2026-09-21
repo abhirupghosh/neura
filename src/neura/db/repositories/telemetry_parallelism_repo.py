@@ -9,8 +9,14 @@ Backs the three new ``/api/telemetry/*`` endpoints:
   without re-sorting.
 * ``GET /transitions/aggregated`` — group-by ``(from_node, to_node)``
   with COUNT, AVG(gap_seconds), and SUM of identical-repeat edges,
-  filtered to the authenticated user via a JOIN to
-  ``telemetry_fact_events.user_id``.
+  scoped via a JOIN to ``telemetry_fact_events.user_id``.
+
+Scope: ``list_parallelism`` and ``aggregate_transitions`` take
+``user_id: str | None``. A string adds the user predicate; ``None``
+means org-wide (no user predicate at all). Which of the two applies is
+decided at the route layer by ``api_telemetry._resolve_read_scope``,
+which only yields ``None`` after a server-side ``users.role ==
+'admin'`` check. This repo does not re-derive scope.
 
 Why a dedicated repo (vs. extending ``TelemetryAggregateRepository``):
 
@@ -32,6 +38,19 @@ from datetime import date, datetime
 from typing import Any
 
 from neura.db.repositories.base import BaseRepository
+from neura.db.repositories.telemetry_agg_repo import _drop_partial_leading_group
+
+
+def _where_clause(where_parts: list[str]) -> str:
+    """Render ``where_parts`` as a trailing-spaced WHERE clause, or ``""``.
+
+    Org-wide reads (``user_id=None``) with no other filter leave the
+    list empty; emitting a bare ``WHERE`` would be a syntax error and
+    padding it with ``1=1`` would hide the empty case from review.
+    """
+    if not where_parts:
+        return ""
+    return f"WHERE {' AND '.join(where_parts)} "
 
 
 class TelemetryParallelismRepository(BaseRepository):
@@ -44,20 +63,43 @@ class TelemetryParallelismRepository(BaseRepository):
     async def list_parallelism(
         self,
         *,
-        user_id: str,
+        user_id: str | None,
         from_day: date | None,
         to_day: date | None,
-    ) -> list[dict[str, Any]]:
-        """Return parallelism rows for ``user_id`` in ``[from_day, to_day]``.
+        limit: int,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Return ``(rows, truncated)`` for ``user_id`` in ``[from_day, to_day]``.
 
         Inclusive bounds — the daily grain is a date column, so the
         most natural read is a closed range. Returns rows ordered by
         ``day DESC`` (newest first) for the dashboard's default view.
         Both bounds are optional; an open bound means "no filter on
-        that side".
+        that side". ``user_id=None`` is the org-wide scope: no user
+        predicate, rows for every user.
+
+        ``limit`` is mandatory and always emitted. Under ``user_id=None``
+        the user predicate — the only bound this query used to have —
+        is gone, so an unbounded read would be one row per (user, day)
+        for all history. The route pairs it with a default day window;
+        the LIMIT is the backstop that survives a caller who widens
+        that window.
+
+        Truncation contract — identical to
+        :meth:`TelemetryAggregateRepository.query`, because the failure
+        mode is identical. Org-wide cardinality is days × users (90d ×
+        12 engineers already exceeds the default 1000), and the caller
+        cannot tell a capped response from a complete one unless we say
+        so. We read ``limit + 1`` rows, return ``truncated=True`` when
+        the probe comes back, and drop the oldest day whole when the cut
+        landed inside it — otherwise that day holds an arbitrary subset
+        of its users and "top parallel days" would rank a partial day
+        against complete ones.
         """
-        where_parts = ["user_id = %s"]
-        args: list[Any] = [user_id]
+        where_parts: list[str] = []
+        args: list[Any] = []
+        if user_id is not None:
+            where_parts.append("user_id = %s")
+            args.append(user_id)
         if from_day is not None:
             where_parts.append("day >= %s")
             args.append(from_day)
@@ -70,11 +112,20 @@ class TelemetryParallelismRepository(BaseRepository):
             "longest_overlap_minutes, sessions_with_overlap, sessions_total, "
             "computed_at "
             "FROM telemetry_fact_parallelism "
-            f"WHERE {' AND '.join(where_parts)} "
-            "ORDER BY day DESC"
+            f"{_where_clause(where_parts)}"
+            # user_id is a no-op tiebreak on a self-scoped read (one
+            # user) but keeps the org-wide read deterministic — and
+            # therefore keeps *which* rows the LIMIT keeps deterministic.
+            "ORDER BY day DESC, user_id ASC "
+            "LIMIT %s"
         )
+        args.append(limit + 1)
         rows = await self._execute(sql, tuple(args))
-        return [dict(r) for r in rows]
+        truncated = len(rows) > limit
+        if not truncated:
+            return [dict(r) for r in rows], False
+        kept = _drop_partial_leading_group(rows[:limit], rows[limit], "day")
+        return [dict(r) for r in kept], True
 
     # ---------------------------------------------------------------------
     # Per-session transitions
@@ -118,7 +169,7 @@ class TelemetryParallelismRepository(BaseRepository):
     async def aggregate_transitions(
         self,
         *,
-        user_id: str,
+        user_id: str | None,
         from_node: str | None,
         to_node: str | None,
         from_ts: datetime | None,
@@ -127,10 +178,12 @@ class TelemetryParallelismRepository(BaseRepository):
     ) -> list[dict[str, Any]]:
         """Group-by ``(from_node, to_node)`` with COUNT, AVG gap, and repeat-count.
 
-        The user scope is enforced via a JOIN to
+        The user scope is applied via a JOIN to
         ``telemetry_fact_events`` on ``to_event_id = event_id`` so we
-        only return edges whose target event belongs to the
-        authenticated user. (The source event is in the same session,
+        only return edges whose target event belongs to the requested
+        user. ``user_id=None`` is the org-wide scope — the JOIN stays
+        (it is what makes the time filter meaningful) but the user
+        predicate is dropped. (The source event is in the same session,
         which is in turn owned by the same user — joining on either
         side gives the same scope, but joining on the `to` side keeps
         the time filter and the user filter on the same row.)
@@ -139,8 +192,11 @@ class TelemetryParallelismRepository(BaseRepository):
         first) with a hard ``limit`` cap so a pathological caller can't
         ask for "every edge ever".
         """
-        where_parts = ["fe.user_id = %s"]
-        args: list[Any] = [user_id]
+        where_parts: list[str] = []
+        args: list[Any] = []
+        if user_id is not None:
+            where_parts.append("fe.user_id = %s")
+            args.append(user_id)
         if from_node is not None:
             where_parts.append("t.from_node = %s")
             args.append(from_node)
@@ -168,7 +224,7 @@ class TelemetryParallelismRepository(BaseRepository):
             "FROM telemetry_fact_transitions t "
             "JOIN telemetry_fact_events fe "
             "  ON fe.event_id = t.to_event_id "
-            f"WHERE {' AND '.join(where_parts)} "
+            f"{_where_clause(where_parts)}"
             "GROUP BY t.from_node, t.to_node "
             "ORDER BY count DESC, t.from_node ASC, t.to_node ASC "
             "LIMIT %s"

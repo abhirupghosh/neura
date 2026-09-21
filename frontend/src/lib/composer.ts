@@ -3,8 +3,14 @@
  * (NEURA-652 Phase 6).
  *
  * The analytics surface is built around a single `ComposerState` shape
- * — primitive (what aggregate to fetch), dimension(s) (group_by), time
- * window, bucket grain, viz (which chart), and a small filter row.
+ * — primitive (which aggregate the preset fetches), dimension
+ * (group_by), time window, bucket grain, and a small filter row.
+ *
+ * Every field here is one the backend actually receives. There is
+ * deliberately no `viz` ("which chart") field: each preset owns its
+ * own chart, so a viz selector would have been a control that changed
+ * the URL and nothing else. Same for a second pivot dimension — no
+ * consumer reads one.
  *
  * The whole state round-trips through the URL so every view is a
  * shareable link. The four locked v1 presets are defined here as
@@ -16,7 +22,7 @@
  *   - Tuple semantics. `ComposerState` is comparable by structural
  *     equality (no nested refs). That keeps preset matching cheap in
  *     the rail.
- *   - URL keys are short. `primitive=p&dim=d&window=w&bucket=b&viz=v`
+ *   - URL keys are short. `primitive=p&dim=d&window=w&bucket=b`
  *     so a shared link fits in a Slack DM without truncation.
  *   - Windows are relative strings (`24h`, `7d`, `30d`), not absolute
  *     `from`/`to` pairs. A shared link sent yesterday should still
@@ -66,18 +72,6 @@ export type Window = "24h" | "7d" | "30d" | "90d";
 /** Output bucket grain — pass-through to the CAGG handler. */
 export type Bucket = "hour" | "day" | "week";
 
-/**
- * Visualisation choice. `stacked-bar` is the default for most
- * (primitive × time × group_by) combinations.
- */
-export type Viz =
-  | "stacked-bar"
-  | "line"
-  | "area"
-  | "heatmap"
-  | "gantt"
-  | "table";
-
 export interface ComposerFilters {
   /** Filter to one repo (matches `repo_name` on the agg row). */
   repo?: string;
@@ -91,13 +85,15 @@ export interface ComposerFilters {
 }
 
 export interface ComposerState {
+  /**
+   * Which aggregate the active preset fetches. Preset-owned — the
+   * composer surfaces it read-only — but it still constrains the
+   * dimension option list, so it lives in the tuple and the URL.
+   */
   primitive: Primitive;
   dimension: Dimension;
-  /** Optional second pivot — used only by the heatmap viz today. */
-  secondary_dimension?: Dimension;
   window: Window;
   bucket: Bucket;
-  viz: Viz;
   filters: ComposerFilters;
 }
 
@@ -145,15 +141,6 @@ export const BUCKET_LABELS: Record<Bucket, string> = {
   week: "Week",
 };
 
-export const VIZ_LABELS: Record<Viz, string> = {
-  "stacked-bar": "Stacked bar",
-  line: "Line",
-  area: "Area",
-  heatmap: "Heatmap",
-  gantt: "Gantt",
-  table: "Table",
-};
-
 export const PRESET_LABELS: Record<PresetKey, string> = {
   "tool-skill-roadmap": "Tool/Skill investment",
   "team-productivity": "Team productivity",
@@ -176,7 +163,6 @@ export const presetTemplates: Record<PresetKey, ComposerState> = {
     dimension: "tool_canonical",
     window: "30d",
     bucket: "day",
-    viz: "stacked-bar",
     filters: {},
   },
   "team-productivity": {
@@ -184,7 +170,6 @@ export const presetTemplates: Record<PresetKey, ComposerState> = {
     dimension: "time",
     window: "7d",
     bucket: "day",
-    viz: "line",
     filters: {},
   },
   "failure-mining": {
@@ -192,7 +177,6 @@ export const presetTemplates: Record<PresetKey, ComposerState> = {
     dimension: "time",
     window: "24h",
     bucket: "hour",
-    viz: "stacked-bar",
     filters: { error: true },
   },
   "per-engineer-coaching": {
@@ -200,13 +184,48 @@ export const presetTemplates: Record<PresetKey, ComposerState> = {
     dimension: "user",
     window: "30d",
     bucket: "day",
-    viz: "line",
     filters: {},
   },
 };
 
 /** What loads when the user hits `/transcripts/analytics` cold. */
 export const DEFAULT_PRESET: PresetKey = "team-productivity";
+
+/**
+ * Per-primitive valid dimension set. Mirrors the `group_by` rules the
+ * `/agg/*` handlers enforce via `kind_supports_group_by` — asking for
+ * a dimension outside this set is a 422 (`unsupported`, per slot, on
+ * the batch path).
+ *
+ * Lives here rather than in `composer.tsx` because `deserializeFromUrl`
+ * needs it too: a hand-edited or stale link can name a dimension the
+ * active preset's primitive cannot group by, and the composer's
+ * dropdown is not the only way state arrives.
+ */
+export const VALID_DIMENSIONS: Record<Primitive, Dimension[]> = {
+  sessions: ["none", "time", "user", "repo"],
+  tool_calls: ["none", "time", "tool_canonical", "user", "repo"],
+  skill_invocations: ["none", "time", "skill_name", "user", "repo"],
+  tokens: ["none", "time", "model", "user", "repo"],
+  failures: ["none", "time", "user", "repo", "error_kind"],
+  parallelism: ["none", "user"],
+};
+
+/**
+ * Presets whose queries hardcode their `group_by`, so the Dimension
+ * control cannot change anything they issue.
+ *
+ * Per-engineer coaching is intrinsically per-user (the P50 ghost needs
+ * a per-user breakdown) and its tools slot is intrinsically per-tool,
+ * so both are pinned in the component. Leaving the dropdown live there
+ * gave the user a control that rewrote the URL and produced
+ * byte-identical queries and charts — the same class of dead control
+ * the `viz` / `dim2` removal was about. The composer renders it as a
+ * read-only statement instead, the way it already does `primitive`.
+ */
+export const PRESETS_WITH_FIXED_DIMENSION: ReadonlySet<PresetKey> = new Set([
+  "per-engineer-coaching",
+]);
 
 // ---------------------------------------------------------------------------
 // URL (de)serialization
@@ -216,10 +235,8 @@ const URL_KEYS = {
   preset: "preset",
   primitive: "primitive",
   dimension: "dim",
-  secondary: "dim2",
   window: "window",
   bucket: "bucket",
-  viz: "viz",
   filterRepo: "repo",
   filterUser: "user_id",
   filterError: "err",
@@ -232,7 +249,7 @@ const URL_KEYS = {
  *
  * Callers typically wire this into `router.replace()` on Composer
  * change events, so the browser back-button restores the previous
- * (primitive × dimension × window × bucket × viz) tuple.
+ * (primitive × dimension × window × bucket) tuple.
  */
 export function serializeToUrl(
   state: ComposerState,
@@ -242,11 +259,8 @@ export function serializeToUrl(
   if (presetKey) qs.set(URL_KEYS.preset, presetKey);
   qs.set(URL_KEYS.primitive, state.primitive);
   qs.set(URL_KEYS.dimension, state.dimension);
-  if (state.secondary_dimension)
-    qs.set(URL_KEYS.secondary, state.secondary_dimension);
   qs.set(URL_KEYS.window, state.window);
   qs.set(URL_KEYS.bucket, state.bucket);
-  qs.set(URL_KEYS.viz, state.viz);
   if (state.filters.repo) qs.set(URL_KEYS.filterRepo, state.filters.repo);
   if (state.filters.user) qs.set(URL_KEYS.filterUser, state.filters.user);
   if (state.filters.error) qs.set(URL_KEYS.filterError, "1");
@@ -258,28 +272,52 @@ export function serializeToUrl(
  * `DEFAULT_PRESET` template when the params are missing or
  * inconsistent. Never throws — the analytics page should always
  * render *something*, even from a half-typed URL.
+ *
+ * Only the named `URL_KEYS` are read, so params retired from the
+ * contract (`viz`, `dim2` — shipped in NEURA-652, removed once it was
+ * clear nothing consumed them) are silently ignored: an old shared
+ * link still opens, it just drops the dead keys on the next write.
+ *
+ * Two values are *derived* rather than trusted, because the URL can
+ * name a combination that cannot be rendered:
+ *
+ * - `primitive` follows the named preset. The preset chooses the
+ *   component, and the component chooses the aggregate; the composer
+ *   surfaces `primitive` read-only for exactly that reason. Honouring
+ *   an independent `?primitive=` let `?preset=failure-mining&
+ *   primitive=tokens` render the failures preset while the composer
+ *   advertised "Tokens" and offered token dimensions — with no control
+ *   on screen able to repair the mismatch. The URL value is only
+ *   consulted when no valid preset was named (a saved view).
+ * - `dimension` is clamped to that primitive's `VALID_DIMENSIONS`. The
+ *   same stale link could otherwise seed a `group_by` the CAGG does
+ *   not support, which is a 422 the user cannot clear from the UI.
  */
 export function deserializeFromUrl(params: URLSearchParams): {
   state: ComposerState;
   presetKey: PresetKey | undefined;
 } {
   const presetKey = params.get(URL_KEYS.preset) as PresetKey | null;
-  const base =
-    presetKey && presetKey in presetTemplates
-      ? presetTemplates[presetKey]
-      : presetTemplates[DEFAULT_PRESET];
+  const knownPreset = presetKey && presetKey in presetTemplates ? presetKey : null;
+  const base = knownPreset
+    ? presetTemplates[knownPreset]
+    : presetTemplates[DEFAULT_PRESET];
 
-  const primitive =
-    (params.get(URL_KEYS.primitive) as Primitive | null) ?? base.primitive;
-  const dimension =
+  // A named preset owns its primitive; without one (a saved view) the
+  // URL is the only source there is.
+  const primitive = knownPreset
+    ? base.primitive
+    : ((params.get(URL_KEYS.primitive) as Primitive | null) ?? base.primitive);
+  const requestedDimension =
     (params.get(URL_KEYS.dimension) as Dimension | null) ?? base.dimension;
-  const secondary_dimension =
-    (params.get(URL_KEYS.secondary) as Dimension | null) ?? base.secondary_dimension;
+  const valid = VALID_DIMENSIONS[primitive] ?? [];
+  const dimension = valid.includes(requestedDimension)
+    ? requestedDimension
+    : base.dimension;
   const window =
     (params.get(URL_KEYS.window) as Window | null) ?? base.window;
   const bucket =
     (params.get(URL_KEYS.bucket) as Bucket | null) ?? base.bucket;
-  const viz = (params.get(URL_KEYS.viz) as Viz | null) ?? base.viz;
 
   const filters: ComposerFilters = {
     repo: params.get(URL_KEYS.filterRepo) || undefined,
@@ -291,10 +329,8 @@ export function deserializeFromUrl(params: URLSearchParams): {
     state: {
       primitive,
       dimension,
-      secondary_dimension: secondary_dimension ?? undefined,
       window,
       bucket,
-      viz,
       filters,
     },
     presetKey: presetKey ?? undefined,
