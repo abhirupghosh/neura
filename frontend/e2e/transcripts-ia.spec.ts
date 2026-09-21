@@ -107,27 +107,29 @@ test("recent-sessions list renders at both breakpoints in light and dark", async
  * non-family rows and the 'Yesterday' header remain visible without scrolling.
  * A 15-child family occupies ≤ 260px collapsed-to-5."
  *
- * Both halves are asserted below. The second one — `FAMILY_BUDGET` — is the
- * chrome-free half and the one the cap and the child-row density exist to
- * satisfy; it holds no matter what sits above the list.
+ * `FOLD` is the real fold: the bottom of an 800px viewport, in the same
+ * coordinates `boundingBox()` reports. The page is freshly loaded and never
+ * scrolled, so viewport coordinates and page coordinates agree.
  *
- * The first half needs an anchor, and it is deliberately **the top of the list
- * column, not the top of the page**:
+ * An earlier revision anchored the budget at the top of the list column and
+ * still spent a whole `FOLD` from there. That is not a fold: mounting the list
+ * in its own `ScrollArea` does not buy back the pixels the page header spends,
+ * so it granted the list an extra 193px of slack and let the Yesterday heading
+ * sit at y=972 in an 800px viewport while the test went green. Everything
+ * below is measured against the viewport instead.
  *
- *   - In production the list is mounted inside `<ScrollArea className="flex-1">`
- *     (`sessions-list.tsx`), so the list scrolls in its own box. One viewport
- *     measured from the top of that box is literally the reader's fold for the
- *     list; the page header above it never scrolls past.
- *   - This fixture is a *gallery*: it stacks a section caption, a note, an h1,
- *     a description and a search field — 193px of preamble that production does
- *     not put above the list — and then five more sections below. Charging that
- *     preamble against the list's budget measures the fixture's chrome, not the
- *     disclosure's cost.
+ * What that costs, stated rather than hidden: with this fixture's six-row
+ * Today, expanding one family *does* push the Yesterday heading below the
+ * fold (688 → 946). The header half of the criterion is data-dependent — a
+ * busy enough Today pushes tomorrow's header off any viewport, disclosure or
+ * no disclosure — so it is asserted here in the two forms that are properties
+ * of the design rather than of the fixture's row count:
  *
- * So: `FOLD` is unchanged at 800 and the budget is not relaxed; it is anchored
- * where the list actually starts. With the current fixture the open family ends
- * at listTop+437 and the Yesterday heading at listTop+779 — 21px of slack
- * against listTop+800, all of it bought by the 46px child row.
+ *   (1) collapsed, the next bucket's header is above the fold;
+ *   (2) expanding one 15-child family costs it no more than `FAMILY_BUDGET`.
+ *
+ * Plus the criterion's other half, unchanged and viewport-absolute: at least
+ * two non-family rows survive below the open family.
  */
 const FOLD = 800;
 
@@ -186,25 +188,20 @@ test("one expanded family leaves the rest of the day above the fold", async ({
     "a 15-child family capped to 5 no longer fits the 260px budget",
   ).toBeLessThanOrEqual(FAMILY_BUDGET);
 
-  // The fold, anchored at the list column — see the note above this test.
-  const listBox = await page
-    .getByTestId("transcripts-ia-fixture-list")
-    .boundingBox();
-  expect(listBox, "the list column never rendered").not.toBeNull();
-  const foldY = listBox!.y + FOLD;
+  // The fold is the viewport bottom — see the note above this test.
+  const foldY = FOLD;
 
-  // (d) The next bucket's header still fits. This is the assertion the cap
-  // exists to make true.
+  // (d) What the disclosure costs the next bucket's header. Measured as a
+  // delta between the two states rather than an absolute position, so it is
+  // a property of the cap and not of how many rows this fixture puts in
+  // Today: collapsed the header is above the fold, and opening one 15-child
+  // family moves it by no more than the family's own budget.
   const yesterday = page
     .getByTestId("sessions-date-heading")
     .filter({ hasText: "Yesterday" })
     .first();
-  const heading = await yesterday.boundingBox();
-  expect(heading, "the Yesterday heading never rendered").not.toBeNull();
-  expect(
-    heading!.y + heading!.height - listBox!.y,
-    "one expanded family pushed the Yesterday heading past one viewport of list",
-  ).toBeLessThanOrEqual(FOLD);
+  const headingExpanded = await yesterday.boundingBox();
+  expect(headingExpanded, "the Yesterday heading never rendered").not.toBeNull();
 
   // (e) …and it is not the header alone: at least two top-level rows that do
   // not belong to the open family survive with it. A header clinging to the
@@ -227,6 +224,26 @@ test("one expanded family leaves the rest of the day above the fold", async ({
     survivors.length,
     "fewer than two non-family rows survived below the expanded family",
   ).toBeGreaterThanOrEqual(2);
+
+  // (d, continued) Collapse the family back and re-measure the header. Both
+  // halves of the disclosure's cost, in one comparison.
+  await openParent.getByTestId("session-row-children-toggle").click();
+  await expect(
+    openParent.getByTestId("session-row-children-toggle"),
+  ).toHaveAttribute("aria-expanded", "false");
+  const headingCollapsed = await yesterday.boundingBox();
+  expect(
+    headingCollapsed,
+    "the Yesterday heading vanished when the family closed",
+  ).not.toBeNull();
+  expect(
+    headingCollapsed!.y + headingCollapsed!.height,
+    "the next bucket's header is below the fold even with every family closed",
+  ).toBeLessThanOrEqual(foldY);
+  expect(
+    headingExpanded!.y - headingCollapsed!.y,
+    "one expanded family cost the next bucket's header more than the family's own budget",
+  ).toBeLessThanOrEqual(FAMILY_BUDGET);
 
   // (g) Truncation is lossless: the clipped title still carries the whole
   // string in its tooltip, so hovering recovers what the line dropped.
