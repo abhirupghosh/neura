@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-06-19'
+last_updated: '2026-09-21'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -46,6 +46,14 @@ metadata_quality:
   inferred_from: []
   review_required_fields: []
 changelog:
+- date: '2026-09-21'
+  author: admin-gates-role-header
+  change_type: updated
+  summary: Noted that the Phase 3 e2e harness needs a pre-granted admin identity now
+    that X-User-Role no longer grants privilege.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-06-19'
   author: codex
   change_type: updated
@@ -124,7 +132,7 @@ Operational scripts under [`scripts/`][dir]. Most assume an Infisical-injected e
 |---|---|
 | [`test-frontend.sh`][test-fe] | Run the frontend e2e suite. |
 | [`perf_baseline.py`][perf] | Capture a perf baseline snapshot. |
-| [`phase3_official_e2e.py`][phase3] | Phase 3 e2e harness. |
+| [`phase3_official_e2e.py`][phase3] | Phase 3 e2e harness. Admin flows need `NEURA_PHASE3_E2E_USER_ID`/`_USER_EMAIL` pointed at a row that already holds `users.role = 'admin'`. |
 | [`check-prerequisites.sh`][prereq] | Verify host has uv, docker, node, etc. |
 
 ## Orchestrator

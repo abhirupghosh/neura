@@ -89,7 +89,29 @@ def test_auth_headers_sign_user_id_without_exposing_signature_inputs() -> None:
     expected = hmac.new(b"secret-token", b"user-1", hashlib.sha256).hexdigest()
     assert headers["Authorization"] == "Bearer secret-token"
     assert headers["X-User-Id-Signature"] == expected
-    assert headers["X-User-Role"] == "admin"
+    # No X-User-Role: the backend reads ``users.role``, so sending the header
+    # would only imply the harness can grant itself admin. Admin flows need a
+    # pre-granted NEURA_PHASE3_E2E_USER_ID instead.
+    assert "X-User-Role" not in headers
+
+
+def test_auth_headers_prefer_the_dedicated_identity_signing_key() -> None:
+    """A deploy that split the keys must be signed with the dedicated one.
+
+    Signing with ``API_AUTH_TOKEN`` once ``PROXY_IDENTITY_SIGNING_KEY`` is set
+    would make every live run fail identity verification.
+    """
+    env = _env()
+    env["PROXY_IDENTITY_SIGNING_KEY"] = "identity-key"
+    config = phase3.Phase3Config.from_env(env, run_id="phase3-test")
+
+    headers = phase3.auth_headers(config)
+
+    assert headers["Authorization"] == "Bearer secret-token"
+    assert (
+        headers["X-User-Id-Signature"]
+        == hmac.new(b"identity-key", b"user-1", hashlib.sha256).hexdigest()
+    )
 
 
 def test_graph_event_payload_uses_utc_start_end_and_attendee() -> None:
