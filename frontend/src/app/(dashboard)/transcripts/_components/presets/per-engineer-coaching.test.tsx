@@ -372,7 +372,7 @@ function ghostRow(bucket: string, user: string | undefined, sessions: number): S
 
 describe("computeP50Ghost output contract", () => {
   it("always returns the ghost series envelope", () => {
-    const ghost = computeP50Ghost([ghostRow(B1, OTHER_USER, 3)], FOCUS_USER, [B1]);
+    const ghost = computeP50Ghost([ghostRow(B1, OTHER_USER, 3)], FOCUS_USER, [B1])!;
     expect(ghost.key).toBe("p50-ghost");
     expect(ghost.label).toBe("Org P50");
     expect(ghost.ghost).toBe(true);
@@ -512,6 +512,6 @@ describe("computeP50Ghost sample keying", () => {
     // The exclusion compares the raw dimension, not the fallback key,
     // so a literal `_anon` filter cannot remove unattributed rows.
     const rows = [ghostRow(B1, undefined, 8)];
-    expect(computeP50Ghost(rows, "_anon", [B1]).values).toEqual([8]);
+    expect(computeP50Ghost(rows, "_anon", [B1])!.values).toEqual([8]);
   });
 });
