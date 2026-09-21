@@ -102,6 +102,14 @@ MAX_BATCH_SIZE = 1000
 MAX_SESSIONS_LIMIT = 200
 MAX_EVENTS_LIMIT = 500
 MAX_SUMMARY_TEXT_CHARS = 500
+# Lineage identifiers are UUIDs — 36 characters in every legitimate
+# case. ``EventUpload.payload`` is an unvalidated ``dict[str, Any]``, so
+# without a bound of their own the two lineage keys would be the only
+# raw caller-supplied strings a ``payload_mode=summary`` response
+# carries, and a daemon shipping a 1 MB ``uuid`` would defeat the whole
+# point of the bounded projection. Generous enough to survive a
+# prefixed or namespaced id, far short of a payload.
+MAX_SUMMARY_LINEAGE_CHARS = 128
 
 # Rewind classification cache (Project 031).
 #
@@ -119,14 +127,18 @@ MAX_SUMMARY_TEXT_CHARS = 500
 # hit never substitutes for authorization.
 #
 # Staleness: a rewind that lands within the TTL on a *live* session is
-# missed until the entry expires. Note this does NOT fully self-correct
-# on the next page — pages the browser has already accumulated keep the
-# ``branch`` they were stamped with, so a reader who paged across the
-# expiry sees the pre-rewind stamping on the old pages until they
-# reload. That direction of error shows a little phantom work rather
-# than hiding real work, which is the cheap one (see
-# ``neura.telemetry.branching``); re-stamping retained pages is tracked
-# as a follow-up.
+# missed until the entry expires, and pages the browser has already
+# accumulated keep the ``branch`` they were stamped with. That direction
+# of error shows a little phantom work rather than hiding real work,
+# which is the cheap one (see ``neura.telemetry.branching``) — and it no
+# longer needs a full reload to clear: ``GET /sessions/{id}/branches``
+# answers for the WHOLE session, and the reader re-stamps its retained
+# pages from it. Note what that does and does not buy. This TTL still
+# bounds how fresh any single answer can be, and the reader only learns
+# there is a newer one by asking: it polls that route while the session
+# looks live, and asks immediately when an event page reports a
+# ``branch_version`` it has not applied. A reader that fetches neither
+# keeps the stamps it has.
 _BRANCH_CACHE_TTL_SECONDS = 30.0
 _BRANCH_CACHE_MAX_ENTRIES = 256
 # ...and a second bound, because entry COUNT is a poor proxy for size
@@ -139,6 +151,14 @@ _BRANCH_CACHE_MAX_ENTRIES = 256
 # regardless of how the sessions are shaped.
 _BRANCH_CACHE_MAX_MAPPED_SEQS = 200_000
 _branch_cache: OrderedDict[str, tuple[float, BranchClassification]] = OrderedDict()
+
+# Belt-and-braces bound on the whole-session map served by
+# ``GET /sessions/{id}/branches``. The classifier's honesty guard
+# already caps abandoned seqs at MAX_ABANDONED_FRACTION (0.5) *
+# LINEAGE_MAX_ROWS (25,000) = 12,500, so this never fires today; it is
+# here so a future change to either constant cannot silently turn one
+# response into an unbounded array.
+_MAX_BRANCH_MAP_SEQS = 20_000
 
 
 def _branch_cache_mapped_seqs() -> int:
@@ -421,6 +441,36 @@ class EventListResponse(BaseModel):
     # can label a fork whose events it has not paged in yet.
     forks: list[ForkSummary] = Field(default_factory=list)
     branching: str = "unavailable"
+    # Digest of the classification these events were stamped from. When
+    # it moves, pages the reader is still holding are stale and can be
+    # re-stamped from ``GET /sessions/{id}/branches``. Empty string for
+    # non-Claude tools and for the degrade path.
+    branch_version: str = ""
+
+
+class AbandonedSeq(BaseModel):
+    seq: int
+    fork_id: str | None = None
+
+
+class SessionBranchMapResponse(BaseModel):
+    """Whole-session seq → classification map for one session.
+
+    ``abandoned`` is SPARSE and ``seq`` ASC: every seq NOT listed is
+    active, mirroring the sparse contract of
+    :class:`neura.telemetry.branching.BranchClassification`.
+
+    The one exception is ``truncated=True``: the list was clipped at
+    ``_MAX_BRANCH_MAP_SEQS``, so absence from it no longer implies
+    active. A client that re-stamps from a truncated map must treat the
+    seqs past the clip as unknown rather than as active.
+    """
+
+    branching: str = "unavailable"
+    branch_version: str = ""
+    forks: list[ForkSummary] = Field(default_factory=list)
+    abandoned: list[AbandonedSeq] = Field(default_factory=list)
+    truncated: bool = False
 
 
 class SessionEventSearchHit(BaseModel):
@@ -985,6 +1035,7 @@ def _set_route_metrics_headers(
     body: (
         SessionListResponse
         | EventListResponse
+        | SessionBranchMapResponse
         | SessionMessageSearchResponse
         | SessionEventSearchResponse
     ),
@@ -1306,6 +1357,28 @@ def _summarize_event_payload(event_type: str, payload: dict[str, Any]) -> dict[s
     meta = _first_summary_string(payload, "type", "status", "event", "subtype")
     if meta:
         summary.setdefault("type", meta)
+
+    # Lineage identity, carried through summary mode on purpose: the
+    # reader's Gantt threads subagent nesting on parentUuid, and a
+    # summary payload that drops it silently flattens every row to
+    # depth 0. Two UUIDs is ~80 bytes/event, ~16 KB on a 200-event page
+    # — but only because MAX_SUMMARY_LINEAGE_CHARS makes that a bound
+    # rather than a hope about well-formed input.
+    for key in ("uuid", "parentUuid"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            summary[key] = value.strip()[:MAX_SUMMARY_LINEAGE_CHARS]
+
+    # Subagent membership, same deal. It is what tells the Gantt that a
+    # row is subagent work: nesting read off the parentUuid chain alone
+    # cannot, because Claude's main thread is one linear chain, so a
+    # Task spawn would indent every turn that follows it for the rest
+    # of the session instead of just its own subtree. Mirrors
+    # ``neura.telemetry.branching._flag``: JSONB projects booleans to
+    # text, so ``"true"`` counts and anything unrecognised is False.
+    sidechain = payload.get("isSidechain")
+    if sidechain is True or (isinstance(sidechain, str) and sidechain.strip().lower() == "true"):
+        summary["isSidechain"] = True
     return summary
 
 
@@ -2050,6 +2123,7 @@ async def list_session_events(
     # must never 5xx the event list (ADR-0023 Decision 3 failure
     # contract), so this degrades to "unavailable" / all-active.
     branching = "unavailable"
+    branch_version = ""
     branch_by_seq: dict[int, str] = {}
     fork_id_by_seq: dict[int, str] = {}
     forks: list[ForkSummary] = []
@@ -2057,12 +2131,14 @@ async def list_session_events(
         try:
             classification = await _cached_branch_classification(events_repo, session_id)
             branching = classification.status
+            branch_version = classification.version
             branch_by_seq = classification.branch_by_seq
             fork_id_by_seq = classification.fork_id_by_seq
             forks = [ForkSummary(**asdict(f)) for f in classification.forks]
         except Exception:
             log.warning("telemetry.branching.failed", session_id=session_id, exc_info=True)
             branching = "unavailable"
+            branch_version = ""
             branch_by_seq = {}
             fork_id_by_seq = {}
             forks = []
@@ -2080,6 +2156,7 @@ async def list_session_events(
         next_after_seq=next_after_seq,
         forks=forks,
         branching=branching,
+        branch_version=branch_version,
     )
     _set_route_metrics_headers(
         response,
@@ -2088,6 +2165,83 @@ async def list_session_events(
         row_count=len(page),
         projection_mode=f"events:{payload_mode}",
         cursor_present=next_after_seq is not None,
+    )
+    return body
+
+
+@telemetry_read_router.get(
+    "/sessions/{session_id}/branches",
+    response_model=SessionBranchMapResponse,
+    summary="Whole-session rewind classification (sparse abandoned-seq map).",
+    description=(
+        "The seq → classification map for the WHOLE session, not one "
+        "page. ``abandoned`` is sparse and seq ASC: every seq not "
+        "listed is active. The reader calls this when the "
+        "``branch_version`` on a fresh event page differs from the one "
+        "its retained pages were stamped with, and re-stamps those "
+        "pages in place instead of reloading the session. Self-scoped: "
+        "404 for a session the caller does not own, and there is no "
+        "parameter for reading another user's session."
+    ),
+)
+async def get_session_branches(
+    request: Request,
+    response: Response,
+    session_id: str,
+) -> SessionBranchMapResponse:
+    started_at = perf_counter()
+    user_id = _user_id(request)
+    sessions_repo = _sessions_repo(request)
+    events_repo = _events_repo(request)
+
+    # 404-if-not-owned, BEFORE the cache is consulted: ``_cached_branch_
+    # classification`` is keyed by session_id alone, so this check is
+    # the only thing standing between it and a cross-user read.
+    session_row = await sessions_repo.get_for_user(session_id=session_id, user_id=user_id)
+    if not session_row:
+        raise HTTPException(404, "Session not found")
+
+    branching = "unavailable"
+    branch_version = ""
+    forks: list[ForkSummary] = []
+    abandoned: list[AbandonedSeq] = []
+    truncated = False
+    # Claude-only and never-5xx, exactly as on the events route
+    # (ADR-0023 Decision 3 failure contract).
+    if session_row.get("tool") == "claude":
+        try:
+            classification = await _cached_branch_classification(events_repo, session_id)
+            branching = classification.status
+            branch_version = classification.version
+            forks = [ForkSummary(**asdict(f)) for f in classification.forks]
+            seqs = sorted(classification.branch_by_seq)
+            truncated = len(seqs) > _MAX_BRANCH_MAP_SEQS
+            abandoned = [
+                AbandonedSeq(seq=seq, fork_id=classification.fork_id_by_seq.get(seq))
+                for seq in seqs[:_MAX_BRANCH_MAP_SEQS]
+            ]
+        except Exception:
+            log.warning("telemetry.branching.failed", session_id=session_id, exc_info=True)
+            branching = "unavailable"
+            branch_version = ""
+            forks = []
+            abandoned = []
+            truncated = False
+
+    body = SessionBranchMapResponse(
+        branching=branching,
+        branch_version=branch_version,
+        forks=forks,
+        abandoned=abandoned,
+        truncated=truncated,
+    )
+    _set_route_metrics_headers(
+        response,
+        body,
+        started_at=started_at,
+        row_count=len(abandoned),
+        projection_mode="branches",
+        cursor_present=False,
     )
     return body
 

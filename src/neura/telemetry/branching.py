@@ -72,8 +72,9 @@ tiny fraction of any session.
 
 from __future__ import annotations
 
+import hashlib
 from bisect import bisect_left
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -146,16 +147,53 @@ class BranchClassification:
       malformed input). Everything is active.
     * ``"degraded"`` — the walk ran but tripped the honesty guard. The
       result was discarded; everything is active.
+
+    ``version`` is a 16-hex-char digest over ``status`` plus the whole
+    classification. The reader accumulates event pages client-side and
+    stamps each page with the classification live at the time it was
+    fetched, so a rewind landing on a *live* session mid-read leaves the
+    already-fetched pages carrying pre-rewind stamps. ``version`` is how
+    the reader notices: it changes iff the answer changed, so a page
+    whose ``branch_version`` no longer matches the current one can be
+    re-stamped from ``GET /sessions/{id}/branches`` instead of forcing a
+    full reload. It is emitted for EVERY status, so a session flipping
+    ``unavailable`` → ``computed`` also changes version.
     """
 
     branch_by_seq: dict[int, str] = field(default_factory=dict)
     fork_id_by_seq: dict[int, str] = field(default_factory=dict)
     forks: list[Fork] = field(default_factory=list)
     status: str = "unavailable"
+    version: str = ""
+
+
+def _version(
+    status: str,
+    branch_by_seq: Mapping[int, str],
+    fork_id_by_seq: Mapping[int, str],
+    forks: Iterable[Fork],
+) -> str:
+    """Deterministic 16-hex digest of a classification.
+
+    Canonical by construction — both halves are sorted — so two runs
+    over the same rows hash identically regardless of dict insertion
+    order. Total, like everything else in this module: it only touches
+    ints and strs this module built itself, so it cannot raise and turn
+    a classifier result into a 5xx.
+    """
+    seqs = sorted(set(branch_by_seq) | set(fork_id_by_seq))
+    per_seq = ";".join(
+        f"{seq}:{branch_by_seq.get(seq, 'active')}:{fork_id_by_seq.get(seq, '')}" for seq in seqs
+    )
+    per_fork = ";".join(
+        f"{f.fork_id}:{f.start_seq}:{f.end_seq}:{f.event_count}:{f.rejoin_seq}"
+        for f in sorted(forks, key=lambda f: (f.start_seq, f.fork_id))
+    )
+    return hashlib.sha256(f"{status}|{per_seq}|{per_fork}".encode()).hexdigest()[:16]
 
 
 def _empty(status: str) -> BranchClassification:
-    return BranchClassification(status=status)
+    return BranchClassification(status=status, version=_version(status, {}, {}, ()))
 
 
 def _text(value: Any) -> str | None:
@@ -486,6 +524,7 @@ def classify_branches(rows: Sequence[Mapping[str, Any]]) -> BranchClassification
         fork_id_by_seq=fork_id_by_seq,
         forks=forks,
         status="computed",
+        version=_version("computed", branch_by_seq, fork_id_by_seq, forks),
     )
 
 
