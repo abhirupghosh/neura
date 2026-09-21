@@ -174,6 +174,106 @@ CREATE INDEX IF NOT EXISTS ix_telemetry_events_session_seq
     ON public.telemetry_events (session_id, seq);
 """
 
+# Everything migrations 004-011 added on top of `001_initial`, expressed
+# idempotently so it is a no-op against an already-migrated database.
+#
+# `_BOOTSTRAP_SQL` mirrors 001 only, and it drifted: against a bare
+# Postgres every session query in this module died on `column "kind" does
+# not exist`, and the session-list query in particular took the
+# undefined-table retry and never exercised the fact JOIN it exists to
+# test. Keeping this next to the bootstrap rather than inline in the
+# fixture is what makes the drift visible the next time a migration adds
+# a column the repositories project.
+_BOOTSTRAP_LATER_MIGRATIONS_SQL = """
+-- 008_chat_network + 009_file_access_and_repo_source
+ALTER TABLE public.telemetry_sessions
+    ADD COLUMN IF NOT EXISTS kind                 TEXT,
+    ADD COLUMN IF NOT EXISTS family_id            TEXT,
+    ADD COLUMN IF NOT EXISTS parent_external_id   TEXT,
+    ADD COLUMN IF NOT EXISTS workflow_id          TEXT,
+    ADD COLUMN IF NOT EXISTS nick                 TEXT,
+    ADD COLUMN IF NOT EXISTS agent_path           TEXT,
+    ADD COLUMN IF NOT EXISTS originator           TEXT,
+    ADD COLUMN IF NOT EXISTS github_issue         TEXT,
+    ADD COLUMN IF NOT EXISTS first_speaker        TEXT,
+    ADD COLUMN IF NOT EXISTS first_prompt_preview TEXT,
+    ADD COLUMN IF NOT EXISTS repo_source          TEXT;
+
+CREATE INDEX IF NOT EXISTS ix_telemetry_sessions_parent
+    ON public.telemetry_sessions (user_id, tool, parent_external_id);
+
+-- 011_knowledge_touch_and_session_repos
+CREATE TABLE IF NOT EXISTS public.telemetry_session_repos (
+    session_id  UUID NOT NULL
+        REFERENCES public.telemetry_sessions(id) ON DELETE CASCADE,
+    repo_owner  TEXT NOT NULL DEFAULT '',
+    repo_name   TEXT NOT NULL,
+    role        TEXT NOT NULL,
+    source      TEXT,
+    first_seen  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT pk_telemetry_session_repos PRIMARY KEY (session_id, repo_name)
+);
+
+-- 003_tool_taxonomy. Seeded from the migration's own tuple below rather
+-- than a copy of it, so the two can never disagree.
+CREATE TABLE IF NOT EXISTS public.tool_taxonomy (
+    provider            TEXT NOT NULL,
+    tool_name_raw       TEXT NOT NULL,
+    tool_name_canonical TEXT NOT NULL,
+    category            TEXT NOT NULL,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (provider, tool_name_raw),
+    CONSTRAINT ck_tool_taxonomy_category CHECK (category IN (
+        'shell', 'filesystem', 'search', 'agent', 'plan',
+        'network', 'mcp', 'other'
+    ))
+);
+
+"""
+
+# The seven ``telemetry_fact_sessions`` columns the session list projects.
+#
+# Deliberately NOT part of the bootstrap above: this module's stance (see
+# ``_OPTIONAL_TABLES``) is that the fact tables exist only on a migrated
+# database, and the derivation tests depend on that — they exercise the
+# writer, which needs the real ~30-column table, and a partial stand-in
+# would break them rather than help. So the list tests that need the JOIN
+# create this for their own duration and drop it again.
+_FACT_SESSIONS_STUB_SQL = """
+CREATE TABLE IF NOT EXISTS public.telemetry_fact_sessions (
+    session_id          UUID PRIMARY KEY
+        REFERENCES public.telemetry_sessions(id) ON DELETE CASCADE,
+    duration_sec        INTEGER,
+    user_turn_count     INTEGER NOT NULL DEFAULT 0,
+    tool_calls          INTEGER NOT NULL DEFAULT 0,
+    hook_block_count    INTEGER NOT NULL DEFAULT 0,
+    tool_denial_count   INTEGER NOT NULL DEFAULT 0,
+    interruption_count  INTEGER NOT NULL DEFAULT 0,
+    stuck_loop_detected BOOLEAN NOT NULL DEFAULT FALSE
+);
+"""
+
+
+async def _seed_tool_taxonomy(conn: asyncpg.Connection) -> None:
+    """Fill ``tool_taxonomy`` from migration 003's own seed tuple.
+
+    Imported rather than transcribed: a copied table would drift from the
+    shipped taxonomy silently, and the tool-class filters under test read
+    the real one.
+    """
+    # `import_module` rather than an `import` statement: the module name
+    # starts with a digit, which the statement form cannot spell.
+    migration = importlib.import_module("neura.db.migrations_telemetry.versions.003_tool_taxonomy")
+    seed = getattr(migration, "_TAXONOMY_SEED", ())
+    if not seed:
+        return
+    await conn.executemany(
+        "INSERT INTO public.tool_taxonomy "
+        "(provider, tool_name_raw, tool_name_canonical, category) "
+        "VALUES ($1, $2, $3, $4) ON CONFLICT (provider, tool_name_raw) DO NOTHING",
+        seed,
+    )
+
 
 _TABLES = (
     "public.telemetry_events",
@@ -289,10 +389,8 @@ async def pool() -> AsyncIterator[asyncpg.Pool]:
         if not _SCHEMA_INSTALLED:
             async with pg_pool.acquire() as conn:
                 await conn.execute(_BOOTSTRAP_SQL)
-                await conn.execute(
-                    "ALTER TABLE public.telemetry_sessions "
-                    "ADD COLUMN IF NOT EXISTS repo_source TEXT"
-                )
+                await conn.execute(_BOOTSTRAP_LATER_MIGRATIONS_SQL)
+                await _seed_tool_taxonomy(conn)
                 # Bring the table to the shape it has AFTER the operator
                 # contract step. ``_BOOTSTRAP_SQL`` is ``CREATE TABLE IF
                 # NOT EXISTS``, so against a migrated database (the usual
@@ -584,6 +682,283 @@ class TestSessionUpsert:
 
 
 @requires_db
+class TestSessionListRollUpAgainstPostgres:
+    """The roll-up predicate, executed — not substring-matched.
+
+    `TestSessionListSqlShape` asserts the generated string. These cases run
+    it: the LEFT JOIN onto `telemetry_fact_sessions`, the LEFT JOIN LATERAL
+    child count and the correlated `NOT EXISTS` all have to survive contact
+    with a planner, and the roll-up's whole contract is about which rows come
+    back — a thing no substring can express.
+    """
+
+    @pytest_asyncio.fixture(autouse=True)
+    async def _fact_table(self, pool: asyncpg.Pool) -> AsyncIterator[None]:
+        """Create the projected fact columns for this class, then drop them.
+
+        Scoped rather than bootstrapped: the derivation tests need the real
+        ~30-column table or none at all, and leaving a seven-column stand-in
+        behind would break them on the next test in the module.
+        """
+        await pool.execute(_FACT_SESSIONS_STUB_SQL)
+        try:
+            yield
+        finally:
+            await pool.execute("DROP TABLE IF EXISTS public.telemetry_fact_sessions")
+
+    @staticmethod
+    async def _fact(
+        pool: asyncpg.Pool,
+        session_id: str,
+        *,
+        hook_blocks: int = 0,
+        turns: int = 3,
+    ) -> None:
+        await pool.execute(
+            "INSERT INTO public.telemetry_fact_sessions "
+            "(session_id, duration_sec, user_turn_count, tool_calls, hook_block_count) "
+            "VALUES ($1, $2, $3, $4, $5)",
+            uuid.UUID(str(session_id)),
+            600,
+            turns,
+            9,
+            hook_blocks,
+        )
+
+    async def test_projects_the_fact_rollup_and_child_count(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        parent = await sessions.upsert(
+            user_id=user_id, tool="claude", external_session_id="p1", last_event_at=t0
+        )
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="c1",
+            last_event_at=t0,
+            identity={"parent_external_id": "p1"},
+        )
+        await self._fact(pool, parent["id"], hook_blocks=0, turns=7)
+
+        rows = await sessions.list_for_user(user_id=user_id, view="summary", roll_up_children=True)
+
+        assert [r["external_session_id"] for r in rows] == ["p1"]
+        row = rows[0]
+        # Every projected fact column, by name. A rename in
+        # ``_SESSION_FACT_COLUMNS`` raises UndefinedColumnError here rather
+        # than 500ing every ``GET /api/telemetry/sessions`` in production
+        # behind a green CI run.
+        assert row["duration_sec"] == 600
+        assert row["user_turn_count"] == 7
+        assert row["tool_calls"] == 9
+        assert row["hook_block_count"] == 0
+        assert row["tool_denial_count"] == 0
+        assert row["interruption_count"] == 0
+        assert row["stuck_loop_detected"] is False
+        assert row["child_count"] == 1
+
+    async def test_roll_up_keeps_an_orphan_and_drops_a_listed_child(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        await sessions.upsert(
+            user_id=user_id, tool="claude", external_session_id="p1", last_event_at=t0
+        )
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="c1",
+            last_event_at=t0,
+            identity={"parent_external_id": "p1"},
+        )
+        # Parent was never ingested → the child is a root in practice.
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="orphan",
+            last_event_at=t0,
+            identity={"parent_external_id": "never-ingested"},
+        )
+
+        rows = await sessions.list_for_user(user_id=user_id, roll_up_children=True)
+
+        assert sorted(r["external_session_id"] for r in rows) == ["orphan", "p1"]
+
+    async def test_errored_child_of_a_clean_parent_survives_the_roll_up(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """The bug: the session was in neither the list nor any disclosure.
+
+        A spawned subagent with hook blocks under a human parent with none.
+        Under "Has errors" the child was dropped because its parent *existed*,
+        and the parent was dropped because it fails the filter — so the page
+        said "Nothing matches these filters" while an errored session sat
+        right there.
+        """
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        parent = await sessions.upsert(
+            user_id=user_id, tool="claude", external_session_id="p1", last_event_at=t0
+        )
+        child = await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="c1",
+            last_event_at=t0,
+            identity={"parent_external_id": "p1"},
+        )
+        await self._fact(pool, parent["id"], hook_blocks=0)
+        await self._fact(pool, child["id"], hook_blocks=3)
+
+        rows = await sessions.list_for_user(user_id=user_id, roll_up_children=True, has_errors=True)
+
+        assert [r["external_session_id"] for r in rows] == ["c1"]
+        # And with the filter off, the child folds back under its parent.
+        rolled = await sessions.list_for_user(user_id=user_id, roll_up_children=True)
+        assert [r["external_session_id"] for r in rolled] == ["p1"]
+
+    async def test_child_in_another_repo_survives_the_repo_facet(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """Same shape as the error case, via the repo facet.
+
+        A subagent that ran in a sibling worktree under a parent in the main
+        repo. `/transcripts/repo/[repo_key]` has no "Show subagent runs"
+        toggle, so losing it there was unrecoverable.
+        """
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="p1",
+            last_event_at=t0,
+            identity={"repo_name": "neura"},
+        )
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="c1",
+            last_event_at=t0,
+            identity={"parent_external_id": "p1", "repo_name": "transcripts-ia"},
+        )
+
+        rows = await sessions.list_for_user(
+            user_id=user_id, repo_name="transcripts-ia", roll_up_children=True
+        )
+
+        assert [r["external_session_id"] for r in rows] == ["c1"]
+
+    async def test_memory_parent_does_not_swallow_its_child(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        # A `memory:` row is never listed, so a child of one is effectively
+        # an orphan and must stay visible.
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="memory:abc",
+            last_event_at=t0,
+        )
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="c1",
+            last_event_at=t0,
+            identity={"parent_external_id": "memory:abc"},
+        )
+
+        rows = await sessions.list_for_user(user_id=user_id, roll_up_children=True)
+
+        assert [r["external_session_id"] for r in rows] == ["c1"]
+
+    async def test_repo_rollup_counts_top_level_rows(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """The header/facet count must describe the list beneath it."""
+        _devices, sessions, _events = repos
+        user_id = await _seed_user(pool)
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="p1",
+            last_event_at=t0,
+            identity={"repo_name": "neura"},
+        )
+        for i in range(3):
+            await sessions.upsert(
+                user_id=user_id,
+                tool="claude",
+                external_session_id=f"c{i}",
+                last_event_at=t0,
+                identity={"parent_external_id": "p1", "repo_name": "neura"},
+            )
+        # Never listed, and so never counted.
+        await sessions.upsert(
+            user_id=user_id,
+            tool="claude",
+            external_session_id="memory:zzz",
+            last_event_at=t0,
+            identity={"repo_name": "neura"},
+        )
+
+        rollup = {r["repo_key"]: r for r in await sessions.list_repos_for_user(user_id=user_id)}
+        listed = await sessions.list_for_user(
+            user_id=user_id, repo_name="neura", roll_up_children=True
+        )
+
+        assert rollup["neura"]["session_count"] == 4  # parent + 3 children
+        assert rollup["neura"]["root_session_count"] == len(listed) == 1
+
+
+@requires_db
 class TestSessionListAndPaginate:
     async def test_list_filters_by_tool(
         self,
@@ -637,7 +1012,13 @@ class TestSessionListAndPaginate:
         # the list UI renders per row. Keep the assertion exact so a new
         # column has to be added here deliberately, and keep asserting
         # that the heavy full-row-only columns stay out.
-        assert set(summary_row) == {
+        # The fact rollup is only projected when the derived table is
+        # present — ``_BOOTSTRAP_SQL`` doesn't create it, so on a bare
+        # Postgres the query degrades to the fact-less shape on purpose.
+        has_facts = await pool.fetchval(
+            "SELECT to_regclass('public.telemetry_fact_sessions') IS NOT NULL"
+        )
+        expected = {
             "id",
             "tool",
             "external_session_id",
@@ -651,7 +1032,21 @@ class TestSessionListAndPaginate:
             "nick",
             "parent_external_id",
             "first_prompt_preview",
+            "github_issue",
+            # Subagent rollup — always available, it's a self-lateral.
+            "child_count",
         }
+        if has_facts:
+            expected |= {
+                "duration_sec",
+                "user_turn_count",
+                "tool_calls",
+                "hook_block_count",
+                "tool_denial_count",
+                "interruption_count",
+                "stuck_loop_detected",
+            }
+        assert set(summary_row) == expected
         assert not {"device_id", "base_commit", "created_at"} & set(summary_row)
         assert summary_row["external_session_id"] == "summary-list"
 
@@ -2050,3 +2445,347 @@ class TestExpandPhaseRollbackSafety:
                 assert await conn.fetchval(f"SELECT count(*) FROM {table}") == 3
             finally:
                 await conn.execute(f"DROP TABLE IF EXISTS {table} CASCADE")
+
+
+# ---------------------------------------------------------------------------
+# Session list — SQL shape, facets and the fact-table fallback (no DB)
+# ---------------------------------------------------------------------------
+
+
+class UndefinedTableError(Exception):
+    """Stands in for asyncpg's error of the same name, matched by name."""
+
+
+class _StubSessionListRepo(TelemetrySessionRepository):
+    """Records the SQL handed to ``_execute``, without a connection.
+
+    ``_execute`` is the only DB seam in ``list_for_user``, so stubbing it
+    exercises the whole query builder — projection, joins, predicates and
+    argument order — on a machine with no Postgres.
+    """
+
+    def __init__(self, *, missing_tables: tuple[str, ...] = ()) -> None:
+        # Deliberately no ``super().__init__``: there is no pool to bind.
+        self.calls: list[tuple[str, tuple]] = []
+        self._missing = missing_tables
+
+    async def _execute(self, query: str, args: tuple = ()) -> list[dict]:  # type: ignore[override]
+        self.calls.append((query, args))
+        for table in self._missing:
+            if table in query:
+                raise UndefinedTableError(f'relation "{table}" does not exist')
+        return []
+
+
+def _where_of(sql: str) -> str:
+    return sql.split(" WHERE ", 1)[1].split(" ORDER BY ", 1)[0]
+
+
+def _roll_up_probe(sql: str) -> str:
+    """The body of the roll-up ``NOT EXISTS (…)``, paren-balanced.
+
+    Substring-splitting on ``))`` cuts at the repo predicate's own nested
+    sub-select, so the boundary has to be found by counting parens.
+    """
+    start = sql.index("NOT EXISTS (") + len("NOT EXISTS (")
+    depth = 1
+    for i in range(start, len(sql)):
+        if sql[i] == "(":
+            depth += 1
+        elif sql[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return sql[start:i]
+    raise AssertionError("unbalanced NOT EXISTS in generated SQL")
+
+
+class TestSessionListSqlShape:
+    async def test_default_shape_joins_facts_and_child_count(self) -> None:
+        repo = _StubSessionListRepo()
+
+        await repo.list_for_user(user_id="u1", view="summary")
+
+        sql, args = repo.calls[0]
+        assert "LEFT JOIN telemetry_fact_sessions f ON f.session_id = s.id" in sql
+        assert "LEFT JOIN LATERAL (SELECT COUNT(*)::int AS child_count" in sql
+        assert "k.parent_external_id = s.external_session_id) c ON TRUE" in sql
+        assert "f.duration_sec, f.user_turn_count, f.tool_calls" in sql
+        assert "s.github_issue" in sql
+        assert "ORDER BY s.last_event_at DESC NULLS LAST, s.id DESC" in sql
+        # No facet opted into ⇒ none of their predicates are emitted.
+        assert "NOT EXISTS" not in sql
+        assert "s.last_event_at >= %s" not in sql
+        assert "COALESCE(f.hook_block_count" not in sql
+        assert "s.github_issue IS NOT NULL" not in sql
+        assert args == ("u1", "memory:%", 50)
+        # Columns the fake outcome vocabulary must never read.
+        assert "session_outcome" not in sql
+        assert "distinct_tools_used" not in sql
+
+    async def test_every_predicate_is_alias_qualified(self) -> None:
+        repo = _StubSessionListRepo()
+
+        await repo.list_for_user(
+            user_id="u1",
+            tool="claude",
+            repo_name_is_null=True,
+            since=datetime(2026, 5, 1, tzinfo=UTC),
+            has_errors=True,
+            has_issue_ref=True,
+            before_last_event_at=datetime(2026, 5, 29, tzinfo=UTC),
+            before_id="s9",
+        )
+
+        where = _where_of(repo.calls[0][0])
+        # An unqualified column would be ambiguous against the joined
+        # ``f`` / ``c`` / lateral scopes — catch it before Postgres does.
+        for column in (
+            "user_id",
+            "tool",
+            "repo_name",
+            "external_session_id",
+            "last_event_at",
+            "github_issue",
+        ):
+            assert not re.search(rf"(?<![.\w]){column}\b", where), f"unqualified {column}"
+
+    async def test_roll_up_children_keeps_orphans(self) -> None:
+        repo = _StubSessionListRepo()
+
+        await repo.list_for_user(user_id="u1", roll_up_children=True)
+
+        sql, args = repo.calls[0]
+        assert "s.parent_external_id IS NULL OR NOT EXISTS (" in sql
+        assert "SELECT 1 FROM telemetry_sessions p" in sql
+        assert "p.external_session_id = s.parent_external_id" in sql
+        # A ``memory:`` parent is never itself listed, so a child of one is
+        # an orphan for rollup purposes and must survive.
+        assert "p.external_session_id NOT LIKE %s" in sql
+        assert args == ("u1", "memory:%", "memory:%", 50)
+
+    async def test_roll_up_probe_carries_the_other_facets(self) -> None:
+        """A child is folded away only when its parent is really listed.
+
+        The bug this pins: the probe used to ask nothing but "does a parent
+        row exist". An errored subagent under a clean parent was then in
+        neither the top level (its parent existed) nor any disclosure (the
+        parent failed ``has_errors``), so the session was simply gone and
+        the page said "Nothing matches these filters".
+        """
+        repo = _StubSessionListRepo()
+        since = datetime(2026, 5, 1, tzinfo=UTC)
+
+        await repo.list_for_user(
+            user_id="u1",
+            repo_name="transcripts-ia",
+            roll_up_children=True,
+            since=since,
+            has_errors=True,
+            has_issue_ref=True,
+        )
+
+        sql, args = repo.calls[0]
+        probe = _roll_up_probe(sql)
+        # Every facet applied to ``s`` is mirrored onto ``p``.
+        assert "p.repo_name = %s" in probe
+        assert "SELECT session_id FROM telemetry_session_repos WHERE repo_name = %s" in probe
+        assert "p.last_event_at >= %s" in probe
+        assert "pf.session_id = p.id" in probe
+        assert "COALESCE(pf.hook_block_count, 0)" in probe
+        assert "p.github_issue IS NOT NULL" in probe
+        # …and the cursor is NOT: pagination is not a filter, so a parent
+        # sitting on an earlier page still counts as listed.
+        assert "p.last_event_at, p.id" not in probe
+        # Probe args land between the outer repo filter and ``since``.
+        assert args == (
+            "u1",
+            "memory:%",
+            "transcripts-ia",
+            "transcripts-ia",
+            "memory:%",
+            "transcripts-ia",
+            "transcripts-ia",
+            since,
+            since,
+            50,
+        )
+
+    async def test_roll_up_probe_drops_has_errors_without_the_fact_table(self) -> None:
+        """The probe honours the same ``with_facts`` contract as the outer WHERE."""
+        repo = _StubSessionListRepo(missing_tables=("telemetry_fact_sessions",))
+
+        await repo.list_for_user(user_id="u1", roll_up_children=True, has_issue_ref=True)
+
+        retry = repo.calls[1][0]
+        assert "telemetry_fact_sessions" not in retry
+        assert "p.github_issue IS NOT NULL" in retry
+
+    async def test_since_and_issue_facets_narrow_the_query(self) -> None:
+        repo = _StubSessionListRepo()
+        since = datetime(2026, 5, 1, tzinfo=UTC)
+
+        await repo.list_for_user(user_id="u1", since=since, has_issue_ref=True, limit=10)
+
+        sql, args = repo.calls[0]
+        assert "s.last_event_at >= %s" in sql
+        assert "s.github_issue IS NOT NULL" in sql
+        assert args == ("u1", "memory:%", since, 10)
+
+    async def test_has_errors_reads_only_writable_counters(self) -> None:
+        repo = _StubSessionListRepo()
+
+        await repo.list_for_user(user_id="u1", has_errors=True)
+
+        sql = repo.calls[0][0]
+        assert (
+            "(COALESCE(f.hook_block_count, 0) + COALESCE(f.tool_denial_count, 0) > 0 "
+            "OR COALESCE(f.stuck_loop_detected, false))"
+        ) in sql
+
+    async def test_missing_fact_table_retries_without_the_join(self) -> None:
+        repo = _StubSessionListRepo(missing_tables=("telemetry_fact_sessions",))
+
+        rows = await repo.list_for_user(user_id="u1", view="summary")
+
+        assert rows == []
+        assert len(repo.calls) == 2
+        retry = repo.calls[1][0]
+        assert "telemetry_fact_sessions" not in retry
+        assert "COALESCE(f.hook_block_count" not in retry
+        # The self-lateral child count survives — it needs no fact table.
+        assert "AS child_count" in retry
+        assert "s.github_issue" in retry
+
+    async def test_has_errors_without_the_fact_table_returns_nothing(self) -> None:
+        """Unfiltered rows under a checked "Has errors" box is the one lie.
+
+        The fact-less retry drops the ``has_errors`` predicate by contract,
+        so its rows are every session in the window. Returning them would
+        present them as error-carrying. Nothing can be *known* to carry an
+        error when no fact row exists, so the honest answer is empty.
+        """
+        repo = _StubSessionListRepo(missing_tables=("telemetry_fact_sessions",))
+
+        rows = await repo.list_for_user(user_id="u1", has_errors=True, view="summary")
+
+        assert rows == []
+        retry = repo.calls[1][0]
+        assert "COALESCE(f.hook_block_count" not in retry
+
+    async def test_missing_fact_table_keeps_the_extras_union(self) -> None:
+        """A missing fact table must not cost the repo predicate its extras half.
+
+        The dispatch used to key on "is a repo filter set", which routed a
+        missing ``telemetry_fact_sessions`` into ``_list_for_user_scalar``
+        — whose WHERE narrows to ``s.repo_name`` alone. Sessions attributed
+        to the repo only as a path-prefix extra vanished with no trace.
+        """
+        repo = _StubSessionListRepo(missing_tables=("telemetry_fact_sessions",))
+
+        rows = await repo.list_for_user(
+            user_id="u1", repo_name="neura", roll_up_children=True, limit=5
+        )
+
+        assert rows == []
+        assert len(repo.calls) == 2
+        retry = repo.calls[1][0]
+        assert "telemetry_fact_sessions" not in retry
+        # The extras UNION half of the repo predicate is intact.
+        assert "SELECT session_id FROM telemetry_session_repos WHERE repo_name = %s" in retry
+
+    async def test_missing_session_repos_table_falls_back_to_scalar(self) -> None:
+        repo = _StubSessionListRepo(missing_tables=("telemetry_session_repos",))
+
+        rows = await repo.list_for_user(
+            user_id="u1", repo_name="neura", roll_up_children=True, limit=5
+        )
+
+        assert rows == []
+        scalar_sql, scalar_args = repo.calls[-1]
+        assert "telemetry_session_repos" not in scalar_sql
+        assert "s.repo_name = %s" in scalar_sql
+        assert "NOT EXISTS" in scalar_sql
+        # Same projection as the primary path — the two must not drift.
+        assert "LEFT JOIN telemetry_fact_sessions f ON f.session_id = s.id" in scalar_sql
+        assert "AS child_count" in scalar_sql
+        # The roll-up probe now carries args of its own: the ``memory:``
+        # exclusion and, on this path, the extras-free repo predicate.
+        assert scalar_args == (
+            "u1",
+            "neura",
+            "memory:%",
+            "memory:%",
+            "neura",
+            5,
+        )
+
+    async def test_scalar_fallback_still_applies_has_errors(self) -> None:
+        """``telemetry_session_repos`` missing says nothing about the fact table.
+
+        The scalar path gives up the extras UNION and nothing else — a
+        filter the caller explicitly asked for is honoured, not dropped.
+        """
+        repo = _StubSessionListRepo(missing_tables=("telemetry_session_repos",))
+
+        await repo.list_for_user(user_id="u1", repo_name="neura", has_errors=True)
+
+        scalar_sql = repo.calls[-1][0]
+        assert "LEFT JOIN telemetry_fact_sessions f ON f.session_id = s.id" in scalar_sql
+        assert "COALESCE(f.hook_block_count, 0)" in scalar_sql
+
+    async def test_both_derived_tables_missing_with_has_errors_returns_nothing(
+        self,
+    ) -> None:
+        repo = _StubSessionListRepo(
+            missing_tables=("telemetry_session_repos", "telemetry_fact_sessions")
+        )
+
+        rows = await repo.list_for_user(user_id="u1", repo_name="neura", has_errors=True)
+
+        assert rows == []
+
+
+class TestRepoRollupCounts:
+    """``list_repos_for_user`` must count the population its list renders."""
+
+    async def test_rollup_counts_top_level_rows_and_skips_memory(self) -> None:
+        repo = _StubSessionListRepo()
+
+        await repo.list_repos_for_user(user_id="u1")
+
+        sql, args = repo.calls[0]
+        assert "COUNT(*) FILTER (WHERE is_root)::int AS root_session_count" in sql
+        # The same predicate the rolled-up list applies.
+        assert "s.parent_external_id IS NULL OR NOT EXISTS (" in sql
+        # ``memory:`` rows are excluded here exactly as ``list_for_user``
+        # has always excluded them, on both halves of the UNION.
+        assert sql.count("s.external_session_id NOT LIKE %s") == 2
+        assert args == (
+            "memory:%",
+            "u1",
+            "memory:%",
+            "memory:%",
+            "u1",
+            "memory:%",
+        )
+
+    async def test_rollup_fallback_also_carries_the_root_count(self) -> None:
+        repo = _StubSessionListRepo(missing_tables=("telemetry_session_repos",))
+
+        await repo.list_repos_for_user(user_id="u1")
+
+        sql, args = repo.calls[-1]
+        assert "telemetry_session_repos" not in sql
+        assert "COUNT(*) FILTER (WHERE is_root)::int AS root_session_count" in sql
+        assert args == ("memory:%", "u1", "memory:%")
+
+    async def test_list_children_carries_the_same_rollup(self) -> None:
+        repo = _StubSessionListRepo()
+
+        await repo.list_children(user_id="u1", tool="claude", parent_external_id="p1")
+
+        sql, args = repo.calls[0]
+        assert "LEFT JOIN telemetry_fact_sessions f ON f.session_id = s.id" in sql
+        assert "AS child_count" in sql
+        assert "ORDER BY s.started_at ASC NULLS LAST, s.created_at ASC" in sql
+        assert args == ("u1", "claude", "p1")
