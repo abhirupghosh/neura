@@ -20,6 +20,7 @@ import type { BatchAggQuery, BatchAggResponse } from "@/lib/api/telemetry-agg";
 
 const mocks = vi.hoisted(() => ({
   canReadOrg: false,
+  ownUserId: undefined as string | undefined,
   batchData: undefined as BatchAggResponse | undefined,
   captured: [] as BatchAggQuery[],
 }));
@@ -30,6 +31,7 @@ vi.mock("@/lib/api/telemetry-agg", async (importOriginal) => {
   return {
     ...actual,
     useCanReadOrg: () => mocks.canReadOrg,
+    useOwnUserId: () => mocks.ownUserId,
     useTelemetryAggBatch: (queries: BatchAggQuery[]) => {
       mocks.captured = queries;
       return {
@@ -118,6 +120,7 @@ let root: Root;
 
 beforeEach(() => {
   mocks.canReadOrg = false;
+  mocks.ownUserId = undefined;
   mocks.batchData = batchData;
   mocks.captured = [];
   container = document.createElement("div");
@@ -139,6 +142,13 @@ async function mount(): Promise<string> {
   return container.textContent ?? "";
 }
 
+/** See `preset-scope.test.tsx` — the "(you)" suffix is a chip now. */
+function scopeChips(): Element[] {
+  return Array.from(container.querySelectorAll("h3 span")).filter(
+    (el) => el.textContent === "You",
+  );
+}
+
 describe("TeamProductivityPreset without org read access", () => {
   beforeEach(() => {
     mocks.canReadOrg = false;
@@ -146,7 +156,10 @@ describe("TeamProductivityPreset without org read access", () => {
 
   it("says 'you' / 'your' in every section header", async () => {
     const text = await mount();
-    expect(text).toContain("Active sessions per day (you)");
+    expect(text).toContain("Active sessions per day");
+    // The self-scope marker is a `<ScopeChip />` badge now, not a
+    // "(you)" suffix welded into the metric's name.
+    expect(scopeChips()).toHaveLength(1);
     expect(text).toContain("Your peak concurrent sessions per day");
     expect(text).toContain("Input / output / cache split for your sessions");
     // The team claims are gone, not merely softened.
@@ -177,7 +190,7 @@ describe("TeamProductivityPreset with org read access", () => {
     const text = await mount();
     expect(text).toContain("Peak concurrent sessions per user-day");
     expect(text).toContain("Input / output / cache split across the team");
-    expect(text).not.toContain("(you)");
+    expect(scopeChips()).toHaveLength(0);
   });
 
   it("asks every sub-query for scope=org", async () => {
@@ -279,5 +292,54 @@ describe("TeamProductivityPreset parallelism panel honesty", () => {
   it("says nothing about repos when no repo filter is set", async () => {
     const text = await mount();
     expect(text).not.toContain("does not apply to this panel");
+  });
+
+  it("counts the ranked days in the subtitle when there are any", async () => {
+    const text = await mount();
+    expect(text).toContain("Top 1 parallel days · how many tools ran in flight at once");
+  });
+
+  it("drops the count instead of announcing 'Top 0 parallel days'", async () => {
+    // THE REGRESSION THIS TEST EXISTS TO CATCH. The subtitle
+    // interpolated `topParallelDays.length` unconditionally, so an
+    // empty parallelism response printed "Top 0 parallel days" right
+    // above an empty state that already said the same thing better.
+    mocks.batchData = withParallelism({ rows: [] });
+    const text = await mount();
+    expect(text).not.toContain("Top 0");
+    expect(text).toContain("How many tools ran in flight at once");
+    // The empty state is the only zero-state copy on the panel.
+    expect(text).toContain("No parallel days recorded yet.");
+  });
+});
+
+describe("TeamProductivityPreset user labelling", () => {
+  /** First cell of each row in the parallelism ranking. */
+  function rowLabels(): string[] {
+    return Array.from(container.querySelectorAll("ul.divide-y > li")).map(
+      (li) => li.querySelector("span")?.textContent ?? "",
+    );
+  }
+
+  it("names the caller's own row 'You'", async () => {
+    mocks.ownUserId = USER;
+    await mount();
+    expect(rowLabels()).toEqual(["You"]);
+  });
+
+  it("never prints a bare user-id hash for a teammate", async () => {
+    // THE REGRESSION THIS TEST EXISTS TO CATCH. The row rendered
+    // `row.user_id.slice(0, 8)` + an ellipsis — machine debris that
+    // the caller cannot match to a person, themselves included.
+    mocks.ownUserId = "somebody-else";
+    const text = await mount();
+    expect(rowLabels()).toEqual([`Teammate ${USER.slice(0, 8)}…`]);
+    expect(text).not.toContain(USER);
+  });
+
+  it("falls back to 'Teammate' while the own-id probe is unresolved", async () => {
+    mocks.ownUserId = undefined;
+    await mount();
+    expect(rowLabels()).toEqual([`Teammate ${USER.slice(0, 8)}…`]);
   });
 });

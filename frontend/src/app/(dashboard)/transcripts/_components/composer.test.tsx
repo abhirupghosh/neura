@@ -88,14 +88,17 @@ describe("Composer", () => {
     }
   });
 
-  it("renders the primitive read-only, with no Primitive dropdown", async () => {
-    // The preset owns the primitive; the composer states it.
+  it("renders the measure read-only, with no Measure dropdown", async () => {
+    // The preset owns the primitive; the composer states it — under
+    // the reader's word for it ("Measure"), not ours.
     const state = presetTemplates["failure-mining"];
     await mount(<Composer state={state} onChange={() => {}} />);
     const text = container.textContent ?? "";
+    expect(text).toContain("Measure:");
+    expect(text).not.toContain("Primitive");
     expect(text).toContain(PRIMITIVE_LABELS[state.primitive]);
     // Dimension / Window / Bucket are dropdown triggers; the
-    // primitive is not one of them.
+    // measure is not one of them.
     const triggers = Array.from(
       container.querySelectorAll("[data-slot='dropdown-menu-trigger']"),
     ).map((el) => el.textContent ?? "");
@@ -212,6 +215,62 @@ describe("Composer", () => {
     // read-only form renders a single "Dimension:&nbsp;<value>" badge.
     expect(container.textContent).toContain("Dimension");
     expect(container.textContent).not.toContain("Dimension:");
+  });
+
+  it("locks the user chip to 'you' without the admin role", async () => {
+    // "User: anyone" over a `scope=self` query is the filter chip
+    // making the org-wide claim the data never had. Without the role
+    // the chip states the only scope available and says who can
+    // widen it, and is not clickable.
+    await mount(
+      <Composer
+        state={presetTemplates["team-productivity"]}
+        onChange={() => {}}
+      />,
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("User: you");
+    expect(text).not.toContain("anyone");
+    const chip = Array.from(container.querySelectorAll("*")).find(
+      (el) => el.textContent === "User: you" && el.children.length === 0,
+    );
+    expect(chip?.getAttribute("title")).toBe("Admins can filter by teammate.");
+    expect(chip?.closest("button")).toBeNull();
+  });
+
+  it("offers the 'anyone' user chip with the admin role", async () => {
+    await mount(
+      <Composer
+        state={presetTemplates["team-productivity"]}
+        onChange={() => {}}
+        canReadOrg
+      />,
+    );
+    const text = container.textContent ?? "";
+    expect(text).toContain("User: anyone");
+    expect(text).not.toContain("User: you");
+  });
+
+  it("keeps the clear-filter button for a set user id at either role", async () => {
+    // The locked chip is only the *unfiltered* case; a filter the
+    // page already vetted stays clearable.
+    for (const canReadOrg of [false, true]) {
+      await mount(
+        <Composer
+          state={{
+            ...presetTemplates["team-productivity"],
+            filters: { user: "abcdef12-3456" },
+          }}
+          onChange={() => {}}
+          canReadOrg={canReadOrg}
+        />,
+      );
+      const clear = container.querySelector(
+        '[aria-label="Clear user filter"]',
+      );
+      expect(clear).not.toBeNull();
+      expect(container.textContent ?? "").toContain("abcdef12");
+    }
   });
 
   it("renders Dimension read-only when the preset pins its group_by", async () => {

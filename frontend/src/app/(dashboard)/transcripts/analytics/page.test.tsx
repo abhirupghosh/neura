@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   repos: undefined as TelemetryReposResponse | undefined,
   presetState: undefined as ComposerState | undefined,
   composerRepoOptions: [] as string[],
+  composerCanReadOrg: undefined as boolean | undefined,
 }));
 
 vi.mock("next/navigation", () => ({
@@ -75,8 +76,15 @@ vi.mock("../_components/presets", () => ({
 
 // Capture what the Composer is offered without rendering Radix.
 vi.mock("../_components/composer", () => ({
-  Composer: ({ repoOptions }: { repoOptions?: string[] }) => {
+  Composer: ({
+    repoOptions,
+    canReadOrg,
+  }: {
+    repoOptions?: string[];
+    canReadOrg?: boolean;
+  }) => {
     mocks.composerRepoOptions = repoOptions ?? [];
+    mocks.composerCanReadOrg = canReadOrg;
     return <div data-testid="composer" />;
   },
 }));
@@ -114,6 +122,7 @@ beforeEach(() => {
   mocks.repos = undefined;
   mocks.presetState = undefined;
   mocks.composerRepoOptions = [];
+  mocks.composerCanReadOrg = undefined;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -201,5 +210,97 @@ describe("analytics user filter with the admin role", () => {
     const text = await mount();
     expect(mocks.presetState?.filters.user).toBe(OTHER_USER);
     expect(text).not.toContain("Showing your own sessions");
+  });
+});
+
+/**
+ * Nothing on this page may imply org-wide data to someone whose
+ * queries are all `scope=self`. That is a copy problem, not a query
+ * problem — the queries were already correct — so these assert on
+ * rendered text: the subtitle, the preset names in the rail and the
+ * active heading, and the scope note above the preset.
+ *
+ * Note what is deliberately *not* asserted: that the string "admin"
+ * never appears. Naming the role that would widen the view is the
+ * honest part; it is claiming the view is already wide that is not.
+ */
+describe("analytics scope copy without the admin role", () => {
+  const SCOPE_NOTE = "Showing your sessions. Org comparison requires an admin role.";
+
+  it("makes no team claim anywhere on the page", async () => {
+    const text = await mount();
+    expect(text).toContain("Charts over your coding sessions.");
+    // No "team" in any register — not the subtitle, not the preset
+    // rail, not the active preset's heading.
+    expect(text).not.toMatch(/team/i);
+    expect(text).not.toContain("Team productivity");
+    // …and the landing preset is named for what it actually shows.
+    expect(text).toContain("My activity");
+  });
+
+  it("renders the scope note exactly once, above the preset", async () => {
+    await mount();
+    const notes = Array.from(container.querySelectorAll("p")).filter(
+      (el) => el.textContent === SCOPE_NOTE,
+    );
+    expect(notes).toHaveLength(1);
+    // Above the active preset, not after it: the reader should know
+    // whose numbers these are before reading any of them.
+    const preset = container.querySelector('[data-testid="preset"]');
+    expect(
+      notes[0].compareDocumentPosition(preset!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("renders the note for every preset, not just one", async () => {
+    for (const preset of [
+      "team-productivity",
+      "tool-skill-roadmap",
+      "failure-mining",
+      "per-engineer-coaching",
+    ]) {
+      mocks.search = `preset=${preset}`;
+      const text = await mount();
+      expect(text).toContain(SCOPE_NOTE);
+    }
+  });
+
+  it("tells the Composer the user filter is not available", async () => {
+    // The chip itself is asserted in `_components/composer.test.tsx`;
+    // this pins that the page hands down the role that locks it, so
+    // the two cannot disagree about who may filter.
+    await mount();
+    expect(mocks.composerCanReadOrg).toBe(false);
+  });
+
+  it("has no RECENT rail section", async () => {
+    // With four presets a most-recently-used list is a second copy of
+    // the rail a few pixels below the rail.
+    await mount();
+    const headings = Array.from(container.querySelectorAll("h3")).map(
+      (el) => el.textContent,
+    );
+    expect(headings).toContain("Presets");
+    expect(headings).not.toContain("Recent");
+  });
+});
+
+describe("analytics scope copy with the admin role", () => {
+  beforeEach(() => {
+    mocks.canReadOrg = true;
+  });
+
+  it("restores the team wording and the live user filter", async () => {
+    const text = await mount();
+    expect(text).toContain("Charts over the team's coding sessions.");
+    expect(text).toContain("Team productivity");
+    expect(text).not.toContain("My activity");
+    // An admin's view really is org-wide, so the self-scope note
+    // would be a false statement rather than a redundant one.
+    expect(text).not.toContain(
+      "Showing your sessions. Org comparison requires an admin role.",
+    );
+    expect(mocks.composerCanReadOrg).toBe(true);
   });
 });

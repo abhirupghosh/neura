@@ -148,6 +148,24 @@ export const PRESET_LABELS: Record<PresetKey, string> = {
   "per-engineer-coaching": "Per-engineer coaching",
 };
 
+/**
+ * The label to actually render, given what the caller may read.
+ *
+ * `Team productivity` is the only preset name that makes a claim about
+ * the data's scope, and for a non-admin that claim is false: the
+ * queries behind it are `scope=self`, so the chart is one engineer's
+ * activity under a team heading. Every other preset name describes the
+ * *metric* (failures, tool mix), which is true at either scope.
+ *
+ * Kept next to `PRESET_LABELS` rather than folded into it because the
+ * raw map is still the canonical key → name table (saved views, tests,
+ * anything that needs a name without a role in hand).
+ */
+export function presetLabel(key: PresetKey, canReadOrg: boolean): string {
+  if (key === "team-productivity" && !canReadOrg) return "My activity";
+  return PRESET_LABELS[key];
+}
+
 // ---------------------------------------------------------------------------
 // The 4 locked v1 presets
 // ---------------------------------------------------------------------------

@@ -30,6 +30,7 @@ import { GHOST_COLOR } from "../charts/chart-shared";
 // inspect what would have gone over the wire.
 const mocks = vi.hoisted(() => ({
   canReadOrg: false,
+  ownUserId: undefined as string | undefined,
   batchData: undefined as BatchAggResponse | undefined,
   captured: [] as BatchAggQuery[],
 }));
@@ -40,6 +41,7 @@ vi.mock("@/lib/api/telemetry-agg", async (importOriginal) => {
   return {
     ...actual,
     useCanReadOrg: () => mocks.canReadOrg,
+    useOwnUserId: () => mocks.ownUserId,
     useTelemetryAggBatch: (queries: BatchAggQuery[]) => {
       mocks.captured = queries;
       return {
@@ -115,6 +117,7 @@ let root: Root;
 
 beforeEach(() => {
   mocks.canReadOrg = false;
+  mocks.ownUserId = undefined;
   mocks.batchData = undefined;
   mocks.captured = [];
   container = document.createElement("div");
@@ -174,10 +177,13 @@ describe("PerEngineerCoachingPreset without org read access", () => {
     expect(text).not.toContain("Suggestions");
   });
 
-  it("states plainly that it is showing only the caller's sessions", async () => {
+  it("leaves the 'showing your sessions' statement to the page", async () => {
+    // The statement is still pinned — see `analytics/page.test.tsx`,
+    // which asserts it renders exactly once above whichever preset is
+    // active, so all four inherit it. This preset used to print its
+    // own copy: two of them on screen here, none on the other three.
     const text = await mount();
-    expect(text).toContain("Showing your sessions.");
-    expect(text).toContain("requires an admin role");
+    expect(text).not.toContain("Showing your sessions.");
   });
 
   it("builds a two-slot batch that omits scope for the org-shaped slot", async () => {
@@ -354,6 +360,65 @@ describe("PerEngineerCoachingPreset with the role but no peers", () => {
     // the request is right, the population just isn't there.
     await mount();
     expect(mocks.captured[0].params.scope).toBe("org");
+  });
+});
+
+describe("PerEngineerCoachingPreset user labelling", () => {
+  // THE REGRESSION THIS BLOCK EXISTS TO CATCH. The heading and every
+  // series label printed `userId.slice(0, 8)` + an ellipsis: a bare id
+  // hash, in a screen whose whole job is to tell one engineer apart
+  // from another. Telemetry has no display names, so the fix is a
+  // *labelled* short id — and the caller's own rows say "You".
+  beforeEach(() => {
+    mocks.canReadOrg = true;
+    mocks.batchData = {
+      responses: [
+        sessionsSlot([
+          { bucket: B1, user: FOCUS_USER, sessions: 10 },
+          { bucket: B1, user: OTHER_USER, sessions: 4 },
+          { bucket: B2, user: FOCUS_USER, sessions: 6 },
+          { bucket: B2, user: OTHER_USER, sessions: 2 },
+        ]),
+        toolsSlot({ Bash: 8, Edit: 2 }),
+        toolsSlot({ Bash: 5, Edit: 5 }),
+      ],
+    };
+  });
+
+  it("heads the chart with 'You' when the focused user is the caller", async () => {
+    mocks.ownUserId = FOCUS_USER;
+    const text = await mount();
+    expect(text).toContain("You, sessions per day");
+    expect(text).not.toContain(FOCUS_USER);
+  });
+
+  it("labels a focused teammate rather than printing their id", async () => {
+    mocks.ownUserId = OTHER_USER;
+    const text = await mount();
+    expect(text).toContain(`Teammate ${FOCUS_USER.slice(0, 8)}…`);
+    expect(text).not.toContain(FOCUS_USER);
+  });
+
+  it("labels every unfocused series too", async () => {
+    // The multi-user view is where a bare hash was least readable:
+    // three legend entries, all of them opaque.
+    mocks.ownUserId = OTHER_USER;
+    await act(async () => {
+      root.render(
+        <PerEngineerCoachingPreset state={{ ...state, filters: {} }} />,
+      );
+    });
+    const text = container.textContent ?? "";
+    expect(text).toContain("You");
+    expect(text).toContain(`Teammate ${FOCUS_USER.slice(0, 8)}…`);
+    expect(text).not.toContain(FOCUS_USER);
+    expect(text).not.toContain(OTHER_USER);
+  });
+
+  it("falls back to 'Teammate' while the own-id probe is unresolved", async () => {
+    mocks.ownUserId = undefined;
+    const text = await mount();
+    expect(text).toContain(`Teammate ${FOCUS_USER.slice(0, 8)}…`);
   });
 });
 

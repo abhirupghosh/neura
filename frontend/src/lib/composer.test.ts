@@ -17,6 +17,7 @@ import {
   VALID_DIMENSIONS,
   deserializeFromUrl,
   dimensionToGroupBy,
+  presetLabel,
   presetTemplates,
   resolveWindow,
   serializeToUrl,
@@ -39,6 +40,25 @@ describe("preset templates", () => {
   it("has a label for every preset", () => {
     for (const key of Object.keys(presetTemplates) as PresetKey[]) {
       expect(PRESET_LABELS[key]).toBeTruthy();
+    }
+  });
+
+  it("renames only the one preset whose name claims a scope", () => {
+    // "Team productivity" over `scope=self` rows is one engineer's
+    // activity under a team heading. Every other name describes the
+    // metric, which is true at either scope.
+    expect(presetLabel("team-productivity", false)).toBe("My activity");
+    expect(presetLabel("team-productivity", true)).toBe("Team productivity");
+    for (const key of Object.keys(presetTemplates) as PresetKey[]) {
+      if (key === "team-productivity") continue;
+      expect(presetLabel(key, false)).toBe(PRESET_LABELS[key]);
+      expect(presetLabel(key, true)).toBe(PRESET_LABELS[key]);
+    }
+  });
+
+  it("never returns a name claiming team scope to a non-admin", () => {
+    for (const key of Object.keys(presetTemplates) as PresetKey[]) {
+      expect(presetLabel(key, false)).not.toMatch(/team/i);
     }
   });
 

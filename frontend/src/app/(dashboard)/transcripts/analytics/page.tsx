@@ -22,8 +22,10 @@
  *   the Composer / Preset Rail call `router.replace()` so the back
  *   button restores the previous tuple.
  * - Default preset (no params): Team productivity, 7d window.
- * - Saved + recent presets are stashed in `localStorage`; this is a
- *   v1 substitute for a server-side persistence row.
+ * - Saved presets are stashed in `localStorage`; this is a v1
+ *   substitute for a server-side persistence row. There is no
+ *   "recent" list — with four presets it was a second copy of the
+ *   rail directly beneath the rail.
  */
 
 import { Suspense, useCallback, useMemo, useState } from "react";
@@ -35,8 +37,8 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   DEFAULT_PRESET,
   PRESETS_WITH_FIXED_DIMENSION,
-  PRESET_LABELS,
   deserializeFromUrl,
+  presetLabel,
   presetTemplates,
   serializeToUrl,
   type ComposerState,
@@ -49,10 +51,10 @@ import { cn } from "@/lib/utils";
 import { ActiveFilters } from "../_components/active-filters";
 import { Composer } from "../_components/composer";
 import { PRESET_COMPONENTS } from "../_components/presets";
+import { ScopeNote } from "../_components/presets/preset-shared";
 import { TranscriptsTabs } from "../_components/transcripts-tabs";
 
 const SAVED_PRESETS_KEY = "neura:transcripts:saved-presets";
-const RECENT_PRESETS_KEY = "neura:transcripts:recent-presets";
 
 interface SavedPreset {
   id: string;
@@ -171,38 +173,16 @@ function AnalyticsPageInner() {
       return [];
     }
   });
-  const [recent, setRecent] = useState<PresetKey[]>(() => {
-    if (typeof window === "undefined") return [];
-    try {
-      const raw = window.localStorage.getItem(RECENT_PRESETS_KEY);
-      return raw ? (JSON.parse(raw) as PresetKey[]) : [];
-    } catch {
-      return [];
-    }
-  });
-
-  const pushRecent = useCallback(
-    (key: PresetKey) => {
-      setRecent((prev) => {
-        const next = [key, ...prev.filter((k) => k !== key)].slice(0, 5);
-        try {
-          window.localStorage.setItem(RECENT_PRESETS_KEY, JSON.stringify(next));
-        } catch {
-          /* private mode / quota, silently degrade */
-        }
-        return next;
-      });
-    },
-    [],
-  );
-
+  // There is no "Recent" rail. With exactly four presets, a
+  // most-recently-used list is a second copy of the same four names a
+  // few pixels below the first — it cannot shorten the path to
+  // anything, and it pushed "Saved" (the only section that holds
+  // something the user made) further down the rail.
   const onPresetSelect = useCallback(
     (key: PresetKey) => {
-      const template = presetTemplates[key];
-      writeState(template, key);
-      pushRecent(key);
+      writeState(presetTemplates[key], key);
     },
-    [writeState, pushRecent],
+    [writeState],
   );
 
   const onSavePreset = useCallback(() => {
@@ -268,8 +248,15 @@ function AnalyticsPageInner() {
       <header className="flex items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold">Transcripts</h1>
+          {/* The subtitle is the first scope claim on the page, and
+              for a non-admin every chart below it is self-scoped. It
+              says whose sessions these are, and names the role that
+              widens them, instead of promising a team view the
+              queries never ask for. */}
           <p className="text-sm text-muted-foreground [text-wrap:pretty]">
-            Composer-driven views over the team&apos;s coding telemetry.
+            {canReadOrg
+              ? "Charts over the team's coding sessions."
+              : "Charts over your coding sessions. Org-wide comparisons are available to admins."}
           </p>
         </div>
       </header>
@@ -280,7 +267,7 @@ function AnalyticsPageInner() {
         <aside className="flex flex-col gap-4">
           <PresetRail
             activeKey={activePresetKey}
-            recent={recent}
+            canReadOrg={canReadOrg}
             saved={saved}
             onSelect={onPresetSelect}
             onLoadSaved={onLoadSaved}
@@ -295,11 +282,12 @@ function AnalyticsPageInner() {
             onSavePreset={onSavePreset}
             repoOptions={repoOptions}
             dimensionLocked={PRESETS_WITH_FIXED_DIMENSION.has(activePresetKey)}
+            canReadOrg={canReadOrg}
           />
           <ScrollArea className="flex-1 rounded-2xl border bg-card/30 p-4 shadow-[0_1px_2px_-1px_oklch(0_0_0/0.06)]">
             <div className="mb-3 flex items-baseline justify-between gap-3">
               <h2 className="text-sm font-semibold [text-wrap:balance]">
-                {PRESET_LABELS[activePresetKey]}
+                {presetLabel(activePresetKey, canReadOrg)}
               </h2>
               <ActiveFilters
                 filters={state.filters}
@@ -322,6 +310,8 @@ function AnalyticsPageInner() {
                 filter was not applied.
               </p>
             ) : null}
+            {/* Once, here, for all four presets — see `ScopeNote`. */}
+            <ScopeNote canReadOrg={canReadOrg} />
             <ActivePreset state={state} onDrilldown={onDrilldown} />
           </ScrollArea>
         </section>
@@ -336,7 +326,8 @@ function AnalyticsPageInner() {
 
 interface PresetRailProps {
   activeKey: PresetKey;
-  recent: PresetKey[];
+  /** Drives the preset names — see `presetLabel`. */
+  canReadOrg: boolean;
   saved: SavedPreset[];
   onSelect: (key: PresetKey) => void;
   onLoadSaved: (s: SavedPreset) => void;
@@ -345,7 +336,7 @@ interface PresetRailProps {
 
 function PresetRail({
   activeKey,
-  recent,
+  canReadOrg,
   saved,
   onSelect,
   onLoadSaved,
@@ -365,7 +356,7 @@ function PresetRail({
                 active={key === activeKey}
                 onClick={() => onSelect(key)}
               >
-                {PRESET_LABELS[key]}
+                {presetLabel(key, canReadOrg)}
               </RailButton>
             </li>
           ))}
@@ -396,20 +387,6 @@ function PresetRail({
                 >
                   ×
                 </button>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      ) : null}
-
-      {recent.length > 0 ? (
-        <Section title="Recent">
-          <ul className="space-y-0.5">
-            {recent.slice(0, 5).map((key) => (
-              <li key={key}>
-                <RailButton onClick={() => onSelect(key)} compact>
-                  {PRESET_LABELS[key]}
-                </RailButton>
               </li>
             ))}
           </ul>

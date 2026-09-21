@@ -23,6 +23,7 @@ import {
   scopeParam,
   selectFromBatch,
   useCanReadOrg,
+  useOwnUserId,
   useTelemetryAggBatch,
   type AggResponse,
   type BatchAggQuery,
@@ -39,10 +40,16 @@ import { ChartEmptyState } from "../charts/chart-empty-state";
 import {
   formatMetricLabel,
   pivotAggToChart,
+  userLabel,
 } from "../charts/chart-shared";
 import { LineChart } from "../charts/line";
 import { TruncationNotice } from "../charts/truncation-notice";
-import { bucketParam, windowToParams, type PresetProps } from "./preset-shared";
+import {
+  bucketParam,
+  ScopeChip,
+  windowToParams,
+  type PresetProps,
+} from "./preset-shared";
 
 export function TeamProductivityPreset({ state }: PresetProps) {
   const window = windowToParams(state.window);
@@ -52,6 +59,9 @@ export function TeamProductivityPreset({ state }: PresetProps) {
   // below says "you" and the sub-queries ask for `self` rather than
   // an org read the server would 403.
   const canReadOrg = useCanReadOrg();
+  // Lets the legend and the parallelism list say "You" for the
+  // caller's own rows instead of printing a bare id hash at them.
+  const ownUserId = useOwnUserId();
   // A named user filter is always forwarded verbatim. `scope=user` is
   // free when the id is the caller's own and a 403 otherwise — which
   // the per-slot error UI renders legibly. Dropping the filter here
@@ -134,11 +144,15 @@ export function TeamProductivityPreset({ state }: PresetProps) {
         sessionsData ?? undefined,
         ["sessions"],
         (d) =>
-          state.dimension === "user"
-            ? `${(d.user_id as string)?.slice(0, 8) ?? "user"}…`
-            : "Sessions",
+          state.dimension !== "user"
+            ? "Sessions"
+            : d.user_id
+              ? userLabel(d.user_id as string, ownUserId)
+              : // A sessions row with no user_id names nobody; it must
+                // not read as a teammate whose id happens to be blank.
+                "Unknown user",
       ),
-    [sessionsData, state.dimension],
+    [sessionsData, state.dimension, ownUserId],
   );
 
   const tokensChart = useMemo(() => {
@@ -211,7 +225,7 @@ export function TeamProductivityPreset({ state }: PresetProps) {
         <header className="mb-2 flex items-baseline justify-between gap-2">
           <h3 className="text-sm font-medium [text-wrap:balance]">
             Active sessions per {state.bucket}
-            {isTeamWide ? "" : " (you)"}
+            {isTeamWide ? null : <ScopeChip />}
           </h3>
           <span
             className="text-xs text-muted-foreground"
@@ -234,8 +248,13 @@ export function TeamProductivityPreset({ state }: PresetProps) {
             className="mt-1 text-xs text-muted-foreground [text-wrap:pretty]"
             style={{ fontVariantNumeric: "tabular-nums" }}
           >
-            Top {topParallelDays.length} parallel days · how many tools
-            ran in flight at once
+            {/* "Top 0 parallel days" is not a description of an empty
+                result, it is a broken sentence. At zero the count
+                drops and the `ChartEmptyState` below carries the
+                zero-state copy on its own. */}
+            {topParallelDays.length > 0
+              ? `Top ${topParallelDays.length} parallel days · how many tools ran in flight at once`
+              : "How many tools ran in flight at once"}
           </p>
           {/* `telemetry_fact_parallelism` is keyed on (user_id, day)
               and carries no repo dimension, so the repo filter cannot
@@ -271,7 +290,7 @@ export function TeamProductivityPreset({ state }: PresetProps) {
                   className="truncate font-medium text-foreground/90"
                   style={{ fontVariantNumeric: "tabular-nums" }}
                 >
-                  {row.user_id.slice(0, 8)}…
+                  {userLabel(row.user_id, ownUserId)}
                 </span>
                 <span
                   className="text-muted-foreground"

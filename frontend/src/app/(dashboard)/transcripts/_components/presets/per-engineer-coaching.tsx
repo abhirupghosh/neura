@@ -33,6 +33,7 @@ import {
   scopeParam,
   selectFromBatch,
   useCanReadOrg,
+  useOwnUserId,
   useTelemetryAggBatch,
   type AggResponse,
   type BatchAggQuery,
@@ -48,6 +49,7 @@ import { ChartEmptyState } from "../charts/chart-empty-state";
 import {
   GHOST_COLOR,
   formatMetricLabel,
+  userLabel,
   type ChartDatum,
   type ChartSeries,
 } from "../charts/chart-shared";
@@ -127,6 +129,9 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
   const window = windowToParams(state.window);
   const focusUser = state.filters.user;
   const canReadOrg = useCanReadOrg();
+  // Every series label and the section heading name a person; this is
+  // what lets them say "You" for the caller rather than a raw id.
+  const ownUserId = useOwnUserId();
 
   // NEURA-655: sequential SWR hooks → one batched POST.
   //
@@ -230,7 +235,10 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
       if (!s) {
         s = {
           key: userId,
-          label: `${userId.slice(0, 8)}…`,
+          // `anon` is this function's local sentinel for a row with no
+          // user_id. It names nobody, so it must not be dressed up as
+          // a teammate's short id.
+          label: userId === "anon" ? "Unknown user" : userLabel(userId, ownUserId),
           values: new Array(xLabels.length).fill(0),
         };
         perUserSeries.set(userId, s);
@@ -244,7 +252,7 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
     let series: ChartSeries[];
     if (focusUser) {
       const live = perUserSeries.get(focusUser);
-      series = live ? [{ ...live, label: `${focusUser.slice(0, 8)}…` }] : [];
+      series = live ? [{ ...live, label: userLabel(focusUser, ownUserId) }] : [];
     } else {
       // Show the top-3 most active users so the chart isn't cluttered.
       series = [...perUserSeries.values()]
@@ -275,7 +283,7 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
     if (ghost) series.unshift(ghost);
 
     return { xLabels, series, hasGhost: ghost !== null };
-  }, [sessionsData, focusUser, canReadOrg]);
+  }, [sessionsData, focusUser, canReadOrg, ownUserId]);
 
   const toolMix = useMemo(() => {
     const myRows = toolsData?.rows as ToolsRow[] | undefined;
@@ -336,13 +344,11 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
 
   return (
     <div className="space-y-8">
-      {canReadOrg ? null : (
-        // Stated plainly rather than implied: without the admin role
-        // every number below is the caller's own.
-        <p className="text-xs text-muted-foreground [text-wrap:pretty]">
-          Showing your sessions. Org comparison requires an admin role.
-        </p>
-      )}
+      {/* The "Showing your sessions…" note that used to live here is
+          now rendered once by the analytics page, above whichever
+          preset is active — see `ScopeNote` in `preset-shared`. Kept
+          here it printed twice for this preset and zero times for the
+          other three. */}
       {/* Every slot, not just the headline one. The tool-mix
           percentages divide one slot by another, so a cap on *either*
           side makes "you X% / org Y%" a comparison between two
@@ -361,7 +367,7 @@ export function PerEngineerCoachingPreset({ state, onDrilldown }: PresetProps) {
             {/* "Top users" over a self-scoped response is a population
                 of one wearing a plural. */}
             {focusUser
-              ? `${focusUser.slice(0, 8)}…`
+              ? userLabel(focusUser, ownUserId)
               : canReadOrg
                 ? "Top users"
                 : "You"}

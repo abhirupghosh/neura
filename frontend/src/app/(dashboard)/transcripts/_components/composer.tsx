@@ -141,6 +141,13 @@ export interface ComposerProps {
    * already gets, and for the same reason.
    */
   dimensionLocked?: boolean;
+  /**
+   * Whether the caller may read other users' rows (admin role,
+   * resolved server-side by the page). Without it the user filter is
+   * not a control the caller can use, so it renders locked rather than
+   * advertising "anyone" — see `UserPill`.
+   */
+  canReadOrg?: boolean;
   className?: string;
 }
 
@@ -150,6 +157,7 @@ export function Composer({
   onSavePreset,
   repoOptions = EMPTY_REPO_OPTIONS,
   dimensionLocked = false,
+  canReadOrg = false,
   className,
 }: ComposerProps) {
   const [copied, setCopied] = useState(false);
@@ -190,7 +198,9 @@ export function Composer({
         {/* Read-only: the preset chooses the aggregate, so this is a
             statement of what you're looking at, not a control. */}
         <Badge variant="outline" className="h-9 px-3 text-xs font-normal">
-          <span className="text-muted-foreground">Primitive:&nbsp;</span>
+          {/* "Primitive" is our word for it, not the reader's — they
+              are looking at a measure. The URL key stays `primitive`. */}
+          <span className="text-muted-foreground">Measure:&nbsp;</span>
           <span className="font-medium text-foreground">
             {PRIMITIVE_LABELS[state.primitive]}
           </span>
@@ -256,6 +266,7 @@ export function Composer({
 
         <UserPill
           userId={state.filters.user}
+          canReadOrg={canReadOrg}
           onClear={() =>
             onChange({
               ...state,
@@ -343,15 +354,29 @@ export function Composer({
 
 function UserPill({
   userId,
+  canReadOrg,
   onClear,
 }: {
   userId: string | undefined;
+  canReadOrg: boolean;
   onClear: () => void;
 }) {
   if (!userId) {
-    return (
+    // "anyone" is only true for an admin. For everybody else the
+    // unfiltered view *is* the self-scoped view, so the chip states
+    // that and explains why it can't be changed, rather than naming a
+    // breadth the queries behind it never had.
+    return canReadOrg ? (
       <Badge variant="outline" className="text-xs font-normal text-muted-foreground">
         User: anyone
+      </Badge>
+    ) : (
+      <Badge
+        variant="outline"
+        className="text-xs font-normal text-muted-foreground"
+        title="Admins can filter by teammate."
+      >
+        User: you
       </Badge>
     );
   }

@@ -40,7 +40,12 @@ import {
 } from "../charts/chart-shared";
 import { StackedBarChart } from "../charts/stacked-bar";
 import { TruncationNotice } from "../charts/truncation-notice";
-import { bucketParam, windowToParams, type PresetProps } from "./preset-shared";
+import {
+  bucketParam,
+  ScopeChip,
+  windowToParams,
+  type PresetProps,
+} from "./preset-shared";
 
 const STAR_THRESHOLD_PCT = 30;
 
@@ -211,7 +216,7 @@ export function ToolSkillRoadmapPreset({ state, onDrilldown }: PresetProps) {
         <header className="mb-2 flex items-baseline justify-between gap-2">
           <h3 className="text-sm font-medium [text-wrap:balance]">
             Tool calls per {state.bucket}, by canonical tool
-            {canReadOrg || filterUser ? "" : " (you)"}
+            {canReadOrg || filterUser ? null : <ScopeChip />}
           </h3>
           <span
             className="text-xs text-muted-foreground"
