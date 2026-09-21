@@ -23,6 +23,7 @@ import {
   type TelemetryEvent,
 } from "@/lib/api/telemetry";
 
+import { ConversationList } from "./conversation-list";
 import { ConversationView } from "./conversation-view";
 import * as model from "./model";
 
@@ -79,6 +80,9 @@ const useTelemetrySessionEventSearchMock = vi.mocked(useTelemetrySessionEventSea
 
 /** Debounce the view applies before hitting the server-side session search. */
 const SEARCH_DEBOUNCE_MS = 250;
+
+/** How long a scroll-driven page may stay unanswered before the button returns. */
+const PAGE_STALL_MS = 2000;
 
 // ---------------------------------------------------------------------------
 // Fixtures
@@ -227,6 +231,12 @@ describe("ConversationView", () => {
   const testIds = (id: string) =>
     Array.from(container.querySelectorAll(`[data-testid='${id}']`));
 
+  /** Any button a reader would read as "Load more", however it got there. */
+  const loadMoreButtons = () =>
+    Array.from(container.querySelectorAll("button")).filter(
+      (node) => node.textContent?.trim() === "Load more",
+    );
+
   function click(element: Element | null | undefined) {
     return act(async () => {
       element?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -323,6 +333,191 @@ describe("ConversationView", () => {
     );
   });
 
+  /*
+   * What a rewind disclosure is FOR: "what was tried before this was undone".
+   * It used to answer with `#28 assistant message` / `#30 tool result` — the
+   * event types, which is the one thing the reader already knew.
+   */
+  it("expands a rewound run into the work that was tried, not a list of event types", async () => {
+    const abandoned = (seq: number, type: string, payload: Record<string, unknown>) =>
+      event(seq, type, payload, {
+        branch: "abandoned",
+        fork_id: "fork-1",
+      } as Partial<TelemetryEvent>);
+
+    mockEvents({
+      events: [
+        prompt(1, "bound the retry"),
+        abandoned(2, "assistant_message", {
+          blocks: [{ type: "text", text: "Editing the handler." }],
+        }),
+        abandoned(3, "assistant_message", {
+          blocks: [
+            { type: "tool_use", id: "t1", name: "Edit", input_summary: "file_path=webhooks.py" },
+          ],
+        }),
+        abandoned(4, "user_message", {
+          blocks: [{ type: "tool_result", tool_use_id: "t1", text: "applied" }],
+        }),
+        event(5, "assistant_message", { blocks: [{ type: "text", text: "the kept answer" }] }),
+      ],
+    });
+    await render();
+
+    const group = container.querySelector("[data-testid='conversation-rewind-group']");
+    expect(group).toBeTruthy();
+    // The label is the contract the Events view and the e2e spec share.
+    expect(group?.textContent).toContain("undone by a rewind");
+    await click(group?.querySelector("button"));
+
+    const expanded = container.querySelector("[data-testid='conversation-rewind-group']");
+    expect(
+      expanded?.querySelectorAll("[data-testid='conversation-tool-card']").length,
+    ).toBeGreaterThan(0);
+    expect(
+      expanded?.querySelectorAll("[data-testid='conversation-text-block']").length,
+    ).toBeGreaterThan(0);
+    const text = expanded?.textContent ?? "";
+    expect(text).toContain("Editing the handler.");
+    expect(text).not.toMatch(/assistant[_ ]message/i);
+    expect(text).not.toMatch(/tool[_ ]result/i);
+    // Dimmed, so nobody reads undone work as work that happened.
+    const body = expanded?.querySelector("[data-testid='conversation-rewind-body']");
+    expect(body?.className).toContain("opacity-60");
+  });
+
+  /*
+   * The disclosure renders blocks the FULL builder produced, so an abandoned
+   * run carries plumbing markers like any other stretch of conversation — and
+   * every real rewound branch is mostly `token_usage`/`session_meta`.
+   * Rendered raw, the toggle the reader set silently did not apply inside the
+   * disclosure, and the markers came back un-merged as a run of bare `System`
+   * lines: the plumbing contract broken and the merged-marker fix undone, in
+   * one place.
+   */
+  it("applies the plumbing toggle and the marker merge inside a rewind too", async () => {
+    const abandoned = (seq: number, type: string, payload: Record<string, unknown>) =>
+      event(seq, type, payload, {
+        branch: "abandoned",
+        fork_id: "fork-1",
+      } as Partial<TelemetryEvent>);
+
+    mockEvents({
+      events: [
+        prompt(1, "bound the retry"),
+        abandoned(2, "assistant_message", {
+          blocks: [{ type: "text", text: "Editing the handler." }],
+        }),
+        // `message`, not `text`: under `_summary` a bare `text` payload is a
+        // TEXT block, and these have to arrive as the system markers a real
+        // rewound branch is full of.
+        abandoned(3, "token_usage", { message: "in 120 out 40" }),
+        abandoned(4, "session_meta", { message: "model switched" }),
+        abandoned(5, "token_usage", { message: "in 200 out 90" }),
+        event(6, "assistant_message", { blocks: [{ type: "text", text: "the kept answer" }] }),
+      ],
+    });
+    await render();
+
+    const openGroup = async () => {
+      const group = container.querySelector("[data-testid='conversation-rewind-group']");
+      await click(group?.querySelector("button"));
+      return container.querySelector("[data-testid='conversation-rewind-body']");
+    };
+
+    const hidden = await openGroup();
+    expect(hidden?.textContent).toContain("Editing the handler.");
+    expect(hidden?.querySelectorAll("[data-testid='conversation-marker']")).toHaveLength(0);
+
+    await click(container.querySelector("[data-testid='transcripts-show-plumbing']"));
+
+    const shown = container.querySelector("[data-testid='conversation-rewind-body']");
+    const markers = shown?.querySelectorAll("[data-testid='conversation-marker']") ?? [];
+    // Three consecutive system markers, merged into one counted row — not
+    // three rows each reading `System`.
+    expect(markers).toHaveLength(1);
+    expect(markers[0]?.textContent).toContain("(3)");
+  });
+
+  /*
+   * Marker rows live in a virtualized list, so a row the reader scrolls past
+   * is UNMOUNTED. State kept inside `InlineMarker` was state they lost by
+   * opening a payload, scrolling down to compare it with something later, and
+   * scrolling back — which is exactly why `expandedRewinds` was lifted.
+   */
+  it("keeps a marker disclosure open across a remount of its row", async () => {
+    mockEvents({
+      events: [
+        prompt(1, "why did that stop"),
+        event(2, "system_message", { message: "hook denied the write" }),
+        event(3, "assistant_message", { blocks: [{ type: "text", text: "retrying" }] }),
+      ],
+    });
+    await render();
+    await click(container.querySelector("[data-testid='transcripts-show-plumbing']"));
+
+    const marker = () => container.querySelector("[data-testid='conversation-marker'] button");
+    const plumbing = () => container.querySelector("[data-testid='transcripts-show-plumbing']");
+    await click(marker());
+    expect(marker()?.getAttribute("aria-expanded")).toBe("true");
+
+    /*
+     * Take the row out of the list and put it back — the same React
+     * unmount/remount the virtualizer performs when the reader scrolls a row
+     * out of the window and back, without depending on the virtualizer's
+     * measurement timing. With the open flag inside `InlineMarker` the
+     * disclosure comes back closed and the payload has to be reopened.
+     */
+    await click(plumbing());
+    expect(marker()).toBeNull();
+    await click(plumbing());
+
+    expect(marker()?.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  /*
+   * The harness writes the boundary and the summary that replaced the
+   * transcript as two events. Rendered literally that was: a rule, the
+   * boundary line as assistant prose, a SECOND rule, then the summary as
+   * assistant prose — the agent apparently narrating its own context window.
+   */
+  it("draws one compaction rule and keeps the summary behind it", async () => {
+    mockEvents({
+      events: [
+        prompt(1, "long session"),
+        event(2, "system_message", {
+          type: "system",
+          subtype: "compact_boundary",
+          blocks: [{ type: "text", text: "Context compacted at 92% of the window." }],
+        }),
+        event(3, "user_message", {
+          isCompactSummary: true,
+          blocks: [{ type: "text", text: "Summary of the session so far: a bounded retry." }],
+        }),
+      ],
+    });
+    await render();
+
+    const dividers = testIds("conversation-marker").filter(
+      (node) => node.getAttribute("data-variant") === "compaction",
+    );
+    expect(dividers).toHaveLength(1);
+    // Never a count: the window was compacted once, not twice.
+    expect(dividers[0].textContent).toBe("Context compacted");
+    // The summary is not loose assistant prose on the page...
+    expect(container.textContent).not.toContain("Summary of the session so far");
+
+    const pill = dividers[0].querySelector("button");
+    expect(pill?.getAttribute("aria-expanded")).toBe("false");
+    await click(pill);
+    // ...it is behind the rule that explains it.
+    expect(
+      container
+        .querySelector("[data-testid='conversation-marker'][data-variant='compaction']")
+        ?.textContent,
+    ).toContain("Summary of the session so far");
+  });
+
   it("is a reading surface, not a picker", async () => {
     mockEvents({ events: threeTurns() });
     await render();
@@ -356,7 +551,11 @@ describe("ConversationView", () => {
     await click(toggle);
 
     expect(testIds("conversation-prompt-card")).toHaveLength(3);
-    expect(testIds("conversation-marker").length).toBe(markersBefore + 2);
+    // The two plumbing events are consecutive `system` markers, which the
+    // flattener folds into ONE row — four identical lines say nothing four
+    // times. The row says how many it stands for.
+    expect(testIds("conversation-marker").length).toBe(markersBefore + 1);
+    expect(testIds("conversation-marker").at(-1)?.textContent).toMatch(/System \(2\)/);
     expect(
       container.querySelector("[data-testid='transcripts-show-plumbing']")?.textContent,
     ).toBe("Hide plumbing");
@@ -364,36 +563,346 @@ describe("ConversationView", () => {
     expect(buildSpy.mock.calls.length).toBe(buildsBefore);
   });
 
-  it("pages forward on Load more and appends without duplicating", async () => {
+  /*
+   * Paging used to be a button. It is now a property of reading to the end —
+   * what this still pins is the part that was always the risk: that the page
+   * retained in the accumulator is not ALSO re-appended from `data`.
+   */
+  it("pages forward on reaching the end and appends without duplicating", async () => {
     const first = threeTurns();
     mockEvents({ events: first, next_after_seq: 21 });
     await render();
 
     expect(testIds("conversation-prompt-card")).toHaveLength(3);
-    const loadMore = Array.from(container.querySelectorAll("button")).find(
-      (node) => node.textContent === "Load more",
-    );
-    expect(loadMore).toBeTruthy();
-
-    // The next page is what the hook returns once the watermark moves.
-    const second = [prompt(31, "Prompt number 4"), toolCall(32, "call-3", "Read")];
-    mockEvents({ events: second, next_after_seq: null });
-    await click(loadMore);
-
+    // Six rows in a 4000px viewport: the whole list is the end of the list,
+    // so the watermark moved without anyone clicking anything.
     expect(useTelemetryEventsMock).toHaveBeenLastCalledWith(
       "session-1",
       expect.objectContaining({ afterSeq: 21 }),
     );
+
+    // The next page is what the hook returns once the watermark moves.
+    const second = [prompt(31, "Prompt number 4"), toolCall(32, "call-3", "Read")];
+    mockEvents({ events: second, next_after_seq: null });
+    await render();
+
     const prompts = testIds("conversation-prompt-card");
     expect(prompts).toHaveLength(4);
     expect(prompts[3].textContent).toContain("Prompt number 4");
     // The page that was retained is not also re-appended from `data`.
     expect(testIds("conversation-tool-card")).toHaveLength(4);
+    expect(loadMoreButtons()).toHaveLength(0);
+  });
+
+  /*
+   * The scroll-driven pager's one hard contract: ONE request per page. The
+   * effect that fires it re-runs on every render that leaves the window
+   * parked at the end, and `loadMore` being a no-op past the watermark is not
+   * protection — it is still a state write per render while the reader sits
+   * at the bottom.
+   */
+  it("asks for the next page once when the end comes into view, and not again", async () => {
+    const events: TelemetryEvent[] = [];
+    for (let i = 0; i < 125; i += 1) {
+      events.push(prompt(i * 2 + 1, `Prompt ${i}`));
+      events.push(toolCall(i * 2 + 2, `call-${i}`, "Bash"));
+    }
+    mockEvents({ events, next_after_seq: 999 });
+    // Tall enough to mount all 250 rows, so the last index is past
+    // `rows.length - 20` from the first paint.
+    await render({ viewportHeight: 40000 });
+
+    const pageRequests = () =>
+      useTelemetryEventsMock.mock.calls.filter((call) => call[1]?.afterSeq === 999);
+    expect(pageRequests().length).toBeGreaterThan(0);
+    const distinctWindows = new Set(
+      useTelemetryEventsMock.mock.calls.map((call) => call[1]?.afterSeq),
+    );
+
+    // Re-renders with the same rows must not move the watermark again...
+    await render({ viewportHeight: 40000 });
+    await render({ viewportHeight: 40000 });
     expect(
-      Array.from(container.querySelectorAll("button")).some(
-        (node) => node.textContent === "Load more",
-      ),
-    ).toBe(false);
+      new Set(useTelemetryEventsMock.mock.calls.map((call) => call[1]?.afterSeq)),
+    ).toEqual(distinctWindows);
+    // ...and must not re-push the in-flight page into the accumulator, which
+    // is what a re-firing effect actually costs: the same 125 turns, twice.
+    expect(testIds("conversation-prompt-card")).toHaveLength(125);
+  });
+
+  /*
+   * ...and the same contract at the level that actually owns it. Asserted on
+   * `ConversationList` directly because the call count is the subject here:
+   * through the view, `loadMore` is a no-op past the watermark, which hides a
+   * re-firing effect behind a correct-looking result.
+   */
+  it("fires onReachEnd exactly once per page of rows", async () => {
+    const events: TelemetryEvent[] = [];
+    for (let i = 0; i < 125; i += 1) {
+      events.push(prompt(i * 2 + 1, `Prompt ${i}`));
+      events.push(toolCall(i * 2 + 2, `call-${i}`, "Bash"));
+    }
+    const { rows } = model.flattenConversation(
+      model.buildConversation(events, { tool: "claude", groupRewinds: false }),
+      { showPlumbing: false },
+    );
+    expect(rows.length).toBe(250);
+
+    const onReachEnd = vi.fn();
+    const paint = async (visible: typeof rows) => {
+      await act(async () => {
+        root.render(
+          <ConversationList
+            rows={visible}
+            renderRow={(row) => <div>{row.kind}</div>}
+            // A FRESH identity every paint, as the view really gives it:
+            // `loadMore` closes over the SWR page object, which is new on
+            // every revalidation. An effect keyed on the callback alone
+            // re-fires for each of those.
+            onReachEnd={() => onReachEnd()}
+            viewportHeight={40000}
+            data-testid="list-under-test"
+          />,
+        );
+      });
+    };
+
+    // The whole list is mounted, so the last index is past
+    // `rows.length - END_THRESHOLD` from the first paint.
+    await paint(rows);
+    expect(onReachEnd).toHaveBeenCalledTimes(1);
+
+    // Re-renders that change nothing are not a new page.
+    await paint(rows);
+    await paint(rows);
+    expect(onReachEnd).toHaveBeenCalledTimes(1);
+
+    // A page that landed is: the count moved, so the next end earns one more.
+    await paint([...rows, ...rows.slice(0, 10)]);
+    expect(onReachEnd).toHaveBeenCalledTimes(2);
+  });
+
+  /*
+   * The once-per-page guard records a row COUNT, and a count can come back.
+   * "Back to start" restores the cached first page byte for byte, so the list
+   * returns to a length the guard has already recorded and the next auto-page
+   * is blocked for good — and with `onReachEnd` never firing, the stall timer
+   * is never armed either, so not even the manual fallback appears. The rest
+   * of the session becomes unreachable without a full reload.
+   */
+  it("re-arms paging when the row list is replaced rather than appended to", async () => {
+    const events: TelemetryEvent[] = [];
+    for (let i = 0; i < 125; i += 1) {
+      events.push(prompt(i * 2 + 1, `Prompt ${i}`));
+      events.push(toolCall(i * 2 + 2, `call-${i}`, "Bash"));
+    }
+    const { rows } = model.flattenConversation(
+      model.buildConversation(events, { tool: "claude", groupRewinds: false }),
+      { showPlumbing: false },
+    );
+
+    const onReachEnd = vi.fn();
+    const paint = async (visible: typeof rows, pagingToken: number | null) => {
+      await act(async () => {
+        root.render(
+          <ConversationList
+            rows={visible}
+            renderRow={(row) => <div>{row.kind}</div>}
+            onReachEnd={() => onReachEnd()}
+            pagingToken={pagingToken}
+            viewportHeight={40000}
+            data-testid="list-under-test"
+          />,
+        );
+      });
+    };
+
+    // Page 1, read to the bottom: one page asked for, at this row count.
+    await paint(rows, null);
+    expect(onReachEnd).toHaveBeenCalledTimes(1);
+
+    /*
+     * A search hit outside the loaded window. `jumpTo` drops the accumulator
+     * and refetches a window — the SAME `limit`, so the same number of rows
+     * arrives, which is the whole trap: the count never moved, but every row
+     * under it is a different one.
+     */
+    const window = rows.slice().reverse();
+    expect(window).toHaveLength(rows.length);
+    await paint(window, 90);
+    expect(onReachEnd).toHaveBeenCalledTimes(2);
+
+    // "Back to start" restores EXACTLY the rows page 1 already had.
+    await paint(rows, null);
+    expect(onReachEnd).toHaveBeenCalledTimes(3);
+  });
+
+  it("leaves the middle of a long list alone", async () => {
+    const events: TelemetryEvent[] = [];
+    for (let i = 0; i < 125; i += 1) {
+      events.push(prompt(i * 2 + 1, `Prompt ${i}`));
+      events.push(toolCall(i * 2 + 2, `call-${i}`, "Bash"));
+    }
+    const { rows } = model.flattenConversation(
+      model.buildConversation(events, { tool: "claude", groupRewinds: false }),
+      { showPlumbing: false },
+    );
+
+    const onReachEnd = vi.fn();
+    await act(async () => {
+      root.render(
+        <ConversationList
+          rows={rows}
+          renderRow={(row) => <div>{row.kind}</div>}
+          onReachEnd={onReachEnd}
+          viewportHeight={400}
+          data-testid="list-under-test"
+        />,
+      );
+    });
+    // Parked at the top of 250 rows: nothing about that is "the end".
+    expect(onReachEnd).not.toHaveBeenCalled();
+  });
+
+  it("offers no Load more button on the happy path", async () => {
+    mockEvents({ events: threeTurns(), next_after_seq: 21 });
+    await render();
+
+    // Asserted on the DOM, not on the source: the button is gone because
+    // nothing renders it, not because a string moved.
+    expect(loadMoreButtons()).toHaveLength(0);
+    expect(testIds("transcripts-conversation-load-more-fallback")).toHaveLength(0);
+  });
+
+  /*
+   * The fallback's whole reason to exist: a reader parked at the end of page
+   * one whose automatic request changed nothing. Without it they are stuck
+   * with no way forward and nothing to click.
+   */
+  it("brings Load more back when a page request changes nothing", async () => {
+    // The hook keeps answering with the same page, so the row count never
+    // moves and the request stays pending.
+    mockEvents({ events: threeTurns(), next_after_seq: 21 });
+    await render();
+    expect(loadMoreButtons()).toHaveLength(0);
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, PAGE_STALL_MS + 50));
+    });
+
+    const fallback = testIds("transcripts-conversation-load-more-fallback");
+    expect(fallback).toHaveLength(1);
+    expect(fallback[0].textContent).toBe("Load more");
+  });
+
+  /*
+   * A page that merely takes longer than the stall window is NOT a stall, and
+   * the fallback is a lie there. `useTelemetryEvents` has no
+   * `keepPreviousData`, so `data` is undefined for the whole duration of a
+   * fetch and the row count cannot move; `loadMore` begins `if (!data) return`
+   * for the same duration. Shown then, the button appears under the reader's
+   * cursor, does nothing at all when clicked, and vanishes when the page
+   * lands on its own — the one affordance the fallback exists to provide,
+   * dead exactly when it is offered.
+   */
+  it("holds the Load more fallback back while a page is still in flight", async () => {
+    mockEvents({ events: threeTurns(), next_after_seq: 21 }, { isLoading: true });
+    await render();
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, PAGE_STALL_MS + 50));
+    });
+
+    expect(testIds("transcripts-conversation-load-more-fallback")).toHaveLength(0);
+  });
+
+  it("stamps every row with the seq it stands for", async () => {
+    mockEvents({ events: threeTurns() });
+    await render();
+
+    const rows = Array.from(
+      container.querySelectorAll("[data-testid='transcripts-conversation-list'] [data-row-kind]"),
+    );
+    expect(rows.length).toBeGreaterThan(0);
+    const seqs = rows.map((node) => node.getAttribute("data-seq"));
+    expect(seqs.every((seq) => seq !== null && seq !== "")).toBe(true);
+    // Turn 1: the prompt at #1, then the tool call it caused at #2.
+    expect(seqs.slice(0, 2)).toEqual(["1", "2"]);
+  });
+
+  /*
+   * Linking a spawn to the child session it started, with no id to join on.
+   * The match is by time and it is deliberately narrow — a wrong link drops
+   * the reader into a different agent's transcript with no hint that it was a
+   * guess, which is strictly worse than no link at all.
+   */
+  describe("subagent → child session", () => {
+    const spawn = (seq: number, occurredAt: string) =>
+      event(
+        seq,
+        "subagent_spawn",
+        { subagent_type: "reviewer", description: "review the diff" },
+        { occurred_at: occurredAt },
+      );
+
+    function mockChild(startedAt: string) {
+      useTelemetrySessionTreeMock.mockReturnValue({
+        data: {
+          session: { id: "session-1" },
+          ancestors: [],
+          children: [
+            {
+              session: {
+                id: "child-1",
+                nick: "reviewer",
+                tool: "claude",
+                kind: "spawned_subagent",
+                started_at: startedAt,
+              },
+            },
+          ],
+        },
+        error: undefined,
+        isLoading: false,
+        isValidating: false,
+        mutate: vi.fn(),
+      } as unknown as ReturnType<typeof useTelemetrySessionTree>);
+    }
+
+    async function subagentCardLinks() {
+      const card = container.querySelector("[data-testid='conversation-subagent-card']");
+      expect(card).toBeTruthy();
+      // The footer lives inside the card's disclosure.
+      await click(card?.querySelector("button"));
+      return Array.from(
+        container
+          .querySelector("[data-testid='conversation-subagent-card']")
+          ?.querySelectorAll("a[href^='/transcripts/agents/']") ?? [],
+      );
+    }
+
+    it("links a spawn to the child that started moments after it", async () => {
+      mockEvents({
+        events: [prompt(1, "delegate the review"), spawn(2, "2026-06-02T12:00:00Z")],
+      });
+      mockChild("2026-06-02T12:00:02Z");
+      await render();
+
+      const links = await subagentCardLinks();
+      expect(links).toHaveLength(1);
+      expect(links[0].getAttribute("href")).toBe("/transcripts/agents/child-1");
+      expect(links[0].textContent).toContain("Open subagent transcript");
+    });
+
+    it("links nothing when the only child started long after the spawn", async () => {
+      mockEvents({
+        events: [prompt(1, "delegate the review"), spawn(2, "2026-06-02T12:00:00Z")],
+      });
+      mockChild("2026-06-02T12:10:00Z");
+      await render();
+
+      expect(await subagentCardLinks()).toHaveLength(0);
+    });
   });
 
   it("offers a retry that revalidates when the events request fails", async () => {

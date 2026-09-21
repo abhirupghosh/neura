@@ -72,6 +72,14 @@ export function estimateConversationRowSize(rows: ConversationRow[]) {
   };
 }
 
+/**
+ * How close to the end of the loaded rows counts as "reading the end".
+ * Twenty rows is roughly a screenful of tool cards: far enough ahead that the
+ * next page is usually in the browser before the reader would have hit the
+ * floor, near enough that idle scrolling in the middle never pages.
+ */
+export const END_THRESHOLD = 20;
+
 export interface ConversationListProps {
   rows: ConversationRow[];
   renderRow: (row: ConversationRow, index: number) => ReactNode;
@@ -79,6 +87,26 @@ export interface ConversationListProps {
   scrollToIndex?: number | null;
   scrollNonce?: number;
   onScrollToIndexHandled?: () => void;
+  /**
+   * Fired once the window reaches within `endThreshold` rows of the end.
+   * Replaces a "Load more" button: paging is a property of reading to the
+   * bottom, not a thing the reader should have to ask for.
+   */
+  onReachEnd?: () => void;
+  endThreshold?: number;
+  /**
+   * Changes whenever the row list is REPLACED rather than appended to.
+   *
+   * The paging guard below records the row count a page was asked at, and a
+   * replacement can put the list back on a count it has already recorded —
+   * "Back to start" restores the cached first page byte for byte, so
+   * `rows.length` returns to exactly the value that was last requested. No
+   * key derived from the rows themselves can tell those two states apart
+   * (they ARE the same rows), which is why the signal has to come from the
+   * loader: the caller passes whatever identifies the current window, and a
+   * change to it retires the guard.
+   */
+  pagingToken?: string | number | null;
   /** Pin the viewport height instead of measuring it (tests, SSR). */
   viewportHeight?: number;
   className?: string;
@@ -92,6 +120,9 @@ export function ConversationList({
   scrollToIndex,
   scrollNonce,
   onScrollToIndexHandled,
+  onReachEnd,
+  endThreshold = END_THRESHOLD,
+  pagingToken = null,
   viewportHeight,
   className,
   onKeyDown,
@@ -190,6 +221,42 @@ export function ConversationList({
 
   const virtualItems = virtualizer.getVirtualItems();
 
+  /*
+   * Scroll-driven paging. The window's last mounted index is the only honest
+   * "how far has the reader got" signal a virtualized list has — the scroll
+   * offset is in pixels over rows whose heights are still being measured.
+   *
+   * Guarded on the ROW COUNT, not on a boolean: the caller's `loadMore` is
+   * already a no-op once the watermark is exhausted, but this effect re-runs
+   * on every re-render that keeps the last index parked at the end, and an
+   * unguarded call would thrash React state (and, on a live session, re-enter
+   * the page accumulator) for as long as the reader sits at the bottom. One
+   * request per page: the count only moves when a page actually lands.
+   */
+  const lastRequestedLength = useRef(0);
+  /*
+   * ...which makes the guard WRONG on its own once the list can be replaced.
+   * `reset()` ("Back to start") and `jumpTo()` both drop the page accumulator,
+   * so the count walks back onto a value already recorded and the guard blocks
+   * the next auto-page for good — with `onReachEnd` never firing, no stall
+   * timer is armed either, so not even the manual fallback appears. Declared
+   * BEFORE the paging effect so it has already run when that one re-checks in
+   * the same commit.
+   */
+  useEffect(() => {
+    lastRequestedLength.current = 0;
+  }, [pagingToken]);
+
+  const lastVisibleIndex = virtualItems.at(-1)?.index ?? -1;
+  useEffect(() => {
+    if (!onReachEnd) return;
+    if (rows.length === 0) return;
+    if (lastVisibleIndex < rows.length - endThreshold) return;
+    if (lastRequestedLength.current === rows.length) return;
+    lastRequestedLength.current = rows.length;
+    onReachEnd();
+  }, [onReachEnd, rows.length, lastVisibleIndex, endThreshold]);
+
   return (
     <div
       ref={scrollRef}
@@ -222,6 +289,10 @@ export function ConversationList({
               key={virtualItem.key}
               data-index={virtualItem.index}
               data-row-kind={row.kind === "prompt" ? "prompt" : row.block.kind}
+              // The event this row stands for, so anything holding a `seq` —
+              // a deep link, an e2e assertion, a search hit — can address the
+              // reading surface directly instead of counting positions.
+              data-seq={row.kind === "prompt" ? row.turn.prompt?.seq : row.block.seq}
               ref={virtualizer.measureElement}
               className="pb-2"
               style={{

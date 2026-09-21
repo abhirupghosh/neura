@@ -26,6 +26,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type Ref,
 } from "react";
 
@@ -37,6 +38,7 @@ import {
   type TelemetrySession,
 } from "@/lib/api/telemetry";
 
+import { sessionHref } from "../../_components/session-chrome";
 import { SessionSearchPanel } from "../../_components/session-search-panel";
 
 import { TextBlockView, ThinkingBlockView } from "./block-views";
@@ -44,10 +46,13 @@ import { ConversationList } from "./conversation-list";
 import { InlineMarker, RewindGroup } from "./markers";
 import {
   buildConversation,
+  collapseMarkerRuns,
   flattenConversation,
   type ConversationBlock,
+  type ConversationModel,
   type ConversationRewindBlock,
   type ConversationRow,
+  type ConversationSubagentBlock,
 } from "./model";
 import { PromptCard } from "./prompt-card";
 import { SessionHeader } from "./session-header";
@@ -62,6 +67,85 @@ export interface ConversationViewHandle {
 
 /** How long the landed-on row stays tinted. Long enough to find, short enough to forget. */
 const HIGHLIGHT_MS = 2000;
+
+/**
+ * How long a scroll-driven page request may go unanswered before the manual
+ * "Load more" comes back. Paging normally lands in well under a second; two
+ * seconds of nothing means the automatic path did not work in this browser,
+ * and a reader parked at the bottom of a session needs a way forward that
+ * does not depend on it.
+ */
+const PAGE_STALL_MS = 2000;
+
+/**
+ * How long after a spawn a child session may start and still be taken as
+ * THAT spawn's child. See `subagentHrefByBlockId`.
+ */
+const SUBAGENT_LINK_WINDOW_MS = 120_000;
+
+/** `IntersectionObserver` support is a fact about the build, not a subscription. */
+const subscribeNever = () => () => {};
+
+/**
+ * Match `subagent` blocks to the child sessions in the tree, by time.
+ *
+ * There is no id to join on. A spawn block carries `subagentType`,
+ * `description` and its event and nothing else (`extractSubagentSpawn` reads
+ * `subagent_type`/`description`), and the `/tree` endpoint builds each child
+ * from `session` + `rel` — `via` is never populated. So this is a heuristic,
+ * and it is deliberately a conservative one: greedy nearest-after, each child
+ * claimable once, nothing linked outside a two-minute window.
+ *
+ * FAILURE MODE, accepted: a child whose `started_at` precedes its spawn
+ * event's `occurred_at` — clock skew between the harness and the child's own
+ * host, or a spawn logged after the fact — gets no link at all, and so does
+ * any spawn whose child took longer than the window to register. That is the
+ * side to fail on. A wrong link sends the reader into a different agent's
+ * transcript and says nothing about being a guess; a missing link costs them
+ * one click through the child chips in the header.
+ */
+function subagentHrefByBlockId(
+  model: ConversationModel,
+  children: { session: TelemetrySession }[],
+): Map<string, string> {
+  const hrefs = new Map<string, string>();
+  if (children.length === 0) return hrefs;
+
+  const spawns: ConversationSubagentBlock[] = [];
+  for (const turn of model.turns) {
+    // Top-level blocks only, so the spawns nested inside a `rewind` are left
+    // out: that work was undone, and pairing it with a surviving child would
+    // be a guess on top of a guess.
+    for (const block of turn.blocks) {
+      if (block.kind === "subagent") spawns.push(block);
+    }
+  }
+  if (spawns.length === 0) return hrefs;
+  spawns.sort((a, b) => a.seq - b.seq);
+
+  const candidates = children
+    .map((child) => ({ session: child.session, at: Date.parse(child.session.started_at ?? "") }))
+    .filter((child) => Number.isFinite(child.at))
+    .sort((a, b) => a.at - b.at);
+  const claimed = new Set<number>();
+
+  for (const spawn of spawns) {
+    const spawnedAt = Date.parse(spawn.event.occurred_at ?? "");
+    if (!Number.isFinite(spawnedAt)) continue;
+    for (let index = 0; index < candidates.length; index += 1) {
+      const delta = candidates[index].at - spawnedAt;
+      if (delta < 0) continue;
+      // Ascending by `started_at`, so the first one past the window means
+      // every remaining candidate is too.
+      if (delta > SUBAGENT_LINK_WINDOW_MS) break;
+      if (claimed.has(index)) continue;
+      claimed.add(index);
+      hrefs.set(spawn.id, sessionHref(candidates[index].session));
+      break;
+    }
+  }
+  return hrefs;
+}
 
 export function ConversationView({
   sessionId,
@@ -103,6 +187,17 @@ export function ConversationView({
   const [showPlumbing, setShowPlumbing] = useState(false);
   const [expandedRewinds, setExpandedRewinds] = useState<Record<string, boolean>>({});
   /*
+   * Which marker disclosures are open, by block id — lifted here for exactly
+   * the reason `expandedRewinds` is. The list is virtualized, so a row the
+   * reader scrolls past is UNMOUNTED; state kept inside `InlineMarker` was
+   * state they lost by scrolling down to compare a payload with something
+   * later and scrolling back.
+   */
+  const [expandedMarkers, setExpandedMarkers] = useState<Record<string, boolean>>({});
+  const toggleMarker = useCallback((id: string) => {
+    setExpandedMarkers((current) => ({ ...current, [id]: !(current[id] ?? false) }));
+  }, []);
+  /*
    * The seq the reader asked to land on, and nothing else: the row index and
    * the highlight are both DERIVED from it.
    *
@@ -133,6 +228,11 @@ export function ConversationView({
   const { rows, rowIndexBySeq } = useMemo(
     () => flattenConversation(model, { showPlumbing }),
     [model, showPlumbing],
+  );
+
+  const subagentHrefs = useMemo(
+    () => subagentHrefByBlockId(model, tree?.children ?? []),
+    [model, tree],
   );
 
   /**
@@ -241,6 +341,81 @@ export function ConversationView({
   // buy an empty round-trip.
   const searchReady = debouncedQuery.length >= 2;
 
+  /*
+   * Paging is scroll-driven (`ConversationList` fires `onReachEnd` within 20
+   * rows of the end), so there is normally no button here at all — a reader
+   * following a conversation should not have to ask for the rest of it.
+   *
+   * The button survives only as a fallback, for the two ways the automatic
+   * path can fail to move: a request that fired and changed nothing within
+   * `PAGE_STALL_MS`, and an environment with no `IntersectionObserver`, which
+   * is the cheapest proxy for "this browser is too old for the observer-based
+   * machinery the virtualizer needs". Without it, such a reader is simply
+   * stuck at the end of page one with no way forward.
+   *
+   * Support is READ, never stored through an effect: the server has no
+   * `IntersectionObserver` and would otherwise render a button the client
+   * immediately removes. The server snapshot says "supported" so the SSR HTML
+   * matches what every real browser paints; the one environment that does not
+   * is the one the fallback is for, and it corrects itself on hydration.
+   */
+  const scrollPagingSupported = useSyncExternalStore(
+    subscribeNever,
+    () => typeof IntersectionObserver !== "undefined",
+    () => true,
+  );
+
+  const rowCount = rows.length;
+  /*
+   * The row count a page was asked at, recorded only once the stall window
+   * elapsed with that count unchanged. Comparing it back to the CURRENT count
+   * is what retires the fallback: a page that lands moves the count, so the
+   * button goes away without anything having to clear a flag.
+   */
+  const [stalledAtRowCount, setStalledAtRowCount] = useState<number | null>(null);
+  /*
+   * `!isLoading` is load-bearing, not belt-and-braces. `useTelemetryEvents`
+   * has no `keepPreviousData`, so `data` is `undefined` for the whole duration
+   * of every page fetch and the row count cannot move while one is in flight —
+   * which means a page that merely takes longer than `PAGE_STALL_MS` looks
+   * exactly like a page that never fired. Worse, `loadMore` begins
+   * `if (!data …) return`, so the button the stall reveals would be a
+   * guaranteed no-op for as long as the request it is complaining about is
+   * still running. A fallback is only honest once nothing is in flight.
+   */
+  const pagingStalled = !isLoading && stalledAtRowCount !== null && stalledAtRowCount === rowCount;
+
+  // The timer fires long after the render that armed it, so it reads the row
+  // count through a ref rather than the closure it was created in.
+  const rowCountRef = useRef(rowCount);
+  useEffect(() => {
+    rowCountRef.current = rowCount;
+  }, [rowCount]);
+
+  const stallTimerRef = useRef<number | null>(null);
+  const clearStallTimer = useCallback(() => {
+    if (stallTimerRef.current === null) return;
+    window.clearTimeout(stallTimerRef.current);
+    stallTimerRef.current = null;
+  }, []);
+
+  const handleReachEnd = useCallback(() => {
+    if (nextAfterSeq === null) return;
+    const requestedAt = rowCount;
+    clearStallTimer();
+    // A request is in flight again, so a verdict from the last one — or one
+    // left over from a row count this list happens to have returned to after
+    // "Back to start" — is no longer about anything.
+    setStalledAtRowCount(null);
+    stallTimerRef.current = window.setTimeout(() => {
+      stallTimerRef.current = null;
+      if (rowCountRef.current === requestedAt) setStalledAtRowCount(requestedAt);
+    }, PAGE_STALL_MS);
+    loadMore();
+  }, [clearStallTimer, loadMore, nextAfterSeq, rowCount]);
+
+  useEffect(() => clearStallTimer, [clearStallTimer]);
+
   const renderRow = useCallback(
     (row: ConversationRow, index: number) => {
       const body =
@@ -249,6 +424,7 @@ export function ConversationView({
         ) : row.block.kind === "rewind" ? (
           <RewindRow
             block={row.block}
+            showPlumbing={showPlumbing}
             expanded={expandedRewinds[row.block.id] ?? false}
             onToggle={() => {
               const id = (row.block as ConversationRewindBlock).id;
@@ -257,9 +433,16 @@ export function ConversationView({
                 [id]: !(current[id] ?? false),
               }));
             }}
+            expandedMarkers={expandedMarkers}
+            onToggleMarker={toggleMarker}
           />
         ) : (
-          <BlockView block={row.block} />
+          <BlockView
+            block={row.block}
+            childHref={subagentHrefs.get(row.block.id) ?? null}
+            expandedMarkers={expandedMarkers}
+            onToggleMarker={toggleMarker}
+          />
         );
       if (index !== highlightIndex) return body;
       // The tint wraps the row rather than colouring the card, so it reads the
@@ -273,7 +456,14 @@ export function ConversationView({
         </div>
       );
     },
-    [expandedRewinds, highlightIndex],
+    [
+      expandedMarkers,
+      expandedRewinds,
+      highlightIndex,
+      showPlumbing,
+      subagentHrefs,
+      toggleMarker,
+    ],
   );
 
   const header = (
@@ -405,16 +595,28 @@ export function ConversationView({
             renderRow={renderRow}
             scrollToIndex={targetIndex ?? null}
             scrollNonce={jump?.nonce ?? 0}
+            onReachEnd={handleReachEnd}
+            // The window is what identifies the current row list: `reset()`
+            // and `jumpTo()` are the only two things that REPLACE it rather
+            // than appending, and both move this.
+            pagingToken={windowAnchor}
             viewportHeight={viewportHeight}
             data-testid="transcripts-conversation-list"
           />
-          {nextAfterSeq !== null && (
+          {nextAfterSeq !== null && (pagingStalled || !scrollPagingSupported) ? (
             <div className="flex shrink-0 justify-center pt-1">
-              <Button variant="outline" onClick={loadMore}>
+              <Button
+                variant="outline"
+                onClick={handleReachEnd}
+                // `loadMore` early-returns while a page is in flight, so an
+                // enabled button there would be a control that does nothing.
+                disabled={isLoading}
+                data-testid="transcripts-conversation-load-more-fallback"
+              >
                 Load more
               </Button>
             </div>
-          )}
+          ) : null}
         </>
       )}
     </div>
@@ -422,38 +624,101 @@ export function ConversationView({
 }
 
 /**
- * A rewound run, expanded: the abandoned EVENTS, not folded blocks. The
- * builder deliberately keeps them raw — nothing in an undone run was ever
- * rendered as conversation, and folding it into blocks would present it as
- * though it had been.
+ * A rewound run, expanded: the work that was tried and undone, folded and
+ * rendered exactly like work that stuck.
+ *
+ * Opening this disclosure IS the question "what was tried before this was
+ * undone", and a list of raw event types — `#28 assistant message`, `#30 tool
+ * result` — cannot answer it. What keeps it honest is the treatment, not the
+ * fidelity: dimmed, inside the dashed group, with the tool titles struck
+ * through, under a line saying these events are not part of the final
+ * conversation.
+ *
+ * The raw list survives as the fallback for a run that folded to nothing.
  */
 function RewindRow({
   block,
+  showPlumbing,
   expanded,
   onToggle,
+  expandedMarkers,
+  onToggleMarker,
 }: {
   block: ConversationRewindBlock;
+  /** The reader's toggle, applied INSIDE the disclosure exactly as outside it. */
+  showPlumbing: boolean;
   expanded: boolean;
   onToggle: () => void;
+  expandedMarkers: Record<string, boolean>;
+  onToggleMarker: (id: string) => void;
 }) {
+  /*
+   * `foldRewoundRun` runs the whole builder over the abandoned run, so its
+   * blocks carry plumbing markers like any other stretch of conversation —
+   * and a real rewound branch is mostly `token_usage` / `session_meta`.
+   * Rendered raw they reappeared under a reader who had explicitly hidden
+   * them, un-merged, as a run of bare `System` lines. Same pipeline as the
+   * top level, so the toggle and the grouping mean the same thing in both.
+   */
+  const inner = useMemo(
+    () => collapseMarkerRuns(block.blocks, { showPlumbing }),
+    [block.blocks, showPlumbing],
+  );
+
   return (
     <RewindGroup block={block} expanded={expanded} onToggle={onToggle}>
-      <ul className="space-y-0.5">
-        {block.events.map((event) => (
-          <li key={event.id} className="truncate text-[11px] text-muted-foreground">
-            #{event.seq} {event.type.replace(/_/g, " ")}
-          </li>
-        ))}
-      </ul>
+      {inner.length > 0 ? (
+        <div
+          className="space-y-2 opacity-60 [&_[data-testid=conversation-tool-card]_span.truncate]:line-through"
+          data-testid="conversation-rewind-body"
+        >
+          {inner.map((entry) => (
+            <BlockView
+              key={entry.members[0].id}
+              block={entry.block}
+              expandedMarkers={expandedMarkers}
+              onToggleMarker={onToggleMarker}
+            />
+          ))}
+        </div>
+      ) : (
+        <ul className="space-y-0.5" data-testid="conversation-rewind-body">
+          {block.events.map((event) => (
+            <li key={event.id} className="truncate text-[11px] text-muted-foreground">
+              #{event.seq} {event.type.replace(/_/g, " ")}
+            </li>
+          ))}
+        </ul>
+      )}
     </RewindGroup>
   );
 }
 
-function BlockView({ block }: { block: ConversationBlock }) {
+function BlockView({
+  block,
+  /** Resolved by `subagentHrefByBlockId`; null whenever the match was not safe. */
+  childHref = null,
+  expandedMarkers,
+  onToggleMarker,
+}: {
+  block: ConversationBlock;
+  childHref?: string | null;
+  /** Marker disclosure state, held by the view — see `expandedMarkers` there. */
+  expandedMarkers: Record<string, boolean>;
+  onToggleMarker: (id: string) => void;
+}) {
   if (block.kind === "text") return <TextBlockView block={block} />;
   if (block.kind === "thinking") return <ThinkingBlockView block={block} />;
   if (block.kind === "tool") return <ToolCard block={block} />;
-  if (block.kind === "subagent") return <SubagentCard block={block} />;
-  if (block.kind === "marker") return <InlineMarker block={block} />;
+  if (block.kind === "subagent") return <SubagentCard block={block} childHref={childHref} />;
+  if (block.kind === "marker") {
+    return (
+      <InlineMarker
+        block={block}
+        expanded={expandedMarkers[block.id] ?? false}
+        onToggle={() => onToggleMarker(block.id)}
+      />
+    );
+  }
   return null;
 }

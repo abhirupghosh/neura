@@ -47,6 +47,8 @@ export type ConversationMarkerVariant =
   | "plan"
   | "denial"
   | "system"
+  /** A tool result whose call is not in the loaded window — carries real output. */
+  | "orphan_result"
   | "other";
 
 /** A tool call's outcome, folded onto the call it belongs to. */
@@ -58,6 +60,13 @@ export interface ConversationToolResult {
   exitCode: number | null;
   durationMs: number | null;
   event: TelemetryEvent;
+  /**
+   * The result EVENT answered more than one call. The harness batches every
+   * `tool_result` for a round of parallel calls into one `user_message`, so
+   * its `occurred_at` is the batch's wall clock and says nothing about any
+   * single call — which is exactly what makes a derived duration a lie here.
+   */
+  batched?: boolean;
 }
 
 export type ConversationBlock =
@@ -83,6 +92,13 @@ export type ConversationBlock =
       callEvent: TelemetryEvent;
       /** Null while the call is unresolved — no result event arrived. */
       result: ConversationToolResult | null;
+      /**
+       * The call EVENT carried more than one `tool_use` — a round of parallel
+       * calls issued in one assistant message. Every sibling then shares a
+       * `callEvent.occurred_at`, so the gap to a result is the round's wall
+       * clock, not this call's. See `toolDurationMs` in `tool-card.tsx`.
+       */
+      parallelCall?: boolean;
     }
   | {
       kind: "subagent";
@@ -105,6 +121,13 @@ export type ConversationBlock =
        * conversation. Filtered by `flattenConversation`, never by the builder.
        */
       plumbing: boolean;
+      /**
+       * How many consecutive markers this one stands for. Set ONLY by
+       * `flattenConversation`, on the clone it puts on the group's row — the
+       * builder is memoised on events alone and knows nothing about grouping.
+       * Absent (or 1) means the marker stands for itself.
+       */
+      mergedCount?: number;
     }
   | {
       kind: "rewind";
@@ -112,6 +135,13 @@ export type ConversationBlock =
       seq: number;
       forkId: string;
       events: TelemetryEvent[];
+      /**
+       * The abandoned run folded exactly like kept work, for the disclosure.
+       * Expanding a rewind is precisely the question "what was tried before
+       * this was undone", and a list of raw event types cannot answer it.
+       * Empty only when the run folded to nothing.
+       */
+      blocks: ConversationBlock[];
       startSeq: number;
       endSeq: number;
     };
@@ -191,6 +221,9 @@ const MARKER_LABELS: Record<ConversationMarkerVariant, string> = {
   plan: "Plan updated",
   denial: "Tool call denied",
   system: "System",
+  // Worded per event by `pushMarker` (it carries the result's own seq); this
+  // is the fallback for a hand-built block.
+  orphan_result: "Result without a call",
   other: "Event",
 };
 
@@ -336,6 +369,7 @@ export function buildConversation(
         seq: first.seq,
         forkId,
         events: run,
+        blocks: foldRewoundRun(run, options.tool),
         startSeq: first.seq,
         endSeq: last.seq,
       });
@@ -348,6 +382,25 @@ export function buildConversation(
     const hasProse = blocks.some((b) => b.kind === "text" || b.kind === "thinking");
     const hasToolResult = blocks.some((b) => b.kind === "tool_result");
     const compaction = isCompactionEvent(event);
+    /*
+     * A compaction's prose IS the marker's payload — the boundary line and
+     * the summary that replaced the transcript. Pushed as ordinary text it
+     * rendered OUTSIDE the divider announcing it (and, with the summary
+     * arriving as its own compaction event, between two dividers).
+     *
+     * Deliberately NOT falling back to `markerDetail` here: on a Claude
+     * `compact_boundary` that reads back the literal string
+     * "compact_boundary", so a compaction with no summary would grow a
+     * disclosure that opens onto its own subtype. No text, no detail, and
+     * `InlineMarker` keeps the plain rule it has always drawn.
+     */
+    const compactionDetail = compaction
+      ? blocks
+          .filter((b): b is Extract<typeof b, { kind: "text" }> => b.kind === "text")
+          .map((b) => b.text)
+          .join("\n\n")
+          .trim() || null
+      : null;
 
     // --- Turn boundary ---------------------------------------------------
     // A `user_message` whose blocks are ONLY tool_results is Claude's
@@ -396,7 +449,7 @@ export function buildConversation(
     // happened, so the reader sees them without opting in.
     let markerEmitted = false;
     if (compaction) {
-      pushMarker(turn, event, "compaction", false, markerDetail(event));
+      pushMarker(turn, event, "compaction", false, compactionDetail);
       markerEmitted = true;
     } else if (event.type === "hook_event") {
       const hook = extractHookOutcome(event);
@@ -441,10 +494,26 @@ export function buildConversation(
     }
 
     // --- Blocks ----------------------------------------------------------
+    /*
+     * How many calls this one event issued, and how many it answers. Both are
+     * only ever used to DISQUALIFY a derived duration: a round of parallel
+     * calls shares one `occurred_at` on the way out and one on the way back,
+     * so the gap between them belongs to the round, not to any member of it.
+     */
+    let toolUseCount = 0;
+    let toolResultCount = 0;
+    for (const block of blocks) {
+      if (block.kind === "tool_use") toolUseCount += 1;
+      else if (block.kind === "tool_result") toolResultCount += 1;
+    }
+
     let produced = markerEmitted;
     for (const [index, block] of blocks.entries()) {
       const id = `blk-${event.id}-${index}`;
       if (block.kind === "text") {
+        // Already folded into the compaction marker's `detail` above; a
+        // thinking or tool block on the same event still lands normally.
+        if (compaction) continue;
         turn.blocks.push({ kind: "text", id, seq: event.seq, text: block.text });
         produced = true;
       } else if (block.kind === "thinking") {
@@ -472,6 +541,7 @@ export function buildConversation(
           input: block.input,
           callEvent: event,
           result: null,
+          ...(toolUseCount > 1 ? { parallelCall: true } : {}),
         };
         turn.blocks.push(toolBlock);
         turn.unresolved.push(toolBlock);
@@ -489,6 +559,7 @@ export function buildConversation(
             exitCode: extractExitCode(event),
             durationMs: extractDurationMs(event),
             event,
+            ...(toolResultCount > 1 ? { batched: true } : {}),
           };
           if (block.isError) counts.toolErrors += 1;
         } else {
@@ -501,8 +572,22 @@ export function buildConversation(
            * Classified as plumbing it would vanish at the default toggle,
            * leaving a passage whose tool outputs are missing with nothing
            * saying so.
+           *
+           * Its own variant, not `other`, for two reasons: the view renders it
+           * as a disclosure over `detail` (the result TEXT — a bare label the
+           * reader cannot open is the output still missing), and grouping
+           * leaves it alone, since every orphan carries different output.
+           * Deliberately NOT a `ToolCard` with an `orphan` flag: there is no
+           * call to card, and the card lives in a file this change does not own.
            */
-          pushMarker(turn, event, "other", false, block.text, "Tool result (unmatched)");
+          pushMarker(
+            turn,
+            event,
+            "orphan_result",
+            false,
+            block.text,
+            `Result without a call · #${event.seq}`,
+          );
         }
         produced = true;
       } else if (block.kind === "truncated") {
@@ -545,9 +630,49 @@ export function buildConversation(
       sidechain: turn.eventCount > 0 && turn.sidechainCount === turn.eventCount,
     });
   }
-  counts.turns = turns.length;
+  /*
+   * Turns a PERSON took, which is the only number worth reporting: the
+   * leading promptless turn is whatever preceded the first prompt, and an
+   * injected prompt is the harness talking to itself. Counting both told a
+   * reader "7 turns" where five things had been typed.
+   */
+  counts.turns = turns.filter((turn) => turn.prompt !== null && !turn.prompt.injected).length;
 
   return { turns, turnIndexBySeq, counts };
+}
+
+/**
+ * The abandoned run, folded like any other stretch of conversation.
+ *
+ * `groupRewinds: false` on the inner pass is what bounds the recursion: the
+ * rewind branch above is the ONLY caller of this function and it is gated on
+ * that flag, so the inner build cannot re-enter it. One level deep, always.
+ *
+ * The inner model's `counts` are discarded on purpose — the outer
+ * `counts.rewound` stays event-based, and folding the same events twice would
+ * double-count every tool call in the session.
+ */
+function foldRewoundRun(
+  run: TelemetryEvent[],
+  tool: TelemetryTool | "unknown",
+): ConversationBlock[] {
+  const inner = buildConversation(run, { tool, groupRewinds: false });
+  const blocks: ConversationBlock[] = [];
+  for (const turn of inner.turns) {
+    // A prompt the reader rewound away from is still something they typed;
+    // dropped silently, the disclosure would show the work with no sign of
+    // what asked for it.
+    if (turn.prompt) {
+      blocks.push({
+        kind: "text",
+        id: `blk-${turn.prompt.event.id}-rewound-prompt`,
+        seq: turn.prompt.seq,
+        text: turn.prompt.text,
+      });
+    }
+    blocks.push(...turn.blocks);
+  }
+  return blocks;
 }
 
 /**
@@ -598,7 +723,121 @@ export type ConversationRow =
       block: ConversationBlock;
       isFirstBlock: boolean;
       isLastBlock: boolean;
+      /** >1 when this row stands for a run of merged markers. */
+      mergedCount?: number;
     };
+
+/**
+ * Markers that never merge into a COUNTED group. A blocked hook changed what
+ * happened and every orphan result carries different tool output — folding
+ * those away would hide content, which is the opposite of what grouping is
+ * for. A compaction is here because it must never be counted, and collapses
+ * by its own rule instead (`isCollapsibleMarker`).
+ */
+const UNMERGEABLE_MARKERS = new Set<ConversationMarkerVariant>([
+  "compaction",
+  "hook_blocked",
+  "orphan_result",
+]);
+
+function isMergeableMarker(block: ConversationBlock): block is ConversationMarkerBlock {
+  return block.kind === "marker" && !UNMERGEABLE_MARKERS.has(block.variant);
+}
+
+/**
+ * A compaction folds into its neighbour but is never COUNTED.
+ *
+ * The harness writes a boundary and the summary that replaced the transcript
+ * as two events, so the reader saw two identical rules in a row with the
+ * summary stranded between them. One rule, both details behind it — and the
+ * label stays singular, because "Context compacted (2)" would claim the
+ * window was compacted twice.
+ */
+function isCollapsibleMarker(block: ConversationBlock): block is ConversationMarkerBlock {
+  return block.kind === "marker" && (block.variant === "compaction" || isMergeableMarker(block));
+}
+
+/** One row's worth of blocks: what to render, and the run it stands for. */
+export interface CollapsedBlock {
+  /** The block to render — a clone carrying the merged detail when the run is >1. */
+  block: ConversationBlock;
+  /** Every block this row stands for, in order. A single entry when nothing merged. */
+  members: ConversationBlock[];
+  /** >1 when the row stands for a COUNTED run of merged markers. */
+  mergedCount?: number;
+}
+
+/**
+ * The plumbing filter and the marker merge, as one pass.
+ *
+ * Extracted from `flattenConversation` because the rewind disclosure needs
+ * exactly the same treatment: `foldRewoundRun` runs the full builder over the
+ * abandoned run, so its blocks carry plumbing markers like any other stretch
+ * of conversation. Rendered raw they reintroduced both defects this pass
+ * exists to prevent — the "Show plumbing" toggle silently not applying inside
+ * the disclosure, and a run of identical `System` lines saying nothing four
+ * times over.
+ */
+export function collapseMarkerRuns(
+  blocks: ConversationBlock[],
+  options: { showPlumbing: boolean },
+): CollapsedBlock[] {
+  const visible = blocks.filter(
+    (block) => options.showPlumbing || block.kind !== "marker" || !block.plumbing,
+  );
+  const collapsed: CollapsedBlock[] = [];
+
+  for (let position = 0; position < visible.length; position += 1) {
+    const block = visible[position];
+    /*
+     * A run of consecutive markers sharing a variant AND a plumbing flag
+     * becomes ONE entry. The entry keeps the FIRST member's id — `rowId` is
+     * both the React key and the virtualizer's measurement key, so it has to
+     * be stable across a re-flatten.
+     */
+    const members: ConversationBlock[] = [block];
+    if (isCollapsibleMarker(block)) {
+      while (position + members.length < visible.length) {
+        const next = visible[position + members.length];
+        if (
+          !isCollapsibleMarker(next) ||
+          next.variant !== block.variant ||
+          next.plumbing !== block.plumbing
+        ) {
+          break;
+        }
+        members.push(next);
+      }
+    }
+
+    // A compaction run collapses without a count — see `isCollapsibleMarker`.
+    const counted = isMergeableMarker(block);
+    let rowBlock = block;
+    if (members.length > 1) {
+      // Every member's detail survives behind the one disclosure; dropping
+      // all but the first would hide payload the group exists to surface.
+      const detail =
+        members
+          .map((member) => (member.kind === "marker" ? member.detail : null))
+          .filter((text): text is string => Boolean(text))
+          .join("\n\n") || null;
+      rowBlock = {
+        ...(block as ConversationMarkerBlock),
+        detail,
+        ...(counted ? { mergedCount: members.length } : {}),
+      };
+    }
+
+    collapsed.push({
+      block: rowBlock,
+      members,
+      ...(members.length > 1 && counted ? { mergedCount: members.length } : {}),
+    });
+    position += members.length - 1;
+  }
+
+  return collapsed;
+}
 
 /**
  * The model as the reader sees it: one entry per ROW, plus the seq → row
@@ -629,22 +868,27 @@ export function flattenConversation(
       note(turn.prompt.seq, index);
     }
 
-    const visible = turn.blocks.filter(
-      (block) => options.showPlumbing || block.kind !== "marker" || !block.plumbing,
-    );
-    visible.forEach((block, position) => {
+    // The plumbing filter and the marker merge both live in
+    // `collapseMarkerRuns`, so the rewind disclosure applies them identically.
+    const collapsed = collapseMarkerRuns(turn.blocks, options);
+    collapsed.forEach((entry, position) => {
+      const block = entry.members[0];
       const index = rows.length;
       if (!firstRowByTurn.has(turnIndex)) firstRowByTurn.set(turnIndex, index);
+
       rows.push({
         kind: "block",
         rowId: `row-${block.id}`,
         turnIndex,
         turn,
-        block,
+        block: entry.block,
         isFirstBlock: position === 0,
-        isLastBlock: position === visible.length - 1,
+        isLastBlock: position === collapsed.length - 1,
+        ...(entry.mergedCount ? { mergedCount: entry.mergedCount } : {}),
       });
-      note(block.seq, index);
+      // Every swallowed member still resolves here, so a deep link to a seq
+      // inside the group lands on the group's row rather than nowhere.
+      for (const member of entry.members) note(member.seq, index);
       if (block.kind === "tool" && block.result) note(block.result.seq, index);
       if (block.kind === "rewind") {
         for (const event of block.events) note(event.seq, index);

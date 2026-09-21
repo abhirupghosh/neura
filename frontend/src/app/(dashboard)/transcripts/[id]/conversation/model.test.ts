@@ -139,7 +139,7 @@ describe("buildConversation — turns", () => {
     ]);
   });
 
-  it("turns an unmatched tool_result into an `other` marker, never a drop", () => {
+  it("turns an unmatched tool_result into an `orphan_result` marker, never a drop", () => {
     nextSeq = 1;
     const model = build([
       prompt("hi"),
@@ -153,8 +153,10 @@ describe("buildConversation — turns", () => {
     expect(markers).toHaveLength(1);
     expect(markers[0]).toMatchObject({
       kind: "marker",
-      variant: "other",
-      label: "Tool result (unmatched)",
+      // Its own variant so the view can open it onto the result TEXT: a bare
+      // label the reader cannot expand is the output still missing.
+      variant: "orphan_result",
+      label: "Result without a call · #2",
       // NOT plumbing: tool output is what the reader came for, and an
       // orphan is the NORMAL case mid-session — `jumpTo` refetches a window
       // anchored ~50 events back, so every call issued before that boundary
@@ -181,10 +183,35 @@ describe("buildConversation — turns", () => {
     ]);
 
     const { rows } = flattenConversation(model, { showPlumbing: false });
-    const labels = rows.flatMap((row) =>
-      row.kind === "block" && row.block.kind === "marker" ? [row.block.label] : [],
+    const markers = rows.flatMap((row) =>
+      row.kind === "block" && row.block.kind === "marker" ? [row.block] : [],
     );
-    expect(labels).toContain("Tool result (unmatched)");
+    expect(markers).toHaveLength(1);
+    expect(markers[0].variant).toBe("orphan_result");
+    // The label names the result; the OUTPUT rides on `detail` so the view
+    // has something to open onto.
+    expect(markers[0].label).toBe("Result without a call · #1");
+    expect(markers[0].detail).toBe("42 passed");
+  });
+
+  it("never merges two orphan results — each carries different output", () => {
+    nextSeq = 1;
+    const model = build([
+      ev("user_message", {
+        _summary: true,
+        blocks: [
+          { type: "tool_result", tool_use_id: "a", text: "one" },
+          { type: "tool_result", tool_use_id: "b", text: "two" },
+        ],
+      }),
+    ]);
+
+    const { rows } = flattenConversation(model, { showPlumbing: false });
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => (row.kind === "block" ? row.block.kind : row.kind))).toEqual([
+      "marker",
+      "marker",
+    ]);
   });
 
   it("gives every marker on one event a distinct block id", () => {
@@ -314,6 +341,83 @@ describe("buildConversation — thinking and markers", () => {
     });
   });
 
+  it("folds a compaction summary into its marker instead of assistant prose", () => {
+    nextSeq = 1;
+    const summary =
+      "Summary of the session so far: a bounded retry around dispatch_webhook.";
+    const model = build([
+      prompt("long session"),
+      ev("user_message", {
+        _summary: true,
+        isCompactSummary: true,
+        blocks: [{ type: "text", text: summary }],
+      }),
+    ]);
+
+    const markers = model.turns[0].blocks.filter((b) => b.kind === "marker");
+    expect(markers).toHaveLength(1);
+    expect(markers[0]).toMatchObject({ variant: "compaction", detail: summary });
+    // The summary read as something the agent SAID when it was a text block.
+    expect(model.turns[0].blocks.some((b) => b.kind === "text")).toBe(false);
+  });
+
+  it("leaves a compaction with no summary as a bare rule", () => {
+    nextSeq = 1;
+    const model = build([prompt("go"), ev("system", { type: "compact_boundary" })]);
+    const markers = model.turns[0].blocks.filter((b) => b.kind === "marker");
+    expect(markers).toHaveLength(1);
+    // Never the subtype read back at the reader as if it were a summary.
+    expect(markers[0]).toMatchObject({ variant: "compaction", detail: null });
+  });
+
+  it("collapses the boundary and its summary into ONE compaction row", () => {
+    nextSeq = 1;
+    const model = build([
+      prompt("long session"),
+      ev("system_message", {
+        _summary: true,
+        type: "system",
+        subtype: "compact_boundary",
+        blocks: [{ type: "text", text: "Context compacted at 92% of the window." }],
+      }),
+      ev("user_message", {
+        _summary: true,
+        isCompactSummary: true,
+        blocks: [{ type: "text", text: "Summary of the session so far: …" }],
+      }),
+    ]);
+
+    const { rows } = flattenConversation(model, { showPlumbing: false });
+    const compactions = rows.filter(
+      (row) => row.kind === "block" && row.block.kind === "marker" &&
+        row.block.variant === "compaction",
+    );
+    expect(compactions).toHaveLength(1);
+    const [row] = compactions;
+    if (row.kind !== "block" || row.block.kind !== "marker") throw new Error("unreachable");
+    // Both details survive behind the one rule...
+    expect(row.block.detail).toContain("Context compacted at 92%");
+    expect(row.block.detail).toContain("Summary of the session so far");
+    // ...and the label stays singular: the window was compacted once.
+    expect(row.block.mergedCount).toBeUndefined();
+    expect(row.mergedCount).toBeUndefined();
+  });
+
+  it("counts only the turns a person actually opened", () => {
+    nextSeq = 1;
+    const events: TelemetryEvent[] = [
+      // The leading promptless turn: whatever preceded the first prompt.
+      ev("assistant_message", { _summary: true, blocks: [{ type: "text", text: "booting" }] }),
+    ];
+    for (let i = 0; i < 5; i += 1) events.push(prompt(`human ask ${i}`, "human"));
+    events.push(prompt("continue where you left off", "injected"));
+    events.push(prompt("system reminder", "system"));
+
+    const model = build(events);
+    expect(model.turns).toHaveLength(8);
+    expect(model.counts.turns).toBe(5);
+  });
+
   it("shows a blocking hook by default and hides a non-blocking one", () => {
     nextSeq = 1;
     const model = build([
@@ -440,6 +544,53 @@ describe("buildConversation — rewinds", () => {
     );
     expect(model.turns[0].blocks.map((b) => b.kind)).toEqual(["text", "text"]);
     expect(model.counts.rewound).toBe(0);
+  });
+
+  it("folds the abandoned run into blocks a reader can actually read", () => {
+    nextSeq = 1;
+    const rewound = (
+      seq: number,
+      payload: Record<string, unknown>,
+      type = "assistant_message",
+    ) => ev(type, { _summary: true, ...payload }, { seq, branch: "abandoned", fork_id: "f1" });
+
+    const model = build([
+      prompt("bound the retry"),
+      rewound(2, { blocks: [{ type: "text", text: "try it without a ceiling" }] }, "user_message"),
+      rewound(3, { blocks: [{ type: "text", text: "Editing the handler." }] }),
+      rewound(4, {
+        blocks: [{ type: "tool_use", id: "t1", name: "Edit", input_summary: "webhooks.py" }],
+      }),
+      rewound(5, { blocks: [{ type: "tool_result", tool_use_id: "t1", text: "applied" }] },
+        "user_message"),
+      rewound(6, { blocks: [{ type: "text", text: "Done." }] }),
+      rewound(7, { blocks: [{ type: "text", text: "…undoing that." }] }),
+      ev(
+        "assistant_message",
+        { _summary: true, blocks: [{ type: "text", text: "the kept answer" }] },
+        { seq: 8 },
+      ),
+    ]);
+
+    const [rewind] = model.turns[0].blocks;
+    expect(rewind.kind).toBe("rewind");
+    if (rewind.kind !== "rewind") throw new Error("unreachable");
+    expect(rewind.blocks.length).toBeGreaterThan(0);
+    const kinds = rewind.blocks.map((b) => b.kind);
+    expect(kinds).toContain("tool");
+    expect(kinds).toContain("text");
+    // No second level: the inner pass runs with `groupRewinds: false`.
+    expect(kinds).not.toContain("rewind");
+    // The prompt the reader rewound away from is not silently dropped.
+    expect(
+      rewind.blocks.some((b) => b.kind === "text" && b.text === "try it without a ceiling"),
+    ).toBe(true);
+    // The tool call kept its result, so the disclosure shows the outcome too.
+    const tool = rewind.blocks.find((b) => b.kind === "tool");
+    expect(tool && tool.kind === "tool" ? tool.result?.text : null).toBe("applied");
+    // Still counted in EVENTS, and the inner pass's counts are discarded.
+    expect(model.counts.rewound).toBe(6);
+    expect(model.counts.tools).toBe(0);
   });
 
   it("does not open a turn for a prompt inside an abandoned run", () => {
@@ -640,6 +791,45 @@ describe("flattenConversation", () => {
     // Both rewound events land on the rewind block's row.
     expect(rowIndexBySeq.get(4)).toBe(rowIndexBySeq.get(5));
     expect(rows[rowIndexBySeq.get(4)!]).toMatchObject({ kind: "block" });
+  });
+
+  it("merges a run of identical markers into one row and keeps every seq", () => {
+    // Four `System` lines in a row say nothing four times. The row keeps the
+    // FIRST member's id, because `rowId` is the virtualizer's measurement key.
+    nextSeq = 1;
+    const model = build([
+      prompt("go"),
+      ev("system_message", { text: "first note" }),
+      ev("system_message", { text: "second note" }),
+    ]);
+
+    const { rows, rowIndexBySeq } = flattenConversation(model, { showPlumbing: true });
+    const markerRows = rows.filter((row) => row.kind === "block");
+    expect(markerRows).toHaveLength(1);
+    const [row] = markerRows;
+    expect(row.mergedCount).toBe(2);
+    expect(row.block).toMatchObject({ kind: "marker", variant: "system", mergedCount: 2 });
+    expect(row.rowId).toBe(`row-${model.turns[0].blocks[0].id}`);
+    // Both details survive behind the one disclosure.
+    expect(row.block.kind === "marker" && row.block.detail).toBe("first note\n\nsecond note");
+    // A deep link to the swallowed seq still lands on the group's row.
+    const index = rows.indexOf(row);
+    expect(rowIndexBySeq.get(2)).toBe(index);
+    expect(rowIndexBySeq.get(3)).toBe(index);
+  });
+
+  it("does not merge markers of different variants", () => {
+    nextSeq = 1;
+    const model = build([
+      prompt("go"),
+      ev("system_message", { text: "note" }),
+      ev("hook_event", { uuid: "h", attachment: { type: "hook_output", stdout: "ran" } }),
+    ]);
+
+    const { rows } = flattenConversation(model, { showPlumbing: true });
+    const blocks = rows.filter((row) => row.kind === "block");
+    expect(blocks).toHaveLength(2);
+    expect(blocks.every((row) => row.mergedCount === undefined)).toBe(true);
   });
 
   it("flags the first and last visible block of a turn", () => {
