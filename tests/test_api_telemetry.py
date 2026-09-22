@@ -29,6 +29,7 @@ import json
 import zlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from time import monotonic
 from types import SimpleNamespace
 from typing import Any
@@ -57,10 +58,20 @@ from neura.server.api_telemetry import (
     _KNOWN_TELEMETRY_TOOLS,
     _UNKNOWN_SHAPE_MAX_GROUPS,
     _UNKNOWN_SHAPE_MAX_KEY_CHARS,
+    MAX_DIFF_PREVIEW_CHARS,
     MAX_EDGES_PER_BATCH,
+    MAX_SUMMARY_BLOCKS,
+    MAX_SUMMARY_BLOCKS_DIFF_CHARS,
+    MAX_SUMMARY_BLOCKS_TEXT_CHARS,
     MAX_SUMMARY_LINEAGE_CHARS,
+    MAX_SUMMARY_TEXT_CHARS,
+    MIN_SUMMARY_BLOCK_DIFF_CHARS,
+    MIN_SUMMARY_BLOCK_TEXT_CHARS,
     EventUpload,
     _bound_event_payload,
+    _claude_content_block,
+    _edit_diff_preview,
+    _summarize_tool_input,
     reset_branch_cache,
     telemetry_read_router,
     telemetry_router,
@@ -1780,12 +1791,442 @@ class TestListSessionEvents:
         assert r.status_code == 200
         event = r.json()["events"][0]
         assert event["payload_mode"] == "summary"
+        # Exact equality is the point of this test: nothing but the
+        # projected keys survives. ``blocks`` joined them when the
+        # conversation reader needed per-block structure to pair a tool
+        # call with its result.
         assert event["payload"] == {
             "_summary": True,
             "text": "[tool_use Bash]",
             "name": "Bash",
             "input_summary": "cmd=printf hello",
+            "blocks": [{"type": "tool_use", "name": "Bash", "input_summary": "cmd=printf hello"}],
         }
+
+    # -- structured blocks projection (Project 031, conversation reader) --
+
+    def _blocks_client(self, payload: dict[str, object], event_type: str = "assistant_message"):
+        sessions = AsyncMock()
+        sessions.get_for_user.return_value = _session_row(
+            id="s1", last_event_at=datetime(2026, 5, 29, tzinfo=UTC)
+        )
+        events = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        events.list_for_session.return_value = [
+            {
+                "id": "evt-0",
+                "session_id": "s1",
+                "seq": 0,
+                "idempotency_key": "k0",
+                "type": event_type,
+                "payload": payload,
+                "occurred_at": t0,
+                "ingested_at": t0,
+            }
+        ]
+        return _client(sessions=sessions, events=events)
+
+    def _summary_payload(
+        self, payload: dict[str, object], event_type: str = "assistant_message"
+    ) -> dict[str, Any]:
+        client = self._blocks_client(payload, event_type)
+        r = client.get("/api/telemetry/sessions/s1/events?payload_mode=summary")
+        assert r.status_code == 200
+        return r.json()["events"][0]["payload"]
+
+    @staticmethod
+    def _fixture_payload(relative: str) -> dict[str, Any]:
+        path = Path(__file__).parent / "fixtures" / "telemetry" / relative
+        return json.loads(path.read_text())["payload"]
+
+    def test_summary_payload_carries_parallel_tool_use_blocks_with_ids(self) -> None:
+        # The legacy ``name`` key stops at the first tool_use, so a turn
+        # that fans out three calls looked like one call to the reader.
+        payload = self._summary_payload(
+            {
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "text", "text": "Reading both files."},
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_1",
+                            "name": "Read",
+                            "input": {"file_path": "src/a.py"},
+                        },
+                        {
+                            "type": "tool_use",
+                            "id": "toolu_2",
+                            "name": "Grep",
+                            "input": {"pattern": "def main"},
+                        },
+                    ],
+                },
+            }
+        )
+
+        assert payload["blocks"] == [
+            {"type": "text", "text": "Reading both files."},
+            {
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "Read",
+                "input_summary": "file_path=src/a.py",
+            },
+            {
+                "type": "tool_use",
+                "id": "toolu_2",
+                "name": "Grep",
+                "input_summary": "pattern=def main",
+            },
+        ]
+        # Legacy keys unchanged: first tool wins, flattened text as before.
+        assert payload["name"] == "Read"
+        assert payload["text"] == "Reading both files.\n\n[tool_use Read]\n\n[tool_use Grep]"
+
+    def test_summary_payload_carries_tool_result_pairing_id_and_error(self) -> None:
+        payload = self._summary_payload(
+            self._fixture_payload("claude/user_tool_result_error.json"),
+            event_type="user_message",
+        )
+
+        assert payload["blocks"] == [
+            {
+                "type": "tool_result",
+                "tool_use_id": "toolu_00000000000000000001",
+                "is_error": True,
+                "text": "Command exited with code 1",
+            }
+        ]
+
+    def test_summary_payload_carries_thinking_blocks(self) -> None:
+        payload = self._summary_payload(
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "thinking", "thinking": "Weighing two options."},
+                        {"type": "text", "text": "Going with the second."},
+                    ],
+                }
+            }
+        )
+
+        assert payload["blocks"] == [
+            {"type": "thinking", "text": "Weighing two options."},
+            {"type": "text", "text": "Going with the second."},
+        ]
+        # Thinking stays out of the flattened legacy text, as it always has.
+        assert payload["text"] == "Going with the second."
+
+    def test_summary_payload_carries_codex_call_id_and_exit_code(self) -> None:
+        call = self._summary_payload(
+            self._fixture_payload("codex/tool_call_exec_command.json"),
+            event_type="tool_call",
+        )
+        assert call["blocks"][0]["id"] == "call_00000000000000000001"
+        assert call["blocks"][0]["name"] == "exec_command"
+
+        # The fixture UNMODIFIED. Codex ships no ``exit_code`` and no
+        # ``is_error`` on a ``function_call_output``: the failure lives only
+        # in the output text. Injecting ``exit_code=2`` here (as this test
+        # once did) exercised a shape production never emits, and let every
+        # failed Codex shell call render as ``data-status="ok"``.
+        result = self._summary_payload(
+            self._fixture_payload("codex/tool_result_nonzero_exit.json"),
+            event_type="tool_result",
+        )
+
+        assert result["blocks"] == [
+            {
+                "type": "tool_result",
+                "tool_use_id": "call_00000000000000000001",
+                "text": "process exited with code 2\nusage: example",
+                "is_error": True,
+            }
+        ]
+
+    def test_summary_payload_leaves_a_clean_codex_exit_unflagged(self) -> None:
+        # The other half of the rule: a success must not be flagged as an
+        # error just because its output mentions an exit code.
+        result = self._summary_payload(
+            {
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call_output",
+                    "call_id": "call_ok",
+                    "output": "process exited with code 0",
+                },
+            },
+            event_type="tool_result",
+        )
+        assert "is_error" not in result["blocks"][0]
+
+    def test_summary_payload_carries_tool_use_id_on_a_flat_tool_result(self) -> None:
+        # The pairing blocker. A standalone ``tool_result`` event carries its
+        # identity at the TOP level (Grok, and the flat Claude shape), and
+        # summary mode used to copy only the output text — so the reader fell
+        # back to pairing by arrival order and attached the outputs of two
+        # concurrent calls to each other's cards.
+        result = self._summary_payload(
+            {"tool_call_id": "call_B", "content": "B", "exit_code": 0},
+            event_type="tool_result",
+        )
+        assert result["blocks"] == [{"type": "tool_result", "tool_use_id": "call_B", "text": "B"}]
+
+        call = self._summary_payload(
+            {"tool_call_id": "call_B", "tool_name": "bash", "arguments": {"command": "echo B"}},
+            event_type="tool_call",
+        )
+        assert call["blocks"] == [
+            {
+                "type": "tool_use",
+                "name": "bash",
+                "id": "call_B",
+                "input_summary": "command=echo B",
+            }
+        ]
+
+    def test_summary_payload_carries_marker_scalars(self) -> None:
+        # Every one of these reduced to ``{"_summary": true, "type": "<t>"}``,
+        # so the reader's disclosure opened onto the event-type word it
+        # already had from the label.
+        denial = self._summary_payload(
+            {"type": "tool_denial", "reason": "blocked by the branch-protection hook"},
+            event_type="tool_denial",
+        )
+        assert denial["reason"] == "blocked by the branch-protection hook"
+
+        mode = self._summary_payload(
+            {"type": "permission_mode_change", "mode": "acceptEdits"},
+            event_type="permission_mode_change",
+        )
+        assert mode["mode"] == "acceptEdits"
+
+        usage = self._summary_payload(
+            {
+                "type": "token_usage",
+                "input_tokens": 12400,
+                "output_tokens": 940,
+                "cache_read_input_tokens": 8000,
+            },
+            event_type="token_usage",
+        )
+        # Kept as integers: the reader formats them, and the string `"12400"`
+        # would make its numeric reads meaningless.
+        assert usage["input_tokens"] == 12400
+        assert usage["output_tokens"] == 940
+        assert usage["cache_read_input_tokens"] == 8000
+
+        meta = self._summary_payload(
+            {"type": "session_meta", "model": "claude-opus-5", "cwd": "/w/repo", "version": "2.1"},
+            event_type="session_meta",
+        )
+        assert (meta["model"], meta["cwd"], meta["version"]) == (
+            "claude-opus-5",
+            "/w/repo",
+            "2.1",
+        )
+
+        turn = self._summary_payload(
+            {"type": "turn_context", "turn_id": "t1", "permission_mode": "plan"},
+            event_type="turn_context",
+        )
+        assert (turn["turn_id"], turn["permission_mode"]) == ("t1", "plan")
+
+    def test_summary_payload_carries_subagent_identity(self) -> None:
+        # Without these the card's entire content is the word "Subagent".
+        payload = self._summary_payload(
+            {
+                "subagent_type": "backend-testing",
+                "description": "write the exhausted-retries test",
+                "uuid": "u2",
+            },
+            event_type="subagent_spawn",
+        )
+        assert payload["subagent_type"] == "backend-testing"
+        assert payload["description"] == "write the exhausted-retries test"
+
+    def test_summary_payload_flags_truncated_prose(self) -> None:
+        # Summary mode is the ONLY mode the conversation view requests, so a
+        # clipped answer with no flag is content the reader can never reach.
+        payload = self._summary_payload(
+            {"message": {"role": "assistant", "content": [{"type": "text", "text": "A" * 4000}]}}
+        )
+        block = payload["blocks"][0]
+        assert block["truncated"] is True
+        assert len(block["text"]) == MAX_SUMMARY_TEXT_CHARS
+
+        short = self._summary_payload(
+            {"message": {"role": "assistant", "content": [{"type": "text", "text": "short"}]}}
+        )
+        assert "truncated" not in short["blocks"][0]
+
+    def test_summary_payload_bounds_parallel_edit_diff_previews(self) -> None:
+        # ``diff_preview`` sat outside the per-event text budget, so 24
+        # parallel Edit blocks serialized to ~96 KB — 19 MB for a 200-event
+        # page against a nominal 2,000-char budget.
+        old = "\n".join("x" * 60 for _ in range(200))
+        new = "\n".join("y" * 60 for _ in range(200))
+
+        def _edit(index: int) -> dict[str, Any]:
+            return {
+                "type": "tool_use",
+                "id": f"toolu_{index}",
+                "name": "Edit",
+                "input": {"file_path": "a.py", "old_string": old, "new_string": new},
+            }
+
+        payload = self._summary_payload(
+            {"message": {"role": "assistant", "content": [_edit(i) for i in range(24)]}}
+        )
+        total = sum(len(b.get("diff_preview", "")) for b in payload["blocks"])
+        assert total <= MAX_SUMMARY_BLOCKS_DIFF_CHARS + 24 * MIN_SUMMARY_BLOCK_DIFF_CHARS
+        assert len(json.dumps(payload)) < 20_000
+
+        # A single edit — the overwhelmingly common case — comes out
+        # byte-identical to what the unbudgeted projection produced.
+        single = self._summary_payload({"message": {"role": "assistant", "content": [_edit(1)]}})
+        assert single["blocks"][0]["diff_preview"] == _edit_diff_preview(_edit(1)["input"])
+        assert len(single["blocks"][0]["diff_preview"]) <= MAX_DIFF_PREVIEW_CHARS
+
+    def test_summary_payload_keeps_grok_prose_beside_its_tool_calls(self) -> None:
+        # ``grok/assistant_message.json`` carries BOTH; emitting only the
+        # calls dropped the assistant's own words from the transcript.
+        payload = self._summary_payload(
+            self._fixture_payload("grok/assistant_message.json"),
+            event_type="assistant_message",
+        )
+        assert payload["blocks"][0] == {"type": "text", "text": "Reading the entrypoint."}
+        assert payload["blocks"][1]["type"] == "tool_use"
+
+    def test_summary_payload_carries_every_grok_tool_call(self) -> None:
+        payload = self._summary_payload(
+            {
+                "type": "assistant",
+                "tool_calls": [
+                    {"id": "call_a", "name": "read_file", "arguments": {"target_file": "a.py"}},
+                    {"id": "call_b", "name": "read_file", "arguments": {"target_file": "b.py"}},
+                ],
+            },
+            event_type="tool_call",
+        )
+
+        assert payload["blocks"] == [
+            {
+                "type": "tool_use",
+                "id": "call_a",
+                "name": "read_file",
+                "input_summary": "target_file=a.py",
+            },
+            {
+                "type": "tool_use",
+                "id": "call_b",
+                "name": "read_file",
+                "input_summary": "target_file=b.py",
+            },
+        ]
+        assert payload["name"] == "read_file"
+
+    def test_summary_payload_caps_block_count(self) -> None:
+        payload = self._summary_payload(
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": f"line {i}"} for i in range(40)],
+                }
+            }
+        )
+
+        blocks = payload["blocks"]
+        assert len(blocks) == 24
+        assert blocks[-1] == {"type": "truncated", "dropped": 17}
+
+    def test_summary_payload_marks_a_compaction_boundary(self) -> None:
+        boundary = self._summary_payload(
+            {"type": "system", "subtype": "compact_boundary"}, event_type="system"
+        )
+        assert boundary["type"] == "system"
+        assert boundary["subtype"] == "compact_boundary"
+
+        compacted = self._summary_payload(
+            {
+                "type": "user",
+                "isCompactSummary": "true",
+                "message": {"role": "user", "content": "summary of prior context"},
+            },
+            event_type="user_message",
+        )
+        assert compacted["isCompactSummary"] is True
+
+    def test_summary_payload_omits_blocks_for_plain_string_content(self) -> None:
+        # A bare-string ``content`` has no block structure to project;
+        # emitting an empty or synthesised ``blocks`` here would break
+        # the exact-equality lineage assertions below.
+        payload = self._summary_payload(
+            {"message": {"role": "user", "content": "hi"}}, event_type="user_message"
+        )
+
+        assert "blocks" not in payload
+
+    def test_summary_payload_carries_a_blocking_hook_attachment(self) -> None:
+        # A Claude hook line's top-level ``type`` is "system", so without
+        # the attachment the reader cannot tell a hook that BLOCKED a step
+        # from one that merely ran — and renders the blocked one as hidden
+        # plumbing.
+        payload = self._summary_payload(
+            self._fixture_payload("claude/hook_blocking.json"), event_type="hook_event"
+        )
+
+        assert payload["attachment"] == {
+            "type": "hook_blocking_error",
+            "stderr": "PreToolUse hook blocked the edit: feature branch required",
+        }
+
+    def test_summary_payload_ignores_a_non_hook_attachment(self) -> None:
+        payload = self._summary_payload(
+            {"type": "system", "attachment": {"type": "file_edit", "stderr": "noise"}},
+            event_type="system",
+        )
+
+        assert "attachment" not in payload
+
+    def test_summary_payload_bounds_block_text_on_a_tool_fan_out(self) -> None:
+        # Each block re-applying MAX_SUMMARY_TEXT_CHARS independently made
+        # one event's ceiling ~12 KB, and the loader asks for 200 events a
+        # page. The budget is per event, spent in payload order.
+        fan_out = self._summary_payload(
+            {
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "tool_result", "tool_use_id": f"toolu_{i}", "content": "x" * 900}
+                        for i in range(40)
+                    ],
+                }
+            },
+            event_type="user_message",
+        )
+
+        block_text = sum(len(b.get("text", "")) for b in fan_out["blocks"])
+        assert block_text <= (
+            MAX_SUMMARY_BLOCKS_TEXT_CHARS + MAX_SUMMARY_BLOCKS * MIN_SUMMARY_BLOCK_TEXT_CHARS
+        )
+        assert len(json.dumps(fan_out)) < 8_000
+        # The budget is spent, not merely truncated to a floor: the first
+        # block still reads at full length, the tail degrades to a stub.
+        assert len(fan_out["blocks"][0]["text"]) == MAX_SUMMARY_TEXT_CHARS
+        assert len(fan_out["blocks"][-2]["text"]) == MIN_SUMMARY_BLOCK_TEXT_CHARS
+
+    def test_summary_payload_does_not_truncate_a_lone_prose_block(self) -> None:
+        # The budget must not cost the common case anything: one assistant
+        # paragraph still gets the full per-block allowance.
+        payload = self._summary_payload(
+            {"message": {"role": "assistant", "content": [{"type": "text", "text": "y" * 400}]}}
+        )
+
+        assert payload["blocks"] == [{"type": "text", "text": "y" * 400}]
 
     @staticmethod
     def _lineage_event(payload: dict[str, object]) -> dict[str, object]:
@@ -2006,10 +2447,147 @@ class TestListSessionEvents:
         assert r.status_code == 200
         rows = r.json()["events"]
         assert rows[0]["payload"]["name"] == "str_replace"
-        assert rows[0]["payload"]["input_summary"] == "target_file=src/neura/main.py"
+        # A ``str_replace`` IS an edit, so the summary now carries the churn
+        # ``_edit_churn`` counts off ``old_string``/``new_string`` — one line
+        # out, one line in. The reader renders it as ``Edit … +1 −1``.
+        assert (
+            rows[0]["payload"]["input_summary"]
+            == "target_file=src/neura/main.py lines_added=1 lines_removed=1"
+        )
         assert rows[0]["payload"]["type"] == "assistant"
         assert rows[1]["payload"]["name"] == "read_file"
         assert rows[1]["payload"]["input_summary"] == "target_file=src/neura/config.py"
+
+    def test_summarize_tool_input_carries_a_read_line_window(self) -> None:
+        # The conversation reader turns this back into `Read a.py · L10-L59`.
+        assert (
+            _summarize_tool_input({"file_path": "a.py", "offset": 10, "limit": 50})
+            == "file_path=a.py offset=10 limit=50"
+        )
+
+    def test_summarize_tool_input_carries_edit_churn_when_the_harness_supplies_it(
+        self,
+    ) -> None:
+        assert (
+            _summarize_tool_input({"file_path": "a.py", "lines_added": 12, "lines_removed": 3})
+            == "file_path=a.py lines_added=12 lines_removed=3"
+        )
+
+    def test_summarize_tool_input_derives_edit_churn_from_a_real_edit_input(self) -> None:
+        """
+        The shape Claude's ``Edit`` tool actually emits.
+
+        Without deriving here the reader can never show an edit's churn: it
+        only requests ``payload_mode=summary``, which drops the raw ``input``
+        it would otherwise have counted from, and nothing anywhere in the
+        pipeline puts ``lines_added`` in a tool input. Replace-style counts,
+        so the card title agrees with the diff pane under it.
+        """
+        assert (
+            _summarize_tool_input(
+                {"file_path": "a.py", "old_string": "x\ny", "new_string": "x\nz\nw"}
+            )
+            == "file_path=a.py lines_added=3 lines_removed=2"
+        )
+
+    def test_summarize_tool_input_counts_a_pure_insertion_as_removing_nothing(self) -> None:
+        # An empty ``old_string`` is an insertion, not the removal of one
+        # blank line — ``"".split("\\n")`` would say 1.
+        assert (
+            _summarize_tool_input({"file_path": "a.py", "old_string": "", "new_string": "x\ny"})
+            == "file_path=a.py lines_added=2 lines_removed=0"
+        )
+
+    def test_summarize_tool_input_prefers_counts_the_harness_supplied(self) -> None:
+        assert (
+            _summarize_tool_input(
+                {
+                    "file_path": "a.py",
+                    "old_string": "x\ny",
+                    "new_string": "x\nz\nw",
+                    "lines_added": 1,
+                    "lines_removed": 1,
+                }
+            )
+            == "file_path=a.py lines_added=1 lines_removed=1"
+        )
+
+    def test_edit_diff_preview_renders_the_replaced_lines(self) -> None:
+        """
+        The hunk the reader's diff pane draws, shipped in summary mode.
+
+        Without it an ``Edit`` card whose title promised ``+12 −3`` expanded
+        to the single line ``Edit applied to …``: summary mode drops the raw
+        ``input``, so ``old_string``/``new_string`` never reached the browser.
+        """
+        assert (
+            _edit_diff_preview({"file_path": "a.py", "old_string": "x\ny", "new_string": "z"})
+            == "-x\n-y\n+z"
+        )
+
+    def test_edit_diff_preview_is_absent_without_both_sides(self) -> None:
+        # A write (``content``, no ``old_string``) has nothing to diff against,
+        # and the card must fall back to its Output pane rather than draw an
+        # all-additions hunk that claims to be a replacement.
+        assert _edit_diff_preview({"file_path": "a.py", "content": "x"}) is None
+        assert _edit_diff_preview({"file_path": "a.py", "old_string": "", "new_string": ""}) is None
+        assert _edit_diff_preview("not a mapping") is None
+
+    def test_edit_diff_preview_caps_both_halves(self) -> None:
+        """
+        A 2,000-line rewrite must not turn one event into a megabyte of JSON.
+
+        Budgeted evenly rather than first-come: spending the whole cap on the
+        removals would show none of what replaced them, which is the half the
+        reader opened the card for.
+        """
+        preview = _edit_diff_preview(
+            {
+                "old_string": "\n".join(f"old{i}" for i in range(100)),
+                "new_string": "\n".join(f"new{i}" for i in range(100)),
+            }
+        )
+        assert preview is not None
+        lines = preview.split("\n")
+        assert lines.count("-old0") == 1
+        assert "… 80 more removed lines" in lines
+        assert "… 80 more added lines" in lines
+        assert any(line.startswith("+new") for line in lines)
+
+    def test_summary_block_carries_the_edit_diff_preview(self) -> None:
+        block = _claude_content_block(
+            {
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "Edit",
+                "input": {"file_path": "a.py", "old_string": "x", "new_string": "y"},
+            }
+        )
+        assert block is not None
+        # Next to ``input_summary``, never inside it: that string has a strict
+        # ``key=value`` grammar the reader parses by splitting on known keys,
+        # and a multi-line value would break every card in the session.
+        assert block["input_summary"] == "file_path=a.py lines_added=1 lines_removed=1"
+        assert block["diff_preview"] == "-x\n+y"
+
+    def test_summarize_tool_input_leaves_a_shell_command_whole(self) -> None:
+        # No numeric keys are invented for a command, and the value is never
+        # split: the reader's parser treats an integer tail as a read window,
+        # so a command that happens to end in one must not gain extra keys.
+        assert (
+            _summarize_tool_input(
+                {"command": "curl -s https://api.example.com/v1 -d offset=0 -d limit=50"}
+            )
+            == "command=curl -s https://api.example.com/v1 -d offset=0 -d limit=50"
+        )
+
+    def test_summarize_tool_input_ignores_a_non_integer_line_window(self) -> None:
+        # ``offset=True`` would serialise as ``offset=True`` and break the
+        # reader's "the tail is integers to the end" test for the whole tail.
+        assert (
+            _summarize_tool_input({"file_path": "a.py", "offset": True, "limit": "lots"})
+            == "file_path=a.py"
+        )
 
     def test_summary_payload_reduces_serialized_event_bytes(self) -> None:
         sessions = AsyncMock()

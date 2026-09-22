@@ -25,32 +25,13 @@ import {
 } from "react";
 import Link from "next/link";
 import { useParams, usePathname, useSearchParams } from "next/navigation";
-import {
-  ArrowLeft,
-  Boxes,
-  Bot,
-  ChevronDown,
-  FileText,
-  GitBranch,
-  Globe,
-  Monitor,
-  Network,
-  Pencil,
-  Search,
-  Terminal,
-  Users,
-  Wrench,
-  type LucideIcon,
-} from "lucide-react";
+import { ArrowLeft, Boxes, ChevronDown, GitBranch, MessageSquare } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SearchField } from "@/components/ui/search-field";
 import {
-  useTelemetryEvents,
   useTelemetrySession,
-  useTelemetrySessionBranches,
-  type EventListResponse,
   type TelemetryEvent,
   type TelemetrySession,
   type TelemetryTool,
@@ -76,14 +57,58 @@ import {
 } from "../_components/event-stream";
 import { SessionSearchPanel } from "../_components/session-search-panel";
 import { EventInspector, SessionNetworkChrome } from "../_components/session-chrome";
+// Cycle by construction: `conversation-view.tsx` imports `isSessionLive` back
+// out of this module. Both bindings are hoisted function/component
+// declarations read at render time, never at module-evaluation time, so the
+// cycle resolves. Kept rather than duplicating `isSessionLive`, which is the
+// one piece of session interpretation both views must agree on.
+import { ConversationView } from "./conversation/conversation-view";
+import {
+  TOOL_CLASS_PRESENTATION,
+  type ToolClassPresentation,
+} from "./conversation/tool-card";
+import { useSessionEvents } from "./conversation/use-session-events";
 import { classifyEventToolClassKey, classifyToolClassKey } from "./tool-class";
 
 export default function TranscriptDetailPage() {
   const params = useParams<{ id: string }>();
   const sessionId = params?.id;
+  const searchParams = useSearchParams();
   // App Router reuses this client page across family/agent links. Key the
-  // body so pagination, filters, and EventInspector cannot leak across ids.
-  return <TranscriptDetailBody key={sessionId ?? ""} sessionId={sessionId} />;
+  // body so pagination, filters, and EventInspector cannot leak across ids —
+  // and key it on the VIEW too, for the same reason: the two views keep
+  // unrelated state under the same route, and switching between them must
+  // start the new one clean rather than inherit the old one's scroll, search
+  // and expansion.
+  //
+  // The conversation is the default (Project 031, L2-3): a reader arriving at
+  // a session wants to read it. `?view=events` is the daemon's-eye stream —
+  // the Gantt, the tool-class filter, the inspector and the raw payloads —
+  // reachable from `SessionHeader`'s segmented control and from every link
+  // that already carries the parameter. Anything else in `view` falls back to
+  // the conversation rather than 404ing on a typo.
+  const view = searchParams?.get("view") === "events" ? "events" : "conversation";
+  // `?seq=N` names an event in either view. Validated identically to the
+  // Events view's `deepLinkSeq` below: a non-numeric seq is not a target.
+  const rawSeq = searchParams?.get("seq");
+  const seq = rawSeq && /^\d+$/.test(rawSeq) ? Number(rawSeq) : null;
+  // `?q=` names a term, the way `?seq=` names an event. The cross-session
+  // message search on /transcripts links straight here carrying it, and both
+  // views have to honour it or the hit the reader clicked is discarded on
+  // arrival with nothing said.
+  const query = searchParams?.get("q") ?? "";
+
+  if (view === "events") {
+    return <TranscriptDetailBody key={`events:${sessionId ?? ""}`} sessionId={sessionId} />;
+  }
+  return (
+    <ConversationView
+      key={`conv:${sessionId ?? ""}`}
+      sessionId={sessionId}
+      initialSeq={seq}
+      initialQuery={query}
+    />
+  );
 }
 
 function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) {
@@ -92,6 +117,11 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
   const graphHref = pathname.includes("/agents/")
     ? `/transcripts/agents/${sessionId}/graph`
     : `/transcripts/${sessionId}/graph`;
+  // `/transcripts/agents/<id>` re-exports this page, so the way back to the
+  // conversation has to respect which of the two routes we are on.
+  const conversationHref = pathname.includes("/agents/")
+    ? `/transcripts/agents/${sessionId}`
+    : `/transcripts/${sessionId}`;
   // Pull the session row from the list endpoint and pluck the match.
   // Use the exact lookup route so deep sessions are not missed when
   // they are outside the first list page.
@@ -102,18 +132,16 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
   } = useTelemetrySession(sessionId);
   const session: TelemetrySession | null = sessionData ?? null;
 
-  const [pages, setPages] = useState<EventListResponse[]>([]);
-  const [afterSeq, setAfterSeq] = useState<number | undefined>(undefined);
   const [selectedEvent, setSelectedEvent] = useState<TelemetryEvent | null>(null);
   // `?seq=` seeds the inspector until the reader picks something else or
   // closes it; tracked separately so "close" is not re-opened by the URL.
   const [deepLinkDismissed, setDeepLinkDismissed] = useState(false);
-  // Seq the reader asked to jump to from a server search hit, and — when that
-  // seq was past the loaded pages — the anchor of the window we refetched for
-  // it. `windowAnchor` is what makes the "Showing events around #N" banner and
-  // its "Back to start" escape hatch appear.
+  // Seq the reader asked to jump to from a server search hit. When that seq
+  // was past the loaded pages the loader refetches a window around it and
+  // reports the anchor back as `windowAnchor`, which is what makes the
+  // "Showing events around #N" banner and its "Back to start" escape hatch
+  // appear.
   const [jumpSeq, setJumpSeq] = useState<number | null>(null);
-  const [windowAnchor, setWindowAnchor] = useState<number | null>(null);
   const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
   // Bumped on every *deliberate* scroll request so re-asking for the index the
   // list is already parked on still re-scrolls. Without it, clicking a search
@@ -135,127 +163,28 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
     return Number(raw);
   }, [searchParams]);
   const searchRef = useRef<HTMLInputElement>(null);
-  const {
-    data,
-    error,
-    isLoading,
-    mutate: retryEvents,
-  } = useTelemetryEvents(sessionId, {
-    afterSeq,
-    limit: 200,
-    payloadMode: "summary",
-    toolClass: toolClassFilter === "all" ? undefined : toolClassFilter,
-  });
-
-  /*
-   * Branch classification is whole-session state, but `pages` accumulates the
-   * stamps that were current when each page landed. The map OVERRIDES every
-   * retained stamp — otherwise the newest page describes the post-rewind
-   * session while everything above it still describes the one that no longer
-   * exists, until a full reload.
-   *
-   * Its liveness is its OWN, not the events page's. Polling while the session
-   * is still producing events is the only thing that notices a rewind on a
-   * session small enough to arrive in a single page — there is no "Load more"
-   * button to press, `useTelemetryEvents` does not revalidate on focus and has
-   * no refresh interval, so nothing else would ever ask again.
-   */
+  // Pagination, the whole-session branch map and the re-stamp that reconciles
+  // the two all live in `useSessionEvents` — none of it is view state, and the
+  // conversation view needs exactly the same loader. Everything downstream of
+  // `events` (selection, focus, expansion, filters, search) stays here.
   const sessionLive = isSessionLive(session);
-  const { data: branchMap, mutate: refreshBranchMap } = useTelemetrySessionBranches(
-    sessionId,
-    { live: sessionLive },
-  );
-  /*
-   * ...and an event page reporting a classification the map has not caught up
-   * to is a second, immediate cue — worth acting on rather than waiting out a
-   * poll tick. Read from the in-flight page or, while one is in flight, the
-   * last page retained: `useTelemetryEvents` has no `keepPreviousData`, so
-   * `data` is `undefined` for the whole duration of every "Load more".
-   *
-   * `requestedVersionRef` is what keeps this from looping: it fires at most
-   * once per PAIR of versions, so a backend still serving the cached (older)
-   * classification is asked once, not on every resulting re-render — while a
-   * refresh that does move the map, without landing on the page's version,
-   * still earns one more attempt rather than being locked out forever.
-   */
-  const stampSource = data ?? pages[pages.length - 1];
-  const pageBranchVersion = stampSource?.branch_version ?? "";
-  const pageClassifiedAt = stampSource?.branch_classified_at ?? 0;
-  const mappedVersion = branchMap?.branch_version ?? "";
-  const requestedVersionRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!pageBranchVersion) return;
-    if (mappedVersion === pageBranchVersion) return;
-    const attempt = `${pageBranchVersion}|${mappedVersion}`;
-    if (requestedVersionRef.current === attempt) return;
-    requestedVersionRef.current = attempt;
-    void refreshBranchMap();
-  }, [pageBranchVersion, mappedVersion, refreshBranchMap]);
-  /*
-   * Is the map the authority for the rows on screen? Two things have to hold,
-   * and neither is implied by the map merely having loaded.
-   *
-   * 1. Its own walk succeeded. The route's degrade path is a 200 carrying
-   *    `branching:"unavailable"`, an EMPTY `abandoned` list and
-   *    `truncated:false` — byte-for-byte what a healthy walk over a session
-   *    with nothing abandoned returns. Applied as though it were that, it
-   *    does not just fail to help: it CLEARS correct stamps, and re-presents
-   *    discarded turns as ordinary conversation with no fork frame and no
-   *    disclosure. "We could not tell" is not "nothing is abandoned".
-   * 2. It is not OLDER than the stamps it would overwrite. The version is a
-   *    digest — it says the two differ, never which came first — and the map
-   *    can legitimately be behind the page (two processes, two 30s
-   *    classification caches, one of them holding the pre-rewind answer).
-   *    `branch_classified_at` is the ordering. Equal versions need no
-   *    comparison, and a backend that sends neither timestamp leaves both at
-   *    0, which is the old map-always-wins behaviour.
-   */
-  const branchMapAuthoritative =
-    branchMap?.branching === "computed" &&
-    (mappedVersion === pageBranchVersion ||
-      (branchMap.branch_classified_at ?? 0) >= pageClassifiedAt);
-  const abandonedBySeq = useMemo(
-    () =>
-      new Map<number, string | null>(
-        branchMap?.abandoned?.map((a) => [a.seq, a.fork_id ?? null]) ?? [],
-      ),
-    [branchMap],
-  );
-
-  const events: TelemetryEvent[] = useMemo(() => {
-    const collected = pages.flatMap((p) => p.events);
-    const all =
-      data && (pages.length === 0 || pages[pages.length - 1] !== data)
-        ? [...collected, ...data.events]
-        : collected;
-    // No authoritative map — not loaded yet, a 404, an error, a walk that
-    // produced no knowledge, or one older than these stamps. The per-page
-    // stamps stay the best answer available; a map that cannot improve on
-    // them must never blank or reshuffle the stream.
-    if (!branchMap || !branchMapAuthoritative) return all;
-    // Re-stamping happens HERE, before `matchedEvents`, `streamItemsAll`,
-    // `loadedSeqs` and the Gantt read it, so every consumer sees one
-    // classification. Unchanged events keep their object identity so React
-    // does not see a new row on every page fetch.
-    const truncated = branchMap.truncated === true;
-    return all.map((event) => {
-      if (abandonedBySeq.has(event.seq)) {
-        const forkId = abandonedBySeq.get(event.seq) ?? null;
-        if (event.branch === "abandoned" && (event.fork_id ?? null) === forkId) {
-          return event;
-        }
-        return { ...event, branch: "abandoned" as const, fork_id: forkId };
-      }
-      // Absence means active only because the map is sparse-but-complete. Once
-      // it was clipped, absence means nothing: apply the positive marks and
-      // leave the rest as the server stamped them.
-      if (truncated) return event;
-      if ((event.branch ?? "active") === "active" && (event.fork_id ?? null) === null) {
-        return event;
-      }
-      return { ...event, branch: "active" as const, fork_id: null };
-    });
-  }, [pages, data, branchMap, branchMapAuthoritative, abandonedBySeq]);
+  const {
+    events,
+    nextAfterSeq,
+    loadedSeqs,
+    branching,
+    appliedBranchVersion,
+    isLoading,
+    error,
+    retryEvents,
+    loadMore: handleLoadMore,
+    reset: resetEventWindow,
+    jumpTo: jumpEventWindowTo,
+    windowAnchor,
+  } = useSessionEvents(sessionId, {
+    toolClass: toolClassFilter === "all" ? undefined : toolClassFilter,
+    live: sessionLive,
+  });
 
   const tool = session?.tool ?? "unknown";
   const normalizedQuery = eventQuery.trim();
@@ -301,19 +230,9 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
     if (!searching) return events;
     return events.filter((event) => eventMatchesQuery(event, normalizedQuery, tool));
   }, [events, searching, normalizedQuery, tool]);
-  // Sourced from whichever classification the rows are actually carrying, so
-  // `groupForks` and the degraded banner agree with them: the whole-session
-  // map when it is the authority, the pages otherwise (Lane A repeats the
-  // inventory on every page). Taking it from the map unconditionally is how a
-  // failed map turned into a missing fork frame around rows still correctly
-  // stamped abandoned — the walk that failed was the map's, not the page's.
-  // The LAST RETAINED page, not just `data` — `data` is `undefined` for the
-  // duration of every "Load more", and letting this go undefined there makes
-  // fork groups dissolve and re-form mid-fetch. `degraded` means the walk
-  // failed: keep every event inline and say so.
-  const branching = branchMapAuthoritative
-    ? branchMap?.branching
-    : (data?.branching ?? pages[pages.length - 1]?.branching);
+  // `branching` comes from `useSessionEvents`, sourced from whichever
+  // classification the rows are actually carrying, so `groupForks` and the
+  // degraded banner agree with them.
   const groupForks = branching !== "unavailable" && branching !== "degraded";
   const streamItemsAll = useMemo(
     () => compressEventStream(events, { showPlumbing, groupForks }),
@@ -355,14 +274,6 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
             return sum + item.events.length;
           }, 0),
     [showPlumbing, streamItemsAll],
-  );
-  const nextAfterSeq = data?.next_after_seq ?? null;
-
-  // `seq`s in the browser right now, so a server hit can say whether clicking
-  // it scrolls (cheap) or reloads a window (a fetch).
-  const loadedSeqs = useMemo(
-    () => new Set(events.map((event) => event.seq)),
-    [events],
   );
 
   // One resolution path for both ways a reader names an event: `?seq=` in the
@@ -476,9 +387,7 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
       return;
     }
     setJumpSeq(seq);
-    setWindowAnchor(seq);
-    setPages([]);
-    setAfterSeq(Math.max(-1, seq - 51));
+    jumpEventWindowTo(seq);
     setSelectedEvent(null);
     setDeepLinkDismissed(false);
     setFocusedIndex(null);
@@ -494,9 +403,7 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
   /** Leave a jumped-to window and stream from the top again. */
   function handleBackToStart() {
     setJumpSeq(null);
-    setWindowAnchor(null);
-    setPages([]);
-    setAfterSeq(undefined);
+    resetEventWindow();
     setSelectedEvent(null);
     setDeepLinkDismissed(true);
     setFocusedIndex(null);
@@ -635,7 +542,6 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
   // Adjusted during render rather than in an effect: React re-runs this pass
   // before committing, so the stale index never reaches the DOM. An effect
   // would paint one frame with the focus pointing at the wrong row.
-  const appliedBranchVersion = branchMapAuthoritative ? mappedVersion : "";
   const [queryAtFocus, setQueryAtFocus] = useState(normalizedQuery);
   const [stampAtFocus, setStampAtFocus] = useState(appliedBranchVersion);
   if (queryAtFocus !== normalizedQuery) {
@@ -674,23 +580,16 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  function handleLoadMore() {
-    if (!data || data.next_after_seq == null) return;
-    setPages((prev) => [...prev, data]);
-    setAfterSeq(data.next_after_seq);
-  }
-
   function handleToolClassFilterChange(next: TelemetryToolClass | "all") {
     if (next === toolClassFilter) return;
-    setPages([]);
-    setAfterSeq(undefined);
+    resetEventWindow();
     setToolClassFilter(next);
     setExpandedGroups({});
     setFocusedIndex(null);
     // The filter restarts the stream from seq 0, so a jumped-to window and its
-    // banner no longer describe what is on screen.
+    // banner no longer describe what is on screen. (`resetEventWindow` already
+    // dropped the anchor.)
     setJumpSeq(null);
-    setWindowAnchor(null);
   }
 
   // 404: session belongs to a different user (or doesn't exist).
@@ -708,12 +607,25 @@ function TranscriptDetailBody({ sessionId }: { sessionId: string | undefined }) 
           <ArrowLeft className="size-3" />
           Back to transcripts
         </Link>
-        <Button asChild variant="outline" size="sm" className="h-8 gap-1.5">
-          <Link href={graphHref} data-testid="open-session-graph">
-            <Boxes className="size-3.5" />
-            Graph
-          </Link>
-        </Button>
+        <div className="flex items-center gap-2">
+          {/*
+            The reciprocal of `SessionHeader`'s segmented control: this view is
+            reachable from the conversation, so the conversation must be
+            reachable from here. Bare `/transcripts/<id>` IS the conversation.
+          */}
+          <Button asChild variant="outline" size="sm" className="h-8 gap-1.5">
+            <Link href={conversationHref} data-testid="open-session-conversation">
+              <MessageSquare className="size-3.5" />
+              Conversation
+            </Link>
+          </Button>
+          <Button asChild variant="outline" size="sm" className="h-8 gap-1.5">
+            <Link href={graphHref} data-testid="open-session-graph">
+              <Boxes className="size-3.5" />
+              Graph
+            </Link>
+          </Button>
+        </div>
       </div>
 
       {sessionError && sessionError.status !== 404 ? (
@@ -1322,92 +1234,14 @@ type ToolClassKey =
 
 type ToolClassCounts = Record<ToolClassKey, number>;
 
-interface ToolClassInfo {
-  key: ToolClassKey;
-  label: string;
-  Icon: LucideIcon;
-  className: string;
-}
+/**
+ * Icon + tint per tool class. Single-sourced in `conversation/tool-card.tsx`
+ * so a shell call looks like a shell call in both views; this alias is what
+ * the rest of this file still calls it.
+ */
+type ToolClassInfo = ToolClassPresentation;
 
-const TOOL_CLASSES: Record<ToolClassKey, ToolClassInfo> = {
-  shell: {
-    key: "shell",
-    label: "Shell",
-    Icon: Terminal,
-    className:
-      "border-surface-success-border bg-surface-success text-surface-success-foreground",
-  },
-  file_read: {
-    key: "file_read",
-    label: "File read",
-    Icon: FileText,
-    className:
-      "border-surface-info-border bg-surface-info text-surface-info-foreground",
-  },
-  file_edit: {
-    key: "file_edit",
-    label: "File edit",
-    Icon: Pencil,
-    className:
-      "border-surface-warning-border bg-surface-warning text-surface-warning-foreground",
-  },
-  file_write: {
-    key: "file_write",
-    label: "File write",
-    Icon: Pencil,
-    className:
-      "border-surface-error-border bg-surface-error text-surface-error-foreground",
-  },
-  search: {
-    key: "search",
-    label: "Search",
-    Icon: Search,
-    className:
-      "border-surface-info-border bg-surface-info text-surface-info-foreground",
-  },
-  subagent: {
-    key: "subagent",
-    label: "Subagent",
-    Icon: Users,
-    className:
-      "border-border bg-muted text-muted-foreground",
-  },
-  plan: {
-    key: "plan",
-    label: "Plan",
-    Icon: Bot,
-    className:
-      "border-border bg-muted text-muted-foreground",
-  },
-  mcp: {
-    key: "mcp",
-    label: "MCP",
-    Icon: Network,
-    className:
-      "border-border bg-muted text-muted-foreground",
-  },
-  browser: {
-    key: "browser",
-    label: "Browser",
-    Icon: Monitor,
-    className:
-      "border-surface-info-border bg-surface-info text-surface-info-foreground",
-  },
-  network: {
-    key: "network",
-    label: "Network",
-    Icon: Globe,
-    className:
-      "border-border/50 bg-accent/40 text-brand-accent",
-  },
-  other: {
-    key: "other",
-    label: "Other",
-    Icon: Wrench,
-    className:
-      "border-border bg-muted text-muted-foreground",
-  },
-};
+const TOOL_CLASSES = TOOL_CLASS_PRESENTATION;
 
 const FILTER_TOOL_CLASS_KEYS: readonly Exclude<ToolClassKey, "other">[] = [
   "shell",

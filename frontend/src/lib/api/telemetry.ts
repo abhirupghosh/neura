@@ -193,6 +193,79 @@ export type TelemetrySpeaker =
   | "tool_result"
   | "unknown";
 
+/**
+ * One block of a turn, as projected by the backend's summary mode
+ * (`_summarize_payload_blocks` in `src/neura/server/api_telemetry.py`).
+ *
+ * Vendor-neutral: a Claude `message.content` entry, a Codex response
+ * item, and a Grok `tool_calls` entry all land in the same four shapes,
+ * so the conversation reader pairs `tool_use.id` to
+ * `tool_result.tool_use_id` without caring which CLI produced the line.
+ * `truncated` is the backend's own cap marker (24 blocks per event).
+ */
+export type TelemetrySummaryBlock =
+  /**
+   * `truncated` says the server CLIPPED this text. Summary mode is the only
+   * mode the conversation view requests, so without the flag there is no way
+   * to tell an answer that fit the 500-char cap from one whose tail was
+   * dropped — and no way to offer the full payload that still has it.
+   */
+  | { type: "text"; text: string; truncated?: true }
+  | { type: "thinking"; text?: string; redacted?: true; truncated?: true }
+  | {
+      type: "tool_use";
+      id?: string;
+      name: string;
+      input_summary?: string;
+      /**
+       * A replace-style hunk for an edit: every old line `-`-prefixed, every
+       * new line `+`-prefixed, capped server-side at 40 lines. Rides NEXT TO
+       * `input_summary` rather than inside it — that string has a strict
+       * `key=value` grammar the reader parses by splitting on known keys, so
+       * a multi-line value there would break every card in the session.
+       */
+      diff_preview?: string;
+    }
+  | {
+      type: "tool_result";
+      tool_use_id?: string;
+      is_error?: true;
+      text?: string;
+      truncated?: true;
+    }
+  | { type: "truncated"; dropped: number };
+
+/**
+ * A *view* over `TelemetryEvent.payload` when `payload_mode === "summary"`,
+ * not a replacement for it: the payload stays `Record<string, unknown>` on
+ * the wire and several call sites index it freely. The extractor in the
+ * conversation reader applies this shape after checking `_summary`.
+ *
+ * Every field is optional because the backend only emits what the raw
+ * line actually carried.
+ */
+export interface TelemetrySummaryPayload {
+  _summary: true;
+  /** Flattened turn text — legacy, kept for the scanning views. */
+  text?: string;
+  role?: string;
+  /** First tool name only; `blocks` carries every call. */
+  name?: string;
+  input_summary?: string;
+  type?: string;
+  status?: string;
+  /** Present when it adds to `type` — e.g. `compact_boundary`. */
+  subtype?: string;
+  blocks?: TelemetrySummaryBlock[];
+  exit_code?: number;
+  duration_ms?: number;
+  /** The post-compaction summary turn. */
+  isCompactSummary?: true;
+  uuid?: string;
+  parentUuid?: string;
+  isSidechain?: true;
+}
+
 export interface TelemetryEvent {
   id: string;
   session_id: string;
