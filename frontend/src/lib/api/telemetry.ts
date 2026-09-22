@@ -125,7 +125,28 @@ export interface TelemetrySession {
   github_issue?: string | null;
   first_speaker?: string | null;
   first_prompt_preview?: string | null;
+  /**
+   * Per-session rollup LEFT JOINed from `telemetry_fact_sessions`, plus the
+   * subagent `child_count`. All optional: a session with no fact row — or a
+   * half-migrated database — leaves them undefined and `outcome` stays null.
+   */
+  duration_sec?: number | null;
+  turn_count?: number | null;
+  tool_call_count?: number | null;
+  error_count?: number;
+  stuck?: boolean;
+  child_count?: number;
+  outcome?: TelemetrySessionOutcome | null;
 }
+
+/**
+ * Derived session outcome (backend `_derive_session_outcome`). Deliberately
+ * has no `completed` member: nothing in the event stream records whether the
+ * user got what they wanted, so "the session stopped" is the strongest claim
+ * the data supports. `null` means there is no fact row at all — the UI renders
+ * no pill rather than a guess.
+ */
+export type TelemetrySessionOutcome = "active" | "interrupted" | "stuck" | "ended";
 
 export interface TelemetrySessionTreeNode {
   session: TelemetrySession;
@@ -182,6 +203,15 @@ export interface TelemetrySessionListRow {
   nick?: string | null;
   parent_external_id?: string | null;
   first_prompt_preview?: string | null;
+  github_issue?: string | null;
+  /** Same rollup as {@link TelemetrySession} — see the note there. */
+  duration_sec?: number | null;
+  turn_count?: number | null;
+  tool_call_count?: number | null;
+  error_count?: number;
+  stuck?: boolean;
+  child_count?: number;
+  outcome?: TelemetrySessionOutcome | null;
 }
 
 export type TelemetrySpeaker =
@@ -401,7 +431,20 @@ export interface EventListResponse {
  */
 export interface TelemetryRepo {
   repo_key: string;
+  /** Every session in the repo, subagent runs included. */
   session_count: number;
+  /**
+   * Sessions a *rolled-up* list renders — the backend applies the same
+   * "no parent, or no listed parent" predicate the list itself uses.
+   *
+   * This is the number to label a facet row or a repo header with.
+   * `session_count` counts children the rolled-up list folds under their
+   * parent, so it advertises a total the list can never reach: a repo with
+   * 342 sessions, 200 of them spawned subagents, rendered ~142 rows under a
+   * "342 sessions" heading. Optional because a backend that predates the
+   * field simply omits it; callers fall back to `session_count`.
+   */
+  root_session_count?: number;
   last_event_at: string | null;
   tools: TelemetryTool[];
   /**
@@ -505,6 +548,21 @@ export interface UseTelemetrySessionsOptions {
    * {@link UNATTRIBUTED_REPO_KEY} to fetch sessions with no repo attribution.
    */
   repoKey?: string;
+  /**
+   * Fold subagent/workflow sessions out of the top level so a parent owns its
+   * children (they are fetched on demand from `/sessions/{id}/tree`).
+   *
+   * Defaults to `true` here rather than on the server: the backend keeps its
+   * historical flat default for API clients, and it is this hook that opts
+   * every UI consumer into the rolled-up shape.
+   */
+  rollUpChildren?: boolean;
+  /** ISO instant — only sessions whose last event landed at/after it. */
+  since?: string;
+  /** Only sessions with hook blocks, tool denials or a detected stuck loop. */
+  hasErrors?: boolean;
+  /** Only sessions carrying a GitHub issue reference. */
+  hasIssueRef?: boolean;
 }
 
 /**
@@ -515,13 +573,29 @@ export interface UseTelemetrySessionsOptions {
  * `next_cursor`. This keeps the hook itself dumb and cacheable.
  */
 export function useTelemetrySessions(opts: UseTelemetrySessionsOptions = {}) {
-  const { tool, cursor, limit = 50, repoKey, view = "full" } = opts;
+  const {
+    tool,
+    cursor,
+    limit = 50,
+    repoKey,
+    view = "full",
+    rollUpChildren = true,
+    since,
+    hasErrors,
+    hasIssueRef,
+  } = opts;
   const qs = new URLSearchParams();
   if (tool) qs.set("tool", tool);
   if (cursor) qs.set("cursor", cursor);
   if (repoKey) qs.set("repo_key", repoKey);
   qs.set("view", view);
   qs.set("limit", String(limit));
+  // Facets are serialised only when truthy, so the SWR cache key for an
+  // unfiltered list stays byte-stable across callers that pass nothing.
+  if (rollUpChildren) qs.set("roll_up_children", "true");
+  if (since) qs.set("since", since);
+  if (hasErrors) qs.set("has_errors", "true");
+  if (hasIssueRef) qs.set("has_issue_ref", "true");
   const path = `/api/proxy/telemetry/sessions?${qs.toString()}`;
   return useSWR<SessionListResponse, TelemetryApiError>(path, fetcher, {
     revalidateOnFocus: false,

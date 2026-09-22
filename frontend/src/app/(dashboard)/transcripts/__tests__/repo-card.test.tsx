@@ -1,19 +1,24 @@
 /**
- * RepoCard / landing-grid rendering tests (commit 964f3e9).
+ * Repo-facet rendering tests.
  *
- * `RepoCard` is a private component inside `transcripts/page.tsx`, so we
- * exercise it through the exported `TranscriptsPage`, feeding the repo
- * rows in via a mocked `useTelemetryRepos`. This mirrors the real render
- * path (page → grid → RepoCard) without exporting internals.
+ * These were the `RepoCard` / landing-grid tests (commit 964f3e9). Project 031
+ * replaced the repo grid with a facet rail, so every case here is the
+ * like-for-like successor of the card case it came from — same claim, new
+ * markup:
+ *   - matched   → canonical identity on the row: bare label, full `owner/repo`
+ *                 in `title` and the accessible name. The card's GitHub link
+ *                 did *not* survive the move — a navigation action inside a
+ *                 filter control fires a different verb than every other row
+ *                 and eats the label's width, so repo → GitHub now lives only
+ *                 in the repo page header.
+ *   - unmatched → bare derived key under "Not linked", with the new tooltip
+ *   - ambiguous → "ambiguous" marker, owner hidden
+ *   - __none__  → rendered as "Unattributed" inside the same group
+ * plus the session count, which the card carried and the facet still does.
  *
- * Covers the four canonical-identity branches the commit introduced:
- *   - matched   → canonical owner/repo + GitHub link (target/rel set)
- *   - unmatched → bare derived key + "unmatched" badge, no GitHub link
- *   - ambiguous → "ambiguous" badge, no GitHub link, owner hidden
- *   - __none__  → the Unattributed treatment still renders
- *
- * Harness mirrors the repo's existing component tests (createRoot + act,
- * with next/link and next/navigation mocked for happy-dom).
+ * `SessionFacets` is private to the page's composition, so we exercise it
+ * through the exported `TranscriptsPage`, feeding rows in via a mocked
+ * `useTelemetryRepos` — the same seam the card tests used.
  */
 
 import { act } from "react";
@@ -29,8 +34,8 @@ import {
 
 // ---------- Mocks ----------
 
-// The SWR hook is the single seam between the page and the network; we
-// swap it for a value-returning stub so the grid renders synchronously.
+// The SWR hooks are the single seam between the page and the network; we
+// swap them for value-returning stubs so the rail renders synchronously.
 let mockReposResult: {
   data?: TelemetryReposResponse;
   error?: TelemetryApiError;
@@ -49,6 +54,19 @@ vi.mock("@/lib/api/telemetry", async (importOriginal) => {
     ...actual,
     useTelemetryRepos: () => mockReposResult,
     useTelemetryMessageSearch: () => mockMessageSearchResult,
+    // The landing body is now the sessions list; it must not reach the network.
+    useTelemetrySessions: () => ({
+      data: { sessions: [], next_cursor: null },
+      error: undefined,
+      isLoading: false,
+      mutate: () => {},
+    }),
+    useTelemetrySessionTree: () => ({
+      data: undefined,
+      error: undefined,
+      isLoading: false,
+      mutate: () => {},
+    }),
     useTelemetryRepoSpace: () => ({
       data: undefined,
       error: undefined,
@@ -135,20 +153,46 @@ function renderWithRepos(repos: TelemetryRepo[]): Promise<void> {
   return mount(<TranscriptsPage />);
 }
 
-function repoCard(): HTMLElement | null {
-  return container.querySelector("[data-testid='transcripts-repo-card']");
+/** Every selectable repo facet row, in render order. */
+function repoRows(): HTMLElement[] {
+  return Array.from(
+    container.querySelectorAll("[data-testid='session-facet-repo']"),
+  );
 }
 
+function repoRow(repoKey: string): HTMLElement | null {
+  return container.querySelector(
+    `[data-testid='session-facet-repo'][data-repo-key='${repoKey}']`,
+  );
+}
+
+/**
+ * Any GitHub link inside the rail. The card had one per repo; the facet has
+ * none, so every case asserts this is null. Scoped to the rail because the
+ * empty session list also links to github.com (the install doc), and that
+ * link is not what any of these cases is about.
+ */
 function githubLink(): HTMLAnchorElement | null {
   return container.querySelector(
-    "a[href^='https://github.com/']",
+    "[data-testid='session-facets'] a[href^='https://github.com/']",
   ) as HTMLAnchorElement | null;
+}
+
+function notLinkedGroup(): HTMLDetailsElement | null {
+  return container.querySelector(
+    "[data-testid='session-facet-not-linked']",
+  ) as HTMLDetailsElement | null;
+}
+
+/** The marker element a not-linked row carries, if any. */
+function markerFor(repoKey: string): HTMLElement | null {
+  return repoRow(repoKey)?.querySelector("[title]") ?? null;
 }
 
 // ---------- Tests ----------
 
-describe("RepoCard — matched", () => {
-  it("renders canonical owner/repo and a GitHub link", async () => {
+describe("repo facet — matched", () => {
+  it("renders the canonical identity and no navigation affordance", async () => {
     await renderWithRepos([
       makeRepo({
         repo_key: "neura",
@@ -159,27 +203,36 @@ describe("RepoCard — matched", () => {
       }),
     ]);
 
-    // Canonical owner prefix + repo name (owner stripped from the title).
-    expect(container.textContent).toContain("abhirupghosh/");
-    const card = repoCard();
-    expect(card?.textContent).toBe("neura");
-
-    const link = githubLink();
-    expect(link).not.toBeNull();
-    expect(link?.getAttribute("href")).toBe(
-      "https://github.com/abhirupghosh/neura",
+    // The visible label is the bare name: a 240px rail truncated every repo
+    // in one org to the same "abhirupghosh/sai…" prefix, which made the rail
+    // unusable for picking a repo. The full identity is still reachable — as
+    // the hover title and, more importantly, the accessible name.
+    const row = repoRow("neura");
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain("neura");
+    expect(row?.getAttribute("title")).toBe("abhirupghosh/neura");
+    expect(row?.getAttribute("aria-label")).toBe(
+      "abhirupghosh/neura",
     );
-    expect(link?.getAttribute("target")).toBe("_blank");
-    expect(link?.getAttribute("rel")).toBe("noopener noreferrer");
+    // No second repo shares the bare name, so the owner line stays off.
+    expect(
+      row?.querySelector("[data-testid='session-facet-repo-owner']"),
+    ).toBeNull();
 
-    // The matched branch must NOT render the fallback badges.
-    expect(container.textContent).not.toContain("unmatched");
+    // The card's per-repo GitHub link did not come along: the row is a filter,
+    // and a second, differently-verbed target inside it cost ~20px of the
+    // label's width for an action the repo page header already offers.
+    expect(githubLink()).toBeNull();
+
+    // A linked repo is never filed under "Not linked".
+    expect(notLinkedGroup()).toBeNull();
     expect(container.textContent).not.toContain("ambiguous");
   });
 
-  it("renders the full name when repo_full_name has no slash to strip", async () => {
-    // Defensive: a single-segment full name falls back to itself rather
-    // than rendering empty after split/slice.
+  it("renders the full name when repo_full_name has no slash", async () => {
+    // Defensive: the card used to strip the owner segment and fall back to the
+    // whole name; the facet renders the full name directly, so a single-segment
+    // name must still come out intact rather than empty.
     await renderWithRepos([
       makeRepo({
         repo_key: "lonely",
@@ -188,12 +241,28 @@ describe("RepoCard — matched", () => {
         matched: true,
       }),
     ]);
-    expect(repoCard()?.textContent).toBe("lonely");
+    expect(repoRow("lonely")?.textContent).toContain("lonely");
+  });
+
+  it("shows the session count on the repo facet", async () => {
+    // The count was on the card; it survives as the right-hand number on the
+    // facet row. `/repos` is unfiltered, so this is the only facet that gets
+    // to show one.
+    await renderWithRepos([
+      makeRepo({
+        repo_key: "neura",
+        repo_full_name: "abhirupghosh/neura",
+        repo_owner: "abhirupghosh",
+        matched: true,
+        session_count: 42,
+      }),
+    ]);
+    expect(repoRow("neura")?.textContent).toContain("42");
   });
 });
 
-describe("RepoCard — unmatched", () => {
-  it("renders the bare derived key, an 'unmatched' badge, and no GitHub link", async () => {
+describe("repo facet — unmatched", () => {
+  it("files the bare derived key under a collapsed 'Not linked (N)' group", async () => {
     await renderWithRepos([
       makeRepo({
         repo_key: "acme/internal-tool",
@@ -204,16 +273,37 @@ describe("RepoCard — unmatched", () => {
       }),
     ]);
 
-    // The card title is the raw derived key, untouched.
-    expect(repoCard()?.textContent).toBe("acme/internal-tool");
-    expect(container.textContent).toContain("unmatched");
+    const group = notLinkedGroup();
+    expect(group).not.toBeNull();
+    // Collapsed by default — unresolvable keys are the long tail, not the lede.
+    expect(group?.open).toBeFalsy();
+    // The summary is shaped like the facet rows above it: label on the left,
+    // count in its own fixed column — not a parenthesised caption — and in
+    // the same unit those rows use, sessions.
+    const summary = group?.querySelector("summary");
+    expect(summary?.textContent).toContain("Not linked");
+    expect(
+      summary?.querySelector("[data-testid='session-facet-not-linked-count']")
+        ?.textContent,
+    ).toBe("3");
+
+    // The row label is the raw derived key, untouched.
+    expect(repoRow("acme/internal-tool")?.textContent).toContain(
+      "acme/internal-tool",
+    );
+    // "UNMATCHED" is gone; the copy now says what the reader can't do.
+    expect(container.textContent).not.toContain("unmatched");
+    expect(markerFor("acme/internal-tool")?.textContent).toBe("Not linked");
+    expect(markerFor("acme/internal-tool")?.getAttribute("title")).toBe(
+      "This folder name didn't resolve to a linked GitHub repository.",
+    );
     expect(container.textContent).not.toContain("ambiguous");
     expect(githubLink()).toBeNull();
   });
 
-  it("renders unmatched when matched is true but repo_full_name is missing", async () => {
-    // matched without a full name is not trustworthy as canonical, so the
-    // card must fall back to the unmatched treatment (no link).
+  it("treats matched-without-a-full-name as not linked", async () => {
+    // matched without a full name is not trustworthy as canonical, so the row
+    // must fall back to the not-linked treatment (no link).
     await renderWithRepos([
       makeRepo({
         repo_key: "acme/half-matched",
@@ -223,14 +313,16 @@ describe("RepoCard — unmatched", () => {
         ambiguous: false,
       }),
     ]);
-    expect(repoCard()?.textContent).toBe("acme/half-matched");
-    expect(container.textContent).toContain("unmatched");
+    expect(repoRow("acme/half-matched")?.textContent).toContain(
+      "acme/half-matched",
+    );
+    expect(markerFor("acme/half-matched")?.textContent).toBe("Not linked");
     expect(githubLink()).toBeNull();
   });
 });
 
-describe("RepoCard — ambiguous", () => {
-  it("renders the 'ambiguous' badge, no GitHub link, and hides the owner", async () => {
+describe("repo facet — ambiguous", () => {
+  it("keeps its own marker and tooltip, shows no GitHub link, hides the owner", async () => {
     await renderWithRepos([
       makeRepo({
         repo_key: "widget",
@@ -242,18 +334,21 @@ describe("RepoCard — ambiguous", () => {
       }),
     ]);
 
-    expect(container.textContent).toContain("ambiguous");
+    expect(markerFor("widget")?.textContent).toBe("ambiguous");
+    expect(markerFor("widget")?.getAttribute("title")).toBe(
+      "This key matched more than one repo; pick the right one to link it.",
+    );
     expect(container.textContent).not.toContain("unmatched");
     expect(githubLink()).toBeNull();
-    // Title falls back to the bare derived key; canonical owner prefix
-    // is not shown for ambiguous matches.
-    expect(repoCard()?.textContent).toBe("widget");
+    // Label falls back to the bare derived key; the canonical owner prefix is
+    // not shown for ambiguous matches.
+    expect(repoRow("widget")?.textContent).toContain("widget");
     expect(container.textContent).not.toContain("acme/");
   });
 });
 
-describe("RepoCard — unattributed", () => {
-  it("renders the Unattributed treatment for the __none__ key", async () => {
+describe("repo facet — unattributed", () => {
+  it("renders the __none__ key as 'Unattributed' inside the not-linked group", async () => {
     await renderWithRepos([
       makeRepo({
         repo_key: UNATTRIBUTED_REPO_KEY,
@@ -263,15 +358,48 @@ describe("RepoCard — unattributed", () => {
       }),
     ]);
 
-    const unattributed = container.querySelector(
-      "[data-testid='transcripts-unattributed-card']",
+    const row = repoRow(UNATTRIBUTED_REPO_KEY);
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain("Unattributed");
+    expect(row?.textContent).toContain("5");
+    // It lives under the same disclosure as the unresolvable keys…
+    expect(notLinkedGroup()?.contains(row!)).toBe(true);
+    // …but the sentinel key itself is never shown to the reader.
+    expect(container.textContent).not.toContain(UNATTRIBUTED_REPO_KEY);
+    // "Not linked" is about a folder that failed to resolve; the absence of a
+    // repo is a different thing and carries no marker.
+    expect(markerFor(UNATTRIBUTED_REPO_KEY)).toBeNull();
+  });
+
+  it("sorts the unattributed bucket last among the not-linked keys", async () => {
+    await renderWithRepos([
+      makeRepo({ repo_key: UNATTRIBUTED_REPO_KEY, session_count: 5 }),
+      makeRepo({ repo_key: "acme/internal-tool" }),
+    ]);
+    const keys = repoRows().map((r) => r.getAttribute("data-repo-key"));
+    expect(keys.indexOf("acme/internal-tool")).toBeLessThan(
+      keys.indexOf(UNATTRIBUTED_REPO_KEY),
     );
-    expect(unattributed).not.toBeNull();
-    expect(container.textContent).toContain("Unattributed");
-    expect(container.textContent).toContain("Unattributed sessions");
-    // The unattributed bucket is split out of the repo grid, so it must
-    // not render as a normal repo card.
-    expect(repoCard()).toBeNull();
+  });
+});
+
+describe("repo facet — ordering", () => {
+  it("lists linked repos before the not-linked disclosure", async () => {
+    await renderWithRepos([
+      makeRepo({ repo_key: "acme/internal-tool" }),
+      makeRepo({
+        repo_key: "neura",
+        repo_full_name: "abhirupghosh/neura",
+        repo_owner: "abhirupghosh",
+        matched: true,
+      }),
+    ]);
+    const linkedRow = repoRow("neura")!;
+    const unlinkedRow = repoRow("acme/internal-tool")!;
+    expect(
+      linkedRow.compareDocumentPosition(unlinkedRow) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 });
 
@@ -300,10 +428,12 @@ describe("cross-session message search", () => {
       "[data-testid='transcripts-message-search']",
     ) as HTMLInputElement | null;
     expect(input).toBeTruthy();
-    expect(input?.getAttribute("placeholder")).toBe("Search messages across sessions…");
+    expect(input?.getAttribute("placeholder")).toBe(
+      "Search sessions and messages…",
+    );
   });
 
-  it("replaces the repo grid with message hits", async () => {
+  it("replaces the session list with message hits", async () => {
     mockMessageSearchResult = {
       data: {
         hits: [
@@ -337,21 +467,21 @@ describe("cross-session message search", () => {
       isLoading: false,
     };
     await renderWithRepos([makeRepo({ repo_key: "neura" })]);
-    expect(repoCard()).toBeTruthy();
 
     await typeMessageSearch("inspect");
 
-    expect(container.querySelector("[data-testid='transcripts-message-search-hit']")?.textContent).toContain(
-      "please inspect this payload",
+    const hit = container.querySelector(
+      "[data-testid='transcripts-message-search-hit']",
     );
-    expect(container.querySelector("[data-testid='transcripts-message-search-hit']")?.textContent).toContain(
-      "dev-mbp",
-    );
+    expect(hit?.textContent).toContain("please inspect this payload");
+    expect(hit?.textContent).toContain("dev-mbp");
     expect(container.querySelector("mark")?.textContent).toBe("inspect");
-    expect(
-      container.querySelector("[data-testid='transcripts-message-search-hit']")?.getAttribute("href"),
-    ).toBe("/transcripts/s1?q=inspect");
-    expect(repoCard()).toBeNull();
+    expect(hit?.getAttribute("href")).toBe("/transcripts/s1?q=inspect");
+
+    // The rail stays on screen (inert) so the page does not reflow between
+    // list mode and search mode.
+    expect(repoRow("neura")).not.toBeNull();
+    expect(repoRow("neura")?.hasAttribute("disabled")).toBe(true);
   });
 
   it("shows an empty state when no messages match", async () => {
@@ -362,8 +492,95 @@ describe("cross-session message search", () => {
     };
     await renderWithRepos([makeRepo({ repo_key: "neura" })]);
     await typeMessageSearch("xyzzy");
-    expect(container.querySelector("[data-testid='transcripts-message-search-empty']")?.textContent).toContain(
-      "No messages match “xyzzy”.",
+    expect(
+      container.querySelector("[data-testid='transcripts-message-search-empty']")
+        ?.textContent,
+    ).toContain("No messages match “xyzzy”.");
+  });
+});
+
+describe("repo facet — labels and counts", () => {
+  it("disambiguates two repos that share a bare name", async () => {
+    // Same owner, same bare name is impossible; different owners is not, and
+    // it is the only case where dropping the owner would make two rows read
+    // identically. The owner comes back exactly then, and not otherwise.
+    await renderWithRepos([
+      makeRepo({
+        repo_key: "widget-a",
+        repo_full_name: "abhirupghosh/widget",
+        repo_owner: "abhirupghosh",
+        matched: true,
+      }),
+      makeRepo({
+        repo_key: "widget-b",
+        repo_full_name: "Acme/widget",
+        repo_owner: "Acme",
+        matched: true,
+      }),
+      makeRepo({
+        repo_key: "solo",
+        repo_full_name: "abhirupghosh/neura",
+        repo_owner: "abhirupghosh",
+        matched: true,
+      }),
+    ]);
+
+    const ownerOf = (key: string) =>
+      repoRow(key)?.querySelector(
+        "[data-testid='session-facet-repo-owner']",
+      )?.textContent;
+    expect(ownerOf("widget-a")).toBe("abhirupghosh");
+    expect(ownerOf("widget-b")).toBe("Acme");
+    // The uncontested repo spends none of the rail's width on its owner.
+    expect(ownerOf("solo")).toBeUndefined();
+
+    // Whatever the label does, the accessible name is the full identity.
+    expect(repoRow("widget-a")?.getAttribute("aria-label")).toBe(
+      "abhirupghosh/widget",
     );
+    expect(repoRow("widget-b")?.getAttribute("aria-label")).toBe("Acme/widget");
+  });
+
+  it("counts the rows the list will render, not every session ever", async () => {
+    // The rail's number is read as a promise about the list one click away.
+    // `session_count` includes subagent runs the rolled-up list folds under
+    // their parent, so it promised 342 above a list that renders 142.
+    await renderWithRepos([
+      makeRepo({
+        repo_key: "neura",
+        repo_full_name: "abhirupghosh/neura",
+        repo_owner: "abhirupghosh",
+        matched: true,
+        session_count: 342,
+        root_session_count: 142,
+      }),
+    ]);
+
+    const count = repoRow("neura")?.querySelector(
+      "[data-testid='session-facet-repo-count']",
+    );
+    expect(count?.textContent).toBe("142");
+    // The folded remainder is disclosed rather than discarded, so the reader
+    // who expected 342 gets the reconciliation instead of suspecting a bug.
+    expect(count?.getAttribute("title")).toContain("200 subagent runs");
+  });
+
+  it("falls back to session_count when the backend omits the root count", async () => {
+    await renderWithRepos([
+      makeRepo({
+        repo_key: "neura",
+        repo_full_name: "abhirupghosh/neura",
+        repo_owner: "abhirupghosh",
+        matched: true,
+        session_count: 7,
+      }),
+    ]);
+
+    const count = repoRow("neura")?.querySelector(
+      "[data-testid='session-facet-repo-count']",
+    );
+    expect(count?.textContent).toBe("7");
+    // Nothing to reconcile, so no hover copy inventing a breakdown.
+    expect(count?.getAttribute("title")).toBeNull();
   });
 });

@@ -141,20 +141,72 @@ export function formatBucketLabel(iso: string, bucket: "hour" | "day" | "week"):
 }
 
 /**
+ * One decimal below 100, none at or above it — `1.5`, `12.3`, `999`.
+ * Only used for the scaled (k / M / B) tiers; see `formatMetricLabel`
+ * for why the threshold is there.
+ */
+function scaledDigits(v: number): string {
+  return Math.abs(v) >= 100 ? String(Math.round(v)) : v.toFixed(1);
+}
+
+/**
  * Compact metric label — `1.2k`, `47`, `0`. Used on axis ticks and
  * the totals overlay. Always feeds into a `tabular-nums` span so
  * dynamic updates don't shift width.
+ *
+ * Width is what shapes the scaled tiers. The y-axis gutter is
+ * `CHART_MARGIN.left` (48px), which holds about five glyphs at the
+ * tick font size, and the SVG clips rather than overflows. Two rules
+ * keep every label inside it:
+ *
+ *   1. A `B` tier at 1e9. Without it a billion formatted as
+ *      `1000.0M` — seven glyphs — and rendered as `000.0M`, the
+ *      leading digit sheared off, which reads as a plausible number
+ *      three orders of magnitude wrong.
+ *   2. Scaled tiers drop the decimal once the scaled value reaches
+ *      100, so `999M` rather than `999.0M`. The decimal buys no
+ *      meaningful precision at that size and costs two glyphs.
+ *
+ * `B` is deliberately the top tier: rule 2 already caps it at five
+ * glyphs (1e12 reads `1000B`), so there is no `T` tier to maintain,
+ * no promotion and no clamp. Nothing in telemetry — token counts
+ * included — is plausibly above that.
+ *
+ * Behaviour below 1000 is unchanged: `0` verbatim, two decimals under
+ * 1, one decimal to 10, a rounded integer to 1000.
  */
 export function formatMetricLabel(n: number): string {
   if (n === 0) return "0";
   const abs = Math.abs(n);
-  if (abs >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (abs >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  if (abs >= 1_000_000_000) return `${scaledDigits(n / 1_000_000_000)}B`;
+  if (abs >= 1_000_000) return `${scaledDigits(n / 1_000_000)}M`;
+  if (abs >= 1_000) return `${scaledDigits(n / 1_000)}k`;
   if (abs >= 10) return String(Math.round(n));
   // Single-decimal precision for small numbers (token rates, etc.) —
   // avoids the "0" vs "0.4" ambiguity that compact formatters often
   // collapse.
   return abs < 1 ? n.toFixed(2) : n.toFixed(1);
+}
+
+/**
+ * Human-facing label for a telemetry user id.
+ *
+ * Telemetry rows carry an opaque `user_id` and nothing else — there
+ * is no display-name source anywhere in the aggregate envelopes — so
+ * a *labelled* short id is the honest ceiling for anyone who is not
+ * the caller. Inventing a name is not on the table; printing the bare
+ * hash (what every legend and list row used to do) reads as machine
+ * debris rather than a person, and leaves the caller unable to find
+ * themselves in their own chart.
+ *
+ * `ownUserId` is `undefined` while the capability probe is in flight.
+ * That resolves to "not me", so a row can flip from `Teammate …` to
+ * `You` once the probe lands — the safe direction, since the opposite
+ * would briefly label a colleague's row as the caller's own.
+ */
+export function userLabel(userId: string, ownUserId: string | undefined): string {
+  if (ownUserId && userId === ownUserId) return "You";
+  return `Teammate ${userId.slice(0, 8)}…`;
 }
 
 // ---------------------------------------------------------------------------

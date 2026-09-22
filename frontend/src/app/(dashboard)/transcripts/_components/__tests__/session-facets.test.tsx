@@ -1,0 +1,346 @@
+/**
+ * Render tests for the facet rail itself.
+ *
+ * `SessionFacets` is pure apart from one `useState` for the mobile
+ * disclosure, so it mounts straight from synthetic `TelemetryRepo[]` — no SWR
+ * provider, no fetch mock. `repo-card.test.tsx` exercises the same rail
+ * through `TranscriptsPage`; these cases go at the component directly so the
+ * rail's own anatomy is locked independently of the page composition.
+ *
+ * What is under test here is the round-2 critique of the rail: the label is
+ * the bare repo name (the owner only when it disambiguates), the full
+ * identity survives in `title`/`aria-label`, the count lives in a fixed
+ * tabular-nums column, "Not linked" is a facet-row-shaped disclosure rather
+ * than a caption, no navigation action hides inside a filter control, and the
+ * Person lock explains itself.
+ */
+
+import { act } from "react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createRoot, type Root } from "react-dom/client";
+
+import { UNATTRIBUTED_REPO_KEY, type TelemetryRepo } from "@/lib/api/telemetry";
+
+import {
+  SessionFacets,
+  defaultSessionFacets,
+  notLinkedCountTitle,
+  notLinkedSessionCount,
+  type SessionFacetValue,
+} from "../session-facets";
+
+function makeRepo(overrides: Partial<TelemetryRepo> = {}): TelemetryRepo {
+  return {
+    repo_key: "neura",
+    repo_full_name: "abhirupghosh/neura",
+    repo_owner: "abhirupghosh",
+    matched: true,
+    ambiguous: false,
+    session_count: 12,
+    last_event_at: "2026-09-20T10:00:00Z",
+    tools: ["claude"],
+    ...overrides,
+  };
+}
+
+let container: HTMLDivElement;
+let root: Root;
+
+async function mount(element: React.ReactElement): Promise<void> {
+  await act(async () => {
+    root.render(element);
+  });
+}
+
+async function mountRail(
+  repos: TelemetryRepo[],
+  value: SessionFacetValue = defaultSessionFacets(),
+): Promise<void> {
+  await mount(
+    <SessionFacets repos={repos} value={value} onChange={() => {}} />,
+  );
+}
+
+beforeEach(() => {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => {
+    root.unmount();
+  });
+  container.remove();
+});
+
+function repoRow(repoKey: string): HTMLElement | null {
+  return container.querySelector(
+    `[data-testid='session-facet-repo'][data-repo-key='${repoKey}']`,
+  );
+}
+
+describe("SessionFacets — repo label", () => {
+  it("shows the bare repo name and keeps the full identity on hover and in the a11y name", async () => {
+    // The rail is 240px wide; rendering `owner/repo` truncated every repo in
+    // one org to the same "abhirupghosh/sai…" prefix. The name gets the width,
+    // the full identity stays reachable without it.
+    await mountRail([makeRepo()]);
+
+    const row = repoRow("neura");
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain("neura");
+    expect(row?.textContent).not.toContain("abhirupghosh/");
+    expect(row?.getAttribute("title")).toBe("abhirupghosh/neura");
+    expect(row?.getAttribute("aria-label")).toBe("abhirupghosh/neura");
+  });
+
+  it("adds the owner line only to repos whose bare name collides", async () => {
+    await mountRail([
+      makeRepo({
+        repo_key: "widget-a",
+        repo_full_name: "abhirupghosh/widget",
+        repo_owner: "abhirupghosh",
+      }),
+      makeRepo({
+        repo_key: "widget-b",
+        repo_full_name: "Acme/widget",
+        repo_owner: "Acme",
+      }),
+      makeRepo({
+        repo_key: "solo",
+        repo_full_name: "abhirupghosh/solo",
+        repo_owner: "abhirupghosh",
+      }),
+    ]);
+
+    const ownerOf = (repoKey: string) =>
+      repoRow(repoKey)?.querySelector(
+        "[data-testid='session-facet-repo-owner']",
+      )?.textContent;
+
+    expect(ownerOf("widget-a")).toBe("abhirupghosh");
+    expect(ownerOf("widget-b")).toBe("Acme");
+    // The uncontested repo spends none of the rail's width on its owner.
+    expect(ownerOf("solo")).toBeUndefined();
+  });
+});
+
+describe("SessionFacets — no navigation inside a filter", () => {
+  it("renders no GitHub link anywhere in the rail", async () => {
+    // A navigation action on a filter control steals width from the label it
+    // annotates and fires a different verb than every other row. repo →
+    // GitHub belongs in the repo page header.
+    await mountRail([
+      makeRepo(),
+      makeRepo({
+        repo_key: "unmatched",
+        repo_full_name: null,
+        repo_owner: null,
+        matched: false,
+      }),
+    ]);
+
+    const anchors = Array.from(container.querySelectorAll("a"));
+    expect(
+      anchors.filter((a) => /on GitHub/.test(a.getAttribute("aria-label") ?? "")),
+    ).toHaveLength(0);
+    expect(
+      container.querySelectorAll("a[href^='https://github.com/']"),
+    ).toHaveLength(0);
+  });
+});
+
+describe("SessionFacets — count column", () => {
+  it("prints the count in a fixed, right-aligned tabular-nums column", async () => {
+    await mountRail([makeRepo({ session_count: 1234 })]);
+
+    const count = repoRow("neura")?.querySelector(
+      "[data-testid='session-facet-repo-count']",
+    ) as HTMLElement | null;
+    expect(count?.textContent).toBe("1234");
+    expect(count?.className).toContain("w-9");
+    expect(count?.className).toContain("shrink-0");
+    expect(count?.className).toContain("text-right");
+    expect(count?.style.fontVariantNumeric).toBe("tabular-nums");
+  });
+});
+
+describe("SessionFacets — Not linked disclosure", () => {
+  it("renders as a facet row with its own count column and reveals its rows when opened", async () => {
+    await mountRail([
+      makeRepo(),
+      makeRepo({
+        repo_key: "mystery-folder",
+        repo_full_name: null,
+        repo_owner: null,
+        matched: false,
+      }),
+      makeRepo({
+        repo_key: UNATTRIBUTED_REPO_KEY,
+        repo_full_name: null,
+        repo_owner: null,
+        matched: false,
+        session_count: 3,
+      }),
+    ]);
+
+    const details = container.querySelector(
+      "[data-testid='session-facet-not-linked']",
+    ) as HTMLDetailsElement | null;
+    expect(details).not.toBeNull();
+    // `group-open:` on the chevron only works if `group` is on the <details>.
+    expect(details?.className).toContain("group");
+    expect(details?.open).toBeFalsy();
+
+    const summary = details?.querySelector("summary") as HTMLElement | null;
+    // Facet-row shaped: same padding, same height, same hover fill as a repo
+    // row above it — this is one more way to narrow, not fine print.
+    expect(summary?.className).toContain("list-none");
+    expect(summary?.className).toContain("hover:bg-accent");
+    expect(summary?.className).toContain("min-h-[32px]");
+
+    // The count is its own element in the same w-9 column as the linked
+    // rows, not glued to the label text — and it carries that column's
+    // unit: sessions (12 + 3), not the two repos behind the disclosure.
+    // Shown as "2" under rows reading 12 and 1234, the same pixels said
+    // "almost nothing is unattributed" about fifteen sessions.
+    const count = summary?.querySelector(
+      "[data-testid='session-facet-not-linked-count']",
+    ) as HTMLElement | null;
+    expect(count?.textContent).toBe("15");
+    expect(count?.getAttribute("title")).toBe(
+      "15 top-level sessions across 2 unlinked repos",
+    );
+    expect(count?.className).toContain("w-9");
+    expect(count?.style.fontVariantNumeric).toBe("tabular-nums");
+
+    // The unattributed bucket sorts last and is only named once opened.
+    expect(repoRow(UNATTRIBUTED_REPO_KEY)?.textContent).toContain(
+      "Unattributed",
+    );
+    await act(async () => {
+      details!.open = true;
+    });
+    expect(details?.open).toBe(true);
+    expect(repoRow("mystery-folder")).not.toBeNull();
+  });
+});
+
+describe("SessionFacets — selection vs hover", () => {
+  /**
+   * A row's hover fill must never *be* the selected fill. `hover:bg-accent` on
+   * the unselected branch was byte-identical to the selected branch's
+   * `bg-accent`, so the row under the pointer painted exactly like the active
+   * filter and `font-medium` at 14px was the only cue left telling them apart
+   * — while the selected row, carrying no hover style at all, went inert.
+   *
+   * jsdom resolves no Tailwind, so this reads class tokens; what it pins is
+   * the *ordering* of three distinct fills, which is a property of the
+   * strings themselves rather than of the rendered pixels.
+   */
+  function fills(row: HTMLElement | null): {
+    resting: string | undefined;
+    hover: string | undefined;
+  } {
+    const classes = [...(row?.classList ?? [])];
+    return {
+      resting: classes.find((c) => c.startsWith("bg-accent")),
+      hover: classes.find((c) => c.startsWith("hover:bg-accent")),
+    };
+  }
+
+  it("keeps the unselected hover a notch below the selected fill", async () => {
+    await mountRail([makeRepo()]);
+    const { resting, hover } = fills(repoRow("neura"));
+    expect(resting).toBeUndefined();
+    expect(hover).toBeDefined();
+    // Not the full-strength fill that selection owns.
+    expect(hover).not.toBe("hover:bg-accent");
+  });
+
+  it("still responds to the pointer on the selected row", async () => {
+    await mountRail([makeRepo()], {
+      ...defaultSessionFacets(),
+      repoKey: "neura",
+    });
+    const row = repoRow("neura");
+    expect(row?.getAttribute("aria-pressed")).toBe("true");
+    const { resting, hover } = fills(row);
+    expect(resting).toBe("bg-accent");
+    // A selected row with no hover step gives the pointer no feedback at all.
+    expect(hover).toBeDefined();
+    expect(hover).not.toBe("hover:bg-accent");
+  });
+});
+
+describe("SessionFacets — Person lock", () => {
+  it("explains why the locked chip cannot be changed", async () => {
+    await mountRail([makeRepo()]);
+
+    const person = container.querySelector(
+      "[data-testid='session-facet-person']",
+    );
+    expect(person?.tagName).toBe("SPAN");
+    expect(person?.textContent).toContain("You");
+    expect(person?.getAttribute("aria-disabled")).toBe("true");
+    expect(person?.getAttribute("title")).toBe("Admins can filter by teammate.");
+  });
+
+  it("drops the tooltip for a caller who could filter by teammate", async () => {
+    await mount(
+      <SessionFacets
+        repos={[makeRepo()]}
+        value={defaultSessionFacets()}
+        onChange={() => {}}
+        canReadOrg
+      />,
+    );
+    expect(
+      container
+        .querySelector("[data-testid='session-facet-person']")
+        ?.getAttribute("title"),
+    ).toBeNull();
+  });
+});
+
+describe("notLinkedSessionCount", () => {
+  it("sums the same number each repo row prints", () => {
+    const repos = [
+      makeRepo({ repo_key: "a", session_count: 40, root_session_count: 18 }),
+      makeRepo({ repo_key: "b", session_count: 7 }),
+    ];
+    // 18 (rolled-up) + 7 (no root count → the total), never 2.
+    expect(notLinkedSessionCount(repos)).toBe(25);
+    expect(notLinkedCountTitle(repos)).toBe(
+      "25 top-level sessions across 2 unlinked repos",
+    );
+  });
+
+  it("keeps the hover copy singular for one repo and one session", () => {
+    const repos = [makeRepo({ repo_key: "a", session_count: 1 })];
+    expect(notLinkedCountTitle(repos)).toBe(
+      "1 top-level session across 1 unlinked repo",
+    );
+  });
+});
+
+describe("SessionFacets — signal labels", () => {
+  it("names what the error signal actually counts", async () => {
+    // The predicate is hook blocks + tool denials + a detected stuck loop —
+    // the same population the row's own chip calls "N blocked" / "stuck
+    // loop". "Has errors" promised failed tool results too, which it has
+    // never carried.
+    await mountRail([makeRepo()]);
+
+    const toggle = container.querySelector(
+      "[data-testid='session-facet-has-errors']",
+    );
+    const label = toggle?.closest("label");
+    expect(label?.textContent).toContain("Blocked or stuck");
+    expect(label?.textContent).not.toContain("Has errors");
+    expect(label?.getAttribute("title")).toBe(
+      "Hook blocks, tool denials, or a detected stuck loop.",
+    );
+  });
+});

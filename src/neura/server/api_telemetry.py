@@ -278,6 +278,27 @@ TelemetrySpeaker = Literal[
 ]
 _SessionViewParam = Annotated[SessionListView, Query()]
 _ToolClassParam = Annotated[TelemetryToolClass | None, Query()]
+_SinceParam = Annotated[
+    datetime | None,
+    Query(description="Only sessions whose last event landed at/after this instant."),
+]
+
+# Session outcome vocabulary. Deliberately NO "completed": see
+# ``_derive_session_outcome``.
+_SessionOutcome = Literal["active", "interrupted", "stuck", "ended"]
+# A session whose last event landed inside this window is still "active".
+_ACTIVE_WINDOW = timedelta(minutes=15)
+# Columns the list query LEFT JOINs from ``telemetry_fact_sessions``. All
+# None ⇒ there is no fact row (or the table is absent) ⇒ no outcome.
+_SESSION_FACT_KEYS = (
+    "duration_sec",
+    "user_turn_count",
+    "tool_calls",
+    "hook_block_count",
+    "tool_denial_count",
+    "interruption_count",
+    "stuck_loop_detected",
+)
 _SpeakerParam = Annotated[TelemetrySpeaker | None, Query()]
 
 # Write surface (POST /events, POST /devices/register) — strict 100/60s
@@ -452,6 +473,17 @@ class SessionRow(BaseModel):
     repo_owner_canonical: str | None = None
     repo_matched: bool = False
     resume: SessionResumeRow | None = None
+    # Session-shape rollup LEFT JOINed from ``telemetry_fact_sessions``,
+    # plus the subagent child count. All optional: a session with no fact
+    # row — or a half-migrated database — leaves them at these defaults
+    # and ``outcome`` stays None so the UI renders no pill.
+    duration_sec: int | None = None
+    turn_count: int | None = None
+    tool_call_count: int | None = None
+    error_count: int = 0
+    stuck: bool = False
+    child_count: int = 0
+    outcome: _SessionOutcome | None = None
 
 
 class SessionSummaryRow(BaseModel):
@@ -468,6 +500,25 @@ class SessionSummaryRow(BaseModel):
     nick: str | None = None
     parent_external_id: str | None = None
     first_prompt_preview: str | None = None
+    github_issue: str | None = None
+    # Same read-time canonical-repo enrichment as ``SessionRow``, and here
+    # for the reason it exists there: the row renders a repo label, and
+    # without these it can only fall back to the cwd — printing
+    # "Not linked · <dir>" beside a facet rail that, fed by the
+    # registry-enriched ``/telemetry/repos``, names the very same repo as
+    # linked. Every list surface fetches ``view=summary``, so this is the
+    # projection that actually reaches the reader.
+    repo_full_name: str | None = None
+    repo_owner_canonical: str | None = None
+    repo_matched: bool = False
+    # Same rollup as ``SessionRow`` — see the note there.
+    duration_sec: int | None = None
+    turn_count: int | None = None
+    tool_call_count: int | None = None
+    error_count: int = 0
+    stuck: bool = False
+    child_count: int = 0
+    outcome: _SessionOutcome | None = None
 
 
 class SessionListResponse(BaseModel):
@@ -671,6 +722,15 @@ class RepoSummary(BaseModel):
 
     repo_key: str
     session_count: int
+    # Sessions a *rolled-up* list actually renders: the same "no parent, or
+    # no listed parent" predicate ``list_for_user(roll_up_children=True)``
+    # applies. The UI labels its facet rows and repo headers with this one,
+    # because ``session_count`` includes subagent runs the rolled-up list
+    # folds under their parent and so advertises a total the list can never
+    # reach. Defaults to ``session_count`` at the route when a rollup
+    # source predates the column, degrading to today's behaviour rather
+    # than to a zero next to every repo.
+    root_session_count: int
     last_event_at: datetime | None
     tools: list[str]
     # Read-time canonical-repo enrichment (transcripts-repo-tying). The
@@ -1180,6 +1240,56 @@ def _set_route_metrics_headers(
     )
 
 
+def _derive_session_outcome(row: dict[str, Any], *, now: datetime) -> _SessionOutcome | None:
+    """Classify a session from its rollup row.
+
+    ``telemetry_fact_sessions.session_outcome`` is NOT read: that column
+    has zero writers (the ingest UPSERT never sets it), so it is always
+    NULL. The outcome is derived instead, in priority order:
+
+    1. a detected stuck loop → ``stuck``
+    2. activity inside :data:`_ACTIVE_WINDOW` → ``active``
+    3. any interruption → ``interrupted``
+    4. otherwise → ``ended``
+
+    There is intentionally no ``completed``: nothing in the event stream
+    records whether the user got what they wanted, so "the session
+    stopped" is the strongest claim the data supports. Returns ``None``
+    when no fact row exists at all, so the UI renders no pill rather than
+    a guess.
+    """
+    if all(row.get(key) is None for key in _SESSION_FACT_KEYS):
+        return None
+    if row.get("stuck_loop_detected"):
+        return "stuck"
+    last_event_at = row.get("last_event_at")
+    if isinstance(last_event_at, datetime):
+        if last_event_at.tzinfo is None:
+            last_event_at = last_event_at.replace(tzinfo=UTC)
+        if now - last_event_at <= _ACTIVE_WINDOW:
+            return "active"
+    if (row.get("interruption_count") or 0) > 0:
+        return "interrupted"
+    return "ended"
+
+
+def _session_rollup_fields(row: dict[str, Any]) -> dict[str, Any]:
+    """Shared rollup projection for both session row shapes."""
+    duration_sec = row.get("duration_sec")
+    turn_count = row.get("user_turn_count")
+    tool_call_count = row.get("tool_calls")
+    return {
+        "duration_sec": int(duration_sec) if duration_sec is not None else None,
+        "turn_count": int(turn_count) if turn_count is not None else None,
+        "tool_call_count": int(tool_call_count) if tool_call_count is not None else None,
+        "error_count": int(row.get("hook_block_count") or 0)
+        + int(row.get("tool_denial_count") or 0),
+        "stuck": bool(row.get("stuck_loop_detected")),
+        "child_count": int(row.get("child_count") or 0),
+        "outcome": _derive_session_outcome(row, now=datetime.now(UTC)),
+    }
+
+
 def _row_to_session(
     row: dict[str, Any],
     index: RegistryIndex | None = None,
@@ -1251,12 +1361,15 @@ def _row_to_session(
         repo_full_name=repo_full_name,
         repo_owner_canonical=repo_owner_canonical,
         repo_matched=repo_matched,
+        **_session_rollup_fields(row),
     )
 
 
-def _row_to_message_search_hit(row: dict[str, Any]) -> SessionMessageSearchHit:
+def _row_to_message_search_hit(
+    row: dict[str, Any], index: RegistryIndex | None = None
+) -> SessionMessageSearchHit:
     return SessionMessageSearchHit(
-        session=_row_to_session_summary(row),
+        session=_row_to_session_summary(row, index),
         event_id=str(row["event_id"]) if row.get("event_id") else None,
         seq=int(row["seq"]),
         event_type=str(row.get("event_type") or "user_message"),
@@ -1267,8 +1380,32 @@ def _row_to_message_search_hit(row: dict[str, Any]) -> SessionMessageSearchHit:
     )
 
 
-def _row_to_session_summary(row: dict[str, Any]) -> SessionSummaryRow:
+def _row_to_session_summary(
+    row: dict[str, Any], index: RegistryIndex | None = None
+) -> SessionSummaryRow:
+    """Project a session row → :class:`SessionSummaryRow`, optionally enriched.
+
+    ``index`` carries the same contract as :func:`_row_to_session`: when
+    present, the cwd-derived ``repo_name`` is matched against the
+    App-accessible repo registry to fill ``repo_full_name`` /
+    ``repo_owner_canonical`` / ``repo_matched``; ``None`` leaves them at
+    their unmatched defaults. Both list surfaces pass one — the summary
+    projection is what `/transcripts` actually renders, and a row that
+    cannot answer "is this repo linked?" prints "Not linked" next to a
+    facet rail that says otherwise.
+    """
+    repo_full_name: str | None = None
+    repo_owner_canonical: str | None = None
+    repo_matched = False
+    if index is not None:
+        m = match(row.get("repo_name"), index)
+        repo_full_name = m.repo_full_name
+        repo_owner_canonical = m.repo_owner
+        repo_matched = m.matched
     return SessionSummaryRow(
+        repo_full_name=repo_full_name,
+        repo_owner_canonical=repo_owner_canonical,
+        repo_matched=repo_matched,
         id=str(row["id"]),
         tool=row["tool"],
         external_session_id=row["external_session_id"],
@@ -1282,6 +1419,8 @@ def _row_to_session_summary(row: dict[str, Any]) -> SessionSummaryRow:
         nick=row.get("nick"),
         parent_external_id=row.get("parent_external_id"),
         first_prompt_preview=row.get("first_prompt_preview"),
+        github_issue=row.get("github_issue"),
+        **_session_rollup_fields(row),
     )
 
 
@@ -2779,6 +2918,21 @@ async def list_sessions(
     cursor: str | None = Query(default=None),
     view: _SessionViewParam = "full",
     limit: int = Query(default=50, ge=1, le=MAX_SESSIONS_LIMIT),
+    roll_up_children: bool = Query(
+        default=False,
+        description=(
+            "Fold subagent sessions out of the top level. Orphaned children "
+            "(parent never ingested) are kept so no row silently disappears."
+        ),
+    ),
+    since: _SinceParam = None,
+    has_errors: bool = Query(
+        default=False,
+        description="Only sessions with hook blocks, tool denials or a stuck loop.",
+    ),
+    has_issue_ref: bool = Query(
+        default=False, description="Only sessions carrying a GitHub issue reference."
+    ),
 ) -> SessionListResponse:
     started_at = perf_counter()
     user_id = _user_id(request)
@@ -2809,6 +2963,10 @@ async def list_sessions(
         view=view,
         # Over-fetch one to know whether there's a next page.
         limit=limit + 1,
+        roll_up_children=roll_up_children,
+        since=since,
+        has_errors=has_errors,
+        has_issue_ref=has_issue_ref,
     )
 
     has_more = len(rows) > limit
@@ -2821,13 +2979,17 @@ async def list_sessions(
             row_id=str(last["id"]),
         )
 
+    # Build the canonical-repo registry index ONCE per request and enrich
+    # every row from it, in both projections. The summary path used to skip
+    # it to keep the payload compact; the compactness was real and the cost
+    # was that `/transcripts` — which fetches nothing else — could never say
+    # a repo was linked, and printed "Not linked · <cwd basename>" beside a
+    # facet rail whose counts came from the enriched `/telemetry/repos`.
+    # The index is cached (Redis, else in-process LRU) and never raises.
+    index = await _build_repo_registry_index(request)
     if view == "summary":
-        sessions = [_row_to_session_summary(r) for r in page]
+        sessions = [_row_to_session_summary(r, index) for r in page]
     else:
-        # Build the canonical-repo registry index ONCE per request and enrich
-        # every full row from it. Summary projection intentionally skips this
-        # work to preserve the compact payload path.
-        index = await _build_repo_registry_index(request)
         sessions = [_row_to_session(r, index) for r in page]
 
     body = SessionListResponse(
@@ -2899,8 +3061,11 @@ async def search_session_messages(
             last_event_at=last.get("last_event_at"),
             row_id=str(last["id"]),
         )
+    # A hit renders the same repo label as a list row, off the same summary
+    # projection, so it gets the same per-request enrichment.
+    search_index = await _build_repo_registry_index(request)
     body = SessionMessageSearchResponse(
-        hits=[_row_to_message_search_hit(r) for r in page],
+        hits=[_row_to_message_search_hit(r, search_index) for r in page],
         next_cursor=next_cursor,
         body_scan=found.body_scan,
     )
@@ -2945,9 +3110,17 @@ async def list_repos(request: Request) -> RepoListResponse:
 
     def _enrich(row: dict[str, Any]) -> RepoSummary:
         m = match(row["repo_key"], index)
+        session_count = int(row["session_count"])
+        # Absent (not zero) → the total, so a rollup source predating the
+        # column reads as "every session is top-level" rather than putting
+        # a zero beside a repo that plainly has sessions. A genuine zero is
+        # kept: a repo whose every session is a child of a parent in
+        # another repo really does render no top-level rows.
+        root_raw = row.get("root_session_count")
         return RepoSummary(
             repo_key=row["repo_key"],
-            session_count=int(row["session_count"]),
+            session_count=session_count,
+            root_session_count=session_count if root_raw is None else int(root_raw),
             last_event_at=row.get("last_event_at"),
             tools=list(row.get("tools") or []),
             repo_full_name=m.repo_full_name,

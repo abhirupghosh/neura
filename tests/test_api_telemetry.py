@@ -1025,8 +1025,14 @@ def _session_row(
     last_event_at: datetime | None,
     tool: str = "claude",
     ext_id: str = "ext",
+    **fact: object,
 ) -> dict:
-    return {
+    """A repo row as ``list_for_user`` returns it.
+
+    The ``telemetry_fact_sessions`` rollup columns default to None (no
+    fact row) — pass e.g. ``interruption_count=2`` to simulate one.
+    """
+    row = {
         "id": id,
         "user_id": "user-1",
         "device_id": None,
@@ -1040,7 +1046,17 @@ def _session_row(
         "branch": None,
         "base_commit": None,
         "created_at": last_event_at or datetime(2026, 5, 29, tzinfo=UTC),
+        "duration_sec": None,
+        "user_turn_count": None,
+        "tool_calls": None,
+        "hook_block_count": None,
+        "tool_denial_count": None,
+        "interruption_count": None,
+        "stuck_loop_detected": None,
+        "child_count": 0,
     }
+    row.update(fact)
+    return row
 
 
 class TestListSessions:
@@ -1087,6 +1103,10 @@ class TestListSessions:
 
         assert r.status_code == 200
         body = r.json()
+        # Exact on purpose: a new summary key has to be added here
+        # deliberately. Widened (not loosened) for the row anatomy —
+        # duration / turns / tool calls / errors / children / outcome — and
+        # again for the canonical-repo match the row's label needs.
         assert set(body["sessions"][0]) == {
             "id",
             "tool",
@@ -1101,6 +1121,17 @@ class TestListSessions:
             "nick",
             "parent_external_id",
             "first_prompt_preview",
+            "github_issue",
+            "repo_full_name",
+            "repo_owner_canonical",
+            "repo_matched",
+            "duration_sec",
+            "turn_count",
+            "tool_call_count",
+            "error_count",
+            "stuck",
+            "child_count",
+            "outcome",
         }
         assert r.headers["x-neura-projection-mode"] == "sessions:summary"
         assert sessions.list_for_user.await_args.kwargs["view"] == "summary"
@@ -1174,6 +1205,128 @@ class TestListSessions:
         client = _client(sessions=AsyncMock())
         r = client.get("/api/telemetry/sessions?cursor=not-base64!!!")
         assert r.status_code == 400
+
+    def test_facet_params_default_to_todays_behaviour(self) -> None:
+        sessions = AsyncMock()
+        sessions.list_for_user.return_value = []
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions")
+
+        assert r.status_code == 200
+        kwargs = sessions.list_for_user.await_args.kwargs
+        assert kwargs["roll_up_children"] is False
+        assert kwargs["since"] is None
+        assert kwargs["has_errors"] is False
+        assert kwargs["has_issue_ref"] is False
+
+    def test_facet_params_reach_the_repository(self) -> None:
+        sessions = AsyncMock()
+        sessions.list_for_user.return_value = []
+        client = _client(sessions=sessions)
+
+        r = client.get(
+            "/api/telemetry/sessions"
+            "?roll_up_children=true&since=2026-05-01T00:00:00Z"
+            "&has_errors=true&has_issue_ref=true"
+        )
+
+        assert r.status_code == 200
+        kwargs = sessions.list_for_user.await_args.kwargs
+        assert kwargs["roll_up_children"] is True
+        assert kwargs["since"] == datetime(2026, 5, 1, tzinfo=UTC)
+        assert kwargs["has_errors"] is True
+        assert kwargs["has_issue_ref"] is True
+
+    @pytest.mark.parametrize(
+        ("fact", "age", "expected"),
+        [
+            # 1. A stuck loop wins over everything else.
+            (
+                {"stuck_loop_detected": True, "interruption_count": 3},
+                timedelta(days=2),
+                "stuck",
+            ),
+            # 2. Recent activity ⇒ still running.
+            ({"user_turn_count": 4}, timedelta(minutes=1), "active"),
+            # 3. Cold + interrupted.
+            ({"interruption_count": 2}, timedelta(days=2), "interrupted"),
+            # 4. Cold, clean ⇒ ended (never "completed": unknowable).
+            ({"user_turn_count": 9, "interruption_count": 0}, timedelta(days=2), "ended"),
+            # 5. No fact row at all ⇒ no pill.
+            ({}, timedelta(minutes=1), None),
+        ],
+    )
+    def test_outcome_is_derived_not_read(
+        self, fact: dict, age: timedelta, expected: str | None
+    ) -> None:
+        sessions = AsyncMock()
+        sessions.list_for_user.return_value = [
+            _session_row(id="s1", last_event_at=datetime.now(UTC) - age, **fact)
+        ]
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions?limit=10")
+
+        assert r.status_code == 200
+        assert r.json()["sessions"][0]["outcome"] == expected
+
+    def test_error_count_sums_hook_blocks_and_tool_denials(self) -> None:
+        sessions = AsyncMock()
+        sessions.list_for_user.return_value = [
+            _session_row(
+                id="s1",
+                last_event_at=datetime(2026, 5, 29, 10, 0, tzinfo=UTC),
+                hook_block_count=2,
+                tool_denial_count=3,
+                stuck_loop_detected=False,
+            )
+        ]
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions?limit=10")
+
+        row = r.json()["sessions"][0]
+        assert row["error_count"] == 5
+        assert row["stuck"] is False
+
+    def test_rollup_fields_surface_on_summary_rows(self) -> None:
+        sessions = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        sessions.list_for_user.return_value = [
+            {
+                "id": "s1",
+                "tool": "claude",
+                "external_session_id": "ext",
+                "started_at": t0,
+                "last_event_at": t0,
+                "cwd": "/repo",
+                "repo_owner": "abhirupghosh",
+                "repo_name": "neura",
+                "branch": "main",
+                "github_issue": "abhirupghosh/neura#7",
+                "duration_sec": 900,
+                "user_turn_count": 12,
+                "tool_calls": 40,
+                "hook_block_count": 1,
+                "tool_denial_count": 0,
+                "interruption_count": 0,
+                "stuck_loop_detected": False,
+                "child_count": 3,
+            }
+        ]
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions?limit=10&view=summary")
+
+        row = r.json()["sessions"][0]
+        assert row["child_count"] == 3
+        assert row["duration_sec"] == 900
+        assert row["turn_count"] == 12
+        assert row["tool_call_count"] == 40
+        assert row["error_count"] == 1
+        assert row["github_issue"] == "abhirupghosh/neura#7"
+        assert row["outcome"] == "ended"
 
 
 # ---------------------------------------------------------------------------
@@ -3395,6 +3548,10 @@ class TestListRepos:
                 {
                     "repo_key": "__none__",
                     "session_count": 4,
+                    # No ``root_session_count`` in the row → the total, so a
+                    # rollup source predating the column reads as "every
+                    # session is top-level" rather than zero.
+                    "root_session_count": 4,
                     "last_event_at": None,
                     "tools": ["claude"],
                     "repo_full_name": None,
@@ -3408,6 +3565,50 @@ class TestListRepos:
                 }
             ]
         }
+
+    def test_root_session_count_is_surfaced_separately(self) -> None:
+        """The number the UI labels its lists with is the top-level one.
+
+        ``session_count`` counts subagent runs a rolled-up list folds under
+        their parent, so publishing it as the header count advertised a
+        total the list could never reach.
+        """
+        sessions = AsyncMock()
+        sessions.list_repos_for_user.return_value = [
+            {
+                "repo_key": "neura",
+                "session_count": 342,
+                "root_session_count": 142,
+                "last_event_at": None,
+                "tools": ["claude"],
+            }
+        ]
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/repos")
+
+        assert r.status_code == 200
+        row = r.json()["repos"][0]
+        assert row["session_count"] == 342
+        assert row["root_session_count"] == 142
+
+    def test_zero_root_session_count_is_not_rewritten_to_the_total(self) -> None:
+        """A repo whose every session is a child really does render no rows."""
+        sessions = AsyncMock()
+        sessions.list_repos_for_user.return_value = [
+            {
+                "repo_key": "neura",
+                "session_count": 9,
+                "root_session_count": 0,
+                "last_event_at": None,
+                "tools": ["claude"],
+            }
+        ]
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/repos")
+
+        assert r.json()["repos"][0]["root_session_count"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -3518,6 +3719,80 @@ class TestSessionsEnrichment:
         assert rows["s2"]["repo_matched"] is False
         assert rows["s2"]["repo_full_name"] is None
         assert rows["s2"]["repo_owner_canonical"] is None
+
+    def test_summary_view_carries_the_same_canonical_match(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The projection `/transcripts` actually fetches must be enriched too.
+
+        Every surface that renders the new session row asks for
+        ``view=summary``. Unenriched, those rows could never answer "is this
+        repo linked?" — so the list printed "Not linked · <cwd basename>"
+        beside a facet rail, fed by the enriched ``/telemetry/repos``, that
+        named the very same repo as linked.
+        """
+        _set_registry(monkeypatch, [_app_repo("abhirupghosh/neura")])
+        sessions = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        sessions.list_for_user.return_value = [
+            {
+                "id": "s1",
+                "tool": "claude",
+                "external_session_id": "ext",
+                "started_at": t0,
+                "last_event_at": t0,
+                "cwd": "/home/dev/code/neura",
+                # The catch-up shape: ingest fills ``repo_owner`` only when
+                # the payload carried a git remote, so it is NULL far more
+                # often than not, and the cwd rung cannot save the label.
+                "repo_owner": None,
+                "repo_name": "neura",
+                "branch": "main",
+            }
+        ]
+        client = _client(sessions=sessions)
+
+        r = client.get("/api/telemetry/sessions?limit=10&view=summary")
+
+        assert r.status_code == 200
+        row = r.json()["sessions"][0]
+        assert row["repo_matched"] is True
+        assert row["repo_full_name"] == "abhirupghosh/neura"
+        assert row["repo_owner_canonical"] == "abhirupghosh"
+
+    def test_message_search_hits_carry_the_canonical_match(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A hit renders the same repo label off the same summary row."""
+        _set_registry(monkeypatch, [_app_repo("abhirupghosh/neura")])
+        events = AsyncMock()
+        t0 = datetime(2026, 5, 29, 10, 0, tzinfo=UTC)
+        events.search_messages_for_user.return_value = [
+            {
+                "id": "s1",
+                "tool": "claude",
+                "external_session_id": "ext",
+                "started_at": t0,
+                "last_event_at": t0,
+                "cwd": "/home/dev/code/neura",
+                "repo_owner": None,
+                "repo_name": "neura",
+                "branch": "main",
+                "event_id": "e1",
+                "seq": 3,
+                "event_type": "user_message",
+                "occurred_at": t0,
+                "snippet": "roll up the subagents",
+            }
+        ]
+        client = _client(events=events)
+
+        r = client.get("/api/telemetry/sessions/search?q=subagents")
+
+        assert r.status_code == 200
+        session = r.json()["hits"][0]["session"]
+        assert session["repo_matched"] is True
+        assert session["repo_full_name"] == "abhirupghosh/neura"
 
     def test_null_repo_name_session_is_unmatched(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _set_registry(monkeypatch, [_app_repo("abhirupghosh/neura")])

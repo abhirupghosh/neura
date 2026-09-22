@@ -1,17 +1,16 @@
 /**
- * `formatRepoOrCwd` rendering tests (commit 964f3e9).
+ * Repo-label rendering tests, driven through the exported `SessionsList`.
  *
- * `formatRepoOrCwd` is a private helper inside `sessions-list.tsx`, so we
- * exercise it through the exported `SessionsList` — one mocked session per
- * case — and read the repo label off the rendered row. Testing through the
- * row (rather than exporting the helper solely for tests) keeps the public
- * surface unchanged while still asserting real render behavior.
+ * The label itself now comes from `sessionRepoLabel` (unit-tested in
+ * `session-title.test.ts`); these cases keep asserting that the *list* wires
+ * it up — a real mount, real row markup, one mocked session per case.
  *
- * Covers the source-precedence ladder the commit introduced:
+ * Covers the source-precedence ladder:
  *   1. canonical repo_full_name when repo_matched
  *   2. cwd-derived repo_owner/repo_name
- *   3. raw cwd (truncated when long)
- *   4. "(no repo context)" when everything is null
+ *   3. the cwd's basename, as "Not linked · <basename>" — never the raw
+ *      absolute path, which is machine-local noise for every other reader
+ *   4. "No repo context" when everything is null
  * plus the `#branch` worktree suffix appended across all repo-name sources.
  */
 
@@ -35,11 +34,20 @@ let mockSessionsResult: {
   mutate?: () => void;
 };
 
+/** Only mounted once a row's subagent disclosure is expanded. */
+let mockTreeResult: {
+  data?: { children: Array<{ session: TelemetrySession }> };
+  error?: TelemetryApiError;
+  isLoading: boolean;
+  mutate?: () => void;
+};
+
 vi.mock("@/lib/api/telemetry", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api/telemetry")>();
   return {
     ...actual,
     useTelemetrySessions: () => mockSessionsResult,
+    useTelemetrySessionTree: () => mockTreeResult,
   };
 });
 
@@ -100,6 +108,12 @@ beforeEach(() => {
     isLoading: false,
     mutate: vi.fn(),
   };
+  mockTreeResult = {
+    data: undefined,
+    error: undefined,
+    isLoading: false,
+    mutate: vi.fn(),
+  };
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -126,17 +140,12 @@ async function repoLabelFor(
     "[data-testid='transcripts-session-row']",
   );
   if (!row) throw new Error("session row did not render");
-  // Two truncating spans exist in a row: the monospace short-id and the
-  // repo label. Pick the repo label (the non-monospace one).
-  const label = Array.from(row.querySelectorAll("span.truncate")).find(
-    (el) => !el.classList.contains("font-mono"),
-  );
-  return label?.textContent ?? "";
+  return row.querySelector("[data-testid='session-row-repo']")?.textContent ?? "";
 }
 
 // ---------- Tests ----------
 
-describe("formatRepoOrCwd (via SessionsList row)", () => {
+describe("sessionRepoLabel (via SessionsList row)", () => {
   it("prefers canonical repo_full_name when repo_matched", async () => {
     // repo_full_name wins even when the cwd-derived owner/name are present
     // and different — proving precedence, not just non-null fallthrough.
@@ -171,26 +180,27 @@ describe("formatRepoOrCwd (via SessionsList row)", () => {
     expect(label).toBe("acme/widget");
   });
 
-  it("falls back to the raw cwd when no repo name is derivable", async () => {
+  it("shows the cwd basename, not the absolute path, when no repo is derivable", async () => {
     const label = await repoLabelFor({
       repo_owner: null,
       repo_name: null,
       cwd: "/home/dev/scratch",
     });
-    expect(label).toBe("/home/dev/scratch");
+    expect(label).toBe("Not linked · scratch");
+    expect(label).not.toContain("/home/dev");
   });
 
-  it("truncates an over-long cwd to the trailing 49 chars with an ellipsis", async () => {
+  it("keeps an over-long cwd short by construction", async () => {
+    // The old behaviour was an ellipsised 50-char tail of the path; the
+    // basename is both shorter and actually meaningful.
     const longCwd = "/home/dev/" + "a".repeat(80);
     const label = await repoLabelFor({
       repo_owner: null,
       repo_name: null,
       cwd: longCwd,
     });
-    expect(label.startsWith("…")).toBe(true);
-    // "…" + last 49 chars.
-    expect(label.length).toBe(50);
-    expect(label).toBe("…" + longCwd.slice(longCwd.length - 49));
+    expect(label).toBe("Not linked · " + "a".repeat(80));
+    expect(label).not.toContain("/");
   });
 
   it("renders a placeholder when every repo source is null", async () => {
@@ -201,7 +211,7 @@ describe("formatRepoOrCwd (via SessionsList row)", () => {
       repo_name: null,
       cwd: null,
     });
-    expect(label).toBe("(no repo context)");
+    expect(label).toBe("No repo context");
   });
 
   it("appends #branch to the canonical full name", async () => {
@@ -232,7 +242,7 @@ describe("formatRepoOrCwd (via SessionsList row)", () => {
       cwd: "/home/dev/scratch",
       branch: "main",
     });
-    expect(label).toBe("/home/dev/scratch");
+    expect(label).toBe("Not linked · scratch");
   });
 
   it("exposes a Grok filter pill", async () => {
@@ -265,9 +275,16 @@ describe("formatRepoOrCwd (via SessionsList row)", () => {
       isLoading: false,
     };
     await mount(<SessionsList />);
-    const row = container.querySelector("[data-testid='transcripts-session-row']");
-    expect(row?.getAttribute("href")).toBe("/transcripts/agents/child-1");
-    expect(container.textContent).toContain("subagent");
+    const link = container.querySelector(
+      "[data-testid='transcripts-session-link']",
+    );
+    expect(link?.getAttribute("href")).toBe("/transcripts/agents/child-1");
+    // The kind token prints the nick when there is one — it is what tells two
+    // sibling subagents apart, where the literal word "subagent" is already
+    // said by the indent.
+    expect(
+      container.querySelector("[data-testid='session-row-kind']")?.textContent,
+    ).toContain("explore");
     expect(container.textContent).toContain("explore");
     expect(container.textContent).toContain("Read the parser.");
   });
@@ -324,5 +341,89 @@ describe("SessionsList error state", () => {
     expect(
       container.querySelector("[data-testid='transcripts-sessions-error-retry']"),
     ).toBeNull();
+  });
+});
+
+describe("SessionsList subagent disclosure", () => {
+  /** A parent row carrying two subagent runs, collapsed on first render. */
+  async function mountParent() {
+    mockSessionsResult = {
+      data: {
+        sessions: [
+          makeSession({
+            id: "parent-1",
+            child_count: 2,
+            first_prompt_preview: "Ship the IA rework",
+          }),
+        ],
+        next_cursor: null,
+      },
+      error: undefined,
+      isLoading: false,
+    };
+    await mount(<SessionsList />);
+    return container.querySelector("[data-testid='session-row-children-toggle']");
+  }
+
+  it("fetches children only once expanded, and indents them", async () => {
+    mockTreeResult = {
+      data: {
+        children: [
+          { session: makeSession({ id: "child-1", kind: "spawned_subagent" }) },
+        ],
+      },
+      error: undefined,
+      isLoading: false,
+      mutate: vi.fn(),
+    };
+    const toggle = await mountParent();
+    expect(toggle?.textContent).toContain("2 subagent runs");
+    // Collapsed: no child row has been rendered yet.
+    expect(
+      container.querySelectorAll("[data-testid='transcripts-session-row']").length,
+    ).toBe(1);
+
+    await act(async () => {
+      toggle?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    const rows = Array.from(
+      container.querySelectorAll<HTMLElement>("[data-testid='transcripts-session-row']"),
+    );
+    expect(rows.length).toBe(2);
+    expect(rows[1].dataset.depth).toBe("1");
+    // A child is indented by the shared left rule it hangs off, not by an
+    // inline margin — the rule is what makes the family read as one block.
+    expect(rows[1].className).toContain("ml-6");
+    expect(rows[1].className).toContain("border-l-2");
+    expect(
+      rows[1].querySelector("[data-testid='transcripts-session-link']")?.getAttribute("href"),
+    ).toBe("/transcripts/agents/child-1");
+  });
+
+  it("offers an inline Retry when the child fetch fails", async () => {
+    const mutate = vi.fn();
+    mockTreeResult = {
+      data: undefined,
+      error: Object.assign(new Error("tree unavailable"), {
+        status: 503,
+      }) as TelemetryApiError,
+      isLoading: false,
+      mutate,
+    };
+    const toggle = await mountParent();
+    await act(async () => {
+      toggle?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(container.textContent).toContain("tree unavailable");
+    const retry = container.querySelector(
+      "[data-testid='session-children-error-retry']",
+    );
+    expect(retry?.tagName).toBe("BUTTON");
+    await act(async () => {
+      retry?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(mutate).toHaveBeenCalledTimes(1);
   });
 });

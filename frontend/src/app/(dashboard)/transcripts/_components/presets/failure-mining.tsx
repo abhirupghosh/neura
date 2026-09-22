@@ -35,7 +35,12 @@ import {
 import { Heatmap } from "../charts/heatmap";
 import { StackedBarChart } from "../charts/stacked-bar";
 import { TruncationNotice } from "../charts/truncation-notice";
-import { bucketParam, windowToParams, type PresetProps } from "./preset-shared";
+import {
+  bucketParam,
+  ScopeChip,
+  windowToParams,
+  type PresetProps,
+} from "./preset-shared";
 
 const FAILURE_METRIC_LABELS: Record<keyof FailuresMetrics, string> = {
   tool_errors: "Tool errors",
@@ -166,7 +171,7 @@ export function FailureMiningPreset({ state }: PresetProps) {
         <header className="mb-2 flex items-baseline justify-between gap-2">
           <h3 className="text-sm font-medium [text-wrap:balance]">
             Failures per {state.bucket}
-            {canReadOrg || filterUser ? "" : " (you)"}
+            {canReadOrg || filterUser ? null : <ScopeChip />}
           </h3>
           <span
             className="text-xs text-muted-foreground"

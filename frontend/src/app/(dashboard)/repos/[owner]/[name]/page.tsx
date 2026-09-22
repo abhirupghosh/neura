@@ -16,6 +16,11 @@ import { getRepoHub, listAllPRs } from "@/lib/api/github";
 import { useTelemetryRepos } from "@/lib/api/telemetry";
 import { cn } from "@/lib/utils";
 import { RepoPRList } from "@/components/github/repo-pr-list";
+import {
+  foldedRunCount,
+  repoFacetCount,
+  repoFacetCountTitle,
+} from "../../../transcripts/_components/session-facets";
 import { SessionsList } from "../../../transcripts/_components/sessions-list";
 import type { GitnexusSnapshot, RepoHub } from "@/lib/types";
 
@@ -59,10 +64,15 @@ function RepoHubPageInner() {
     owner && name ? ["repo-hub", fullName] : null,
     () => getRepoHub(owner, name),
   );
-  const { data: telemetryRepos } = useTelemetryRepos();
+  const { data: telemetryRepos, isLoading: reposLoading } = useTelemetryRepos();
   const telemetry = telemetryRepos?.repos.find(
     (row) => row.repo_full_name === fullName || row.repo_key === fullName,
   );
+  // `GET /telemetry/sessions?repo_key=` matches `telemetry_sessions.repo_name`,
+  // the cwd-derived bare directory name (`~/code/<repo>` → `<repo>`) — never
+  // `owner/name`. Keying the list on `fullName` is what made the header count
+  // and the list disagree, so prefer the rollup's own `repo_key`.
+  const telemetryRepoKey = telemetry?.repo_key ?? fullName;
 
   const setTab = (next: HubTab) => {
     const paramsNext = new URLSearchParams(searchParams.toString());
@@ -104,9 +114,23 @@ function RepoHubPageInner() {
         </p>
         <div className="mt-2 flex flex-wrap gap-2 text-xs text-muted-foreground">
           {telemetry ? (
-            <span>
-              {telemetry.session_count}{" "}
-              {telemetry.session_count === 1 ? "session" : "sessions"}
+            // The count the Transcripts tab can actually reach. The list
+            // below rolls subagent runs under their parent, so printing the
+            // all-in `session_count` here put "705 sessions" above a list
+            // that tops out at the parent subset. The folded remainder is
+            // still disclosed, just not as the headline number.
+            <span
+              data-testid="repo-hub-session-count"
+              title={repoFacetCountTitle(telemetry)}
+            >
+              {repoFacetCount(telemetry)}{" "}
+              {repoFacetCount(telemetry) === 1 ? "session" : "sessions"}
+              {foldedRunCount(telemetry) > 0 ? (
+                <span className="text-muted-foreground/70">
+                  {" "}
+                  (+{foldedRunCount(telemetry)} subagent)
+                </span>
+              ) : null}
             </span>
           ) : null}
           {openPrCount != null ? <span>{openPrCount} open PRs</span> : null}
@@ -159,16 +183,26 @@ function RepoHubPageInner() {
       </div>
 
       {tab === "transcripts" ? (
-        <SessionsList
-          repoKey={fullName}
-          emptyHeading="No coding sessions on this repo yet"
-          emptyBody={
-            <p>
-              Sessions the telemetry daemon tags with {fullName} will show up here, from every
-              host.
-            </p>
-          }
-        />
+        reposLoading ? (
+          // The rollup is what resolves the telemetry key; mounting the list
+          // before it settles would fetch against the wrong `owner/name` key.
+          <div className="h-8 animate-pulse rounded-md bg-muted/40" />
+        ) : (
+          <SessionsList
+            repoKey={telemetryRepoKey}
+            emptyHeading={
+              telemetry && repoFacetCount(telemetry) > 0
+                ? "No sessions match these filters"
+                : "No coding sessions on this repo yet"
+            }
+            emptyBody={
+              <p>
+                Sessions the telemetry daemon tags with {fullName} will show up here, from every
+                host.
+              </p>
+            }
+          />
+        )
       ) : null}
       {tab === "graph" ? <GitnexusPanel snapshot={hub?.gitnexus ?? null} repo={fullName} /> : null}
       {tab === "prs" ? <RepoPrsPanel repo={fullName} /> : null}

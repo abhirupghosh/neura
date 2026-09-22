@@ -121,6 +121,17 @@ async function mount(node: React.ReactElement): Promise<string> {
   return container.textContent ?? "";
 }
 
+/**
+ * The self-scope marker beside a chart heading. Used to be the literal
+ * string " (you)" glued onto the heading; it is now a `<ScopeChip />`
+ * badge, so the assertions match on the rendered node instead.
+ */
+function scopeChips(): Element[] {
+  return Array.from(container.querySelectorAll("h3 span")).filter(
+    (el) => el.textContent === "You",
+  );
+}
+
 describe("FailureMiningPreset scope", () => {
   const state: ComposerState = presetTemplates["failure-mining"];
 
@@ -128,20 +139,20 @@ describe("FailureMiningPreset scope", () => {
     mocks.batchData = failuresData;
   });
 
-  it("omits scope and says '(you)' without the admin role", async () => {
-    const text = await mount(<FailureMiningPreset state={state} />);
+  it("omits scope and flags the heading 'You' without the admin role", async () => {
+    await mount(<FailureMiningPreset state={state} />);
     expect(mocks.captured).toHaveLength(1);
     // `self` is the server default; see `scopeParam`.
     expect(mocks.captured[0].params.scope).toBeUndefined();
     expect(mocks.captured[0].params.user_id).toBeUndefined();
-    expect(text).toContain("(you)");
+    expect(scopeChips()).toHaveLength(1);
   });
 
   it("asks for scope=org with the admin role", async () => {
     mocks.canReadOrg = true;
-    const text = await mount(<FailureMiningPreset state={state} />);
+    await mount(<FailureMiningPreset state={state} />);
     expect(mocks.captured[0].params.scope).toBe("org");
-    expect(text).not.toContain("(you)");
+    expect(scopeChips()).toHaveLength(0);
   });
 
   it("forwards a user filter as scope=user rather than a bare user_id", async () => {
@@ -184,22 +195,22 @@ describe("ToolSkillRoadmapPreset scope", () => {
   });
 
   it("omits scope on both slots without the admin role", async () => {
-    const text = await mount(<ToolSkillRoadmapPreset state={state} />);
+    await mount(<ToolSkillRoadmapPreset state={state} />);
     expect(mocks.captured).toHaveLength(2);
     for (const q of mocks.captured) {
       expect(q.params.scope).toBeUndefined();
       expect(q.params.user_id).toBeUndefined();
     }
-    expect(text).toContain("(you)");
+    expect(scopeChips()).toHaveLength(1);
   });
 
   it("asks both slots for scope=org with the admin role", async () => {
     mocks.canReadOrg = true;
-    const text = await mount(<ToolSkillRoadmapPreset state={state} />);
+    await mount(<ToolSkillRoadmapPreset state={state} />);
     for (const q of mocks.captured) {
       expect(q.params.scope).toBe("org");
     }
-    expect(text).not.toContain("(you)");
+    expect(scopeChips()).toHaveLength(0);
   });
 
   it("forwards a user filter as scope=user on both slots", async () => {

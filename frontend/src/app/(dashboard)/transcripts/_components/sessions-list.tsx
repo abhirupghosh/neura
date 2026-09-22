@@ -8,22 +8,21 @@
  */
 
 import { useMemo, useState } from "react";
-import Link from "next/link";
-import { Activity, ArrowRight, MessageSquareText } from "lucide-react";
+import { Activity, MessageSquareText } from "lucide-react";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   useTelemetrySessions,
+  useTelemetrySessionTree,
   type SessionListResponse,
   type TelemetrySessionListRow,
   type TelemetryTool,
 } from "@/lib/api/telemetry";
-import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
-import { kindClassName, kindLabel, sessionHref, toolBadgeClass } from "./session-chrome";
+import { groupSessionsByDate } from "./session-grouping";
+import { SessionRow } from "./session-row";
 
 const TOOL_FILTERS: Array<{ label: string; value: TelemetryTool | "" }> = [
   { label: "All", value: "" },
@@ -35,7 +34,21 @@ const TOOL_FILTERS: Array<{ label: string; value: TelemetryTool | "" }> = [
 const INSTALL_DOC_URL =
   "https://github.com/abhirupghosh/code-telemetry/blob/main/docs/install-mac.md";
 
+/**
+ * How many subagent runs a family discloses inline before it offers a
+ * "Show N more" row. A peek at what a session spawned must not cost the
+ * reader the rest of the day: an unbounded 15-child family pushes Today's
+ * remaining rows and every later date header below the fold.
+ */
+const INLINE_CHILD_CAP = 5;
+
 interface SessionsListProps {
+  /**
+   * Controlled tool filter. When provided the list stops rendering its own
+   * filter pills and follows the caller — `/transcripts` owns Tool in its
+   * facet rail. Omit it and the list keeps its self-contained pills.
+   */
+  tool?: TelemetryTool | "";
   /**
    * Filter to a single derived repo. Pass `"__none__"` for unattributed
    * sessions, or `undefined` for the full unfiltered list.
@@ -44,39 +57,84 @@ interface SessionsListProps {
   /** Optional copy for the empty state, swapped by the filtered view. */
   emptyHeading?: string;
   emptyBody?: React.ReactNode;
+  /** ISO instant — only sessions whose last event landed at/after it. */
+  since?: string;
+  /** Only sessions with hook blocks, tool denials or a detected stuck loop. */
+  hasErrors?: boolean;
+  /** Only sessions carrying a GitHub issue reference. */
+  hasIssueRef?: boolean;
+  /**
+   * Show subagent/workflow runs as top-level rows. Off by default: a child
+   * belongs under its parent's disclosure, not competing with it in the
+   * chronological list.
+   */
+  showSubagentRuns?: boolean;
+  /** Insert day headers ("Today", "Yesterday", "This week", "Earlier"). */
+  groupByDate?: boolean;
+  /** Replaces the whole built-in empty state, headings included. */
+  renderEmpty?: React.ReactNode;
 }
 
 export function SessionsList({
+  tool,
   repoKey,
   emptyHeading,
   emptyBody,
+  since,
+  hasErrors,
+  hasIssueRef,
+  showSubagentRuns = false,
+  groupByDate = false,
+  renderEmpty,
 }: SessionsListProps) {
-  const [toolFilter, setToolFilter] = useState<TelemetryTool | "">("");
+  const [ownToolFilter, setOwnToolFilter] = useState<TelemetryTool | "">("");
+  const controlled = tool !== undefined;
+  const toolFilter = controlled ? tool : ownToolFilter;
 
   // Reset client-side page accumulator when the filter changes.
-  const filterKey = `${repoKey ?? "all"}::${toolFilter || "all"}`;
+  //
+  // Every prop that shapes the query belongs here, not just the two the
+  // component started with. `SessionsListBody` holds the page accumulator and
+  // the active cursor in state, so a facet change that leaves this key alone
+  // concatenates rows from the old query with a page fetched from the old
+  // query's cursor — 50 unfiltered rows above error-only rows, with every
+  // matching session newer than that cursor missing. `/transcripts` happens to
+  // wrap this in its own `key`, which made the bug invisible rather than
+  // absent; the component's own guard has to be the correct one.
+  const filterKey = [
+    repoKey ?? "all",
+    toolFilter || "all",
+    since ?? "all",
+    hasErrors ? "err" : "",
+    hasIssueRef ? "issue" : "",
+    showSubagentRuns ? "sub" : "",
+  ].join("::");
 
   return (
     <>
-      {/* Tool filter pills */}
-      <div className="flex gap-2">
-        {TOOL_FILTERS.map((f) => (
-          <button
-            key={f.label}
-            type="button"
-            onClick={() => setToolFilter(f.value)}
-            className={cn(
-              "rounded-full border px-3 py-1 text-xs font-medium transition-colors",
-              toolFilter === f.value
-                ? "border-primary bg-primary text-primary-foreground"
-                : "border-border text-muted-foreground hover:bg-accent hover:text-accent-foreground",
-            )}
-            data-testid={`transcripts-filter-${f.value || "all"}`}
-          >
-            {f.label}
-          </button>
-        ))}
-      </div>
+      {/* Tool filter pills. Omitted entirely — not merely hidden — when the
+          caller owns the facet, so the rail's pills are the only ones in the
+          tab order. */}
+      {!controlled && (
+        <div className="flex gap-2">
+          {TOOL_FILTERS.map((f) => (
+            <button
+              key={f.label}
+              type="button"
+              onClick={() => setOwnToolFilter(f.value)}
+              className={cn(
+                "rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                toolFilter === f.value
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border text-muted-foreground hover:bg-accent hover:text-accent-foreground",
+              )}
+              data-testid={`transcripts-filter-${f.value || "all"}`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+      )}
 
       <SessionsListBody
         key={filterKey}
@@ -84,6 +142,12 @@ export function SessionsList({
         repoKey={repoKey}
         emptyHeading={emptyHeading}
         emptyBody={emptyBody}
+        since={since}
+        hasErrors={hasErrors}
+        hasIssueRef={hasIssueRef}
+        showSubagentRuns={showSubagentRuns}
+        groupByDate={groupByDate}
+        renderEmpty={renderEmpty}
       />
     </>
   );
@@ -94,11 +158,23 @@ function SessionsListBody({
   repoKey,
   emptyHeading,
   emptyBody,
+  since,
+  hasErrors,
+  hasIssueRef,
+  showSubagentRuns,
+  groupByDate,
+  renderEmpty,
 }: {
   toolFilter: TelemetryTool | "";
   repoKey?: string;
   emptyHeading?: string;
   emptyBody?: React.ReactNode;
+  since?: string;
+  hasErrors?: boolean;
+  hasIssueRef?: boolean;
+  showSubagentRuns?: boolean;
+  groupByDate?: boolean;
+  renderEmpty?: React.ReactNode;
 }) {
   // Each "Load more" appends one page; rendered list is the concatenation.
   const [pages, setPages] = useState<SessionListResponse[]>([]);
@@ -112,6 +188,12 @@ function SessionsListBody({
     limit: 50,
     repoKey,
     view: "summary",
+    // Children are folded under their parent unless the caller explicitly
+    // asks to see every run flat.
+    rollUpChildren: !showSubagentRuns,
+    since,
+    hasErrors,
+    hasIssueRef,
   });
 
   // Merge the in-flight SWR page with the previously collected pages. The
@@ -140,11 +222,44 @@ function SessionsListBody({
       ) : isLoading && sessions.length === 0 ? (
         <ListSkeleton />
       ) : sessions.length === 0 ? (
-        <EmptyState heading={emptyHeading} body={emptyBody} />
+        renderEmpty ?? <EmptyState heading={emptyHeading} body={emptyBody} />
       ) : (
-        <div className="space-y-2">
-          {sessions.map((s) => (
-            <SessionRow key={s.id} session={s} />
+        <div>
+          {sessionGroups(sessions, groupByDate).map((group) => (
+            // The gap between groups (24px) has to beat the gap between rows
+            // (6px) for a header to read as a band divider instead of an
+            // occasional caption. `label === null` is the ungrouped path — no
+            // header there, so no top margin either, or the flat list opens
+            // with a stray 24px gap.
+            <div
+              key={group.label ?? "__all__"}
+              className={group.label ? "mt-6 first:mt-0" : undefined}
+            >
+              {group.label && (
+                <div
+                  className="mb-2 flex items-baseline gap-2 border-b border-border pb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground"
+                  data-testid="sessions-date-heading"
+                >
+                  {group.label}
+                  {/* The separator is punctuation; only the count is content.
+                      Matching `session-row.tsx`'s `<span aria-hidden>·</span>`
+                      keeps a screen reader on "TODAY, 6" rather than
+                      "TODAY middle dot 6" once per date bucket. */}
+                  <span className="font-normal text-muted-foreground/60">
+                    <span aria-hidden>·</span> {group.sessions.length}
+                  </span>
+                </div>
+              )}
+              <div className="space-y-1.5">
+                {group.sessions.map((s) => (
+                  <SessionRowWithChildren
+                    key={s.id}
+                    session={s}
+                    showParentChip={Boolean(showSubagentRuns && s.parent_external_id)}
+                  />
+                ))}
+              </div>
+            </div>
           ))}
           {nextCursor && (
             <div className="flex justify-center pt-3">
@@ -160,84 +275,135 @@ function SessionsListBody({
 }
 
 // ---------------------------------------------------------------------------
-// Row
+// Row + lazily-disclosed children
 // ---------------------------------------------------------------------------
 
-function SessionRow({ session }: { session: TelemetrySessionListRow }) {
-  const lastEventAt = session.last_event_at
-    ? new Date(session.last_event_at)
-    : null;
-  const repoLabel = formatRepoOrCwd(session);
-  const shortId = session.external_session_id.slice(0, 12);
-
+/**
+ * Owns the expansion state for one row. The child fetch is mounted only
+ * once expanded, so a 50-row page costs exactly one request until the
+ * reader asks for a family.
+ */
+function SessionRowWithChildren({
+  session,
+  showParentChip,
+}: {
+  session: TelemetrySessionListRow;
+  showParentChip: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
   return (
-    <Link
-      href={sessionHref(session)}
-      className="flex min-h-[44px] items-center gap-3 rounded-lg border p-3 transition-colors hover:bg-accent/50"
-      data-testid="transcripts-session-row"
-    >
-      <div className="flex-1 min-w-0">
-        <div className="mb-1 flex items-center gap-2">
-          <ToolBadge tool={session.tool} />
-          {session.kind && (
-            <Badge
-              variant="outline"
-              className={cn("text-[10px]", kindClassName(session.kind))}
-            >
-              {kindLabel(session.kind)}
-            </Badge>
-          )}
-          {session.nick && (
-            <span className="truncate text-xs font-medium text-foreground">
-              {session.nick}
-            </span>
-          )}
-          <span className="truncate font-mono text-xs text-muted-foreground">
-            {shortId}
-          </span>
+    <div>
+      {/* `mb-1`: the chip is a label *for* the card, not a member of the
+          family below it. Flush against the card's 1px border it read as
+          clipped text rather than a caption — and the family's `space-y-0`
+          (below) is about the child rows, which the chip is not. */}
+      {showParentChip && session.parent_external_id && (
+        <div className="mb-1 text-[10px] text-muted-foreground" data-testid="session-parent-chip">
+          child of {session.parent_external_id.slice(0, 8)}
         </div>
-        {session.first_prompt_preview && (
-          <p className="mb-1 truncate text-sm text-foreground/90">
-            {session.first_prompt_preview}
-          </p>
-        )}
-        <div className="flex items-center gap-3 text-xs text-muted-foreground">
-          <span className="truncate">{repoLabel}</span>
-          {lastEventAt && (
-            <>
-              <span aria-hidden>·</span>
-              <span title={lastEventAt.toLocaleString()}>
-                {formatRelative(lastEventAt)}
-              </span>
-            </>
-          )}
-        </div>
+      )}
+      {/* With the child rows de-carded, the left rule is what makes the family
+          read as one block — an 8px gap fragments it. */}
+      <div className="space-y-0">
+        <SessionRow
+          session={session}
+          expanded={expanded}
+          onToggleChildren={() => setExpanded((prev) => !prev)}
+        />
+        {expanded && <SubagentChildren sessionId={session.id} parent={session} />}
       </div>
-      <ArrowRight className="size-4 shrink-0 text-muted-foreground" />
-    </Link>
+    </div>
   );
 }
 
-function ToolBadge({ tool }: { tool: TelemetryTool }) {
+/**
+ * One nested level of subagent runs, fetched on demand. Mirrors the
+ * per-section retry pattern in `session-chrome`: a failed child fetch is
+ * recoverable with `mutate()` alone, never a page reload.
+ */
+function SubagentChildren({
+  sessionId,
+  parent,
+}: {
+  sessionId: string;
+  parent: TelemetrySessionListRow;
+}) {
+  // Declared before the fetch and before every early return below: the
+  // error / loading / empty branches bail out, and a hook after them would
+  // change hook order between renders.
+  const [showAll, setShowAll] = useState(false);
+  const { data, error, isLoading, mutate: retryTree } = useTelemetrySessionTree(sessionId);
+  if (error) {
+    return (
+      <div className="flex flex-wrap items-center gap-2 pl-6">
+        <div className="text-xs text-destructive" data-testid="session-children-error">
+          {error.message || "Failed to load subagent runs."}
+        </div>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="h-7 px-2 text-xs"
+          onClick={() => void retryTree()}
+          data-testid="session-children-error-retry"
+        >
+          Retry
+        </Button>
+      </div>
+    );
+  }
+  if (isLoading && !data) {
+    return (
+      <div className="pl-6 text-xs text-muted-foreground" data-testid="session-children-loading">
+        Loading subagent runs…
+      </div>
+    );
+  }
+  const children = data?.children ?? [];
+  if (children.length === 0) {
+    return (
+      <div className="pl-6 text-xs text-muted-foreground" data-testid="session-children-empty">
+        No subagent runs recorded.
+      </div>
+    );
+  }
+  const visible = showAll ? children : children.slice(0, INLINE_CHILD_CAP);
+  const hidden = children.length - visible.length;
   return (
-    <Badge variant="outline" className={cn("text-xs capitalize", toolBadgeClass(tool))}>
-      {tool}
-    </Badge>
+    // `space-y-0`: the family hangs off one left rule, parent included.
+    <div className="space-y-0">
+      {visible.map((node) => (
+        <SessionRow key={node.session.id} session={node.session} depth={1} parent={parent} />
+      ))}
+      {hidden > 0 && (
+        <button
+          type="button"
+          onClick={() => setShowAll(true)}
+          className="ml-6 block w-full border-l-2 border-l-border py-1.5 pl-3 text-left text-xs text-muted-foreground hover:bg-accent/40 hover:underline"
+          data-testid="session-children-show-more"
+        >
+          Show {hidden} more subagent run{hidden === 1 ? "" : "s"}
+        </button>
+      )}
+    </div>
   );
 }
 
-function formatRepoOrCwd(s: TelemetrySessionListRow): string {
-  if (s.repo_matched && s.repo_full_name) {
-    return s.branch ? `${s.repo_full_name}#${s.branch}` : s.repo_full_name;
-  }
-  if (s.repo_owner && s.repo_name) {
-    const base = `${s.repo_owner}/${s.repo_name}`;
-    return s.branch ? `${base}#${s.branch}` : base;
-  }
-  if (s.cwd) {
-    return s.cwd.length > 50 ? "…" + s.cwd.slice(s.cwd.length - 49) : s.cwd;
-  }
-  return "(no repo context)";
+/**
+ * One unlabelled group when grouping is off, so the render path stays single.
+ * The buckets themselves live in `session-grouping` — the landing page and the
+ * fixture need the same boundaries, and they are only correct if a unit test
+ * can inject `now`.
+ */
+function sessionGroups(
+  sessions: TelemetrySessionListRow[],
+  enabled: boolean | undefined,
+): Array<{ label: string | null; sessions: TelemetrySessionListRow[] }> {
+  if (!enabled) return [{ label: null, sessions }];
+  return groupSessionsByDate(sessions).map((group) => ({
+    label: group.bucket,
+    sessions: group.sessions,
+  }));
 }
 
 // ---------------------------------------------------------------------------
@@ -249,8 +415,19 @@ function ListSkeleton() {
     <div className="space-y-2">
       {Array.from({ length: 6 }).map((_, i) => (
         <div key={i} className="rounded-lg border p-3">
-          <div className="mb-2 h-4 w-32 animate-pulse rounded bg-muted" />
-          <div className="h-3 w-64 animate-pulse rounded bg-muted" />
+          {/* Pill + title + meta: the anatomy of a real row, so the list does
+              not visibly re-shape itself the moment the fetch lands. The
+              dimensions are the row's, not round numbers: `h-5` is the outline
+              Badge, `mt-1` is line 2's own gap, `h-4` is the 16px meta line —
+              12 + 20 + 4 + 16 + 12 + 2 = 66px, a loaded row exactly. `mb-2`
+              and an `h-4` pill made the skeleton 8px shorter than what
+              replaced it, so the list twitched on every first load.
+              `transcripts-ia-fixture.tsx` mirrors this block; re-sync it. */}
+          <div className="flex items-center gap-2">
+            <div className="h-5 w-14 animate-pulse rounded-full bg-muted" />
+            <div className="h-5 w-full max-w-md animate-pulse rounded bg-muted" />
+          </div>
+          <div className="mt-1 h-4 w-56 animate-pulse rounded bg-muted" />
         </div>
       ))}
     </div>
@@ -313,7 +490,13 @@ function ErrorState({
     <div className="flex flex-col items-center justify-center gap-2 py-16 text-center">
       <Activity className="size-8 text-destructive" />
       <p className="text-sm font-medium">Failed to load transcripts</p>
-      <p className="max-w-sm text-xs text-muted-foreground break-all">
+      {/* One line, wrapped at word boundaries — `break-all` used to split the
+          message mid-word. The clamp hides the remainder, so `title` keeps it
+          reachable. */}
+      <p
+        className="line-clamp-1 max-w-sm break-words text-xs text-muted-foreground"
+        title={message}
+      >
         {message}
       </p>
       <Button
