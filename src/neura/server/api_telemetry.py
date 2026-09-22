@@ -94,6 +94,7 @@ from neura.telemetry.chat_network import (
     edges_from_payload,
     session_identity_from_payloads,
 )
+from neura.telemetry.derivation.event import codex_output_error_type
 from neura.telemetry.repo_derivation import REPO_KEY_NONE_SENTINEL
 from neura.telemetry.repo_matcher import RegistryIndex, build_registry_index, match
 from neura.telemetry.resume import infer_session_resume
@@ -118,6 +119,33 @@ MAX_EDGES_PER_BATCH = 2000
 MAX_SESSIONS_LIMIT = 200
 MAX_EVENTS_LIMIT = 500
 MAX_SUMMARY_TEXT_CHARS = 500
+# Per-event cap on the structured ``blocks`` projection summary mode
+# emits for the conversation reader. A real turn is a handful of blocks;
+# the cap exists so a pathological line — a fan-out of hundreds of
+# parallel tool calls, or a hand-rolled client — cannot turn one event
+# into an unbounded list. Past the cap the tail collapses into a single
+# ``{"type": "truncated", "dropped": N}`` entry so the reader can say
+# so instead of silently rendering a partial turn.
+MAX_SUMMARY_BLOCKS = 24
+# Per-EVENT budget for the text carried inside ``blocks``. Without it
+# every block re-applies ``MAX_SUMMARY_TEXT_CHARS`` independently, so a
+# routine 10-way parallel tool batch multiplies the serialized event by
+# an order of magnitude and a 40-way one by ~24x — and the loader asks
+# for 200 events a page. The budget is spent in payload order (the first
+# blocks are the ones a reader actually reads) and every block past it
+# still gets ``MIN_SUMMARY_BLOCK_TEXT_CHARS`` so a fan-out degrades to
+# short stubs rather than to silence.
+MAX_SUMMARY_BLOCKS_TEXT_CHARS = 2000
+MIN_SUMMARY_BLOCK_TEXT_CHARS = 64
+# The SAME argument for ``diff_preview``, which needs a budget of its own
+# because its per-block cap (``MAX_DIFF_PREVIEW_CHARS``) is eight times the
+# text cap. Left out of the text loop it bypassed the per-event bound
+# entirely: 24 parallel ``Edit`` blocks measured at 96,567 bytes on one
+# event — 19 MB for a 200-event page against a nominal 2,000-char text
+# budget. A single-edit event (the overwhelmingly common case) still gets
+# the whole ``MAX_DIFF_PREVIEW_CHARS``; only a fan-out shares.
+MAX_SUMMARY_BLOCKS_DIFF_CHARS = 4000
+MIN_SUMMARY_BLOCK_DIFF_CHARS = 200
 # Lineage identifiers are UUIDs — 36 characters in every legitimate
 # case. ``EventUpload.payload`` is an unvalidated ``dict[str, Any]``, so
 # without a bound of their own the two lineage keys would be the only
@@ -1459,11 +1487,34 @@ def _first_summary_string(record: dict[str, Any], *keys: str) -> str | None:
     return None
 
 
-def _summarize_content_blocks(blocks: Any) -> str | None:
+def _raw_summary_string(value: Any) -> str | None:
+    """``_summary_string`` without the clip — the caller truncates once."""
+    if isinstance(value, str):
+        text = value.strip()
+        return text or None
+    if isinstance(value, (int, float, bool)):
+        return str(value)
+    return None
+
+
+def _summarize_content_blocks_flagged(blocks: Any) -> tuple[str | None, bool]:
+    """The flattened content string, plus whether the clip ATE anything.
+
+    Parts are joined RAW and truncated once at the end rather than clipped
+    per part: clipping first made the join's length meaningless, so there was
+    no way to tell a 4 KB answer that lost its tail from a 300-char one that
+    did not. The reader needs that distinction to know whether offering the
+    full payload would show anything new. The returned string is unchanged in
+    every case that fits the cap.
+    """
     if isinstance(blocks, str):
-        return _summary_string(blocks)
+        raw = _raw_summary_string(blocks)
+        if raw is None:
+            return None, False
+        text = _truncate_summary_text(raw)
+        return text, len(text) < len(raw)
     if not isinstance(blocks, list):
-        return None
+        return None, False
     parts: list[str] = []
     for block in blocks:
         if isinstance(block, str):
@@ -1473,17 +1524,149 @@ def _summarize_content_blocks(blocks: Any) -> str | None:
         if not record:
             continue
         if record.get("type") == "text":
-            text = _summary_string(record.get("text"))
+            text = _raw_summary_string(record.get("text"))
             if text:
                 parts.append(text)
         elif record.get("type") == "tool_use":
             name = _summary_string(record.get("name")) or "tool"
             parts.append(f"[tool_use {name}]")
         elif record.get("type") == "tool_result":
-            text = _summary_string(record.get("content"))
+            text = _raw_summary_string(record.get("content"))
             parts.append(f"[tool_result] {text}" if text else "[tool_result]")
     joined = "\n\n".join(p for p in parts if p)
-    return _truncate_summary_text(joined) if joined else None
+    if not joined:
+        return None, False
+    text = _truncate_summary_text(joined)
+    return text, len(text) < len(joined)
+
+
+def _summarize_content_blocks(blocks: Any) -> str | None:
+    return _summarize_content_blocks_flagged(blocks)[0]
+
+
+#: Free-form tool-input keys, in the order the summary emits them. Order is
+#: part of the wire contract: a value can contain spaces (``command=uv run
+#: pytest -q``), so the reader's parser (``SUMMARY_INPUT_KEYS`` in
+#: ``payload.ts``) can only split the summary on the known keys.
+_TOOL_INPUT_TEXT_KEYS: tuple[str, ...] = (
+    "cmd",
+    "command",
+    "path",
+    "file_path",
+    "target_file",
+    "pattern",
+    "query",
+    "q",
+    "url",
+)
+
+#: Integer keys, emitted LAST and always as a bare integer: a Read's line
+#: window and an Edit's churn. The reader can only tell a genuine
+#: ``offset=1 limit=120`` tail from an ``offset=``-shaped fragment inside a
+#: shell command by requiring the whole tail to be well-formed integers
+#: running to the end of the summary, so anything else must not be emitted
+#: under these names.
+_TOOL_INPUT_INT_KEYS: tuple[str, ...] = ("offset", "limit", "lines_added", "lines_removed")
+
+
+def _summary_int_field(value: Any) -> str | None:
+    """An integer key's value as text — never ``True``, never a float."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return str(value)
+
+
+def _edit_churn(value: dict[str, Any]) -> tuple[int, int] | None:
+    """
+    ``(lines_added, lines_removed)`` for a replace-style edit, or ``None``.
+
+    Claude's ``Edit`` tool ships ``old_string``/``new_string`` and no counts,
+    and nothing else in the pipeline ever puts ``lines_added`` in a tool
+    input — so without deriving here an edit's churn was unreachable on every
+    production path: the conversation reader only requests
+    ``payload_mode=summary``, which drops the raw ``input`` the frontend would
+    otherwise have counted from.
+
+    Counted the way the reader's diff pane RENDERS it — every old line out,
+    every new line in — so the ``+a −b`` in the card title can never disagree
+    with the pane below it. Deliberately not an LCS diff: a one-line change
+    inside a three-line hunk reads as ``+3 −3``.
+    """
+    old = value.get("old_string")
+    new = value.get("new_string")
+    if not isinstance(old, str) or not isinstance(new, str):
+        return None
+    added = len(new.split("\n")) if new else 0
+    removed = len(old.split("\n")) if old else 0
+    return added, removed
+
+
+#: How many diff lines a summary-mode edit block carries. The reader's pane
+#: scrolls, so this is a payload budget rather than a layout one: a 2,000-line
+#: rewrite must not turn one event into a megabyte of JSON on a page of 200.
+MAX_DIFF_PREVIEW_LINES = 40
+
+#: A hunk is many short lines, so it needs a bigger budget than the 500-char
+#: cap every other summary string wears — 40 lines of code do not fit in 500.
+MAX_DIFF_PREVIEW_CHARS = 4000
+
+
+def _decoded_tool_input(value: Any) -> Any:
+    """Tool arguments as a mapping, decoding the JSON-string form on the way."""
+    if isinstance(value, str):
+        trimmed = value.strip()
+        if trimmed.startswith("{"):
+            try:
+                return json.loads(trimmed)
+            except json.JSONDecodeError:
+                return None
+        return None
+    return value
+
+
+def _edit_diff_preview(value: Any) -> str | None:
+    """
+    A replace-style hunk for an edit, or ``None``.
+
+    Summary mode drops the raw ``input``, so ``old_string``/``new_string``
+    never reach the reader and its diff pane had nothing to draw — an ``Edit``
+    card whose title promised ``+12 −3`` expanded to the single line
+    ``Edit applied to …``. This ships the hunk itself, next to (not inside)
+    ``input_summary``: that string has a strict ``key=value`` grammar the
+    reader parses by splitting on known keys, and a multi-line value would
+    break every card in the session, not just this one.
+
+    Prefixed the way the pane RENDERS it and the way ``_edit_churn`` COUNTS
+    it — every old line out, then every new line in. Deliberately not an LCS
+    diff, so the hunk can never disagree with the ``+a −b`` above it.
+    """
+    if not isinstance(value, dict):
+        return None
+    old = value.get("old_string")
+    new = value.get("new_string")
+    if not isinstance(old, str) or not isinstance(new, str):
+        return None
+    if not old and not new:
+        return None
+
+    lines: list[str] = []
+    removed = old.split("\n") if old else []
+    added = new.split("\n") if new else []
+    budget = MAX_DIFF_PREVIEW_LINES
+    # Split evenly rather than first-come: a big deletion followed by a small
+    # insertion would otherwise spend the whole budget on the removals and
+    # show none of what replaced them, which is the half a reader came for.
+    old_budget = min(len(removed), max(1, budget // 2)) if added else min(len(removed), budget)
+    new_budget = budget - old_budget
+    for line in removed[:old_budget]:
+        lines.append(f"-{line}")
+    if len(removed) > old_budget:
+        lines.append(f"… {len(removed) - old_budget} more removed lines")
+    for line in added[:new_budget]:
+        lines.append(f"+{line}")
+    if len(added) > new_budget:
+        lines.append(f"… {len(added) - new_budget} more added lines")
+    return _truncate_summary_text("\n".join(lines), MAX_DIFF_PREVIEW_CHARS)
 
 
 def _summarize_tool_input(value: Any) -> str | None:
@@ -1500,19 +1683,21 @@ def _summarize_tool_input(value: Any) -> str | None:
         return _summary_string(value)
     if isinstance(value, dict):
         parts: list[str] = []
-        for key in (
-            "cmd",
-            "command",
-            "path",
-            "file_path",
-            "target_file",
-            "pattern",
-            "query",
-            "q",
-            "url",
-        ):
+        for key in _TOOL_INPUT_TEXT_KEYS:
             text = _summary_string(value.get(key))
             if text:
+                parts.append(f"{key}={text}")
+        churn = _edit_churn(value)
+        for key in _TOOL_INPUT_INT_KEYS:
+            text = _summary_int_field(value.get(key))
+            # A count the harness supplied wins; the derived pair only fills
+            # the gap Claude's Edit leaves.
+            if text is None and churn is not None:
+                if key == "lines_added":
+                    text = str(churn[0])
+                elif key == "lines_removed":
+                    text = str(churn[1])
+            if text is not None:
                 parts.append(f"{key}={text}")
         if parts:
             return _truncate_summary_text(" ".join(parts))
@@ -1520,6 +1705,420 @@ def _summarize_tool_input(value: Any) -> str | None:
     if value is None:
         return None
     return _truncate_summary_text(json.dumps(value, separators=(",", ":"), default=str))
+
+
+_CODEX_TOOL_CALL_TYPES: frozenset[str] = frozenset(
+    {"function_call", "local_shell_call", "custom_tool_call"}
+)
+_CODEX_TOOL_OUTPUT_TYPES: frozenset[str] = frozenset(
+    {"function_call_output", "local_shell_call_output", "custom_tool_call_output"}
+)
+
+
+def _summary_flag(value: Any) -> bool:
+    """True for a real ``True`` or the JSONB text projection ``"true"``."""
+    return value is True or (isinstance(value, str) and value.strip().lower() == "true")
+
+
+def _summary_int(value: Any) -> int | None:
+    # ``bool`` is an ``int`` subclass; an ``exit_code`` of ``True`` is a
+    # malformed payload, not exit status 1.
+    if isinstance(value, bool):
+        return None
+    return value if isinstance(value, int) else None
+
+
+def _summarize_reasoning_text(value: Any) -> str | None:
+    """Flatten a Codex ``reasoning`` summary/content field to one string."""
+    if isinstance(value, str):
+        return _summary_string(value)
+    if not isinstance(value, list):
+        return None
+    parts: list[str] = []
+    for entry in value:
+        if isinstance(entry, str):
+            parts.append(entry)
+            continue
+        record = _summary_record(entry)
+        if not record:
+            continue
+        text = _first_summary_string(record, "text", "summary", "content")
+        if text:
+            parts.append(text)
+    joined = "\n\n".join(p for p in parts if p)
+    return _truncate_summary_text(joined) if joined else None
+
+
+def _prose_block(block_type: str, raw: Any) -> dict[str, Any] | None:
+    """A ``text``/``thinking`` block that SAYS when its tail was clipped.
+
+    Summary mode is the only mode the conversation reader requests, so a
+    500-char cap silently ate the rest of a long answer: the reader expanded
+    the block and still saw 500 characters with nothing on screen saying more
+    existed, and a search hit past the cut pointed at text that could never be
+    displayed. ``truncated`` is what lets the reader offer the same
+    full-payload fetch it already offers for an edit's full diff.
+    """
+    text = _raw_summary_string(raw)
+    if text is None:
+        return None
+    clipped = _truncate_summary_text(text)
+    block: dict[str, Any] = {"type": block_type, "text": clipped}
+    if len(clipped) < len(text):
+        block["truncated"] = True
+    return block
+
+
+def _claude_content_block(record: dict[str, Any]) -> dict[str, Any] | None:
+    """Project one Claude ``message.content`` entry to a reader block.
+
+    Unrecognised block types return ``None`` — the reader renders what
+    it understands, and an unknown block is better dropped than shown
+    as an empty bubble.
+    """
+    block_type = record.get("type")
+    if block_type == "text":
+        return _prose_block("text", record.get("text"))
+    if block_type == "redacted_thinking":
+        return {"type": "thinking", "redacted": True}
+    if block_type == "thinking":
+        raw = record.get("thinking")
+        if _raw_summary_string(raw) is None:
+            raw = record.get("text")
+        return _prose_block("thinking", raw)
+    if block_type == "tool_use":
+        block: dict[str, Any] = {"type": "tool_use"}
+        block_id = _summary_string(record.get("id"))
+        if block_id:
+            block["id"] = block_id
+        block["name"] = _summary_string(record.get("name")) or "tool"
+        raw_input = record.get("input")
+        input_summary = _summarize_tool_input(raw_input)
+        if input_summary:
+            block["input_summary"] = input_summary
+        diff_preview = _edit_diff_preview(raw_input)
+        if diff_preview:
+            block["diff_preview"] = diff_preview
+        return block
+    if block_type == "tool_result":
+        block = {"type": "tool_result"}
+        tool_use_id = _summary_string(record.get("tool_use_id"))
+        if tool_use_id:
+            block["tool_use_id"] = tool_use_id
+        if _summary_flag(record.get("is_error")):
+            block["is_error"] = True
+        text, truncated = _summarize_content_blocks_flagged(record.get("content"))
+        if text:
+            block["text"] = text
+            if truncated:
+                block["truncated"] = True
+        return block
+    return None
+
+
+def _codex_inner_blocks(inner: dict[str, Any]) -> list[dict[str, Any]]:
+    """Project a Codex ``payload.payload`` response item to reader blocks."""
+    inner_type = _summary_string(inner.get("type"))
+    if inner_type in _CODEX_TOOL_CALL_TYPES:
+        block: dict[str, Any] = {"type": "tool_use"}
+        call_id = _first_summary_string(inner, "call_id", "id")
+        if call_id:
+            block["id"] = call_id
+        block["name"] = _first_summary_string(inner, "name", "tool", "tool_name") or "tool"
+        raw_input = (
+            inner.get("arguments")
+            if inner.get("arguments") is not None
+            else inner.get("input")
+            if inner.get("input") is not None
+            else inner.get("action")
+        )
+        input_summary = _summarize_tool_input(raw_input)
+        if input_summary:
+            block["input_summary"] = input_summary
+        # Codex ships its edit arguments as a JSON STRING, so the raw value is
+        # the wrong shape for the dict-only reader above until it is decoded.
+        diff_preview = _edit_diff_preview(_decoded_tool_input(raw_input))
+        if diff_preview:
+            block["diff_preview"] = diff_preview
+        return [block]
+    if inner_type in _CODEX_TOOL_OUTPUT_TYPES:
+        block = {"type": "tool_result"}
+        call_id = _first_summary_string(inner, "call_id", "id")
+        if call_id:
+            block["tool_use_id"] = call_id
+        raw_output = inner.get("output")
+        text = _first_summary_string(inner, "output", "content", "text", "stdout", "stderr")
+        if text:
+            block["text"] = text
+        exit_code = _summary_int(inner.get("exit_code") or inner.get("exitCode"))
+        # Codex ships NEITHER ``is_error`` nor ``exit_code`` on a
+        # ``function_call_output``: the only thing that says a command failed
+        # is the ``process exited with code N`` signature inside ``output``
+        # (see the repo's own ``codex/tool_result_nonzero_exit.json``).
+        # Reading the numeric key alone rendered every failed Codex shell
+        # call as ``data-status="ok"``.
+        if exit_code or codex_output_error_type(raw_output) is not None:
+            block["is_error"] = True
+        return [block]
+    if inner_type == "reasoning":
+        for key in ("summary", "content", "text"):
+            text = _summarize_reasoning_text(inner.get(key))
+            if text:
+                return [{"type": "thinking", "text": text}]
+    return []
+
+
+def _grok_tool_call_blocks(calls: list[Any]) -> list[dict[str, Any]]:
+    """One block per Grok ``tool_calls`` entry, not just the first."""
+    blocks: list[dict[str, Any]] = []
+    for call in calls:
+        record = _summary_record(call)
+        if not record:
+            continue
+        block: dict[str, Any] = {"type": "tool_use"}
+        call_id = _first_summary_string(record, "id", "tool_call_id", "call_id")
+        if call_id:
+            block["id"] = call_id
+        block["name"] = _first_summary_string(record, "name", "tool", "tool_name") or "tool"
+        raw_input = record.get("arguments")
+        if raw_input is None:
+            raw_input = record.get("input")
+        input_summary = _summarize_tool_input(raw_input)
+        if input_summary:
+            block["input_summary"] = input_summary
+        diff_preview = _edit_diff_preview(_decoded_tool_input(raw_input))
+        if diff_preview:
+            block["diff_preview"] = diff_preview
+        blocks.append(block)
+    return blocks
+
+
+def _cap_summary_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if len(blocks) <= MAX_SUMMARY_BLOCKS:
+        return blocks
+    kept = MAX_SUMMARY_BLOCKS - 1
+    return [*blocks[:kept], {"type": "truncated", "dropped": len(blocks) - kept}]
+
+
+def _cap_summary_block_text(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Spend one per-event text budget across a block list, in order.
+
+    The count cap above bounds how MANY blocks an event carries; this
+    bounds how much text they carry between them. Applied after the
+    projection rather than inside it so every provider branch is covered
+    by one rule.
+    """
+    remaining = MAX_SUMMARY_BLOCKS_TEXT_CHARS
+    remaining_diff = MAX_SUMMARY_BLOCKS_DIFF_CHARS
+    for block in blocks:
+        for key in ("text", "input_summary"):
+            value = block.get(key)
+            if not isinstance(value, str) or not value:
+                continue
+            allowance = min(MAX_SUMMARY_TEXT_CHARS, max(MIN_SUMMARY_BLOCK_TEXT_CHARS, remaining))
+            block[key] = _truncate_summary_text(value, allowance)
+            remaining -= len(block[key])
+            # A block the BUDGET clipped is just as truncated as one the
+            # per-string cap clipped, and the reader offers the full payload
+            # off this flag alone.
+            if key == "text" and len(block[key]) < len(value):
+                block["truncated"] = True
+        diff = block.get("diff_preview")
+        if isinstance(diff, str) and diff:
+            allowance = min(
+                MAX_DIFF_PREVIEW_CHARS, max(MIN_SUMMARY_BLOCK_DIFF_CHARS, remaining_diff)
+            )
+            block["diff_preview"] = _truncate_summary_text(diff, allowance)
+            remaining_diff -= len(block["diff_preview"])
+    return blocks
+
+
+#: Top-level keys that carry a tool-call identity, in precedence order. One
+#: tuple so a call and its result are looked up by the SAME rule — an id read
+#: on one side and not the other is worse than no id at all.
+_TOOL_IDENTITY_KEYS: tuple[str, ...] = ("tool_use_id", "tool_call_id", "call_id", "id")
+
+
+def _flat_tool_blocks(event_type: str, payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Blocks for a standalone ``tool_call`` / ``tool_result`` EVENT.
+
+    Claude batches its calls and results inside ``message.content`` and Codex
+    inside ``payload.payload``; Grok (and the flat Claude shape) ship one
+    event per call with the identity at the TOP level. Summary mode used to
+    copy only the output text on that path, so the ids — which are on the
+    wire — were thrown away and the reader had to fall back to pairing
+    results with calls by arrival order. Two calls whose results came back
+    out of issue order then had their outputs, their ``is_error`` and their
+    derived durations attached to each other's cards, silently.
+    """
+    identity = _first_summary_string(payload, *_TOOL_IDENTITY_KEYS)
+    if event_type == "tool_result":
+        block: dict[str, Any] = {"type": "tool_result"}
+        if identity:
+            block["tool_use_id"] = identity
+        raw_output = payload.get("output")
+        # RAW, never ``_first_summary_string``: that clips to 500 chars, which
+        # would make the truncation flag below unreachable on exactly the long
+        # output it exists for.
+        raw_text: Any = None
+        for key in ("content", "text", "output", "stdout", "stderr"):
+            candidate = payload.get(key)
+            if isinstance(candidate, list) or _raw_summary_string(candidate) is not None:
+                raw_text = candidate
+                break
+        text, truncated = _summarize_content_blocks_flagged(raw_text)
+        if text:
+            block["text"] = text
+            if truncated:
+                block["truncated"] = True
+        exit_code = _summary_int(payload.get("exit_code"))
+        if exit_code is None:
+            exit_code = _summary_int(payload.get("exitCode"))
+        if (
+            _summary_flag(payload.get("is_error"))
+            or bool(exit_code)
+            or codex_output_error_type(raw_output) is not None
+        ):
+            block["is_error"] = True
+        return [block] if len(block) > 1 else []
+    if event_type == "tool_call":
+        name = _first_summary_string(payload, "name", "tool", "tool_name")
+        raw_input = (
+            payload.get("input")
+            if payload.get("input") is not None
+            else payload.get("arguments")
+            if payload.get("arguments") is not None
+            else payload.get("params")
+            if payload.get("params") is not None
+            else payload.get("args")
+        )
+        if not name and raw_input is None and not identity:
+            return []
+        block = {"type": "tool_use", "name": name or "tool"}
+        if identity:
+            block["id"] = identity
+        input_summary = _summarize_tool_input(raw_input)
+        if input_summary:
+            block["input_summary"] = input_summary
+        diff_preview = _edit_diff_preview(_decoded_tool_input(raw_input))
+        if diff_preview:
+            block["diff_preview"] = diff_preview
+        return [block]
+    return []
+
+
+def _summarize_payload_blocks(
+    event_type: str,
+    payload: dict[str, Any],
+    message: dict[str, Any] | None,
+    inner: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Structured per-block projection, or ``[]`` when there is none.
+
+    The legacy summary keys flatten a turn to one ``text`` string plus
+    at most one tool name, which cannot pair a call with its result,
+    show parallel calls, or show thinking. This is the additive
+    structure the conversation reader pairs on. Empty when the payload
+    carries no genuine block structure (a bare-string ``content``), so
+    callers can keep treating ``blocks`` as optional.
+    """
+    blocks: list[dict[str, Any]] = []
+    if message and isinstance(message.get("content"), list):
+        for entry in message["content"]:
+            record = _summary_record(entry)
+            if not record:
+                continue
+            block = _claude_content_block(record)
+            if block:
+                blocks.append(block)
+    if inner:
+        blocks.extend(_codex_inner_blocks(inner))
+    calls = payload.get("tool_calls")
+    if isinstance(calls, list):
+        # A Grok assistant message carries its prose in a sibling ``content``
+        # string; emitting only the calls dropped the assistant's own words
+        # from the transcript entirely (see ``grok/assistant_message.json``).
+        prose = _prose_block("text", payload.get("content"))
+        if prose:
+            blocks.append(prose)
+        blocks.extend(_grok_tool_call_blocks(calls))
+    if not blocks:
+        blocks = _flat_tool_blocks(event_type, payload)
+    return _cap_summary_block_text(_cap_summary_blocks(blocks))
+
+
+#: The scalars a plumbing/marker row is FOR, by event type.
+#:
+#: These event classes carry no ``message`` and no ``payload.payload``, so
+#: every branch of the projection above skipped them and summary mode reduced
+#: them to ``{"_summary": true, "type": "<event_type>"}`` — a disclosure that
+#: opens onto the event-type word the reader already had from the label. The
+#: reason a tool was denied, the mode a session switched to, the model and cwd
+#: it ran under, the token counts, and a spawn's agent type and task were all
+#: dropped on the only payload mode the conversation view requests.
+#:
+#: Carried additively: nothing here replaces a legacy key.
+_MARKER_SCALAR_KEYS: dict[str, tuple[str, ...]] = {
+    "token_usage": (
+        "input_tokens",
+        "output_tokens",
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+        "cache_tokens",
+    ),
+    "session_meta": ("model", "cwd", "version", "cli_version", "ended"),
+    "turn_context": (
+        "turn_id",
+        "turnId",
+        "permission_mode",
+        "permissionMode",
+        "trigger",
+        "source",
+    ),
+    "permission_mode_change": ("mode", "permission_mode", "permissionMode", "reason"),
+    "tool_denial": ("reason", "denied_reason", "message"),
+    "interruption": ("reason", "message", "text"),
+    "plan_update": ("status", "text", "message"),
+    "subagent_spawn": (
+        "subagent_type",
+        "agent_type",
+        "subagentType",
+        "description",
+        "prompt",
+    ),
+}
+
+#: Keys a legacy branch may already have filled. Carried with ``setdefault``
+#: so the marker pass can never overwrite what the message/inner projection
+#: decided the event says.
+_MARKER_SCALAR_SOFT_KEYS = frozenset({"text", "message", "status"})
+
+
+def _carry_marker_scalars(
+    event_type: str,
+    payload: dict[str, Any],
+    inner: dict[str, Any] | None,
+    summary: dict[str, Any],
+) -> None:
+    keys = _MARKER_SCALAR_KEYS.get(event_type)
+    if not keys:
+        return
+    # ``inner`` first, top level second: the daemon wraps some clients'
+    # events one level down, and the outer payload is the more specific
+    # statement when both carry the key.
+    for source in (inner or {}, payload):
+        for key in keys:
+            raw = source.get(key)
+            # ``bool`` is an ``int`` subclass and both pass through as-is: a
+            # token count the reader formats and a ``ended: true`` flag it
+            # tests with ``=== true`` both lose their meaning as strings.
+            value: Any = raw if isinstance(raw, (bool, int)) else _summary_string(raw)
+            if value is None or value == "":
+                continue
+            if key in _MARKER_SCALAR_SOFT_KEYS:
+                summary.setdefault(key, value)
+            else:
+                summary[key] = value
 
 
 def _summarize_event_payload(event_type: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1586,6 +2185,61 @@ def _summarize_event_payload(event_type: str, payload: dict[str, Any]) -> dict[s
     meta = _first_summary_string(payload, "type", "status", "event", "subtype")
     if meta:
         summary.setdefault("type", meta)
+
+    # A Claude hook line says nothing about itself at the top level — its
+    # ``type`` is ``"system"``, so ``meta`` above resolves to "system" and
+    # the only part that says a hook BLOCKED the step lives in
+    # ``payload.attachment``. Carried additively, and only for a
+    # ``hook_*`` attachment: the reader shows ``hook_blocking_error`` by
+    # default and leaves every other hook behind "show plumbing", which
+    # it cannot do if summary mode has already thrown the distinction
+    # away.
+    attachment = _summary_record(payload.get("attachment"))
+    if attachment:
+        attachment_type = _summary_string(attachment.get("type"))
+        if attachment_type and attachment_type.startswith("hook_"):
+            carried: dict[str, Any] = {"type": attachment_type}
+            for stream in ("stderr", "stdout"):
+                text = _summary_string(attachment.get(stream))
+                if text:
+                    carried[stream] = text
+                    break
+            summary["attachment"] = carried
+
+    # Additive structure for the conversation reader. Every key above
+    # keeps its legacy value; these only add what a flat ``text`` +
+    # single tool name cannot express: call/result pairing, parallel
+    # calls, thinking, and compaction boundaries.
+    blocks = _summarize_payload_blocks(event_type, payload, message, inner)
+    if blocks:
+        summary["blocks"] = blocks
+
+    _carry_marker_scalars(event_type, payload, inner, summary)
+
+    for source in (payload, inner or {}):
+        exit_code = _summary_int(source.get("exit_code"))
+        if exit_code is None:
+            exit_code = _summary_int(source.get("exitCode"))
+        if exit_code is not None:
+            summary["exit_code"] = exit_code
+        duration = _summary_int(source.get("duration_ms"))
+        if duration is None:
+            duration = _summary_int(source.get("durationMs"))
+        if duration is not None:
+            summary["duration_ms"] = duration
+
+    # ``meta`` above takes the FIRST of type/status/event/subtype, so a
+    # Claude ``{"type": "system", "subtype": "compact_boundary"}`` line
+    # resolves to "system" and loses the only part that says a
+    # compaction happened. Carry the subtype when it adds something.
+    subtype = _summary_string(payload.get("subtype"))
+    if subtype and subtype != summary.get("type"):
+        summary["subtype"] = subtype
+
+    # The post-compaction summary turn. Same JSONB-string tolerance as
+    # ``isSidechain`` below.
+    if _summary_flag(payload.get("isCompactSummary")):
+        summary["isCompactSummary"] = True
 
     # Lineage identity, carried through summary mode on purpose: the
     # reader's Gantt threads subagent nesting on parentUuid, and a

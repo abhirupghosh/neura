@@ -19,6 +19,7 @@
     "e2e:pr": "playwright test e2e/project-and-personal-chat.spec.ts",
     "e2e:source-pill": "playwright test e2e/source-pill.spec.ts",
     "e2e:transcripts-ia": "playwright test e2e/transcripts-ia.spec.ts",
+    "e2e:transcript-preview": "E2E_OUTPUT_DIR=/tmp/neura-e2e/conversation-view E2E_RECORD_VIDEO=off playwright test e2e/transcript-preview.spec.ts --config playwright.config.ts",
     "e2e:install": "node scripts/playwright-install-chromium.mjs"
   },
   "dependencies": {

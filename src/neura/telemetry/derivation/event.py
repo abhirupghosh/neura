@@ -579,23 +579,34 @@ def _extract_codex_tool_call(
         _apply_file_path_and_bash(fact)
 
 
-def _extract_codex_tool_result(inner: dict[str, Any], fact: FactEvent) -> None:
-    """Codex tool result: error detection from inner output text.
+def codex_output_error_type(output: Any) -> str | None:
+    """``shell_nonzero_exit`` / ``tool_error`` / ``None`` for a Codex output.
 
-    Codex doesn't carry a structured ``is_error`` flag; the daemon's
-    tool_result payload is ``{type: 'function_call_output', output:
-    '<text>'}``. We look for an explicit failure signature in the
-    first 200 chars — anything more elaborate belongs in a follow-up
-    span-level analyser, not the per-event extractor.
+    Public because the summary projection in ``neura.server.api_telemetry``
+    needs the SAME verdict: Codex carries no structured ``is_error`` flag and
+    no ``exit_code`` key on its ``function_call_output`` — the only thing that
+    says a command failed is this signature inside ``output``. Two copies of
+    that rule would drift, and the copy that drifted would be the one the
+    reader sees (a failed shell call rendered as a success).
+
+    Looks at the first 200 chars only — anything more elaborate belongs in a
+    span-level analyser, not a per-event extractor.
     """
-    output = inner.get("output")
     if not isinstance(output, str):
-        return
+        return None
     head = output[:200].lower()
     if "process exited with code" in head and "code 0" not in head:
-        fact.error_type = "shell_nonzero_exit"
-    elif "error:" in head or "exception" in head or "traceback" in head:
-        fact.error_type = "tool_error"
+        return "shell_nonzero_exit"
+    if "error:" in head or "exception" in head or "traceback" in head:
+        return "tool_error"
+    return None
+
+
+def _extract_codex_tool_result(inner: dict[str, Any], fact: FactEvent) -> None:
+    """Codex tool result: error detection from inner output text."""
+    error_type = codex_output_error_type(inner.get("output"))
+    if error_type:
+        fact.error_type = error_type
 
 
 def _extract_grok(
