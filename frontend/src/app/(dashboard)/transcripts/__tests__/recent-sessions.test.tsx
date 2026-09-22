@@ -116,6 +116,17 @@ function hoursAgo(hours: number): string {
 }
 
 /** Noon *yesterday*, local — unambiguously the previous calendar day. */
+/**
+ * A time on today's LOCAL calendar day. Anchoring to the day rather than
+ * `Date.now() - N hours` keeps the "Today" bucket stable when the suite
+ * runs shortly after midnight (an hoursAgo(3) row is otherwise yesterday).
+ */
+function todayAt(hour: number): string {
+  const d = new Date();
+  d.setHours(hour, 0, 0, 0);
+  return d.toISOString();
+}
+
 function noonYesterday(): string {
   const d = new Date();
   d.setDate(d.getDate() - 1);
@@ -248,8 +259,8 @@ describe("/transcripts — first paint", () => {
   it("opens on session rows grouped by calendar day, newest bucket first", async () => {
     mockSessionsResult.data = {
       sessions: [
-        makeSession({ id: "today-1", last_event_at: hoursAgo(1) }),
-        makeSession({ id: "today-2", last_event_at: hoursAgo(3) }),
+        makeSession({ id: "today-1", last_event_at: todayAt(11) }),
+        makeSession({ id: "today-2", last_event_at: todayAt(9) }),
         makeSession({ id: "yesterday-1", last_event_at: noonYesterday() }),
         makeSession({ id: "old-1", last_event_at: hoursAgo(24 * 20) }),
       ],
