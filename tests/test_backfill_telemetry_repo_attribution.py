@@ -237,9 +237,21 @@ async def test_cwd_name_from_a_later_batch_is_kept() -> None:
     [
         ("code", "/home/dev/code", True),
         (".responsive-worktrees", "/home/dev/code/.responsive-worktrees/x", True),
+        ("code", "/home/dev/data/code", True),
         ("authz-d", "/home/a/repos/org/platform/.claude/worktrees/authz-d", True),
         ("platform", "/home/sam", False),
+        # A username that equals a repo name is not evidence (Codex review).
+        ("platform", "/home/platform", False),
+        ("platform", "/home/platform/tmp/other", False),
     ],
 )
 def test_is_junk_cwd_name(name: str, cwd: str, junk: bool) -> None:
     assert backfill._is_junk_cwd_name(name, cwd) is junk
+
+
+@pytest.mark.asyncio
+async def test_username_equal_to_repo_is_preserved() -> None:
+    row = _row(cwd="/home/platform", repo_name="platform", repo_source="cwd_heuristic")
+    d = await _decide(row)
+    assert d.rule == "protected"
+    assert backfill._is_noop(row, d)

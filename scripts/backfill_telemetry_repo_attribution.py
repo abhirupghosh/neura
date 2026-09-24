@@ -143,7 +143,6 @@ import asyncpg
 from neura.db.repositories.telemetry_repo import sync_primary_session_repo_sql
 from neura.telemetry.file_access import repo_from_payloads
 from neura.telemetry.repo_derivation import (
-    NON_REPO_SEGMENTS,
     REPO_SOURCE_CWD,
     REPO_SOURCE_FILE_PATHS,
     derive_repo_from_cwd,
@@ -157,6 +156,10 @@ logger = logging.getLogger("backfill_telemetry_repo_attribution")
 # Owners the unguarded parser produced from filesystem-path remotes
 # (``/home/<user>/...``, ``/Users/<user>/...``).
 BOGUS_OWNERS = frozenset({"home", "Users"})
+
+# Mirrors ``repo_derivation``'s bare-homedir rule: the old fallback never
+# derived a repo from ``/home/<user>`` itself.
+_BARE_HOMEDIR_RE = re.compile(r"^(?:/Users|/home)/[^/]+$")
 
 # A GitHub owner is alphanumeric-led; ``..`` / ``.`` came from a relative
 # path remote (``git clone ../neura-frontend``).
@@ -172,11 +175,19 @@ RULES = ("cwd", "file_paths", "protected", "unrecoverable")
 
 
 def _is_junk_cwd_name(name: str, cwd: str | None) -> bool:
-    """True when a stored cwd-derived repo name is provably not a repo."""
-    if name.startswith(".") or name in NON_REPO_SEGMENTS:
+    """True when a stored cwd-derived name is exactly what the old rules invented.
+
+    The pre-fix fallback stamped a cwd's *last* segment as the repo key (never
+    a bare homedir's — that returned NULL). So a stored name equal to its own
+    cwd's last segment, or a dot directory, is provably a guess. Any other
+    match — a username that happens to equal a repo name — is not evidence.
+    """
+    if name.startswith("."):
         return True
-    segments = [seg for seg in (cwd or "").removeprefix("file://").split("/") if seg]
-    return name in segments
+    path = (cwd or "").removeprefix("file://").rstrip("/")
+    if not path or _BARE_HOMEDIR_RE.match(path):
+        return False
+    return path.rsplit("/", 1)[-1] == name
 
 
 def _is_bogus(owner: str | None, name: str | None) -> bool:

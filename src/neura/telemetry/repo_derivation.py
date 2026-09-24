@@ -103,6 +103,11 @@ NON_REPO_SEGMENTS = frozenset(
     }
 )
 
+# Directories directly under a clone root (``~/code/<x>``) that hold scratch
+# work or other checkouts rather than being a clone themselves. Observed on
+# the team boxes (2026-09-24): ``~/code/worksheets/**`` is not a git repo.
+CLONE_ROOT_CONTAINERS = frozenset({"code", "worksheets", "worktrees"})
+
 # In-repo worktree prefixes. Branch is the next segment.
 _WORKTREE_PREFIX_RE = re.compile(r"^(?:\.claude/worktrees|worktrees|\.worktrees)/([^/]+)(?:/.*)?$")
 # Locator after the worktree id — must not consume the file tail.
@@ -162,10 +167,10 @@ def modal_repo(
     when exactly one owner was ever seen for it; otherwise it stays its
     own ``(None, name)`` bucket.
 
-    Dot-prefixed names (``.responsive-worktrees``) and container segments
-    (``code``, ``worksheets``) are directories that older ingest stored as
-    repo keys; they are never a repo and are ignored here so they cannot be
-    re-promoted.
+    Dot-prefixed names (``.responsive-worktrees``) and *ownerless* container
+    segments (``code``, ``worksheets``) are directories that older ingest
+    stored as repo keys; they are ignored so they cannot be re-promoted. An
+    owner-qualified candidate is an established identity and always counts.
 
     Pure: no IO. Safe to call from inside a transaction.
     """
@@ -174,9 +179,13 @@ def modal_repo(
     owners_by_name: dict[str, set[str]] = {}
     for owner, name in candidates:
         repo = (name or "").strip()
-        if not repo or repo.startswith(".") or repo in NON_REPO_SEGMENTS:
-            continue
         who = (owner or "").strip() or None
+        if not repo or repo.startswith("."):
+            continue
+        if who is None and repo in NON_REPO_SEGMENTS:
+            # An ownerless ``code`` is a directory guess; ``my-org/code``
+            # is an established identity and is kept.
+            continue
         key = (who, repo)
         counts[key] += 1
         order.setdefault(key, len(order))
@@ -351,9 +360,11 @@ def repo_locator_from_path(path: str | None) -> tuple[str, str] | None:
         if not match:
             continue
         repo_key = match.group(1)
-        if repo_key in NON_REPO_SEGMENTS:
+        if repo_key in CLONE_ROOT_CONTAINERS:
             # ``~/code/worksheets/…`` is a container of scratch dirs, not a
-            # clone called ``worksheets`` — same deny-list the cwd rules use.
+            # clone called ``worksheets``. Deliberately narrower than
+            # :data:`NON_REPO_SEGMENTS`: a path under a clone root is strong
+            # evidence, so only names seen as non-repos in the wild are refused.
             return None
         locator = _strip_worktree_prefix(match.group(2) or "")
         return (repo_key, locator) if locator else None

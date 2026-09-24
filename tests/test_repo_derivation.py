@@ -560,3 +560,14 @@ def test_container_segments_are_never_a_file_repo() -> None:
 
     assert repo_locator_from_path("/home/dev/code/worksheets/tmp/notes.md") is None
     assert modal_repo([(None, "code")] * 5 + [(None, "platform")]) == (None, "platform")
+
+
+def test_real_repos_with_container_like_names_survive() -> None:
+    from neura.telemetry.repo_derivation import modal_repo, repo_locator_from_path
+
+    # Codex review: ``scratch`` / an owner-qualified ``code`` can be real repos.
+    assert repo_locator_from_path("/home/dev/code/scratch/src/main.py") == (
+        "scratch",
+        "src/main.py",
+    )
+    assert modal_repo([("my-org", "code")] * 3 + [(None, "other")]) == ("my-org", "code")
