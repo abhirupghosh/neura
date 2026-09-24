@@ -268,7 +268,11 @@ def extract_cwd_git(payload: dict[str, Any]) -> dict[str, str | None]:
     repo_source: str | None = "git_remote" if name else None
     mcp_repo = _first_str(inner.get("repo"), payload.get("repo"))
     if not owner and mcp_repo and "/" in mcp_repo:
-        owner, name = parse_github_repo_url(mcp_repo)
+        owner, name = parse_github_repo_slug(mcp_repo)
+        if not name:
+            # Some clients put a full URL in the MCP ``repo`` field. That
+            # path is host-checked, so it is safe to fall back to.
+            owner, name = parse_github_repo_url(mcp_repo)
         if name:
             repo_source = "mcp"
     return {
@@ -301,11 +305,16 @@ def parse_github_repo_url(url: str | None) -> tuple[str | None, str | None]:
       ``user@`` / port, ``www.github.com`` too)
     * ``git@github.com:<owner>/<repo>[.git]`` (scp form)
     * ``github.com/<owner>/<repo>`` (schemeless)
-    * bare ``<owner>/<repo>`` — the MCP ``repo`` field, which is already
-      known to be a GitHub slug (see :func:`extract_cwd_git`)
 
     Rejected: anything starting with ``/`` or ``file://`` (a path, not a
-    remote), and any host that is not ``github.com``.
+    remote), any host that is not ``github.com``, and — deliberately — a
+    bare ``<owner>/<repo>`` with no host at all. Git happily takes a
+    *relative* path as a remote (``git clone ../neura-frontend``,
+    ``repos/project.git``), and by shape those are indistinguishable from
+    a slug: accepting them here re-opened the exact bug the host check
+    closed, just with ``..`` / ``repos`` in place of ``home``. The MCP
+    ``repo`` field, which really is a slug, goes through
+    :func:`parse_github_repo_slug` instead.
     """
     if not url or not isinstance(url, str):
         return None, None
@@ -325,13 +334,6 @@ def parse_github_repo_url(url: str | None) -> tuple[str | None, str | None]:
         if len(parts) >= 2:
             return parts[0], parts[1]
         return None, None
-    if "://" not in raw:
-        parts = [p for p in raw.split("/") if p]
-        # Bare ``owner/repo`` — no host to check, and the only caller that
-        # reaches here passes a slug it already knows is a GitHub repo.
-        if len(parts) == 2:
-            return parts[0], parts[1]
-        # ``github.com/owner/repo`` falls through to the urlparse branch.
     parsed = urlparse(raw if "://" in raw else f"https://{raw}")
     if not _is_github_host(parsed.hostname):
         return None, None
@@ -339,6 +341,31 @@ def parse_github_repo_url(url: str | None) -> tuple[str | None, str | None]:
     if len(parts) >= 2:
         return parts[0], parts[1]
     return None, None
+
+
+_REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def parse_github_repo_slug(slug: str | None) -> tuple[str | None, str | None]:
+    """Return ``(owner, name)`` for a bare ``owner/repo`` GitHub slug.
+
+    Split out of :func:`parse_github_repo_url` on purpose. Only one field
+    in the daemon protocol is known to carry a slug — the MCP ``repo``
+    key — and only that field may be parsed without a host to check. A
+    git *remote* that happens to have two segments is a relative
+    filesystem path (``../neura-frontend``, ``repos/project.git``),
+    not a slug, and must not mint ``repo_source='git_remote'``.
+
+    Both segments must start alphanumeric, so ``.``/``..`` path segments
+    are rejected outright.
+    """
+    if not slug or not isinstance(slug, str):
+        return None, None
+    raw = slug.strip().removesuffix(".git")
+    if not _REPO_SLUG_RE.match(raw):
+        return None, None
+    owner, _, name = raw.partition("/")
+    return owner, name
 
 
 def _is_github_host(host: str | None) -> bool:

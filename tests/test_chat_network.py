@@ -12,6 +12,7 @@ from neura.telemetry.chat_network import (
     family_id_from_payload,
     github_issue_from_text,
     parent_id_from_payload,
+    parse_github_repo_slug,
     parse_github_repo_url,
     session_identity_from_payloads,
     session_kind_from_payload,
@@ -235,10 +236,36 @@ def test_parent_batch_is_not_rekinded_by_sidechain_line() -> None:
 
 
 def test_mcp_repo_without_scheme() -> None:
-    assert parse_github_repo_url("abhirupghosh/neura") == (
+    # The MCP ``repo`` field is a bare slug; it has its own parser.
+    assert parse_github_repo_slug("abhirupghosh/neura") == (
         "abhirupghosh",
         "neura",
     )
+    assert extract_cwd_git({"repo": "abhirupghosh/neura"})["repo_source"] == "mcp"
+
+
+class TestRelativeRemotesRejected:
+    """A relative git remote is a filesystem path with no host. By shape it
+    looks like ``owner/repo``, so before the split it minted
+    ``repo_source='git_remote'`` (rank 3) with owner ``..`` or ``repos``."""
+
+    @pytest.mark.parametrize(
+        "remote",
+        ["../neura-frontend", "../neura-frontend.git", "repos/project.git", "./repo", "a/b"],
+    )
+    def test_url_parser_rejects_hostless_remote(self, remote: str) -> None:
+        assert parse_github_repo_url(remote) == (None, None)
+
+    @pytest.mark.parametrize("slug", ["../neura-frontend", "./repo", "a/b/c", "/abs/path", ""])
+    def test_slug_parser_rejects_path_segments(self, slug: str) -> None:
+        assert parse_github_repo_slug(slug) == (None, None)
+
+    def test_relative_remote_does_not_claim_git_remote(self) -> None:
+        git = extract_cwd_git(
+            {"cwd": "/home/dev/code/neura", "git_remotes": ["../neura-frontend"]}
+        )
+        assert git["repo_owner"] is None
+        assert git["repo_source"] != "git_remote"
 
 
 class TestParseGithubRepoUrlHostCheck:
