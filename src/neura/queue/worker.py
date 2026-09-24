@@ -11,6 +11,7 @@ from typing import Any
 
 from arq.connections import RedisSettings
 from arq.cron import cron
+from arq.worker import func
 
 from neura.config import get_settings
 from neura.db.tenant_context import DEFAULT_TENANT_ID
@@ -18,6 +19,10 @@ from neura.events.normalized import NormalizedEvent
 from neura.ingest.event_processor import EventProcessor
 from neura.queue.jobs.evidence_transcode import process_evidence_transcode
 from neura.queue.jobs.gitnexus_nightly import run_gitnexus_nightly
+from neura.queue.jobs.productivity_rollup import (
+    PRODUCTIVITY_JOB_TIMEOUT_SEC,
+    process_productivity_rollup,
+)
 from neura.queue.jobs.telemetry_rollups import (
     process_parallelism_rollup,
     process_transitions_rollup,
@@ -294,6 +299,15 @@ class WorkerSettings:
         process_todo_suggestion_sweep,
         process_parallelism_rollup,
         process_transitions_rollup,
+        # Enqueued by POST /api/productivity/refresh. A full backfill runs for
+        # hours: the default 900 s job_timeout would cancel it and the default
+        # retries would restart it in a loop. One try, a long timeout; the
+        # backfill resumes from its saved cursor if it is still cut short.
+        func(
+            process_productivity_rollup,
+            timeout=PRODUCTIVITY_JOB_TIMEOUT_SEC,
+            max_tries=1,
+        ),
         process_website_inquiry_snapshots,
         process_evidence_transcode,
         process_evidence_github_comment,
@@ -319,6 +333,16 @@ class WorkerSettings:
             minute={30},
             run_at_startup=False,
             keep_result=300,
+        ),
+        # Productivity dashboard facts (project 032): hourly incremental
+        # re-derivation, same TELEMETRY_ROLLUPS_ENABLED gate as above.
+        cron(
+            process_productivity_rollup,
+            minute={17},
+            run_at_startup=False,
+            keep_result=300,
+            timeout=1800,
+            max_tries=1,
         ),
         cron(
             process_source_refresh_requests,

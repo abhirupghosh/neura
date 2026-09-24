@@ -23,7 +23,7 @@ import type {
   BatchAggResponse,
   SessionsRow,
 } from "@/lib/api/telemetry-agg";
-import { GHOST_COLOR } from "../charts/chart-shared";
+import { GHOST_COLOR } from "@/components/charts/chart-shared";
 
 // Controllable stand-ins for the two hooks the preset consumes.
 // `captured` records the query list so the slot-shape assertions can

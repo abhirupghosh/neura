@@ -37,6 +37,14 @@ export interface HeatmapProps<
   data: AggResponse<D, M> | undefined;
   metricKeys: (keyof M & string)[];
   /**
+   * Precomputed 7x24 grid (row 0 = Sunday, column = hour). When set it
+   * replaces the bucket-derived grid, for callers whose API already
+   * returns weekday x hour cells (e.g. the productivity breakdown).
+   */
+  grid?: number[][];
+  /** OKLCH hue of the ramp. Defaults to the failure red (27). */
+  hue?: number;
+  /**
    * Optional title shown above the grid. Renders with
    * `text-wrap: balance` so even short titles don't orphan.
    */
@@ -47,11 +55,16 @@ export interface HeatmapProps<
 export function Heatmap<
   D extends Record<string, unknown>,
   M extends Record<string, number>,
->({ data, metricKeys, title, className }: HeatmapProps<D, M>) {
+>({ data, metricKeys, grid: gridOverride, hue = 27, title, className }: HeatmapProps<D, M>) {
   const { ref, width } = useResizeWidth();
   const [hovered, setHovered] = useState<{ day: number; hour: number } | null>(null);
 
   const grid = useMemo(() => {
+    if (gridOverride) {
+      let max = 0;
+      for (const row of gridOverride) for (const v of row) if (v > max) max = v;
+      return { g: gridOverride, max };
+    }
     // 7 days x 24 hours
     const g: number[][] = Array.from({ length: 7 }, () => new Array(24).fill(0));
     if (!data) return { g, max: 0 };
@@ -69,9 +82,9 @@ export function Heatmap<
     let max = 0;
     for (const row of g) for (const v of row) if (v > max) max = v;
     return { g, max };
-  }, [data, metricKeys]);
+  }, [data, metricKeys, gridOverride]);
 
-  if (!data || data.rows.length === 0) {
+  if (gridOverride ? grid.max === 0 : !data || data.rows.length === 0) {
     return <ChartEmptyState variant="empty" />;
   }
 
@@ -91,7 +104,7 @@ export function Heatmap<
     // chroma 0.02 -> 0.21, hue parked at 27 (warm red).
     const L = (0.96 - 0.41 * t).toFixed(3);
     const C = (0.02 + 0.19 * t).toFixed(3);
-    return `oklch(${L} ${C} 27)`;
+    return `oklch(${L} ${C} ${hue})`;
   }
 
   return (

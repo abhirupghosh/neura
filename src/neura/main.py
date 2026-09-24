@@ -42,6 +42,7 @@ from neura.server.api_github_app import github_app_public_router, github_app_rou
 from neura.server.api_identities import identities_public_router, identities_router
 from neura.server.api_me import register_api_me
 from neura.server.api_notion import notion_router
+from neura.server.api_productivity import productivity_router
 from neura.server.api_projects import project_router
 from neura.server.api_projects_members import project_members_router
 from neura.server.api_repos import repos_router
@@ -249,6 +250,9 @@ def create_app() -> FastAPI:
     # window for the GET endpoints.
     application.include_router(telemetry_router)
     application.include_router(telemetry_read_router)
+    # Productivity dashboard (project 032): bearer-auth reads over the
+    # derived productivity facts, relaxed read limiter like the telemetry reads.
+    application.include_router(productivity_router)
     # User identity links (project 014, Phase 4a — NEURA-615). Bearer-auth
     # surface that backs the Notion identity-link UI; the fan-out
     # resolver landing in Phase 4b consumes the rows this writes.

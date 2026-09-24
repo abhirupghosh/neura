@@ -26,15 +26,15 @@ import {
 } from "@/lib/api/telemetry-agg";
 import { dimensionToGroupBy } from "@/lib/composer";
 
-import { ChartEmptyState } from "../charts/chart-empty-state";
+import { ChartEmptyState } from "@/components/charts/chart-empty-state";
 import {
   ERROR_COLOR,
   formatMetricLabel,
   pivotAggToChart,
-} from "../charts/chart-shared";
-import { Heatmap } from "../charts/heatmap";
-import { StackedBarChart } from "../charts/stacked-bar";
-import { TruncationNotice } from "../charts/truncation-notice";
+} from "@/components/charts/chart-shared";
+import { Heatmap } from "@/components/charts/heatmap";
+import { StackedBarChart } from "@/components/charts/stacked-bar";
+import { TruncationNotice } from "@/components/charts/truncation-notice";
 import {
   bucketParam,
   ScopeChip,

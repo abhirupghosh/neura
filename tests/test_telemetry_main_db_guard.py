@@ -72,6 +72,7 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/db/migrations_telemetry/versions/015_split_hook_blocks.py",
         "src/neura/db/migrations_telemetry/versions/016_repo_source_file_paths.py",
         "src/neura/db/migrations_telemetry/versions/017_git_contexts.py",
+        "src/neura/db/migrations_telemetry/versions/018_productivity_facts.py",
         # --- Main-tree migrations that created/widened the duplicate copies.
         #     Historical; retirement plan in docs/telemetry-analytics.md §8.
         "src/neura/db/migrations/versions/053_telemetry_ingestion.py",
@@ -84,6 +85,7 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/telemetry/__init__.py",
         "src/neura/telemetry/branching.py",
         "src/neura/telemetry/parallelism.py",
+        "src/neura/telemetry/productivity_derivation.py",
         "src/neura/telemetry/repo_derivation.py",
         "src/neura/telemetry/transitions.py",
         "src/neura/telemetry/derivation/__init__.py",
@@ -124,6 +126,7 @@ TELEMETRY_REPOSITORIES: tuple[str, ...] = (
     "TelemetryAggregateRepository",
     "TelemetryParallelismRepository",
     "TelemetryGitContextRepository",
+    "ProductivityRepository",
 )
 TELEMETRY_POOL_IDENTIFIER = "telemetry_db_pool"
 MAIN_POOL_IDENTIFIER = "db_pool"

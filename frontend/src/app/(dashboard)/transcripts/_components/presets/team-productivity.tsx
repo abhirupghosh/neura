@@ -35,15 +35,15 @@ import {
 } from "@/lib/api/telemetry-agg";
 import { dimensionToGroupBy } from "@/lib/composer";
 
-import { AreaChart } from "../charts/area";
-import { ChartEmptyState } from "../charts/chart-empty-state";
+import { AreaChart } from "@/components/charts/area";
+import { ChartEmptyState } from "@/components/charts/chart-empty-state";
 import {
   formatMetricLabel,
   pivotAggToChart,
   userLabel,
-} from "../charts/chart-shared";
-import { LineChart } from "../charts/line";
-import { TruncationNotice } from "../charts/truncation-notice";
+} from "@/components/charts/chart-shared";
+import { LineChart } from "@/components/charts/line";
+import { TruncationNotice } from "@/components/charts/truncation-notice";
 import {
   bucketParam,
   ScopeChip,

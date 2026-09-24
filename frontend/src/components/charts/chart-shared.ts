@@ -94,7 +94,10 @@ export interface ChartSeries {
   label: string;
   /** Optional explicit colour; otherwise palette-cycled. */
   color?: string;
-  /** Per-x-position values; length must equal `xLabels.length`. */
+  /**
+   * Per-x-position values; length must equal `xLabels.length`. `NaN`
+   * marks a missing point: the line chart draws a gap there.
+   */
   values: number[];
   /**
    * If true, this series is a "ghost" overlay (P50 baseline) and is
@@ -323,7 +326,8 @@ export function pivotAggToChart<
  * counters next to each series.
  */
 export function seriesTotal(s: ChartSeries): number {
-  return s.values.reduce((acc, v) => acc + v, 0);
+  // Non-finite values mark a missing point (a gap), not a zero.
+  return s.values.reduce((acc, v) => (Number.isFinite(v) ? acc + v : acc), 0);
 }
 
 /**
@@ -333,3 +337,16 @@ export function seriesTotal(s: ChartSeries): number {
 export function stackTotal(series: ChartSeries[], xIndex: number): number {
   return series.reduce((acc, s) => acc + (s.values[xIndex] ?? 0), 0);
 }
+
+/**
+ * Show every Nth x label so labels never collide: at most 8, and no
+ * closer than `minGap` px apart (a bucket label is ~45px at 11px type,
+ * so a phone-width chart gets fewer labels than a desktop one).
+ */
+export function xLabelStride(count: number, innerWidth: number, minGap = 60): number {
+  const fit = Math.max(1, Math.floor(innerWidth / minGap));
+  return Math.max(1, Math.ceil(count / Math.min(8, fit)));
+}
+
+/** Point markers stop reading as markers past this many buckets. */
+export const MAX_POINT_MARKERS = 120;

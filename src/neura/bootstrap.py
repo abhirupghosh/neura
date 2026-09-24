@@ -120,6 +120,9 @@ class AppContext:
     telemetry_parallelism_repo: Any | None = None
     # Daemon-resolved git toplevels (git-context contract v1, migration 017)
     telemetry_git_context_repo: Any | None = None
+    # Productivity dashboard (project 032): telemetry-DB facts + main-DB GitHub cache
+    productivity_repo: Any | None = None
+    productivity_github_repo: Any | None = None
 
     # User identity links (project 014, Phase 4a — NEURA-615)
     user_identity_link_repo: Any | None = None
@@ -249,6 +252,8 @@ def create_app_context(settings: Settings) -> AppContext:
     telemetry_agg_repo = None
     telemetry_parallelism_repo = None
     telemetry_git_context_repo = None
+    productivity_repo = None
+    productivity_github_repo = None
     todo_repo = None
     slack_control_event_repo = None
     user_codex_auth_repo = None
@@ -358,6 +363,10 @@ def create_app_context(settings: Settings) -> AppContext:
             # handles stay ``None`` — the routes 503 cleanly via the
             # existing ``_*_repo`` getters in
             # :mod:`neura.server.api_telemetry`.
+            from neura.db.repositories.productivity_repo import (
+                ProductivityGithubRepository,
+                ProductivityRepository,
+            )
             from neura.db.repositories.telemetry_repo import (
                 TelemetryDeviceRepository,
                 TelemetryEventRepository,
@@ -365,6 +374,7 @@ def create_app_context(settings: Settings) -> AppContext:
             )
             from neura.db.telemetry_pool import build_telemetry_pool
 
+            productivity_github_repo = ProductivityGithubRepository(db_pool)
             telemetry_db_pool = build_telemetry_pool()
             if telemetry_db_pool is not None:
                 from neura.db.repositories.telemetry_agg_repo import (
@@ -383,6 +393,7 @@ def create_app_context(settings: Settings) -> AppContext:
                 telemetry_agg_repo = TelemetryAggregateRepository(telemetry_db_pool)
                 telemetry_parallelism_repo = TelemetryParallelismRepository(telemetry_db_pool)
                 telemetry_git_context_repo = TelemetryGitContextRepository(telemetry_db_pool)
+                productivity_repo = ProductivityRepository(telemetry_db_pool)
                 logger.info("bootstrap.telemetry_repos_wired")
             else:
                 logger.info(
@@ -529,6 +540,8 @@ def create_app_context(settings: Settings) -> AppContext:
         telemetry_agg_repo=telemetry_agg_repo,
         telemetry_parallelism_repo=telemetry_parallelism_repo,
         telemetry_git_context_repo=telemetry_git_context_repo,
+        productivity_repo=productivity_repo,
+        productivity_github_repo=productivity_github_repo,
         todo_repo=todo_repo,
         slack_control_event_repo=slack_control_event_repo,
         user_codex_auth_repo=user_codex_auth_repo,

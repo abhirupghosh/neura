@@ -56,7 +56,7 @@ vi.mock("next/link", () => ({
   ),
 }));
 
-vi.mock("../_components/charts/gantt", () => ({
+vi.mock("@/components/charts/gantt", () => ({
   GanttChart: () => <div data-testid="gantt-chart" />,
 }));
 

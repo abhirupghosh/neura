@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import {
   BookOpen,
   FolderGit2,
+  Gauge,
   Inbox,
   ListChecks,
   LogOut,
@@ -37,6 +38,7 @@ const GLOBAL_NAV_ITEMS = [
   { href: "/sales", label: "Sales", icon: Target },
   { href: "/inquiries", label: "Inquiries", icon: Inbox },
   { href: "/transcripts", label: "Sessions", icon: MessageSquareText },
+  { href: "/productivity", label: "Productivity", icon: Gauge },
   { href: "/library", label: "Library", icon: BookOpen },
   { href: "/settings", label: "Settings", icon: Settings },
 ];
