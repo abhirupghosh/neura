@@ -2370,8 +2370,8 @@ class TelemetryEventRepository(BaseRepository):
                 #     Git contexts go first: when the cwd sat under no
                 #     stored root, the batch's touched absolute paths are
                 #     matched against the same roots and the modal repo is
-                #     written as ``git_context``. Only then the regex
-                #     locator (``file_paths``).
+                #     written at the ``file_paths`` rank. Only then the regex
+                #     locator (also ``file_paths``).
                 if (
                     session_repo is None
                     and git_context_roots
@@ -2385,18 +2385,24 @@ class TelemetryEventRepository(BaseRepository):
                         git_context_roots,
                     )
                     if touched_match.repo_name:
+                        # Written at the ``file_paths`` rank, not
+                        # ``git_context``: it is still evidence from what the
+                        # session *touched*, only verified by git. At rank 3
+                        # it would lock out the session's own cwd root if
+                        # that root is uploaded later (equal ranks never
+                        # replace each other).
                         await cur.execute(
                             "UPDATE telemetry_sessions SET "
                             "  repo_owner = %s::text, "
                             "  repo_name = %s::text, "
                             "  repo_source = %s::text "
                             f"WHERE id = %s AND repo_name IS NULL "
-                            f"  AND {repo_source_rank(REPO_SOURCE_GIT_CONTEXT)} "
+                            f"  AND {repo_source_rank(REPO_SOURCE_FILE_PATHS)} "
                             f"      > {_REPO_SOURCE_RANK_SQL}",
                             (
                                 touched_match.repo_owner,
                                 touched_match.repo_name,
-                                REPO_SOURCE_GIT_CONTEXT,
+                                REPO_SOURCE_FILE_PATHS,
                                 session_id,
                             ),
                         )

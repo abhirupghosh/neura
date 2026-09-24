@@ -49,7 +49,11 @@ from neura.telemetry.git_context import (
     attribute_from_contexts,
     match_root,
 )
-from neura.telemetry.repo_derivation import REPO_SOURCE_GIT_CONTEXT, repo_source_rank
+from neura.telemetry.repo_derivation import (
+    REPO_SOURCE_FILE_PATHS,
+    REPO_SOURCE_GIT_CONTEXT,
+    repo_source_rank,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -69,6 +73,11 @@ REATTRIBUTION_LOCK_TIMEOUT = "2s"
 REATTRIBUTION_STATEMENT_TIMEOUT = "30s"
 
 _GIT_CONTEXT_RANK = repo_source_rank(REPO_SOURCE_GIT_CONTEXT)
+# A touched-path match is written at the ``file_paths`` rank and may only
+# fill an empty slot or replace a ``file_paths`` guess. At ``git_context``
+# rank it would lock out the session's own cwd root if that root arrives in
+# a later upload — equal ranks never replace each other.
+_TOUCHED_MAX_STORED_RANK = repo_source_rank(REPO_SOURCE_FILE_PATHS) + 1
 _STORED_RANK_SQL = _repo_rank_sql("s.repo_source", "s.repo_name")
 _UNQUALIFIED_RANK_SQL = _repo_rank_sql("repo_source", "repo_name")
 
@@ -153,7 +162,7 @@ _TOUCH_CANDIDATES_SQL = (
     "FROM telemetry_sessions s "
     "JOIN telemetry_devices d ON d.id = s.device_id "
     "WHERE s.user_id = %s AND d.user_id = %s AND d.hostname = %s "
-    f"  AND {_STORED_RANK_SQL} < {_GIT_CONTEXT_RANK} "
+    f"  AND {_STORED_RANK_SQL} < {_TOUCHED_MAX_STORED_RANK} "
     "  AND NOT EXISTS (SELECT 1 FROM unnest(%s::text[]) AS h(root) "
     "                  WHERE s.cwd = h.root "
     "                     OR left(s.cwd, length(h.root) + 1) = h.root || '/') "
@@ -186,7 +195,7 @@ _APPLY_SQL = (
     "  repo_source = %s::text, "
     "  branch = COALESCE(branch, %s::text) "
     "WHERE id = %s::uuid AND user_id = %s "
-    f"  AND {_UNQUALIFIED_RANK_SQL} < {_GIT_CONTEXT_RANK} "
+    f"  AND {_UNQUALIFIED_RANK_SQL} < %s::int "
     "RETURNING id"
 )
 
@@ -393,7 +402,8 @@ class TelemetryGitContextRepository(BaseRepository):
         selected = list(candidates.values())[:max_sessions]
         result.candidates = len(selected)
 
-        decisions: list[tuple[str, str | None, str, str | None]] = []
+        # (session_id, owner, name, branch, source, max stored rank)
+        decisions: list[tuple[str, str | None, str, str | None, str, int]] = []
         for row in selected:
             session_id = row["session_id"]
             cwd = row.get("cwd")
@@ -411,7 +421,20 @@ class TelemetryGitContextRepository(BaseRepository):
             if not decision.repo_name:
                 result.no_match += 1
                 continue
-            decisions.append((session_id, decision.repo_owner, decision.repo_name, decision.branch))
+            if decision.via == "touched_path":
+                source, max_rank = REPO_SOURCE_FILE_PATHS, _TOUCHED_MAX_STORED_RANK
+            else:
+                source, max_rank = REPO_SOURCE_GIT_CONTEXT, _GIT_CONTEXT_RANK
+            decisions.append(
+                (
+                    session_id,
+                    decision.repo_owner,
+                    decision.repo_name,
+                    decision.branch,
+                    source,
+                    max_rank,
+                )
+            )
 
         for start in range(0, len(decisions), REATTRIBUTION_CHUNK_SIZE):
             await self._apply_chunk(
@@ -475,7 +498,7 @@ class TelemetryGitContextRepository(BaseRepository):
         self,
         *,
         user_id: str,
-        chunk: list[tuple[str, str | None, str, str | None]],
+        chunk: list[tuple[str, str | None, str, str | None, str, int]],
         result: ReattributionResult,
     ) -> None:
         written = lost = failed = facts = 0
@@ -485,12 +508,12 @@ class TelemetryGitContextRepository(BaseRepository):
                 await cur.execute(
                     f"SET LOCAL statement_timeout = '{REATTRIBUTION_STATEMENT_TIMEOUT}'"
                 )
-                for session_id, owner, name, branch in chunk:
+                for session_id, owner, name, branch, source, max_rank in chunk:
                     await cur.execute("SAVEPOINT git_context_reattribute")
                     try:
                         await cur.execute(
                             _APPLY_SQL,
-                            (owner, name, REPO_SOURCE_GIT_CONTEXT, branch, session_id, user_id),
+                            (owner, name, source, branch, session_id, user_id, max_rank),
                         )
                         if await cur.fetchone() is None:
                             # The rank gate held (a better attribution

@@ -455,10 +455,12 @@ class TestIngestAttribution:
                 ),
             ]
         )
+        # Touched-path evidence is written at the ``file_paths`` rank so the
+        # session's own cwd root can still correct it later.
         assert await _attribution(pool, sid) == (
             "abhirupghosh",
             "neura-frontend",
-            "git_context",
+            "file_paths",
         )
         facts = await pool.fetch(
             "SELECT DISTINCT repo_name FROM telemetry_fact_events WHERE session_id = $1::uuid",
@@ -661,8 +663,61 @@ class TestReattribution:
         assert await _attribution(pool, sid) == (
             "abhirupghosh",
             "neura-frontend",
+            "file_paths",
+        )
+
+    async def test_later_cwd_root_corrects_a_touched_path_attribution(
+        self, pool: asyncpg.Pool, repos: _Repos
+    ) -> None:
+        """Upload order must not decide the answer.
+
+        The daemon may ship a session's touched-path roots before its cwd
+        root. Were the touched-path match written at ``git_context`` rank,
+        the cwd root (also rank 3) could never replace it.
+        """
+        user = _user()
+        worktree = "/home/dev/code/.responsive-worktrees/s3c"
+        sid = await _session(repos, user, "s-order")
+        await repos.events.insert_batch(
+            [
+                _ev(
+                    sid,
+                    "k0",
+                    {"cwd": worktree, **_read_payload(f"{ROOT}/app/page.tsx")},
+                    type="tool_call",
+                )
+            ]
+        )
+        await _force(pool, sid, None, None, None)
+
+        first = await repos.contexts.upsert_many(
+            user_id=user, hostname=HOST, entries=[_entry(kind="touched_path")]
+        )
+        await repos.contexts.reattribute(
+            user_id=user, hostname=HOST, root_paths=first.reattribute_roots
+        )
+        assert (await _attribution(pool, sid))[2] == "file_paths"
+
+        second = await repos.contexts.upsert_many(
+            user_id=user,
+            hostname=HOST,
+            entries=[
+                _entry(
+                    worktree,
+                    remote="https://github.com/abhirupghosh/neura-website.git",
+                    name="neura-website",
+                )
+            ],
+        )
+        await repos.contexts.reattribute(
+            user_id=user, hostname=HOST, root_paths=second.reattribute_roots
+        )
+        assert await _attribution(pool, sid) == (
+            "abhirupghosh",
+            "neura-website",
             "git_context",
         )
+        assert await _primary(pool, sid) == ["neura-website"]
 
     async def test_longest_root_wins_during_sweep(self, pool: asyncpg.Pool, repos: _Repos) -> None:
         user = _user()

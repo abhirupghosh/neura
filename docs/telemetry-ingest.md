@@ -105,13 +105,16 @@ first-write-wins.
 | Rank | `repo_source` | Evidence |
 |---|---|---|
 | 3 | `git_remote` | payload `git.repository_url` / `git_remotes` (GitHub host only) |
-| 3 | `git_context` | daemon-resolved git toplevel (§4.1): the session cwd, or failing that its touched files, sits under a stored root |
+| 3 | `git_context` | daemon-resolved git toplevel (§4.1): the session cwd sits under a stored root |
 | 2 | `mcp`, `cwd_heuristic` | MCP `repo=` slug; cwd directory shape |
-| 1 | `file_paths` | modal repo of touched paths under a recognisable clone prefix |
+| 1 | `file_paths` | modal repo of touched paths: under a stored git-context root (§4.1) first, else under a recognisable clone prefix |
 
 Order inside one ingest batch: payload remote → `git_context` (cwd) →
 cwd heuristic; then, only if the session is still unattributed,
-`git_context` (touched paths) → `file_paths`.
+touched paths under a git-context root → touched paths under a clone
+prefix, both written as `file_paths`. A touched-path match is kept at rank
+1 on purpose: at rank 3 it would lock out the session's own cwd root if
+that root were uploaded later (equal ranks never replace each other).
 
 Cwd prefixes we understand (no IO):
 
@@ -166,7 +169,8 @@ stops the touched-path fallback and yields no `git_context` attribution.
 changes, a background task (after the response) re-attributes that
 user+host's sessions whose cwd or touched paths
 (`telemetry_fact_knowledge_touch.extras->>'path_abs'`) fall under it and
-whose stored rank is < 3 — the same rank-gated tuple write, `primary`
+whose stored rank is < 3 (cwd matches, written as `git_context`) or < 2
+(touched-path matches, written as `file_paths`) — the same rank-gated tuple write, `primary`
 fan-out sync and `telemetry_fact_events.repo_name` re-stamp as
 `scripts/backfill_telemetry_repo_attribution.py`. It is bounded: 2000
 sessions per request (newest activity first; the overflow is logged as
