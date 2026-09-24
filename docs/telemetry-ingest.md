@@ -110,9 +110,9 @@ first-write-wins.
 | 1 | `file_paths` | modal repo of touched paths: under a stored git-context root (§4.1) first, else under a recognisable clone prefix |
 
 Order inside one ingest batch: payload remote → `git_context` (cwd) →
-cwd heuristic; then, only if the session is still unattributed,
-touched paths under a git-context root → touched paths under a clone
-prefix, both written as `file_paths`. A touched-path match is kept at rank
+cwd heuristic; then touched paths under a git-context root (when the slot
+is empty or holds an unverified `file_paths` guess) → touched paths under
+a clone prefix (only if still unattributed), both written as `file_paths`. A touched-path match is kept at rank
 1 on purpose: at rank 3 it would lock out the session's own cwd root if
 that root were uploaded later (equal ranks never replace each other).
 
@@ -145,7 +145,10 @@ exactly this):
   `kind` (`cwd` | `touched_path`), `remote_url`, `branch`, `commit`,
   `is_worktree`, `main_repo_path`, `captured_at`, `resolver_version` (the
   daemon ships `2`). A malformed entry (relative or `/` root, unknown
-  `kind`, bad types) is counted `rejected`; its siblings are still stored.
+  `kind`, bad types, a NUL character in any text field, `resolver_version`
+  outside `0..2^31-1`) is counted `rejected`; its siblings are still
+  stored. A host stores at most 5000 roots; new roots past that are
+  counted `rejected` too (updates to stored roots always go through).
 * **Remote handling:** the daemon strips userinfo; the server strips it
   again and re-parses with the host-checked `parse_github_repo_url`. A
   non-GitHub or unparseable remote is stored with `repo_owner/repo_name`
@@ -153,7 +156,12 @@ exactly this):
 * **Response:** `200 {"accepted", "unchanged", "rejected"}`. Upsert key
   `(user_id, hostname, root_path)`; a re-send with the same
   `(commit, branch, remote_url)` — or one older than the stored
-  `captured_at` — writes nothing and counts `unchanged`.
+  `captured_at` — counts `unchanged`. `captured_at` is a watermark: a
+  newer same-triple re-send still advances it (so a delayed, older
+  observation of a different remote cannot pass the gate afterwards), and
+  an undated entry never replaces a dated row. Remotes are stripped of
+  userinfo, query and fragment on the raw string (a password holding `#`,
+  `?` or `/`, or an scp `user:token@host:path`, is still removed).
 * **Old backend:** `404` → the daemon disables git-context upload for the
   process lifetime. `401/403` → as `/events`. `5xx` → normal backoff.
 
@@ -162,27 +170,53 @@ sweep): same user, same hostname via the session's device (a session
 with no device is never matched), cwd equal to a root or under
 `root + "/"`, longest root wins. Only when the cwd matches no root are the
 session's touched absolute paths matched the same way, taking the modal
-repo. A cwd under a root with no GitHub identity is still a match — it
-stops the touched-path fallback and yields no `git_context` attribution.
+repo (weighted by touch count). A cwd under a root with no GitHub
+identity is still a match — it stops the touched-path fallback and yields
+no `git_context` attribution.
 
-**Re-attribution on upsert:** when a root is new or its repo identity
-changes, a background task (after the response) re-attributes that
-user+host's sessions whose cwd or touched paths
-(`telemetry_fact_knowledge_touch.extras->>'path_abs'`) fall under it and
-whose stored rank is < 3 (cwd matches, written as `git_context`) or < 2
-(touched-path matches, written as `file_paths`) — the same rank-gated tuple write, `primary`
-fan-out sync and `telemetry_fact_events.repo_name` re-stamp as
-`scripts/backfill_telemetry_repo_attribution.py`. It is bounded: 2000
-sessions per request (newest activity first; the overflow is logged as
-`telemetry.git_context.reattribution_capped` and picked up by ingest when
-those sessions next receive events), a 10 s timeout on the touched-path
-scan, 2 s lock timeouts and one savepoint per session on the writes. The
-outcome is logged as `telemetry.git_context.reattributed`. Continuous
-aggregates are not refreshed by the sweep.
+**Which stored answers a git context may replace** (ingest and sweep
+alike):
 
-Storage: `telemetry_git_contexts` (telemetry migration 017, which also
-widens `ck_telemetry_sessions_repo_source` and `ck_session_repos_source`
-to admit `git_context`).
+* cwd evidence (`git_context`): anything ranked < 3, *and* an earlier
+  `git_context` whose longest matching root now names a different repo —
+  a submodule or worktree root uploaded after the clone that contains it,
+  or a root whose remote moved. `git_remote` is never replaced.
+* touched-path evidence (`file_paths`): an empty slot, or a `file_paths`
+  guess that no stored root vouches for. A `file_paths` value that
+  already names one of the host's roots is git-verified and is not
+  re-litigated by later touches (only a cwd root replaces it).
+
+When ingest itself moves a session onto a git-context answer, it also
+re-stamps `telemetry_fact_events.repo_name` of the session's earlier
+batches (best-effort, under a savepoint), so a promotion that races the
+background sweep cannot leave stale facts behind.
+
+**Re-attribution on upsert:** a root is marked `reattribution_pending`
+when it is inserted or its repo identity changes. After every upload a
+background task (after the response) sweeps *all* pending named roots of
+that user+host: sessions whose cwd or touched paths
+(`telemetry_fact_knowledge_touch.extras->>'path_abs'`) fall under them and
+whose stored answer the rules above allow replacing — the same rank-gated
+tuple write, `primary` fan-out sync and `telemetry_fact_events.repo_name`
+re-stamp as `scripts/backfill_telemetry_repo_attribution.py`. The flag is
+cleared only when a sweep finishes a root uncapped and without failures,
+so a capped sweep (logged as `telemetry.git_context.reattribution_capped`),
+lock-timed-out rows, or a sweep lost to a restart are resumed by the
+host's next upload — an identical re-send is enough. Bounds: 2000
+sessions per sweep (newest activity first across both evidence kinds),
+10 s statement timeouts on both candidate scans and on each chunk of
+touched-path reads (at most 1000 distinct paths per session), 2 s lock
+timeouts and one savepoint per session on the writes, one sweep in
+flight per (user, host) with later uploads coalesced into it, and at
+most two sweeps at once per API process. The outcome is logged as
+`telemetry.git_context.reattributed`. Continuous aggregates are not
+refreshed by the sweep.
+
+Storage: `telemetry_git_contexts` (telemetry migration 017, unique on
+`(user_id, hostname, md5(root_path))` so any admitted root length fits a
+B-tree entry; 017 also widens `ck_telemetry_sessions_repo_source` and
+`ck_session_repos_source` to admit `git_context`, validating them after
+the DDL transaction commits).
 
 ## 5. File access
 

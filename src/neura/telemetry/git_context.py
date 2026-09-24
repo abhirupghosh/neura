@@ -27,10 +27,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from urllib.parse import urlsplit, urlunsplit
 
 from neura.telemetry.chat_network import parse_github_repo_url
-from neura.telemetry.repo_derivation import modal_repo
+from neura.telemetry.repo_derivation import weighted_modal_repo
 
 GIT_CONTEXT_KINDS = ("cwd", "touched_path")
 
@@ -97,32 +96,76 @@ def path_under_root(path: str | None, root: str) -> bool:
     return candidate == root or candidate.startswith(root + "/")
 
 
-def match_root(path: str | None, roots: Iterable[GitContextRoot]) -> GitContextRoot | None:
+class RootIndex:
+    """A host's roots keyed by path, for O(depth) longest-root lookups.
+
+    :func:`path_under_root` holds for a root exactly when the root is the
+    path itself or one of its ``/``-separated ancestors, so walking the
+    path upward and taking the first stored hit *is* the longest match —
+    without scanning every root per path. The sweep matches up to 2000
+    sessions × their distinct touched paths against up to
+    ``MAX_GIT_CONTEXT_ROOTS_PER_HOST`` roots; a linear scan there is
+    quadratic work on the API event loop.
+    """
+
+    __slots__ = ("_by_path", "roots")
+
+    def __init__(self, roots: Iterable[GitContextRoot]) -> None:
+        self.roots: tuple[GitContextRoot, ...] = tuple(roots)
+        by_path: dict[str, GitContextRoot] = {}
+        for root in self.roots:
+            if root.root_path:
+                # First one wins, matching the linear scan's strict ``>``.
+                by_path.setdefault(root.root_path, root)
+        self._by_path = by_path
+
+    def __bool__(self) -> bool:
+        return bool(self._by_path)
+
+    def match(self, path: str | None) -> GitContextRoot | None:
+        if not path or not self._by_path:
+            return None
+        candidate = path.rstrip("/") or path
+        while candidate:
+            hit = self._by_path.get(candidate)
+            if hit is not None:
+                return hit
+            head, sep, _ = candidate.rpartition("/")
+            if not sep:
+                return None
+            candidate = head
+        return None
+
+
+def _as_index(roots: Sequence[GitContextRoot] | RootIndex) -> RootIndex:
+    return roots if isinstance(roots, RootIndex) else RootIndex(roots)
+
+
+def match_root(
+    path: str | None, roots: Iterable[GitContextRoot] | RootIndex
+) -> GitContextRoot | None:
     """The longest root that *path* sits under, or None."""
-    best: GitContextRoot | None = None
-    for root in roots:
-        if path_under_root(path, root.root_path) and (
-            best is None or len(root.root_path) > len(best.root_path)
-        ):
-            best = root
-    return best
+    index = roots if isinstance(roots, RootIndex) else RootIndex(roots)
+    return index.match(path)
 
 
 def attribute_from_contexts(
     cwd: str | None,
     touched: Iterable[tuple[str | None, int]],
-    roots: Sequence[GitContextRoot],
+    roots: Sequence[GitContextRoot] | RootIndex,
 ) -> GitContextAttribution:
     """Decide a session's ``git_context`` attribution.
 
     *touched* is ``(path_abs, count)`` pairs — the ingest batch's touches
     with count 1 each, or the re-attribution sweep's grouped
     ``telemetry_fact_knowledge_touch`` rows. It is only iterated when the
-    cwd matched nothing.
+    cwd matched nothing, and counts are summed, never expanded. Pass a
+    prebuilt :class:`RootIndex` when calling this in a loop.
     """
-    if not roots:
+    index = _as_index(roots)
+    if not index:
         return NO_ATTRIBUTION
-    hit = match_root(cwd, roots)
+    hit = index.match(cwd)
     if hit is not None:
         if hit.repo_name:
             return GitContextAttribution(
@@ -134,13 +177,13 @@ def attribute_from_contexts(
             )
         return GitContextAttribution(cwd_matched=True)
 
-    candidates: list[tuple[str | None, str | None]] = []
+    candidates: list[tuple[str | None, str | None, int]] = []
     for path, count in touched:
-        touched_hit = match_root(path, roots)
+        touched_hit = index.match(path)
         if touched_hit is None or not touched_hit.repo_name:
             continue
-        candidates.extend([(touched_hit.repo_owner, touched_hit.repo_name)] * max(int(count), 1))
-    owner, name = modal_repo(candidates)
+        candidates.append((touched_hit.repo_owner, touched_hit.repo_name, int(count)))
+    owner, name = weighted_modal_repo(candidates)
     if not name:
         return NO_ATTRIBUTION
     return GitContextAttribution(
@@ -154,31 +197,45 @@ def attribute_from_contexts(
 def strip_userinfo(url: str | None) -> str | None:
     """Drop credentials from a git remote before it is stored or logged.
 
-    ``https://token@github.com/o/r`` → ``https://github.com/o/r`` (any
-    scheme, ``user:password@`` too). The scp form keeps a bare ``git@`` —
-    that is the SSH login, not a secret — and drops any other user part.
-    Returns None for an empty value; anything unparseable is returned
-    with an ``@``-prefixed user part removed rather than risk storing a
-    token.
+    Works on the raw string, not ``urlsplit``: a password holding an
+    unencoded ``#``, ``?`` or ``/`` ends ``urlsplit``'s netloc early and
+    leaves the ``@`` — and the secret — in the fragment/query/path.
+
+    * ``scheme://…`` — everything between ``://`` and the **last** ``@``
+      is dropped (``https://u:p#ss@github.com/o/r`` → ``https://github.com/o/r``),
+      and so is any query or fragment (``?access_token=…``). A git remote
+      never needs either; an ``@`` inside a path costs that remote its
+      host, which only means it will not parse as GitHub.
+    * scp form ``[user@]host:path`` — the user part is everything before
+      the last ``@`` that precedes the first ``/``, so a ``user:token@``
+      prefix is dropped whole. A bare ``git@`` (the SSH login, not a
+      secret) is kept.
+    * Anything else (a local path, a bare name) is returned unchanged.
+
+    Returns None for an empty value.
     """
     if not isinstance(url, str):
         return None
     raw = url.strip()
     if not raw:
         return None
-    if "://" in raw:
-        try:
-            parts = urlsplit(raw)
-        except ValueError:
-            return raw.rpartition("@")[2] or None
-        netloc = parts.netloc.rpartition("@")[2]
-        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
-    head, sep, rest = raw.partition(":")
-    if sep and "@" in head and "/" not in head:
-        user, _, host = head.rpartition("@")
-        prefix = "git@" if user == "git" else ""
-        return f"{prefix}{host}:{rest}"
-    return raw
+    scheme, sep, rest = raw.partition("://")
+    if sep:
+        rest = rest.rpartition("@")[2]
+        for marker in ("?", "#"):
+            rest = rest.split(marker, 1)[0]
+        return f"{scheme}://{rest}" if rest else None
+    head = raw.split("/", 1)[0]
+    user, at, _ = head.rpartition("@")
+    if not at:
+        return raw
+    host_and_path = raw[len(user) + 1 :]
+    if ":" not in host_and_path.split("/", 1)[0]:
+        # ``user@host/path`` without a host ``:`` is not scp syntax; still
+        # never keep the user part.
+        return host_and_path or None
+    prefix = "git@" if user == "git" else ""
+    return f"{prefix}{host_and_path}"
 
 
 def parse_remote(url: str | None) -> tuple[str | None, str | None, str | None]:

@@ -38,15 +38,41 @@ back to 016's lists and drops the table; it deletes no session rows, so
 against a database that already holds ``git_context`` attributions it
 fails loudly on the constraint rather than silently discarding them.
 
+Uniqueness is on ``(user_id, hostname, md5(root_path))``, not on the raw
+path. The route admits roots up to 4096 characters (Linux ``PATH_MAX``),
+which is far past the ~2.7 kB B-tree entry limit once UTF-8 and an
+incompressible path are involved; a raw-text unique index would reject
+such a row with an error that fails the whole multi-row upsert. The
+upsert's ``DO UPDATE`` re-checks ``root_path`` equality, so a digest
+collision (only ever between one user's own roots on one host) is a
+no-op, never a write to the wrong row.
+
+``reattribution_pending`` marks a root whose sessions have not all been
+re-attributed yet: set when the root is inserted or its repo identity
+moves, cleared by the sweep only once it finishes that root uncapped and
+without failures. Every upload re-schedules the pending roots of its
+host, so a sweep that hit its session cap, lost rows to lock timeouts, or
+died with the API process is resumed by the daemon's next upload instead
+of being forgotten.
+
 Bounded, like 014/016: this runs at container boot under ``timeout 90``
 against tables live ingest writes continuously, so every DDL statement
-runs under a short ``lock_timeout`` (fail fast, retry next boot) and the
-CHECK swaps go ``NOT VALID`` then ``VALIDATE`` so the ACCESS EXCLUSIVE
-lock never covers a table scan.
+runs under a short ``lock_timeout`` (fail fast, retry next boot). The
+CHECK swaps go ``NOT VALID`` inside the migration transaction — a
+catalog-only change — and ``VALIDATE`` runs *after* that transaction
+commits, in an ``autocommit_block``. Doing both in one transaction (as
+016 does) keeps the ACCESS EXCLUSIVE lock taken by ``DROP CONSTRAINT``
+until commit, so ingest would be blocked for the whole validation scan;
+split, the scan holds only SHARE UPDATE EXCLUSIVE, which does not block
+ingest writes. A validation that does not fit the budget is logged, not
+raised: a ``NOT VALID`` CHECK is still enforced for every new or updated
+row, so the schema is correct either way and the operator can run
+``ALTER TABLE … VALIDATE CONSTRAINT …`` out of band.
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 
 import sqlalchemy as sa
@@ -58,7 +84,10 @@ down_revision = "016"
 branch_labels = None
 depends_on = None
 
+log = logging.getLogger("alembic.runtime.migration")
+
 _TABLE = "telemetry_git_contexts"
+_UNIQUE_INDEX = "uq_telemetry_git_contexts_user_host_root"
 
 # 016's lists, plus ``git_context``.
 _SESSION_REPO_SOURCES = ("git_remote", "cwd_heuristic", "mcp", "file_paths", "git_context")
@@ -78,6 +107,10 @@ _KINDS = ("cwd", "touched_path")
 # Same budget and reasoning as 016.
 _DDL_LOCK_TIMEOUT = "5s"
 _DDL_STATEMENT_TIMEOUT = "60s"
+# Each post-commit ``VALIDATE``. Two of them plus the DDL must fit the
+# boot's ``timeout 90``; a table too big for this is left NOT VALID and
+# validated out of band.
+_VALIDATE_STATEMENT_TIMEOUT = "25s"
 
 
 def _is_postgres() -> bool:
@@ -89,17 +122,62 @@ def _in_list(column: str, values: tuple[str, ...]) -> str:
     return f"{column} IN ({rendered})"
 
 
-def _replace(table: str, name: str, column: str, values: tuple[str, ...]) -> None:
-    # ``NOT VALID`` skips the scan while ACCESS EXCLUSIVE is held;
-    # ``VALIDATE`` only needs SHARE UPDATE EXCLUSIVE, which does not block
-    # ingest writes. On upgrade every row already satisfies the narrower
-    # predicate, so validation cannot fail.
-    op.drop_constraint(name, table, type_="check")
+# (table, constraint) pairs whose CHECK was swapped by upgrade and still
+# needs ``VALIDATE``.
+_SWAPPED_CHECKS = (
+    ("telemetry_sessions", "ck_telemetry_sessions_repo_source"),
+    ("telemetry_session_repos", "ck_session_repos_source"),
+)
+
+
+def _replace(
+    table: str, name: str, column: str, values: tuple[str, ...], *, validate: bool
+) -> None:
+    # Catalog-only while ACCESS EXCLUSIVE is held. ``validate=True`` scans
+    # the table *inside* the same transaction — only the downgrade does
+    # that, deliberately, so a narrowing that existing rows violate fails
+    # atomically. Upgrade validates after commit (:func:`_validate_checks`).
+    # ``IF EXISTS``: upgrade must be re-runnable — see :func:`upgrade`.
+    op.execute(f"ALTER TABLE {table} DROP CONSTRAINT IF EXISTS {name}")
     op.execute(
         f"ALTER TABLE {table} ADD CONSTRAINT {name} "
         f"CHECK ({column} IS NULL OR {_in_list(column, values)}) NOT VALID"
     )
-    op.execute(f"ALTER TABLE {table} VALIDATE CONSTRAINT {name}")
+    if validate:
+        op.execute(f"ALTER TABLE {table} VALIDATE CONSTRAINT {name}")
+
+
+def _validate_checks() -> None:
+    """``VALIDATE`` the widened CHECKs outside the DDL transaction.
+
+    ``autocommit_block`` commits the migration transaction first, which
+    releases the ACCESS EXCLUSIVE locks the swaps took; each ``VALIDATE``
+    then runs as its own statement holding SHARE UPDATE EXCLUSIVE only.
+    On upgrade every row already satisfies the narrower predicate, so the
+    only way this fails is the lock or statement budget — logged, never
+    raised (a ``NOT VALID`` CHECK still constrains every new write).
+    """
+    with op.get_context().autocommit_block():
+        op.execute(f"SET lock_timeout = '{_DDL_LOCK_TIMEOUT}'")
+        op.execute(f"SET statement_timeout = '{_VALIDATE_STATEMENT_TIMEOUT}'")
+        try:
+            for table, name in _SWAPPED_CHECKS:
+                try:
+                    op.execute(f"ALTER TABLE {table} VALIDATE CONSTRAINT {name}")
+                except Exception as exc:  # noqa: BLE001 — deliberately non-fatal
+                    log.warning(
+                        "telemetry migration 017: %s.%s left NOT VALID (%s). It is still "
+                        "enforced for new rows; finish with `ALTER TABLE %s VALIDATE "
+                        "CONSTRAINT %s` out of band.",
+                        table,
+                        name,
+                        exc,
+                        table,
+                        name,
+                    )
+        finally:
+            op.execute("SET lock_timeout = DEFAULT")
+            op.execute("SET statement_timeout = DEFAULT")
 
 
 def _bounded(apply: Callable[[], None]) -> None:
@@ -113,6 +191,14 @@ def _bounded(apply: Callable[[], None]) -> None:
 
 
 def upgrade() -> None:
+    """Idempotent: safe to re-run after a partial apply.
+
+    :func:`_validate_checks` commits the DDL transaction *before* Alembic
+    stamps ``alembic_version``. If the boot's ``timeout 90`` kills the
+    process during validation, the table and the widened CHECKs are
+    committed while the version still reads 016, and the next boot runs
+    this again — so every statement tolerates its own prior success.
+    """
     if not _is_postgres():
         return
 
@@ -145,6 +231,12 @@ def upgrade() -> None:
             sa.Column("captured_at", sa.DateTime(timezone=True), nullable=True),
             sa.Column("resolver_version", sa.Integer(), nullable=True),
             sa.Column(
+                "reattribution_pending",
+                sa.Boolean(),
+                nullable=False,
+                server_default=sa.text("false"),
+            ),
+            sa.Column(
                 "created_at",
                 sa.DateTime(timezone=True),
                 nullable=False,
@@ -157,36 +249,38 @@ def upgrade() -> None:
                 server_default=sa.text("CURRENT_TIMESTAMP"),
             ),
             sa.CheckConstraint(_in_list("kind", _KINDS), name="ck_telemetry_git_contexts_kind"),
-            sa.UniqueConstraint(
-                "user_id",
-                "hostname",
-                "root_path",
-                name="uq_telemetry_git_contexts_user_host_root",
-            ),
+            if_not_exists=True,
         )
-        # The unique constraint's index already leads with (user_id,
-        # hostname), but it is wide (root_path is in it). The dedicated
-        # index documents the read shape and keeps it cheap if the unique
-        # key ever changes.
+        # Fixed-width key: see the module docstring. The upsert's
+        # ``ON CONFLICT (user_id, hostname, md5(root_path))`` infers this.
+        op.execute(
+            f"CREATE UNIQUE INDEX IF NOT EXISTS {_UNIQUE_INDEX} "
+            f"ON {_TABLE} (user_id, hostname, md5(root_path))"
+        )
+        # The only read shape: "all roots for this user on this host".
         op.create_index(
             "ix_telemetry_git_contexts_host",
             _TABLE,
             ["user_id", "hostname"],
+            if_not_exists=True,
         )
         _replace(
             "telemetry_sessions",
             "ck_telemetry_sessions_repo_source",
             "repo_source",
             _SESSION_REPO_SOURCES,
+            validate=False,
         )
         _replace(
             "telemetry_session_repos",
             "ck_session_repos_source",
             "source",
             _SESSION_REPOS_SOURCES,
+            validate=False,
         )
 
     _bounded(_apply)
+    _validate_checks()
 
 
 def downgrade() -> None:
@@ -199,12 +293,14 @@ def downgrade() -> None:
             "ck_telemetry_sessions_repo_source",
             "repo_source",
             _PREV_SESSION_REPO_SOURCES,
+            validate=True,
         )
         _replace(
             "telemetry_session_repos",
             "ck_session_repos_source",
             "source",
             _PREV_SESSION_REPOS_SOURCES,
+            validate=True,
         )
         op.drop_index("ix_telemetry_git_contexts_host", table_name=_TABLE)
         op.drop_table(_TABLE)

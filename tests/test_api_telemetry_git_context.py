@@ -8,6 +8,7 @@ covered by ``tests/test_telemetry_git_context_repo.py``.
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import json
 from dataclasses import dataclass, field
@@ -25,14 +26,17 @@ from neura.db.repositories.telemetry_git_context_repo import (
     GitContextUpsertResult,
     ReattributionResult,
 )
+from neura.server import api_telemetry
 from neura.server.api_auth import (
     api_auth_dependency,
     rate_limit_dependency,
     read_rate_limit_dependency,
 )
 from neura.server.api_telemetry import (
+    MAX_CONCURRENT_GIT_CONTEXT_SWEEPS,
     MAX_GIT_CONTEXT_BODY_BYTES,
     MAX_GIT_CONTEXT_ENTRIES,
+    _reattribute_git_contexts,
     telemetry_read_router,
     telemetry_router,
 )
@@ -350,3 +354,124 @@ class TestIdempotency:
         r = _client(_Boom()).post(URL, json=_body())
         assert r.status_code == 200
         assert r.json()["accepted"] == 1
+
+
+class TestDatabaseUnstorableValues:
+    """Review finding: one unstorable value failed the whole multi-row upsert."""
+
+    @pytest.mark.parametrize(
+        "field_name",
+        ["root_path", "observed_path", "remote_url", "branch", "commit", "main_repo_path"],
+    )
+    def test_nul_in_any_text_field_rejects_only_that_entry(self, field_name: str) -> None:
+        repo = _FakeRepo()
+        bad = _entry(root_path="/home/dev/code/b", is_worktree=True)
+        bad[field_name] = (bad.get(field_name) or "/home/dev/code/b") + "\x00x"
+        r = _client(repo).post(URL, json=_body(_entry(), bad))
+        assert r.status_code == 200
+        assert r.json() == {"accepted": 1, "unchanged": 0, "rejected": 1}
+        assert [e.root_path for e in repo.calls[0][2]] == [ROOT]
+
+    @pytest.mark.parametrize("version", [2_147_483_648, -1, 10**30])
+    def test_resolver_version_outside_int4_rejects_only_that_entry(self, version: int) -> None:
+        repo = _FakeRepo()
+        r = _client(repo).post(
+            URL,
+            json=_body(_entry(), _entry(root_path="/home/dev/code/b", resolver_version=version)),
+        )
+        assert r.status_code == 200
+        assert r.json() == {"accepted": 1, "unchanged": 0, "rejected": 1}
+
+    def test_int4_max_is_accepted(self) -> None:
+        repo = _FakeRepo()
+        r = _client(repo).post(URL, json=_body(_entry(resolver_version=2_147_483_647)))
+        assert r.json()["accepted"] == 1
+
+    def test_nul_in_hostname_is_422(self) -> None:
+        repo = _FakeRepo()
+        r = _client(repo).post(URL, json=_body(hostname="box\x00"))
+        assert r.status_code == 422
+        assert repo.calls == []
+
+    def test_roots_refused_by_the_host_cap_count_as_rejected(self) -> None:
+        class _Capped(_FakeRepo):
+            async def upsert_many(self, **kw: Any) -> GitContextUpsertResult:
+                result = await super().upsert_many(**kw)
+                result.rejected = 2
+                return result
+
+        r = _client(_Capped()).post(URL, json=_body())
+        assert r.json() == {"accepted": 1, "unchanged": 0, "rejected": 2}
+
+
+class TestSweepScheduling:
+    """Review finding: sweeps were neither coalesced nor bounded."""
+
+    @pytest.fixture(autouse=True)
+    def _reset(self) -> Any:
+        api_telemetry._git_context_sweep_pending.clear()
+        api_telemetry._git_context_sweep_running.clear()
+        yield
+        api_telemetry._git_context_sweep_pending.clear()
+        api_telemetry._git_context_sweep_running.clear()
+
+    def test_one_sweep_in_flight_per_host_drains_queued_roots(self) -> None:
+        class _Slow:
+            def __init__(self) -> None:
+                self.calls: list[list[str]] = []
+                self.release = asyncio.Event()
+
+            async def reattribute(self, *, user_id: str, hostname: str, root_paths: list[str]):
+                self.calls.append(root_paths)
+                await self.release.wait()
+                return ReattributionResult()
+
+        async def scenario() -> list[list[str]]:
+            repo = _Slow()
+            first = asyncio.create_task(
+                _reattribute_git_contexts(repo, user_id="u", hostname="h", root_paths=["/a"])
+            )
+            await asyncio.sleep(0)
+            # Two more uploads while the first sweep runs: no new sweeps.
+            await _reattribute_git_contexts(repo, user_id="u", hostname="h", root_paths=["/b"])
+            await _reattribute_git_contexts(repo, user_id="u", hostname="h", root_paths=["/c"])
+            assert repo.calls == [["/a"]]
+            repo.release.set()
+            await first
+            return repo.calls
+
+        calls = asyncio.run(scenario())
+        # The running sweep picked the queued roots up in one more pass.
+        assert calls == [["/a"], ["/b", "/c"]]
+        assert api_telemetry._git_context_sweep_running == set()
+
+    def test_sweeps_are_capped_process_wide(self) -> None:
+        async def scenario() -> int:
+            active = peak = 0
+            gate = asyncio.Event()
+
+            class _Repo:
+                async def reattribute(self, **_: Any) -> ReattributionResult:
+                    nonlocal active, peak
+                    active += 1
+                    peak = max(peak, active)
+                    await gate.wait()
+                    active -= 1
+                    return ReattributionResult()
+
+            repo = _Repo()
+            tasks = [
+                asyncio.create_task(
+                    _reattribute_git_contexts(
+                        repo, user_id="u", hostname=f"h{i}", root_paths=["/a"]
+                    )
+                )
+                for i in range(MAX_CONCURRENT_GIT_CONTEXT_SWEEPS + 3)
+            ]
+            for _ in range(5):
+                await asyncio.sleep(0)
+            gate.set()
+            await asyncio.gather(*tasks)
+            return peak
+
+        assert asyncio.run(scenario()) == MAX_CONCURRENT_GIT_CONTEXT_SWEEPS

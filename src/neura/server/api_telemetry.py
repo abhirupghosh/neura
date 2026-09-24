@@ -2909,6 +2909,12 @@ MAX_GIT_CONTEXT_ENTRIES = 500
 # ``RequestBodyLimitMiddleware`` exactly as for ``/events``.
 MAX_GIT_CONTEXT_BODY_BYTES = 1024 * 1024
 _MAX_GIT_PATH_CHARS = 4096
+# ``resolver_version`` is stored as Postgres ``integer``.
+_PG_INT_MAX = 2_147_483_647
+# Re-attribution sweeps allowed to run at once in this process. Each holds
+# a telemetry-pool connection (pool max 10) for its scans and chunk
+# transactions; live ingest and dashboards must keep the rest.
+MAX_CONCURRENT_GIT_CONTEXT_SWEEPS = 2
 
 
 class GitContextEntry(BaseModel):
@@ -2928,7 +2934,7 @@ class GitContextEntry(BaseModel):
     is_worktree: bool = False
     main_repo_path: str | None = Field(default=None, max_length=_MAX_GIT_PATH_CHARS)
     captured_at: datetime | None = None
-    resolver_version: int | None = None
+    resolver_version: int | None = Field(default=None, ge=0, le=_PG_INT_MAX)
 
 
 class GitContextUploadResponse(BaseModel):
@@ -2944,11 +2950,31 @@ def _blank_to_none(value: str | None) -> str | None:
     return stripped or None
 
 
+def _has_nul(*values: str | None) -> bool:
+    return any(v is not None and "\x00" in v for v in values)
+
+
 def _git_context_upsert(raw: Any) -> GitContextUpsert | None:
-    """Validate + normalise one entry, or ``None`` to count it rejected."""
+    """Validate + normalise one entry, or ``None`` to count it rejected.
+
+    Everything the database would refuse is refused *here*, per entry:
+    the upsert is one multi-row statement, so a single value Postgres
+    cannot store (a NUL in a text column, an ``integer`` overflow) would
+    otherwise fail every sibling and 5xx a batch the daemon then retries
+    forever.
+    """
     try:
         entry = GitContextEntry.model_validate(raw)
     except ValidationError:
+        return None
+    if _has_nul(
+        entry.root_path,
+        entry.observed_path,
+        entry.remote_url,
+        entry.branch,
+        entry.commit,
+        entry.main_repo_path,
+    ):
         return None
     root = normalize_root_path(entry.root_path)
     if root is None:
@@ -2975,6 +3001,25 @@ def _git_context_upsert(raw: Any) -> GitContextUpsert | None:
     )
 
 
+# Single-flight per (user, host): roots queued while that host's sweep is
+# running are drained by the running sweep instead of starting a second
+# one over the same sessions (they would fail each other on the lock
+# timeout). Per process; the ``reattribution_pending`` column is what
+# makes the work durable across processes and restarts.
+_git_context_sweep_pending: dict[tuple[str, str], set[str]] = {}
+_git_context_sweep_running: set[tuple[str, str]] = set()
+_git_context_sweep_gate: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
+
+
+def _git_context_sweep_semaphore() -> asyncio.Semaphore:
+    """Process-wide cap on concurrent sweeps, bound to the running loop."""
+    global _git_context_sweep_gate
+    loop = asyncio.get_running_loop()
+    if _git_context_sweep_gate is None or _git_context_sweep_gate[0] is not loop:
+        _git_context_sweep_gate = (loop, asyncio.Semaphore(MAX_CONCURRENT_GIT_CONTEXT_SWEEPS))
+    return _git_context_sweep_gate[1]
+
+
 async def _reattribute_git_contexts(
     repo: Any,
     *,
@@ -2986,9 +3031,36 @@ async def _reattribute_git_contexts(
 
     Runs after the response is sent, so the daemon never waits on it and a
     failure here can never turn a stored context into a 5xx the daemon
-    would replay. Bounded inside the repository (session cap, statement
-    and lock timeouts); anything it does not reach is logged.
+    would replay. Coalesced per (user, host) and capped process-wide
+    (:data:`MAX_CONCURRENT_GIT_CONTEXT_SWEEPS`); bounded inside the
+    repository (session cap, statement and lock timeouts). Whatever it
+    does not finish stays ``reattribution_pending`` for the next upload.
     """
+    key = (user_id, hostname)
+    _git_context_sweep_pending.setdefault(key, set()).update(root_paths)
+    if key in _git_context_sweep_running:
+        return
+    _git_context_sweep_running.add(key)
+    try:
+        while True:
+            batch = _git_context_sweep_pending.pop(key, set())
+            if not batch:
+                return
+            async with _git_context_sweep_semaphore():
+                await _reattribute_git_contexts_once(
+                    repo, user_id=user_id, hostname=hostname, root_paths=sorted(batch)
+                )
+    finally:
+        _git_context_sweep_running.discard(key)
+
+
+async def _reattribute_git_contexts_once(
+    repo: Any,
+    *,
+    user_id: str,
+    hostname: str,
+    root_paths: list[str],
+) -> None:
     try:
         result = await repo.reattribute(user_id=user_id, hostname=hostname, root_paths=root_paths)
     except Exception:
@@ -3039,7 +3111,12 @@ async def upload_git_context(
     if not isinstance(body, dict):
         raise HTTPException(422, "body must be a JSON object")
     hostname = body.get("hostname")
-    if not isinstance(hostname, str) or not hostname.strip() or len(hostname) > 255:
+    if (
+        not isinstance(hostname, str)
+        or not hostname.strip()
+        or len(hostname) > 255
+        or "\x00" in hostname
+    ):
         raise HTTPException(422, "hostname must be a non-empty string (<= 255 chars)")
     hostname = hostname.strip()
     entries = body.get("entries")
@@ -3058,6 +3135,8 @@ async def upload_git_context(
             upserts.append(upsert)
 
     result = await repo.upsert_many(user_id=user_id, hostname=hostname, entries=upserts)
+    # New roots refused by the per-host cap.
+    rejected += int(getattr(result, "rejected", 0) or 0)
     if result.reattribute_roots:
         background_tasks.add_task(
             _reattribute_git_contexts,

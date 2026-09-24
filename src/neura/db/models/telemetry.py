@@ -145,11 +145,13 @@ class TelemetryGitContext:
     """One row in ``telemetry_git_contexts`` (telemetry migration 017).
 
     A git toplevel the ``code-telemetry`` daemon resolved on one host,
-    keyed ``UNIQUE(user_id, hostname, root_path)``. ``remote_url`` is
+    keyed ``UNIQUE(user_id, hostname, md5(root_path))``. ``remote_url`` is
     stored with userinfo stripped; ``repo_owner`` / ``repo_name`` are the
     host-checked GitHub parse of it and stay ``None`` for a non-GitHub
     remote. ``observed_path`` is informational only — nothing keys on it.
     ``kind`` mirrors ``ck_telemetry_git_contexts_kind``.
+    ``reattribution_pending`` is True until a sweep has settled every
+    session under the root.
     """
 
     id: str
@@ -167,5 +169,6 @@ class TelemetryGitContext:
     main_repo_path: str | None = None
     captured_at: datetime | None = None
     resolver_version: int | None = None
+    reattribution_pending: bool = False
     created_at: datetime | None = None
     updated_at: datetime | None = None

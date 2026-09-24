@@ -10,6 +10,7 @@ import pytest
 
 from neura.telemetry.git_context import (
     GitContextRoot,
+    RootIndex,
     attribute_from_contexts,
     match_root,
     normalize_root_path,
@@ -21,7 +22,9 @@ from neura.telemetry.repo_derivation import (
     REPO_SOURCE_GIT_CONTEXT,
     REPO_SOURCE_GIT_REMOTE,
     REPO_SOURCE_RANKS,
+    modal_repo,
     repo_source_rank,
+    weighted_modal_repo,
 )
 
 FRONTEND = GitContextRoot(
@@ -167,6 +170,67 @@ class TestAttribution:
         got = attribute_from_contexts("/tmp/x", [("/tmp/x/y", 1)], [NEURA])
         assert got.repo_name is None
 
+    def test_huge_counts_are_weighted_not_expanded(self) -> None:
+        """Review finding: counts were expanded into ``count`` Python tuples.
+
+        A session with a billion touches must be one weighted candidate,
+        not a billion-element list (this would exhaust memory before).
+        """
+        touched = [
+            ("/home/dev/code/neura-frontend/a", 1_000_000_000),
+            ("/home/dev/code/neura/b", 999_999_999),
+        ]
+        got = attribute_from_contexts(None, touched, [FRONTEND, NEURA])
+        assert got.repo_name == "neura-frontend"
+
+
+class TestRootIndex:
+    """The O(depth) lookup must agree with the linear longest-prefix rule."""
+
+    ROOTS = (FRONTEND, NEURA, NEURA_WT, GITLAB, GitContextRoot("/srv//odd", "o", "odd"))
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/home/dev/code/neura",
+            "/home/dev/code/neura/",
+            "/home/dev/code/neura/src/x.py",
+            "/home/dev/code/neura/.claude/worktrees/fix-x/a/b",
+            "/home/dev/code/neura/.claude/worktrees/fix-xy",
+            "/home/dev/code/neuraX/src",
+            "/home/dev/code",
+            "/srv//odd/file",
+            "/srv/odd/file",
+            "relative/path",
+            "",
+            None,
+        ],
+    )
+    def test_matches_linear_scan(self, path: str | None) -> None:
+        linear = None
+        for root in self.ROOTS:
+            if path_under_root(path, root.root_path) and (
+                linear is None or len(root.root_path) > len(linear.root_path)
+            ):
+                linear = root
+        assert RootIndex(self.ROOTS).match(path) == linear
+        assert match_root(path, self.ROOTS) == linear
+
+    def test_prebuilt_index_is_accepted(self) -> None:
+        index = RootIndex([NEURA, NEURA_WT])
+        got = attribute_from_contexts(f"{NEURA_WT.root_path}/src", (), index)
+        assert got.repo_name == "neura-fork"
+
+
+class TestWeightedModal:
+    def test_weights_equal_repeated_observations(self) -> None:
+        flat = [("o", "a")] * 3 + [("o", "b")] * 5 + [(None, "a")] * 3
+        weighted = [("o", "a", 3), ("o", "b", 5), (None, "a", 3)]
+        assert modal_repo(flat) == weighted_modal_repo(weighted) == ("o", "a")
+
+    def test_non_positive_weight_counts_once(self) -> None:
+        assert weighted_modal_repo([("o", "a", 0), ("o", "b", -4), ("o", "b", 1)]) == ("o", "b")
+
 
 class TestRemoteParsing:
     @pytest.mark.parametrize(
@@ -185,8 +249,19 @@ class TestRemoteParsing:
             ("tok@github.com:o/r.git", "github.com:o/r.git"),
             ("https://github.com/o/r", "https://github.com/o/r"),
             ("/home/dev/code/repo", "/home/dev/code/repo"),
+            ("/home/dev/@scope/repo", "/home/dev/@scope/repo"),
             ("", None),
             (None, None),
+            # Review finding: urlsplit ends the netloc at an unencoded ``#``,
+            # ``?`` or ``/`` in the password, leaving the secret in place.
+            ("https://u:p#ss@github.com/o/r", "https://github.com/o/r"),
+            ("https://u:p?ss@github.com/o/r", "https://github.com/o/r"),
+            ("https://u:p/ss@github.com/o/r", "https://github.com/o/r"),
+            # Review finding: an scp user part containing ``:`` was kept.
+            ("x-access-token:ghp_abc@github.com:o/r.git", "github.com:o/r.git"),
+            # Review finding: tokens in the query string were kept.
+            ("https://github.com/o/r?access_token=ghp_x", "https://github.com/o/r"),
+            ("https://github.com/o/r.git#frag", "https://github.com/o/r.git"),
         ],
     )
     def test_strip_userinfo(self, raw: str | None, expected: str | None) -> None:
