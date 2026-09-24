@@ -89,7 +89,7 @@ _HOMEDIR_DIRECT_RE = re.compile(r"^(?:/Users|/home)/[^/]+/([^/.][^/]*)$")
 # Last-segment fallback deny-list. These are container directories people
 # clone *into*, never repos themselves; stamping one as a repo key mints a
 # bogus repo that then out-ranks nothing and shows up in every facet.
-_NON_REPO_SEGMENTS = frozenset(
+NON_REPO_SEGMENTS = frozenset(
     {
         "code",
         "worksheets",
@@ -162,9 +162,10 @@ def modal_repo(
     when exactly one owner was ever seen for it; otherwise it stays its
     own ``(None, name)`` bucket.
 
-    Dot-prefixed names (``.responsive-worktrees``) are tool directories
-    that older ingest stored as repo keys; they are never a repo and are
-    ignored here so they cannot be re-promoted.
+    Dot-prefixed names (``.responsive-worktrees``) and container segments
+    (``code``, ``worksheets``) are directories that older ingest stored as
+    repo keys; they are never a repo and are ignored here so they cannot be
+    re-promoted.
 
     Pure: no IO. Safe to call from inside a transaction.
     """
@@ -173,7 +174,7 @@ def modal_repo(
     owners_by_name: dict[str, set[str]] = {}
     for owner, name in candidates:
         repo = (name or "").strip()
-        if not repo or repo.startswith("."):
+        if not repo or repo.startswith(".") or repo in NON_REPO_SEGMENTS:
             continue
         who = (owner or "").strip() or None
         key = (who, repo)
@@ -266,7 +267,7 @@ def derive_repo_from_cwd(cwd: str | None) -> tuple[str | None, str | None]:
     # 4. A clone one level under the homedir: ``~/neura-frontend``.
     direct = _HOMEDIR_DIRECT_RE.match(normalized)
     if direct:
-        if direct.group(1) in _NON_REPO_SEGMENTS:
+        if direct.group(1) in NON_REPO_SEGMENTS:
             # ``/home/dev/code`` is the clone *root*, not a repo called ``code``.
             return (None, None)
         return (direct.group(1), None)
@@ -282,7 +283,7 @@ def derive_repo_from_cwd(cwd: str | None) -> tuple[str | None, str | None]:
         return (None, None)
     last = segments[-1]
     # A dotdir (``~/.config``, ``~/.cache/foo``) is tool state, not a clone.
-    if last in _NON_REPO_SEGMENTS or last.startswith("."):
+    if last in NON_REPO_SEGMENTS or last.startswith("."):
         return (None, None)
     return (last, None)
 
@@ -350,6 +351,10 @@ def repo_locator_from_path(path: str | None) -> tuple[str, str] | None:
         if not match:
             continue
         repo_key = match.group(1)
+        if repo_key in NON_REPO_SEGMENTS:
+            # ``~/code/worksheets/…`` is a container of scratch dirs, not a
+            # clone called ``worksheets`` — same deny-list the cwd rules use.
+            return None
         locator = _strip_worktree_prefix(match.group(2) or "")
         return (repo_key, locator) if locator else None
     return None

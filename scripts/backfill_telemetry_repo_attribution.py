@@ -143,10 +143,12 @@ import asyncpg
 from neura.db.repositories.telemetry_repo import sync_primary_session_repo_sql
 from neura.telemetry.file_access import repo_from_payloads
 from neura.telemetry.repo_derivation import (
+    NON_REPO_SEGMENTS,
     REPO_SOURCE_CWD,
     REPO_SOURCE_FILE_PATHS,
     derive_repo_from_cwd,
     modal_repo,
+    repo_locator_from_path,
     repo_source_rank,
 )
 
@@ -167,6 +169,14 @@ RECOMPUTED_SOURCES = frozenset({REPO_SOURCE_CWD, REPO_SOURCE_FILE_PATHS})
 
 # Rule labels, in the order they are attempted. Also the report order.
 RULES = ("cwd", "file_paths", "protected", "unrecoverable")
+
+
+def _is_junk_cwd_name(name: str, cwd: str | None) -> bool:
+    """True when a stored cwd-derived repo name is provably not a repo."""
+    if name.startswith(".") or name in NON_REPO_SEGMENTS:
+        return True
+    segments = [seg for seg in (cwd or "").removeprefix("file://").split("/") if seg]
+    return name in segments
 
 
 def _is_bogus(owner: str | None, name: str | None) -> bool:
@@ -239,18 +249,23 @@ ORDER BY id
 
 # Repo candidates already derived at ingest, cheapest source first. Only
 # file touches carry a repo; ``memory/*`` namespaces never do.
+# The stored ``extras->>'repo_name'`` was computed by the locator as it was
+# at ingest time, which read ``~/code/neura-worktrees/<branch>/…`` as a
+# repo called ``neura-worktrees`` and ``~/code/worksheets/…`` as
+# ``worksheets``. So only the absolute path is trusted, and the repo is
+# recomputed from it with today's locator — the same function ingest uses.
+# Touches with no absolute path were relativised against the session's own
+# repo, so they carry no independent evidence and are skipped.
 _TOUCH_REPOS_SQL = """
-SELECT extras->>'repo_owner' AS repo_owner,
+SELECT extras->>'path_abs'   AS path_abs,
+       extras->>'repo_owner' AS repo_owner,
        extras->>'repo_name'  AS repo_name,
        COUNT(*)::int         AS n
 FROM telemetry_fact_knowledge_touch
 WHERE session_id = $1
   AND kind = 'file'
-  AND COALESCE(extras->>'repo_name', '') <> ''
-  -- Older ingest stored tool directories (``.responsive-worktrees``) as
-  -- repo keys; never re-promote one.
-  AND extras->>'repo_name' NOT LIKE '.%'
-GROUP BY 1, 2
+  AND COALESCE(extras->>'path_abs', '') <> ''
+GROUP BY 1, 2, 3
 """
 
 _EVENT_PAYLOADS_SQL = """
@@ -303,7 +318,13 @@ async def _touch_repo_candidates(
     rows = await conn.fetch(_TOUCH_REPOS_SQL, session_id)
     candidates: list[tuple[str | None, str | None]] = []
     for row in rows:
-        candidates.extend([(row["repo_owner"], row["repo_name"])] * int(row["n"]))
+        located = repo_locator_from_path(row["path_abs"])
+        if not located:
+            continue
+        repo = located[0]
+        # An owner is only evidence for the repo it was recorded against.
+        owner = row["repo_owner"] if row["repo_name"] == repo else None
+        candidates.extend([(owner, repo)] * int(row["n"]))
     return candidates
 
 
@@ -435,7 +456,18 @@ async def _decide(
     # the cwd column, is always here, so "the fixed rules find no repo" is
     # itself evidence.
     keep_file_paths = not bogus and bool(stored_repo) and stored_source == REPO_SOURCE_FILE_PATHS
-    if stored_rank > 0 or keep_file_paths:
+    # A stored ``cwd_heuristic`` name is only cleared when it is provably
+    # junk: a container segment (``code``), a dot directory, or a segment of
+    # this session's own cwd (the old last-segment fallback). Anything else
+    # may have come from a *later* batch's cwd — ``telemetry_sessions.cwd``
+    # keeps the first one — and no candidate here is not evidence against it.
+    keep_cwd_name = (
+        not bogus
+        and bool(stored_repo)
+        and stored_source == REPO_SOURCE_CWD
+        and not _is_junk_cwd_name(stored_repo, row["cwd"])
+    )
+    if stored_rank > 0 or keep_file_paths or keep_cwd_name:
         # ``mcp``, ``git_remote`` or a legacy row — better evidence than
         # anything derivable here.
         return Decision(

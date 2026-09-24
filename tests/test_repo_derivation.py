@@ -553,3 +553,10 @@ class TestRepoLocatorMatchesCwdRules:
             "neura-frontend",
             "app/page.tsx",
         )
+
+
+def test_container_segments_are_never_a_file_repo() -> None:
+    from neura.telemetry.repo_derivation import modal_repo, repo_locator_from_path
+
+    assert repo_locator_from_path("/home/dev/code/worksheets/tmp/notes.md") is None
+    assert modal_repo([(None, "code")] * 5 + [(None, "platform")]) == (None, "platform")
