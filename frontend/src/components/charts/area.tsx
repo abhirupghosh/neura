@@ -23,6 +23,7 @@ import {
   niceMax,
   seriesColor,
   seriesTotal,
+  xLabelStride,
   yTicks,
   type ChartDatum,
   type ChartSeries,
@@ -33,6 +34,8 @@ export interface AreaChartProps {
   data: ChartDatum;
   bucket: "hour" | "day" | "week";
   height?: number;
+  /** Hide per-series legend totals (meaningless for ratios and maxima). */
+  hideTotals?: boolean;
   className?: string;
 }
 
@@ -40,6 +43,7 @@ export function AreaChart({
   data,
   bucket,
   height = 240,
+  hideTotals = false,
   className,
 }: AreaChartProps) {
   const { ref, width } = useResizeWidth();
@@ -64,7 +68,7 @@ export function AreaChart({
   const step =
     xLabels.length > 1 ? innerWidth / (xLabels.length - 1) : innerWidth;
   const ticks = yTicks(max);
-  const xTickStride = Math.max(1, Math.ceil(xLabels.length / 8));
+  const xTickStride = xLabelStride(xLabels.length, innerWidth);
 
   function areaPath(s: ChartSeries): string {
     const points = s.values.map((v, i) => {
@@ -204,7 +208,7 @@ export function AreaChart({
                   className="text-muted-foreground"
                   style={{ fontVariantNumeric: "tabular-nums" }}
                 >
-                  {formatMetricLabel(seriesTotal(s))}
+                  {hideTotals ? null : formatMetricLabel(seriesTotal(s))}
                 </span>
               </button>
             </li>

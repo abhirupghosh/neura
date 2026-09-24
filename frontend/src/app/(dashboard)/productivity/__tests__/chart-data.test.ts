@@ -3,7 +3,11 @@ import { describe, expect, it } from "vitest";
 import type { BreakdownRow } from "@/lib/api/productivity";
 
 import {
+  axisBucket,
   breakdownToChart,
+  lengthBucketLabel,
+  wallClockKey,
+  zeroFillMissing,
   metricsAsSeries,
   parseWeekdayHour,
   sumBreakdown,
@@ -78,5 +82,70 @@ describe("breakdown helpers", () => {
     );
     expect(g[1][9]).toBe(5);
     expect(g.flat().reduce((a, b) => a + b, 0)).toBe(5);
+  });
+});
+
+describe("missing ratio points", () => {
+  const resp = {
+    grain: "day" as const,
+    series: [
+      {
+        user_id: "a",
+        metric: "r",
+        points: [
+          { t: "2026-09-01T00:00:00Z", v: 100 },
+          { t: "2026-09-02T00:00:00Z", v: null as unknown as number },
+          { t: "2026-09-03T00:00:00Z", v: 100 },
+        ],
+      },
+    ],
+  };
+
+  it("keeps null as a gap instead of plotting 0", () => {
+    const { series } = timeseriesToChart(resp, "r", label);
+    expect(series[0].values[0]).toBe(100);
+    expect(Number.isNaN(series[0].values[1])).toBe(true);
+  });
+
+  it("excludes gaps from rolling means", () => {
+    const { series } = timeseriesToChart(resp, "r", label, 3);
+    expect(series[0].values[2]).toBe(100);
+    expect(Number.isNaN(series[0].values[1])).toBe(true);
+  });
+
+  it("metricsAsSeries: all-null bucket stays missing, partial nulls are skipped", () => {
+    const two = {
+      grain: "day" as const,
+      series: [
+        ...resp.series,
+        { user_id: "b", metric: "r", points: [{ t: "2026-09-01T00:00:00Z", v: 5 }, { t: "2026-09-02T00:00:00Z", v: null as unknown as number }] },
+      ],
+    };
+    const { series } = metricsAsSeries(two, [{ key: "r", label: "R" }]);
+    expect(series[0].values[0]).toBe(105);
+    expect(Number.isNaN(series[0].values[1])).toBe(true);
+  });
+
+  it("zeroFillMissing for stacked / filled charts", () => {
+    expect(zeroFillMissing({ xLabels: ["x", "y"], series: [{ key: "k", label: "k", values: [1, Number.NaN] }] }).series[0].values).toEqual([1, 0]);
+  });
+});
+
+describe("bucket labels", () => {
+  it("drops the tz offset so labels show the local wall clock", () => {
+    expect(wallClockKey("2026-09-20T00:00:00+05:30")).toBe("2026-09-20T00:00:00Z");
+    expect(wallClockKey("2026-09-20T13:00:00-07:00")).toBe("2026-09-20T13:00:00Z");
+    expect(wallClockKey("2026-09-20T13:00:00Z")).toBe("2026-09-20T13:00:00Z");
+  });
+
+  it("hourly axes over more than two days label by date", () => {
+    expect(axisBucket("hour", 24)).toBe("hour");
+    expect(axisBucket("hour", 720)).toBe("day");
+    expect(axisBucket("week", 720)).toBe("week");
+  });
+
+  it("strips the sort prefix from length buckets", () => {
+    expect(lengthBucketLabel("a. <20 chars")).toBe("<20");
+    expect(lengthBucketLabel("f. 1.5k-5k")).toBe("1.5k-5k");
   });
 });

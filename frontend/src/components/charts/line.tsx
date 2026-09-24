@@ -29,6 +29,8 @@ import {
   niceMax,
   seriesColor,
   seriesTotal,
+  xLabelStride,
+  MAX_POINT_MARKERS,
   yTicks,
   type ChartDatum,
   type ChartSeries,
@@ -39,6 +41,8 @@ export interface LineChartProps {
   data: ChartDatum;
   bucket: "hour" | "day" | "week";
   height?: number;
+  /** Hide per-series legend totals (meaningless for ratios and maxima). */
+  hideTotals?: boolean;
   className?: string;
   /** Optional click handler for the legend. */
   onLegendClick?: (key: string) => void;
@@ -48,6 +52,7 @@ export function LineChart({
   data,
   bucket,
   height = 280,
+  hideTotals = false,
   className,
   onLegendClick,
 }: LineChartProps) {
@@ -70,7 +75,7 @@ export function LineChart({
   const max = useMemo(() => {
     let m = 0;
     for (const s of series) {
-      for (const v of s.values) m = Math.max(m, v);
+      for (const v of s.values) if (Number.isFinite(v)) m = Math.max(m, v);
     }
     return niceMax(m);
   }, [series]);
@@ -94,16 +99,23 @@ export function LineChart({
     xLabels.length > 1 ? innerWidth / (xLabels.length - 1) : innerWidth;
 
   const ticks = yTicks(max);
-  const xTickStride = Math.max(1, Math.ceil(xLabels.length / 8));
+  const xTickStride = xLabelStride(xLabels.length, innerWidth);
 
   function pointPath(s: ChartSeries): string {
-    return s.values
-      .map((v, i) => {
-        const x = step * i;
-        const y = innerHeight - (v / max) * innerHeight;
-        return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(" ");
+    // Missing (non-finite) points break the line instead of dropping to 0.
+    let pen = false;
+    const parts: string[] = [];
+    s.values.forEach((v, i) => {
+      if (!Number.isFinite(v)) {
+        pen = false;
+        return;
+      }
+      const x = step * i;
+      const y = innerHeight - (v / max) * innerHeight;
+      parts.push(`${pen ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`);
+      pen = true;
+    });
+    return parts.join(" ");
   }
 
   return (
@@ -178,6 +190,13 @@ export function LineChart({
                       strokeLinejoin="round"
                     />
                     {s.values.map((v, i) => {
+                      // Markers only while they read as markers; always for an
+                      // isolated point, which would otherwise be invisible.
+                      if (!Number.isFinite(v)) return null;
+                      const isolated =
+                        !Number.isFinite(s.values[i - 1] ?? NaN) &&
+                        !Number.isFinite(s.values[i + 1] ?? NaN);
+                      if (s.values.length > MAX_POINT_MARKERS && !isolated) return null;
                       const x = step * i;
                       const y = innerHeight - (v / max) * innerHeight;
                       return (
@@ -261,7 +280,7 @@ export function LineChart({
                   className="text-muted-foreground"
                   style={{ fontVariantNumeric: "tabular-nums" }}
                 >
-                  {formatMetricLabel(seriesTotal(s))}
+                  {hideTotals ? null : formatMetricLabel(seriesTotal(s))}
                 </span>
               </button>
             </li>

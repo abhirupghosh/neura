@@ -90,6 +90,12 @@ export const HEADLINE_KEYS: readonly SummaryKey[] = [
 
 const NUMBER = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const INTEGER = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
+/**
+ * Durations and ratios: one fixed decimal below 100 so a column reads
+ * 3.0 / 1.2 rather than 3 / 1.2, whole numbers from 100 up (1,485 h).
+ */
+const FIXED1 = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const measured = (v: number) => (Math.abs(v) >= 100 ? INTEGER.format(v) : FIXED1.format(v));
 
 /** Format a value by unit. `null`/`undefined`/non-finite → an em dash. */
 export function formatValue(v: number | null | undefined, unit: string): string {
@@ -101,15 +107,15 @@ export function formatValue(v: number | null | undefined, unit: string): string 
       return `${NUMBER.format(v)}%`;
     case "min":
     case "minutes":
-      return `${NUMBER.format(v)} min`;
+      return `${measured(v)} min`;
     case "hours":
     case "h":
-      return `${NUMBER.format(v)} h`;
+      return `${measured(v)} h`;
     case "count":
     case "chars":
       return Math.abs(v) >= 100 ? INTEGER.format(v) : NUMBER.format(v);
     default:
-      return NUMBER.format(v);
+      return measured(v);
   }
 }
 

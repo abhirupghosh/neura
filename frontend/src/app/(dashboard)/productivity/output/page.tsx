@@ -13,7 +13,7 @@ import {
   type PrState,
 } from "@/lib/api/productivity";
 
-import { metricsAsSeries } from "../_components/chart-data";
+import { axisBucket, metricsAsSeries } from "../_components/chart-data";
 import { DrilldownTable, type DrilldownColumn } from "../_components/drilldown-table";
 import { formatNumber, formatTimestamp } from "../_components/format";
 import { Panel } from "../_components/panel";
@@ -73,6 +73,7 @@ function Output({ ctx }: { ctx: ProductivityContext }) {
     {
       key: "pr",
       header: "Pull request",
+      primary: true,
       className: "min-w-64 max-w-md",
       cell: (r) => (
         <a
@@ -135,7 +136,11 @@ function Output({ ctx }: { ctx: ProductivityContext }) {
         onRetry={() => void series.mutate()}
         empty={!!series.data && chart.xLabels.length === 0}
       >
-        <LineChart data={chart} bucket={filters.grain} height={220} />
+        <LineChart
+          data={chart}
+          bucket={axisBucket(filters.grain, chart.xLabels.length)}
+          height={220}
+        />
       </Panel>
       <div className="xl:col-span-2">
         <DrilldownTable

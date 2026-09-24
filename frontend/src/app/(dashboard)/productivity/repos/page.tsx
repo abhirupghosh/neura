@@ -2,7 +2,7 @@
 
 import { Suspense, useMemo, useState } from "react";
 
-import { StackedBarChart } from "@/components/charts/stacked-bar";
+import { seriesColor } from "@/components/charts/chart-shared";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/table";
 import { useProductivityBreakdown } from "@/lib/api/productivity";
 
-import { breakdownToChart, sumBreakdown } from "../_components/chart-data";
+import { sumBreakdown } from "../_components/chart-data";
 import { formatNumber } from "../_components/format";
 import { Panel } from "../_components/panel";
 import { Segmented } from "../_components/picker";
@@ -38,6 +38,8 @@ const COLUMNS = [
 
 const TOP_N = 12;
 
+const UNATTRIBUTED = "(unattributed)";
+
 type Dim = "repo" | "tool";
 
 function Repos({ ctx }: { ctx: ProductivityContext }) {
@@ -55,10 +57,8 @@ function Repos({ ctx }: { ctx: ProductivityContext }) {
       ),
     [data],
   );
-  const chart = useMemo(
-    () => breakdownToChart(totals.slice(0, TOP_N), [{ key: "prompts", label: "Prompts" }]),
-    [totals],
-  );
+  const top = totals.slice(0, TOP_N);
+  const topMax = Math.max(1, ...top.map((t) => t.metrics.prompts ?? 0));
   const loading = !ready || (isLoading && !data);
   const empty = !!data && totals.length === 0;
   const dimLabel = dim === "repo" ? "Repo" : "Tool";
@@ -84,7 +84,32 @@ function Repos({ ctx }: { ctx: ProductivityContext }) {
         onRetry={() => void mutate()}
         empty={empty}
       >
-        <StackedBarChart data={chart} bucket="day" height={260} />
+        {/* Ranked horizontal bars: repo names are long (worktree paths,
+            `owner/name`) and a vertical bar chart's x axis collides them. */}
+        <ol data-testid="repo-bars" className="flex flex-col gap-1.5">
+          {top.map((t) => {
+            const v = t.metrics.prompts ?? 0;
+            return (
+              <li
+                key={t.key}
+                className="grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)_3.5rem] items-center gap-3 text-xs sm:grid-cols-[minmax(0,16rem)_minmax(0,1fr)_4rem]"
+              >
+                <span className="truncate text-foreground/80" title={t.key || UNATTRIBUTED}>
+                  {t.key || UNATTRIBUTED}
+                </span>
+                <span className="h-3 rounded-sm bg-muted">
+                  <span
+                    className="block h-full rounded-sm"
+                    style={{ width: `${(v / topMax) * 100}%`, backgroundColor: seriesColor(0) }}
+                  />
+                </span>
+                <span className="text-right" style={{ fontVariantNumeric: "tabular-nums" }}>
+                  {formatNumber(v)}
+                </span>
+              </li>
+            );
+          })}
+        </ol>
       </Panel>
 
       <Panel
@@ -110,7 +135,7 @@ function Repos({ ctx }: { ctx: ProductivityContext }) {
             {totals.map((t) => (
               <TableRow key={t.key}>
                 <TableCell className="max-w-64 truncate font-medium" title={t.key}>
-                  {t.key || "(unattributed)"}
+                  {t.key || UNATTRIBUTED}
                 </TableCell>
                 {COLUMNS.map((c) => (
                   <TableCell
@@ -118,7 +143,7 @@ function Repos({ ctx }: { ctx: ProductivityContext }) {
                     className="text-right"
                     style={{ fontVariantNumeric: "tabular-nums" }}
                   >
-                    {formatNumber(t.metrics[c.key], c.digits)}
+                    {formatNumber(t.metrics[c.key], c.digits, c.digits)}
                   </TableCell>
                 ))}
               </TableRow>

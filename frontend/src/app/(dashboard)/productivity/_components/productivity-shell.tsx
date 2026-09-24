@@ -2,6 +2,8 @@
 
 import { useMemo, type ReactNode } from "react";
 
+import { seriesColor } from "@/components/charts/chart-shared";
+
 import { useProductivityBreakdown, useProductivityPeople } from "@/lib/api/productivity";
 
 import { FilterBar, type FilterBarShow } from "./filter-bar";
@@ -14,6 +16,12 @@ import {
 
 export interface ProductivityContext extends ProductivityFiltersApi {
   labelFor: (userId: string) => string;
+  /**
+   * One colour per person on every tab: palette slot = the person's index
+   * in the (email-sorted) people list, so filtering to a subset never
+   * repaints anyone. `ALL` (org total) takes the first slot.
+   */
+  colorFor: (userId: string) => string;
 }
 
 interface Props {
@@ -47,7 +55,12 @@ export function ProductivityShell({ show = NO_SHOW, children }: Props) {
   const repoOptions = useMemo(() => distinctKeys(repoRows?.rows), [repoRows]);
   const toolOptions = useMemo(() => distinctKeys(toolRows?.rows), [toolRows]);
 
-  const ctx: ProductivityContext = { ...api, labelFor };
+  const colorFor = useMemo(() => {
+    const order = new Map((peopleData?.people ?? []).map((p, i) => [p.user_id, i]));
+    return (userId: string) => seriesColor(order.get(userId) ?? 0);
+  }, [peopleData]);
+
+  const ctx: ProductivityContext = { ...api, labelFor, colorFor };
 
   return (
     <div className="flex min-w-0 flex-col gap-4">

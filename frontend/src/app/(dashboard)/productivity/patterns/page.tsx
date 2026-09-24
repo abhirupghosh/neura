@@ -13,7 +13,14 @@ import {
   useProductivityTimeseries,
 } from "@/lib/api/productivity";
 
-import { breakdownToChart, metricsAsSeries, sumBreakdown, weekdayHourGrid } from "../_components/chart-data";
+import {
+  axisBucket,
+  breakdownToChart,
+  lengthBucketLabel,
+  metricsAsSeries,
+  sumBreakdown,
+  weekdayHourGrid,
+} from "../_components/chart-data";
 import { Panel } from "../_components/panel";
 import { ProductivityShell, type ProductivityContext } from "../_components/productivity-shell";
 import { SummaryStrip } from "../_components/summary-strip";
@@ -73,10 +80,12 @@ function Patterns({ ctx }: { ctx: ProductivityContext }) {
 
   const grid = useMemo(() => weekdayHourGrid(heat.data?.rows, "prompts"), [heat.data]);
   const gridEmpty = grid.every((row) => row.every((v) => v === 0));
-  const lengthChart = useMemo(
-    () => breakdownToChart(sumBreakdown(lengths.data?.rows), [{ key: "prompts", label: "Prompts" }]),
-    [lengths.data],
-  );
+  const lengthChart = useMemo(() => {
+    const chart = breakdownToChart(sumBreakdown(lengths.data?.rows), [
+      { key: "prompts", label: "Prompts" },
+    ]);
+    return { ...chart, xLabels: chart.xLabels.map(lengthBucketLabel) };
+  }, [lengths.data]);
   const timingChart = useMemo(() => metricsAsSeries(timing.data, TIMING_SERIES), [timing.data]);
   const peakChart = useMemo(() => metricsAsSeries(parallel.data, PARALLEL_SERIES), [parallel.data]);
   const minutesChart = useMemo(() => metricsAsSeries(parallel.data, PARALLEL_MINUTES), [parallel.data]);
@@ -86,7 +95,7 @@ function Patterns({ ctx }: { ctx: ProductivityContext }) {
     <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-2">
       <Panel
         title="When prompts happen"
-        description={`Human prompts by weekday and hour (${filters.tz}).`}
+        description={`Human prompts by weekday and hour (${filters.tz}). Darker is busier; the darkest cell is ${Math.max(0, ...grid.flat()).toLocaleString()} prompts.`}
         className="xl:col-span-2"
         loading={loading(heat)}
         error={heat.error ?? null}
@@ -98,13 +107,13 @@ function Patterns({ ctx }: { ctx: ProductivityContext }) {
 
       <Panel
         title="Prompt length"
-        description="Human prompts per length bucket (characters, system reminders stripped)."
+        description="Human prompts per length bucket, in characters (system reminders stripped)."
         loading={loading(lengths)}
         error={lengths.error ?? null}
         onRetry={() => void lengths.mutate()}
         empty={!!lengths.data && lengthChart.xLabels.length === 0}
       >
-        <StackedBarChart data={lengthChart} bucket="day" height={240} />
+        <StackedBarChart data={lengthChart} bucket="day" height={240} hideTotals />
       </Panel>
 
       <Panel
@@ -115,7 +124,11 @@ function Patterns({ ctx }: { ctx: ProductivityContext }) {
         onRetry={() => void timing.mutate()}
         empty={!!timing.data && timingChart.xLabels.length === 0}
       >
-        <LineChart data={timingChart} bucket={filters.grain} height={240} />
+        <LineChart
+          data={timingChart}
+          bucket={axisBucket(filters.grain, timingChart.xLabels.length)}
+          height={240}
+        />
       </Panel>
 
       <SummaryStrip
@@ -137,7 +150,12 @@ function Patterns({ ctx }: { ctx: ProductivityContext }) {
         onRetry={() => void parallel.mutate()}
         empty={!!parallel.data && peakChart.xLabels.length === 0}
       >
-        <LineChart data={peakChart} bucket={filters.grain} height={200} />
+        <LineChart
+          data={peakChart}
+          bucket={axisBucket(filters.grain, peakChart.xLabels.length)}
+          height={200}
+          hideTotals
+        />
       </Panel>
 
       <Panel
@@ -148,7 +166,11 @@ function Patterns({ ctx }: { ctx: ProductivityContext }) {
         onRetry={() => void parallel.mutate()}
         empty={!!parallel.data && minutesChart.xLabels.length === 0}
       >
-        <StackedBarChart data={minutesChart} bucket={filters.grain} height={200} />
+        <StackedBarChart
+          data={minutesChart}
+          bucket={axisBucket(filters.grain, minutesChart.xLabels.length)}
+          height={200}
+        />
       </Panel>
     </div>
   );

@@ -11,6 +11,47 @@ import type {
 import { rollingMean } from "@/lib/productivity-filters";
 
 /**
+ * Chart buckets carry the *wall-clock* time of the bucket start in the
+ * selected tz. The API sends `t` with the tz offset (`…T00:00:00+05:30`);
+ * the shared chart kit formats labels in UTC, so parsing that as an
+ * instant would label an IST day bucket with the previous date. Dropping
+ * the offset and pinning `Z` makes the kit print the local date/hour.
+ */
+export function wallClockKey(t: string): string {
+  const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?)/.exec(t);
+  return m ? `${m[1].length === 16 ? `${m[1]}:00` : m[1]}Z` : t;
+}
+
+/** A missing (null / non-finite) API value; plotted as a gap. */
+const MISSING = Number.NaN;
+
+function num(v: number | null | undefined): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : MISSING;
+}
+
+/**
+ * Axis label grain. Hourly buckets over more than two days label by date:
+ * "14:00" repeated across a month says nothing about *when*.
+ */
+export function axisBucket(
+  grain: "hour" | "day" | "week",
+  bucketCount: number,
+): "hour" | "day" | "week" {
+  return grain === "hour" && bucketCount > 48 ? "day" : grain;
+}
+
+/** NaN → 0, for charts that stack or fill (they cannot draw a gap). */
+export function zeroFillMissing(data: ChartDatum): ChartDatum {
+  return {
+    ...data,
+    series: data.series.map((s) => ({
+      ...s,
+      values: s.values.map((v) => (Number.isFinite(v) ? v : 0)),
+    })),
+  };
+}
+
+/**
  * One chart per metric: a series per user (or the `ALL` rollup), aligned
  * on the union of bucket timestamps and zero-filled.
  */
@@ -19,18 +60,22 @@ export function timeseriesToChart(
   metric: string,
   labelFor: (userId: string) => string,
   rolling = 0,
+  colorFor?: (userId: string) => string | undefined,
 ): ChartDatum {
   const series = resp?.series.filter((s) => s.metric === metric) ?? [];
   if (series.length === 0) return { xLabels: [], series: [] };
   const buckets = new Set<string>();
-  for (const s of series) for (const p of s.points) buckets.add(p.t);
+  for (const s of series) for (const p of s.points) buckets.add(wallClockKey(p.t));
   const xLabels = Array.from(buckets).sort();
   const out: ChartSeries[] = series.map((s) => {
-    const byT = new Map(s.points.map((p) => [p.t, p.v ?? 0]));
+    // Absent buckets are zero (the contract zero-fills counts); an explicit
+    // `null` is a ratio with no denominator and stays missing.
+    const byT = new Map(s.points.map((p) => [wallClockKey(p.t), num(p.v)]));
     const values = xLabels.map((t) => byT.get(t) ?? 0);
     return {
       key: s.user_id,
       label: labelFor(s.user_id),
+      color: colorFor?.(s.user_id),
       values: rolling > 1 ? rollingMean(values, rolling) : values,
     };
   });
@@ -43,14 +88,24 @@ export function metricsAsSeries(
   metrics: { key: string; label: string }[],
 ): ChartDatum {
   const buckets = new Set<string>();
-  for (const s of resp?.series ?? []) for (const p of s.points) buckets.add(p.t);
+  for (const s of resp?.series ?? []) for (const p of s.points) buckets.add(wallClockKey(p.t));
   const xLabels = Array.from(buckets).sort();
   if (xLabels.length === 0) return { xLabels: [], series: [] };
   const series = metrics.map(({ key, label }) => {
+    // A bucket where every contribution is null stays missing.
     const totals = new Map<string, number>();
     for (const s of resp?.series ?? []) {
       if (s.metric !== key) continue;
-      for (const p of s.points) totals.set(p.t, (totals.get(p.t) ?? 0) + (p.v ?? 0));
+      for (const p of s.points) {
+        const t = wallClockKey(p.t);
+        const v = num(p.v);
+        const prev = totals.get(t);
+        if (!Number.isFinite(v)) {
+          if (prev === undefined) totals.set(t, MISSING);
+        } else {
+          totals.set(t, prev === undefined || !Number.isFinite(prev) ? v : prev + v);
+        }
+      }
     }
     return { key, label, values: xLabels.map((t) => totals.get(t) ?? 0) };
   });
@@ -119,4 +174,12 @@ export function weekdayHourGrid(rows: BreakdownRow[] | undefined, metric: string
     grid[cell.day][cell.hour] += v;
   }
   return grid;
+}
+
+/**
+ * Length-bucket keys arrive sort-prefixed (`"a. <20 chars"`, `"b. 20-79"`);
+ * the prefix is for ordering, not for reading.
+ */
+export function lengthBucketLabel(key: string): string {
+  return key.replace(/^[a-z]\.\s*/, "").replace(/\s*chars$/, "");
 }

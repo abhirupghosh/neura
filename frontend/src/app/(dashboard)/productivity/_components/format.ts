@@ -21,9 +21,13 @@ export function formatDuration(sec: number | null | undefined): string {
   return `${(sec / 3600).toFixed(1)} h`;
 }
 
-export function formatNumber(v: number | null | undefined, digits = 0): string {
+/** `minDigits` pads decimals so a column of hours reads 19.0 / 18.2, not 19 / 18.2. */
+export function formatNumber(v: number | null | undefined, digits = 0, minDigits = 0): string {
   if (v === null || v === undefined || !Number.isFinite(v)) return "—";
-  return v.toLocaleString(undefined, { maximumFractionDigits: digits });
+  return v.toLocaleString(undefined, {
+    minimumFractionDigits: Math.min(minDigits, digits),
+    maximumFractionDigits: digits,
+  });
 }
 
 export function truncate(text: string | null | undefined, max = 140): string {

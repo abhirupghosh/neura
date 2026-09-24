@@ -45,6 +45,7 @@ function Prompts({ ctx }: { ctx: ProductivityContext }) {
     {
       key: "preview",
       header: "Prompt",
+      primary: true,
       className: "min-w-64 max-w-lg",
       cell: (r) => <span className="line-clamp-2">{truncate(r.preview, 220)}</span>,
     },
@@ -91,7 +92,7 @@ function Prompts({ ctx }: { ctx: ProductivityContext }) {
             aria-label="Minimum characters"
             placeholder="Min chars"
             inputMode="numeric"
-            className="h-9 w-24"
+            className="h-9 w-28"
             value={draftMin}
             onChange={(e) => setDraftMin(e.target.value.replace(/\D/g, ""))}
           />

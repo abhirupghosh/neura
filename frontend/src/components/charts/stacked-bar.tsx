@@ -30,6 +30,7 @@ import {
   niceMax,
   seriesColor,
   seriesTotal,
+  xLabelStride,
   stackTotal,
   yTicks,
   type ChartDatum,
@@ -41,6 +42,8 @@ export interface StackedBarChartProps {
   data: ChartDatum;
   bucket: "hour" | "day" | "week";
   height?: number;
+  /** Hide per-series legend totals (meaningless for ratios and maxima). */
+  hideTotals?: boolean;
   /**
    * Click handler, fires with `(xIndex, seriesKey)` for the segment.
    * Wired by the composer to filter the URL to that day + tool.
@@ -56,6 +59,7 @@ export function StackedBarChart({
   data,
   bucket,
   height = 280,
+  hideTotals = false,
   onBarClick,
   onLegendClick,
   className,
@@ -90,7 +94,7 @@ export function StackedBarChart({
 
   // Show at most ~8 x-labels even on 24h-by-hour windows; we still
   // render every bar.
-  const xTickStride = Math.max(1, Math.ceil(xLabels.length / 8));
+  const xTickStride = xLabelStride(xLabels.length, innerWidth);
 
   return (
     <div className={className}>
@@ -220,6 +224,7 @@ export function StackedBarChart({
         hovered={hoveredSeries}
         onHover={setHoveredSeries}
         onClick={onLegendClick}
+        hideTotals={hideTotals}
       />
     </div>
   );
@@ -230,9 +235,10 @@ interface LegendProps {
   hovered: string | null;
   onHover: (key: string | null) => void;
   onClick?: (key: string) => void;
+  hideTotals?: boolean;
 }
 
-function Legend({ series, hovered, onHover, onClick }: LegendProps) {
+function Legend({ series, hovered, onHover, onClick, hideTotals = false }: LegendProps) {
   if (series.length === 0) return null;
   return (
     <ul
@@ -275,7 +281,7 @@ function Legend({ series, hovered, onHover, onClick }: LegendProps) {
                 className="text-muted-foreground"
                 style={{ fontVariantNumeric: "tabular-nums" }}
               >
-                {formatMetricLabel(seriesTotal(s))}
+                {hideTotals ? null : formatMetricLabel(seriesTotal(s))}
               </span>
             </button>
           </li>

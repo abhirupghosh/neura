@@ -13,7 +13,7 @@ import {
   type QuestionItem,
 } from "@/lib/api/productivity";
 
-import { metricsAsSeries, sumBreakdown } from "../_components/chart-data";
+import { axisBucket, metricsAsSeries, sumBreakdown } from "../_components/chart-data";
 import { DrilldownTable, type DrilldownColumn } from "../_components/drilldown-table";
 import { formatDuration, formatTimestamp, truncate } from "../_components/format";
 import { Panel } from "../_components/panel";
@@ -72,6 +72,7 @@ function Questions({ ctx }: { ctx: ProductivityContext }) {
     {
       key: "question",
       header: "Question",
+      primary: true,
       className: "min-w-64 max-w-md",
       cell: (r) => <span className="line-clamp-2">{truncate(r.question_preview, 200)}</span>,
     },
@@ -121,7 +122,11 @@ function Questions({ ctx }: { ctx: ProductivityContext }) {
         onRetry={() => void series.mutate()}
         empty={!!series.data && chart.xLabels.length === 0}
       >
-        <LineChart data={chart} bucket={filters.grain} height={220} />
+        <LineChart
+          data={chart}
+          bucket={axisBucket(filters.grain, chart.xLabels.length)}
+          height={220}
+        />
       </Panel>
 
       <div className="xl:col-span-2">

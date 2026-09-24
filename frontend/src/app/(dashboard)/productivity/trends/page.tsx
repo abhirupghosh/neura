@@ -51,7 +51,7 @@ function sameView(v: TrendsView, trends: TrendsState, grain: string): boolean {
 }
 
 function Trends({ ctx }: { ctx: ProductivityContext }) {
-  const { filters, window: win, ready, labelFor, searchParams, setFilters, canViewOthers } = ctx;
+  const { filters, window: win, ready, labelFor, colorFor, searchParams, setFilters, canViewOthers } = ctx;
   const trends = useMemo(() => parseTrends(searchParams), [searchParams]);
   const { data: catalogueData } = useProductivityMetrics();
   const catalogue = catalogueData?.metrics;
@@ -166,12 +166,13 @@ function Trends({ ctx }: { ctx: ProductivityContext }) {
         </div>
 
         {trends.metrics.map((metric) => {
-          const chart = timeseriesToChart(data, metric, labelFor, trends.rolling);
-          const unit = catalogue?.find((m) => m.key === metric)?.unit;
+          const chart = timeseriesToChart(data, metric, labelFor, trends.rolling, colorFor);
+          const def = catalogue?.find((m) => m.key === metric);
+          const unit = def?.unit;
           return (
             <Panel
               key={metric}
-              title={unit ? `${labelOf(metric)} (${unit})` : labelOf(metric)}
+              title={panelTitle(labelOf(metric), unit)}
               description={describe(metric, catalogue)}
               loading={!ready || (isLoading && !data)}
               error={error ?? null}
@@ -179,11 +180,26 @@ function Trends({ ctx }: { ctx: ProductivityContext }) {
               onRetry={() => void mutate()}
               empty={!!data && chart.xLabels.length === 0}
             >
-              <TrendChart type={trends.chart} data={chart} grain={filters.grain} />
+              <TrendChart
+                type={trends.chart}
+                data={chart}
+                grain={filters.grain}
+                hideTotals={trends.rolling > 1 || (def ? def.aggregation !== "sum" : false)}
+              />
             </Panel>
           );
         })}
       </div>
     </div>
   );
+}
+
+/**
+ * "Engaged hours", not "Engaged hours (hours)": the unit is appended only
+ * when it adds something — never for plain counts or ratios, and never
+ * when the label already names it.
+ */
+function panelTitle(label: string, unit: string | undefined): string {
+  if (!unit || unit === "count" || unit === "ratio") return label;
+  return label.toLowerCase().includes(unit.toLowerCase()) ? label : `${label} (${unit})`;
 }

@@ -205,8 +205,8 @@ describe("trends", () => {
   it("renders a panel per metric from the URL and requests them together", async () => {
     await render(TrendsPage, { path: "/productivity/trends", search: "m=human_prompts,prs_merged&grain=week" });
     const titles = Array.from(container.querySelectorAll("section h2")).map((h) => h.textContent);
-    expect(titles).toContain("Human prompts (count)");
-    expect(titles).toContain("PRs merged (count)");
+    expect(titles).toContain("Human prompts");
+    expect(titles).toContain("PRs merged");
     const ts = productivityRequests("timeseries").at(-1) ?? "";
     expect(ts).toContain("metrics=human_prompts%2Cprs_merged");
     expect(ts).toContain("grain=week");

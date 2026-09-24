@@ -16,7 +16,7 @@ interface Props {
 /** Default + saved Trends views. Horizontal chips on mobile, a rail on desktop. */
 export function ViewsRail({ defaults, saved, activeId, onLoad, onDelete }: Props) {
   return (
-    <nav aria-label="Trends views" className="flex min-w-0 flex-col gap-3 rounded-2xl border bg-card/40 p-2">
+    <nav aria-label="Trends views" className="flex min-w-0 flex-col gap-3 self-start rounded-2xl border bg-card/40 p-2">
       <ViewGroup title="Views">
         {defaults.map((v) => (
           <ViewButton key={v.id} view={v} active={v.id === activeId} onLoad={onLoad} />
