@@ -20,6 +20,9 @@ per-user token minted at ``/api/me/api-tokens``; the bearer *is* the identity):
   sessions: {external→internal}}``.
   Request/decompressed/edge bounds and the truncate-vs-reject contract:
   ``docs/telemetry-analytics.md`` §7.2.
+* ``POST /api/telemetry/git-context`` — Upsert (≤ ``MAX_GIT_CONTEXT_ENTRIES``)
+  daemon-resolved git toplevels for one host; returns
+  ``{accepted, unchanged, rejected}``. Contract: ``docs/telemetry-ingest.md`` §4.1.
 * ``GET /api/telemetry/sessions`` — Paginated list of the authenticated
   user's sessions, newest activity first.
 * ``GET /api/telemetry/sessions/search`` — Substring search over
@@ -61,10 +64,20 @@ from time import monotonic, perf_counter
 from typing import Annotated, Any, Literal, get_args
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from neura.config import get_settings
+from neura.db.repositories.telemetry_git_context_repo import GitContextUpsert
 from neura.db.repositories.telemetry_repo import EventInput, _payload_for_jsonb
 from neura.redis_keys import repos_installation_list
 from neura.server.api_auth import (
@@ -95,6 +108,7 @@ from neura.telemetry.chat_network import (
     session_identity_from_payloads,
 )
 from neura.telemetry.derivation.event import codex_output_error_type
+from neura.telemetry.git_context import normalize_root_path, parse_remote
 from neura.telemetry.repo_derivation import REPO_KEY_NONE_SENTINEL
 from neura.telemetry.repo_matcher import RegistryIndex, build_registry_index, match
 from neura.telemetry.resume import infer_session_resume
@@ -998,6 +1012,13 @@ def _sessions_repo(request: Request) -> Any:
     repo = getattr(_ctx(request), "telemetry_session_repo", None)
     if repo is None:
         raise HTTPException(503, "Telemetry sessions repo not available")
+    return repo
+
+
+def _git_context_repo(request: Request) -> Any:
+    repo = getattr(_ctx(request), "telemetry_git_context_repo", None)
+    if repo is None:
+        raise HTTPException(503, "Telemetry git-context repo not available")
     return repo
 
 
@@ -2873,6 +2894,193 @@ async def upload_events(
             f"{tool}:{ext_id}": str(session_row["id"])
             for (tool, ext_id), session_row in session_mapping.items()
         },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Git contexts (git-context contract v1, telemetry migration 017)
+# ---------------------------------------------------------------------------
+
+# Contract: 1..500 entries per request; more is a 413 ``too_many_entries``
+# (never a 422 — the daemon treats a 413 as "split the batch").
+MAX_GIT_CONTEXT_ENTRIES = 500
+# Contract: 1 MiB of JSON. Checked on the *inflated* body, after
+# ``GzipRequestMiddleware`` — the wire bytes are already bounded by
+# ``RequestBodyLimitMiddleware`` exactly as for ``/events``.
+MAX_GIT_CONTEXT_BODY_BYTES = 1024 * 1024
+_MAX_GIT_PATH_CHARS = 4096
+
+
+class GitContextEntry(BaseModel):
+    """One entry of a ``POST /git-context`` body.
+
+    Validated one at a time: a malformed entry is counted ``rejected``
+    and its siblings are still stored, for the same reason ``/events``
+    drops a bad event rather than 422ing the batch.
+    """
+
+    root_path: str = Field(..., min_length=1, max_length=_MAX_GIT_PATH_CHARS)
+    observed_path: str | None = Field(default=None, max_length=_MAX_GIT_PATH_CHARS)
+    kind: Literal["cwd", "touched_path"]
+    remote_url: str | None = Field(default=None, max_length=2048)
+    branch: str | None = Field(default=None, max_length=255)
+    commit: str | None = Field(default=None, max_length=128)
+    is_worktree: bool = False
+    main_repo_path: str | None = Field(default=None, max_length=_MAX_GIT_PATH_CHARS)
+    captured_at: datetime | None = None
+    resolver_version: int | None = None
+
+
+class GitContextUploadResponse(BaseModel):
+    accepted: int
+    unchanged: int
+    rejected: int
+
+
+def _blank_to_none(value: str | None) -> str | None:
+    if value is None:
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+def _git_context_upsert(raw: Any) -> GitContextUpsert | None:
+    """Validate + normalise one entry, or ``None`` to count it rejected."""
+    try:
+        entry = GitContextEntry.model_validate(raw)
+    except ValidationError:
+        return None
+    root = normalize_root_path(entry.root_path)
+    if root is None:
+        return None
+    # Userinfo stripped again server-side, then the host-checked GitHub
+    # parse. A non-GitHub remote is kept with owner/name NULL.
+    remote_url, repo_owner, repo_name = parse_remote(_blank_to_none(entry.remote_url))
+    captured_at = entry.captured_at
+    if captured_at is not None and captured_at.tzinfo is None:
+        captured_at = captured_at.replace(tzinfo=UTC)
+    return GitContextUpsert(
+        root_path=root,
+        kind=entry.kind,
+        observed_path=_blank_to_none(entry.observed_path),
+        remote_url=remote_url,
+        repo_owner=repo_owner,
+        repo_name=repo_name,
+        branch=_blank_to_none(entry.branch),
+        commit=_blank_to_none(entry.commit),
+        is_worktree=entry.is_worktree,
+        main_repo_path=normalize_root_path(entry.main_repo_path) if entry.is_worktree else None,
+        captured_at=captured_at,
+        resolver_version=entry.resolver_version,
+    )
+
+
+async def _reattribute_git_contexts(
+    repo: Any,
+    *,
+    user_id: str,
+    hostname: str,
+    root_paths: list[str],
+) -> None:
+    """Background half of ``POST /git-context``: apply new roots to old sessions.
+
+    Runs after the response is sent, so the daemon never waits on it and a
+    failure here can never turn a stored context into a 5xx the daemon
+    would replay. Bounded inside the repository (session cap, statement
+    and lock timeouts); anything it does not reach is logged.
+    """
+    try:
+        result = await repo.reattribute(user_id=user_id, hostname=hostname, root_paths=root_paths)
+    except Exception:
+        log.exception(
+            "telemetry.git_context.reattribution_failed",
+            user_id=user_id,
+            hostname=hostname,
+            roots=len(root_paths),
+        )
+        return
+    log.info(
+        "telemetry.git_context.reattributed",
+        user_id=user_id,
+        hostname=hostname,
+        roots=len(root_paths),
+        **result.as_log_fields(),
+    )
+
+
+@telemetry_router.post(
+    "/git-context",
+    response_model=GitContextUploadResponse,
+    status_code=200,
+    summary="Upsert daemon-resolved git toplevels for one host.",
+    responses={413: {"description": "Body over 1 MiB, or more than 500 entries."}},
+)
+async def upload_git_context(
+    request: Request,
+    background_tasks: BackgroundTasks,
+) -> Any:
+    """Git-context contract v1 (``docs/telemetry-ingest.md`` §4.1).
+
+    The body is parsed by hand rather than bound to a Pydantic model so
+    the contract's status codes hold: the entry cap is a 413 with
+    ``{"error": "too_many_entries"}`` (a model ``max_length`` would 422),
+    and one malformed entry is ``rejected`` instead of failing the batch.
+    """
+    user_id = _user_id(request)
+    repo = _git_context_repo(request)
+
+    raw = await request.body()
+    if len(raw) > MAX_GIT_CONTEXT_BODY_BYTES:
+        return JSONResponse(status_code=413, content={"error": "body_too_large"})
+    try:
+        body = json.loads(raw)
+    except ValueError:
+        raise HTTPException(422, "body must be JSON") from None
+    if not isinstance(body, dict):
+        raise HTTPException(422, "body must be a JSON object")
+    hostname = body.get("hostname")
+    if not isinstance(hostname, str) or not hostname.strip() or len(hostname) > 255:
+        raise HTTPException(422, "hostname must be a non-empty string (<= 255 chars)")
+    hostname = hostname.strip()
+    entries = body.get("entries")
+    if not isinstance(entries, list) or not entries:
+        raise HTTPException(422, "entries must be a non-empty list")
+    if len(entries) > MAX_GIT_CONTEXT_ENTRIES:
+        return JSONResponse(status_code=413, content={"error": "too_many_entries"})
+
+    upserts: list[GitContextUpsert] = []
+    rejected = 0
+    for item in entries:
+        upsert = _git_context_upsert(item)
+        if upsert is None:
+            rejected += 1
+        else:
+            upserts.append(upsert)
+
+    result = await repo.upsert_many(user_id=user_id, hostname=hostname, entries=upserts)
+    if result.reattribute_roots:
+        background_tasks.add_task(
+            _reattribute_git_contexts,
+            repo,
+            user_id=user_id,
+            hostname=hostname,
+            root_paths=list(result.reattribute_roots),
+        )
+
+    log.info(
+        "telemetry.git_context.batch",
+        user_id=user_id,
+        hostname=hostname,
+        entries=len(entries),
+        accepted=result.accepted,
+        unchanged=result.unchanged,
+        rejected=rejected,
+        reattribute_roots=len(result.reattribute_roots),
+    )
+    return GitContextUploadResponse(
+        accepted=result.accepted,
+        unchanged=result.unchanged,
+        rejected=rejected,
     )
 
 
