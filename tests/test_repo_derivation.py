@@ -237,6 +237,107 @@ class TestRepoSourceRanks:
         assert sql.startswith("(CASE repo_source ") and sql.endswith("ELSE 0 END)")
 
 
+class TestModalRepo:
+    def test_most_touched_repo_wins(self) -> None:
+        from neura.telemetry.repo_derivation import modal_repo
+
+        assert modal_repo(
+            [
+                (None, "neura-frontend"),
+                (None, "neura"),
+                (None, "neura-frontend"),
+            ]
+        ) == (None, "neura-frontend")
+
+    def test_ties_break_on_first_seen(self) -> None:
+        from neura.telemetry.repo_derivation import modal_repo
+
+        assert modal_repo([(None, "b"), (None, "a")]) == (None, "b")
+
+    def test_owner_is_taken_from_the_winning_repo_only(self) -> None:
+        from neura.telemetry.repo_derivation import modal_repo
+
+        # ``other-org`` belongs to the losing repo and must not be borrowed.
+        assert modal_repo(
+            [
+                ("abhirupghosh", "neura"),
+                ("other-org", "something-else"),
+                (None, "neura"),
+            ]
+        ) == ("abhirupghosh", "neura")
+
+    def test_blank_and_missing_names_are_ignored(self) -> None:
+        from neura.telemetry.repo_derivation import modal_repo
+
+        assert modal_repo([(None, None), ("o", "   "), (None, "")]) == (None, None)
+
+    def test_empty_input(self) -> None:
+        from neura.telemetry.repo_derivation import modal_repo
+
+        assert modal_repo([]) == (None, None)
+
+
+class TestRepoFromTouchedPaths:
+    """Ingest's last-resort attribution: read the repo off what was edited."""
+
+    @staticmethod
+    def _event(payload: dict) -> object:
+        from datetime import UTC, datetime
+
+        from neura.db.repositories.telemetry_repo import EventInput
+
+        return EventInput(
+            session_id="s",
+            type="assistant",
+            payload=payload,
+            occurred_at=datetime(2026, 1, 1, tzinfo=UTC),
+            idempotency_key="k",
+        )
+
+    @staticmethod
+    def _tool_use(name: str, path: str) -> dict:
+        return {
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "name": name, "input": {"file_path": path}}],
+            }
+        }
+
+    def test_modal_repo_of_touched_files(self) -> None:
+        from neura.db.repositories.telemetry_repo import TelemetryEventRepository
+
+        events = [
+            self._event(self._tool_use("Edit", "/home/dev/code/neura-frontend/src/page.tsx")),
+            self._event(self._tool_use("Read", "/home/dev/code/neura-frontend/src/api.ts")),
+            self._event(self._tool_use("Read", "/home/dev/code/neura/src/main.py")),
+        ]
+        assert TelemetryEventRepository._repo_from_touched_paths(
+            events,  # type: ignore[arg-type]
+            provider="claude",
+            cwd=None,
+        ) == (None, "neura-frontend")
+
+    def test_paths_outside_a_known_clone_yield_nothing(self) -> None:
+        from neura.db.repositories.telemetry_repo import TelemetryEventRepository
+
+        events = [self._event(self._tool_use("Read", "/etc/hosts"))]
+        assert TelemetryEventRepository._repo_from_touched_paths(
+            events,  # type: ignore[arg-type]
+            provider="claude",
+            cwd=None,
+        ) == (None, None)
+
+    def test_malformed_payload_does_not_raise(self) -> None:
+        from neura.db.repositories.telemetry_repo import TelemetryEventRepository
+
+        events = [self._event({"message": None}), self._event({})]
+        assert TelemetryEventRepository._repo_from_touched_paths(
+            events,  # type: ignore[arg-type]
+            provider="claude",
+            cwd=None,
+        ) == (None, None)
+
+
 class TestRepoLocatorFromPath:
     def test_code_clone_and_t3_worktree_share_locator(self) -> None:
         from neura.telemetry.repo_derivation import repo_locator_from_path

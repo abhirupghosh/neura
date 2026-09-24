@@ -51,10 +51,41 @@ from neura.telemetry.file_access import (
     extract_knowledge_touches,
     space_rows_from_event_payloads,
 )
-from neura.telemetry.repo_derivation import derive_repo_from_cwd
+from neura.telemetry.repo_derivation import (
+    REPO_SOURCE_CWD,
+    REPO_SOURCE_FILE_PATHS,
+    derive_repo_from_cwd,
+    modal_repo,
+    repo_source_rank,
+    repo_source_rank_sql,
+)
 from neura.telemetry.session_shape import compute_shape_increment, stuck_loop_check
 
 logger = structlog.get_logger(__name__)
+
+
+def _repo_rank_sql(source_col: str, name_col: str) -> str:
+    """Rank the repo attribution already stored on a session row.
+
+    Wraps :func:`repo_source_rank_sql` with one carve-out: a row that has
+    a ``repo_name`` but no ``repo_source`` predates migration 009, and
+    nothing about it is known to be wrong. Ranking it at ``cwd_heuristic``
+    keeps the old ``COALESCE`` first-write-wins behaviour for those rows
+    instead of letting every later batch rewrite them.
+    """
+    return (
+        f"(CASE WHEN {source_col} IS NULL AND {name_col} IS NOT NULL "
+        f"THEN {repo_source_rank(REPO_SOURCE_CWD)} "
+        f"ELSE {repo_source_rank_sql(source_col)} END)"
+    )
+
+
+# Unqualified (an ``UPDATE telemetry_sessions``) and qualified (the
+# ``ON CONFLICT DO UPDATE`` clause, where the bare names would be ambiguous).
+_REPO_SOURCE_RANK_SQL = _repo_rank_sql("repo_source", "repo_name")
+_REPO_SOURCE_RANK_SQL_QUALIFIED = _repo_rank_sql(
+    "telemetry_sessions.repo_source", "telemetry_sessions.repo_name"
+)
 
 _TOOL_NAME_SQL = (
     "LOWER(COALESCE("
@@ -834,20 +865,25 @@ class TelemetrySessionRepository(BaseRepository):
             "    telemetry_sessions.first_speaker, EXCLUDED.first_speaker), "
             "  first_prompt_preview = COALESCE("
             "    telemetry_sessions.first_prompt_preview, EXCLUDED.first_prompt_preview), "
+            # Provenance rank decides, not a hard-coded ``git_remote``
+            # special case: ``git_remote`` > ``cwd_heuristic`` / ``mcp`` >
+            # ``file_paths`` > nothing. Strictly greater, so equal ranks
+            # stay first-write-wins. See :data:`REPO_SOURCE_RANKS`.
             "  repo_source = CASE "
-            "    WHEN telemetry_sessions.repo_source IS DISTINCT FROM 'git_remote' "
-            "     AND EXCLUDED.repo_source = 'git_remote' THEN 'git_remote' "
+            f"    WHEN {_repo_rank_sql('EXCLUDED.repo_source', 'EXCLUDED.repo_name')} "
+            f"      > {_REPO_SOURCE_RANK_SQL_QUALIFIED} "
+            "     AND EXCLUDED.repo_name IS NOT NULL THEN EXCLUDED.repo_source "
             "    ELSE COALESCE(telemetry_sessions.repo_source, EXCLUDED.repo_source) "
             "  END, "
             "  repo_owner = CASE "
-            "    WHEN telemetry_sessions.repo_source IS DISTINCT FROM 'git_remote' "
-            "     AND EXCLUDED.repo_source = 'git_remote' "
+            f"    WHEN {_repo_rank_sql('EXCLUDED.repo_source', 'EXCLUDED.repo_name')} "
+            f"      > {_REPO_SOURCE_RANK_SQL_QUALIFIED} "
             "     AND EXCLUDED.repo_owner IS NOT NULL THEN EXCLUDED.repo_owner "
             "    ELSE COALESCE(telemetry_sessions.repo_owner, EXCLUDED.repo_owner) "
             "  END, "
             "  repo_name = CASE "
-            "    WHEN telemetry_sessions.repo_source IS DISTINCT FROM 'git_remote' "
-            "     AND EXCLUDED.repo_source = 'git_remote' "
+            f"    WHEN {_repo_rank_sql('EXCLUDED.repo_source', 'EXCLUDED.repo_name')} "
+            f"      > {_REPO_SOURCE_RANK_SQL_QUALIFIED} "
             "     AND EXCLUDED.repo_name IS NOT NULL THEN EXCLUDED.repo_name "
             "    ELSE COALESCE(telemetry_sessions.repo_name, EXCLUDED.repo_name) "
             "  END "
@@ -2054,6 +2090,7 @@ class TelemetryEventRepository(BaseRepository):
             if cwd_value is not None or git_name is not None:
                 repo_name, derived_branch = derive_repo_from_cwd(cwd_value)
                 incoming_source = "git_remote" if git_owner else "cwd_heuristic"
+                incoming_rank = repo_source_rank(incoming_source)
                 repo_name = git_name or repo_name
                 effective_branch = branch_value or derived_branch
                 # Cast every bound text value. Catchup batches often have
@@ -2064,30 +2101,32 @@ class TelemetryEventRepository(BaseRepository):
                     "UPDATE telemetry_sessions SET "
                     "  cwd = COALESCE(cwd, %s::text), "
                     "  repo_owner = CASE "
-                    "    WHEN repo_source IS DISTINCT FROM 'git_remote' "
-                    "     AND %s::text = 'git_remote' AND %s::text IS NOT NULL THEN %s::text "
+                    f"    WHEN %s::int > {_REPO_SOURCE_RANK_SQL} "
+                    "     AND %s::text IS NOT NULL THEN %s::text "
                     "    ELSE COALESCE(repo_owner, %s::text) END, "
                     "  repo_name = CASE "
-                    "    WHEN repo_source IS DISTINCT FROM 'git_remote' "
-                    "     AND %s::text = 'git_remote' AND %s::text IS NOT NULL THEN %s::text "
+                    f"    WHEN %s::int > {_REPO_SOURCE_RANK_SQL} "
+                    "     AND %s::text IS NOT NULL THEN %s::text "
                     "    ELSE COALESCE(repo_name, %s::text) END, "
                     "  branch = COALESCE(branch, %s::text), "
                     "  repo_source = CASE "
-                    "    WHEN repo_source IS DISTINCT FROM 'git_remote' "
-                    "     AND %s::text = 'git_remote' THEN 'git_remote' "
+                    f"    WHEN %s::int > {_REPO_SOURCE_RANK_SQL} "
+                    "     AND %s::text IS NOT NULL THEN %s::text "
                     "    ELSE COALESCE(repo_source, %s::text) END "
                     "WHERE id = %s",
                     (
                         cwd_value,
-                        incoming_source,
+                        incoming_rank,
                         git_owner,
                         git_owner,
                         git_owner,
-                        incoming_source,
+                        incoming_rank,
                         repo_name,
                         repo_name,
                         repo_name,
                         effective_branch,
+                        incoming_rank,
+                        repo_name,
                         incoming_source,
                         incoming_source,
                         session_id,
@@ -2116,6 +2155,36 @@ class TelemetryEventRepository(BaseRepository):
             if inserted_rows:
                 key_to_event_id = {row["idempotency_key"]: row["id"] for row in inserted_rows}
                 accepted_events = [ev for ev in new_events if ev.idempotency_key in key_to_event_id]
+
+                # 5b. Last-resort attribution: the cwd told us nothing, but
+                #     the files this batch touched usually carry a clone
+                #     prefix we can read a repo out of. Runs *before* fact
+                #     derivation so this batch's fact rows are stamped too,
+                #     and only when the session is still unattributed — the
+                #     extra extraction pass is not paid on the hot path.
+                if session_repo is None:
+                    fp_owner, fp_name = self._repo_from_touched_paths(
+                        accepted_events,
+                        provider=session_provider,
+                        cwd=session_cwd,
+                    )
+                    if fp_name:
+                        await cur.execute(
+                            "UPDATE telemetry_sessions SET "
+                            "  repo_owner = COALESCE(repo_owner, %s::text), "
+                            "  repo_name = %s::text, "
+                            "  repo_source = %s::text "
+                            # Re-checked under the row lock rather than
+                            # trusted from the local variable: a concurrent
+                            # batch may have landed a real cwd in between.
+                            f"WHERE id = %s AND repo_name IS NULL "
+                            f"  AND {repo_source_rank(REPO_SOURCE_FILE_PATHS)} "
+                            f"      > {_REPO_SOURCE_RANK_SQL}",
+                            (fp_owner, fp_name, REPO_SOURCE_FILE_PATHS, session_id),
+                        )
+                        if cur.rowcount:
+                            session_repo = fp_name
+
                 derived_facts, derivation_failures = await self._derive_and_insert_fact_events(
                     cur,
                     session_id=session_id,
@@ -2190,6 +2259,40 @@ class TelemetryEventRepository(BaseRepository):
             if meta.get("repo_name"):
                 return meta.get("repo_owner"), meta.get("repo_name")
         return (None, None)
+
+    @staticmethod
+    def _repo_from_touched_paths(
+        events: list[EventInput],
+        *,
+        provider: str,
+        cwd: str | None,
+    ) -> tuple[str | None, str | None]:
+        """Modal ``(repo_owner, repo_name)`` across the batch's file touches.
+
+        Uses the same extractor the knowledge-touch facts use, so the
+        attribution can never disagree with the facts it is derived from.
+        ``repo_name=None`` is passed deliberately: with no session repo to
+        fall back on, only paths carrying a recognisable clone prefix
+        (``~/code/<repo>/…``, a worktree root) contribute a repo, and a
+        stray ``/etc/hosts`` contributes nothing.
+        """
+        candidates: list[tuple[str | None, str | None]] = []
+        for ev in events:
+            if not isinstance(ev.payload, dict):
+                continue
+            try:
+                touches = extract_knowledge_touches(
+                    ev.payload,
+                    provider=provider,
+                    repo_name=None,
+                    cwd=cwd,
+                )
+            except Exception:
+                continue
+            candidates.extend(
+                (touch.repo_owner, touch.repo_name) for touch in touches if touch.kind == "file"
+            )
+        return modal_repo(candidates)
 
     @staticmethod
     def _enrich_session_metadata_from_events(events: list[EventInput]) -> None:

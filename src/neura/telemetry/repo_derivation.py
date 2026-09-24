@@ -24,6 +24,8 @@ See :mod:`neura.telemetry` for context.
 from __future__ import annotations
 
 import re
+from collections import Counter
+from collections.abc import Iterable
 
 # Sentinel ``repo_key`` clients pass to the telemetry read endpoints to
 # request the "no recoverable repo" bucket (rows with ``repo_name IS
@@ -137,6 +139,41 @@ def repo_source_rank_sql(column: str) -> str:
         for source, rank in sorted(REPO_SOURCE_RANKS.items(), key=lambda kv: -kv[1])
     )
     return f"(CASE {column} {whens} ELSE 0 END)"
+
+
+def modal_repo(
+    candidates: Iterable[tuple[str | None, str | None]],
+) -> tuple[str | None, str | None]:
+    """Return the most-touched ``(repo_owner, repo_name)`` from *candidates*.
+
+    The last-resort attribution path: when a session's ``cwd`` yields no
+    repo, the files it actually read and edited usually do. Ties break on
+    first-seen order so the result is deterministic for a given batch.
+    ``repo_owner`` is the most common non-empty owner observed *for the
+    winning name* — an owner from a different repo is never borrowed.
+
+    Pure: no IO. Safe to call from inside a transaction.
+    """
+    name_counts: Counter[str] = Counter()
+    owner_counts: dict[str, Counter[str]] = {}
+    order: dict[str, int] = {}
+    for owner, name in candidates:
+        repo = (name or "").strip()
+        if not repo:
+            continue
+        name_counts[repo] += 1
+        order.setdefault(repo, len(order))
+        who = (owner or "").strip()
+        if who:
+            owner_counts.setdefault(repo, Counter())[who] += 1
+    if not name_counts:
+        return (None, None)
+    best = min(name_counts, key=lambda repo: (-name_counts[repo], order[repo]))
+    owners = owner_counts.get(best)
+    best_owner = (
+        min(owners, key=lambda who: (-owners[who], who)) if owners else None  # type: ignore[index]
+    )
+    return (best_owner, best)
 
 
 def derive_repo_from_cwd(cwd: str | None) -> tuple[str | None, str | None]:
