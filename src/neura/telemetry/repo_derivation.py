@@ -62,6 +62,9 @@ _BARE_HOMEDIR_RE = re.compile(r"^(?:/Users|/home)/[^/]+/?$")
 # the prefix before ``-worktrees``; the next segment is the branch. The repo
 # part must not start with ``.`` so the dot-prefixed shapes below win.
 _NAMED_WORKTREES_RE = re.compile(r"^.*/([^/.][^/]*)-worktrees/([^/]+)(?:/.*)?$")
+# The same shape for a *file* path: group 2 is the repo-relative locator
+# after the branch directory, so one file in two worktrees shares it.
+_NAMED_WORKTREES_PATH_RE = re.compile(r"^.*/([^/.][^/]*)-worktrees/[^/]+/(.+)$")
 
 # ``<root>/.<x>-worktrees/<name>[/tail]`` — a tool-private worktree root
 # (``~/code/.responsive-worktrees/s3c-seal``). The leading dot segment names
@@ -152,28 +155,43 @@ def modal_repo(
     ``repo_owner`` is the most common non-empty owner observed *for the
     winning name* — an owner from a different repo is never borrowed.
 
+    The mode is taken over repo *identity*, not name: ``alice/api`` and
+    ``bob/api`` are different repositories, so ``alice/api`` ×3 +
+    ``bob/api`` ×3 never out-votes ``company/web`` ×5. An ownerless
+    observation of a name is folded into that name's owned bucket only
+    when exactly one owner was ever seen for it; otherwise it stays its
+    own ``(None, name)`` bucket.
+
+    Dot-prefixed names (``.responsive-worktrees``) are tool directories
+    that older ingest stored as repo keys; they are never a repo and are
+    ignored here so they cannot be re-promoted.
+
     Pure: no IO. Safe to call from inside a transaction.
     """
-    name_counts: Counter[str] = Counter()
-    owner_counts: dict[str, Counter[str]] = {}
-    order: dict[str, int] = {}
+    counts: Counter[tuple[str | None, str]] = Counter()
+    order: dict[tuple[str | None, str], int] = {}
+    owners_by_name: dict[str, set[str]] = {}
     for owner, name in candidates:
         repo = (name or "").strip()
-        if not repo:
+        if not repo or repo.startswith("."):
             continue
-        name_counts[repo] += 1
-        order.setdefault(repo, len(order))
-        who = (owner or "").strip()
+        who = (owner or "").strip() or None
+        key = (who, repo)
+        counts[key] += 1
+        order.setdefault(key, len(order))
         if who:
-            owner_counts.setdefault(repo, Counter())[who] += 1
-    if not name_counts:
+            owners_by_name.setdefault(repo, set()).add(who)
+    if not counts:
         return (None, None)
-    best = min(name_counts, key=lambda repo: (-name_counts[repo], order[repo]))
-    owners = owner_counts.get(best)
-    best_owner = (
-        min(owners, key=lambda who: (-owners[who], who)) if owners else None  # type: ignore[index]
-    )
-    return (best_owner, best)
+    for (who, repo), n in list(counts.items()):
+        known = owners_by_name.get(repo)
+        if who is None and known and len(known) == 1:
+            owned = (next(iter(known)), repo)
+            counts[owned] += n
+            order[owned] = min(order[owned], order[(None, repo)])
+            del counts[(None, repo)]
+    best = min(counts, key=lambda key: (-counts[key], order[key]))
+    return best
 
 
 def derive_repo_from_cwd(cwd: str | None) -> tuple[str | None, str | None]:
@@ -306,6 +324,20 @@ def repo_locator_from_path(path: str | None) -> tuple[str, str] | None:
     normalized = raw.rstrip("/")
     if not normalized:
         return None
+
+    # Same precedence as :func:`derive_repo_from_cwd`, so a file and the
+    # cwd it was edited from can never disagree about the repo. A
+    # tool-private root (``~/code/.responsive-worktrees/<wt>/…``) names the
+    # tool, not the repo: no prefix match, and the caller falls back to
+    # relativising against the session cwd. Without this the
+    # ``~/code/<repo>`` rule below would read ``.responsive-worktrees`` as
+    # the repo key and the ``file_paths`` fallback would stamp it.
+    if _CODEX_WORKSPACES_RE.match(normalized) or _ANON_WORKTREES_RE.match(normalized):
+        return None
+
+    named = _NAMED_WORKTREES_PATH_RE.match(normalized)
+    if named:
+        return (named.group(1), named.group(2))
 
     t3 = _T3_WORKTREE_RE.match(normalized)
     if t3:
