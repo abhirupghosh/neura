@@ -3,7 +3,9 @@
 Re-derives ``telemetry_fact_productivity_sessions`` / ``telemetry_fact_prompts`` /
 ``telemetry_fact_agent_questions`` for every session (keyset batches), then
 rebuilds ``telemetry_productivity_hourly`` for every user touched. Idempotent:
-rows are replaced per session and per hour range.
+rows are replaced per session and per hour range. An unfiltered run that is
+interrupted resumes from its saved cursor on the next run (``--restart``
+discards it).
 
 Usage:
 
@@ -75,6 +77,11 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="Run the cron's incremental pass instead of a backfill.",
     )
     p.add_argument("--lookback-hours", type=int, default=3)
+    p.add_argument(
+        "--restart",
+        action="store_true",
+        help="Discard a saved cursor from an interrupted full backfill and start over.",
+    )
     return p.parse_args(argv)
 
 
@@ -110,6 +117,7 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
                 user_ids=args.user_id,
                 batch_size=args.batch_size,
                 progress=progress,
+                restart=args.restart,
             )
     finally:
         await conn.close()

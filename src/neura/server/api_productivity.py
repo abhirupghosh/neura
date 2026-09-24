@@ -30,6 +30,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -1294,7 +1295,11 @@ async def post_refresh(
     queue = getattr(_ctx(request), "queue_manager", None)
     if queue is None:
         raise HTTPException(503, "Job queue not available")
-    job_id = "productivity-refresh-full" if full else "productivity-refresh"
+    # A fresh id per request: a fixed id would be rejected by arq for the
+    # whole keep_result window after a run, blocking the next refresh. The
+    # derivation's advisory lock already makes overlapping runs harmless
+    # (the loser returns ``locked``).
+    job_id = f"productivity-refresh-{'full-' if full else ''}{uuid.uuid4().hex}"
     queued = await queue.enqueue_job(
         "process_productivity_rollup",
         job_id=job_id,

@@ -14,14 +14,23 @@ telemetry pool (the same contract as :mod:`neura.telemetry.parallelism`).
 
 Two drivers:
 
-* :func:`run_incremental` — the hourly cron. Sessions whose
-  ``last_event_at`` or ``created_at`` falls in the trailing ``lookback``
-  window are re-derived whole, then each affected user's hourly rows are
-  rebuilt from that session set's first active minute (capped at
-  ``max_rebuild_days``) to now.
+* :func:`run_incremental` — the hourly cron. Selects sessions by *ingest*
+  time, not event time: every session with a ``telemetry_events`` row whose
+  ``ingested_at`` is past the stored watermark (``computed_through`` minus
+  :data:`WATERMARK_MARGIN`, or the trailing ``lookback`` if that reaches
+  further back). A daemon that catches up days later uploads events whose
+  ``occurred_at`` is old but whose ``ingested_at`` is new, so they are still
+  picked up; so is everything ingested while the cron was down. The
+  watermark only advances to the database clock read *before* the scan, so
+  it never claims rows the run did not look at. Each affected user's hourly
+  rows are then rebuilt over the span the re-derived sessions cover — old
+  and new facts, widened by the engaged-block reach.
 * :func:`run_backfill` — the operator path (``scripts/backfill_productivity.py``
   / ``POST /api/productivity/refresh?full=true``). Walks every session by
   keyset in batches, then rebuilds hourly rows per user in 30-day chunks.
+  An unfiltered backfill persists its keyset cursor in
+  ``telemetry_productivity_state`` after every step, so a run cancelled by a
+  job timeout or a deploy resumes where it stopped instead of restarting.
 
 Payload reads are bounded: sessions are processed in batches, their
 ``user_message`` rows are streamed through a server-side cursor with the
@@ -46,6 +55,8 @@ import structlog
 
 from neura.telemetry.productivity import (
     ASK_TOOL_NAMES,
+    ENGAGED_GAP_SEC,
+    ENGAGED_TAIL_SEC,
     HOURLY_INT_METRICS,
     HOURLY_METRICS,
     HourlyPrompt,
@@ -66,12 +77,19 @@ logger = structlog.get_logger(__name__)
 
 LOCK_KEY = "neura.productivity_rollup"
 STATE_COMPUTED_THROUGH = "computed_through"
+STATE_BACKFILL_CURSOR = "backfill_cursor"
 DEFAULT_LOOKBACK_HOURS = 3
-DEFAULT_MAX_REBUILD_DAYS = 30
 DEFAULT_BATCH_SIZE = 100
-# Engaged blocks are cross-session; prompts this far before a rebuild window
-# are loaded so a block that started just before the window merges correctly.
+# ``ingested_at`` defaults to the inserting transaction's start time, so a
+# row can commit a little after a later-stamped row was already visible.
+# Re-scanning this much before the watermark catches those stragglers.
+WATERMARK_MARGIN = timedelta(minutes=15)
+# Engaged blocks are cross-session; prompts this far either side of a rebuild
+# window are loaded so a block crossing a window edge merges correctly.
 HOURLY_CONTEXT = timedelta(days=1)
+# Adding or removing one prompt at ``t`` can only change engaged minutes in
+# ``[t - gap, t + gap + tail]`` (it joins / splits the blocks around it).
+ENGAGED_REACH_SEC = ENGAGED_GAP_SEC + ENGAGED_TAIL_SEC
 BACKFILL_CHUNK = timedelta(days=30)
 
 QUESTION_EVENT_TYPES = ("tool_call", "assistant_message", "response_item", "event_msg", "raw_event")
@@ -104,12 +122,25 @@ async def unlock(conn: Any) -> None:
 # ---------------------------------------------------------------- reads
 
 
-async def list_changed_sessions(conn: Any, since: datetime) -> list[str]:
-    """Sessions with new activity, or first seen (late uploads), since ``since``."""
+async def db_now(conn: Any) -> datetime:
+    """The database clock (``ingested_at`` is stamped by it, not by us)."""
+    return await conn.fetchval("SELECT clock_timestamp()")
+
+
+async def list_changed_sessions(conn: Any, since: datetime, until: datetime) -> list[str]:
+    """Sessions with events *ingested* in ``[since, until)``, or created then.
+
+    Keyed on ``telemetry_events.ingested_at`` (``ix_telemetry_events_ingested_at``,
+    migration 014) so late uploads of old events are found; ``occurred_at`` /
+    ``last_event_at`` would miss them.
+    """
     rows = await conn.fetch(
-        "SELECT id::text AS id FROM telemetry_sessions "
-        "WHERE last_event_at >= $1 OR created_at >= $1 ORDER BY id",
+        "SELECT DISTINCT session_id::text AS id FROM telemetry_events "
+        "WHERE ingested_at >= $1 AND ingested_at < $2 "
+        "UNION SELECT id::text FROM telemetry_sessions "
+        "WHERE created_at >= $1 AND created_at < $2 ORDER BY 1",
         since,
+        until,
     )
     return [r["id"] for r in rows]
 
@@ -180,6 +211,34 @@ async def load_active_minutes(conn: Any, session_ids: Sequence[str]) -> dict[str
         list(session_ids),
     )
     return {r["sid"]: sorted(int(m) for m in (r["mins"] or [])) for r in rows}
+
+
+async def load_previous_spans(
+    conn: Any, session_ids: Sequence[str]
+) -> dict[str, tuple[str, float, float]]:
+    """``session_id -> (user_id, lo, hi)`` of the facts currently stored.
+
+    Read before a session is re-derived so the hourly rebuild also covers
+    what the old facts contributed: the previous owner's hours when the
+    session's ``user_id`` changed, and the old time span when it moved.
+    """
+    rows = await conn.fetch(
+        "SELECT s.session_id::text AS sid, s.user_id, "
+        "extract(epoch FROM least(s.first_active_at, p.lo, q.lo))::float8 AS lo, "
+        "extract(epoch FROM greatest(s.last_active_at, p.hi, q.hi))::float8 AS hi "
+        "FROM telemetry_fact_productivity_sessions s "
+        "LEFT JOIN LATERAL (SELECT min(occurred_at) AS lo, max(occurred_at) AS hi "
+        "  FROM telemetry_fact_prompts WHERE session_id = s.session_id) p ON true "
+        "LEFT JOIN LATERAL (SELECT min(occurred_at) AS lo, max(occurred_at) AS hi "
+        "  FROM telemetry_fact_agent_questions WHERE session_id = s.session_id) q ON true "
+        "WHERE s.session_id = ANY($1::uuid[])",
+        list(session_ids),
+    )
+    return {
+        r["sid"]: (r["user_id"], float(r["lo"]), float(r["hi"]))
+        for r in rows
+        if r["lo"] is not None and r["hi"] is not None
+    }
 
 
 @dataclass
@@ -410,6 +469,7 @@ async def derive_session_batch(conn: Any, session_ids: Sequence[str]) -> BatchRe
     if not session_ids:
         return result
     sessions = await load_sessions(conn, session_ids)
+    previous = await load_previous_spans(conn, session_ids)
     lines = await load_user_lines(conn, session_ids)
     minutes = await load_active_minutes(conn, session_ids)
     raw_questions = await load_questions(conn, session_ids)
@@ -431,6 +491,15 @@ async def derive_session_batch(conn: Any, session_ids: Sequence[str]) -> BatchRe
         result.questions += len(questions)
         stamps = [t for t in (facts.first_active_ts, facts.last_active_ts) if t is not None]
         stamps += [p.ts for p in facts.prompts] + [q.ts for q in questions]
+        old = previous.get(s.id)
+        if old is not None:
+            old_user, old_lo, old_hi = old
+            if old_user == s.user_id:
+                stamps += [old_lo, old_hi]
+            else:
+                # The session moved to another user: the old owner's hourly
+                # rows still count it until they are rebuilt.
+                result.merge(BatchResult(user_spans={old_user: (old_lo, old_hi)}))
         if stamps:
             result.merge(BatchResult(user_spans={s.user_id: (min(stamps), max(stamps))}))
     return result
@@ -447,7 +516,7 @@ async def rebuild_user_hourly(conn: Any, user_id: str, start: datetime, end: dat
     start, end = _floor_hour(start), _floor_hour(end)
     if end <= start:
         return 0
-    load_from = start - HOURLY_CONTEXT
+    load_from, load_to = start - HOURLY_CONTEXT, end + HOURLY_CONTEXT
     s_rows = await conn.fetch(
         "SELECT session_id::text AS sid, session_class, active_minute_list "
         "FROM telemetry_fact_productivity_sessions "
@@ -462,7 +531,7 @@ async def rebuild_user_hourly(conn: Any, user_id: str, start: datetime, end: dat
         "FROM telemetry_fact_prompts WHERE user_id = $1 AND occurred_at >= $2 AND occurred_at < $3",
         user_id,
         load_from,
-        end,
+        load_to,
     )
     q_rows = await conn.fetch(
         "SELECT extract(epoch FROM occurred_at)::float8 AS ts, answered, answer_latency_sec "
@@ -526,14 +595,40 @@ def _cast(metric: str, value: float) -> float | int:
 
 
 async def set_computed_through(conn: Any, at: datetime, details: dict[str, Any]) -> None:
+    """Advance the ingest watermark; it never moves backwards."""
     await conn.execute(
         "INSERT INTO telemetry_productivity_state (key, value_at, details, updated_at) "
         "VALUES ($1, $2, $3::jsonb, now()) ON CONFLICT (key) DO UPDATE SET "
-        "value_at = EXCLUDED.value_at, details = EXCLUDED.details, updated_at = now()",
+        "value_at = GREATEST(telemetry_productivity_state.value_at, EXCLUDED.value_at), "
+        "details = EXCLUDED.details, updated_at = now()",
         STATE_COMPUTED_THROUGH,
         at,
         json.dumps(details, default=str),
     )
+
+
+async def get_state(conn: Any, key: str) -> tuple[datetime | None, dict[str, Any]] | None:
+    row = await conn.fetchrow(
+        "SELECT value_at, details FROM telemetry_productivity_state WHERE key = $1", key
+    )
+    if row is None:
+        return None
+    return row["value_at"], _json(row["details"])
+
+
+async def put_state(conn: Any, key: str, at: datetime | None, details: dict[str, Any]) -> None:
+    await conn.execute(
+        "INSERT INTO telemetry_productivity_state (key, value_at, details, updated_at) "
+        "VALUES ($1, $2, $3::jsonb, now()) ON CONFLICT (key) DO UPDATE SET "
+        "value_at = EXCLUDED.value_at, details = EXCLUDED.details, updated_at = now()",
+        key,
+        at,
+        json.dumps(details, default=str),
+    )
+
+
+async def delete_state(conn: Any, key: str) -> None:
+    await conn.execute("DELETE FROM telemetry_productivity_state WHERE key = $1", key)
 
 
 # ---------------------------------------------------------------- drivers
@@ -544,30 +639,47 @@ def _chunks(items: Sequence[str], size: int) -> Iterable[Sequence[str]]:
         yield items[i : i + size]
 
 
+async def _rebuild_span(conn: Any, user_id: str, lo: float, hi: float) -> int:
+    """Rebuild ``user_id``'s hourly rows over every hour ``[lo, hi]`` can affect."""
+    start = _floor_hour(datetime.fromtimestamp(lo - ENGAGED_REACH_SEC, UTC))
+    end = _floor_hour(datetime.fromtimestamp(hi + ENGAGED_REACH_SEC, UTC)) + timedelta(hours=1)
+    rows = 0
+    while start < end:
+        nxt = min(start + BACKFILL_CHUNK, end)
+        rows += await rebuild_user_hourly(conn, user_id, start, nxt)
+        start = nxt
+    return rows
+
+
 async def run_incremental(
     conn: Any,
     *,
     lookback_hours: int = DEFAULT_LOOKBACK_HOURS,
-    max_rebuild_days: int = DEFAULT_MAX_REBUILD_DAYS,
     batch_size: int = DEFAULT_BATCH_SIZE,
-    now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Re-derive recently touched sessions and rebuild their users' hourly rows."""
-    now = now or datetime.now(UTC)
+    """Re-derive sessions with newly ingested events; rebuild their users' hours.
+
+    The scan covers ``ingested_at`` in ``[since, until)``: ``until`` is the
+    database clock read first, ``since`` is the stored watermark minus
+    :data:`WATERMARK_MARGIN` (or ``until - lookback_hours`` when that is
+    earlier, or no watermark exists yet). ``computed_through`` then advances
+    to ``until`` — exactly what was scanned.
+    """
     if not await try_lock(conn):
         return {"status": "locked"}
     try:
-        changed = await list_changed_sessions(conn, now - timedelta(hours=lookback_hours))
+        until = await db_now(conn)
+        since = until - timedelta(hours=lookback_hours)
+        state = await get_state(conn, STATE_COMPUTED_THROUGH)
+        if state is not None and state[0] is not None:
+            since = min(since, state[0] - WATERMARK_MARGIN)
+        changed = await list_changed_sessions(conn, since, until)
         total = BatchResult()
         for chunk in _chunks(changed, batch_size):
             total.merge(await derive_session_batch(conn, chunk))
-        floor = now - timedelta(days=max_rebuild_days)
         hourly_rows = 0
-        for user_id, (lo, _hi) in total.user_spans.items():
-            start = max(datetime.fromtimestamp(lo, UTC), floor)
-            hourly_rows += await rebuild_user_hourly(
-                conn, user_id, start, _floor_hour(now) + timedelta(hours=1)
-            )
+        for user_id, (lo, hi) in total.user_spans.items():
+            hourly_rows += await _rebuild_span(conn, user_id, lo, hi)
         stats = {
             "status": "completed",
             "sessions": total.sessions,
@@ -577,14 +689,23 @@ async def run_incremental(
             "hourly_rows": hourly_rows,
             "errors": total.errors,
             "lookback_hours": lookback_hours,
+            "scanned_from": since.isoformat(),
         }
         # Stamped even when some sessions failed (they are counted in the
         # details): one permanently broken session must not freeze freshness.
-        await set_computed_through(conn, now, stats)
+        await set_computed_through(conn, until, stats)
         logger.info("productivity.incremental.done", **stats)
         return stats
     finally:
         await unlock(conn)
+
+
+def _spans_to_json(spans: dict[str, tuple[float, float]]) -> dict[str, list[float]]:
+    return {uid: [lo, hi] for uid, (lo, hi) in spans.items()}
+
+
+def _spans_from_json(raw: Any) -> dict[str, tuple[float, float]]:
+    return {uid: (float(v[0]), float(v[1])) for uid, v in (raw or {}).items()}
 
 
 async def run_backfill(
@@ -595,34 +716,90 @@ async def run_backfill(
     batch_size: int = DEFAULT_BATCH_SIZE,
     now: datetime | None = None,
     progress: Any = None,
+    restart: bool = False,
 ) -> dict[str, Any]:
-    """Re-derive every session (optionally filtered), then rebuild hourly rows."""
-    now = now or datetime.now(UTC)
+    """Re-derive every session (optionally filtered), then rebuild hourly rows.
+
+    An unfiltered run is resumable: its keyset cursor, the user spans seen so
+    far and the users whose hourly rows are done are saved under
+    ``backfill_cursor`` after every step, and the next unfiltered run picks
+    them up (``restart=True`` discards them). The row is deleted on success,
+    and ``computed_through`` advances to the clock read when the walk began.
+    """
     if not await try_lock(conn):
         return {"status": "locked"}
     try:
+        resumable = since is None and not user_ids
+        saved = await get_state(conn, STATE_BACKFILL_CURSOR) if resumable else None
+        if saved is not None and restart:
+            await delete_state(conn, STATE_BACKFILL_CURSOR)
+            saved = None
         total = BatchResult()
         after: str | None = None
-        while True:
-            page = await list_session_page(
-                conn, after_id=after, limit=batch_size, since=since, user_ids=user_ids
-            )
-            if not page:
-                break
-            total.merge(await derive_session_batch(conn, page))
-            after = page[-1]
-            if progress is not None:
-                progress(total)
+        phase = "sessions"
+        users_done: list[str] = []
+        if saved is not None and saved[0] is not None:
+            snapshot, details = saved
+            after = details.get("after")
+            phase = details.get("phase", "sessions")
+            users_done = list(details.get("users_done") or [])
+            total.user_spans = _spans_from_json(details.get("spans"))
+            for k in ("sessions", "prompts", "questions", "errors"):
+                setattr(total, k, int(details.get(k) or 0))
+            resumed = True
+        else:
+            # Everything ingested before this instant is covered by the walk.
+            snapshot = await db_now(conn)
+            resumed = False
+        now = now or datetime.now(UTC)
+
+        async def save() -> None:
+            if resumable:
+                await put_state(
+                    conn,
+                    STATE_BACKFILL_CURSOR,
+                    snapshot,
+                    {
+                        "after": after,
+                        "phase": phase,
+                        "users_done": users_done,
+                        "spans": _spans_to_json(total.user_spans),
+                        "sessions": total.sessions,
+                        "prompts": total.prompts,
+                        "questions": total.questions,
+                        "errors": total.errors,
+                    },
+                )
+
+        if phase == "sessions":
+            await save()
+            while True:
+                page = await list_session_page(
+                    conn, after_id=after, limit=batch_size, since=since, user_ids=user_ids
+                )
+                if not page:
+                    break
+                total.merge(await derive_session_batch(conn, page))
+                after = page[-1]
+                await save()
+                if progress is not None:
+                    progress(total)
+            phase = "hourly"
+            await save()
         hourly_rows = 0
         end = _floor_hour(now) + timedelta(hours=1)
-        for user_id, (lo, _hi) in total.user_spans.items():
-            cursor = _floor_hour(datetime.fromtimestamp(lo, UTC))
+        for user_id, (lo, _hi) in sorted(total.user_spans.items()):
+            if user_id in users_done:
+                continue
+            cursor_at = _floor_hour(datetime.fromtimestamp(lo - ENGAGED_REACH_SEC, UTC))
             if since is not None:
-                cursor = max(cursor, _floor_hour(since))
-            while cursor < end:
-                nxt = min(cursor + BACKFILL_CHUNK, end)
-                hourly_rows += await rebuild_user_hourly(conn, user_id, cursor, nxt)
-                cursor = nxt
+                cursor_at = max(cursor_at, _floor_hour(since))
+            while cursor_at < end:
+                nxt = min(cursor_at + BACKFILL_CHUNK, end)
+                hourly_rows += await rebuild_user_hourly(conn, user_id, cursor_at, nxt)
+                cursor_at = nxt
+            users_done.append(user_id)
+            await save()
         stats = {
             "status": "completed",
             "sessions": total.sessions,
@@ -632,9 +809,11 @@ async def run_backfill(
             "hourly_rows": hourly_rows,
             "errors": total.errors,
             "mode": "backfill",
+            "resumed": resumed,
         }
-        if since is None and not user_ids:
-            await set_computed_through(conn, now, stats)
+        if resumable:
+            await set_computed_through(conn, snapshot, stats)
+            await delete_state(conn, STATE_BACKFILL_CURSOR)
         logger.info("productivity.backfill.done", **stats)
         return stats
     finally:

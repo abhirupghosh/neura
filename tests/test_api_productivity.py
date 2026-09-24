@@ -544,12 +544,37 @@ class TestAdmin:
 
     def test_refresh_enqueues_forced_job(self):
         queue = AsyncMock()
-        queue.enqueue_job.return_value = "productivity-refresh-full"
+        queue.enqueue_job.side_effect = lambda name, job_id, **kw: job_id
         r = _client(user=ADMIN, queue=queue).post("/api/productivity/refresh?full=true")
         assert r.status_code == 202
-        assert r.json() == {"status": "queued", "job_id": "productivity-refresh-full", "full": True}
+        body = r.json()
+        assert body["status"] == "queued" and body["full"] is True
+        assert body["job_id"].startswith("productivity-refresh-full-")
         _, kwargs = queue.enqueue_job.call_args
         assert kwargs["force"] is True and kwargs["full"] is True
+
+    def test_each_refresh_gets_a_unique_job_id(self):
+        """A fixed id is rejected by arq for keep_result after a run; ids must differ."""
+        queue = AsyncMock()
+        queue.enqueue_job.side_effect = lambda name, job_id, **kw: job_id
+        client = _client(user=ADMIN, queue=queue)
+        ids = {client.post("/api/productivity/refresh").json()["job_id"] for _ in range(3)}
+        assert len(ids) == 3
+        passed = [c.kwargs["job_id"] for c in queue.enqueue_job.call_args_list]
+        assert len(set(passed)) == 3
+
+    def test_worker_runs_the_enqueued_job_once_with_a_long_timeout(self):
+        from neura.queue.worker import WorkerSettings
+
+        fn = next(
+            f
+            for f in WorkerSettings.functions
+            if getattr(f, "name", getattr(f, "__name__", None)) == "process_productivity_rollup"
+        )
+        # A bare coroutine would inherit job_timeout=900 and the default
+        # retries: a full backfill would be cancelled and restarted forever.
+        assert getattr(fn, "max_tries", None) == 1
+        assert (getattr(fn, "timeout_s", None) or 0) >= 3 * 3600
 
     def test_refresh_without_queue_is_503(self):
         assert _client(user=ADMIN).post("/api/productivity/refresh").status_code == 503

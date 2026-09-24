@@ -28,6 +28,9 @@ from neura.telemetry.productivity_derivation import (
 
 logger = structlog.get_logger(__name__)
 
+# Worker-side timeout for the enqueued job (a full backfill takes hours).
+PRODUCTIVITY_JOB_TIMEOUT_SEC = 6 * 3600
+
 
 async def process_productivity_rollup(
     ctx: dict[str, Any],
