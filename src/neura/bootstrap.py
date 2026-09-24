@@ -370,11 +370,11 @@ def create_app_context(settings: Settings) -> AppContext:
                 from neura.db.repositories.telemetry_agg_repo import (
                     TelemetryAggregateRepository,
                 )
-                from neura.db.repositories.telemetry_parallelism_repo import (
-                    TelemetryParallelismRepository,
-                )
                 from neura.db.repositories.telemetry_git_context_repo import (
                     TelemetryGitContextRepository,
+                )
+                from neura.db.repositories.telemetry_parallelism_repo import (
+                    TelemetryParallelismRepository,
                 )
 
                 telemetry_device_repo = TelemetryDeviceRepository(telemetry_db_pool)

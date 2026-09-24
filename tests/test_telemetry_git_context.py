@@ -41,9 +41,9 @@ GITLAB = GitContextRoot("/home/dev/code/internal-tool", None, None, "main")
 class TestRank:
     def test_git_context_ranks_with_git_remote(self) -> None:
         assert repo_source_rank(REPO_SOURCE_GIT_CONTEXT) == 3
-        assert REPO_SOURCE_RANKS[REPO_SOURCE_GIT_CONTEXT] == REPO_SOURCE_RANKS[
-            REPO_SOURCE_GIT_REMOTE
-        ]
+        assert (
+            REPO_SOURCE_RANKS[REPO_SOURCE_GIT_CONTEXT] == REPO_SOURCE_RANKS[REPO_SOURCE_GIT_REMOTE]
+        )
 
 
 class TestNormalizeRootPath:
