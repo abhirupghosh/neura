@@ -37,25 +37,41 @@ What it does, per session
 =========================
 
 Candidate set: every session where ``repo_source IS DISTINCT FROM
-'git_remote'`` **or** ``repo_owner = 'home'`` (the bogus-parse marker).
-Sessions with a genuine, host-checked GitHub remote are never touched.
+'git_remote'``, plus any row carrying a known-bogus attribution (see
+:func:`_is_bogus`) whatever its source.
 
-For each candidate, in order — first rule that yields a repo wins:
+The same precedence ingest uses decides every write
+(:data:`~neura.telemetry.repo_derivation.REPO_SOURCE_RANKS`): a candidate
+is written only when its rank is **strictly greater** than what is
+stored. What is stored ranks as follows:
 
-* ``reset_home`` — ``repo_owner = 'home'``: the stored attribution is
-  known-bogus. It is discarded *before* the rules below run, so a session
-  poisoned by rule 1 is re-derived from scratch rather than kept.
-* ``cwd`` — ``derive_repo_from_cwd(cwd)`` under the widened rules
-  (sibling ``<repo>-worktrees/<branch>`` roots, tool-private worktree
-  roots, ``~/<repo>``, ``file://``, container-segment rejection).
-  Writes ``repo_source='cwd_heuristic'``.
+* **0 — recomputed from scratch.** A known-bogus pair (``home/dev``,
+  ``../repo``, a dot-prefixed tool directory as the repo name), an empty
+  row, or a value this script's own rules produced (``cwd_heuristic``,
+  ``file_paths``) — those are pure functions of ``cwd`` and the touched
+  paths, so re-running the fixed functions over the same inputs is a
+  correction, not an overwrite of better evidence.
+* **protected** — ``mcp`` (rank 2), legacy rows with a name but no
+  source (pre-009; ranked as ``cwd_heuristic`` exactly as ingest does),
+  and ``git_remote`` (rank 3). No rule here out-ranks them, so they are
+  never touched unless known-bogus.
+
+Rules, first one that yields a repo wins:
+
+* ``cwd`` — ``derive_repo_from_cwd(cwd)`` under the widened rules. Rank 2,
+  writes ``repo_source='cwd_heuristic'``.
 * ``file_paths`` — the modal repo across the session's file touches,
-  read from ``telemetry_fact_knowledge_touch`` when those facts exist
-  and re-extracted from ``telemetry_events.payload`` when they do not.
-  Writes ``repo_source='file_paths'``.
-* ``unrecoverable`` — nothing yielded a repo. A row whose only
-  attribution was ``home/*`` is still cleared, because a wrong repo is
-  worse than an honest NULL: it silently pollutes every repo facet.
+  read from ``telemetry_fact_knowledge_touch`` (or, with ``--deep``,
+  re-extracted from ``telemetry_events.payload``). Rank 1.
+* ``protected`` — a stored attribution that out-ranks every candidate.
+  Left alone.
+* ``unrecoverable`` — nothing yielded a repo and nothing is protected.
+  The row is cleared to NULL: a wrong repo pollutes every facet it
+  appears in, an honest NULL does not.
+
+``(repo_owner, repo_name, repo_source)`` are written as one tuple. An
+owner survives only when the repo name is unchanged; a new name never
+inherits the previous repo's owner.
 
 ``branch`` is filled from the same derivation when the column is NULL —
 never overwritten, since a stored branch came from the daemon's own
@@ -65,18 +81,26 @@ Safety
 ======
 
 * ``--dry-run`` is the **default**. Nothing is written without ``--apply``.
-* Writes are guarded in SQL as well as in Python: the UPDATE re-asserts
-  the candidate predicate, so a concurrent ingest that landed a real
-  (host-checked) remote mid-run wins the race, not this script. Rows lost
-  that way are reported as ``lost to a live remote``, never counted as
-  written.
+* Optimistic concurrency: the UPDATE matches only if the row still holds
+  the exact ``(owner, name, source)`` this run read. If a concurrent ingest
+  changed it mid-run, ingest wins and the row is reported as ``lost to a
+  live ingest``, never counted as written.
+* Each session is written under its own savepoint inside the batch
+  transaction, so one failing row (lock timeout, deadlock with ingest)
+  rolls back only itself. ``written`` is only counted once the batch
+  commits.
 * Idempotent: re-running converges. A session already carrying the value
   this script would write is counted ``unchanged`` and not updated.
-* Batched by session id with an explicit ``--limit`` / ``--session-id``
-  escape hatch, and one transaction per batch — a crash leaves earlier
-  batches applied and later ones untouched, both self-consistent.
+* Every written session also gets, in the same savepoint: its
+  ``telemetry_session_repos`` ``primary`` row re-pointed (the
+  ``?repo_key=`` filter reads it), and its ``telemetry_fact_events.repo_name``
+  re-stamped (the ``/agg/*`` analytics read it). Skip the latter with
+  ``--no-sync-facts``. The continuous aggregates are **not** refreshed
+  here — run ``CALL refresh_continuous_aggregate('<agg>', NULL, NULL)``
+  for each CAGG afterwards (the script prints the list).
 * Requires migration ``016_repo_source_file_paths`` (it writes
   ``repo_source='file_paths'``, which 009's CHECK constraint rejects).
+  ``--apply`` refuses to start without it.
 
 Usage
 =====
@@ -106,6 +130,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 import time
 from collections import Counter
@@ -115,21 +140,40 @@ from urllib.parse import urlparse
 
 import asyncpg
 
+from neura.db.repositories.telemetry_repo import sync_primary_session_repo_sql
 from neura.telemetry.file_access import repo_from_payloads
 from neura.telemetry.repo_derivation import (
     REPO_SOURCE_CWD,
     REPO_SOURCE_FILE_PATHS,
     derive_repo_from_cwd,
     modal_repo,
+    repo_source_rank,
 )
 
 logger = logging.getLogger("backfill_telemetry_repo_attribution")
 
-# The owner the unguarded parser produced for ``/home/<user>/...`` remotes.
-BOGUS_OWNER = "home"
+# Owners the unguarded parser produced from filesystem-path remotes
+# (``/home/<user>/...``, ``/Users/<user>/...``).
+BOGUS_OWNERS = frozenset({"home", "Users"})
+
+# A GitHub owner is alphanumeric-led; ``..`` / ``.`` came from a relative
+# path remote (``git clone ../neura-frontend``).
+_OWNER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+# Sources this script's own rules produce. They are pure functions of the
+# session's cwd and touched paths, so a stored value of either is
+# re-derived with the fixed functions rather than protected.
+RECOMPUTED_SOURCES = frozenset({REPO_SOURCE_CWD, REPO_SOURCE_FILE_PATHS})
 
 # Rule labels, in the order they are attempted. Also the report order.
-RULES = ("cwd", "file_paths", "unrecoverable")
+RULES = ("cwd", "file_paths", "protected", "unrecoverable")
+
+
+def _is_bogus(owner: str | None, name: str | None) -> bool:
+    """True for an attribution no correct parser could have produced."""
+    if owner and (owner in BOGUS_OWNERS or not _OWNER_RE.match(owner)):
+        return True
+    return bool(name) and name.startswith(".")
 
 
 # ---------------------------------------------------------------------------
@@ -184,7 +228,10 @@ SELECT id::text AS session_id,
        repo_name,
        repo_source
 FROM telemetry_sessions
-WHERE (repo_source IS DISTINCT FROM 'git_remote' OR repo_owner = $1)
+WHERE (repo_source IS DISTINCT FROM 'git_remote'
+       OR repo_owner = ANY($1::text[])
+       OR repo_owner LIKE '.%'
+       OR repo_name LIKE '.%')
   AND ($2::text IS NULL OR user_id::text = $2)
   AND ($3::text IS NULL OR id::text = $3)
 ORDER BY id
@@ -200,6 +247,9 @@ FROM telemetry_fact_knowledge_touch
 WHERE session_id = $1
   AND kind = 'file'
   AND COALESCE(extras->>'repo_name', '') <> ''
+  -- Older ingest stored tool directories (``.responsive-worktrees``) as
+  -- repo keys; never re-promote one.
+  AND extras->>'repo_name' NOT LIKE '.%'
 GROUP BY 1, 2
 """
 
@@ -211,24 +261,39 @@ ORDER BY seq
 LIMIT $2
 """
 
-# Guarded write. The WHERE clause is the *same* predicate the candidate
-# query uses, re-asserted at write time: if a concurrent ingest landed a
-# real (host-checked) GitHub remote while this run was deciding, the
-# remote wins and this UPDATE matches zero rows.
-#
-# The ``repo_owner = $6`` half is not optional. A bogus ``home/*`` row
-# carries ``repo_source='git_remote'`` — the whole reason it out-ranked
-# the truth — so a guard on ``repo_source`` alone would refuse to fix
-# exactly the rows this script exists for.
+# Optimistic write: matches only if the row still holds exactly the
+# ``(owner, name, source)`` this run read. A concurrent ingest that changed
+# it in between wins, and this UPDATE matches zero rows.
 _APPLY_SQL = """
 UPDATE telemetry_sessions
 SET repo_owner  = $2::text,
     repo_name   = $3::text,
     repo_source = $4::text,
     branch      = COALESCE(branch, $5::text)
-WHERE id::text = $1
-  AND (repo_source IS DISTINCT FROM 'git_remote' OR repo_owner = $6::text)
+WHERE id = $1::uuid
+  AND repo_owner  IS NOT DISTINCT FROM $6::text
+  AND repo_name   IS NOT DISTINCT FROM $7::text
+  AND repo_source IS NOT DISTINCT FROM $8::text
 """
+
+# Facts carry a de-normalised copy of the session's repo_name, and the
+# ``/agg/*`` analytics (and the CAGGs over them) filter on it.
+_SYNC_FACTS_SQL = """
+UPDATE telemetry_fact_events
+SET repo_name = $2::text
+WHERE session_id = $1::uuid
+  AND repo_name IS DISTINCT FROM $2::text
+"""
+
+_SYNC_PRIMARY_DELETE_SQL, _SYNC_PRIMARY_UPSERT_SQL = sync_primary_session_repo_sql("$1")
+
+_MIGRATION_016_SQL = """
+SELECT pg_get_constraintdef(oid)
+FROM pg_constraint
+WHERE conname = 'ck_telemetry_sessions_repo_source'
+"""
+
+_CAGGS_SQL = "SELECT view_name FROM timescaledb_information.continuous_aggregates"
 
 
 async def _touch_repo_candidates(
@@ -273,7 +338,15 @@ async def _repo_from_events(
 class Decision:
     """What a single session resolved to, and by which rule."""
 
-    __slots__ = ("branch", "owner", "repo", "reset_home", "rule", "session_id", "source")
+    __slots__ = (
+        "branch",
+        "owner",
+        "repo",
+        "reset_home",
+        "rule",
+        "session_id",
+        "source",
+    )
 
     def __init__(
         self,
@@ -303,62 +376,93 @@ async def _decide(
     max_events: int,
 ) -> Decision:
     session_id = row["session_id"]
-    reset_home = row["repo_owner"] == BOGUS_OWNER
-    # A known-bogus pair is discarded before anything else, so a poisoned
-    # session is re-derived from scratch rather than kept.
-    stored_repo = None if reset_home else row["repo_name"]
-    stored_owner = None if reset_home else row["repo_owner"]
+    stored_owner = row["repo_owner"]
+    stored_repo = row["repo_name"]
+    stored_source = row["repo_source"]
+    bogus = _is_bogus(stored_owner, stored_repo)
+
+    # What the stored attribution is worth. Bogus, empty, or produced by
+    # this script's own (now fixed) rules ⇒ 0: re-derived from scratch.
+    # Anything else keeps the rank ingest gives it, with the same legacy
+    # carve-out (a name but no source ⇒ cwd_heuristic).
+    if bogus or not stored_repo or stored_source in RECOMPUTED_SOURCES:
+        stored_rank = 0
+    elif stored_source is None:
+        stored_rank = repo_source_rank(REPO_SOURCE_CWD)
+    else:
+        stored_rank = repo_source_rank(stored_source)
+    # An owner may only survive if it belongs to the repo being written.
+    keep_owner = None if bogus else stored_owner
 
     cwd_repo, cwd_branch = derive_repo_from_cwd(row["cwd"])
+    branch = row["branch"] or cwd_branch
+
+    candidate: tuple[str, str | None, str, str] | None = None
     if cwd_repo:
+        owner = keep_owner if stored_repo == cwd_repo else None
+        candidate = ("cwd", owner, cwd_repo, REPO_SOURCE_CWD)
+    elif stored_rank < repo_source_rank(REPO_SOURCE_FILE_PATHS):
+        # Only pay for the touch lookup when file_paths could actually win.
+        fp_owner, fp_repo = modal_repo(await _touch_repo_candidates(conn, session_id))
+        if not fp_repo and deep:
+            fp_owner, fp_repo = await _repo_from_events(
+                conn,
+                session_id,
+                provider=row["tool"],
+                cwd=row["cwd"],
+                max_events=max_events,
+            )
+        if fp_repo:
+            owner = fp_owner or (keep_owner if stored_repo == fp_repo else None)
+            candidate = ("file_paths", owner, fp_repo, REPO_SOURCE_FILE_PATHS)
+
+    if candidate and repo_source_rank(candidate[3]) > stored_rank:
+        rule, owner, repo, source = candidate
         return Decision(
             session_id,
-            rule="cwd",
+            rule=rule,
+            owner=owner,
+            repo=repo,
+            source=source,
+            branch=branch,
+            reset_home=bogus,
+        )
+
+    # A stored ``file_paths`` value is replaced by a better candidate, but
+    # never cleared for want of one: a run without ``--deep`` (or after the
+    # knowledge-touch facts were pruned) simply has less evidence than the
+    # run that recovered it. ``cwd_heuristic`` is different — its only input,
+    # the cwd column, is always here, so "the fixed rules find no repo" is
+    # itself evidence.
+    keep_file_paths = not bogus and bool(stored_repo) and stored_source == REPO_SOURCE_FILE_PATHS
+    if stored_rank > 0 or keep_file_paths:
+        # ``mcp``, ``git_remote`` or a legacy row — better evidence than
+        # anything derivable here.
+        return Decision(
+            session_id,
+            rule="protected",
             owner=stored_owner,
-            repo=cwd_repo,
-            source=REPO_SOURCE_CWD,
-            branch=row["branch"] or cwd_branch,
-            reset_home=reset_home,
+            repo=stored_repo,
+            source=stored_source,
+            branch=branch,
+            reset_home=False,
         )
 
-    fp_owner, fp_repo = modal_repo(await _touch_repo_candidates(conn, session_id))
-    if not fp_repo and deep:
-        fp_owner, fp_repo = await _repo_from_events(
-            conn,
-            session_id,
-            provider=row["tool"],
-            cwd=row["cwd"],
-            max_events=max_events,
-        )
-    if fp_repo:
-        return Decision(
-            session_id,
-            rule="file_paths",
-            owner=fp_owner or stored_owner,
-            repo=fp_repo,
-            source=REPO_SOURCE_FILE_PATHS,
-            branch=row["branch"] or cwd_branch,
-            reset_home=reset_home,
-        )
-
+    # Nothing recovered and nothing worth protecting: an honest NULL.
     return Decision(
         session_id,
         rule="unrecoverable",
-        # Nothing was recovered. Keep whatever was legitimately stored;
-        # clear a ``home/*`` pair, because a wrong repo pollutes every
-        # facet it appears in and an honest NULL does not.
-        owner=stored_owner,
-        repo=stored_repo,
-        source=None if reset_home else row["repo_source"],
-        branch=row["branch"] or cwd_branch,
-        reset_home=reset_home,
+        owner=None,
+        repo=None,
+        source=None,
+        branch=branch,
+        reset_home=bogus,
     )
 
 
 def _is_noop(row: asyncpg.Record, decision: Decision) -> bool:
     return (
-        not decision.reset_home
-        and row["repo_owner"] == decision.owner
+        row["repo_owner"] == decision.owner
         and row["repo_name"] == decision.repo
         and row["repo_source"] == decision.source
         and (row["branch"] is not None or decision.branch is None)
@@ -380,53 +484,89 @@ async def _backfill(
     batch_size: int,
     deep: bool,
     max_events: int,
+    sync_facts: bool = True,
 ) -> dict[str, Any]:
-    rows = await conn.fetch(_CANDIDATES_SQL, BOGUS_OWNER, user_id, session_id_filter)
+    rows = await conn.fetch(_CANDIDATES_SQL, sorted(BOGUS_OWNERS), user_id, session_id_filter)
     if limit is not None:
         rows = rows[:limit]
     logger.info("candidates.loaded count=%d apply=%s deep=%s", len(rows), apply, deep)
 
     by_rule: Counter[str] = Counter()
     recovered_by_rule: Counter[str] = Counter()
+    replaced_by_rule: Counter[str] = Counter()
     reset_home = 0
     unchanged = 0
     written = 0
     raced = 0
     failed = 0
+    facts_restamped = 0
     started = time.monotonic()
-    pending: list[Decision] = []
+    pending: list[tuple[asyncpg.Record, Decision]] = []
+
+    async def _write_one(row: asyncpg.Record, decision: Decision) -> tuple[bool, int]:
+        """One session, under its own savepoint. Returns (written, facts)."""
+        async with conn.transaction():
+            status = await conn.execute(
+                _APPLY_SQL,
+                decision.session_id,
+                decision.owner,
+                decision.repo,
+                decision.source,
+                decision.branch,
+                row["repo_owner"],
+                row["repo_name"],
+                row["repo_source"],
+            )
+            # ``UPDATE 0``: the row changed under us — ingest wins. Not an
+            # error, but never counted as written.
+            if status.rsplit(" ", 1)[-1] == "0":
+                return False, 0
+            await conn.execute(_SYNC_PRIMARY_DELETE_SQL, decision.session_id)
+            await conn.execute(_SYNC_PRIMARY_UPSERT_SQL, decision.session_id)
+            facts = 0
+            if sync_facts:
+                fact_status = await conn.execute(
+                    _SYNC_FACTS_SQL, decision.session_id, decision.repo
+                )
+                facts = int(fact_status.rsplit(" ", 1)[-1] or 0)
+            return True, facts
 
     async def _flush() -> None:
-        nonlocal written, failed, raced
+        nonlocal written, failed, raced, facts_restamped
         if not apply or not pending:
             pending.clear()
             return
-        async with conn.transaction():
-            for decision in pending:
-                try:
-                    status = await conn.execute(
-                        _APPLY_SQL,
-                        decision.session_id,
-                        decision.owner,
-                        decision.repo,
-                        decision.source,
-                        decision.branch,
-                        BOGUS_OWNER,
-                    )
-                except Exception:
-                    failed += 1
-                    logger.warning(
-                        "session.update_failed session_id=%s", decision.session_id, exc_info=True
-                    )
-                    continue
-                # ``UPDATE 0`` means the race guard fired — a concurrent
-                # ingest landed a real remote. Not an error, but it must
-                # be visible: silently counting it as written would make
-                # a run that changed nothing look successful.
-                if status.rsplit(" ", 1)[-1] == "0":
-                    raced += 1
-                else:
-                    written += 1
+        batch_written = batch_raced = batch_failed = batch_facts = 0
+        try:
+            async with conn.transaction():
+                for row, decision in pending:
+                    # Nested ``transaction()`` is a savepoint: a failing row
+                    # (lock timeout, deadlock with ingest) rolls back only
+                    # itself instead of aborting the whole batch.
+                    try:
+                        ok, facts = await _write_one(row, decision)
+                    except Exception:
+                        batch_failed += 1
+                        logger.warning(
+                            "session.update_failed session_id=%s",
+                            decision.session_id,
+                            exc_info=True,
+                        )
+                        continue
+                    if ok:
+                        batch_written += 1
+                        batch_facts += facts
+                    else:
+                        batch_raced += 1
+        except Exception:
+            # The batch itself did not commit: nothing in it was written.
+            failed += len(pending)
+            logger.warning("batch.commit_failed size=%d", len(pending), exc_info=True)
+        else:
+            written += batch_written
+            raced += batch_raced
+            failed += batch_failed
+            facts_restamped += batch_facts
         pending.clear()
 
     for index, row in enumerate(rows, start=1):
@@ -442,11 +582,15 @@ async def _backfill(
             reset_home += 1
         if decision.repo and not row["repo_name"]:
             recovered_by_rule[decision.rule] += 1
+        elif decision.repo and row["repo_name"] and decision.repo != row["repo_name"]:
+            # Made visible so a dry run that replaces attributions never
+            # reads as harmless.
+            replaced_by_rule[decision.rule] += 1
 
         if _is_noop(row, decision):
             unchanged += 1
         else:
-            pending.append(decision)
+            pending.append((row, decision))
 
         if index % batch_size == 0:
             await _flush()
@@ -466,11 +610,13 @@ async def _backfill(
         "candidates": len(rows),
         "by_rule": dict(by_rule),
         "recovered_by_rule": dict(recovered_by_rule),
+        "replaced_by_rule": dict(replaced_by_rule),
         "reset_home": reset_home,
         "unchanged": unchanged,
         "written": written,
         "raced": raced,
         "failed": failed,
+        "facts_restamped": facts_restamped,
     }
 
 
@@ -478,16 +624,18 @@ def _report(stats: dict[str, Any], *, apply: bool) -> None:
     mode = "APPLIED" if apply else "DRY RUN (no writes — pass --apply)"
     print(f"\n=== telemetry repo attribution backfill — {mode} ===")
     print(f"candidates            {stats['candidates']}")
-    print(f"bogus home/* cleared  {stats['reset_home']}")
+    print(f"bogus pairs reset     {stats['reset_home']}")
     print(f"already correct       {stats['unchanged']}")
     print(f"rows written          {stats['written']}")
-    print(f"lost to a live remote {stats['raced']}")
+    print(f"lost to a live ingest {stats['raced']}")
     print(f"failed                {stats['failed']}")
-    print("\nper-rule outcome (resolved / newly recovered from NULL):")
+    print(f"fact rows re-stamped  {stats.get('facts_restamped', 0)}")
+    print("\nper-rule outcome (resolved / recovered from NULL / replaced a different repo):")
     for rule in RULES:
         resolved = stats["by_rule"].get(rule, 0)
         recovered = stats["recovered_by_rule"].get(rule, 0)
-        print(f"  {rule:<16} {resolved:>8}   {recovered:>8}")
+        replaced = stats.get("replaced_by_rule", {}).get(rule, 0)
+        print(f"  {rule:<16} {resolved:>8}   {recovered:>8}   {replaced:>8}")
     print()
 
 
@@ -538,6 +686,15 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Events per session to scan in --deep mode (default 2000).",
     )
     parser.add_argument(
+        "--no-sync-facts",
+        action="store_true",
+        help=(
+            "Do not re-stamp telemetry_fact_events.repo_name for written "
+            "sessions. The /agg/* analytics will then disagree with the "
+            "sessions list until the facts are re-stamped."
+        ),
+    )
+    parser.add_argument(
         "--log-level",
         default="INFO",
         choices=("DEBUG", "INFO", "WARNING", "ERROR"),
@@ -569,6 +726,14 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
     )
     conn = await asyncpg.connect(bare_dsn, ssl=ssl_arg)
     try:
+        if args.apply:
+            constraint = await conn.fetchval(_MIGRATION_016_SQL)
+            if not constraint or "file_paths" not in constraint:
+                raise SystemExit(
+                    "Telemetry migration 016 is not applied (ck_telemetry_sessions_repo_source "
+                    "does not admit 'file_paths'). Run `alembic -c alembic_telemetry.ini "
+                    "upgrade head` first."
+                )
         stats = await _backfill(
             conn,
             apply=args.apply,
@@ -578,11 +743,18 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
             batch_size=args.batch_size,
             deep=args.deep,
             max_events=args.max_events,
+            sync_facts=not args.no_sync_facts,
         )
+        caggs = [r["view_name"] for r in await conn.fetch(_CAGGS_SQL)] if args.apply else []
     finally:
         await conn.close()
 
     _report(stats, apply=args.apply)
+    if caggs and stats["written"]:
+        print("Refresh the continuous aggregates so /agg/* sees the new repos:")
+        for view in caggs:
+            print(f"  CALL refresh_continuous_aggregate('{view}', NULL, NULL);")
+        print()
     return 0 if stats["failed"] == 0 else 1
 
 
