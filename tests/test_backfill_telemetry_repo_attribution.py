@@ -150,9 +150,14 @@ async def test_same_name_keeps_owner() -> None:
 
 @pytest.mark.asyncio
 async def test_file_paths_fills_a_nameless_row_and_ignores_tool_dirs() -> None:
-    conn = _FakeConn([(None, "neura-frontend", 3)])
+    conn = _PathConn(
+        [
+            ("/home/dev/code/neura-frontend/app/page.tsx", None, "neura-frontend", 3),
+            ("/home/dev/code/.responsive-worktrees/x/app/page.tsx", None, None, 9),
+        ]
+    )
     row = _row(cwd="/home/dev/code", repo_source="cwd_heuristic")
-    d = await _decide(row, conn)
+    d = await backfill._decide(conn, row, deep=False, max_events=10)
     assert (d.rule, d.repo, d.source) == ("file_paths", "neura-frontend", "file_paths")
 
 
@@ -187,3 +192,66 @@ async def test_file_paths_is_replaced_by_a_cwd_candidate() -> None:
     )
     d = await _decide(row)
     assert (d.rule, d.repo, d.source) == ("cwd", "platform", "cwd_heuristic")
+
+
+class _PathConn:
+    """Answers the touch lookup with ``(path_abs, stored_owner, stored_name, n)``."""
+
+    def __init__(self, rows: list[tuple[str, str | None, str | None, int]]) -> None:
+        self.rows = rows
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        if "telemetry_fact_knowledge_touch" in sql:
+            return [
+                {"path_abs": p, "repo_owner": o, "repo_name": n, "n": c} for p, o, n, c in self.rows
+            ]
+        return []
+
+
+@pytest.mark.asyncio
+async def test_touch_repos_are_recomputed_from_the_path_not_the_stored_name() -> None:
+    # Old ingest stored ``neura-worktrees`` / ``worksheets`` as repo keys.
+    conn = _PathConn(
+        [
+            ("/home/dev/code/neura-worktrees/br/src/a.py", None, "neura-worktrees", 5),
+            ("/home/dev/code/worksheets/tmp/notes.md", None, "worksheets", 9),
+            ("/home/dev/code/neura-frontend/app/page.tsx", None, "neura-frontend", 3),
+        ]
+    )
+    row = _row(cwd="/home/dev/code", repo_name="code", repo_source="cwd_heuristic")
+    d = await backfill._decide(conn, row, deep=False, max_events=10)
+    assert (d.rule, d.repo) == ("file_paths", "platform")
+
+
+@pytest.mark.asyncio
+async def test_cwd_name_from_a_later_batch_is_kept() -> None:
+    # ``cwd`` keeps the first batch's value; the name came from a later one.
+    row = _row(cwd="/home/sam", repo_name="platform", repo_source="cwd_heuristic")
+    d = await _decide(row)
+    assert d.rule == "protected"
+    assert backfill._is_noop(row, d)
+
+
+@pytest.mark.parametrize(
+    ("name", "cwd", "junk"),
+    [
+        ("code", "/home/dev/code", True),
+        (".responsive-worktrees", "/home/dev/code/.responsive-worktrees/x", True),
+        ("code", "/home/dev/data/code", True),
+        ("authz-d", "/home/a/repos/org/platform/.claude/worktrees/authz-d", True),
+        ("platform", "/home/sam", False),
+        # A username that equals a repo name is not evidence (Codex review).
+        ("platform", "/home/platform", False),
+        ("platform", "/home/platform/tmp/other", False),
+    ],
+)
+def test_is_junk_cwd_name(name: str, cwd: str, junk: bool) -> None:
+    assert backfill._is_junk_cwd_name(name, cwd) is junk
+
+
+@pytest.mark.asyncio
+async def test_username_equal_to_repo_is_preserved() -> None:
+    row = _row(cwd="/home/platform", repo_name="platform", repo_source="cwd_heuristic")
+    d = await _decide(row)
+    assert d.rule == "protected"
+    assert backfill._is_noop(row, d)
