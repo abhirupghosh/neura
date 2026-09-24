@@ -55,6 +55,49 @@ _T3_WORKTREE_RE = re.compile(
 # Matches a bare homedir like ``/home/abhirup`` or ``/Users/abhirup`` (no trailing path).
 _BARE_HOMEDIR_RE = re.compile(r"^(?:/Users|/home)/[^/]+/?$")
 
+# ``<anything>/<repo>-worktrees/<branch>[/tail]`` — the sibling-directory
+# worktree convention (``~/neura-worktrees/acme-gmail``). The repo key is
+# the prefix before ``-worktrees``; the next segment is the branch. The repo
+# part must not start with ``.`` so the dot-prefixed shapes below win.
+_NAMED_WORKTREES_RE = re.compile(r"^.*/([^/.][^/]*)-worktrees/([^/]+)(?:/.*)?$")
+
+# ``<root>/.<x>-worktrees/<name>[/tail]`` — a tool-private worktree root
+# (``~/code/.responsive-worktrees/s3c-seal``). The leading dot segment names
+# the *tool*, not the repo, so the repo is unrecoverable: return the branch
+# only rather than inventing a repo key like ``.responsive-worktrees``.
+_ANON_WORKTREES_RE = re.compile(r"^.*/\.[^/]*-worktrees/([^/]+)(?:/.*)?$")
+
+# ``<root>/.codex-workspaces/<name>[/tail]`` — same deal, different tool.
+_CODEX_WORKSPACES_RE = re.compile(r"^.*/\.codex-workspaces/([^/]+)(?:/.*)?$")
+
+# ``<anything>/worktrees/<name>[/tail]`` with no repo-bearing prefix, e.g.
+# ``~/.local/state/agent/teams/<team>/worktrees/<branch>``. Checked *after*
+# the clone-root rules so ``~/code/<repo>/.claude/worktrees/<branch>`` keeps
+# its repo. The parent segment is a team/tool id, never a repo.
+_BARE_WORKTREES_RE = re.compile(r"^.*/worktrees/([^/]+)(?:/.*)?$")
+
+# ``~/<repo>`` — a clone one level under the homedir, not a dotfile and with
+# no tail. Explicit rather than left to the last-segment fallback so the
+# intent is testable.
+_HOMEDIR_DIRECT_RE = re.compile(r"^(?:/Users|/home)/[^/]+/([^/.][^/]*)$")
+
+# Last-segment fallback deny-list. These are container directories people
+# clone *into*, never repos themselves; stamping one as a repo key mints a
+# bogus repo that then out-ranks nothing and shows up in every facet.
+_NON_REPO_SEGMENTS = frozenset(
+    {
+        "code",
+        "worksheets",
+        "scratch",
+        "tmp",
+        "src",
+        "projects",
+        "home",
+        "Users",
+        "worktrees",
+    }
+)
+
 # In-repo worktree prefixes. Branch is the next segment.
 _WORKTREE_PREFIX_RE = re.compile(r"^(?:\.claude/worktrees|worktrees|\.worktrees)/([^/]+)(?:/.*)?$")
 # Locator after the worktree id — must not consume the file tail.
@@ -63,6 +106,37 @@ _WORKTREE_LOCATOR_RE = re.compile(r"^(?:\.claude/worktrees|worktrees|\.worktrees
 REPO_SOURCE_GIT_REMOTE = "git_remote"
 REPO_SOURCE_CWD = "cwd_heuristic"
 REPO_SOURCE_MCP = "mcp"
+REPO_SOURCE_FILE_PATHS = "file_paths"
+
+# How much a given provenance is trusted when two batches disagree about
+# ``telemetry_sessions.repo_owner/repo_name``. A strictly higher rank
+# overwrites; equal ranks are first-write-wins (``COALESCE``). ``file_paths``
+# sits below everything because it is inferred from what the session *touched*,
+# not from where it was launched — it is the last resort, not a correction.
+REPO_SOURCE_RANKS: dict[str, int] = {
+    REPO_SOURCE_GIT_REMOTE: 3,
+    REPO_SOURCE_MCP: 2,
+    REPO_SOURCE_CWD: 2,
+    REPO_SOURCE_FILE_PATHS: 1,
+}
+
+
+def repo_source_rank(source: str | None) -> int:
+    """Rank a ``repo_source`` value; unknown/NULL is 0 (always overwritable)."""
+    return REPO_SOURCE_RANKS.get(source or "", 0)
+
+
+def repo_source_rank_sql(column: str) -> str:
+    """Render :data:`REPO_SOURCE_RANKS` as a SQL ``CASE`` over *column*.
+
+    Kept beside the Python ranks so the ingest UPDATE, the upsert
+    ``ON CONFLICT`` clause and the backfill script cannot drift apart.
+    """
+    whens = " ".join(
+        f"WHEN '{source}' THEN {rank}"
+        for source, rank in sorted(REPO_SOURCE_RANKS.items(), key=lambda kv: -kv[1])
+    )
+    return f"(CASE {column} {whens} ELSE 0 END)"
 
 
 def derive_repo_from_cwd(cwd: str | None) -> tuple[str | None, str | None]:
@@ -82,11 +156,29 @@ def derive_repo_from_cwd(cwd: str | None) -> tuple[str | None, str | None]:
     if not cwd:
         return (None, None)
 
-    # Normalize: strip trailing slashes (but keep a leading ``/``).
-    normalized = cwd.rstrip("/")
+    # Normalize: drop a ``file://`` scheme, then strip trailing slashes
+    # (but keep a leading ``/``).
+    normalized = _strip_file_scheme(cwd).rstrip("/")
     if not normalized:
         # All-slashes input (``"///"``) collapses to root, which has no repo.
         return (None, None)
+
+    # 0. Tool-private worktree roots. The dot segment names the *tool*
+    #    (``.responsive-worktrees``, ``.codex-workspaces``), so the repo is
+    #    unrecoverable from the path — but the worktree name is still a
+    #    branch. Returning ``(None, <name>)`` keeps the session in the
+    #    "unattributed" bucket instead of minting a repo key nobody has.
+    #    Checked first: ``~/code/.responsive-worktrees/x`` would otherwise
+    #    fall into the ``~/code/<repo>`` rule and yield ``.responsive-worktrees``.
+    for pattern in (_CODEX_WORKSPACES_RE, _ANON_WORKTREES_RE):
+        anon = pattern.match(normalized)
+        if anon:
+            return (None, anon.group(1))
+
+    # 1. Sibling-directory worktrees: ``<anything>/<repo>-worktrees/<branch>``.
+    named = _NAMED_WORKTREES_RE.match(normalized)
+    if named:
+        return (named.group(1), named.group(2))
 
     t3 = _T3_WORKTREE_RE.match(normalized)
     if t3:
@@ -104,18 +196,47 @@ def derive_repo_from_cwd(cwd: str | None) -> tuple[str | None, str | None]:
                     branch = worktree_match.group(1)
             return (repo_key, branch)
 
-    # 2. Bare homedir, e.g. ``/home/abhirup`` — no repo identity.
+    # 2. Generic ``.../worktrees/<name>`` with no repo-bearing prefix, e.g.
+    #    ``~/.local/state/agent/teams/<team>/worktrees/<branch>``. Only
+    #    reached after the clone-root rules above, so an in-repo
+    #    ``.claude/worktrees/<branch>`` keeps its repo.
+    bare_worktree = _BARE_WORKTREES_RE.match(normalized)
+    if bare_worktree:
+        return (None, bare_worktree.group(1))
+
+    # 3. Bare homedir, e.g. ``/home/abhirup`` — no repo identity.
     if _BARE_HOMEDIR_RE.match(normalized):
         return (None, None)
 
-    # 3. Fallback: last non-empty path segment as the repo key. This catches
+    # 4. A clone one level under the homedir: ``~/neura-frontend``.
+    direct = _HOMEDIR_DIRECT_RE.match(normalized)
+    if direct:
+        if direct.group(1) in _NON_REPO_SEGMENTS:
+            # ``/home/dev/code`` is the clone *root*, not a repo called ``code``.
+            return (None, None)
+        return (direct.group(1), None)
+
+    # 5. Fallback: last non-empty path segment as the repo key. This catches
     #    ad-hoc dirs (``/tmp/ct-review-pr2``, ``/private/tmp/foo``,
     #    ``/opt/projects/my-thing``) that aren't under a homedir but still
-    #    have a recoverable identity.
+    #    have a recoverable identity. Container directories people clone
+    #    *into* are excluded — ``/home/dev/code`` is not a repo called
+    #    ``code``.
     segments = [seg for seg in normalized.split("/") if seg]
     if not segments:
         return (None, None)
-    return (segments[-1], None)
+    last = segments[-1]
+    # A dotdir (``~/.config``, ``~/.cache/foo``) is tool state, not a clone.
+    if last in _NON_REPO_SEGMENTS or last.startswith("."):
+        return (None, None)
+    return (last, None)
+
+
+def _strip_file_scheme(path: str) -> str:
+    """Drop a leading ``file://`` so URL-shaped cwds classify like paths."""
+    if path.startswith("file://"):
+        return path[len("file://") :] or "/"
+    return path
 
 
 def _strip_worktree_prefix(tail: str) -> str:
@@ -142,7 +263,7 @@ def repo_locator_from_path(path: str | None) -> tuple[str, str] | None:
     """
     if not path or not isinstance(path, str):
         return None
-    raw = path.strip()
+    raw = _strip_file_scheme(path.strip())
     if not raw:
         return None
     normalized = raw.rstrip("/")
