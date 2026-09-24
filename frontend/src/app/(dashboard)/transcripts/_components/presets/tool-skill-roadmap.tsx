@@ -31,15 +31,15 @@ import {
 import { dimensionToGroupBy } from "@/lib/composer";
 import { cn } from "@/lib/utils";
 
-import { ChartEmptyState } from "../charts/chart-empty-state";
+import { ChartEmptyState } from "@/components/charts/chart-empty-state";
 import {
   formatMetricLabel,
   pivotAggToChart,
   seriesColor,
   type ChartSeries,
-} from "../charts/chart-shared";
-import { StackedBarChart } from "../charts/stacked-bar";
-import { TruncationNotice } from "../charts/truncation-notice";
+} from "@/components/charts/chart-shared";
+import { StackedBarChart } from "@/components/charts/stacked-bar";
+import { TruncationNotice } from "@/components/charts/truncation-notice";
 import {
   bucketParam,
   ScopeChip,

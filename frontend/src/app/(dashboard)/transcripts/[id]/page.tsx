@@ -40,7 +40,7 @@ import {
 import { formatRelative } from "@/lib/format-relative";
 import { cn } from "@/lib/utils";
 
-import { GanttChart, type GanttEventInput } from "../_components/charts/gantt";
+import { GanttChart, type GanttEventInput } from "@/components/charts/gantt";
 import { EventListVirtual } from "../_components/event-list-virtual";
 import {
   compressEventStream,

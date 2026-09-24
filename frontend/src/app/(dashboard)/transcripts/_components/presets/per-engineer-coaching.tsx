@@ -45,16 +45,16 @@ import {
   type ToolsRow,
 } from "@/lib/api/telemetry-agg";
 
-import { ChartEmptyState } from "../charts/chart-empty-state";
+import { ChartEmptyState } from "@/components/charts/chart-empty-state";
 import {
   GHOST_COLOR,
   formatMetricLabel,
   userLabel,
   type ChartDatum,
   type ChartSeries,
-} from "../charts/chart-shared";
-import { LineChart } from "../charts/line";
-import { TruncationNotice } from "../charts/truncation-notice";
+} from "@/components/charts/chart-shared";
+import { LineChart } from "@/components/charts/line";
+import { TruncationNotice } from "@/components/charts/truncation-notice";
 import { bucketParam, windowToParams, type PresetProps } from "./preset-shared";
 
 /**

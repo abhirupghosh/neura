@@ -13,7 +13,7 @@
 
 import { describe, expect, it } from "vitest";
 
-import { seriesColor, type ChartSeries } from "../charts/chart-shared";
+import { seriesColor, type ChartSeries } from "@/components/charts/chart-shared";
 
 import { computeGrowth } from "./tool-skill-roadmap";
 

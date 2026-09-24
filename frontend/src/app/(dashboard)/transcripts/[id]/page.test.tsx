@@ -49,7 +49,7 @@ vi.mock("@/components/ui/scroll-area", () => ({
   ),
 }));
 
-vi.mock("../_components/charts/gantt", () => ({
+vi.mock("@/components/charts/gantt", () => ({
   GanttChart: () => <div data-testid="gantt-chart" />,
 }));
 
