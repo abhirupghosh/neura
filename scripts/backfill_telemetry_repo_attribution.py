@@ -468,8 +468,8 @@ async def _decide(
     # itself evidence.
     keep_file_paths = not bogus and bool(stored_repo) and stored_source == REPO_SOURCE_FILE_PATHS
     # A stored ``cwd_heuristic`` name is only cleared when it is provably
-    # junk: a container segment (``code``), a dot directory, or a segment of
-    # this session's own cwd (the old last-segment fallback). Anything else
+    # junk: a dot directory, or its own cwd's last segment — exactly what the
+    # old last-segment fallback invented (see :func:`_is_junk_cwd_name`). Anything else
     # may have come from a *later* batch's cwd — ``telemetry_sessions.cwd``
     # keeps the first one — and no candidate here is not evidence against it.
     keep_cwd_name = (
