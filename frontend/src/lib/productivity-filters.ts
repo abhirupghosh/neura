@@ -191,16 +191,52 @@ const HOUR_MS = 3_600_000;
  *
  * Presets anchor `from` on the current hour (floored) so the SWR key is
  * stable across renders within the hour, and omit `to` (server default:
- * now). Custom dates are whole UTC days, `to` inclusive (sent as the next
- * midnight). A missing custom end falls back to the server default.
+ * now). Custom dates are whole calendar days in `filters.tz`, `to` inclusive
+ * (sent as the next local midnight, converted to UTC; DST-safe). A missing custom end falls back to the server default.
  */
+/** `YYYY-MM-DD` + 1 day (pure calendar arithmetic). */
+function nextDay(date: string): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + DAY_MS).toISOString().slice(0, 10);
+}
+
+/** Offset of `tz` from UTC at `instant`, in ms (positive east of UTC). */
+function tzOffsetMs(instant: number, tz: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).formatToParts(new Date(instant));
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+  const wall = Date.UTC(get("year"), get("month") - 1, get("day"), get("hour"), get("minute"), get("second"));
+  return wall - Math.floor(instant / 1000) * 1000;
+}
+
+/**
+ * The UTC instant of local midnight starting `date` in `tz`. Two passes so
+ * a DST change between UTC midnight and local midnight resolves to the
+ * offset actually in force at local midnight. Unknown zones fall back to UTC.
+ */
+export function zonedMidnight(date: string, tz: string): Date {
+  const utcMidnight = Date.parse(`${date}T00:00:00Z`);
+  try {
+    let guess = utcMidnight - tzOffsetMs(utcMidnight, tz);
+    guess = utcMidnight - tzOffsetMs(guess, tz);
+    return new Date(guess);
+  } catch {
+    return new Date(utcMidnight);
+  }
+}
+
 export function resolveWindow(filters: ProductivityFilters, now: Date = new Date()): ProductivityWindow {
   const tz = filters.tz;
   if (filters.range === "custom") {
-    const from = filters.from ? `${filters.from}T00:00:00Z` : undefined;
-    const to = filters.to
-      ? new Date(Date.parse(`${filters.to}T00:00:00Z`) + DAY_MS).toISOString()
-      : undefined;
+    const from = filters.from ? zonedMidnight(filters.from, tz).toISOString() : undefined;
+    const to = filters.to ? zonedMidnight(nextDay(filters.to), tz).toISOString() : undefined;
     return { from, to, tz };
   }
   const days = filters.range === "7d" ? 7 : filters.range === "90d" ? 90 : 30;
@@ -342,12 +378,24 @@ export function removeSavedView(views: TrendsView[], id: string): TrendsView[] {
 /** Trailing rolling mean; the first `n-1` points average what exists. */
 export function rollingMean(values: number[], n: number): number[] {
   if (n <= 1) return values;
+  // Missing points (non-finite, e.g. a ratio with a zero denominator) are
+  // excluded from the window rather than read as 0, and stay missing
+  // themselves: [100, NaN, 100] at n=3 → [100, NaN, 100], not 66.67.
   const out: number[] = [];
-  let sum = 0;
   for (let i = 0; i < values.length; i++) {
-    sum += values[i];
-    if (i >= n) sum -= values[i - n];
-    out.push(sum / Math.min(i + 1, n));
+    if (!Number.isFinite(values[i])) {
+      out.push(Number.NaN);
+      continue;
+    }
+    let sum = 0;
+    let count = 0;
+    for (let j = Math.max(0, i - n + 1); j <= i; j++) {
+      if (Number.isFinite(values[j])) {
+        sum += values[j];
+        count += 1;
+      }
+    }
+    out.push(sum / count);
   }
   return out;
 }

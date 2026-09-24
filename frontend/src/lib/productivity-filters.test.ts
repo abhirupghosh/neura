@@ -84,16 +84,50 @@ describe("resolveWindow", () => {
     expect(resolveWindow(f, now)).toEqual(resolveWindow(f, new Date("2026-09-24T10:59:59Z")));
   });
 
-  it("custom: whole UTC days, inclusive end", () => {
+  it("custom: whole local days in the selected tz, inclusive end", () => {
     const w = resolveWindow(
       parseFilters(new URLSearchParams("range=custom&from=2026-09-01&to=2026-09-10&tz=Europe/London")),
       now,
     );
+    // BST (UTC+1): local midnight is 23:00 UTC the previous day.
     expect(w).toEqual({
-      from: "2026-09-01T00:00:00Z",
-      to: "2026-09-11T00:00:00.000Z",
+      from: "2026-08-31T23:00:00.000Z",
+      to: "2026-09-10T23:00:00.000Z",
       tz: "Europe/London",
     });
+  });
+
+  it("custom: UTC and half-hour zones", () => {
+    const utc = resolveWindow(
+      parseFilters(new URLSearchParams("range=custom&from=2026-09-01&to=2026-09-10")),
+      now,
+    );
+    expect(utc.from).toBe("2026-09-01T00:00:00.000Z");
+    expect(utc.to).toBe("2026-09-11T00:00:00.000Z");
+    const ist = resolveWindow(
+      parseFilters(new URLSearchParams("range=custom&from=2026-09-01&to=2026-09-01&tz=Asia/Kolkata")),
+      now,
+    );
+    expect(ist.from).toBe("2026-08-31T18:30:00.000Z");
+    expect(ist.to).toBe("2026-09-01T18:30:00.000Z");
+  });
+
+  it("custom: DST-safe across a transition", () => {
+    // Europe/London leaves BST on 2026-10-25: the 25th starts at 23:00Z on
+    // the 24th (still BST), the 26th at 00:00Z (GMT).
+    const w = resolveWindow(
+      parseFilters(new URLSearchParams("range=custom&from=2026-10-25&to=2026-10-25&tz=Europe/London")),
+      now,
+    );
+    expect(w.from).toBe("2026-10-24T23:00:00.000Z");
+    expect(w.to).toBe("2026-10-26T00:00:00.000Z");
+    // America/New_York enters DST on 2026-03-08.
+    const ny = resolveWindow(
+      parseFilters(new URLSearchParams("range=custom&from=2026-03-08&to=2026-03-08&tz=America/New_York")),
+      now,
+    );
+    expect(ny.from).toBe("2026-03-08T05:00:00.000Z");
+    expect(ny.to).toBe("2026-03-09T04:00:00.000Z");
   });
 });
 
@@ -147,5 +181,13 @@ describe("rollingMean", () => {
   it("trailing mean over what exists", () => {
     expect(rollingMean([3, 6, 9, 12], 3)).toEqual([3, 4.5, 6, 9]);
     expect(rollingMean([1, 2], 0)).toEqual([1, 2]);
+  });
+
+  it("keeps missing points missing and excludes them from the window", () => {
+    const out = rollingMean([100, Number.NaN, 100], 3);
+    expect(out[0]).toBe(100);
+    expect(Number.isNaN(out[1])).toBe(true);
+    expect(out[2]).toBe(100);
+    expect(rollingMean([Number.NaN, 4], 2)).toEqual([Number.NaN, 4]);
   });
 });
