@@ -67,14 +67,27 @@ logger = structlog.get_logger(__name__)
 def _repo_rank_sql(source_col: str, name_col: str) -> str:
     """Rank the repo attribution already stored on a session row.
 
-    Wraps :func:`repo_source_rank_sql` with one carve-out: a row that has
-    a ``repo_name`` but no ``repo_source`` predates migration 009, and
-    nothing about it is known to be wrong. Ranking it at ``cwd_heuristic``
-    keeps the old ``COALESCE`` first-write-wins behaviour for those rows
-    instead of letting every later batch rewrite them.
+    Wraps :func:`repo_source_rank_sql` with two carve-outs, both keyed on
+    the *name* rather than the source — because the source alone is not
+    an attribution:
+
+    1. **No name ⇒ rank 0**, whatever the source says. A row can carry
+       ``repo_source='cwd_heuristic'`` with ``repo_name IS NULL``: the
+       cwd was present but derived nothing (``/home/dev/code`` is a clone
+       root, not a repo). Ranking that at 2 made it out-rank the
+       ``file_paths`` fallback, so the fallback could never fire for the
+       very sessions it exists to rescue — reproduced against Postgres,
+       see ``docs/reviews/2026-09-24-fix-telemetry-repo-attribution-adversarial.md``.
+       Nothing is stored, so nothing is worth protecting.
+    2. A row with a ``repo_name`` but no ``repo_source`` predates
+       migration 009 and nothing about it is known to be wrong. Ranking
+       it at ``cwd_heuristic`` keeps the old ``COALESCE``
+       first-write-wins behaviour for those rows instead of letting
+       every later batch rewrite them.
     """
     return (
-        f"(CASE WHEN {source_col} IS NULL AND {name_col} IS NOT NULL "
+        f"(CASE WHEN {name_col} IS NULL THEN 0 "
+        f"WHEN {source_col} IS NULL "
         f"THEN {repo_source_rank(REPO_SOURCE_CWD)} "
         f"ELSE {repo_source_rank_sql(source_col)} END)"
     )
@@ -82,6 +95,54 @@ def _repo_rank_sql(source_col: str, name_col: str) -> str:
 
 # Unqualified (an ``UPDATE telemetry_sessions``) and qualified (the
 # ``ON CONFLICT DO UPDATE`` clause, where the bare names would be ambiguous).
+def sync_primary_session_repo_sql(placeholder: str) -> tuple[str, str]:
+    """``(delete_sql, upsert_sql)`` that re-point a session's ``primary`` fan-out row.
+
+    *placeholder* is the driver's bind marker for the session id (``%s``
+    for the repository cursor, ``$1`` for the asyncpg backfill script), so
+    ingest and ``scripts/backfill_telemetry_repo_attribution.py`` run the
+    identical statements. Both statements take the session id once.
+    """
+    delete_sql = (
+        "DELETE FROM telemetry_session_repos r "
+        "USING telemetry_sessions s "
+        f"WHERE s.id = {placeholder}::uuid AND r.session_id = s.id "
+        "  AND r.role = 'primary' "
+        "  AND r.repo_name IS DISTINCT FROM s.repo_name"
+    )
+    upsert_sql = (
+        "INSERT INTO telemetry_session_repos "
+        "(session_id, repo_owner, repo_name, role, source, first_seen) "
+        "SELECT id, COALESCE(repo_owner, ''), repo_name, 'primary', repo_source, "
+        "       COALESCE(started_at, CURRENT_TIMESTAMP) "
+        f"FROM telemetry_sessions WHERE id = {placeholder}::uuid AND repo_name IS NOT NULL "
+        "ON CONFLICT (session_id, repo_name) DO UPDATE SET "
+        "  role = 'primary', "
+        "  repo_owner = EXCLUDED.repo_owner, "
+        "  source = EXCLUDED.source"
+    )
+    return delete_sql, upsert_sql
+
+
+async def _sync_primary_session_repo_on_cursor(cur: Any, session_id: str) -> None:
+    """:meth:`TelemetrySessionRepository.sync_primary_session_repo` on *cur*.
+
+    Runs inside the caller's ingest transaction, under a savepoint so a
+    missing 011 table cannot abort the batch.
+    """
+    delete_sql, upsert_sql = sync_primary_session_repo_sql("%s")
+    await cur.execute("SAVEPOINT sync_primary_session_repo")
+    try:
+        await cur.execute(delete_sql, (session_id,))
+        await cur.execute(upsert_sql, (session_id,))
+    except Exception as exc:
+        await cur.execute("ROLLBACK TO SAVEPOINT sync_primary_session_repo")
+        if not _is_undefined_table(exc):
+            raise
+    else:
+        await cur.execute("RELEASE SAVEPOINT sync_primary_session_repo")
+
+
 _REPO_SOURCE_RANK_SQL = _repo_rank_sql("repo_source", "repo_name")
 _REPO_SOURCE_RANK_SQL_QUALIFIED = _repo_rank_sql(
     "telemetry_sessions.repo_source", "telemetry_sessions.repo_name"
@@ -869,17 +930,27 @@ class TelemetrySessionRepository(BaseRepository):
             # special case: ``git_remote`` > ``cwd_heuristic`` / ``mcp`` >
             # ``file_paths`` > nothing. Strictly greater, so equal ranks
             # stay first-write-wins. See :data:`REPO_SOURCE_RANKS`.
+            #
+            # ``(repo_owner, repo_name, repo_source)`` move as one tuple:
+            # when the incoming attribution wins, all three come from it —
+            # including a NULL owner — so a replaced name never keeps the
+            # previous repo's owner (``alice/project-b``). When it loses,
+            # an owner is only filled in for the *same* repo name, and a
+            # source is never stamped on its own (a source with no name
+            # would out-rank the ``file_paths`` fallback forever).
             "  repo_source = CASE "
             f"    WHEN {_repo_rank_sql('EXCLUDED.repo_source', 'EXCLUDED.repo_name')} "
             f"      > {_REPO_SOURCE_RANK_SQL_QUALIFIED} "
             "     AND EXCLUDED.repo_name IS NOT NULL THEN EXCLUDED.repo_source "
-            "    ELSE COALESCE(telemetry_sessions.repo_source, EXCLUDED.repo_source) "
+            "    ELSE telemetry_sessions.repo_source "
             "  END, "
             "  repo_owner = CASE "
             f"    WHEN {_repo_rank_sql('EXCLUDED.repo_source', 'EXCLUDED.repo_name')} "
             f"      > {_REPO_SOURCE_RANK_SQL_QUALIFIED} "
-            "     AND EXCLUDED.repo_owner IS NOT NULL THEN EXCLUDED.repo_owner "
-            "    ELSE COALESCE(telemetry_sessions.repo_owner, EXCLUDED.repo_owner) "
+            "     AND EXCLUDED.repo_name IS NOT NULL THEN EXCLUDED.repo_owner "
+            "    WHEN telemetry_sessions.repo_name IS NOT DISTINCT FROM EXCLUDED.repo_name "
+            "    THEN COALESCE(telemetry_sessions.repo_owner, EXCLUDED.repo_owner) "
+            "    ELSE telemetry_sessions.repo_owner "
             "  END, "
             "  repo_name = CASE "
             f"    WHEN {_repo_rank_sql('EXCLUDED.repo_source', 'EXCLUDED.repo_name')} "
@@ -914,15 +985,29 @@ class TelemetrySessionRepository(BaseRepository):
         )
         decoded = _decode_session_row(rows[0]) if rows else {}
         if decoded.get("id") and decoded.get("repo_name"):
-            await self.upsert_session_repo(
-                session_id=str(decoded["id"]),
-                repo_name=decoded.get("repo_name"),
-                repo_owner=decoded.get("repo_owner"),
-                role="primary",
-                source=decoded.get("repo_source"),
-                first_seen=decoded.get("started_at"),
-            )
+            # Not ``upsert_session_repo``: that one is first-seen-wins, so
+            # after a rank upgrade the fan-out would keep the replaced repo
+            # as ``primary`` and ``?repo_key=<old>`` would still match.
+            await self.sync_primary_session_repo(str(decoded["id"]))
         return decoded
+
+    async def sync_primary_session_repo(self, session_id: str) -> None:
+        """Make ``telemetry_session_repos``' ``primary`` row match the session.
+
+        The session's scalar ``repo_*`` columns are the source of truth; the
+        fan-out row is a copy the ``?repo_key=`` filter also reads. Drops a
+        ``primary`` row for any other repo name, then upserts the current one.
+        ``extra`` rows are left alone. Missing 011 is a no-op. For use inside
+        an open transaction see :func:`_sync_primary_session_repo_on_cursor`.
+        """
+        delete_sql, upsert_sql = sync_primary_session_repo_sql("%s")
+        try:
+            await self._execute(delete_sql, (session_id,))
+            await self._execute(upsert_sql, (session_id,))
+        except Exception as exc:
+            if _is_undefined_table(exc):
+                return
+            raise
 
     async def upsert_session_repo(
         self,
@@ -2090,9 +2175,19 @@ class TelemetryEventRepository(BaseRepository):
             if cwd_value is not None or git_name is not None:
                 repo_name, derived_branch = derive_repo_from_cwd(cwd_value)
                 incoming_source = "git_remote" if git_owner else "cwd_heuristic"
-                incoming_rank = repo_source_rank(incoming_source)
                 repo_name = git_name or repo_name
+                # No name, no claim: an attribution with nothing in it ranks
+                # 0, so it can neither win nor be stamped — otherwise a
+                # ``/home/dev/code`` batch would leave ``cwd_heuristic`` on
+                # the row and lock out the ``file_paths`` fallback below.
+                incoming_rank = repo_source_rank(incoming_source) if repo_name else 0
+                incoming_owner = git_owner if incoming_source == "git_remote" else None
                 effective_branch = branch_value or derived_branch
+                # Every SET expression reads the pre-update row, so the rank
+                # comparison is the same one for all three repo columns and
+                # they move together. ``o`` is the pre-update ``repo_name``,
+                # returned so the fan-out row is only re-synced on a change.
+                #
                 # Cast every bound text value. Catchup batches often have
                 # cwd but no git remote, so git_owner is None — asyncpg
                 # then raises IndeterminateDatatypeError on
@@ -2101,43 +2196,45 @@ class TelemetryEventRepository(BaseRepository):
                     "UPDATE telemetry_sessions SET "
                     "  cwd = COALESCE(cwd, %s::text), "
                     "  repo_owner = CASE "
-                    f"    WHEN %s::int > {_REPO_SOURCE_RANK_SQL} "
-                    "     AND %s::text IS NOT NULL THEN %s::text "
-                    "    ELSE COALESCE(repo_owner, %s::text) END, "
+                    f"    WHEN %s::int > {_REPO_SOURCE_RANK_SQL} THEN %s::text "
+                    "    WHEN repo_name IS NOT DISTINCT FROM %s::text "
+                    "    THEN COALESCE(repo_owner, %s::text) "
+                    "    ELSE repo_owner END, "
                     "  repo_name = CASE "
-                    f"    WHEN %s::int > {_REPO_SOURCE_RANK_SQL} "
-                    "     AND %s::text IS NOT NULL THEN %s::text "
-                    "    ELSE COALESCE(repo_name, %s::text) END, "
+                    f"    WHEN %s::int > {_REPO_SOURCE_RANK_SQL} THEN %s::text "
+                    "    ELSE repo_name END, "
                     "  branch = COALESCE(branch, %s::text), "
                     "  repo_source = CASE "
-                    f"    WHEN %s::int > {_REPO_SOURCE_RANK_SQL} "
-                    "     AND %s::text IS NOT NULL THEN %s::text "
-                    "    ELSE COALESCE(repo_source, %s::text) END "
-                    "WHERE id = %s",
+                    f"    WHEN %s::int > {_REPO_SOURCE_RANK_SQL} THEN %s::text "
+                    "    ELSE repo_source END "
+                    "FROM (SELECT repo_name AS old_repo_name "
+                    "      FROM telemetry_sessions WHERE id = %s) o "
+                    "WHERE telemetry_sessions.id = %s "
+                    "RETURNING telemetry_sessions.repo_name, o.old_repo_name",
                     (
                         cwd_value,
                         incoming_rank,
-                        git_owner,
-                        git_owner,
-                        git_owner,
+                        incoming_owner,
+                        repo_name,
+                        incoming_owner,
                         incoming_rank,
-                        repo_name,
-                        repo_name,
                         repo_name,
                         effective_branch,
                         incoming_rank,
-                        repo_name,
                         incoming_source,
-                        incoming_source,
+                        session_id,
                         session_id,
                     ),
                 )
+                enriched = await cur.fetchone()
+                if enriched and enriched["repo_name"] != enriched["old_repo_name"]:
+                    await _sync_primary_session_repo_on_cursor(cur, session_id)
                 if session_cwd is None:
                     session_cwd = cwd_value
-                if incoming_source == "git_remote" and git_name:
-                    session_repo = git_name
-                elif session_repo is None:
-                    session_repo = repo_name
+                if enriched:
+                    # The row is the truth after the rank arbitration — not
+                    # this batch's guess, which may have lost it.
+                    session_repo = enriched["repo_name"]
                 if session_branch is None:
                     session_branch = effective_branch
 
@@ -2171,7 +2268,10 @@ class TelemetryEventRepository(BaseRepository):
                     if fp_name:
                         await cur.execute(
                             "UPDATE telemetry_sessions SET "
-                            "  repo_owner = COALESCE(repo_owner, %s::text), "
+                            # The whole tuple, owner included: a stray owner
+                            # left on a nameless legacy row is not this
+                            # repo's owner.
+                            "  repo_owner = %s::text, "
                             "  repo_name = %s::text, "
                             "  repo_source = %s::text "
                             # Re-checked under the row lock rather than
@@ -2184,6 +2284,7 @@ class TelemetryEventRepository(BaseRepository):
                         )
                         if cur.rowcount:
                             session_repo = fp_name
+                            await _sync_primary_session_repo_on_cursor(cur, session_id)
 
                 derived_facts, derivation_failures = await self._derive_and_insert_fact_events(
                     cur,
