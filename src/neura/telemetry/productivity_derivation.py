@@ -187,13 +187,18 @@ async def load_user_lines(conn: Any, session_ids: Sequence[str]) -> dict[str, li
     dropped in SQL: :func:`~neura.telemetry.prompt_classifier.extract_user_text`
     would return ``is_tool_result`` for them anyway, and on Claude sessions
     they are most of the ``user_message`` volume.
+
+    The predicate is ``IS NOT TRUE``, not ``NOT``: Codex (``payload.message``
+    is a string) and Grok (top-level ``content``) have no
+    ``message.content``, the test is NULL for them, and ``NOT NULL`` would
+    drop every one of their prompts.
     """
     out: dict[str, list[UserLine]] = defaultdict(list)
     sql = (
         "SELECT session_id::text AS sid, extract(epoch FROM occurred_at)::float8 AS ts, payload "
         "FROM telemetry_events WHERE session_id = ANY($1::uuid[]) AND type = 'user_message' "
-        "AND NOT (jsonb_typeof(payload->'message'->'content') = 'array' "
-        "AND payload->'message'->'content'->0->>'type' = 'tool_result')"
+        "AND (jsonb_typeof(payload->'message'->'content') = 'array' "
+        "AND payload->'message'->'content'->0->>'type' = 'tool_result') IS NOT TRUE"
     )
     async with conn.transaction():
         async for r in conn.cursor(sql, list(session_ids), prefetch=500):

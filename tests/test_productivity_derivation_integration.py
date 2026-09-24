@@ -407,3 +407,38 @@ async def test_interrupted_full_backfill_resumes_from_its_cursor(conn, monkeypat
         == 0
     )
     assert (await _hour(conn, USER, T0))["human_prompts"] == 2
+
+
+async def test_codex_and_grok_prompts_survive_the_tool_result_filter(conn):
+    """The SQL tool-result filter must not drop payloads without ``message.content``.
+
+    Codex nests the prompt under ``payload.message`` (a string) and Grok puts
+    it in top-level ``content``; ``payload->'message'->'content'`` is NULL for
+    both, and ``NOT (NULL ...)`` is NULL, which WHERE treats as false.
+    """
+    s = _Seeder(conn)
+    codex = await s.session(tool="codex", originator="codex_cli_rs")
+    await s.event(
+        codex,
+        "user_message",
+        T0,
+        {"type": "event_msg", "payload": {"type": "user_message", "message": "Refactor parser"}},
+    )
+    grok = await s.session(tool="grok")
+    await s.event(
+        grok,
+        "user_message",
+        T0 + timedelta(minutes=1),
+        {"type": "user", "content": "<user_query>\nship the fix\n</user_query>"},
+    )
+    await run_backfill(conn)
+    rows = await conn.fetch(
+        "SELECT session_id::text AS sid, kind FROM telemetry_fact_prompts ORDER BY occurred_at"
+    )
+    assert [r["sid"] for r in rows] == [codex, grok]
+    classes = dict(
+        await conn.fetch(
+            "SELECT session_id::text, session_class FROM telemetry_fact_productivity_sessions"
+        )
+    )
+    assert classes == {codex: "interactive", grok: "interactive"}
