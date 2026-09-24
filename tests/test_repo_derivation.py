@@ -106,6 +106,238 @@ class TestT3AndDataCodeWorktrees:
         ) == ("neura", "db-unification")
 
 
+class TestSiblingWorktreeRoots:
+    """``<anything>/<repo>-worktrees/<branch>`` — 85% of one teammate's cwds."""
+
+    def test_named_worktree_root_yields_repo_and_branch(self) -> None:
+        assert derive_repo_from_cwd("/home/sam/neura-worktrees/acme-gmail") == (
+            "platform",
+            "acme-gmail",
+        )
+
+    def test_named_worktree_root_with_tail(self) -> None:
+        assert derive_repo_from_cwd("/home/sam/neura-worktrees/acme-gmail/src/neura") == (
+            "platform",
+            "acme-gmail",
+        )
+
+    def test_named_worktree_root_below_code(self) -> None:
+        # The rule is prefix-agnostic — it wins over the ``~/code/<repo>``
+        # rule, which would otherwise return ``neura-worktrees``.
+        assert derive_repo_from_cwd("/home/u/code/neura-worktrees/fix-x") == (
+            "neura",
+            "fix-x",
+        )
+
+    def test_agent_teams_worktrees_have_no_repo(self) -> None:
+        # ``teams/<team>/worktrees/<branch>`` — the parent segment is a team
+        # id, not a repo, so only the branch is recoverable.
+        assert derive_repo_from_cwd(
+            "/home/abhirup/.local/state/agent/teams/alpha/worktrees/feat-x"
+        ) == (None, "feat-x")
+
+    def test_in_repo_worktrees_still_keep_their_repo(self) -> None:
+        # Regression guard: the generic ``/worktrees/`` rule must not
+        # shadow the clone-root rules.
+        assert derive_repo_from_cwd(
+            "/home/abhirup/code/neura/.claude/worktrees/feat-y"
+        ) == ("neura", "feat-y")
+
+
+class TestToolPrivateWorktreeRoots:
+    """``.<tool>-worktrees`` / ``.codex-workspaces`` name the tool, not the repo."""
+
+    def test_dot_prefixed_worktree_root_returns_branch_only(self) -> None:
+        assert derive_repo_from_cwd("/home/dev/code/.responsive-worktrees/s3c-seal") == (
+            None,
+            "s3c-seal",
+        )
+
+    def test_codex_workspaces_returns_branch_only(self) -> None:
+        assert derive_repo_from_cwd("/home/dev/code/.codex-workspaces/pr424-cleanup") == (
+            None,
+            "pr424-cleanup",
+        )
+
+    def test_dot_prefixed_worktree_root_with_tail(self) -> None:
+        assert derive_repo_from_cwd(
+            "/home/dev/code/.responsive-worktrees/s3c-seal/frontend/app"
+        ) == (None, "s3c-seal")
+
+
+class TestHomedirDirectClone:
+    def test_repo_one_level_under_home(self) -> None:
+        assert derive_repo_from_cwd("/home/dev/neura-frontend") == (
+            "neura-frontend",
+            None,
+        )
+
+    def test_macos_repo_one_level_under_home(self) -> None:
+        assert derive_repo_from_cwd("/Users/dev/neura-frontend") == (
+            "neura-frontend",
+            None,
+        )
+
+    def test_dotdir_under_home_is_not_a_repo(self) -> None:
+        assert derive_repo_from_cwd("/home/abhirup/.config") == (None, None)
+
+
+class TestNonRepoRoots:
+    """Container directories must not mint a repo key."""
+
+    def test_bare_code_root(self) -> None:
+        assert derive_repo_from_cwd("/home/dev/code") == (None, None)
+
+    def test_bare_data_code_root(self) -> None:
+        assert derive_repo_from_cwd("/home/dev/data/code") == (None, None)
+
+    @pytest.mark.parametrize(
+        "value", ["/tmp", "/home/u/scratch", "/home/u/worksheets", "/opt/projects", "/var/src"]
+    )
+    def test_known_container_segments(self, value: str) -> None:
+        assert derive_repo_from_cwd(value) == (None, None)
+
+    def test_real_repo_under_container_still_resolves(self) -> None:
+        assert derive_repo_from_cwd("/opt/projects/my-thing") == ("my-thing", None)
+
+
+class TestFileScheme:
+    def test_file_url_is_stripped_before_classification(self) -> None:
+        assert derive_repo_from_cwd("file:///home/abhirup/code/neura") == (
+            "neura",
+            None,
+        )
+
+    def test_file_url_worktree(self) -> None:
+        assert derive_repo_from_cwd("file:///home/sam/neura-worktrees/acme-gmail") == (
+            "platform",
+            "acme-gmail",
+        )
+
+
+class TestRepoSourceRanks:
+    def test_git_remote_outranks_cwd_and_file_paths(self) -> None:
+        from neura.telemetry.repo_derivation import repo_source_rank
+
+        assert repo_source_rank("git_remote") > repo_source_rank("cwd_heuristic")
+        assert repo_source_rank("cwd_heuristic") > repo_source_rank("file_paths")
+        assert repo_source_rank("file_paths") > repo_source_rank(None)
+
+    def test_unknown_source_is_lowest(self) -> None:
+        from neura.telemetry.repo_derivation import repo_source_rank
+
+        assert repo_source_rank("nonsense") == 0
+
+    def test_rank_sql_covers_every_known_source(self) -> None:
+        from neura.telemetry.repo_derivation import REPO_SOURCE_RANKS, repo_source_rank_sql
+
+        sql = repo_source_rank_sql("repo_source")
+        for source in REPO_SOURCE_RANKS:
+            assert f"'{source}'" in sql
+        assert sql.startswith("(CASE repo_source ") and sql.endswith("ELSE 0 END)")
+
+
+class TestModalRepo:
+    def test_most_touched_repo_wins(self) -> None:
+        from neura.telemetry.repo_derivation import modal_repo
+
+        assert modal_repo(
+            [
+                (None, "neura-frontend"),
+                (None, "neura"),
+                (None, "neura-frontend"),
+            ]
+        ) == (None, "neura-frontend")
+
+    def test_ties_break_on_first_seen(self) -> None:
+        from neura.telemetry.repo_derivation import modal_repo
+
+        assert modal_repo([(None, "b"), (None, "a")]) == (None, "b")
+
+    def test_owner_is_taken_from_the_winning_repo_only(self) -> None:
+        from neura.telemetry.repo_derivation import modal_repo
+
+        # ``other-org`` belongs to the losing repo and must not be borrowed.
+        assert modal_repo(
+            [
+                ("abhirupghosh", "neura"),
+                ("other-org", "something-else"),
+                (None, "neura"),
+            ]
+        ) == ("abhirupghosh", "neura")
+
+    def test_blank_and_missing_names_are_ignored(self) -> None:
+        from neura.telemetry.repo_derivation import modal_repo
+
+        assert modal_repo([(None, None), ("o", "   "), (None, "")]) == (None, None)
+
+    def test_empty_input(self) -> None:
+        from neura.telemetry.repo_derivation import modal_repo
+
+        assert modal_repo([]) == (None, None)
+
+
+class TestRepoFromTouchedPaths:
+    """Ingest's last-resort attribution: read the repo off what was edited."""
+
+    @staticmethod
+    def _event(payload: dict) -> object:
+        from datetime import UTC, datetime
+
+        from neura.db.repositories.telemetry_repo import EventInput
+
+        return EventInput(
+            session_id="s",
+            type="assistant",
+            payload=payload,
+            occurred_at=datetime(2026, 1, 1, tzinfo=UTC),
+            idempotency_key="k",
+        )
+
+    @staticmethod
+    def _tool_use(name: str, path: str) -> dict:
+        return {
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "name": name, "input": {"file_path": path}}],
+            }
+        }
+
+    def test_modal_repo_of_touched_files(self) -> None:
+        from neura.db.repositories.telemetry_repo import TelemetryEventRepository
+
+        events = [
+            self._event(self._tool_use("Edit", "/home/dev/code/neura-frontend/src/page.tsx")),
+            self._event(self._tool_use("Read", "/home/dev/code/neura-frontend/src/api.ts")),
+            self._event(self._tool_use("Read", "/home/dev/code/neura/src/main.py")),
+        ]
+        assert TelemetryEventRepository._repo_from_touched_paths(
+            events,  # type: ignore[arg-type]
+            provider="claude",
+            cwd=None,
+        ) == (None, "neura-frontend")
+
+    def test_paths_outside_a_known_clone_yield_nothing(self) -> None:
+        from neura.db.repositories.telemetry_repo import TelemetryEventRepository
+
+        events = [self._event(self._tool_use("Read", "/etc/hosts"))]
+        assert TelemetryEventRepository._repo_from_touched_paths(
+            events,  # type: ignore[arg-type]
+            provider="claude",
+            cwd=None,
+        ) == (None, None)
+
+    def test_malformed_payload_does_not_raise(self) -> None:
+        from neura.db.repositories.telemetry_repo import TelemetryEventRepository
+
+        events = [self._event({"message": None}), self._event({})]
+        assert TelemetryEventRepository._repo_from_touched_paths(
+            events,  # type: ignore[arg-type]
+            provider="claude",
+            cwd=None,
+        ) == (None, None)
+
+
 class TestRepoLocatorFromPath:
     def test_code_clone_and_t3_worktree_share_locator(self) -> None:
         from neura.telemetry.repo_derivation import repo_locator_from_path
@@ -250,3 +482,74 @@ class TestExtractCwdAndBranch:
     def test_non_string_cwd_ignored(self) -> None:
         # Defensive: an event with a non-string cwd shouldn't crash the batch.
         assert _extract_cwd_and_branch({"cwd": 123}) == (None, None)
+
+
+class TestModalRepoIdentity:
+    """The mode is over repo identity, not name (adversarial review 2026-09-24)."""
+
+    def test_same_name_different_owners_do_not_pool(self) -> None:
+        from neura.telemetry.repo_derivation import modal_repo
+
+        candidates = [("alice", "api")] * 3 + [("bob", "api")] * 3 + [("company", "web")] * 5
+        assert modal_repo(candidates) == ("company", "web")
+
+    def test_ownerless_folds_into_single_known_owner(self) -> None:
+        from neura.telemetry.repo_derivation import modal_repo
+
+        candidates = [(None, "api")] * 4 + [("alice", "api")] + [("company", "web")] * 3
+        assert modal_repo(candidates) == ("alice", "api")
+
+    def test_ownerless_stays_separate_when_owner_is_ambiguous(self) -> None:
+        from neura.telemetry.repo_derivation import modal_repo
+
+        candidates = [(None, "api")] * 2 + [("alice", "api")] + [("bob", "api")]
+        assert modal_repo(candidates) == (None, "api")
+
+    def test_dot_prefixed_tool_dirs_are_never_a_repo(self) -> None:
+        from neura.telemetry.repo_derivation import modal_repo
+
+        candidates = [(None, ".responsive-worktrees")] * 9 + [(None, "neura-frontend")]
+        assert modal_repo(candidates) == (None, "neura-frontend")
+        assert modal_repo([(None, ".codex-workspaces")]) == (None, None)
+
+
+class TestRepoLocatorMatchesCwdRules:
+    """A file and the cwd it was edited from must agree about the repo."""
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/home/dev/code/.responsive-worktrees/s3c-seal/frontend/app/page.tsx",
+            "/home/dev/code/.codex-workspaces/pr424-cleanup/src/main.py",
+        ],
+    )
+    def test_tool_private_roots_yield_no_repo(self, path: str) -> None:
+        from neura.telemetry.file_access import repo_from_payloads
+        from neura.telemetry.repo_derivation import repo_locator_from_path
+
+        assert repo_locator_from_path(path) is None
+        payload = {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {"type": "tool_use", "name": "Read", "input": {"file_path": path}},
+                ]
+            },
+        }
+        owner, name = repo_from_payloads([payload], provider="claude", cwd="/home/dev/code")
+        assert name is None or not name.startswith(".")
+
+    def test_sibling_worktree_file_yields_repo(self) -> None:
+        from neura.telemetry.repo_derivation import repo_locator_from_path
+
+        assert repo_locator_from_path(
+            "/home/sam/neura-worktrees/acme-gmail/src/neura/main.py"
+        ) == ("platform", "src/neura/main.py")
+
+    def test_clone_root_file_unchanged(self) -> None:
+        from neura.telemetry.repo_derivation import repo_locator_from_path
+
+        assert repo_locator_from_path("/home/dev/code/neura-frontend/app/page.tsx") == (
+            "neura-frontend",
+            "app/page.tsx",
+        )

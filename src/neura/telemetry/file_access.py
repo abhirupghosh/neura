@@ -20,7 +20,11 @@ from typing import Any, Literal
 
 from neura.telemetry.chat_network import extract_cwd_git, inner_payload
 from neura.telemetry.memory_files import is_harness_memory_path
-from neura.telemetry.repo_derivation import relativize_repo_path, repo_locator_from_path
+from neura.telemetry.repo_derivation import (
+    modal_repo,
+    relativize_repo_path,
+    repo_locator_from_path,
+)
 
 AccessKind = Literal["read", "edit", "write", "search", "patch"]
 KnowledgeAction = Literal[
@@ -266,6 +270,44 @@ def extract_knowledge_touches(
         _from_codex(payload, add)
         _from_grok(payload, add)
     return found
+
+
+def repo_from_payloads(
+    payloads: Iterable[dict[str, Any]],
+    *,
+    provider: str,
+    cwd: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Last-resort ``(repo_owner, repo_name)`` read off touched file paths.
+
+    The session's ``cwd`` told us nothing and its git remote told us
+    nothing, but the files it read and edited usually sit under a
+    recognisable clone prefix. Returns the modal repo across every file
+    touch in *payloads*.
+
+    ``repo_name`` is deliberately **not** passed down to the extractor:
+    with no session repo to fall back on, only paths carrying a real
+    clone prefix contribute a repo, so a stray ``/etc/hosts`` cannot
+    invent one. Malformed payloads are skipped, never raised — this runs
+    inside the ingest transaction.
+
+    Shared by ingest
+    (:meth:`neura.db.repositories.telemetry_repo.TelemetryEventRepository._repo_from_touched_paths`)
+    and ``scripts/backfill_telemetry_repo_attribution.py`` so the two can
+    never disagree about what a session's repo is.
+    """
+    candidates: list[tuple[str | None, str | None]] = []
+    for payload in payloads:
+        if not isinstance(payload, dict):
+            continue
+        try:
+            touches = extract_knowledge_touches(payload, provider=provider, repo_name=None, cwd=cwd)
+        except Exception:
+            continue
+        candidates.extend(
+            (touch.repo_owner, touch.repo_name) for touch in touches if touch.kind == "file"
+        )
+    return modal_repo(candidates)
 
 
 def file_namespace(repo_owner: str | None, repo_name: str | None) -> str:

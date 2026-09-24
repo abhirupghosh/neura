@@ -1561,6 +1561,116 @@ class TestEventBatchInsert:
         assert result.accepted == 1
         assert result.deduped == 0
 
+    async def test_nameless_cwd_does_not_lock_out_file_paths_fallback(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """A cwd that derives no repo must not stamp ``repo_source``.
+
+        ``/home/dev/code`` is a clone root, not a repo. Stamping
+        ``cwd_heuristic`` on the still-nameless row ranked it 2 and the
+        rank-1 ``file_paths`` fallback could never fire — in the same batch
+        or any later one (adversarial review 2026-09-24, blocker).
+        """
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s-fp")
+        sid = str(session["id"])
+        touch = {
+            "cwd": "/home/dev/code",
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "name": "Read",
+                        "input": {"file_path": "/home/dev/code/neura-frontend/app/page.tsx"},
+                    }
+                ]
+            },
+        }
+        # Batch 1: cwd only. Batch 2: the file touch.
+        await events_repo.insert_batch([_ev(sid, "k-fp-0", payload={"cwd": "/home/dev/code"})])
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT repo_name, repo_source FROM telemetry_sessions WHERE id = $1::uuid", sid
+            )
+        assert row["repo_name"] is None
+        assert row["repo_source"] is None
+
+        await events_repo.insert_batch([_ev(sid, "k-fp-1", type="tool_call", payload=touch)])
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT repo_owner, repo_name, repo_source FROM telemetry_sessions "
+                "WHERE id = $1::uuid",
+                sid,
+            )
+            primary = await conn.fetch(
+                "SELECT repo_name FROM telemetry_session_repos "
+                "WHERE session_id = $1::uuid AND role = 'primary'",
+                sid,
+            )
+        assert row["repo_name"] == "neura-frontend"
+        assert row["repo_source"] == "file_paths"
+        assert [r["repo_name"] for r in primary] == ["neura-frontend"]
+
+    async def test_rank_upgrade_replaces_owner_and_primary_fanout(
+        self,
+        pool: asyncpg.Pool,
+        repos: tuple[
+            TelemetryDeviceRepository,
+            TelemetrySessionRepository,
+            TelemetryEventRepository,
+        ],
+    ) -> None:
+        """A higher-ranked name brings its own (possibly NULL) owner.
+
+        Keeping the previous owner produced repositories that never existed
+        (``alice/project-b``); keeping the previous ``primary`` fan-out row
+        left ``?repo_key=<old>`` matching the session.
+        """
+        _devices, sessions, events_repo = repos
+        user_id = await _seed_user(pool)
+        session = await sessions.upsert(user_id=user_id, tool="claude", external_session_id="s-up")
+        sid = str(session["id"])
+        async with pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE telemetry_sessions SET repo_owner = 'alice', repo_name = 'project-a', "
+                "repo_source = 'file_paths' WHERE id = $1::uuid",
+                sid,
+            )
+            await conn.execute(
+                "INSERT INTO telemetry_session_repos "
+                "(session_id, repo_owner, repo_name, role, source, first_seen) "
+                "VALUES ($1::uuid, 'alice', 'project-a', 'primary', 'file_paths', now())",
+                sid,
+            )
+        await events_repo.insert_batch(
+            [_ev(sid, "k-up-0", payload={"cwd": "/home/abhirup/code/project-b"})]
+        )
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT repo_owner, repo_name, repo_source FROM telemetry_sessions "
+                "WHERE id = $1::uuid",
+                sid,
+            )
+            primary = await conn.fetch(
+                "SELECT repo_name FROM telemetry_session_repos "
+                "WHERE session_id = $1::uuid AND role = 'primary'",
+                sid,
+            )
+        assert (row["repo_owner"], row["repo_name"], row["repo_source"]) == (
+            None,
+            "project-b",
+            "cwd_heuristic",
+        )
+        assert [r["repo_name"] for r in primary] == ["project-b"]
+
     async def test_list_for_session_filters_by_tool_class(
         self,
         pool: asyncpg.Pool,
