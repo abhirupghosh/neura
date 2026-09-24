@@ -44,6 +44,8 @@ transaction is an outage, not an upgrade.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from alembic import op
 
 revision = "016"
@@ -67,44 +69,77 @@ def _in_list(column: str, values: tuple[str, ...]) -> str:
     return f"{column} IN ({rendered})"
 
 
+# Lock budget. This runs at container boot under ``timeout 90`` in the
+# Dockerfile, against tables live ingest writes to continuously. Swapping a
+# CHECK constraint needs ACCESS EXCLUSIVE; if an in-flight ingest
+# transaction holds the row lock, the ALTER would queue — and every ingest
+# query would queue behind the ALTER — until the 90s budget kills the boot.
+# A short ``lock_timeout`` fails fast and retryably instead (the next boot
+# tries again), which is the same mitigation migration 014 uses.
+_DDL_LOCK_TIMEOUT = "5s"
+_DDL_STATEMENT_TIMEOUT = "60s"
+
+
 def _replace(table: str, name: str, column: str, values: tuple[str, ...]) -> None:
+    # ``NOT VALID`` skips the scan while the ACCESS EXCLUSIVE lock is held;
+    # ``VALIDATE`` then only needs SHARE UPDATE EXCLUSIVE, which does not
+    # block ingest writes. Every existing row already satisfied the narrower
+    # predicate, so validation cannot fail on upgrade.
     op.drop_constraint(name, table, type_="check")
-    op.create_check_constraint(
-        name,
-        table,
-        f"{column} IS NULL OR {_in_list(column, values)}",
+    op.execute(
+        f"ALTER TABLE {table} ADD CONSTRAINT {name} "
+        f"CHECK ({column} IS NULL OR {_in_list(column, values)}) NOT VALID"
     )
+    op.execute(f"ALTER TABLE {table} VALIDATE CONSTRAINT {name}")
+
+
+def _bounded(apply: Callable[[], None]) -> None:
+    op.execute(f"SET lock_timeout = '{_DDL_LOCK_TIMEOUT}'")
+    op.execute(f"SET statement_timeout = '{_DDL_STATEMENT_TIMEOUT}'")
+    try:
+        apply()
+    finally:
+        op.execute("SET lock_timeout = DEFAULT")
+        op.execute("SET statement_timeout = DEFAULT")
 
 
 def upgrade() -> None:
     if not _is_postgres():
         return
-    _replace(
-        "telemetry_sessions",
-        "ck_telemetry_sessions_repo_source",
-        "repo_source",
-        _SESSION_REPO_SOURCES,
-    )
-    _replace(
-        "telemetry_session_repos",
-        "ck_session_repos_source",
-        "source",
-        _SESSION_REPOS_SOURCES,
-    )
+
+    def _apply() -> None:
+        _replace(
+            "telemetry_sessions",
+            "ck_telemetry_sessions_repo_source",
+            "repo_source",
+            _SESSION_REPO_SOURCES,
+        )
+        _replace(
+            "telemetry_session_repos",
+            "ck_session_repos_source",
+            "source",
+            _SESSION_REPOS_SOURCES,
+        )
+
+    _bounded(_apply)
 
 
 def downgrade() -> None:
     if not _is_postgres():
         return
-    _replace(
-        "telemetry_sessions",
-        "ck_telemetry_sessions_repo_source",
-        "repo_source",
-        ("git_remote", "cwd_heuristic", "mcp"),
-    )
-    _replace(
-        "telemetry_session_repos",
-        "ck_session_repos_source",
-        "source",
-        ("git_remote", "cwd_heuristic", "mcp", "path_prefix"),
-    )
+
+    def _apply() -> None:
+        _replace(
+            "telemetry_sessions",
+            "ck_telemetry_sessions_repo_source",
+            "repo_source",
+            ("git_remote", "cwd_heuristic", "mcp"),
+        )
+        _replace(
+            "telemetry_session_repos",
+            "ck_session_repos_source",
+            "source",
+            ("git_remote", "cwd_heuristic", "mcp", "path_prefix"),
+        )
+
+    _bounded(_apply)
