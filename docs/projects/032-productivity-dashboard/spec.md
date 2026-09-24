@@ -111,3 +111,40 @@ weekday/hour-of-day breakdowns.
   `GET /api/productivity/sessions?session_class&repo&tool`.
 - Admin only: `GET/PUT /api/productivity/github-identities` (`{user_id, github_login}`) and
   `POST /api/productivity/refresh` (enqueue a recompute).
+
+### Contract v1 clarifications (as implemented; frontend built against these)
+Where the list above was silent, backend and frontend agreed on:
+- **Windows.** `to` omitted → now; presets send an hour-floored `from` only, custom ranges send `to` as
+  the next local midnight (exclusive). Max window 400 days; `grain=hour` max 45 days (400 otherwise).
+- **Timeseries.** `t` is the bucket start as ISO-8601 with the offset of `tz` (UTC by default). Count
+  and minute metrics are zero-filled; ratio metrics (`aggregation: "ratio"`) are `null` when their
+  denominator is 0. Buckets come from UTC-hour rows, so with a half-hour offset (Asia/Kolkata) a day
+  bucket is the UTC hours starting on that local day. `group=all`: sums, except
+  `peak_concurrent_steered`, which is the max over users.
+- **Breakdown.** `weekday_hour` key is `"<dow>:<HH>"`, dow 0-6 with 0 = Sunday (Postgres `extract(dow)`);
+  `hour_of_day` key is `"HH"`. Row metrics: prompt dims carry `prompts, chars, sessions, agent_hours,
+  agent_run_hours, median_chars, median_agent_run_min, median_human_wait_min`; `repo`/`tool` add
+  session-based `agent_hours` and `all_sessions`; `repo` adds `prs_merged` (by repo short name) when
+  GitHub data is available; `session_class` carries `sessions, prompts, chars, agent_hours`;
+  `question_tool` carries `asked, answered, rejected, median_latency_min, picked_first_option,
+  custom_answer, in_non_interactive_sessions`.
+- **Summary.** `*_pct` values are 0-100. GitHub keys are `null` for a person with no GitHub login
+  mapped (and when the main DB is unreachable). PR metrics cover PRs *created* in the window.
+- **Drill-down items** (extra fields may appear): prompts `id, user_id, session_id, ts, tool, repo,
+  chars, words, agent_run_sec, human_wait_sec, preview` (+ `prompt_index, kind, length_bucket`);
+  questions `id, user_id, session_id, ts, tool` (the question tool name), `repo, question_preview,
+  answered, answer_latency_sec, answer_preview, picked_first_option` (null when unanswered) (+
+  `agent_tool, session_class, is_plan_approval, ...`); prs `repo` (owner/name), `number, title, url,
+  state (open|merged|closed), user_id, author_login, created_at, merged_at, lines_changed, comments,
+  reviews, agent_marked` (+ `review_threads, hours_to_merge, additions, deletions`); sessions
+  `session_id, user_id, tool, repo, session_class, started_at, ended_at, human_prompts,
+  agent_minutes`. `session_id` is `telemetry_sessions.id` (the `/transcripts/<id>` id). Questions'
+  `tool` filter matches the question tool name or the agent tool; `answered=true|false`. Session
+  classes add `interactive_no_prompt` (interactive-looking, no human prompt; counted as background).
+- **Admin.** `GET /github-identities` → `{identities: [{user_id, email, github_login, source:
+  "override"|"linked"|null}]}`; `PUT` body `{user_id, github_login}` (`null` clears the override) →
+  one identity. Mapping precedence: admin override, then `user_identity_links` (`provider='github'`).
+  `POST /refresh?full=false&lookback_hours=24` → 202 `{status: "queued"|"already_queued", job_id,
+  full}`.
+- **Not done:** `/metrics` lists only the time-series catalogue, not the summary keys (the UI keeps
+  its own copy of those).

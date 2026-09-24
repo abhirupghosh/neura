@@ -733,6 +733,51 @@ left behind.
   but the cron is still gated off, or you set the flag on a service
   that does not run the arq worker.
 
+### 7.1.1 Productivity dashboard facts (project 032, migration 018)
+
+`/api/productivity` (spec: `docs/projects/032-productivity-dashboard/spec.md`)
+reads only derived tables; nothing parses raw payloads per request.
+
+| Table (telemetry DB) | Grain | Written by |
+|---|---|---|
+| `telemetry_fact_productivity_sessions` | session: class, repo label, active epoch minutes (`BIGINT[]`), prompt totals | replace per session |
+| `telemetry_fact_prompts` | human prompt: chars, words, `agent_run_sec`, `human_wait_sec`, preview | replace per session |
+| `telemetry_fact_agent_questions` | agent question + paired answer (by `tool_call_id`) | replace per session |
+| `telemetry_productivity_hourly` | `(user_id, UTC hour)` × telemetry metric set | replace per user × hour range |
+| `telemetry_productivity_github_identities` | admin override of user → GitHub login | `PUT /api/productivity/github-identities` |
+| `telemetry_productivity_state` | `computed_through` (freshness) | each run |
+
+Plain tables, not hypertables (same reasoning as 006: replace-by-session
+deletes would fan out across chunks). GitHub metrics are **not** stored:
+they are computed at query time from the main-DB `github_prs` /
+`github_pr_comments` / `github_issues` sync tables (deduped on
+`repo_full_name, pr_number`), joined through `user_identity_links`
+(`provider='github'`) with the admin override winning.
+
+The math (`src/neura/telemetry/productivity.py`) is a port of the offline
+`team-productivity-report` script and uses the classifier in
+`src/neura/telemetry/prompt_classifier.py`. The derivation
+(`src/neura/telemetry/productivity_derivation.py`) takes a Postgres advisory
+lock, so overlapping runs return `{"status": "locked"}`.
+
+- **Cron:** `process_productivity_rollup`, hourly at :17, same
+  `TELEMETRY_ROLLUPS_ENABLED` gate as the Phase-5 rollups. Re-derives
+  sessions whose `last_event_at` or `created_at` is in the last 3 hours, then
+  rebuilds each affected user's hourly rows from that set's earliest activity
+  (capped at 30 days back).
+- **Backfill (first deploy, or after a logic change):**
+  `infisical run -- uv run python scripts/backfill_productivity.py`
+  (`--since YYYY-MM-DD`, repeatable `--user-id`, `--batch-size`). Or, without a
+  shell: `POST /api/productivity/refresh?full=true` as an admin, which
+  enqueues the same job on the worker (it bypasses the env gate).
+- **Late uploads:** a session uploaded days late is picked up via its
+  `created_at`. Events appended to an old session without moving its
+  `last_event_at` are not; run the backfill with `--since` to catch up.
+- **Time zones:** hourly rows are UTC. Day and week buckets follow `tz`; in a
+  zone with a half-hour offset (Asia/Kolkata) a day bucket is the UTC hours
+  that start on that local day, so day edges can be up to 30 minutes off.
+  Prompt breakdowns (`weekday_hour`, `hour_of_day`) use exact timestamps.
+
 ### 7.2 Ingest bounds and the wedge-safe rejection contract
 
 `POST /api/telemetry/events` is the one route an unattended daemon

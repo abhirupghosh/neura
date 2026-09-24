@@ -913,7 +913,8 @@ _PROMPT_KEYS = {
     "tool": "tool",
     "length_bucket": "length_bucket",
     "weekday_hour": (
-        "to_char(occurred_at AT TIME ZONE _tz, 'ID') || '-' "
+        # "<dow>:<HH>", dow 0-6 with 0 = Sunday (Postgres extract(dow)).
+        "extract(dow FROM occurred_at AT TIME ZONE _tz)::int::text || ':' "
         "|| to_char(occurred_at AT TIME ZONE _tz, 'HH24')"
     ),
     "hour_of_day": "to_char(occurred_at AT TIME ZONE _tz, 'HH24')",
@@ -951,6 +952,9 @@ async def get_breakdown(
                 "median_agent_run_min",
                 "median_human_wait_min",
             )
+            # Time-of-day / length rows have no session attribution: their
+            # agent_hours is the agent run time after those prompts.
+            rows[(r["user_id"], r["key"])]["agent_hours"] = finite(r.get("agent_run_hours"))
     if dim in ("repo", "tool", "session_class"):
         col = {"repo": "repo_label", "tool": "tool", "session_class": "session_class"}[dim]
         for r in await repo.session_breakdown(scope, start, end, col):
@@ -976,6 +980,8 @@ async def get_breakdown(
         # PRs merged in the window, keyed by the repo's short name so they
         # line up with the telemetry repo label (as the report does).
         merged = await _merged_by_repo(request, scope, start, end)
+        for metrics in rows.values():
+            metrics.setdefault("prs_merged", 0.0)
         for (uid, repo_name), n in merged.items():
             rows.setdefault((uid, repo_name), {})["prs_merged"] = float(n)
 
