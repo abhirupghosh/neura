@@ -135,3 +135,40 @@ class TelemetryEvent:
     payload: dict[str, Any]
     occurred_at: datetime
     ingested_at: datetime
+
+
+GitContextKind = Literal["cwd", "touched_path"]
+
+
+@dataclass
+class TelemetryGitContext:
+    """One row in ``telemetry_git_contexts`` (telemetry migration 017).
+
+    A git toplevel the ``code-telemetry`` daemon resolved on one host,
+    keyed ``UNIQUE(user_id, hostname, md5(root_path))``. ``remote_url`` is
+    stored with userinfo stripped; ``repo_owner`` / ``repo_name`` are the
+    host-checked GitHub parse of it and stay ``None`` for a non-GitHub
+    remote. ``observed_path`` is informational only — nothing keys on it.
+    ``kind`` mirrors ``ck_telemetry_git_contexts_kind``.
+    ``reattribution_pending`` is True until a sweep has settled every
+    session under the root.
+    """
+
+    id: str
+    user_id: str
+    hostname: str
+    root_path: str
+    kind: GitContextKind
+    observed_path: str | None = None
+    remote_url: str | None = None
+    repo_owner: str | None = None
+    repo_name: str | None = None
+    branch: str | None = None
+    commit: str | None = None
+    is_worktree: bool = False
+    main_repo_path: str | None = None
+    captured_at: datetime | None = None
+    resolver_version: int | None = None
+    reattribution_pending: bool = False
+    created_at: datetime | None = None
+    updated_at: datetime | None = None

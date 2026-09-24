@@ -118,6 +118,8 @@ class AppContext:
     telemetry_event_repo: Any | None = None
     telemetry_agg_repo: Any | None = None
     telemetry_parallelism_repo: Any | None = None
+    # Daemon-resolved git toplevels (git-context contract v1, migration 017)
+    telemetry_git_context_repo: Any | None = None
 
     # User identity links (project 014, Phase 4a — NEURA-615)
     user_identity_link_repo: Any | None = None
@@ -246,6 +248,7 @@ def create_app_context(settings: Settings) -> AppContext:
     telemetry_session_repo = None
     telemetry_agg_repo = None
     telemetry_parallelism_repo = None
+    telemetry_git_context_repo = None
     todo_repo = None
     slack_control_event_repo = None
     user_codex_auth_repo = None
@@ -367,6 +370,9 @@ def create_app_context(settings: Settings) -> AppContext:
                 from neura.db.repositories.telemetry_agg_repo import (
                     TelemetryAggregateRepository,
                 )
+                from neura.db.repositories.telemetry_git_context_repo import (
+                    TelemetryGitContextRepository,
+                )
                 from neura.db.repositories.telemetry_parallelism_repo import (
                     TelemetryParallelismRepository,
                 )
@@ -376,6 +382,7 @@ def create_app_context(settings: Settings) -> AppContext:
                 telemetry_event_repo = TelemetryEventRepository(telemetry_db_pool)
                 telemetry_agg_repo = TelemetryAggregateRepository(telemetry_db_pool)
                 telemetry_parallelism_repo = TelemetryParallelismRepository(telemetry_db_pool)
+                telemetry_git_context_repo = TelemetryGitContextRepository(telemetry_db_pool)
                 logger.info("bootstrap.telemetry_repos_wired")
             else:
                 logger.info(
@@ -521,6 +528,7 @@ def create_app_context(settings: Settings) -> AppContext:
         telemetry_session_repo=telemetry_session_repo,
         telemetry_agg_repo=telemetry_agg_repo,
         telemetry_parallelism_repo=telemetry_parallelism_repo,
+        telemetry_git_context_repo=telemetry_git_context_repo,
         todo_repo=todo_repo,
         slack_control_event_repo=slack_control_event_repo,
         user_codex_auth_repo=user_codex_auth_repo,

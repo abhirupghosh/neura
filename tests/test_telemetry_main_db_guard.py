@@ -53,6 +53,7 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/db/repositories/telemetry_repo.py",
         "src/neura/db/repositories/telemetry_agg_repo.py",
         "src/neura/db/repositories/telemetry_parallelism_repo.py",
+        "src/neura/db/repositories/telemetry_git_context_repo.py",
         # --- Row-mirror dataclasses: docstrings describing the row shape.
         "src/neura/db/models/telemetry.py",
         # --- Telemetry Alembic tree (alembic_telemetry.ini): owns the tables
@@ -70,6 +71,7 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/db/migrations_telemetry/versions/014_scope_event_idempotency.py",
         "src/neura/db/migrations_telemetry/versions/015_split_hook_blocks.py",
         "src/neura/db/migrations_telemetry/versions/016_repo_source_file_paths.py",
+        "src/neura/db/migrations_telemetry/versions/017_git_contexts.py",
         # --- Main-tree migrations that created/widened the duplicate copies.
         #     Historical; retirement plan in docs/telemetry-analytics.md §8.
         "src/neura/db/migrations/versions/053_telemetry_ingestion.py",
@@ -121,6 +123,7 @@ TELEMETRY_REPOSITORIES: tuple[str, ...] = (
     "TelemetryEventRepository",
     "TelemetryAggregateRepository",
     "TelemetryParallelismRepository",
+    "TelemetryGitContextRepository",
 )
 TELEMETRY_POOL_IDENTIFIER = "telemetry_db_pool"
 MAIN_POOL_IDENTIFIER = "db_pool"

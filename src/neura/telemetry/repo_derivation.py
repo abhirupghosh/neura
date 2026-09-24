@@ -117,6 +117,10 @@ REPO_SOURCE_GIT_REMOTE = "git_remote"
 REPO_SOURCE_CWD = "cwd_heuristic"
 REPO_SOURCE_MCP = "mcp"
 REPO_SOURCE_FILE_PATHS = "file_paths"
+# The daemon resolved the git toplevel on the laptop and uploaded it via
+# ``POST /api/telemetry/git-context`` (migration 017). As authoritative as a
+# payload remote: both are git's own answer, not a path heuristic.
+REPO_SOURCE_GIT_CONTEXT = "git_context"
 
 # How much a given provenance is trusted when two batches disagree about
 # ``telemetry_sessions.repo_owner/repo_name``. A strictly higher rank
@@ -125,6 +129,7 @@ REPO_SOURCE_FILE_PATHS = "file_paths"
 # not from where it was launched — it is the last resort, not a correction.
 REPO_SOURCE_RANKS: dict[str, int] = {
     REPO_SOURCE_GIT_REMOTE: 3,
+    REPO_SOURCE_GIT_CONTEXT: 3,
     REPO_SOURCE_MCP: 2,
     REPO_SOURCE_CWD: 2,
     REPO_SOURCE_FILE_PATHS: 1,
@@ -154,6 +159,9 @@ def modal_repo(
 ) -> tuple[str | None, str | None]:
     """Return the most-touched ``(repo_owner, repo_name)`` from *candidates*.
 
+    Every candidate counts once; :func:`weighted_modal_repo` is the same
+    decision over pre-aggregated ``(owner, name, count)`` triples.
+
     The last-resort attribution path: when a session's ``cwd`` yields no
     repo, the files it actually read and edited usually do. Ties break on
     first-seen order so the result is deterministic for a given batch.
@@ -174,10 +182,23 @@ def modal_repo(
 
     Pure: no IO. Safe to call from inside a transaction.
     """
+    return weighted_modal_repo((owner, name, 1) for owner, name in candidates)
+
+
+def weighted_modal_repo(
+    candidates: Iterable[tuple[str | None, str | None, int]],
+) -> tuple[str | None, str | None]:
+    """:func:`modal_repo` over ``(owner, name, weight)`` triples.
+
+    A grouped query (``COUNT(*) … GROUP BY path``) feeds this directly, so
+    a session with millions of touches never becomes millions of Python
+    tuples. Non-positive weights count as 1, like a single observation.
+    Same ignore rules, owner folding and first-seen tie-break.
+    """
     counts: Counter[tuple[str | None, str]] = Counter()
     order: dict[tuple[str | None, str], int] = {}
     owners_by_name: dict[str, set[str]] = {}
-    for owner, name in candidates:
+    for owner, name, weight in candidates:
         repo = (name or "").strip()
         who = (owner or "").strip() or None
         if not repo or repo.startswith("."):
@@ -187,7 +208,7 @@ def modal_repo(
             # is an established identity and is kept.
             continue
         key = (who, repo)
-        counts[key] += 1
+        counts[key] += max(int(weight), 1)
         order.setdefault(key, len(order))
         if who:
             owners_by_name.setdefault(repo, set()).add(who)
