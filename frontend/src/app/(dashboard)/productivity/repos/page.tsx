@@ -2,7 +2,6 @@
 
 import { Suspense, useMemo, useState } from "react";
 
-import { seriesColor } from "@/components/charts/chart-shared";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -14,7 +13,7 @@ import {
 } from "@/components/ui/table";
 import { useProductivityBreakdown } from "@/lib/api/productivity";
 
-import { sumBreakdown } from "../_components/chart-data";
+import { categoricalColor, sumBreakdown } from "../_components/chart-data";
 import { formatNumber } from "../_components/format";
 import { Panel } from "../_components/panel";
 import { Segmented } from "../_components/picker";
@@ -100,7 +99,7 @@ function Repos({ ctx }: { ctx: ProductivityContext }) {
                 <span className="h-3 rounded-sm bg-muted">
                   <span
                     className="block h-full rounded-sm"
-                    style={{ width: `${(v / topMax) * 100}%`, backgroundColor: seriesColor(0) }}
+                    style={{ width: `${(v / topMax) * 100}%`, backgroundColor: categoricalColor(0) }}
                   />
                 </span>
                 <span className="text-right" style={{ fontVariantNumeric: "tabular-nums" }}>

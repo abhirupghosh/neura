@@ -22,6 +22,19 @@ export function wallClockKey(t: string): string {
   return m ? `${m[1].length === 16 ? `${m[1]}:00` : m[1]}Z` : t;
 }
 
+/**
+ * Categorical series colours (`--chart-person-*` in globals.css): clay,
+ * teal, sage, slate-blue, kraft, plum. The app's `--chart-1..5` are a grey
+ * ramp, which cannot tell three people apart.
+ */
+export const CATEGORICAL_SLOTS = 6;
+export function categoricalColor(index: number): string {
+  return `var(--chart-person-${(index % CATEGORICAL_SLOTS) + 1})`;
+}
+
+/** The org-total series stays neutral so it never reads as a person. */
+export const ORG_TOTAL_COLOR = "var(--muted-foreground)";
+
 /** A missing (null / non-finite) API value; plotted as a gap. */
 const MISSING = Number.NaN;
 
@@ -109,7 +122,10 @@ export function metricsAsSeries(
     }
     return { key, label, values: xLabels.map((t) => totals.get(t) ?? 0) };
   });
-  return { xLabels, series };
+  return {
+    xLabels,
+    series: series.map((x, i) => ({ ...x, color: categoricalColor(i) })),
+  };
 }
 
 export interface BreakdownTotal {

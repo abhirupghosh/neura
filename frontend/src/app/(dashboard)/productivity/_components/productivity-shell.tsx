@@ -2,10 +2,10 @@
 
 import { useMemo, type ReactNode } from "react";
 
-import { seriesColor } from "@/components/charts/chart-shared";
 
 import { useProductivityBreakdown, useProductivityPeople } from "@/lib/api/productivity";
 
+import { categoricalColor, ORG_TOTAL_COLOR } from "./chart-data";
 import { FilterBar, type FilterBarShow } from "./filter-bar";
 import { ProductivityTabs } from "./productivity-tabs";
 import {
@@ -19,7 +19,7 @@ export interface ProductivityContext extends ProductivityFiltersApi {
   /**
    * One colour per person on every tab: palette slot = the person's index
    * in the (email-sorted) people list, so filtering to a subset never
-   * repaints anyone. `ALL` (org total) takes the first slot.
+   * repaints anyone. `ALL` (org total) is neutral.
    */
   colorFor: (userId: string) => string;
 }
@@ -57,7 +57,8 @@ export function ProductivityShell({ show = NO_SHOW, children }: Props) {
 
   const colorFor = useMemo(() => {
     const order = new Map((peopleData?.people ?? []).map((p, i) => [p.user_id, i]));
-    return (userId: string) => seriesColor(order.get(userId) ?? 0);
+    return (userId: string) =>
+      userId === "ALL" ? ORG_TOTAL_COLOR : categoricalColor(order.get(userId) ?? 0);
   }, [peopleData]);
 
   const ctx: ProductivityContext = { ...api, labelFor, colorFor };
