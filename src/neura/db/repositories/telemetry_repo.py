@@ -49,13 +49,13 @@ from neura.telemetry.chat_network import (
 from neura.telemetry.derivation import FactEvent, TaxonomyEntry, derive
 from neura.telemetry.file_access import (
     extract_knowledge_touches,
+    repo_from_payloads,
     space_rows_from_event_payloads,
 )
 from neura.telemetry.repo_derivation import (
     REPO_SOURCE_CWD,
     REPO_SOURCE_FILE_PATHS,
     derive_repo_from_cwd,
-    modal_repo,
     repo_source_rank,
     repo_source_rank_sql,
 )
@@ -2271,28 +2271,15 @@ class TelemetryEventRepository(BaseRepository):
 
         Uses the same extractor the knowledge-touch facts use, so the
         attribution can never disagree with the facts it is derived from.
-        ``repo_name=None`` is passed deliberately: with no session repo to
-        fall back on, only paths carrying a recognisable clone prefix
-        (``~/code/<repo>/…``, a worktree root) contribute a repo, and a
-        stray ``/etc/hosts`` contributes nothing.
+        The work lives in :func:`neura.telemetry.file_access.repo_from_payloads`
+        so ``scripts/backfill_telemetry_repo_attribution.py`` runs the
+        identical code and cannot drift from ingest.
         """
-        candidates: list[tuple[str | None, str | None]] = []
-        for ev in events:
-            if not isinstance(ev.payload, dict):
-                continue
-            try:
-                touches = extract_knowledge_touches(
-                    ev.payload,
-                    provider=provider,
-                    repo_name=None,
-                    cwd=cwd,
-                )
-            except Exception:
-                continue
-            candidates.extend(
-                (touch.repo_owner, touch.repo_name) for touch in touches if touch.kind == "file"
-            )
-        return modal_repo(candidates)
+        return repo_from_payloads(
+            (ev.payload for ev in events if isinstance(ev.payload, dict)),
+            provider=provider,
+            cwd=cwd,
+        )
 
     @staticmethod
     def _enrich_session_metadata_from_events(events: list[EventInput]) -> None:
