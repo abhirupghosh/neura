@@ -212,6 +212,49 @@ def test_question_latency_and_first_option():
     assert not q.is_plan_approval and not q.rejected
 
 
+def _answered(pairs: str) -> str:
+    return (
+        '{"type": "tool_result", "tool_use_id": "toolu_q", "content": '
+        f'"User has answered your questions: {pairs}. You can now continue."}}'
+    )
+
+
+def test_first_option_is_judged_on_the_selected_answer_not_the_echoed_question():
+    """Claude echoes the question; a first label inside it is not a pick."""
+    q = derive_question(
+        source_event_id="e4",
+        ts=T0,
+        tool_name="AskUserQuestion",
+        tool_call_id="toolu_q",
+        is_sidechain=False,
+        call_payload=_ask_call("Left", "Right"),
+        answer=(T0 + 5, _answered('\\"Go Left or Right?\\"=\\"Right\\"')),
+    )
+    assert q.picked_first_option is False
+    assert q.answer_chars == len("Right")
+    assert q.answer_preview == "Right"
+    other = derive_question(
+        source_event_id="e5",
+        ts=T0,
+        tool_name="AskUserQuestion",
+        tool_call_id="toolu_q",
+        is_sidechain=False,
+        call_payload=_ask_call("Left", "Right"),
+        answer=(T0 + 5, _answered('\\"Left or Right?\\"=\\"Other: go up\\"')),
+    )
+    assert other.picked_first_option is False and other.custom_answer is True
+    left = derive_question(
+        source_event_id="e6",
+        ts=T0,
+        tool_name="AskUserQuestion",
+        tool_call_id="toolu_q",
+        is_sidechain=False,
+        call_payload=_ask_call("Left", "Right"),
+        answer=(T0 + 5, _answered('\\"Which way?\\"=\\"Left\\"')),
+    )
+    assert left.picked_first_option is True and left.answer_chars == 4
+
+
 def test_unanswered_rejected_and_plan_approval():
     q = derive_question(
         source_event_id="e2",

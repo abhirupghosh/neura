@@ -315,6 +315,7 @@ _OUTPUT_RE = re.compile(r'\\?"(?:output|content)\\?"\s*:\s*\\?"(.{0,600})')
 _REJECTED_RE = re.compile(r"user (doesn't want|rejected|declined)|tool use was rejected", re.I)
 _QUESTION_TEXT_RE = re.compile(r'question\\?"\s*:\s*\\?"([^"\\]{0,200})')
 _ESCAPES_RE = re.compile(r"\\[nt]|\s+")
+_ANSWER_PAIR_RE = re.compile(r'"([^"]*)"\s*=\s*"([^"]*)"')
 
 
 def pair_answers(
@@ -363,7 +364,16 @@ def derive_question(
     elif ans:
         m = _OUTPUT_RE.search(ans)
         atext = m.group(1) if m else ""
-    first_opt = bool(labels) and labels[0] in atext
+    # Claude's wrapper echoes each question: ``"<question>"="<answer>"``. Judge
+    # the pick on the selected answer(s) only; a first-option label that
+    # appears inside the echoed question is not a pick. Other formats fall
+    # back to the whole extracted text.
+    picked = _ANSWER_PAIR_RE.findall(atext.replace('\\"', '"'))
+    if picked:
+        atext = "; ".join(value for _question, value in picked)
+        first_opt = bool(labels) and any(v.strip() == labels[0] for _q, v in picked)
+    else:
+        first_opt = bool(labels) and labels[0] in atext
     q_match = _QUESTION_TEXT_RE.search(call)
     latency = (answer[0] - ts) if answer else None
     return QuestionFact(
