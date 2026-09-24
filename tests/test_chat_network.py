@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from neura.telemetry.chat_network import (
     atomic_id_from_payload,
     classify_speaker,
@@ -237,3 +239,64 @@ def test_mcp_repo_without_scheme() -> None:
         "abhirupghosh",
         "neura",
     )
+
+
+class TestParseGithubRepoUrlHostCheck:
+    """The parser stamps ``repo_source='git_remote'``, which out-ranks the cwd
+    heuristic — so a wrong answer here silently overwrites a correct repo."""
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://github.com/abhirupghosh/neura.git",
+            "https://github.com/abhirupghosh/neura",
+            "http://github.com/abhirupghosh/neura",
+            "https://www.github.com/abhirupghosh/neura",
+            "github.com/abhirupghosh/neura",
+            "git@github.com:abhirupghosh/neura.git",
+            "ssh://git@github.com/abhirupghosh/neura.git",
+        ],
+    )
+    def test_github_shapes_accepted(self, url: str) -> None:
+        assert parse_github_repo_url(url) == ("abhirupghosh", "neura")
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            # The bug: a bare filesystem path used as a git remote came back
+            # as ("home", "dev") and clobbered the cwd-derived repo.
+            "/home/dev/code/neura-frontend",
+            "/Users/dev/code/neura-frontend",
+            "file:///home/dev/code/neura-frontend",
+            "/srv/git/bare-repo.git",
+        ],
+    )
+    def test_filesystem_paths_rejected(self, url: str) -> None:
+        assert parse_github_repo_url(url) == (None, None)
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://gitlab.com/group/project.git",
+            "git@gitlab.com:group/project.git",
+            "https://bitbucket.org/team/repo",
+            "git@git.internal.abhirupghosh.com:ops/infra.git",
+            "https://github.example.com/a/b",
+        ],
+    )
+    def test_non_github_hosts_rejected(self, url: str) -> None:
+        assert parse_github_repo_url(url) == (None, None)
+
+
+def test_rejected_remote_does_not_claim_git_remote_source() -> None:
+    # A remote we cannot attribute must leave ``repo_source`` unset, or the
+    # rank would pin the session to a NULL repo against every later batch.
+    git = extract_cwd_git(
+        {
+            "cwd": "/home/dev/code/neura-frontend",
+            "git_remotes": ["/home/dev/code/neura-frontend"],
+        }
+    )
+    assert git["repo_owner"] is None
+    assert git["repo_name"] is None
+    assert git["repo_source"] is None

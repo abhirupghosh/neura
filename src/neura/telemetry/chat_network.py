@@ -261,9 +261,16 @@ def extract_cwd_git(payload: dict[str, Any]) -> dict[str, str | None]:
     )
     cwd = cwd or git_root
     owner, name = parse_github_repo_url(repo_url)
+    # Provenance follows what actually parsed, not what was merely present.
+    # A remote we reject (a filesystem path, a non-GitHub host) must not
+    # claim ``git_remote``: that rank out-ranks the cwd heuristic in the
+    # session upsert and would pin the row to a NULL repo forever.
+    repo_source: str | None = "git_remote" if name else None
     mcp_repo = _first_str(inner.get("repo"), payload.get("repo"))
     if not owner and mcp_repo and "/" in mcp_repo:
         owner, name = parse_github_repo_url(mcp_repo)
+        if name:
+            repo_source = "mcp"
     return {
         "cwd": cwd,
         "branch": branch,
@@ -271,30 +278,75 @@ def extract_cwd_git(payload: dict[str, Any]) -> dict[str, str | None]:
         "repo_name": name,
         "repo_url": repo_url,
         "git_root": git_root,
-        "repo_source": ("git_remote" if repo_url else ("mcp" if mcp_repo else None)),
+        "repo_source": repo_source,
     }
 
 
 def parse_github_repo_url(url: str | None) -> tuple[str | None, str | None]:
+    """Return ``(owner, name)`` for a **GitHub** remote, else ``(None, None)``.
+
+    Host-checked on purpose. This value is stamped with
+    ``repo_source='git_remote'``, which out-ranks the cwd heuristic in the
+    session upsert — so anything this function returns *overwrites* a
+    correct cwd-derived repo. Before the host check it happily took the
+    first two segments of whatever it was handed: a filesystem path used
+    as a git remote (``/home/dev/code/neura-frontend``) came back as
+    ``("home", "dev")`` and clobbered the real repo on ~89% of some
+    sessions, and a GitLab/Bitbucket remote got stamped as if it were
+    GitHub.
+
+    Accepted shapes:
+
+    * ``https://github.com/<owner>/<repo>[.git]`` (any scheme, optional
+      ``user@`` / port, ``www.github.com`` too)
+    * ``git@github.com:<owner>/<repo>[.git]`` (scp form)
+    * ``github.com/<owner>/<repo>`` (schemeless)
+    * bare ``<owner>/<repo>`` — the MCP ``repo`` field, which is already
+      known to be a GitHub slug (see :func:`extract_cwd_git`)
+
+    Rejected: anything starting with ``/`` or ``file://`` (a path, not a
+    remote), and any host that is not ``github.com``.
+    """
     if not url or not isinstance(url, str):
         return None, None
     raw = url.strip().removesuffix(".git")
-    if raw.startswith("git@"):
-        # git@github.com:Owner/repo
-        _, _, rest = raw.partition(":")
+    if not raw:
+        return None, None
+    # A filesystem path is not a remote, however it got into the field.
+    if raw.startswith("/") or raw.lower().startswith("file://"):
+        return None, None
+    if raw.startswith("git@") or ("://" not in raw and ":" in raw and "/" in raw):
+        # scp form: ``[user@]github.com:Owner/repo``
+        host, _, rest = raw.partition(":")
+        host = host.rpartition("@")[2]
+        if not _is_github_host(host):
+            return None, None
         parts = [p for p in rest.split("/") if p]
         if len(parts) >= 2:
             return parts[0], parts[1]
         return None, None
-    if "://" not in raw and not raw.startswith("git@"):
+    if "://" not in raw:
         parts = [p for p in raw.split("/") if p]
+        # Bare ``owner/repo`` — no host to check, and the only caller that
+        # reaches here passes a slug it already knows is a GitHub repo.
         if len(parts) == 2:
             return parts[0], parts[1]
+        # ``github.com/owner/repo`` falls through to the urlparse branch.
     parsed = urlparse(raw if "://" in raw else f"https://{raw}")
+    if not _is_github_host(parsed.hostname):
+        return None, None
     parts = [p for p in parsed.path.split("/") if p]
     if len(parts) >= 2:
         return parts[0], parts[1]
     return None, None
+
+
+def _is_github_host(host: str | None) -> bool:
+    """True only for ``github.com`` (and its ``www.`` alias)."""
+    if not host:
+        return False
+    normalized = host.strip().lower().rstrip(".")
+    return normalized in ("github.com", "www.github.com")
 
 
 def github_issue_from_text(
