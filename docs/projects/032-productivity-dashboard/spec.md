@@ -74,3 +74,40 @@ toggle-group and table components. Follow `frontend/DESIGN.md` tokens.
 ## Non-goals (v1)
 - Ranking or scoring people. The pages show measures and definitions, not a verdict.
 - Real-time updates (hourly freshness is enough).
+
+## API contract v1 (frontend and backend build against this; change only by editing this section)
+Scope: `user_ids` (comma-separated) omitted → caller only. Any id other than the caller's requires admin
+(`neura.server.authz.is_admin`, stored `users.role`), else 403 — reuse the `_resolve_scope` pattern in
+`api_telemetry.py`. `user_ids=all` (admin only) = every user with telemetry. Times are ISO-8601 UTC;
+`from`/`to` default to the last 30 days. `tz` (IANA, default `UTC`) shifts hour/day/week bucketing and
+weekday/hour-of-day breakdowns.
+
+- `GET /api/productivity/capabilities` → `{user_id, is_admin, can_view_others}`
+- `GET /api/productivity/people` → `{people: [{user_id, email, display_name, github_login, first_seen, last_seen}]}`
+  (admin: everyone with telemetry; otherwise just the caller)
+- `GET /api/productivity/summary?user_ids&from&to&tz` →
+  `{from, to, freshness: {computed_through}, people: [{user_id, email, metrics: {<summary key>: number|null}}]}`
+  Summary keys: active_days, human_prompts, prompts_per_active_day, slash_commands, prompt_chars_median,
+  prompt_chars_mean, prompt_chars_p90, prompt_words_median, prompts_over_500_chars_pct,
+  prompts_under_20_chars_pct, total_chars_typed, steered_sessions, steered_sessions_per_active_day,
+  prompts_per_session_median, prompts_per_session_mean, prompts_per_session_p90, subagent_runs,
+  headless_agent_runs, agent_run_per_prompt_median_min, agent_run_per_prompt_p90_min, human_wait_median_min,
+  human_wait_p75_min, engaged_hours, engaged_hours_per_active_day, agent_hours_all_sessions,
+  agent_hours_per_engaged_hour, agent_questions_asked, questions_per_100_prompts, questions_answered_pct,
+  question_answer_latency_median_min, picked_first_option_pct, plan_approvals, prs_opened, prs_merged,
+  prs_merged_per_active_day, median_hours_to_merge, merged_lines_changed, comments_per_pr_mean,
+  review_threads_per_pr_mean, reviews_per_pr_mean, agent_marked_prs_pct, issues_opened,
+  prs_reviewed_for_others, merged_prs_per_engaged_hour, prompts_per_merged_pr.
+- `GET /api/productivity/metrics` → `{metrics: [{key, label, unit, description, aggregation: "sum"|"max"|"ratio"}]}`
+  — the catalogue of time-series metrics (the hourly set plus derived: engaged_hours, agent_hours_total,
+  avg_prompt_chars, prompts_per_engaged_hour, agent_hours_per_engaged_hour, avg_wait_between_turns_min).
+- `GET /api/productivity/timeseries?user_ids&metrics&grain=hour|day|week&from&to&tz&group=user|all` →
+  `{grain, series: [{user_id: string|"ALL", metric, points: [{t, v}]}]}` (zero-filled buckets).
+- `GET /api/productivity/breakdown?dim=repo|tool|length_bucket|session_class|question_tool|weekday_hour|hour_of_day&user_ids&from&to&tz`
+  → `{dim, rows: [{user_id, key, metrics: {prompts, chars, sessions, agent_hours, prs_merged, ...}}]}`
+- Drill-downs, cursor-paginated `{items, next_cursor}` with `limit` (≤500), `cursor`, `user_ids`, `from`, `to`,
+  plus filters: `GET /api/productivity/prompts?repo&tool&min_chars&q`,
+  `GET /api/productivity/questions?tool&answered`, `GET /api/productivity/prs?repo&state`,
+  `GET /api/productivity/sessions?session_class&repo&tool`.
+- Admin only: `GET/PUT /api/productivity/github-identities` (`{user_id, github_login}`) and
+  `POST /api/productivity/refresh` (enqueue a recompute).
