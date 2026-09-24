@@ -53,6 +53,7 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/db/repositories/telemetry_repo.py",
         "src/neura/db/repositories/telemetry_agg_repo.py",
         "src/neura/db/repositories/telemetry_parallelism_repo.py",
+        "src/neura/db/repositories/telemetry_git_context_repo.py",
         # --- Row-mirror dataclasses: docstrings describing the row shape.
         "src/neura/db/models/telemetry.py",
         # --- Telemetry Alembic tree (alembic_telemetry.ini): owns the tables
@@ -122,6 +123,7 @@ TELEMETRY_REPOSITORIES: tuple[str, ...] = (
     "TelemetryEventRepository",
     "TelemetryAggregateRepository",
     "TelemetryParallelismRepository",
+    "TelemetryGitContextRepository",
 )
 TELEMETRY_POOL_IDENTIFIER = "telemetry_db_pool"
 MAIN_POOL_IDENTIFIER = "db_pool"

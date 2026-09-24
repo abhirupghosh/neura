@@ -117,6 +117,10 @@ REPO_SOURCE_GIT_REMOTE = "git_remote"
 REPO_SOURCE_CWD = "cwd_heuristic"
 REPO_SOURCE_MCP = "mcp"
 REPO_SOURCE_FILE_PATHS = "file_paths"
+# The daemon resolved the git toplevel on the laptop and uploaded it via
+# ``POST /api/telemetry/git-context`` (migration 017). As authoritative as a
+# payload remote: both are git's own answer, not a path heuristic.
+REPO_SOURCE_GIT_CONTEXT = "git_context"
 
 # How much a given provenance is trusted when two batches disagree about
 # ``telemetry_sessions.repo_owner/repo_name``. A strictly higher rank
@@ -125,6 +129,7 @@ REPO_SOURCE_FILE_PATHS = "file_paths"
 # not from where it was launched — it is the last resort, not a correction.
 REPO_SOURCE_RANKS: dict[str, int] = {
     REPO_SOURCE_GIT_REMOTE: 3,
+    REPO_SOURCE_GIT_CONTEXT: 3,
     REPO_SOURCE_MCP: 2,
     REPO_SOURCE_CWD: 2,
     REPO_SOURCE_FILE_PATHS: 1,

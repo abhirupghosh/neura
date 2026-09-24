@@ -52,9 +52,15 @@ from neura.telemetry.file_access import (
     repo_from_payloads,
     space_rows_from_event_payloads,
 )
+from neura.telemetry.git_context import (
+    GitContextAttribution,
+    GitContextRoot,
+    attribute_from_contexts,
+)
 from neura.telemetry.repo_derivation import (
     REPO_SOURCE_CWD,
     REPO_SOURCE_FILE_PATHS,
+    REPO_SOURCE_GIT_CONTEXT,
     derive_repo_from_cwd,
     repo_source_rank,
     repo_source_rank_sql,
@@ -141,6 +147,69 @@ async def _sync_primary_session_repo_on_cursor(cur: Any, session_id: str) -> Non
             raise
     else:
         await cur.execute("RELEASE SAVEPOINT sync_primary_session_repo")
+
+
+# Upper bound on the roots one host contributes to a match. A laptop holds
+# tens of checkouts, not thousands; the cap only exists so a pathological
+# client cannot turn every ingest batch into an unbounded read. Longest
+# roots are kept first because they are the ones that win a match.
+MAX_GIT_CONTEXT_ROOTS_PER_HOST = 5000
+
+# Roots for the host a session's device is bound to. Joined through
+# ``telemetry_devices`` so the hostname is the one the session was
+# ingested under, never a client claim made at match time.
+_GIT_CONTEXT_ROOTS_FOR_DEVICE_SQL = (
+    "SELECT g.root_path, g.repo_owner, g.repo_name, g.branch "
+    "FROM telemetry_git_contexts g "
+    "JOIN telemetry_devices d ON d.user_id = g.user_id AND d.hostname = g.hostname "
+    "WHERE d.id = %s::uuid AND d.user_id = %s "
+    "ORDER BY length(g.root_path) DESC "
+    "LIMIT %s"
+)
+
+
+def _session_rank(repo_source: str | None, repo_name: str | None) -> int:
+    """Python twin of :func:`_repo_rank_sql` for a row already read."""
+    if not repo_name:
+        return 0
+    if repo_source is None:
+        return repo_source_rank(REPO_SOURCE_CWD)
+    return repo_source_rank(repo_source)
+
+
+async def _git_context_roots_on_cursor(
+    cur: Any, *, device_id: str | None, user_id: str
+) -> list[GitContextRoot]:
+    """The git-context roots of the host *device_id* is bound to.
+
+    No device ⇒ no host ⇒ no roots (the contract skips matching). Runs
+    under a savepoint so a database without migration 017 degrades to
+    "no roots" instead of aborting the ingest transaction.
+    """
+    if not device_id:
+        return []
+    await cur.execute("SAVEPOINT git_context_roots")
+    try:
+        await cur.execute(
+            _GIT_CONTEXT_ROOTS_FOR_DEVICE_SQL,
+            (str(device_id), user_id, MAX_GIT_CONTEXT_ROOTS_PER_HOST),
+        )
+        rows = await cur.fetchall()
+    except Exception as exc:
+        await cur.execute("ROLLBACK TO SAVEPOINT git_context_roots")
+        if not _is_undefined_table(exc):
+            raise
+        return []
+    await cur.execute("RELEASE SAVEPOINT git_context_roots")
+    return [
+        GitContextRoot(
+            root_path=row["root_path"],
+            repo_owner=row.get("repo_owner"),
+            repo_name=row.get("repo_name"),
+            branch=row.get("branch"),
+        )
+        for row in rows
+    ]
 
 
 _REPO_SOURCE_RANK_SQL = _repo_rank_sql("repo_source", "repo_name")
@@ -2073,7 +2142,8 @@ class TelemetryEventRepository(BaseRepository):
             #    derivation step doesn't need a second round-trip per
             #    batch.
             await cur.execute(
-                "SELECT id, user_id, tool, repo_name, branch, cwd, started_at "
+                "SELECT id, user_id, tool, repo_name, repo_source, branch, cwd, "
+                "       started_at, device_id "
                 "FROM telemetry_sessions WHERE id = %s FOR UPDATE",
                 (session_id,),
             )
@@ -2089,6 +2159,8 @@ class TelemetryEventRepository(BaseRepository):
             session_branch = locked.get("branch")
             session_cwd = locked.get("cwd")
             session_started_at = locked.get("started_at")
+            session_device_id = locked.get("device_id")
+            stored_rank = _session_rank(locked.get("repo_source"), session_repo)
 
             # 2. Pre-fetch existing idempotency_keys so we know which
             #    events are new before we burn seq numbers on them.
@@ -2172,16 +2244,52 @@ class TelemetryEventRepository(BaseRepository):
             self._enrich_session_metadata_from_events(events)
             cwd_value, branch_value = self._first_cwd_and_branch(events)
             git_owner, git_name = self._first_git_owner_name(events)
-            if cwd_value is not None or git_name is not None:
+
+            # 5-pre. Daemon-resolved git contexts (migration 017). Consulted
+            #     only when they could change the answer: no payload remote
+            #     in this batch and a stored attribution that ranks below
+            #     ``git_context``. The roots are the ones the session's
+            #     device host uploaded; a session with no device has no
+            #     host, so there is nothing to match against.
+            git_context_roots: list[GitContextRoot] = []
+            gc_match: GitContextAttribution | None = None
+            match_cwd = cwd_value or session_cwd
+            if (
+                git_owner is None
+                and stored_rank < repo_source_rank(REPO_SOURCE_GIT_CONTEXT)
+                and session_device_id
+            ):
+                git_context_roots = await _git_context_roots_on_cursor(
+                    cur, device_id=session_device_id, user_id=session_user_id
+                )
+                if git_context_roots:
+                    # Touched paths are matched in 5b, once the accepted
+                    # events are known — here only the cwd is.
+                    gc_match = attribute_from_contexts(match_cwd, (), git_context_roots)
+
+            gc_name = gc_match.repo_name if gc_match is not None else None
+            if cwd_value is not None or git_name is not None or gc_name is not None:
                 repo_name, derived_branch = derive_repo_from_cwd(cwd_value)
-                incoming_source = "git_remote" if git_owner else "cwd_heuristic"
-                repo_name = git_name or repo_name
+                if git_owner:
+                    incoming_source = "git_remote"
+                    repo_name = git_name or repo_name
+                    incoming_owner = git_owner
+                elif gc_name is not None and gc_match is not None:
+                    # Before the cwd heuristic: git's own answer for this
+                    # directory beats a guess from the directory's name.
+                    incoming_source = REPO_SOURCE_GIT_CONTEXT
+                    repo_name = gc_name
+                    incoming_owner = gc_match.repo_owner
+                    derived_branch = gc_match.branch or derived_branch
+                else:
+                    incoming_source = REPO_SOURCE_CWD
+                    repo_name = git_name or repo_name
+                    incoming_owner = None
                 # No name, no claim: an attribution with nothing in it ranks
                 # 0, so it can neither win nor be stamped — otherwise a
                 # ``/home/dev/code`` batch would leave ``cwd_heuristic`` on
                 # the row and lock out the ``file_paths`` fallback below.
                 incoming_rank = repo_source_rank(incoming_source) if repo_name else 0
-                incoming_owner = git_owner if incoming_source == "git_remote" else None
                 effective_branch = branch_value or derived_branch
                 # Every SET expression reads the pre-update row, so the rank
                 # comparison is the same one for all three repo columns and
@@ -2259,6 +2367,43 @@ class TelemetryEventRepository(BaseRepository):
                 #     derivation so this batch's fact rows are stamped too,
                 #     and only when the session is still unattributed — the
                 #     extra extraction pass is not paid on the hot path.
+                #     Git contexts go first: when the cwd sat under no
+                #     stored root, the batch's touched absolute paths are
+                #     matched against the same roots and the modal repo is
+                #     written as ``git_context``. Only then the regex
+                #     locator (``file_paths``).
+                if (
+                    session_repo is None
+                    and git_context_roots
+                    and not (gc_match is not None and gc_match.cwd_matched)
+                ):
+                    touched_match = attribute_from_contexts(
+                        None,
+                        self._touched_abs_paths(
+                            accepted_events, provider=session_provider, cwd=session_cwd
+                        ),
+                        git_context_roots,
+                    )
+                    if touched_match.repo_name:
+                        await cur.execute(
+                            "UPDATE telemetry_sessions SET "
+                            "  repo_owner = %s::text, "
+                            "  repo_name = %s::text, "
+                            "  repo_source = %s::text "
+                            f"WHERE id = %s AND repo_name IS NULL "
+                            f"  AND {repo_source_rank(REPO_SOURCE_GIT_CONTEXT)} "
+                            f"      > {_REPO_SOURCE_RANK_SQL}",
+                            (
+                                touched_match.repo_owner,
+                                touched_match.repo_name,
+                                REPO_SOURCE_GIT_CONTEXT,
+                                session_id,
+                            ),
+                        )
+                        if cur.rowcount:
+                            session_repo = touched_match.repo_name
+                            await _sync_primary_session_repo_on_cursor(cur, session_id)
+
                 if session_repo is None:
                     fp_owner, fp_name = self._repo_from_touched_paths(
                         accepted_events,
@@ -2381,6 +2526,32 @@ class TelemetryEventRepository(BaseRepository):
             provider=provider,
             cwd=cwd,
         )
+
+    @staticmethod
+    def _touched_abs_paths(
+        events: list[EventInput],
+        *,
+        provider: str,
+        cwd: str | None,
+    ) -> list[tuple[str | None, int]]:
+        """``(path_abs, 1)`` for every file touch in *events*.
+
+        Same extractor as the knowledge-touch facts (and so as the
+        re-attribution sweep, which reads those facts back), so ingest and
+        the sweep match the same paths. Malformed payloads are skipped.
+        """
+        out: list[tuple[str | None, int]] = []
+        for ev in events:
+            if not isinstance(ev.payload, dict):
+                continue
+            try:
+                touches = extract_knowledge_touches(
+                    ev.payload, provider=provider, repo_name=None, cwd=cwd
+                )
+            except Exception:
+                continue
+            out.extend((touch.path_abs, 1) for touch in touches if touch.kind == "file")
+        return out
 
     @staticmethod
     def _enrich_session_metadata_from_events(events: list[EventInput]) -> None:
