@@ -20,18 +20,44 @@ stored-role admin check; the repository does not re-derive scope.
 ``github_prs`` fans out one row per linked project for the same PR, so
 every PR read dedupes on ``(repo_full_name, pr_number)`` with
 ``DISTINCT ON``.
+
+Every read runs under ``SET LOCAL statement_timeout``
+(:data:`STATEMENT_TIMEOUT_MS`): the dashboard is interactive, and a wide
+window over a large team must fail fast (the route maps it to a 503)
+rather than hold a pool connection.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
+from neura.db.connection import looks_like_select, translate_placeholders
 from neura.db.repositories.base import BaseRepository
 from neura.telemetry.productivity import HOURLY_METRICS
 
 Cursor = tuple[Any, ...] | None
+STATEMENT_TIMEOUT_MS = 20_000
+
+
+class _TimeoutMixin:
+    """``_execute`` inside a transaction with a local ``statement_timeout``."""
+
+    _db: Any
+
+    async def _execute(self, query: str, args: tuple = ()) -> list[dict]:
+        pool = getattr(self._db, "pool", None)
+        if pool is None:  # unit-test doubles
+            return await self._db.execute(query, args)
+        pg_query = translate_placeholders(query, len(args))
+        async with pool.acquire() as conn, conn.transaction():
+            await conn.execute(f"SET LOCAL statement_timeout = {int(STATEMENT_TIMEOUT_MS)}")
+            if looks_like_select(pg_query):
+                return [dict(r) for r in await conn.fetch(pg_query, *args)]
+            await conn.execute(pg_query, *args)
+            return []
 
 
 def _scope(where: list[str], args: list[Any], user_ids: Sequence[str] | None, col: str) -> None:
@@ -61,7 +87,7 @@ def _where(where: list[str]) -> str:
     return f"WHERE {' AND '.join(where)} " if where else ""
 
 
-class ProductivityRepository(BaseRepository):
+class ProductivityRepository(_TimeoutMixin, BaseRepository):
     """Reads over the telemetry-DB productivity fact tables."""
 
     # ------------------------------------------------------------------ people
@@ -102,42 +128,79 @@ class ProductivityRepository(BaseRepository):
 
     # ------------------------------------------------------------------ summary inputs
 
-    async def summary_prompts(
-        self, user_ids: Sequence[str] | None, start: datetime, end: datetime
+    async def summary_prompt_stats(
+        self, user_ids: Sequence[str] | None, start: datetime, end: datetime, tz: str
     ) -> list[dict[str, Any]]:
+        """Per-user prompt aggregates, computed in SQL.
+
+        One row per user with prompts in the window, carrying exactly the keys
+        of :func:`neura.telemetry.productivity.prompt_stats` (the Python
+        reference, checked against this query in the integration tests).
+        ``tz`` is a bound IANA zone name for the "active day" count.
+        """
         where: list[str] = []
         args: list[Any] = []
         _scope(where, args, user_ids, "user_id")
         _window(where, args, "occurred_at", start, end)
+        args.append(tz)
         return await self._execute(
-            "SELECT user_id, session_id::text AS session_id, occurred_at, kind, chars, words, "
-            f"agent_run_sec, human_wait_sec FROM telemetry_fact_prompts {_where(where)}",
+            "WITH p AS (SELECT user_id, session_id, occurred_at, kind, chars, words, "
+            "agent_run_sec, human_wait_sec FROM telemetry_fact_prompts "
+            f"{_where(where)}), "
+            "ps AS (SELECT user_id, count(*) AS c FROM p GROUP BY user_id, session_id), "
+            "sa AS (SELECT user_id, count(*) AS sessions, "
+            f"{_pct('c', 0.5)} AS per_session_p50, {_pct('c', 0.9)} AS per_session_p90 "
+            "FROM ps GROUP BY user_id) "
+            "SELECT p.user_id, count(*) AS n, "
+            "count(DISTINCT (p.occurred_at AT TIME ZONE %s)::date) AS active_days, "
+            "count(*) FILTER (WHERE p.kind = 'slash') AS slash, "
+            "coalesce(sum(p.chars), 0) AS chars_sum, "
+            f"{_pct('p.chars', 0.5)} AS chars_p50, {_pct('p.chars', 0.9)} AS chars_p90, "
+            f"{_pct('p.words', 0.5)} AS words_p50, "
+            "count(*) FILTER (WHERE p.chars >= 500) AS over_500, "
+            "count(*) FILTER (WHERE p.chars < 20) AS under_20, "
+            "min(sa.sessions) AS sessions, min(sa.per_session_p50) AS per_session_p50, "
+            "min(sa.per_session_p90) AS per_session_p90, "
+            f"{_pct('p.agent_run_sec', 0.5)} AS run_sec_p50, "
+            f"{_pct('p.agent_run_sec', 0.9)} AS run_sec_p90, "
+            f"{_pct('p.human_wait_sec', 0.5)} AS wait_sec_p50, "
+            f"{_pct('p.human_wait_sec', 0.75)} AS wait_sec_p75 "
+            "FROM p JOIN sa ON sa.user_id = p.user_id GROUP BY p.user_id ORDER BY p.user_id",
             tuple(args),
         )
 
-    async def summary_sessions(
+    async def summary_session_classes(
         self, user_ids: Sequence[str] | None, start: datetime, end: datetime
     ) -> list[dict[str, Any]]:
-        """``(user_id, session_class)`` for sessions whose activity overlaps the window."""
+        """``(user_id, session_class, n)`` for sessions whose activity overlaps the window."""
         where = ["last_active_at >= %s", "first_active_at < %s"]
         args: list[Any] = [start, end]
         _scope(where, args, user_ids, "user_id")
         return await self._execute(
-            "SELECT user_id, session_class FROM telemetry_fact_productivity_sessions "
-            f"{_where(where)}",
+            "SELECT user_id, session_class, count(*) AS n "
+            f"FROM telemetry_fact_productivity_sessions {_where(where)}GROUP BY 1, 2",
             tuple(args),
         )
 
-    async def summary_questions(
+    async def summary_question_stats(
         self, user_ids: Sequence[str] | None, start: datetime, end: datetime
     ) -> list[dict[str, Any]]:
+        """Per-user question aggregates with the keys of ``question_stats``."""
         where: list[str] = []
         args: list[Any] = []
         _scope(where, args, user_ids, "user_id")
         _window(where, args, "occurred_at", start, end)
         return await self._execute(
-            "SELECT user_id, session_class, is_plan_approval, answered, answer_latency_sec, "
-            f"picked_first_option FROM telemetry_fact_agent_questions {_where(where)}",
+            "SELECT user_id, count(*) FILTER (WHERE ask) AS asks, "
+            "count(*) FILTER (WHERE ask AND answered) AS answered, "
+            f"{_pct('ask_latency', 0.5)} AS latency_sec_p50, "
+            "count(*) FILTER (WHERE ask AND answered AND picked_first_option) AS picked_first, "
+            "count(*) FILTER (WHERE is_plan_approval) AS plan_approvals "
+            "FROM (SELECT *, (NOT is_plan_approval AND session_class = 'interactive') AS ask, "
+            "CASE WHEN NOT is_plan_approval AND session_class = 'interactive' "
+            "THEN answer_latency_sec END AS ask_latency "
+            f"FROM telemetry_fact_agent_questions {_where(where)}) q "
+            "GROUP BY user_id ORDER BY user_id",
             tuple(args),
         )
 
@@ -176,15 +239,28 @@ class ProductivityRepository(BaseRepository):
     async def session_breakdown(
         self, user_ids: Sequence[str] | None, start: datetime, end: datetime, key_col: str
     ) -> list[dict[str, Any]]:
-        where = ["last_active_at >= %s", "first_active_at < %s"]
-        args: list[Any] = [start, end]
-        _scope(where, args, user_ids, "user_id")
+        """Session metrics by ``key_col``, clipped to ``[start, end)``.
+
+        A session that overlaps the window counts once, but only the part of
+        it inside the window contributes: its prompts with ``occurred_at`` in
+        the window and its active minutes in the window — not the whole
+        session's totals.
+        """
+        first_minute = math.ceil(start.timestamp() / 60)
+        end_minute = math.ceil(end.timestamp() / 60)
+        args: list[Any] = [first_minute, end_minute, start, end, start, end]
+        where = ["s.last_active_at >= %s", "s.first_active_at < %s"]
+        _scope(where, args, user_ids, "s.user_id")
         return await self._execute(
-            f"SELECT user_id, {key_col}::text AS key, count(*) AS sessions, "
-            "sum(human_prompts) AS prompts, sum(prompt_chars) AS chars, "
-            "sum(active_minutes) / 60.0 AS agent_hours "
-            f"FROM telemetry_fact_productivity_sessions {_where(where)}"
-            "GROUP BY 1, 2 ORDER BY 1, 3 DESC",
+            f"SELECT s.user_id, s.{key_col}::text AS key, count(*) AS sessions, "
+            "coalesce(sum(p.n), 0) AS prompts, coalesce(sum(p.chars), 0) AS chars, "
+            "sum((SELECT count(*) FROM unnest(s.active_minute_list) m "
+            "WHERE m >= %s AND m < %s)) / 60.0 AS agent_hours "
+            "FROM telemetry_fact_productivity_sessions s "
+            "LEFT JOIN LATERAL (SELECT count(*) AS n, sum(fp.chars) AS chars "
+            "FROM telemetry_fact_prompts fp WHERE fp.session_id = s.session_id "
+            "AND fp.occurred_at >= %s AND fp.occurred_at < %s) p ON true "
+            f"{_where(where)}GROUP BY 1, 2 ORDER BY 1, 3 DESC",
             tuple(args),
         )
 
@@ -380,7 +456,7 @@ _THREADS_SQL = (
 )
 
 
-class ProductivityGithubRepository(BaseRepository):
+class ProductivityGithubRepository(_TimeoutMixin, BaseRepository):
     """Reads over the main-DB GitHub cache, users and identity links."""
 
     async def users(self, user_ids: Sequence[str] | None) -> list[dict[str, Any]]:

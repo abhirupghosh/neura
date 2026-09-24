@@ -118,8 +118,11 @@ Where the list above was silent, backend and frontend agreed on:
   the next local midnight (exclusive). Max window 400 days; `grain=hour` max 45 days (400 otherwise).
 - **Timeseries.** `t` is the bucket start as ISO-8601 with the offset of `tz` (UTC by default). Count
   and minute metrics are zero-filled; ratio metrics (`aggregation: "ratio"`) are `null` when their
-  denominator is 0. Buckets come from UTC-hour rows, so with a half-hour offset (Asia/Kolkata) a day
-  bucket is the UTC hours starting on that local day. `group=all`: sums, except
+  denominator is 0. Buckets come from UTC-hour rows, each attributed to the local bucket holding its
+  midpoint, so with a half-hour offset (Asia/Kolkata) a day is off by up to 30 minutes at each edge
+  but day totals always equal the summary. Buckets are keyed by UTC instant (a DST fall-back hour
+  stays two points). At most 200k points (users x buckets x metrics) per response, else 400.
+  `group=all`: sums, except
   `peak_concurrent_steered`, which is the max over users.
 - **Breakdown.** `weekday_hour` key is `"<dow>:<HH>"`, dow 0-6 with 0 = Sunday (Postgres `extract(dow)`);
   `hour_of_day` key is `"HH"`. Row metrics: prompt dims carry `prompts, chars, sessions, agent_hours,
@@ -143,8 +146,11 @@ Where the list above was silent, backend and frontend agreed on:
   classes add `interactive_no_prompt` (interactive-looking, no human prompt; counted as background).
 - **Admin.** `GET /github-identities` → `{identities: [{user_id, email, github_login, source:
   "override"|"linked"|null}]}`; `PUT` body `{user_id, github_login}` (`null` clears the override) →
-  one identity. Mapping precedence: admin override, then `user_identity_links` (`provider='github'`).
-  `POST /refresh?full=false&lookback_hours=24` → 202 `{status: "queued"|"already_queued", job_id,
-  full}`.
+  one identity, or 409 when the login is already mapped to another user. Mapping precedence for a
+  user: admin override, then `user_identity_links` (`provider='github'`); across users a verified
+  link owns a login over another user's override. `POST /refresh?full=false&lookback_hours=24` →
+  202 `{status: "queued"|"already_queued", job_id, full}` (a unique `job_id` per request).
+- **Errors.** A `tz` Postgres does not recognise is 400; a query over the 20 s statement timeout is
+  503; `/prompts?q=` windows are capped at 120 days.
 - **Not done:** `/metrics` lists only the time-series catalogue, not the summary keys (the UI keeps
   its own copy of those).

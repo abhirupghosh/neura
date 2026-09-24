@@ -745,14 +745,17 @@ reads only derived tables; nothing parses raw payloads per request.
 | `telemetry_fact_agent_questions` | agent question + paired answer (by `tool_call_id`) | replace per session |
 | `telemetry_productivity_hourly` | `(user_id, UTC hour)` × telemetry metric set | replace per user × hour range |
 | `telemetry_productivity_github_identities` | admin override of user → GitHub login | `PUT /api/productivity/github-identities` |
-| `telemetry_productivity_state` | `computed_through` (freshness) | each run |
+| `telemetry_productivity_state` | `computed_through` (ingest watermark / freshness); `backfill_cursor` (resume point of an interrupted full backfill) | each run |
 
 Plain tables, not hypertables (same reasoning as 006: replace-by-session
 deletes would fan out across chunks). GitHub metrics are **not** stored:
 they are computed at query time from the main-DB `github_prs` /
 `github_pr_comments` / `github_issues` sync tables (deduped on
 `repo_full_name, pr_number`), joined through `user_identity_links`
-(`provider='github'`) with the admin override winning.
+(`provider='github'`). A user's own admin override beats their own link, but
+a login belongs to one user only: a verified link owns it over another
+user's override, and `PUT /github-identities` rejects (409) a login already
+mapped to someone else.
 
 The math (`src/neura/telemetry/productivity.py`) is a port of the offline
 `team-productivity-report` script and uses the classifier in
@@ -761,22 +764,34 @@ The math (`src/neura/telemetry/productivity.py`) is a port of the offline
 lock, so overlapping runs return `{"status": "locked"}`.
 
 - **Cron:** `process_productivity_rollup`, hourly at :17, same
-  `TELEMETRY_ROLLUPS_ENABLED` gate as the Phase-5 rollups. Re-derives
-  sessions whose `last_event_at` or `created_at` is in the last 3 hours, then
-  rebuilds each affected user's hourly rows from that set's earliest activity
-  (capped at 30 days back).
+  `TELEMETRY_ROLLUPS_ENABLED` gate as the Phase-5 rollups. Re-derives every
+  session with an event *ingested* (`telemetry_events.ingested_at`, indexed)
+  since the stored watermark minus 15 minutes (or the last 3 hours, whichever
+  is earlier), then rebuilds each affected user's hourly rows over the span
+  the old and new facts cover, widened by the engaged gap + tail (20 min).
+  A session whose `user_id` changed also rebuilds the previous owner's
+  hours. `computed_through` advances to the DB clock read before the scan.
 - **Backfill (first deploy, or after a logic change):**
   `infisical run -- uv run python scripts/backfill_productivity.py`
   (`--since YYYY-MM-DD`, repeatable `--user-id`, `--batch-size`). Or, without a
   shell: `POST /api/productivity/refresh?full=true` as an admin, which
-  enqueues the same job on the worker (it bypasses the env gate).
-- **Late uploads:** a session uploaded days late is picked up via its
-  `created_at`. Events appended to an old session without moving its
-  `last_event_at` are not; run the backfill with `--since` to catch up.
-- **Time zones:** hourly rows are UTC. Day and week buckets follow `tz`; in a
-  zone with a half-hour offset (Asia/Kolkata) a day bucket is the UTC hours
-  that start on that local day, so day edges can be up to 30 minutes off.
-  Prompt breakdowns (`weekday_hour`, `hour_of_day`) use exact timestamps.
+  enqueues the same job on the worker (it bypasses the env gate; one try,
+  6-hour timeout, a fresh job id per request). An unfiltered backfill saves
+  its keyset cursor after every batch; if it is cancelled, the next run
+  resumes from it (`--restart` discards it).
+- **Late uploads / outages:** selection is by ingest time, so events uploaded
+  days after they happened, and everything ingested while the cron was down,
+  are re-derived on the next tick.
+- **Time zones:** hourly rows are UTC. Day and week buckets follow `tz`, and
+  each UTC hour is attributed to the local bucket containing its midpoint
+  (`hour + 30 min`); the summary selects hours by the same rule. In a
+  half-hour zone (Asia/Kolkata) a day total can therefore be off by up to
+  30 minutes of activity at each edge, but every hourly row lands in exactly
+  one bucket and bucket totals equal the summary. Summary "active days" and
+  the prompt breakdowns (`weekday_hour`, `hour_of_day`) use exact timestamps.
+- **Query bounds:** productivity reads run with a 20 s `statement_timeout`
+  (503 on timeout); the summary aggregates in SQL; `/prompts?q=` is limited
+  to 120-day windows; a timeseries response is capped at 200k points.
 
 ### 7.2 Ingest bounds and the wedge-safe rejection contract
 

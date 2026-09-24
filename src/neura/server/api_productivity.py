@@ -19,10 +19,19 @@ Identity and admin come from :func:`neura.server.api_telemetry._user_id` and
 Time handling: ``from`` / ``to`` are ISO-8601 (naive values are UTC) and
 default to the last 30 days. ``tz`` (IANA, default ``UTC``) sets the
 day / week bucket boundaries, the weekday / hour-of-day breakdowns and the
-summary's "active day". Hourly facts are stored per UTC hour, so in a zone
-with a non-whole-hour offset (e.g. ``Asia/Kolkata``) a day bucket is the set
-of UTC hours that *start* on that local day — up to 30 minutes off at the
-day edges.
+summary's "active day"; the validated zone key is what reaches Postgres
+(``AT TIME ZONE``), and a zone Postgres does not know is a 400.
+
+Hourly facts are stored per UTC hour. For day / week buckets and for the
+summary's engaged / agent hours, each UTC hour is attributed to wherever its
+*midpoint* falls: the hour belongs to ``[from, to)`` when ``hour + 30 min``
+does, and to the local day / week containing ``hour + 30 min``. In a
+whole-hour zone that is exact. In a half-hour zone (``Asia/Kolkata``,
+UTC+05:30) each local day holds the 24 UTC hours centred on it, so a day
+total can be off by up to 30 minutes of activity at each edge — but every
+hourly row lands in exactly one bucket, so the buckets of a window always
+sum to the summary's totals. Buckets are keyed by their UTC start instant,
+so the repeated local hour of a DST fall-back stays two buckets.
 """
 
 from __future__ import annotations
@@ -32,11 +41,13 @@ import json
 import re
 import uuid
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
-from datetime import UTC, date, datetime, timedelta
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import asyncpg
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -45,12 +56,14 @@ from neura.server.api_auth import api_auth_dependency, read_rate_limit_dependenc
 from neura.server.api_telemetry import _is_org_admin, _user_id
 from neura.server.authz import require_admin
 from neura.telemetry.productivity import (
+    EMPTY_PROMPT_STATS,
+    EMPTY_QUESTION_STATS,
     HOURLY_METRICS,
     MAX_METRICS,
     SUMMARY_KEYS,
     finite,
     is_agent_marked,
-    summarize_person,
+    summarize_stats,
 )
 
 log = structlog.get_logger(__name__)
@@ -64,6 +77,11 @@ productivity_router = APIRouter(
 DEFAULT_WINDOW = timedelta(days=30)
 MAX_WINDOW = timedelta(days=400)
 MAX_HOURLY_WINDOW = timedelta(days=45)
+# Free-text search scans previews row by row; keep its window short.
+MAX_SEARCH_WINDOW = timedelta(days=120)
+# users x buckets x metrics a single timeseries response may carry.
+MAX_TIMESERIES_POINTS = 200_000
+HALF_HOUR = timedelta(minutes=30)
 MAX_USER_IDS = 200
 MAX_LIMIT = 500
 GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
@@ -524,6 +542,25 @@ def _zone(tz: str) -> ZoneInfo:
         raise HTTPException(400, f"Unknown time zone {tz!r}") from None
 
 
+@contextmanager
+def _db_errors(tz: str | None = None) -> Iterator[None]:
+    """Map the database errors a caller can cause to 4xx / 503.
+
+    Python's tz database and Postgres's can disagree on a name, so a zone
+    that passed :func:`_zone` can still be rejected by ``AT TIME ZONE``.
+    """
+    try:
+        yield
+    except asyncpg.exceptions.InvalidParameterValueError as exc:
+        if tz is not None and "time zone" in str(exc):
+            raise HTTPException(400, f"Unknown time zone {tz!r}") from None
+        raise
+    except asyncpg.exceptions.QueryCanceledError:
+        raise HTTPException(
+            503, "Productivity query timed out; narrow the window or the people selected"
+        ) from None
+
+
 def _floor_hour(dt: datetime) -> datetime:
     return dt.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
 
@@ -556,18 +593,53 @@ async def _all_user_ids(repo: Any) -> list[str]:
     return [r["user_id"] for r in await repo.list_people(None)]
 
 
+async def _identity_sources(request: Request) -> tuple[dict[str, str], dict[str, str]]:
+    """Every ``(verified link, admin override)`` login, org-wide."""
+    gh = _gh_repo(request)
+    linked: dict[str, str] = {}
+    if gh is not None:
+        try:
+            linked = dict(await gh.linked_github_logins(None))
+        except Exception:
+            log.warning("productivity.github_links_unavailable", exc_info=True)
+    return linked, dict(await _repo(request).github_overrides(None))
+
+
+def resolve_github_logins(linked: dict[str, str], overrides: dict[str, str]) -> dict[str, str]:
+    """``user_id -> login`` with each login owned by exactly one user.
+
+    A login claimed by several users goes to the owner of a verified link
+    first, then an admin override; ties break on the smallest user id, so
+    the answer never depends on row order. A user's own override beats
+    their own link. A user whose candidate logins are all owned by someone
+    else gets none.
+    """
+    owner: dict[str, str] = {}
+    for source in (linked, overrides):
+        for uid, login in sorted(source.items()):
+            owner.setdefault(login.lower(), uid)
+    logins: dict[str, str] = {}
+    for uid in sorted(set(linked) | set(overrides)):
+        for login in (overrides.get(uid), linked.get(uid)):
+            if login and owner[login.lower()] == uid:
+                logins[uid] = login
+                break
+    return logins
+
+
 async def _github_logins(
     request: Request, user_ids: Sequence[str] | None
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """``(user_id -> login, lower(login) -> user_id)``; admin override beats the link."""
-    gh = _gh_repo(request)
-    logins: dict[str, str] = {}
-    if gh is not None:
-        try:
-            logins.update(await gh.linked_github_logins(user_ids))
-        except Exception:
-            log.warning("productivity.github_links_unavailable", exc_info=True)
-    logins.update(await _repo(request).github_overrides(user_ids))
+    """``(user_id -> login, lower(login) -> user_id)`` for ``user_ids`` (``None`` = all).
+
+    Ownership is resolved org-wide (:func:`resolve_github_logins`) before
+    scoping, so a scoped read can never pick up a login that belongs to a
+    user outside the scope.
+    """
+    logins = resolve_github_logins(*await _identity_sources(request))
+    if user_ids is not None:
+        wanted = set(user_ids)
+        logins = {uid: login for uid, login in logins.items() if uid in wanted}
     return logins, {login.lower(): uid for uid, login in logins.items()}
 
 
@@ -654,15 +726,20 @@ async def get_summary(
     repo = _repo(request)
     people_ids = scope if scope is not None else await _all_user_ids(repo)
 
-    prompts = await repo.summary_prompts(scope, start, end)
-    sessions = await repo.summary_sessions(scope, start, end)
-    questions = await repo.summary_questions(scope, start, end)
-    hourly = await repo.hourly(scope, _floor_hour(start), end)
+    # Aggregated in SQL: one row per person, never one per prompt.
+    with _db_errors(zone.key):
+        prompt_stats = {
+            r["user_id"]: r for r in await repo.summary_prompt_stats(scope, start, end, zone.key)
+        }
+        question_stats = {
+            r["user_id"]: r for r in await repo.summary_question_stats(scope, start, end)
+        }
+        classes: dict[str, dict[str, int]] = defaultdict(dict)
+        for r in await repo.summary_session_classes(scope, start, end):
+            classes[r["user_id"]][r["session_class"]] = int(r["n"])
+        lo, hi = hour_range(start, end, "day")
+        hourly = await repo.hourly(scope, lo, hi)
 
-    by_user: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
-    for kind, rows in (("prompts", prompts), ("sessions", sessions), ("questions", questions)):
-        for r in rows:
-            by_user[r["user_id"]][kind].append(r)
     engaged: dict[str, float] = defaultdict(float)
     agent: dict[str, float] = defaultdict(float)
     for r in hourly:
@@ -705,23 +782,18 @@ async def get_summary(
 
     users = await _users_by_id(request, people_ids)
 
-    def local_date(dt: datetime) -> date:
-        return dt.astimezone(zone).date()
-
     people: list[SummaryPerson] = []
     for uid in people_ids:
-        u = by_user.get(uid, {})
         has_gh = gh_ok and uid in logins
-        metrics = summarize_person(
-            prompts=u.get("prompts", []),
-            sessions=u.get("sessions", []),
-            questions=u.get("questions", []),
+        metrics = summarize_stats(
+            prompts=prompt_stats.get(uid, EMPTY_PROMPT_STATS),
+            questions=question_stats.get(uid, EMPTY_QUESTION_STATS),
+            session_classes=classes.get(uid, {}),
             engaged_minutes=engaged.get(uid, 0.0),
             agent_minutes=agent.get(uid, 0.0),
             prs=prs_by_user.get(uid, []),
             issues_opened=issues_by_user.get(uid, 0) if has_gh else None,
             prs_reviewed_for_others=(reviewed.get(logins[uid].lower(), 0) if has_gh else None),
-            local_date=local_date,
         )
         people.append(
             SummaryPerson(
@@ -743,28 +815,50 @@ async def get_summary(
 # ---------------------------------------------------------------------------
 
 
-def bucket_start(hour: datetime, grain: str, zone: ZoneInfo) -> datetime:
-    """Local start of the bucket containing the UTC ``hour``."""
-    local = hour.astimezone(zone)
+def bucket_start(when: datetime, grain: str, zone: ZoneInfo) -> datetime:
+    """UTC instant at which the local bucket containing ``when`` starts.
+
+    Keys are UTC instants, not local wall times: on a DST fall-back the
+    repeated local hour is two different instants, and aware datetimes that
+    share a ``tzinfo`` compare by wall time (``fold`` ignored), which would
+    merge them.
+    """
     if grain == "hour":
-        return local
-    day = datetime(local.year, local.month, local.day, tzinfo=zone)
-    if grain == "day":
-        return day
-    monday = local.date() - timedelta(days=local.weekday())
-    return datetime(monday.year, monday.month, monday.day, tzinfo=zone)
+        return _floor_hour(when)
+    local = when.astimezone(zone)
+    day = local.date()
+    if grain == "week":
+        day -= timedelta(days=local.weekday())
+    return datetime(day.year, day.month, day.day, tzinfo=zone).astimezone(UTC)
+
+
+def hour_bucket(hour: datetime, grain: str, zone: ZoneInfo) -> datetime:
+    """Bucket of the stored UTC ``hour``: day / week go by the hour's midpoint."""
+    return bucket_start(hour if grain == "hour" else hour + HALF_HOUR, grain, zone)
+
+
+def hour_range(start: datetime, end: datetime, grain: str) -> tuple[datetime, datetime]:
+    """``[lo, hi)`` bounds on the stored ``hour`` column for a window.
+
+    Hour grain keeps every hour overlapping the window. Day / week grain and
+    the summary keep the hours whose midpoint is in the window, so the two
+    select the same rows and bucket totals equal summary totals.
+    """
+    if grain == "hour":
+        return _floor_hour(start), end
+    return start - HALF_HOUR, end - HALF_HOUR
 
 
 def bucket_keys(start: datetime, end: datetime, grain: str, zone: ZoneInfo) -> list[datetime]:
-    """Every bucket overlapping ``[start, end)``, in order (the zero-fill axis)."""
+    """Every bucket (UTC start instant) the window's hours fall into, in order."""
+    lo, hi = hour_range(start, end, grain)
+    h = _floor_hour(lo)
+    if h < lo:
+        h += timedelta(hours=1)
     keys: list[datetime] = []
-    # With a non-whole-hour offset the UTC hour containing ``start`` can begin
-    # on the previous local day; don't emit that sliver as its own bucket.
-    first = bucket_start(start, grain, zone) if grain != "hour" else None
-    h = _floor_hour(start)
-    while h < end:
-        k = bucket_start(h, grain, zone)
-        if (first is None or k >= first) and (not keys or keys[-1] != k):
+    while h < hi:
+        k = hour_bucket(h, grain, zone)
+        if not keys or keys[-1] != k:
             keys.append(k)
         h += timedelta(hours=1)
     return keys
@@ -790,13 +884,16 @@ def aggregate_series(
     """
     per: dict[tuple[str, datetime], dict[str, float]] = defaultdict(lambda: defaultdict(float))
     for r in hourly:
-        k = (r["user_id"], bucket_start(r["hour"], grain, zone))
+        k = (r["user_id"], hour_bucket(r["hour"], grain, zone))
         b = per[k]
         for m in HOURLY_METRICS:
             v = float(r.get(m) or 0)
             b[m] = max(b[m], v) if m in MAX_METRICS else b[m] + v
     for uid, when, metric, value in github_events:
-        per[(uid, bucket_start(_floor_hour(when), grain, zone))][metric] += value
+        per[(uid, bucket_start(when, grain, zone))][metric] += value
+    # Never drop data: a bucket with rows but outside the zero-fill axis
+    # (a window edge) is added rather than silently discarded.
+    keys = sorted(set(keys) | {k for _uid, k in per})
 
     if group_all:
         merged: dict[tuple[str, datetime], dict[str, float]] = defaultdict(
@@ -825,7 +922,7 @@ def aggregate_series(
                     v = _derived(b)[metric] if b else None
                     if v is None and metric in ("engaged_hours", "agent_hours_total"):
                         v = 0.0
-                points.append(Point(t=k.isoformat(), v=v))
+                points.append(Point(t=k.astimezone(zone).isoformat(), v=v))
             series.append(Series(user_id=owner, metric=metric, points=points))
     return series
 
@@ -849,13 +946,27 @@ async def get_timeseries(
     start, end = _window(from_, to, max_span=MAX_HOURLY_WINDOW if grain == "hour" else MAX_WINDOW)
     zone = _zone(tz)
     repo = _repo(request)
-    hourly = await repo.hourly(scope, _floor_hour(start), end)
+    keys = bucket_keys(start, end, grain, zone)
+    if group == "all":
+        owners = 1
+    elif scope is not None:
+        owners = len(scope)
+    else:
+        owners = len(await _all_user_ids(repo))
+    points = owners * len(keys) * len(wanted)
+    if points > MAX_TIMESERIES_POINTS:
+        raise HTTPException(
+            400,
+            f"Timeseries too large ({points:,} points; max {MAX_TIMESERIES_POINTS:,}). "
+            "Use a coarser grain, a shorter window, fewer metrics or people, or group=all.",
+        )
+    with _db_errors():
+        hourly = await repo.hourly(scope, *hour_range(start, end, grain))
     user_order = scope if scope is not None else sorted({r["user_id"] for r in hourly})
 
     events: list[tuple[str, datetime, str, float]] = []
     if any(m in GITHUB_METRICS for m in wanted) and _gh_repo(request) is not None:
         events = await _github_events(request, scope, start, end)
-    keys = bucket_keys(start, end, grain, zone)
     return TimeseriesResponse(
         grain=grain,
         series=aggregate_series(
@@ -937,12 +1048,14 @@ async def get_breakdown(
 ) -> BreakdownResponse:
     scope = await _resolve_user_ids(request, user_ids)
     start, end = _window(from_, to)
-    _zone(tz)
+    tz_key = _zone(tz).key
     repo = _repo(request)
     rows: dict[tuple[str, str], dict[str, float | None]] = {}
 
     if dim in _PROMPT_KEYS:
-        for r in await repo.prompt_breakdown(scope, start, end, _PROMPT_KEYS[dim], tz):
+        with _db_errors(tz_key):
+            prompt_rows = await repo.prompt_breakdown(scope, start, end, _PROMPT_KEYS[dim], tz_key)
+        for r in prompt_rows:
             rows[(r["user_id"], r["key"])] = _num(
                 r,
                 "prompts",
@@ -958,7 +1071,9 @@ async def get_breakdown(
             rows[(r["user_id"], r["key"])]["agent_hours"] = finite(r.get("agent_run_hours"))
     if dim in ("repo", "tool", "session_class"):
         col = {"repo": "repo_label", "tool": "tool", "session_class": "session_class"}[dim]
-        for r in await repo.session_breakdown(scope, start, end, col):
+        with _db_errors():
+            session_rows = await repo.session_breakdown(scope, start, end, col)
+        for r in session_rows:
             m = rows.setdefault((r["user_id"], r["key"]), {})
             if dim == "session_class":
                 m.update(_num(r, "sessions", "prompts", "chars"))
@@ -1031,18 +1146,19 @@ async def list_prompts(
     cursor: str | None = None,
 ) -> PromptPage:
     scope = await _resolve_user_ids(request, user_ids)
-    start, end = _window(from_, to)
-    rows = await _repo(request).list_prompts(
-        scope,
-        start,
-        end,
-        repo=repo,
-        tool=tool,
-        min_chars=min_chars,
-        q=q,
-        cursor=_decode_cursor(cursor, 3),
-        limit=limit + 1,
-    )
+    start, end = _window(from_, to, max_span=MAX_SEARCH_WINDOW if q else MAX_WINDOW)
+    with _db_errors():
+        rows = await _repo(request).list_prompts(
+            scope,
+            start,
+            end,
+            repo=repo,
+            tool=tool,
+            min_chars=min_chars,
+            q=q,
+            cursor=_decode_cursor(cursor, 3),
+            limit=limit + 1,
+        )
     rows, nxt = _page(rows, limit, lambda r: (r["occurred_at"], r["session_id"], r["prompt_index"]))
     return PromptPage(
         items=[
@@ -1241,25 +1357,26 @@ async def list_prs(
 async def get_github_identities(request: Request) -> GithubIdentitiesResponse:
     require_admin(request)
     repo = _repo(request)
-    gh = _gh_repo(request)
     ids = await _all_user_ids(repo)
-    overrides = await repo.github_overrides(None)
-    linked: dict[str, str] = {}
-    if gh is not None:
-        try:
-            linked = await gh.linked_github_logins(None)
-        except Exception:
-            log.warning("productivity.github_links_unavailable", exc_info=True)
+    linked, overrides = await _identity_sources(request)
+    effective = resolve_github_logins(linked, overrides)
     users = await _users_by_id(request, None)
     all_ids = sorted(set(ids) | set(overrides) | set(linked))
     identities = []
     for uid in all_ids:
-        source = "override" if uid in overrides else "linked" if uid in linked else None
+        login = effective.get(uid)
+        source = (
+            "override"
+            if login is not None and login == overrides.get(uid)
+            else "linked"
+            if login is not None
+            else None
+        )
         identities.append(
             GithubIdentity(
                 user_id=uid,
                 email=users.get(uid, {}).get("email"),
-                github_login=overrides.get(uid) or linked.get(uid),
+                github_login=login,
                 source=source,
             )
         )
@@ -1273,6 +1390,16 @@ async def put_github_identity(request: Request, body: GithubIdentityUpdate) -> G
     if login is not None and not GITHUB_LOGIN_RE.match(login):
         raise HTTPException(422, "github_login is not a valid GitHub login")
     repo = _repo(request)
+    if login is not None:
+        linked, overrides = await _identity_sources(request)
+        for source, mapping in (("verified link", linked), ("override", overrides)):
+            for uid, existing in sorted(mapping.items()):
+                if uid != body.user_id and existing.lower() == login.lower():
+                    raise HTTPException(
+                        409,
+                        f"GitHub login {login!r} is already mapped to user {uid} ({source}); "
+                        "clear that mapping first",
+                    )
     admin_id = admin.get("id") if isinstance(admin, dict) else getattr(admin, "id", None)
     await repo.set_github_override(body.user_id, login, str(admin_id or ""))
     logins, _ = await _github_logins(request, [body.user_id])

@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
+import asyncpg
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -29,8 +30,9 @@ from neura.server.api_productivity import (
     aggregate_series,
     bucket_keys,
     productivity_router,
+    resolve_github_logins,
 )
-from neura.telemetry.productivity import HOURLY_METRICS
+from neura.telemetry.productivity import HOURLY_METRICS, prompt_stats
 
 ME = "user-me"
 OTHER = "user-other"
@@ -68,16 +70,29 @@ class FakeRepo:
 
     async def hourly(self, user_ids, start, end):
         self.calls.append(("hourly", user_ids))
-        return [r for r in self.hourly_rows if user_ids is None or r["user_id"] in user_ids]
+        return [
+            r
+            for r in self.hourly_rows
+            if (user_ids is None or r["user_id"] in user_ids) and start <= r["hour"] < end
+        ]
 
-    async def summary_prompts(self, user_ids, start, end):
-        self.calls.append(("summary_prompts", user_ids))
-        return [r for r in self.prompt_rows if user_ids is None or r["user_id"] in user_ids]
+    async def summary_prompt_stats(self, user_ids, start, end, tz):
+        """The Python reference over ``prompt_rows`` (the SQL is checked against it)."""
+        self.calls.append(("summary_prompt_stats", (user_ids, tz)))
+        by_user: dict[str, list] = {}
+        for r in self.prompt_rows:
+            if (user_ids is None or r["user_id"] in user_ids) and start <= r["occurred_at"] < end:
+                by_user.setdefault(r["user_id"], []).append(r)
+        zone = ZoneInfo(tz)
+        return [
+            {"user_id": uid, **prompt_stats(rows, lambda d: d.astimezone(zone).date())}
+            for uid, rows in by_user.items()
+        ]
 
-    async def summary_sessions(self, user_ids, start, end):
+    async def summary_session_classes(self, user_ids, start, end):
         return []
 
-    async def summary_questions(self, user_ids, start, end):
+    async def summary_question_stats(self, user_ids, start, end):
         return []
 
     async def prompt_breakdown(self, user_ids, start, end, key_sql, tz):
@@ -185,7 +200,7 @@ class TestScope:
         repo = FakeRepo()
         r = _client(repo).get("/api/productivity/summary")
         assert r.status_code == 200
-        assert ("summary_prompts", [ME]) in repo.calls
+        assert ("summary_prompt_stats", ([ME], "UTC")) in repo.calls
         assert [p["user_id"] for p in r.json()["people"]] == [ME]
 
     def test_own_id_is_allowed_for_non_admin(self):
@@ -227,10 +242,10 @@ class TestScope:
         repo = FakeRepo()
         client = _client(repo, user=ADMIN)
         assert client.get(f"/api/productivity/summary?user_ids={OTHER}").status_code == 200
-        assert ("summary_prompts", [OTHER]) in repo.calls
+        assert ("summary_prompt_stats", ([OTHER], "UTC")) in repo.calls
         r = client.get("/api/productivity/summary?user_ids=all")
         assert r.status_code == 200
-        assert ("summary_prompts", None) in repo.calls
+        assert ("summary_prompt_stats", (None, "UTC")) in repo.calls
         assert {p["user_id"] for p in r.json()["people"]} == {ME, OTHER}
 
     def test_people_lists_everyone_only_for_admin(self):
@@ -317,6 +332,43 @@ class TestSummary:
         assert m["issues_opened"] == 1 and m["prs_reviewed_for_others"] == 3
         assert m["agent_marked_prs_pct"] == 100
 
+    def test_summary_aggregates_in_the_database_with_the_zone_key(self):
+        """The route must not pull every prompt row into Python (unbounded memory)."""
+        repo = FakeRepo()
+        repo.prompt_rows = [_prompt_row(i) for i in range(1, 6)]
+        body = _client(repo).get(
+            "/api/productivity/summary?tz=Asia/Kolkata"
+            "&from=2026-09-01T00:00:00Z&to=2026-09-25T00:00:00Z"
+        )
+        assert body.status_code == 200
+        assert body.json()["people"][0]["metrics"]["human_prompts"] == 5
+        assert ("summary_prompt_stats", ([ME], "Asia/Kolkata")) in repo.calls
+
+    def test_zone_postgres_rejects_is_400_not_500(self):
+        class PgRejects(FakeRepo):
+            async def summary_prompt_stats(self, *a):
+                raise asyncpg.exceptions.InvalidParameterValueError(
+                    'time zone "Asia/Kolkata" not recognized'
+                )
+
+            async def prompt_breakdown(self, *a):
+                raise asyncpg.exceptions.InvalidParameterValueError(
+                    'time zone "Asia/Kolkata" not recognized'
+                )
+
+        client = _client(PgRejects())
+        r = client.get("/api/productivity/summary?tz=Asia/Kolkata")
+        assert r.status_code == 400 and "time zone" in r.json()["detail"]
+        r = client.get("/api/productivity/breakdown?dim=hour_of_day&tz=Asia/Kolkata")
+        assert r.status_code == 400
+
+    def test_query_timeout_is_503(self):
+        class Slow(FakeRepo):
+            async def summary_prompt_stats(self, *a):
+                raise asyncpg.exceptions.QueryCanceledError("canceling statement due to timeout")
+
+        assert _client(Slow()).get("/api/productivity/summary").status_code == 503
+
     def test_bad_window_and_tz(self):
         client = _client()
         assert (
@@ -378,6 +430,61 @@ class TestTimeseries:
         assert [p["t"][:10] for p in series["points"]] == ["2026-09-19", "2026-09-20", "2026-09-21"]
         assert [p["v"] for p in series["points"]] == [0, 2, 0]
         assert series["points"][1]["t"] == "2026-09-20T00:00:00+05:30"
+
+    def test_half_hour_zone_day_totals_equal_the_summary(self):
+        """Asia/Kolkata (+05:30): every hourly row lands in a bucket; totals match."""
+        repo = FakeRepo()
+        first = datetime(2026, 8, 31, 17, tzinfo=UTC)
+        repo.hourly_rows = [
+            _hour(first + timedelta(hours=i), engaged_minutes=60) for i in range(0, 52)
+        ]
+        window = "&from=2026-09-01T00:00:00%2B05:30&to=2026-09-03T00:00:00%2B05:30&tz=Asia/Kolkata"
+        client = _client(repo)
+        (series,) = client.get(
+            f"/api/productivity/timeseries?metrics=engaged_minutes&grain=day{window}"
+        ).json()["series"]
+        summary = client.get(f"/api/productivity/summary?{window[1:]}").json()
+        total = sum(p["v"] for p in series["points"])
+        assert total == summary["people"][0]["metrics"]["engaged_hours"] * 60 == 48 * 60
+        assert [p["t"] for p in series["points"]] == [
+            "2026-09-01T00:00:00+05:30",
+            "2026-09-02T00:00:00+05:30",
+        ]
+        # The first partial UTC hour (18:00Z = 23:30 local) is not dropped.
+        assert series["points"][0]["v"] == 24 * 60
+
+    def test_dst_fall_back_keeps_the_repeated_hour_apart(self):
+        repo = FakeRepo()
+        repo.hourly_rows = [
+            _hour(datetime(2026, 11, 1, 4 + i, tzinfo=UTC), human_prompts=i + 1) for i in range(4)
+        ]
+        (series,) = (
+            _client(repo)
+            .get(
+                "/api/productivity/timeseries?metrics=human_prompts&grain=hour"
+                "&tz=America/New_York&from=2026-11-01T04:00:00Z&to=2026-11-01T08:00:00Z"
+            )
+            .json()["series"]
+        )
+        assert [p["v"] for p in series["points"]] == [1, 2, 3, 4]
+        assert [p["t"] for p in series["points"]] == [
+            "2026-11-01T00:00:00-04:00",
+            "2026-11-01T01:00:00-04:00",
+            "2026-11-01T01:00:00-05:00",
+            "2026-11-01T02:00:00-05:00",
+        ]
+
+    def test_point_budget_is_enforced_before_loading(self):
+        repo = FakeRepo()
+        ids = ",".join(f"u{i}" for i in range(200))
+        r = _client(repo, user=ADMIN).get(
+            "/api/productivity/timeseries?grain=hour&user_ids="
+            + ids
+            + "&metrics=human_prompts,prompt_chars,engaged_minutes"
+            "&from=2026-08-01T00:00:00Z&to=2026-09-10T00:00:00Z"
+        )
+        assert r.status_code == 400 and "points" in r.json()["detail"]
+        assert not any(name == "hourly" for name, _ in repo.calls)
 
     def test_group_all_sums_counts_and_maxes_peaks(self):
         repo = FakeRepo()
@@ -491,6 +598,16 @@ class TestPagination:
         assert client.get("/api/productivity/prompts?limit=501").status_code == 422
         assert client.get("/api/productivity/prompts?cursor=not-a-cursor").status_code == 400
 
+    def test_text_search_window_is_capped(self):
+        r = _client().get(
+            "/api/productivity/prompts?q=deploy&from=2026-01-01T00:00:00Z&to=2026-09-01T00:00:00Z"
+        )
+        assert r.status_code == 400
+        ok = _client().get(
+            "/api/productivity/prompts?from=2026-01-01T00:00:00Z&to=2026-09-01T00:00:00Z"
+        )
+        assert ok.status_code == 200
+
     def test_filters_reach_the_repo(self):
         repo = FakeRepo()
         _client(repo).get("/api/productivity/prompts?repo=neura&tool=codex&min_chars=20&q=fix")
@@ -534,6 +651,28 @@ class TestAdmin:
             "/api/productivity/github-identities", json={"user_id": OTHER, "github_login": None}
         )
         assert cleared.json()["github_login"] is None and OTHER not in repo.overrides
+
+    def test_login_owned_by_another_user_is_409(self):
+        repo = FakeRepo()
+        repo.overrides = {OTHER: "octo"}
+        gh = AsyncMock()
+        gh.linked_github_logins.return_value = {"user-linked": "Linked-Login"}
+        gh.users.return_value = []
+        client = _client(repo, user=ADMIN, gh=gh)
+        r = client.put(
+            "/api/productivity/github-identities", json={"user_id": ME, "github_login": "OCTO"}
+        )
+        assert r.status_code == 409 and ME not in repo.overrides
+        r = client.put(
+            "/api/productivity/github-identities",
+            json={"user_id": ME, "github_login": "linked-login"},
+        )
+        assert r.status_code == 409
+        # Re-saving a user's own login is fine.
+        r = client.put(
+            "/api/productivity/github-identities", json={"user_id": OTHER, "github_login": "octo"}
+        )
+        assert r.status_code == 200
 
     def test_invalid_login_is_422(self):
         r = _client(user=ADMIN).put(
@@ -587,3 +726,33 @@ def test_metrics_catalogue_covers_hourly_set():
     assert {"engaged_hours", "agent_hours_total", "avg_wait_between_turns_min"} <= keys
     peak = next(m for m in body["metrics"] if m["key"] == "peak_concurrent_steered")
     assert peak["aggregation"] == "max"
+
+
+def test_resolve_github_logins_verified_link_wins_and_is_order_independent():
+    linked = {"b": "Octo", "c": "cee"}
+    overrides = {"a": "octo", "z": "cee", "c": "cee-typo"}
+    expected = {"b": "Octo", "c": "cee-typo"}
+    assert resolve_github_logins(linked, overrides) == expected
+    # Same answer whatever order the rows arrive in.
+    rev = resolve_github_logins(
+        dict(reversed(list(linked.items()))), dict(reversed(list(overrides.items())))
+    )
+    assert rev == expected
+    # Two overrides on one login: the smallest user id keeps it.
+    assert resolve_github_logins({}, {"y": "x1", "m": "X1"}) == {"m": "X1"}
+
+
+def test_scoped_lookup_never_takes_a_login_owned_outside_the_scope():
+    repo = FakeRepo()
+    repo.overrides = {ME: "shared"}
+    gh = AsyncMock()
+    gh.linked_github_logins.side_effect = lambda ids: (
+        {OTHER: "shared"} if ids is None or OTHER in ids else {}
+    )
+    gh.users.return_value = []
+    gh.prs.return_value = []
+    gh.issues_opened.return_value = []
+    gh.prs_reviewed_for_others.return_value = {}
+    body = _client(repo, gh=gh).get("/api/productivity/summary").json()
+    # OTHER's verified link owns "shared"; ME's override does not map.
+    assert body["people"][0]["metrics"]["prs_opened"] is None

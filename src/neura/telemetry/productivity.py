@@ -524,53 +524,109 @@ def _ratio(num: float, den: float, ndigits: int | None) -> float | None:
     return _r(num / den, ndigits) if den else None
 
 
-def summarize_person(
+def prompt_stats(prompts: Iterable[Mapping[str, Any]], local_date: Any) -> dict[str, Any]:
+    """One person's prompt aggregates over a window.
+
+    The Python reference for
+    :meth:`neura.db.repositories.productivity_repo.ProductivityRepository.summary_prompt_stats`,
+    which computes the same keys in SQL so the summary never loads prompt rows.
+    Percentiles are of the raw seconds; :func:`summarize_stats` converts them
+    to minutes (rounding is monotonic, so ``round(pct(x))`` equals the
+    report's ``pct(round(x))``).
+
+    ``prompts`` rows carry ``occurred_at`` (aware datetime), ``session_id``,
+    ``kind``, ``chars``, ``words``, ``agent_run_sec`` and ``human_wait_sec``;
+    ``local_date`` maps a datetime to the caller's local date.
+    """
+    rows = list(prompts)
+    chars = [int(p["chars"]) for p in rows]
+    per_s = list(Counter(p["session_id"] for p in rows).values())
+    run = [float(p["agent_run_sec"]) for p in rows]
+    wait = [
+        float(p["human_wait_sec"]) if p.get("human_wait_sec") is not None else None for p in rows
+    ]
+    return {
+        "n": len(rows),
+        "active_days": len({local_date(p["occurred_at"]) for p in rows}),
+        "slash": sum(p["kind"] == "slash" for p in rows),
+        "chars_sum": sum(chars),
+        "chars_p50": pct(chars, 0.5),
+        "chars_p90": pct(chars, 0.9),
+        "words_p50": pct([int(p["words"]) for p in rows], 0.5),
+        "over_500": sum(c >= 500 for c in chars),
+        "under_20": sum(c < 20 for c in chars),
+        "sessions": len(per_s),
+        "per_session_p50": pct(per_s, 0.5),
+        "per_session_p90": pct(per_s, 0.9),
+        "run_sec_p50": pct(run, 0.5),
+        "run_sec_p90": pct(run, 0.9),
+        "wait_sec_p50": pct(wait, 0.5),
+        "wait_sec_p75": pct(wait, 0.75),
+    }
+
+
+def question_stats(questions: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """One person's agent-question aggregates (reference for the SQL version).
+
+    Rows carry ``session_class``, ``is_plan_approval``, ``answered``,
+    ``answer_latency_sec`` and ``picked_first_option``. Only non-plan
+    questions in steered sessions count as asks.
+    """
+    rows = list(questions)
+    asks = [q for q in rows if not q["is_plan_approval"] and q["session_class"] == STEERED_CLASS]
+    answered = [q for q in asks if q["answered"]]
+    return {
+        "asks": len(asks),
+        "answered": len(answered),
+        "latency_sec_p50": pct(
+            [
+                float(q["answer_latency_sec"])
+                for q in asks
+                if q.get("answer_latency_sec") is not None
+            ],
+            0.5,
+        ),
+        "picked_first": sum(bool(q["picked_first_option"]) for q in answered),
+        "plan_approvals": sum(bool(q["is_plan_approval"]) for q in rows),
+    }
+
+
+EMPTY_PROMPT_STATS: dict[str, Any] = prompt_stats([], lambda d: d)
+EMPTY_QUESTION_STATS: dict[str, Any] = question_stats([])
+
+
+def _minutes2(sec: Any) -> float | None:
+    return None if sec is None else round(float(sec) / 60, 2)
+
+
+def summarize_stats(
     *,
-    prompts: Sequence[Mapping[str, Any]],
-    sessions: Sequence[Mapping[str, Any]],
-    questions: Sequence[Mapping[str, Any]],
+    prompts: Mapping[str, Any],
+    questions: Mapping[str, Any],
+    session_classes: Mapping[str, int],
     engaged_minutes: float,
     agent_minutes: float,
     prs: Sequence[Mapping[str, Any]],
     issues_opened: int | None,
     prs_reviewed_for_others: int | None,
-    local_date: Any,
 ) -> dict[str, float | None]:
-    """The headline metrics for one person over a window (the summary sheet).
+    """The headline metrics for one person from pre-aggregated inputs.
 
-    Inputs are plain row mappings:
-
-    * ``prompts`` — ``occurred_at`` (aware datetime), ``session_id``, ``kind``,
-      ``chars``, ``words``, ``agent_run_sec``, ``human_wait_sec``.
-    * ``sessions`` — ``session_class`` for every session active in the window.
-    * ``questions`` — ``session_class``, ``is_plan_approval``, ``answered``,
-      ``answer_latency_sec``, ``picked_first_option``.
-    * ``prs`` — authored PRs created in the window: ``created_at``,
-      ``merged_at``, ``additions``, ``deletions``, ``comments``,
-      ``review_threads``, ``reviews``, ``body``.
-    * ``local_date`` — ``datetime -> date`` in the caller's timezone.
-
-    GitHub fields are ``None`` when the person has no GitHub login mapped.
+    ``prompts`` / ``questions`` are :func:`prompt_stats` /
+    :func:`question_stats` shaped (or the SQL rows with the same keys);
+    ``session_classes`` counts sessions active in the window by class.
+    ``prs`` are authored PRs created in the window: ``created_at``,
+    ``merged_at``, ``additions``, ``deletions``, ``comments``,
+    ``review_threads``, ``reviews``, ``body``. GitHub fields are ``None``
+    when the person has no GitHub login mapped.
     """
-    rows = list(prompts)
-    n = len(rows)
-    days = {local_date(p["occurred_at"]) for p in rows}
-    nd = len(days)
-    per_session = Counter(p["session_id"] for p in rows)
-    per_s = list(per_session.values())
-    classes = Counter(s["session_class"] for s in sessions)
-    chars = [int(p["chars"]) for p in rows]
-    run_min = [round(float(p["agent_run_sec"]) / 60, 2) for p in rows]
-    wait_min = [
-        round(float(p["human_wait_sec"]) / 60, 2) if p.get("human_wait_sec") is not None else None
-        for p in rows
-    ]
+    n = int(prompts["n"] or 0)
+    nd = int(prompts["active_days"] or 0)
+    n_sessions = int(prompts["sessions"] or 0)
     eng = engaged_minutes / 60
     agent_all = agent_minutes / 60
-    asks = [
-        q for q in questions if not q["is_plan_approval"] and q["session_class"] == STEERED_CLASS
-    ]
-    answered = [q for q in asks if q["answered"]]
+    asks = int(questions["asks"] or 0)
+    answered = int(questions["answered"] or 0)
     has_gh = issues_opened is not None
     merged = [r for r in prs if r.get("merged_at")]
     hours_to_merge = [
@@ -589,46 +645,37 @@ def summarize_person(
         "active_days": nd,
         "human_prompts": n,
         "prompts_per_active_day": _ratio(n, nd, 1),
-        "slash_commands": sum(p["kind"] == "slash" for p in rows),
-        "prompt_chars_median": pct(chars, 0.5),
-        "prompt_chars_mean": _r(statistics.mean(chars)) if chars else None,
-        "prompt_chars_p90": pct(chars, 0.9),
-        "prompt_words_median": pct([int(p["words"]) for p in rows], 0.5),
-        "prompts_over_500_chars_pct": _ratio(100 * sum(c >= 500 for c in chars), n, 1),
-        "prompts_under_20_chars_pct": _ratio(100 * sum(c < 20 for c in chars), n, 1),
-        "total_chars_typed": sum(chars),
-        "steered_sessions": len(per_s),
-        "steered_sessions_per_active_day": _ratio(len(per_s), nd, 1),
-        "prompts_per_session_median": pct(per_s, 0.5),
-        "prompts_per_session_mean": _r(statistics.mean(per_s), 1) if per_s else None,
-        "prompts_per_session_p90": pct(per_s, 0.9),
-        "subagent_runs": sum(classes[c] for c in SUBAGENT_CLASSES),
-        "headless_agent_runs": sum(classes[c] for c in HEADLESS_CLASSES),
-        "agent_run_per_prompt_median_min": pct(run_min, 0.5),
-        "agent_run_per_prompt_p90_min": pct(run_min, 0.9),
-        "human_wait_median_min": pct(wait_min, 0.5),
-        "human_wait_p75_min": pct(wait_min, 0.75),
+        "slash_commands": int(prompts["slash"] or 0),
+        "prompt_chars_median": prompts["chars_p50"],
+        "prompt_chars_mean": _r(int(prompts["chars_sum"]) / n) if n else None,
+        "prompt_chars_p90": prompts["chars_p90"],
+        "prompt_words_median": prompts["words_p50"],
+        "prompts_over_500_chars_pct": _ratio(100 * int(prompts["over_500"] or 0), n, 1),
+        "prompts_under_20_chars_pct": _ratio(100 * int(prompts["under_20"] or 0), n, 1),
+        "total_chars_typed": int(prompts["chars_sum"] or 0),
+        "steered_sessions": n_sessions,
+        "steered_sessions_per_active_day": _ratio(n_sessions, nd, 1),
+        "prompts_per_session_median": prompts["per_session_p50"],
+        "prompts_per_session_mean": _r(n / n_sessions, 1) if n_sessions else None,
+        "prompts_per_session_p90": prompts["per_session_p90"],
+        "subagent_runs": sum(int(session_classes.get(c, 0)) for c in SUBAGENT_CLASSES),
+        "headless_agent_runs": sum(int(session_classes.get(c, 0)) for c in HEADLESS_CLASSES),
+        "agent_run_per_prompt_median_min": _minutes2(prompts["run_sec_p50"]),
+        "agent_run_per_prompt_p90_min": _minutes2(prompts["run_sec_p90"]),
+        "human_wait_median_min": _minutes2(prompts["wait_sec_p50"]),
+        "human_wait_p75_min": _minutes2(prompts["wait_sec_p75"]),
         "engaged_hours": _r(eng, 1),
         "engaged_hours_per_active_day": _ratio(eng, nd, 1),
         "agent_hours_all_sessions": _r(agent_all, 1),
         "agent_hours_per_engaged_hour": _ratio(agent_all, eng, 1),
-        "agent_questions_asked": len(asks),
-        "questions_per_100_prompts": _ratio(100 * len(asks), n, 1),
-        "questions_answered_pct": _ratio(100 * len(answered), len(asks), None),
-        "question_answer_latency_median_min": pct(
-            [
-                round(q["answer_latency_sec"] / 60, 2)
-                for q in asks
-                if q.get("answer_latency_sec") is not None
-            ],
-            0.5,
-        ),
+        "agent_questions_asked": asks,
+        "questions_per_100_prompts": _ratio(100 * asks, n, 1),
+        "questions_answered_pct": _ratio(100 * answered, asks, None),
+        "question_answer_latency_median_min": _minutes2(questions["latency_sec_p50"]),
         "picked_first_option_pct": (
-            _r(100 * sum(bool(q["picked_first_option"]) for q in answered) / len(answered))
-            if answered
-            else None
+            _r(100 * int(questions["picked_first"] or 0) / answered) if answered else None
         ),
-        "plan_approvals": sum(bool(q["is_plan_approval"]) for q in questions),
+        "plan_approvals": int(questions["plan_approvals"] or 0),
         "prs_opened": gh(len(prs)),
         "prs_merged": gh(len(merged)),
         "prs_merged_per_active_day": gh(_ratio(len(merged), nd, 2)),
@@ -647,6 +694,35 @@ def summarize_person(
         "merged_prs_per_engaged_hour": gh(_ratio(len(merged), eng, 2)),
         "prompts_per_merged_pr": gh(_ratio(n, len(merged), 1)),
     }
+
+
+def summarize_person(
+    *,
+    prompts: Sequence[Mapping[str, Any]],
+    sessions: Sequence[Mapping[str, Any]],
+    questions: Sequence[Mapping[str, Any]],
+    engaged_minutes: float,
+    agent_minutes: float,
+    prs: Sequence[Mapping[str, Any]],
+    issues_opened: int | None,
+    prs_reviewed_for_others: int | None,
+    local_date: Any,
+) -> dict[str, float | None]:
+    """The headline metrics for one person from raw fact rows (the reference path).
+
+    ``sessions`` rows carry ``session_class``; see :func:`prompt_stats`,
+    :func:`question_stats` and :func:`summarize_stats` for the rest.
+    """
+    return summarize_stats(
+        prompts=prompt_stats(prompts, local_date),
+        questions=question_stats(questions),
+        session_classes=Counter(s["session_class"] for s in sessions),
+        engaged_minutes=engaged_minutes,
+        agent_minutes=agent_minutes,
+        prs=prs,
+        issues_opened=issues_opened,
+        prs_reviewed_for_others=prs_reviewed_for_others,
+    )
 
 
 SUMMARY_KEYS: tuple[str, ...] = (
