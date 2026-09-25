@@ -677,6 +677,8 @@ export interface ReviewExampleItem {
   originating_prompt?: string | null;
   originating_prompt_at?: string | null;
   originating_prompt_truncated?: boolean;
+  /** Set when the prompt is withheld because it belongs to another person. */
+  originating_prompt_note?: string | null;
   ts?: string | null;
 }
 

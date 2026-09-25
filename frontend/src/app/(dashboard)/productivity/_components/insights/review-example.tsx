@@ -72,7 +72,8 @@ export function ReviewExample({ item }: Props) {
             </>
           ) : (
             <p className="rounded-lg border border-dashed p-2.5 text-xs text-muted-foreground">
-              No session is linked to this PR, so the originating prompt is unknown.
+              {item.originating_prompt_note ??
+                "No session is linked to this PR, so the originating prompt is unknown."}
             </p>
           )}
         </figure>
