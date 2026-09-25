@@ -107,18 +107,22 @@ async def _seed_session(c, user: str, *, outcome: str | None, modes: dict[str, f
     return sid
 
 
-async def _seed_prompt(c, sid, user, idx, *, spec, probs, task="bugfix", kind="human"):
+async def _seed_prompt(
+    c, sid, user, idx, *, spec, probs, task="bugfix", kind="human", words=12, text=None
+):
+    """``words`` defaults to the task-prompt minimum so later prompts count unless set."""
     at = T0 - timedelta(minutes=30 - idx)
     await c.execute(
         "INSERT INTO telemetry_fact_prompts (session_id, prompt_index, user_id, occurred_at, "
         "tool, repo_label, kind, chars, words, length_bucket, agent_run_sec, preview) "
-        "VALUES ($1::uuid, $2, $3, $4, 'claude', 'neura', $5, 10, 2, 'b', 60, $6)",
+        "VALUES ($1::uuid, $2, $3, $4, 'claude', 'neura', $5, 10, $6, 'b', 60, $7)",
         sid,
         idx,
         user,
         at,
         kind,
-        f"prompt {idx}",
+        words,
+        text if text is not None else f"prompt {idx}",
     )
     await c.execute(
         "INSERT INTO telemetry_fact_prompt_features (session_id, prompt_index, user_id, "
@@ -228,6 +232,36 @@ async def test_telemetry_insight_queries(tel):
     before = await repo.session_prompts([s1, s2], T0 - timedelta(minutes=29, seconds=30))
     assert [(r["session_id"], r["prompt_index"]) for r in before] == [(s1, 0), (s2, 0)]
     assert len(await repo.session_prompts([s1], None)) == 2  # the slash prompt is excluded
+
+
+@pytest.mark.skipif(_TEL is None, reason="Set TELEMETRY_TEST_DATABASE_URL to opt in.")
+async def test_clarity_reads_count_only_task_prompts(tel):
+    repo, pool = tel
+    long_ask = "please also add a regression test for the empty cursor case in the drawer"
+    long_ok = "ok ok ok yes yes yes lgtm lgtm ship it ship it thanks!"
+    async with pool.acquire() as c:
+        sid = await _seed_session(c, "u1", outcome="satisfied", modes={})
+        # First prompt counts even though it is short.
+        await _seed_prompt(c, sid, "u1", 0, spec=0.9, probs={}, words=3, text="fix the bug")
+        await _seed_prompt(c, sid, "u1", 1, spec=0.1, probs={}, words=1, text="continue")
+        await _seed_prompt(c, sid, "u1", 2, spec=0.1, probs={}, words=5,
+                           text="ok go ahead and push")  # fmt: skip
+        await _seed_prompt(c, sid, "u1", 3, spec=0.1, probs={}, words=12, text=long_ok)
+        await _seed_prompt(c, sid, "u1", 4, spec=0.5, probs={}, words=15, text=long_ask)
+
+    rows = await repo.insight_prompt_rows(["u1"], START, END)
+    assert sum(r["n"] for r in rows) == 2
+    assert sum(float(r["spec_sum"]) for r in rows) == pytest.approx(1.4)
+
+    hourly = [r for r in await repo.insight_hourly(["u1"], START, END) if r["kind"] == "prompts"]
+    assert sum(r["jev_prompts"] for r in hourly) == 2
+
+    page = await repo.insight_prompt_examples(
+        ["u1"], START, END, missing_criterion=None, task_type=None, descending=False,
+        cursor=None, limit=10,
+    )  # fmt: skip
+    assert [r["prompt_index"] for r in page] == [4, 0]
+    assert {r["preview"] for r in page} == {"fix the bug", long_ask}
 
 
 # ---------------------------------------------------------------- main DB

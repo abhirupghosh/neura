@@ -522,6 +522,10 @@ class TestThemes:
         assert theme["n_comments"] == 9 and theme["n_prs"] == 9
         assert theme["draft"]["target"] in ("claude_rule", "prompt_habit")
         assert theme["draft"]["markdown"].startswith("---\n")
+        if theme["draft"]["target"] == "claude_rule":
+            assert theme["draft"]["target_path"].startswith(".claude/rules/")
+        else:
+            assert theme["draft"]["target_path"] is None and theme["draft"]["note"]
         assert len(theme["exemplars"]) == 3
 
     def test_themes_repo_filter_and_default_window(self):

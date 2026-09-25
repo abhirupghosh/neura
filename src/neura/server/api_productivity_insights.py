@@ -167,6 +167,9 @@ class ThemeExemplar(BaseModel):
 class ThemeDraft(BaseModel):
     target: Literal["claude_rule", "agents_md", "checklist", "prompt_habit"]
     path_glob: str
+    #: Repo-relative file the draft belongs in; ``None`` for a prompt habit (see ``note``).
+    target_path: str | None = None
+    note: str | None = None
     markdown: str
 
 
@@ -257,12 +260,7 @@ async def _load_sessions(
 
 
 def _annotate(comment: dict[str, Any]) -> dict[str, Any]:
-    linked = bool(comment.get("evaluated")) and bool(comment.get("originating_session_ids"))
-    comment["linked"] = linked
-    comment["cause"] = ins.map_cause(
-        comment.get("preventable_p"), comment.get("missing"), comment.get("class"), linked
-    )
-    return comment
+    return ins.annotate_comment(comment)
 
 
 async def _load_comments(

@@ -16,6 +16,7 @@ Identity and admin come from :func:`neura.server.api_telemetry._user_id` and
 :func:`neura.server.api_telemetry._is_org_admin`, i.e. the stored
 ``users.role`` via :func:`neura.server.authz.is_admin` — never a header.
 
+from neura.telemetry import insights as ins
 Time handling: ``from`` / ``to`` are ISO-8601 (naive values are UTC) and
 default to the last 30 days. ``tz`` (IANA, default ``UTC``) sets the
 day / week bucket boundaries, the weekday / hour-of-day breakdowns and the
@@ -55,6 +56,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from neura.server.api_auth import api_auth_dependency, read_rate_limit_dependency
 from neura.server.api_telemetry import _is_org_admin, _user_id
 from neura.server.authz import require_admin
+from neura.telemetry import insights as ins
 from neura.telemetry.insights import INSIGHT_METRICS, PREVENTABLE_THRESHOLD, insight_derived
 from neura.telemetry.productivity import (
     EMPTY_PROMPT_STATS,
@@ -786,6 +788,14 @@ async def get_summary(
             classes[r["user_id"]][r["session_class"]] = int(r["n"])
         lo, hi = hour_range(start, end, "day")
         hourly = await repo.hourly(scope, lo, hi)
+        # Project 033 headlines, loaded exactly as ``/insights`` loads them.
+        insight_sessions: dict[str, list[ins.Session]] = defaultdict(list)
+        built = ins.build_sessions(
+            await repo.insight_prompt_rows(scope, start, end),
+            await repo.insight_sessions(scope, start, end),
+        )
+        for s in built.values():
+            insight_sessions[s.user_id].append(s)
 
     engaged: dict[str, float] = defaultdict(float)
     agent: dict[str, float] = defaultdict(float)
@@ -826,6 +836,16 @@ async def get_summary(
         except Exception:
             gh_ok = False
             log.warning("productivity.summary_github_failed", exc_info=True)
+    comments_by_user: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    if gh is not None and logins:
+        try:
+            for c in await gh.review_comments(list(logins.values()), start, end):
+                uid = login_to_user.get((c.get("pr_author") or "").lower())
+                if uid:
+                    comments_by_user[uid].append(ins.annotate_comment(dict(c)))
+        except Exception:
+            comments_by_user.clear()
+            log.warning("productivity.summary_review_comments_failed", exc_info=True)
 
     users = await _users_by_id(request, people_ids)
 
@@ -841,6 +861,9 @@ async def get_summary(
             prs=prs_by_user.get(uid, []),
             issues_opened=issues_by_user.get(uid, 0) if has_gh else None,
             prs_reviewed_for_others=(reviewed.get(logins[uid].lower(), 0) if has_gh else None),
+        )
+        metrics.update(
+            ins.summary_headlines(insight_sessions.get(uid, []), comments_by_user.get(uid, []))
         )
         people.append(
             SummaryPerson(

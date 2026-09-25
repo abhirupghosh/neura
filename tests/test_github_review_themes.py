@@ -130,6 +130,8 @@ def test_theme_metrics_and_score():
     want = 3 * (0.5 + 0.5) * math.exp(-1 / 30) * (1 + math.log(3))
     assert t["score"] == pytest.approx(want, abs=1e-3)
     assert t["draft"]["target"] == "prompt_habit"
+    assert t["draft"]["target_path"] is None
+    assert "prompt habit" in t["draft"]["note"]
 
 
 def test_ranking_prefers_recent_and_frequent():
@@ -172,6 +174,8 @@ def test_draft_markdown_is_deterministic_and_complete():
     draft = t["draft"]
     assert draft["target"] == "claude_rule"
     assert draft["path_glob"] == "src/neura/**/*.py"
+    assert draft["target_path"] == ".claude/rules/error-handling.md"
+    assert draft["note"] is None
     md = draft["markdown"]
     assert md.startswith("---\nname: error-handling-src-neura\n")
     assert 'paths: ["src/neura/**/*.py"]' in md

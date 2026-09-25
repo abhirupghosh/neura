@@ -8,7 +8,11 @@ database.
 
 Vocabulary:
 
-* A **scored prompt** is a human prompt jev has scored (``spec_score`` not NULL).
+* A **task prompt** is a human prompt that starts or redirects a task (see
+  :func:`is_task_prompt`): the first human prompt of its session, or a later one with
+  ``>= TASK_MIN_WORDS`` words that is not a pure approval / continuation ("continue",
+  "ok", "lgtm", "ship it", ...). Clarity only counts task prompts.
+* A **scored prompt** is a task prompt jev has scored (``spec_score`` not NULL).
   Criterion *present* means its probability is ``>= CRITERION_THRESHOLD``.
 * A **session** is an interactive session with human prompts in the window. Its
   *clarity* is the mean ``spec_score x 100`` of its scored prompts (``None`` if none).
@@ -20,6 +24,7 @@ Vocabulary:
 from __future__ import annotations
 
 import math
+import re
 import statistics
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -87,6 +92,64 @@ PANELS: dict[str, tuple[str, ...]] = {
     "review": ("causes", "preventable", "themes"),
 }
 COMPARES: tuple[str, ...] = ("none", "team", "thirds")
+
+
+# ---------------------------------------------------------------------------
+# Task prompts
+# ---------------------------------------------------------------------------
+
+#: A non-first prompt needs at least this many words to count as a task prompt.
+TASK_MIN_WORDS = 12
+#: Phrases that, when they make up the whole prompt, are a pure approval / continuation.
+APPROVAL_PHRASES: tuple[str, ...] = (
+    "continue",
+    "go ahead",
+    "yes",
+    "ok",
+    "lgtm",
+    "merged",
+    "ship it",
+    "proceed",
+    "do it",
+    "looks good",
+    "thanks",
+)
+_SEP = r"""[\s.,!?;:'"()-]*"""
+#: Case-insensitive; valid as both a Python ``re`` and a Postgres ``~*`` pattern.
+APPROVAL_PATTERN = rf"^{_SEP}(({'|'.join(APPROVAL_PHRASES)}){_SEP})+$"
+_APPROVAL_RE = re.compile(APPROVAL_PATTERN, re.IGNORECASE)
+
+
+def is_approval(text: str | None) -> bool:
+    """True when ``text`` consists only of :data:`APPROVAL_PHRASES` and punctuation."""
+    return bool(text) and _APPROVAL_RE.match(text or "") is not None
+
+
+def is_task_prompt(*, first: bool, words: int | None, text: str | None) -> bool:
+    """A prompt that starts (``first``) or redirects a task.
+
+    Later prompts count when they have ``>= TASK_MIN_WORDS`` words and are not a pure
+    approval / continuation. The SQL twin is :func:`task_prompt_sql`.
+    """
+    if first:
+        return True
+    return (words or 0) >= TASK_MIN_WORDS and not is_approval(text)
+
+
+def task_prompt_sql(alias: str) -> str:
+    """SQL predicate for :func:`is_task_prompt` over a prompt row aliased ``alias``.
+
+    ``alias`` must expose ``session_id`` / ``prompt_index``; words and text come from
+    ``telemetry_fact_prompts``. Takes one ``%s`` argument: :data:`APPROVAL_PATTERN`.
+    """
+    return (
+        "(NOT EXISTS (SELECT 1 FROM telemetry_fact_prompts p0 "
+        f"WHERE p0.session_id = {alias}.session_id AND p0.kind = 'human' "
+        f"AND p0.prompt_index < {alias}.prompt_index) "
+        "OR EXISTS (SELECT 1 FROM telemetry_fact_prompts tp "
+        f"WHERE tp.session_id = {alias}.session_id AND tp.prompt_index = {alias}.prompt_index "
+        f"AND tp.words >= {TASK_MIN_WORDS} AND coalesce(tp.preview, '') !~* %s))"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -172,6 +235,16 @@ def map_cause(
     if missing == "context":
         return "context_gap"
     return "spec_gap"
+
+
+def annotate_comment(comment: dict[str, Any]) -> dict[str, Any]:
+    """Stamp ``linked`` and ``cause`` on one review-comment row (in place)."""
+    linked = bool(comment.get("evaluated")) and bool(comment.get("originating_session_ids"))
+    comment["linked"] = linked
+    comment["cause"] = map_cause(
+        comment.get("preventable_p"), comment.get("missing"), comment.get("class"), linked
+    )
+    return comment
 
 
 # ---------------------------------------------------------------------------
@@ -581,6 +654,21 @@ INSIGHT_BASES: tuple[str, ...] = (
     "_eligible_comments_on_opened",
     "_prs_opened",
 )
+
+
+def summary_headlines(
+    sessions: Sequence[Session], comments: Sequence[Mapping[str, Any]]
+) -> dict[str, float | None]:
+    """Per-person Overview keys: the three ``/insights`` headlines, n < 5 suppressed.
+
+    ``sessions`` / ``comments`` are one person's, built exactly as for ``/insights``
+    (:func:`build_sessions`, comments annotated with :func:`map_cause`).
+    """
+    return {
+        "clarity_score": suppress(clarity_core(sessions, "coverage")).headline,
+        "satisfied_rate": suppress(sessions_core(sessions, "outcomes")).headline,
+        "preventable_comment_share": suppress(review_core(comments, "preventable")).headline,
+    }
 
 
 def insight_derived(b: Mapping[str, float]) -> dict[str, float | None]:

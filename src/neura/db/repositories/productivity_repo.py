@@ -38,7 +38,12 @@ from typing import Any
 from neura.db.connection import looks_like_select, translate_placeholders
 from neura.db.repositories.base import BaseRepository
 from neura.github.comment_objective import ELIGIBLE_CLASSES, INELIGIBLE_REVIEWER_KINDS
-from neura.telemetry.insights import CRITERIA, CRITERION_THRESHOLD
+from neura.telemetry.insights import (
+    APPROVAL_PATTERN,
+    CRITERIA,
+    CRITERION_THRESHOLD,
+    task_prompt_sql,
+)
 from neura.telemetry.productivity import HOURLY_METRICS
 
 Cursor = tuple[Any, ...] | None
@@ -417,13 +422,14 @@ class ProductivityRepository(_TimeoutMixin, BaseRepository):
     async def insight_prompt_rows(
         self, user_ids: Sequence[str] | None, start: datetime, end: datetime
     ) -> list[dict[str, Any]]:
-        """Scored human prompts aggregated per ``(user, session, task_type)``.
+        """Scored task prompts aggregated per ``(user, session, task_type)``.
 
+        Only task prompts (:func:`neura.telemetry.insights.task_prompt_sql`) count.
         ``c_<criterion>`` counts prompts whose jev criterion probability is
         ``>= CRITERION_THRESHOLD``.
         """
-        where = ["e.kind = 'human'", "j.spec_score IS NOT NULL"]
-        args: list[Any] = []
+        where = ["e.kind = 'human'", "j.spec_score IS NOT NULL", task_prompt_sql("e")]
+        args: list[Any] = [APPROVAL_PATTERN]
         _scope(where, args, user_ids, "e.user_id")
         _window(where, args, "e.occurred_at", start, end)
         return await self._execute(
@@ -478,15 +484,15 @@ class ProductivityRepository(_TimeoutMixin, BaseRepository):
         cursor: Cursor,
         limit: int,
     ) -> list[dict[str, Any]]:
-        """Scored human prompts ordered by ``spec_score`` (then session, index).
+        """Scored task prompts ordered by ``spec_score`` (then session, index).
 
         ``missing_criterion`` (one of :data:`CRITERIA`) keeps prompts whose
         criterion probability is below the threshold. ``preview`` is the stored
         prompt text — the field the ``/prompts`` drill-down returns under the
         same scope rule.
         """
-        where = ["f.kind = 'human'", "j.spec_score IS NOT NULL"]
-        args: list[Any] = []
+        where = ["f.kind = 'human'", "j.spec_score IS NOT NULL", task_prompt_sql("f")]
+        args: list[Any] = [APPROVAL_PATTERN]
         _scope(where, args, user_ids, "f.user_id")
         _window(where, args, "f.occurred_at", start, end)
         if missing_criterion is not None:
@@ -580,12 +586,12 @@ class ProductivityRepository(_TimeoutMixin, BaseRepository):
     ) -> list[dict[str, Any]]:
         """Per ``(user, UTC hour)`` base sums for the insight timeseries metrics.
 
-        Prompts are bucketed by ``occurred_at``; sessions (outcome, confirmed
+        Prompts (task prompts only) are bucketed by ``occurred_at``; sessions (outcome, confirmed
         failure modes) by ``last_active_at``. Rows carry ``kind`` =
         ``prompts`` | ``sessions``.
         """
-        p_where = ["e.kind = 'human'", "j.spec_score IS NOT NULL"]
-        p_args: list[Any] = []
+        p_where = ["e.kind = 'human'", "j.spec_score IS NOT NULL", task_prompt_sql("e")]
+        p_args: list[Any] = [APPROVAL_PATTERN]
         _scope(p_where, p_args, user_ids, "e.user_id")
         _window(p_where, p_args, "e.occurred_at", start, end)
         s_where = ["s.session_class = 'interactive'", "s.human_prompts > 0"]

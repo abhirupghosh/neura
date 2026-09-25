@@ -335,3 +335,64 @@ def test_insight_derived_ratios_and_zero_denominators():
     empty = insight_derived({})
     assert empty["confirmed_failure_modes"] == 0.0
     assert all(v is None for k, v in empty.items() if k != "confirmed_failure_modes")
+
+
+# ---------------------------------------------------------------- task prompts
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["continue", "Yes.", "ok, go ahead!", "LGTM ship it", "merged", "thanks!!", "do it - proceed",
+     "looks good, thanks"],
+)  # fmt: skip
+def test_pure_approvals_are_not_task_prompts(text):
+    from neura.telemetry.insights import is_approval, is_task_prompt
+
+    assert is_approval(text)
+    assert not is_task_prompt(first=False, words=len(text.split()), text=text)
+    # Even padded past the word minimum, an approval-only prompt is excluded.
+    padded = " ".join([text] * 12)
+    assert not is_task_prompt(first=False, words=len(padded.split()), text=padded)
+
+
+@pytest.mark.parametrize(
+    ("first", "words", "text", "expected"),
+    [
+        (True, 1, "continue", True),  # the first prompt always starts a task
+        (False, 5, "ok go ahead and push", False),  # short follow-up
+        (False, 11, "rename the helper and update every caller in the server package", False),
+        (False, 12, "rename the helper and update every caller in the server package now", True),
+        (False, 14, "continue, but this time also add tests for the empty cursor branch", True),
+        (False, None, None, False),
+    ],
+)
+def test_task_prompt_rule(first, words, text, expected):
+    from neura.telemetry.insights import is_task_prompt
+
+    assert is_task_prompt(first=first, words=words, text=text) is expected
+
+
+def test_task_prompt_sql_takes_the_approval_pattern():
+    from neura.telemetry.insights import TASK_MIN_WORDS, task_prompt_sql
+
+    sql = task_prompt_sql("e")
+    assert sql.count("%s") == 1
+    assert f"tp.words >= {TASK_MIN_WORDS}" in sql and "e.prompt_index" in sql
+
+
+def test_summary_headlines_reuse_the_panel_math():
+    from neura.telemetry.insights import Session, annotate_comment, summary_headlines
+
+    sessions = [
+        Session(f"s{i}", "u", n=1, spec_sum=0.5, outcome=o, interactive=True)
+        for i, o in enumerate(["satisfied", "satisfied", "partial", "abandoned", "unclear"])
+    ]
+    comments = [
+        annotate_comment({"evaluated": True, "originating_session_ids": ["s0"],
+                          "preventable_p": p, "missing": "context"})
+        for p in (0.9, 0.6, 0.1, 0.2, 0.3)
+    ]  # fmt: skip
+    out = summary_headlines(sessions, comments)
+    # Only four rated sessions (unclear excluded) -> satisfied rate suppressed.
+    assert out == {"clarity_score": 50.0, "satisfied_rate": None,
+                   "preventable_comment_share": 40.0}  # fmt: skip

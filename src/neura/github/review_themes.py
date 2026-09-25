@@ -547,4 +547,31 @@ def draft_for(
         lines.append(f"**Don't:** repeat what review flagged — “{dont}”")
     lines += ["", "**Check:**", "", "```bash", check, "```", "", "**Evidence:**", ""]
     lines += [f"- {u}" for u in evidence] or ["- (no PR links)"]
-    return {"target": target, "path_glob": glob, "markdown": "\n".join(lines) + "\n"}
+    return {
+        "target": target,
+        "path_glob": glob,
+        "target_path": draft_target_path(target, slip),
+        "note": PROMPT_HABIT_NOTE if target == "prompt_habit" else None,
+        "markdown": "\n".join(lines) + "\n",
+    }
+
+
+#: Shown instead of a file path when the draft is a prompt habit.
+PROMPT_HABIT_NOTE = (
+    "No file: use this as a prompt habit and say it in the prompt when you start the task."
+)
+
+
+def draft_target_path(target: str, slip_type: str) -> str | None:
+    """Repo-relative file a draft is meant to live in; ``None`` for a prompt habit.
+
+    ``claude_rule`` drafts go to ``.claude/rules/<slip-type>.md``; the ``paths:`` glob in
+    the draft's frontmatter scopes where the rule loads.
+    """
+    if target == "claude_rule":
+        return f".claude/rules/{slip_type.replace('_', '-')}.md"
+    if target == "agents_md":
+        return "AGENTS.md"
+    if target == "checklist":
+        return ".github/pull_request_template.md"
+    return None

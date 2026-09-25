@@ -63,8 +63,17 @@ Takeaways are deterministic templates filled from rows, e.g. "Your prompts say h
 time; sessions that do end satisfied 1.6× as often." (only when both sides have n ≥ 5).
 
 Definitions:
-- clarity score = mean spec_score×100 over jev-scored human prompts (telemetry_fact_prompt_jev join
+- clarity score = mean spec_score×100 over jev-scored **task prompts** (telemetry_fact_prompt_jev join
   telemetry_prompt_quality_effective). Criterion present = its probability ≥ 0.5.
+- task prompt (deterministic, `insights.is_task_prompt` / SQL twin `insights.task_prompt_sql`): the first
+  human prompt of each session, plus any later human prompt with ≥ 12 words (`TASK_MIN_WORDS`) that is not a
+  pure approval / continuation — a prompt made up entirely of `continue`, `go ahead`, `yes`, `ok`, `lgtm`,
+  `merged`, `ship it`, `proceed`, `do it`, `looks good`, `thanks` and punctuation
+  (`insights.APPROVAL_PATTERN`, case-insensitive). Every clarity read uses it: headline, coverage, impact,
+  task_type, thirds (and so sessions/by_clarity), the summary `clarity_score`, the timeseries
+  `clarity_score` / `verification_rate`, and the clarity examples drawer. UI copy for the Estimated
+  tooltip: "Scored over prompts that start or redirect a task; short follow-ups like 'continue' are
+  excluded."
 - satisfied rate = outcome='satisfied' / sessions with an outcome (excluding 'unclear').
 - impact lift = satisfied rate of sessions where ≥ half the prompts meet the criterion ÷ where < half.
 - confirmed failure modes = rows in telemetry_session_failure_modes_effective with confirmed.
@@ -92,8 +101,14 @@ Deterministic recurring-issue clusters over eligible review comments (default wi
 ```
 {items: [{id, title, slip_type, path_area, n_comments, n_prs, n_authors, addressed_rate,
           preventable_share, score, last_seen, exemplars: [{comment_id, pr_url, path, body_preview}],
-          draft: {target: "claude_rule"|"agents_md"|"checklist"|"prompt_habit", path_glob, markdown}}]}
+          draft: {target: "claude_rule"|"agents_md"|"checklist"|"prompt_habit", path_glob,
+                  target_path: string|null, note: string|null, markdown}}]}
 ```
+- `draft.target_path` is the repo-relative file the draft belongs in: `claude_rule` →
+  `.claude/rules/<slip-type>.md` (slip_type with `_` → `-`), scoped by the `paths:` glob in the draft's
+  frontmatter; `agents_md` → `AGENTS.md`; `checklist` → `.github/pull_request_template.md`;
+  `prompt_habit` → `null` with `note` telling the reader to use it as a prompt habit (no file). Clients
+  show `target_path` (or `note` when null) and only fall back to guessing when the key is absent.
 - Keys: slip_type (curated lexicon over the classifier's output + comment text: null_handling,
   error_handling, concurrency, async_await, sql_query, security_input, type_contract, resource_cleanup,
   tests_missing, performance, other) × path_area (first two dirs + extension).
@@ -111,6 +126,9 @@ preventable_comment_share (pct), review_comments_per_pr (ratio). Computed at que
 tables (no hourly rollup change) and bucketed like existing metrics.
 
 ## Implementation notes (backend, `feat/insights-api`)
+- **Summary keys.** `/summary` returns `clarity_score`, `satisfied_rate`, `preventable_comment_share` per
+  person for the Overview comparison table, computed by `insights.summary_headlines` from the same loads as
+  `/insights` (clarity/coverage, sessions/outcomes, review/preventable headlines) — null when n < 5.
 Code: `src/neura/server/api_productivity_insights.py` (routes), `src/neura/telemetry/insights.py` (panel
 math, takeaways), `src/neura/github/review_themes.py` (themes + drafts), repository reads in
 `src/neura/db/repositories/productivity_repo.py`. Clarifications and small deviations from the contract above:
