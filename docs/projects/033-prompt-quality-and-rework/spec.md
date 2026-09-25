@@ -1,0 +1,90 @@
+# 033 — Prompt quality, session failure modes and rework (deterministic)
+
+## Goal
+Help everyone write better prompts and work better with agents by measuring, without any LLM spend:
+1. how specific each human prompt is,
+2. which failure modes each agent session shows,
+3. how many PR review comments (and which kinds) follow from those sessions, and
+4. which merged PRs later needed a fix, revert or cleanup (git blame / SZZ), including outside PR review.
+
+An LLM layer comes later: it reads only flagged prompts/sessions and writes recommendations. The deterministic
+features below stay the ground truth it is evaluated against.
+
+## What exists (2026-09-25)
+- Telemetry: `telemetry_fact_prompts`, `telemetry_fact_agent_questions`, `telemetry_fact_productivity_sessions`
+  (project 032); `telemetry_fact_sessions` (interruptions, tool denials, stuck loops, outcome); rewound branches
+  (`telemetry/branching.py`).
+- GitHub (main DB): ~3,000 PRs since 2026-05-28 in `github_prs`; ~4,500 comments in `github_pr_comments` with
+  `reviewer_kind` (human 1,506 / ai_reviewer 1,303 / ci_bot 1,406 / unknown 315), path/line/thread/commit ids.
+- Session → PR join today: branch match covers 290 of 2,938 PR head branches, because `telemetry_sessions.branch`
+  keeps the *first* branch seen (`telemetry_repo.py` COALESCE upsert). Session events contain 1,881 distinct
+  `github.com/.../pull/N` URLs (mostly `gh pr create` output) that nothing extracts yet.
+- Gaps: no commits/SHAs/files per PR; no full-history clone (GitNexus clones are `--depth 1`); comment content is
+  unclassified; `is_resolved` NULL on REST-only backfills. An unmerged session↔PR attribution layer exists on
+  `feat/trajectory-graph-storage` (draft #330) — reuse it.
+
+## Pipeline
+
+### 1. Capture (joins)
+- Extract PR URLs from tool output (`tool_result`, `exec_command_end`) → `telemetry_session_prs(session_id, repo, pr_number, source='url'|'branch'|'sha', first_seen)`.
+- Record every branch a session is on (`telemetry_session_branches(session_id, branch, first_seq)`), not just the first.
+- Full-history bare mirrors per repo (`--filter=blob:none`), commit→PR map from squash-merge ` (#N)` suffixes on
+  `git log --first-parent`, fallback `GET /repos/{o}/{r}/commits/{sha}/pulls`; store `github_pr_commits(repo, pr_number, sha)`.
+
+### 2. Prompt quality features (per human prompt)
+Regex/lexicon features: path or file reference, backticked identifiers, pasted error/stack trace, acceptance criteria
+(`should|must|expect|done when|so that`), verification instruction (`run tests|pytest|verify|screenshot|curl`),
+constraints (`don't|only|without|must not`), examples/code fences, repro steps, ticket/PR links, length bin,
+question vs imperative, vagueness lexicon (`fix it|clean up|better|somehow|etc|stuff`), multiple asks.
+Evidence: verification in the prompt was the top predictor of adopted code in 265 OSS PR prompts (arXiv 2606.19644);
+knowledge gaps appeared in 44.6% of prompts in ineffective conversations vs 12.6% in effective ones (arXiv 2501.11709).
+
+### 3. Session failure modes
+| Mode | Deterministic rule |
+|---|---|
+| Correction loop | user turn after agent turn matches `^(no\b|not what|that's not|I meant|I said|wrong|actually,|instead|revert|undo)` or `still (broken|failing|wrong)` |
+| Retry spiral | same normalised command fails ≥3 times consecutively |
+| Search loop | ≥10 consecutive read/search calls with no edit and no validation run |
+| Thrashing | ≥3 edits to the same file/hunk not surviving to the final diff; `git restore/reset/checkout --` in-session |
+| False progress | agent claims `tests pass|done|fixed` while the last test exited non-zero or none ran |
+| Post-compaction loss | correction turn or re-read of already-read files after a compaction marker |
+| Scope creep | changed files never mentioned by any prompt |
+| Avoidable question | agent question whose answer (path/value) appears in an earlier prompt |
+| Existing | interruptions, tool denials, stuck loops, rewound branches, outcome |
+Evidence: arXiv 2605.29442, 2607.09510, 2607.06184, 2603.24631, 2511.00197.
+
+### 4. Review comment classification
+First match wins: spec mismatch (`not what (was|we) (asked|wanted)|out of scope|the (ticket|issue|spec) (says|asks)|misunderstood`),
+defect, missing tests, design, docs, nit, question, ack. Human and AI-reviewer comments are counted separately.
+"Addressed" = resolved OR outdated OR a later commit changed lines within ±10 of the comment OR reply matches
+`done|fixed|updated`. Backfill comments via GraphQL so resolution is populated. Taxonomy: Turzo & Bosu 2023
+(arXiv 2302.11686).
+
+### 5. Rework via SZZ (inside and outside PRs)
+- Fix labelling: exact — `Revert "…"`, `This reverts commit <sha>`, "introduced by <sha>/#N"; heuristic — `fix:`/`hotfix`
+  prefix or branch, fix/regression keywords, bug-labelled linked issue; `chore:|refactor:|style:|docs:` = rework, not defect.
+- Inducing commit: R-SZZ (PySZZ) — blame deleted/modified lines of the fix at `fix^` with `-w -M -C`, auto-built
+  `.git-blame-ignore-revs` (formatter/mass-rename commits), skip blank/comment/import/generated/lockfile lines, candidates
+  must predate the fix, keep most recent; >10 candidates → low confidence. Also emit B-SZZ as high-recall set.
+  Published: R-SZZ precision 0.66, 0.73 with date filter (Rosa et al., ICSE 2021, arXiv 2102.03300).
+- Metrics per person and per agent-vs-human PR: defect-inducing PR ratio (7/30 days), revert rate, 21-day churn
+  (GitClear), chore follow-up ratio. Exclude fixes inside the same PR or stacked PRs opened before merge.
+  Reference: agent PRs get verified fixes at 1.62× the odds of human PRs in the same repos (arXiv 2609.26847).
+
+### 6. Linking outcomes to prompts
+Outcome per PR: comments per 100 changed lines (human / AI separately), spec-mismatch share, review rounds, follow-up
+commits after first review, later fixes (SZZ). Explanatory: the originating sessions' prompt features and failure modes.
+Controls: log PR size, repo, reviewer, author, task type, touches-tests, period, multi-session PRs. Methods:
+negative-binomial with size offset and random effects; within-author comparisons (same person's specific vs vague prompts);
+coarsened exact matching; Benjamini–Hochberg across features; repo-clustered bootstrap CIs.
+
+## Validation
+Hand-label ~200 prompts, session turns, comments and SZZ links; report precision/recall (Wilson intervals) per rule
+and two-rater κ before any number reaches the UI.
+
+## Build order
+1. Capture: PR-URL extraction + session branches + backfill; commit→PR map; GraphQL comment backfill.
+2. Prompt features, failure-mode rules, comment classifier (facts tables, same hourly job as 032).
+3. SZZ: mirrors, fix labelling, blame, rework metrics.
+4. Validation sample, then "Prompt quality" and "Rework" tabs in /productivity.
+5. Later: LLM recommendations over flagged items, evaluated against these features.

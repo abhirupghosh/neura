@@ -114,6 +114,9 @@ class _FakeCommentRepo:
     ) -> None:
         self.thread_patches.append((github_comment_id, kind))
 
+    async def update_thread_replies(self, *, root_comment_id: int, **fields: Any) -> None:
+        self.thread_patches.append((root_comment_id, "replies"))
+
 
 class _Harness:
     """Bundles the fakes plus the deps object the script consumes."""

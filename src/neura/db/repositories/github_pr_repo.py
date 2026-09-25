@@ -9,7 +9,12 @@ the three denormalized comment-count columns
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from typing import Any
+
 from neura.db.repositories.base import BaseRepository, _validate_column_names
+from neura.db.repositories.github_pr_commit_repo import write_commits
 from neura.db.sql_dialect import upsert_sql
 
 
@@ -311,6 +316,88 @@ class GitHubPRRepository(BaseRepository):
             tuple(args),
         )
 
+    async def update_by_number(
+        self,
+        *,
+        repo_full_name: str,
+        pr_number: int,
+        **fields: object,
+    ) -> None:
+        """Patch every cached row for one GitHub PR, across all projects.
+
+        ``github_prs`` fans one GitHub PR out to one row per linked project
+        (plus a ``project_id IS NULL`` row). Per-PR details (size, SHAs,
+        resume markers) are properties of the PR on GitHub, so the detail
+        backfill fetches once and writes every copy in one statement.
+        """
+        if not fields:
+            return
+        _validate_column_names(fields.keys())
+        assignments = ", ".join(f"{col} = %s" for col in fields)
+        await self._execute(
+            f"UPDATE {self.TABLE} SET {assignments} WHERE repo_full_name = %s AND pr_number = %s",
+            (*fields.values(), repo_full_name, pr_number),
+        )
+
+    async def apply_details(
+        self,
+        *,
+        repo_full_name: str,
+        pr_number: int,
+        fields: dict[str, Any],
+        commits: Sequence[dict[str, Any]],
+        prune: bool,
+    ) -> int | None:
+        """Atomically write one PR's detail snapshot, commits and resume marker.
+
+        ``fields`` must carry the snapshot's ``updated_at_remote``. Inside one
+        transaction the PR's rows are locked (``FOR UPDATE``) and the write is
+        **rejected** when any copy already holds a newer ``updated_at_remote``
+        -- e.g. a ``pull_request`` webhook landed a later push while this
+        fetch was in flight. Applying the older snapshot would roll back
+        ``head_sha`` / size and stamp ``details_synced_at`` over data it never
+        saw, so the backfill would treat the row as fresh. A snapshot with no
+        remote timestamp cannot prove it is current and is rejected whenever a
+        stored copy has one.
+
+        Returns the number of commits written, or ``None`` when the snapshot
+        was rejected as stale (or no ``github_prs`` row exists yet); then
+        nothing -- PR fields, commits or marker -- was written.
+        """
+        _validate_column_names(fields.keys())
+        incoming = _aware(fields.get("updated_at_remote"))
+        async with self._transaction() as (_conn, cur):
+            await cur.execute(
+                f"SELECT updated_at_remote FROM {self.TABLE} "
+                "WHERE repo_full_name = %s AND pr_number = %s FOR UPDATE",
+                (repo_full_name, pr_number),
+            )
+            stored = await cur.fetchall()
+            if not stored:
+                return None
+            for row in stored:
+                current = _aware(row.get("updated_at_remote"))
+                if current is not None and (incoming is None or current > incoming):
+                    return None
+
+            async def _execute(query: str, args: tuple) -> None:
+                await cur.execute(query, args)
+
+            written = await write_commits(
+                _execute,
+                repo_full_name=repo_full_name,
+                pr_number=pr_number,
+                commits=commits,
+                prune=prune,
+            )
+            assignments = ", ".join(f"{col} = %s" for col in fields)
+            await cur.execute(
+                f"UPDATE {self.TABLE} SET {assignments} "
+                "WHERE repo_full_name = %s AND pr_number = %s",
+                (*fields.values(), repo_full_name, pr_number),
+            )
+            return written
+
     async def delete(self, pr_id: str) -> None:
         """Delete a cached PR by its server-generated ``id`` (uuid)."""
         await self._execute(
@@ -345,3 +432,9 @@ class GitHubPRRepository(BaseRepository):
             """,
             (pr_id, pr_id, pr_id, pr_id),
         )
+
+
+def _aware(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    return None

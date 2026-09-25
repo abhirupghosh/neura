@@ -744,6 +744,7 @@ def _schedule_github_backfill(
                 pr_repo=pr_repo,
                 comment_repo=comment_repo,
                 project_integration_repo=int_repo,
+                commit_repo=getattr(ctx, "github_pr_commit_repo", None),
             )
             issue_stats_prs = 0
             issue_stats_errors = 0

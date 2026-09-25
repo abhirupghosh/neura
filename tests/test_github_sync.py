@@ -8,6 +8,7 @@ SQL itself — that's covered in ``test_github_pr_repo.py``.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
 
@@ -71,6 +72,7 @@ class _FakeCommentRepo:
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
         self.thread_patches: list[dict[str, Any]] = []
+        self.reply_patches: list[dict[str, Any]] = []
 
     async def update_thread_state(
         self,
@@ -80,6 +82,9 @@ class _FakeCommentRepo:
         **fields: Any,
     ) -> None:
         self.thread_patches.append({"github_comment_id": github_comment_id, "kind": kind, **fields})
+
+    async def update_thread_replies(self, *, root_comment_id: int, **fields: Any) -> None:
+        self.reply_patches.append({"root_comment_id": root_comment_id, **fields})
 
     async def upsert(
         self,
@@ -865,14 +870,14 @@ class TestSyncReviewThreads:
         assert stats.threads_incomplete == 1
 
     @respx.mock
-    async def test_truncated_nested_comments_are_reported_incomplete(
+    async def test_nested_replies_inherit_root_state_and_are_not_incomplete(
         self, github_client: GitHubClient
     ) -> None:
-        """The nested ``comments(first: 50)`` connection is never paginated.
+        """The sync asks for the thread root only and propagates to replies.
 
-        A thread with more than 50 replies — routine on a bot-reviewed PR
-        — silently drops the tail, so its ``pageInfo.hasNextPage`` is the
-        only signal there is.
+        ``comments(first: 1)`` keeps the query at ~3 GraphQL points instead
+        of ~52. A nested ``hasNextPage`` is therefore the normal case, not a
+        gap: replies get the thread state via REST ``in_reply_to_id``.
         """
         _mock_pr_with_two_comment_surfaces()
         respx.post("https://api.github.com/graphql").mock(
@@ -902,8 +907,20 @@ class TestSyncReviewThreads:
         stats = await sync.sync_project("p1")
 
         assert stats.threads == 1
-        assert stats.threads_incomplete == 1
-        assert comment_repo.thread_patches
+        assert stats.threads_incomplete == 0
+        assert [p["github_comment_id"] for p in comment_repo.thread_patches] == [200]
+        assert comment_repo.reply_patches == [
+            {
+                "root_comment_id": 200,
+                "thread_id": "PRRT_kw1",
+                "is_resolved": False,
+                "is_outdated": False,
+                "resolved_by": None,
+            }
+        ]
+        # The query asked for the root comment only.
+        body = json.loads(respx.calls.last.request.content)
+        assert body["variables"]["commentsFirst"] == 1
 
     @respx.mock
     async def test_complete_thread_pass_is_not_flagged_incomplete(

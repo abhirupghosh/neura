@@ -23,6 +23,7 @@ from neura.queue.jobs.productivity_rollup import (
     PRODUCTIVITY_JOB_TIMEOUT_SEC,
     process_productivity_rollup,
 )
+from neura.queue.jobs.session_pr_linkage import process_session_pr_linkage
 from neura.queue.jobs.telemetry_rollups import (
     process_parallelism_rollup,
     process_transitions_rollup,
@@ -308,6 +309,7 @@ class WorkerSettings:
             timeout=PRODUCTIVITY_JOB_TIMEOUT_SEC,
             max_tries=1,
         ),
+        process_session_pr_linkage,
         process_website_inquiry_snapshots,
         process_evidence_transcode,
         process_evidence_github_comment,
@@ -339,6 +341,16 @@ class WorkerSettings:
         cron(
             process_productivity_rollup,
             minute={17},
+            run_at_startup=False,
+            keep_result=300,
+            timeout=1800,
+            max_tries=1,
+        ),
+        # Session -> PR / branch linkage (project 033 §1): hourly, offset
+        # from the productivity tick so the two never contend.
+        cron(
+            process_session_pr_linkage,
+            minute={47},
             run_at_startup=False,
             keep_result=300,
             timeout=1800,
