@@ -101,6 +101,10 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/telemetry/session_failure_modes.py",
         # jev_scoring runs on the same telemetry-pool connection as prompt_quality_derivation.
         "src/neura/telemetry/jev_scoring.py",
+        # originating_sessions' AsyncpgTelemetryReader is built on a
+        # telemetry-pool connection (queue/jobs/comment_objective.py, backfill
+        # script); main-DB comments are read through a separate MainStore.
+        "src/neura/telemetry/originating_sessions.py",
         "src/neura/telemetry/transitions.py",
         "src/neura/telemetry/derivation/__init__.py",
         "src/neura/telemetry/derivation/event.py",
