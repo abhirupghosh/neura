@@ -305,11 +305,11 @@ async def test_backfill_resumes_from_cursor(conn, monkeypatch):
     real = pqd._derive_and_settle
     calls = {"n": 0}
 
-    async def flaky(c, page):
+    async def flaky(c, page, jev=None, **kw):
         calls["n"] += 1
         if calls["n"] == 2:
             raise RuntimeError("connection dropped")
-        return await real(c, page)
+        return await real(c, page, jev, **kw)
 
     monkeypatch.setattr(pqd, "_derive_and_settle", flaky)
     with pytest.raises(RuntimeError):

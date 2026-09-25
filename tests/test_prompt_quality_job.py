@@ -26,7 +26,7 @@ async def test_disabled_without_gate(monkeypatch):
 async def test_runs_incremental(monkeypatch):
     seen = {}
 
-    async def fake_run(conn, *, lookback_hours):
+    async def fake_run(conn, *, lookback_hours, jev=None):
         seen.update(conn=conn, lookback=lookback_hours)
         return {"status": "completed"}
 

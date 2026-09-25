@@ -45,6 +45,7 @@ from neura.server.api_notion import notion_router
 from neura.server.api_productivity import productivity_router
 from neura.server.api_projects import project_router
 from neura.server.api_projects_members import project_members_router
+from neura.server.api_prompt_coach import prompt_coach_router
 from neura.server.api_repos import repos_router
 from neura.server.api_sales import build_sales_router
 from neura.server.api_slack import slack_router
@@ -249,6 +250,7 @@ def create_app() -> FastAPI:
     # POST writes, ``telemetry_read_router`` runs on a relaxed 500/60s
     # window for the GET endpoints.
     application.include_router(telemetry_router)
+    application.include_router(prompt_coach_router)
     application.include_router(telemetry_read_router)
     # Productivity dashboard (project 032): bearer-auth reads over the
     # derived productivity facts, relaxed read limiter like the telemetry reads.

@@ -75,6 +75,7 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/db/migrations_telemetry/versions/018_productivity_facts.py",
         "src/neura/db/migrations_telemetry/versions/019_session_pr_linkage.py",
         "src/neura/db/migrations_telemetry/versions/020_prompt_quality_facts.py",
+        "src/neura/db/migrations_telemetry/versions/021_prompt_quality_jev.py",
         # --- Main-tree migrations that created/widened the duplicate copies.
         #     Historical; retirement plan in docs/telemetry-analytics.md §8.
         "src/neura/db/migrations/versions/053_telemetry_ingestion.py",
@@ -98,6 +99,12 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         # from in its docstring only.
         "src/neura/telemetry/prompt_quality_derivation.py",
         "src/neura/telemetry/session_failure_modes.py",
+        # jev_scoring runs on the same telemetry-pool connection as prompt_quality_derivation.
+        "src/neura/telemetry/jev_scoring.py",
+        # originating_sessions' AsyncpgTelemetryReader is built on a
+        # telemetry-pool connection (queue/jobs/comment_objective.py, backfill
+        # script); main-DB comments are read through a separate MainStore.
+        "src/neura/telemetry/originating_sessions.py",
         "src/neura/telemetry/transitions.py",
         "src/neura/telemetry/derivation/__init__.py",
         "src/neura/telemetry/derivation/event.py",
@@ -137,6 +144,7 @@ TELEMETRY_REPOSITORIES: tuple[str, ...] = (
     "TelemetryAggregateRepository",
     "TelemetryParallelismRepository",
     "TelemetryGitContextRepository",
+    "TelemetryPromptCoachRepository",
     "ProductivityRepository",
 )
 TELEMETRY_POOL_IDENTIFIER = "telemetry_db_pool"

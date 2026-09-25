@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote, urlparse
 
 from pydantic import Field, model_validator
@@ -169,6 +170,20 @@ class Settings(BaseSettings):
         if self.POSTGRES_HOST not in ("localhost", "127.0.0.1", "::1"):
             return "require"
         return None
+
+    # Vercel AI Gateway evaluation models (project 033: typesafe-ai/jev)
+    AI_GATEWAY_API_KEY: str = ""
+    JEV_MODEL: str = "typesafe-ai/jev"
+    JEV_ENABLED: bool = False
+    # Run-level jev budget for the hourly prompt-quality job (its arq timeout is 1800 s). Work over
+    # budget is deferred to the jev retry queue, never dropped; answers are written as they arrive.
+    JEV_RUN_MAX_CALLS: int = 2000
+    JEV_RUN_MAX_SECONDS: int = 1200
+    # Real-time prompt coach (project 033). "log_only" never returns nudge text to the hook;
+    # "nudge" would return ``additional_context`` built from missing spec criteria.
+    COACH_MODE: Literal["log_only", "nudge"] = "log_only"
+    COACH_BUDGET_MS: int = 800  # whole request, jev + log write
+    COACH_JEV_TIMEOUT_MS: int = 600
 
     # OpenRouter
     OPENROUTER_API_KEY: str = ""
