@@ -171,6 +171,9 @@ class PromptFact:
     agent_run_sec: float
     human_wait_sec: float | None
     preview: str
+    #: Full prompt text (not stored in ``telemetry_fact_prompts``; read by the
+    #: prompt-quality derivation so its features key on the same prompt_index).
+    text: str = field(default="", repr=False)
 
 
 @dataclass
@@ -279,6 +282,7 @@ def derive_session(
                 agent_run_sec=end - ts,
                 human_wait_sec=(nxt - end) if nxt is not None else None,
                 preview=preview(text),
+                text=text,
             )
         )
     return facts
