@@ -131,6 +131,7 @@ class AppContext:
     gitnexus_snapshot_repo: Any | None = None
     github_pr_repo: Any | None = None
     github_pr_comment_repo: Any | None = None
+    github_pr_commit_repo: Any | None = None
 
     # GitHub Issues cache (Linear replacement Phase A)
     github_issue_repo: Any | None = None
@@ -262,6 +263,7 @@ def create_app_context(settings: Settings) -> AppContext:
     gitnexus_snapshot_repo = None
     github_pr_repo = None
     github_pr_comment_repo = None
+    github_pr_commit_repo = None
     github_issue_repo = None
     github_issue_comment_repo = None
     database_view_repo = None
@@ -431,6 +433,11 @@ def create_app_context(settings: Settings) -> AppContext:
 
             github_pr_repo = GitHubPRRepository(db_pool)
             github_pr_comment_repo = GitHubPRCommentRepository(db_pool)
+            from neura.db.repositories.github_pr_commit_repo import (
+                GitHubPRCommitRepository,
+            )
+
+            github_pr_commit_repo = GitHubPRCommitRepository(db_pool)
             from neura.db.repositories.gitnexus_snapshot_repo import (
                 GitnexusSnapshotRepository,
             )
@@ -550,6 +557,7 @@ def create_app_context(settings: Settings) -> AppContext:
         gitnexus_snapshot_repo=gitnexus_snapshot_repo,
         github_pr_repo=github_pr_repo,
         github_pr_comment_repo=github_pr_comment_repo,
+        github_pr_commit_repo=github_pr_commit_repo,
         github_issue_repo=github_issue_repo,
         github_issue_comment_repo=github_issue_comment_repo,
         database_view_repo=database_view_repo,

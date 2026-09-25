@@ -311,6 +311,29 @@ class GitHubPRRepository(BaseRepository):
             tuple(args),
         )
 
+    async def update_by_number(
+        self,
+        *,
+        repo_full_name: str,
+        pr_number: int,
+        **fields: object,
+    ) -> None:
+        """Patch every cached row for one GitHub PR, across all projects.
+
+        ``github_prs`` fans one GitHub PR out to one row per linked project
+        (plus a ``project_id IS NULL`` row). Per-PR details (size, SHAs,
+        resume markers) are properties of the PR on GitHub, so the detail
+        backfill fetches once and writes every copy in one statement.
+        """
+        if not fields:
+            return
+        _validate_column_names(fields.keys())
+        assignments = ", ".join(f"{col} = %s" for col in fields)
+        await self._execute(
+            f"UPDATE {self.TABLE} SET {assignments} WHERE repo_full_name = %s AND pr_number = %s",
+            (*fields.values(), repo_full_name, pr_number),
+        )
+
     async def delete(self, pr_id: str) -> None:
         """Delete a cached PR by its server-generated ``id`` (uuid)."""
         await self._execute(

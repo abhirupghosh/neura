@@ -223,6 +223,7 @@ async def github_webhook(
                         client=_resolve_github_client_for_payload(payload),
                         issue_repo=issue_repo,
                         issue_comment_repo=issue_comment_repo,
+                        commit_repo=getattr(ctx, "github_pr_commit_repo", None),
                     )
                     background_tasks.add_task(processor.process, x_github_event, payload)
 

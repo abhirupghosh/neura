@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import re
+import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
@@ -18,12 +19,16 @@ _DEFAULT_BASE_URL = "https://api.github.com"
 _DEFAULT_TIMEOUT = 30.0
 _MAX_RETRIES = 3
 _RETRY_BACKOFF = 1.0
+_RATE_LIMIT_MAX_WAIT = 120
 
 # Auto-pagination cap. 5 pages × 100 items = 500 items max per resource. Beyond
 # this we set ``has_more=True`` so callers can degrade gracefully instead of
 # blocking on an unbounded fetch loop.
 _DEFAULT_PAGE_CAP = 5
 _DEFAULT_PER_PAGE = 100
+# GET /pulls/{n}/commits is capped server-side at 250 commits.
+_PR_COMMITS_MAX = 250
+_PR_COMMITS_PAGE_CAP = 3
 
 _LINK_NEXT_RE = re.compile(r'<([^>]+)>;\s*rel="next"')
 
@@ -94,6 +99,46 @@ def _next_page_url(link_header: str | None) -> str | None:
         return None
     match = _LINK_NEXT_RE.search(link_header)
     return match.group(1) if match else None
+
+
+def _is_rate_limited_response(response: httpx.Response) -> bool:
+    """Whether a response is GitHub throttling us (primary or secondary limit).
+
+    Primary limits are a 403 (or 429) with ``x-ratelimit-remaining: 0``;
+    secondary limits are a 403/429 whose body says "rate limit". A plain
+    permission 403 matches neither and is surfaced as an error.
+    """
+    if response.status_code not in (403, 429):
+        return False
+    if response.status_code == 429:
+        return True
+    if response.headers.get("x-ratelimit-remaining") == "0":
+        return True
+    return "rate limit" in response.text.lower()
+
+
+def _rate_limit_wait_seconds(response: httpx.Response) -> float:
+    """Seconds to wait before retrying a throttled request, capped at 120.
+
+    ``Retry-After`` (secondary limits) wins; otherwise the primary-limit
+    ``x-ratelimit-reset`` epoch; otherwise 60s. The cap keeps one call from
+    parking for up to an hour — long-running backfills handle a sustained
+    limit themselves (stop or wait at the loop level).
+    """
+    retry_after = response.headers.get("Retry-After")
+    if retry_after is not None:
+        try:
+            return float(min(max(int(retry_after), 0), _RATE_LIMIT_MAX_WAIT))
+        except ValueError:
+            pass
+    reset = response.headers.get("x-ratelimit-reset")
+    if reset is not None:
+        try:
+            wait = int(reset) - int(time.time()) + 1
+            return float(min(max(wait, 0), _RATE_LIMIT_MAX_WAIT))
+        except ValueError:
+            pass
+    return 60.0
 
 
 class GitHubAPIError(Exception):
@@ -193,13 +238,13 @@ class GitHubClient:
         for attempt in range(_MAX_RETRIES):
             try:
                 response = await self._client.request(method, url, headers=headers, **kwargs)
-                if response.status_code == 403 and "rate limit" in response.text.lower():
-                    retry_after = int(response.headers.get("Retry-After", "60"))
-                    wait = min(retry_after, 120)
+                if _is_rate_limited_response(response):
+                    wait = _rate_limit_wait_seconds(response)
                     logger.warning(
                         "github_rate_limited",
                         attempt=attempt + 1,
                         wait_seconds=wait,
+                        status_code=response.status_code,
                     )
                     await asyncio.sleep(wait)
                     continue
@@ -222,7 +267,12 @@ class GitHubClient:
                     await asyncio.sleep(_RETRY_BACKOFF * (attempt + 1))
                     continue
                 raise
-        raise last_exc  # type: ignore[misc]
+        if last_exc is not None:
+            raise last_exc
+        # Every attempt was a rate-limit response. Raise something callers can
+        # classify (``neura.github.sync.is_rate_limit_error`` matches the
+        # wording) instead of the bare ``raise None`` TypeError this used to be.
+        raise GitHubAPIError(403, "API rate limit exceeded (retries exhausted)")
 
     async def post_review_comment(
         self,
@@ -554,6 +604,28 @@ class GitHubClient:
         url = f"/repos/{owner}/{repo}/pulls/{pr_number}/files"
         return await self._paginate(url, per_page=per_page, page_cap=page_cap)
 
+    async def list_pr_commits(
+        self,
+        owner: str,
+        repo: str,
+        pr_number: int,
+        *,
+        per_page: int = _DEFAULT_PER_PAGE,
+        page_cap: int = _PR_COMMITS_PAGE_CAP,
+    ) -> PaginatedResult:
+        """List a PR's commits, oldest first.
+
+        GET /repos/{owner}/{repo}/pulls/{pr_number}/commits
+
+        GitHub returns **at most 250 commits** for this endpoint regardless of
+        pagination, so three pages of 100 always reach the ceiling. A caller
+        that needs to know whether the list is complete must compare the item
+        count to the PR detail's ``commits`` total — ``has_more`` alone cannot
+        see the server-side cap.
+        """
+        url = f"/repos/{owner}/{repo}/pulls/{pr_number}/commits"
+        return await self._paginate(url, per_page=per_page, page_cap=page_cap)
+
     async def get_pr_review_comments(
         self,
         owner: str,
@@ -799,6 +871,7 @@ class GitHubClient:
         *,
         first: int = 100,
         page_cap: int = _DEFAULT_PAGE_CAP,
+        comments_per_thread: int = 50,
     ) -> ReviewThreadsResult:
         """Fetch ``reviewThreads`` + PR-level ``comments`` minimized state via GraphQL.
 
@@ -824,13 +897,18 @@ class GitHubClient:
         stopped asking at 50".
 
         **Cost.** GitHub scores a GraphQL call on the nodes *requested*, not
-        returned: ``ceil((first + first×50 + 100) / 100)`` ≈ **52 points**
-        at the defaults, out of 5,000 points/hour. That is the binding
+        returned: ``ceil((first + first×comments_per_thread + 100) / 100)`` ≈
+        **52 points** at the defaults, out of 5,000 points/hour. The sync path
+        passes ``comments_per_thread=1`` (only the thread root, **3 points**)
+        and propagates thread state to replies via REST ``in_reply_to_id``. That is the binding
         budget for any per-PR loop over this method — roughly 95 PRs/hour —
         not the separate 5,000 REST requests/hour.
         """
         query = """
-        query($owner: String!, $name: String!, $number: Int!, $first: Int!, $after: String) {
+        query(
+          $owner: String!, $name: String!, $number: Int!, $first: Int!,
+          $after: String, $commentsFirst: Int!
+        ) {
           repository(owner: $owner, name: $name) {
             pullRequest(number: $number) {
               comments(first: 100) {
@@ -852,7 +930,7 @@ class GitHubClient:
                   startLine
                   diffSide
                   resolvedBy { login }
-                  comments(first: 50) {
+                  comments(first: $commentsFirst) {
                     pageInfo { hasNextPage }
                     nodes {
                       databaseId
@@ -873,6 +951,7 @@ class GitHubClient:
             "number": number,
             "first": first,
             "after": None,
+            "commentsFirst": comments_per_thread,
         }
         threads: list[dict[str, Any]] = []
         issue_comments: list[dict[str, Any]] = []

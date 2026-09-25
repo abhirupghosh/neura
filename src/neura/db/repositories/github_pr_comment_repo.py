@@ -218,6 +218,35 @@ class GitHubPRCommentRepository(BaseRepository):
             tuple(args),
         )
 
+    async def update_thread_replies(
+        self,
+        *,
+        root_comment_id: int,
+        **fields: object,
+    ) -> None:
+        """Copy thread-level state from a thread's root onto its REST replies.
+
+        The sync's GraphQL pass asks only for each thread's *root* comment
+        (``comments(first: 1)``) — 3 points per PR instead of ~52 for the
+        full nested list. Replies are then addressed through REST's
+        ``in_reply_to_id``, which GitHub always points at the thread's
+        top-level comment. Thread-level columns only (``thread_id`` /
+        ``is_resolved`` / ``is_outdated`` / ``resolved_by``); per-comment
+        minimized state is not implied by the root. Not scoped to ``pr_id``,
+        for the same fan-out reason as :meth:`update_thread_state`.
+        """
+        if not fields:
+            return
+        _validate_column_names(fields.keys())
+        assignments = ", ".join(f"{col} = %s" for col in fields)
+        args = [_encode(col, val) for col, val in fields.items()]
+        args.append(root_comment_id)
+        await self._execute(
+            f"UPDATE {self.TABLE} SET {assignments} "
+            "WHERE kind = 'review_comment' AND in_reply_to_id = %s",
+            tuple(args),
+        )
+
     async def delete(self, github_comment_id: int, kind: str) -> None:
         """Delete a cached comment across every PR row that holds a copy.
 

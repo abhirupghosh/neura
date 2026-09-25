@@ -853,6 +853,7 @@ async def trigger_sync(
                 pr_repo=pr_repo,
                 comment_repo=comment_repo,
                 project_integration_repo=int_repo,
+                commit_repo=getattr(ctx, "github_pr_commit_repo", None),
             )
             try:
                 await sync.sync_repo(project_id, cfg.repo_full_name)

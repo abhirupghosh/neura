@@ -18,9 +18,10 @@ when it fails the REST rows still land and the resolution columns stay
 NULL until a later run fills them in.
 
 Mind the GraphQL budget. That fourth call is priced on requested node
-count — roughly **52 of the 5,000 points/hour** at the current query
-shape — so a loop over PRs exhausts GraphQL after ~95 PRs while the
-separate 5,000 REST requests/hour still has plenty left. A rate limit
+count. It asks for each thread's *root* comment only (~3 of the 5,000
+points/hour; the old full nested list cost ~52, which capped a backfill at
+~95 PRs/hour and left prod REST-only) and copies thread state onto replies
+through REST ``in_reply_to_id``. A rate limit
 there propagates (it is not a "this PR has no threads" answer); a missing
 scope or a truncating pagination cap does not, and is reported via
 ``ThreadSyncOutcome.complete`` / ``SyncStats.threads_incomplete``.
@@ -46,11 +47,13 @@ from neura.projects.integrations import list_github_integrations
 
 if TYPE_CHECKING:
     from neura.db.repositories.github_pr_comment_repo import GitHubPRCommentRepository
+    from neura.db.repositories.github_pr_commit_repo import GitHubPRCommitRepository
     from neura.db.repositories.github_pr_repo import GitHubPRRepository
     from neura.db.repositories.project_integration_repo import (
         ProjectIntegrationRepository,
     )
     from neura.github.client import GitHubClient
+    from neura.github.pr_details import PRDetailsSync
 
 logger = structlog.get_logger(__name__)
 
@@ -60,6 +63,11 @@ logger = structlog.get_logger(__name__)
 # envelope alike; "abuse detection" is the older secondary-limit phrasing
 # GitHub still emits.
 _RATE_LIMIT_MARKERS: tuple[str, ...] = ("rate limit", "abuse detection")
+
+# Nested comments requested per review thread by the sync's GraphQL pass.
+# One (the root) keeps the query at ~3 points instead of ~52; replies inherit
+# the thread state via REST ``in_reply_to_id`` (see ``update_thread_replies``).
+_THREAD_ROOT_COMMENTS = 1
 
 
 def is_rate_limit_error(exc: BaseException) -> bool:
@@ -131,6 +139,8 @@ class SyncStats:
     comments: int = 0
     threads: int = 0
     threads_incomplete: int = 0
+    # PRs whose detail + commits pass ran (only when a commit repo is wired).
+    details: int = 0
     errors: list[str] = field(default_factory=list)
 
 
@@ -144,11 +154,20 @@ class GitHubRepoSync:
         pr_repo: GitHubPRRepository,
         comment_repo: GitHubPRCommentRepository,
         project_integration_repo: ProjectIntegrationRepository,
+        commit_repo: GitHubPRCommitRepository | None = None,
     ) -> None:
         self._client = client
         self._pr_repo = pr_repo
         self._comment_repo = comment_repo
         self._project_integration_repo = project_integration_repo
+        # Optional: with a commit repo wired, sync_repo also runs the
+        # per-PR detail pass (size, SHAs, commits) for rows whose
+        # ``details_synced_at`` is older than the PR's last remote update.
+        self._details: PRDetailsSync | None = None
+        if commit_repo is not None:
+            from neura.github.pr_details import PRDetailsSync
+
+            self._details = PRDetailsSync(client=client, pr_repo=pr_repo, commit_repo=commit_repo)
 
     async def sync_project(self, project_id: str) -> SyncStats:
         """Walk every PR across ALL of the project's linked repos and cache it.
@@ -172,6 +191,7 @@ class GitHubRepoSync:
             total.comments += repo_stats.comments
             total.threads += repo_stats.threads
             total.threads_incomplete += repo_stats.threads_incomplete
+            total.details += repo_stats.details
             total.errors.extend(repo_stats.errors)
         return total
 
@@ -226,6 +246,9 @@ class GitHubRepoSync:
                             pr_number=pr_number,
                         )
                         await self._pr_repo.recount(pr_id)
+                        if self._details is not None and _details_stale(pr_row):
+                            await self._details.sync_pr(owner=owner, repo=repo, pr_number=pr_number)
+                            stats.details += 1
                         stats.prs += 1
                         stats.comments += comments_added
                         stats.threads += thread_outcome.patched
@@ -286,6 +309,25 @@ class GitHubRepoSync:
             owner=owner,
             repo=repo,
             pr_number=pr_number,
+        )
+
+    async def sync_pr_review_threads(
+        self,
+        *,
+        pr_id: str,
+        owner: str,
+        repo: str,
+        pr_number: int,
+    ) -> ThreadSyncOutcome:
+        """Run only the GraphQL thread-resolution pass for one PR.
+
+        For callers (``scripts/backfill_github_pr_details.py``) whose REST
+        comment rows already exist. Same contract as
+        :meth:`_sync_review_threads`: a rate limit propagates; other GraphQL
+        failures come back as ``complete=False``.
+        """
+        return await self._sync_review_threads(
+            pr_id=pr_id, owner=owner, repo=repo, pr_number=pr_number
         )
 
     async def _sync_comments(
@@ -373,9 +415,8 @@ class GitHubRepoSync:
         the gap from a genuinely thread-less PR.
 
         A **rate limit is different and propagates**. GraphQL is priced by
-        requested node count, and this query asks for ~52 of the 5,000
-        points/hour, so a per-PR loop exhausts the GraphQL budget an order
-        of magnitude before the REST one. Swallowing that turned "we are
+        requested node count, so a per-PR loop can still exhaust the GraphQL
+        budget (and the PR review page shares it). Swallowing that turned "we are
         throttled" into "this PR has no threads" for every remaining PR,
         each of them still stamped as synced. Raising lets ``sync_repo``
         record it as a per-PR error and lets the backfill count it toward
@@ -383,7 +424,9 @@ class GitHubRepoSync:
         """
         repo_full_name = f"{owner}/{repo}"
         try:
-            result = await self._client.get_review_threads(owner, repo, pr_number)
+            result = await self._client.get_review_threads(
+                owner, repo, pr_number, comments_per_thread=_THREAD_ROOT_COMMENTS
+            )
         except Exception as exc:  # noqa: BLE001 — per-PR resilience, same as sync_repo
             if is_rate_limit_error(exc):
                 logger.warning(
@@ -411,13 +454,11 @@ class GitHubRepoSync:
             resolved_by = (node.get("resolvedBy") or {}).get("login")
             comments_node = node.get("comments") or {}
             nodes = comments_node.get("nodes") if isinstance(comments_node, dict) else None
-            if isinstance(comments_node, dict):
-                page_info = comments_node.get("pageInfo")
-                # The nested ``comments`` connection is never paginated, so
-                # replies past ``first`` land with NULL thread state and are
-                # indistinguishable from "GraphQL never ran" in the corpus.
-                if isinstance(page_info, dict) and page_info.get("hasNextPage"):
-                    truncated = True
+            # Only the thread root is requested (``_THREAD_ROOT_COMMENTS``);
+            # replies get the thread-level state through REST
+            # ``in_reply_to_id`` below, so a nested ``hasNextPage`` is
+            # expected and is not a gap in resolution state.
+            root_id: int | None = None
             for comment in nodes or []:
                 if not isinstance(comment, dict):
                     continue
@@ -427,6 +468,8 @@ class GitHubRepoSync:
                     # by a blocked author) has no REST id to join on.
                     continue
                 reply_to = comment.get("replyTo") or {}
+                if root_id is None and not reply_to.get("databaseId"):
+                    root_id = database_id
                 await self._comment_repo.update_thread_state(
                     github_comment_id=database_id,
                     kind="review_comment",
@@ -437,6 +480,14 @@ class GitHubRepoSync:
                     is_minimized=bool(comment.get("isMinimized")),
                     minimized_reason=comment.get("minimizedReason"),
                     in_reply_to_id=reply_to.get("databaseId"),
+                )
+            if root_id is not None:
+                await self._comment_repo.update_thread_replies(
+                    root_comment_id=root_id,
+                    thread_id=thread_id,
+                    is_resolved=bool(node.get("isResolved")),
+                    is_outdated=bool(node.get("isOutdated")),
+                    resolved_by=resolved_by,
                 )
             patched += 1
 
@@ -463,6 +514,12 @@ class GitHubRepoSync:
                 threads_has_more=result.has_more,
             )
         return ThreadSyncOutcome(patched=patched, complete=not truncated)
+
+
+def _details_stale(row: dict[str, Any]) -> bool:
+    from neura.github.pr_details import details_stale
+
+    return details_stale(row)
 
 
 def _derive_state(pr: dict[str, Any]) -> str:
@@ -505,7 +562,7 @@ def _map_pr_fields(pr: dict[str, Any]) -> dict[str, Any]:
             if isinstance(lb, dict)
         ]
     )
-    return {
+    fields: dict[str, Any] = {
         "title": pr.get("title") or "",
         "body": pr.get("body") or "",
         "state": _derive_state(pr),
@@ -514,9 +571,6 @@ def _map_pr_fields(pr: dict[str, Any]) -> dict[str, Any]:
         "author_avatar_url": _user_avatar(user),
         "base_branch": (base.get("ref") or "") if isinstance(base, dict) else "",
         "head_branch": (head.get("ref") or "") if isinstance(head, dict) else "",
-        "additions": int(pr.get("additions") or 0),
-        "deletions": int(pr.get("deletions") or 0),
-        "changed_files": int(pr.get("changed_files") or 0),
         "labels_json": labels_json,
         "url": pr.get("html_url") or pr.get("url") or "",
         "created_at_remote": _parse_ts(pr.get("created_at")),
@@ -524,6 +578,24 @@ def _map_pr_fields(pr: dict[str, Any]) -> dict[str, Any]:
         "merged_at_remote": _parse_ts(pr.get("merged_at")),
         "closed_at_remote": _parse_ts(pr.get("closed_at")),
     }
+    # Size only exists on the single-PR detail shape (GET /pulls/{n} and the
+    # ``pull_request`` webhook). The list endpoint and the review/comment
+    # webhooks' embedded PR omit it — writing 0 for those would clobber a
+    # real size already cached, so absent keys are left out of the upsert
+    # (new rows fall back to the column default of 0).
+    for key in ("additions", "deletions", "changed_files"):
+        if key in pr:
+            fields[key] = int(pr.get(key) or 0)
+    head_sha = head.get("sha") if isinstance(head, dict) else None
+    if isinstance(head_sha, str) and head_sha:
+        fields["head_sha"] = head_sha
+    # On an open PR ``merge_commit_sha`` is GitHub's throwaway *test* merge
+    # commit, which never lands on any branch; only a merged PR's value is
+    # the commit SZZ can blame back to.
+    merge_sha = pr.get("merge_commit_sha")
+    if pr.get("merged_at") and isinstance(merge_sha, str) and merge_sha:
+        fields["merge_commit_sha"] = merge_sha
+    return fields
 
 
 def _parse_ts(value: Any) -> datetime | None:
