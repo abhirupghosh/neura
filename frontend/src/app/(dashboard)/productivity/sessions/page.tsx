@@ -10,6 +10,8 @@ import { humanize } from "@/lib/productivity-metrics";
 import { DrilldownTable, type DrilldownColumn } from "../_components/drilldown-table";
 import { formatNumber, formatTimestamp } from "../_components/format";
 import { Picker } from "../_components/picker";
+import { InsightPanel } from "../_components/insights/insight-panel";
+import { insightProps } from "../_components/insights/insight-props";
 import { ProductivityShell, type ProductivityContext } from "../_components/productivity-shell";
 
 export default function ProductivitySessionsPage() {
@@ -58,25 +60,28 @@ function Sessions({ ctx }: { ctx: ProductivityContext }) {
   ];
 
   return (
-    <DrilldownTable
-      title="Sessions"
-      kind="sessions"
-      scope={filters.people}
-      window={win}
-      filters={{ session_class: sessionClass || undefined, repo: filters.repo, tool: filters.tool }}
-      columns={columns}
-      rowKey={(r) => r.session_id}
-      enabled={ready}
-      actions={
-        <Picker
-          label="Class"
-          value={sessionClass}
-          options={CLASS_OPTIONS}
-          optionLabel={(c) => (c ? humanize(c) : "Any")}
-          onChange={setSessionClass}
-        />
-      }
-      emptyTitle="No sessions match"
-    />
+    <div className="flex min-w-0 flex-col gap-4">
+      <InsightPanel panel="sessions" {...insightProps(ctx)} />
+      <DrilldownTable
+        title="Sessions"
+        kind="sessions"
+        scope={filters.people}
+        window={win}
+        filters={{ session_class: sessionClass || undefined, repo: filters.repo, tool: filters.tool }}
+        columns={columns}
+        rowKey={(r) => r.session_id}
+        enabled={ready}
+        actions={
+          <Picker
+            label="Class"
+            value={sessionClass}
+            options={CLASS_OPTIONS}
+            optionLabel={(c) => (c ? humanize(c) : "Any")}
+            onChange={setSessionClass}
+          />
+        }
+        emptyTitle="No sessions match"
+      />
+    </div>
   );
 }

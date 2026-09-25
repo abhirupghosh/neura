@@ -4,7 +4,12 @@
  */
 
 import type {
+  ClarityExampleItem,
   CursorPage,
+  InsightResponse,
+  ReviewExampleItem,
+  SessionExampleItem,
+  ThemeItem,
   ProductivityBreakdownResponse,
   ProductivityCapabilities,
   ProductivityMetricsResponse,
@@ -223,6 +228,171 @@ export const sessionsPage: CursorPage<SessionItem> = {
   next_cursor: null,
 };
 
+// ---------------------------------------------------------------------------
+// Insights (project 033)
+// ---------------------------------------------------------------------------
+
+const ROWS: Record<string, [string, string, number][]> = {
+  "clarity:coverage": [
+    ["names_components", "Names the parts to change", 71],
+    ["states_done_criteria", "Says what done looks like", 34],
+    ["says_how_to_verify", "Says how to verify", 18],
+    ["states_constraints", "States constraints", 42],
+    ["gives_context", "Gives context", 63],
+  ],
+  "clarity:impact": [
+    ["says_how_to_verify", "Says how to verify", 62],
+    ["states_done_criteria", "Says what done looks like", 55],
+  ],
+  "clarity:task_type": [
+    ["bugfix", "Bug fix", 58],
+    ["feature", "Feature", 49],
+  ],
+  "sessions:outcomes": [
+    ["satisfied", "Satisfied", 48],
+    ["partial", "Partly done", 22],
+    ["not", "Not done", 12],
+    ["abandoned", "Abandoned", 8],
+    ["unclear", "Unclear", 10],
+  ],
+  "sessions:failure_modes": [["wrong_file", "Edited the wrong file", 4]],
+  "sessions:by_clarity": [
+    ["satisfied", "Satisfied", 61],
+    ["partial", "Partly done", 20],
+    ["not", "Not done", 19],
+  ],
+  "review:causes": [
+    ["implementation_slip", "Implementation slip", 40],
+    ["spec_gap", "Spec gap", 25],
+    ["verification_gap", "Verification gap", 20],
+    ["context_gap", "Context gap", 5],
+    ["not_linked", "Not linked to a session", 10],
+  ],
+  "review:preventable": [["requirement", "A requirement", 30]],
+  "review:themes": [["theme-null-api", "Null handling in src/neura/*.py", 7]],
+};
+
+export function insightFor(panel: string, lens: string, compare: string, thin = false): InsightResponse {
+  const rows = ROWS[`${panel}:${lens}`] ?? [];
+  const n = thin ? 3 : 128;
+  return {
+    panel: panel as InsightResponse["panel"],
+    lens,
+    compare: compare as InsightResponse["compare"],
+    estimated: lens !== "failure_modes",
+    n,
+    enough_data: !thin,
+    headline: {
+      value: panel === "clarity" ? 54 : panel === "sessions" ? 48 : 35,
+      unit: panel === "clarity" ? "score" : "pct",
+      label: panel === "clarity" ? "clarity score" : panel === "sessions" ? "ended satisfied" : "preventable by prompt",
+      team_median: compare === "team" ? 50 : null,
+    },
+    takeaway:
+      panel === "clarity"
+        ? "Your prompts say how to verify 18% of the time; sessions that do end satisfied 1.6× as often."
+        : null,
+    rows: rows.map(([key, label, value], i) => ({
+      key,
+      label,
+      value,
+      n: key === "gives_context" ? 3 : 40 - i,
+      compare_value: compare === "thirds" ? Math.max(0, value - 15) : null,
+      team_median: compare === "team" ? value + 5 : null,
+      lift: lens === "impact" ? 1.6 : null,
+      estimated: lens !== "failure_modes",
+    })),
+  };
+}
+
+export const clarityExamples: CursorPage<ClarityExampleItem> = {
+  items: [
+    {
+      session_id: "sess-aaaa-1111",
+      prompt_index: 0,
+      ts: "2026-09-22T10:00:00Z",
+      tool: "claude_code",
+      repo: "neura",
+      text: "Fix the heatmap. Run the vitest suite after.",
+      spec_score: 0.42,
+      criteria: {
+        names_components: 0.8,
+        states_done_criteria: 0.2,
+        says_how_to_verify: 0.91,
+        states_constraints: 0.1,
+        gives_context: 0.3,
+      },
+      outcome: "satisfied",
+      matches: [{ start: 21, end: 44, criterion: "says_how_to_verify" }],
+    },
+  ],
+  next_cursor: "ex-2",
+};
+
+export const sessionExamples: CursorPage<SessionExampleItem> = {
+  items: [
+    {
+      session_id: "sess-bbbb-2222",
+      ts: "2026-09-21T10:00:00Z",
+      tool: "codex",
+      repo: "agent-skills",
+      outcome: "abandoned",
+      outcome_confidence: 0.7,
+      first_prompt_preview: "Look into the flaky test",
+      failure_modes: ["wrong_file"],
+      prompts: 6,
+    },
+  ],
+  next_cursor: null,
+};
+
+export const reviewExamples: CursorPage<ReviewExampleItem> = {
+  items: [
+    {
+      comment_id: "c1",
+      pr: { repo: "abhirupghosh/neura", number: 391, title: "feat: dashboard", url: "https://github.com/abhirupghosh/neura/pull/391" },
+      body_preview: "This will throw when user is None.",
+      path: "src/neura/server/api.py",
+      reviewer_kind: "human",
+      class: "defect",
+      cause: "spec_gap",
+      preventable_p: 0.7,
+      missing: "constraint",
+      originating_prompt_preview: "Add the endpoint",
+    },
+  ],
+  next_cursor: null,
+};
+
+export const theme: ThemeItem = {
+  id: "theme-null-api",
+  title: "Null handling in src/neura/*.py",
+  slip_type: "null_handling",
+  path_area: "src/neura/*.py",
+  n_comments: 7,
+  n_prs: 4,
+  n_authors: 2,
+  addressed_rate: 0.86,
+  preventable_share: 0.3,
+  score: 5.2,
+  last_seen: "2026-09-20T10:00:00Z",
+  exemplars: [
+    { comment_id: "c1", pr_url: "https://github.com/abhirupghosh/neura/pull/391", path: "src/neura/server/api.py", body_preview: "This will throw when user is None." },
+  ],
+  draft: {
+    target: "claude_rule",
+    path_glob: "src/neura/**/*.py",
+    markdown: "---\nname: null-handling\n---\nRule: check optional values before use.",
+  },
+};
+
+export function examplesFor(panel: string, lens: string): CursorPage<unknown> {
+  if (panel === "clarity") return clarityExamples;
+  if (panel === "sessions") return sessionExamples;
+  if (lens === "themes") return { items: [theme], next_cursor: null };
+  return reviewExamples;
+}
+
 /**
  * Route a proxy URL to a fixture, honouring `user_ids` the way the backend
  * would (omitted → caller only).
@@ -256,6 +426,16 @@ export function respond(url: string, caps: ProductivityCapabilities): unknown {
       return prsPage;
     case "sessions":
       return sessionsPage;
+    case "insights":
+      return insightFor(
+        u.searchParams.get("panel") ?? "clarity",
+        u.searchParams.get("lens") ?? "coverage",
+        u.searchParams.get("compare") ?? "none",
+      );
+    case "insights/examples":
+      return examplesFor(u.searchParams.get("panel") ?? "", u.searchParams.get("lens") ?? "");
+    case "themes":
+      return { items: [theme] };
     default:
       return null;
   }

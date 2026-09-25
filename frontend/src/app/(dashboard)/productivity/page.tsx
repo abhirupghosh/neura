@@ -8,6 +8,8 @@ import { HEADLINE_KEYS } from "@/lib/productivity-metrics";
 
 import { ComparisonTable } from "./_components/comparison-table";
 import { formatTimestamp } from "./_components/format";
+import { InsightPanel } from "./_components/insights/insight-panel";
+import { insightProps } from "./_components/insights/insight-props";
 import { Panel } from "./_components/panel";
 import { ProductivityShell, type ProductivityContext } from "./_components/productivity-shell";
 import { SummaryCards } from "./_components/summary-cards";
@@ -43,6 +45,12 @@ function Overview({ ctx }: { ctx: ProductivityContext }) {
       {single ? (
         <SummaryCards person={single} keys={HEADLINE_KEYS} catalogue={catalogue?.metrics} />
       ) : null}
+
+      <section aria-label="Insights" className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-3">
+        {(["clarity", "sessions", "review"] as const).map((panel) => (
+          <InsightPanel key={panel} panel={panel} compact {...insightProps(ctx)} />
+        ))}
+      </section>
 
       <Panel
         title={single ? "All measures" : "Comparison"}
