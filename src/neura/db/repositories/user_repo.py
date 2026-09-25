@@ -162,10 +162,20 @@ class UserRepository(BaseRepository):
         """Fetch the row an operator linked to a Better Auth id (``auth_user_id``)."""
         if not auth_user_id:
             return None
-        rows = await self._execute(
-            f"SELECT * FROM {self.TABLE} WHERE auth_user_id = %s",
-            (auth_user_id,),
-        )
+        try:
+            rows = await self._execute(
+                f"SELECT * FROM {self.TABLE} WHERE auth_user_id = %s",
+                (auth_user_id,),
+            )
+        except Exception as exc:
+            # The column ships in a later migration than this code (so a
+            # rolling deploy never runs old readers against the new column).
+            # Until it exists there are no links: fall through to email.
+            if "auth_user_id" in str(exc) and (
+                getattr(exc, "sqlstate", None) == "42703" or "does not exist" in str(exc)
+            ):
+                return None
+            raise
         return _row_to_user(rows[0]) if rows else None
 
     async def update_api_token(self, user_id: str, token: str) -> None:

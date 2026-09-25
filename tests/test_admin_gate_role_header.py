@@ -723,3 +723,75 @@ def test_row_to_user_ignores_columns_the_dataclass_does_not_know() -> None:
     row["column_added_by_a_future_migration"] = "x"
 
     assert _row_to_user(row).id == USER_ID
+
+
+@pytest.mark.parametrize(
+    ("router_path", "attr", "method", "path", "body"),
+    [
+        (
+            "neura.server.api_identities",
+            "identities_router",
+            "get",
+            "/api/identities/github/begin",
+            None,
+        ),
+        (
+            "neura.server.api_identities",
+            "identities_router",
+            "delete",
+            "/api/identities/github",
+            None,
+        ),
+        (
+            "neura.server.api_identities",
+            "identities_router",
+            "post",
+            "/api/identities/complete",
+            {"token": "t"},
+        ),
+        (
+            "neura.server.api_codex_credentials",
+            "codex_credentials_router",
+            "post",
+            "/api/codex/credentials",
+            {"consent": True, "auth_json": {}},
+        ),
+        (
+            "neura.server.api_codex_credentials",
+            "codex_credentials_router",
+            "delete",
+            "/api/codex/credentials",
+            None,
+        ),
+    ],
+)
+def test_unverified_email_link_cannot_write_credentials_or_identities(
+    router_path, attr, method, path, body
+) -> None:
+    import importlib
+
+    router = getattr(importlib.import_module(router_path), attr)
+    client = TestClient(_app(router, {}), raise_server_exceptions=False)
+
+    with _stored_admin_reachable_only_by_email():
+        kwargs = {"headers": _headers_for("random-unused-uuid", email="abhirup.ghosh@abhirupghosh.com")}
+        if body is not None:
+            kwargs["json"] = body
+        response = getattr(client, method)(path, **kwargs)
+
+    assert response.status_code == 403
+    assert "verified account link" in response.json()["detail"]
+
+
+async def test_auth_link_lookup_tolerates_the_column_not_existing_yet() -> None:
+    from neura.db.repositories.user_repo import UserRepository
+
+    class _UndefinedColumnError(Exception):
+        sqlstate = "42703"
+
+    repo = UserRepository(db=object())
+    repo._execute = AsyncMock(
+        side_effect=_UndefinedColumnError('column "auth_user_id" does not exist')
+    )
+
+    assert await repo.get_by_auth_user_id("better-auth-id-123") is None

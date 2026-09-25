@@ -36,7 +36,11 @@ from neura.db.models.user_api_token import (
 )
 from neura.db.repositories.user_api_token_repo import UserApiTokenRepository
 from neura.db.repositories.user_repo import UserRepository
-from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.api_auth import (
+    api_auth_dependency,
+    rate_limit_dependency,
+    require_verified_identity,
+)
 from neura.server.dependencies import get_current_user_id
 
 logger = structlog.get_logger(__name__)
@@ -112,15 +116,7 @@ def _require_per_user_session(request: Request) -> str:
             status_code=403,
             detail="this endpoint requires a per-user session",
         )
-    if getattr(request.state, "identity_link_unverified", False):
-        # The proxy adopted a legacy row by the unsigned X-User-Email. Minting
-        # or managing that row's tokens would turn an unverified link into a
-        # durable credential for it (with its stored role). An operator must
-        # record the link in ``users.auth_user_id`` first.
-        raise HTTPException(
-            status_code=403,
-            detail="API tokens require a verified account link; ask an admin",
-        )
+    require_verified_identity(request)
     # ``get_current_user_id`` enforces is_active and 401s on missing id.
     return get_current_user_id(request)
 

@@ -225,6 +225,22 @@ def _drop_admin_on_unverified_email_link(existing, *, signed_user_id: str):
     return existing
 
 
+def require_verified_identity(request: Request) -> None:
+    """403 when the caller's row was adopted by the unsigned ``X-User-Email``.
+
+    Such a request may read as that row, but must not create durable
+    credentials or identity mappings for it (API tokens, OAuth identity links,
+    stored Codex credentials): those later authenticate or resolve as the row
+    itself, with its stored role, bypassing the email-link demotion. An
+    operator verifies the link by setting ``users.auth_user_id``.
+    """
+    if getattr(request.state, "identity_link_unverified", False):
+        raise HTTPException(
+            status_code=403,
+            detail="This action requires a verified account link; ask an admin",
+        )
+
+
 async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
     """Set request.state.user from a proxy-forwarded Better Auth user ID.
 
@@ -341,6 +357,7 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
                         existing = _drop_admin_on_unverified_email_link(
                             existing, signed_user_id=user_id
                         )
+                        request.state.identity_link_unverified = True
                 if existing:
                     request.state.user = apply_proxy_user_fields(existing)
                     return

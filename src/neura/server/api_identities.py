@@ -36,7 +36,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
-from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.api_auth import (
+    api_auth_dependency,
+    rate_limit_dependency,
+    require_verified_identity,
+)
 from neura.server.identity_oauth import (
     assert_provider,
     attach_oauth_cookie,
@@ -176,6 +180,7 @@ async def complete_identity_oauth(
     here so a shared ``/launch?state=`` URL cannot attach the victim's
     GitHub/Slack account to the attacker who started OAuth.
     """
+    require_verified_identity(request)
     token = (body.token or "").strip()
     if not token:
         raise HTTPException(400, "Missing identity confirmation token")
@@ -221,6 +226,7 @@ async def unlink_notion(request: Request) -> None:
     want to re-link must delete-then-recreate-account, or wait for
     the (future) manual relink endpoint.
     """
+    require_verified_identity(request)
     user = _request_user(request)
     user_id = _user_id(user)
     repo = _identity_repo(request)
@@ -231,6 +237,7 @@ async def unlink_notion(request: Request) -> None:
 async def unlink_identity(provider: str, request: Request) -> None:
     """Remove the authenticated user's Slack or GitHub identity link."""
     assert_provider(provider)
+    require_verified_identity(request)
     user = _request_user(request)
     user_id = _user_id(user)
     repo = _identity_repo(request)
@@ -241,6 +248,7 @@ async def unlink_identity(provider: str, request: Request) -> None:
 async def begin_identity_oauth(provider: str, request: Request) -> RedirectResponse:
     """Open the provider's native OAuth popup (GitHub or Slack)."""
     provider = assert_provider(provider)
+    require_verified_identity(request)
     user = _request_user(request)
     email = require_company_email(_user_attr(user, "email"))
     user_id = _user_id(user)
