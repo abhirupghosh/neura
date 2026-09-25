@@ -30,7 +30,7 @@ import asyncio
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import structlog
@@ -48,7 +48,12 @@ from neura.github.comment_objective import (
 )
 from neura.telemetry.jev import JevClient, QuestionSet, safe_error
 from neura.telemetry.jev_windows import input_hash
-from neura.telemetry.originating_sessions import Resolution, TelemetryReader, resolve
+from neura.telemetry.originating_sessions import (
+    MemoReader,
+    Resolution,
+    TelemetryReader,
+    resolve,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -251,18 +256,26 @@ async def process_batch(
     stats: RunStats,
     *,
     qs: QuestionSet = QUESTION_SET,
-    resolutions: dict[tuple[str, int], Resolution | None] | None = None,
+    resolutions: dict[tuple[str, int, datetime | None], Resolution | None] | None = None,
 ) -> None:
-    """Resolve each PR once, evaluate changed comments concurrently, write as each completes."""
+    """Resolve originating sessions per (PR, comment time), evaluate changed comments
+    concurrently, write each as it completes.
+
+    Resolution depends on the comment time (only sessions steered before it count), so it is
+    keyed by ``(repo, pr, created_at)``; wrap ``reader`` in
+    :class:`~neura.telemetry.originating_sessions.MemoReader` to share the telemetry reads.
+    """
     cache = resolutions if resolutions is not None else {}
     jobs: list[tuple[CommentInput, Resolution, int, str, str]] = []
     for row in rows:
         stats.last_id = row["comment_id"]
         comment, pr = _inputs(row)
-        key = (pr.repo_full_name.lower(), pr.pr_number)
+        key = (pr.repo_full_name.lower(), pr.pr_number, comment.created_at)
         try:
             if key not in cache:
-                cache[key] = await resolve(reader, pr.repo_full_name, pr.pr_number)
+                cache[key] = await resolve(
+                    reader, pr.repo_full_name, pr.pr_number, before=comment.created_at
+                )
                 stats.pr_resolutions += 1
         except Exception as exc:  # noqa: BLE001 — queued, retried next run
             logger.warning("comment_objective.resolve_failed", pr=key, error=safe_error(exc))
@@ -329,7 +342,8 @@ async def run(
     if not await store.try_lock():
         return {"status": "locked"}
     stats = RunStats()
-    resolutions: dict[tuple[str, int], Resolution | None] = {}
+    reader = MemoReader(reader)
+    resolutions: dict[tuple[str, int, datetime | None], Resolution | None] = {}
     try:
         after: str | None = None
         seen = 0

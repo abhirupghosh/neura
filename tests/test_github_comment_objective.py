@@ -699,3 +699,44 @@ async def test_jev_error_queued_without_echoed_prompt_text() -> None:
     await cod.run(store, linked_reader(), JevClient("k"))
     err = store.queue["c1"]["error"]
     assert "add export" not in err and "status=400" in err
+
+
+# ---------------------------------------------------------------- temporal eligibility
+
+
+def _late_fix_sessions() -> FakeReader:
+    """The origin (``s0``, prompts at t=0) plus five later review/fix sessions (t=100+)."""
+    links = [SessionLink(f"s{i}", "branch", "medium", "head_branch=b") for i in range(6)]
+    metas = [sess("s0", last_event_at=at(10), started_at=at(0))] + [
+        sess(f"s{i}", last_event_at=at(100 + i), started_at=None) for i in range(1, 6)
+    ]
+    prompts = {"s0": [prompt("s0", 0, "add the csv export")]} | {
+        f"s{i}": [prompt(f"s{i}", 100 + i, f"address review {i}")] for i in range(1, 6)
+    }
+    return FakeReader({PR_KEY: links}, metas, prompts)
+
+
+async def test_later_sessions_do_not_displace_the_origin() -> None:
+    res = await resolve(_late_fix_sessions(), "acme/app", 7, before=at(60), max_roots=4)
+    assert res is not None and res.session_ids == ["s0"]
+    assert [p.text for p in res.prompts] == ["add the csv export"]
+
+
+async def test_sessions_started_after_the_comment_are_skipped_without_loading() -> None:
+    reader = _late_fix_sessions()
+    for i in range(1, 6):
+        reader._sessions[f"s{i}"] = sess(f"s{i}", last_event_at=at(100 + i), started_at=at(90))
+    res = await resolve(reader, "acme/app", 7, before=at(60), max_roots=2)
+    assert res is not None and res.session_ids == ["s0"] and reader.prompt_loads == ["s0"]
+
+
+@respx.mock
+async def test_run_links_the_comment_to_the_origin_not_later_fix_sessions() -> None:
+    route = respx.post(EVALUATE_URL).mock(return_value=httpx.Response(200, json=jev_ok()))
+    store = FakeStore([crow("c1"), crow("c2")])  # both comments at t=60
+    reader = _late_fix_sessions()
+    out = await cod.run(store, reader, JevClient("k"))
+    assert out["evaluated"] == 2 and out["no_session"] == 0
+    assert store.saved["c1"].originating_session_ids == ["s0"]
+    assert b"add the csv export" in route.calls[0].request.read()
+    assert len(reader.prompt_loads) == len(set(reader.prompt_loads))  # memoised per run

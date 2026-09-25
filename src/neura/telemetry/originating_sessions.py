@@ -18,9 +18,15 @@ come from its parent agent, not a person): follow ``parent_external_id``,
 else ``family_id``, to the session with that ``external_session_id`` for the
 same user and tool. A root counts only when it is human-steered: an
 ``interactive`` session (``telemetry_fact_productivity_sessions.session_class``
-when derived) with at least one human prompt. A rule whose roots are all
-agent-driven falls through to the next; no rule → no originating session and
-the comment is skipped.
+when derived) with at least one human prompt — and, when the caller passes the
+comment time (``before``), at least one human prompt sent **before the
+comment**. That temporal filter is applied before the :data:`MAX_ROOTS` bound:
+roots are walked newest first in pages, a root that started after the comment
+is skipped without loading its prompts, and older roots are searched until
+``max_roots`` eligible ones are found, so later review / fix sessions never
+displace the session that actually produced the commented code. A rule whose
+roots are all agent-driven (or all too late) falls through to the next; no rule
+→ no originating session and the comment is skipped.
 
 Human prompt text is not stored in ``telemetry_fact_prompts`` (only a
 preview), so it is re-extracted from ``telemetry_events`` with
@@ -74,6 +80,7 @@ class SessionMeta:
     last_event_at: datetime | None = None
     #: ``telemetry_fact_productivity_sessions.session_class``; ``None`` = not derived.
     session_class: str | None = None
+    started_at: datetime | None = None
 
 
 @dataclass
@@ -147,13 +154,50 @@ async def roll_up(reader: TelemetryReader, metas: Iterable[SessionMeta]) -> dict
     return out
 
 
+def _eligible_prompts(prompts: Sequence[Prompt], before: datetime | None) -> list[Prompt]:
+    if before is None:
+        return list(prompts)
+    return [p for p in prompts if p.occurred_at <= before]
+
+
+async def _eligible_roots(
+    reader: TelemetryReader,
+    candidates: Sequence[SessionMeta],
+    before: datetime | None,
+    max_roots: int,
+) -> list[tuple[SessionMeta, list[Prompt]]]:
+    """Newest-first roots with human prompts at or before ``before``, up to ``max_roots``.
+
+    Prompts are loaded a page (``max_roots``) at a time; paging continues into older roots until
+    enough eligible ones are found or the candidates run out.
+    """
+    floor = datetime.min.replace(tzinfo=UTC)
+    ordered = sorted(candidates, key=lambda m: m.last_event_at or floor, reverse=True)
+    if before is not None:
+        ordered = [m for m in ordered if m.started_at is None or m.started_at <= before]
+    out: list[tuple[SessionMeta, list[Prompt]]] = []
+    page = max(1, max_roots)
+    for i in range(0, len(ordered), page):
+        chunk = ordered[i : i + page]
+        prompts = await reader.prompts(chunk)
+        for m in chunk:
+            eligible = _eligible_prompts(prompts.get(m.id) or [], before)
+            if eligible:
+                out.append((m, eligible))
+                if len(out) >= max_roots:
+                    return out
+    return out
+
+
 async def resolve(
     reader: TelemetryReader,
     repo_full_name: str,
     pr_number: int,
     *,
+    before: datetime | None = None,
     max_roots: int = MAX_ROOTS,
 ) -> Resolution | None:
+    """Originating sessions of a PR; with ``before``, only those steered before that time."""
     owner, _, name = repo_full_name.lower().partition("/")
     links = await reader.links_for_pr(owner, name, pr_number)
     if not links:
@@ -184,16 +228,12 @@ async def resolve(
                 via.setdefault(root.id, []).append(lk)
         if not candidates:
             continue
-        # Most recently active first; the bound keeps giant PRs cheap.
-        ordered = sorted(
-            candidates.values(),
-            key=lambda m: m.last_event_at or datetime.min.replace(tzinfo=UTC),
-            reverse=True,
-        )[:max_roots]
-        prompts = await reader.prompts(ordered)
-        steered = [m for m in ordered if prompts.get(m.id)]
-        if not steered:
+        # Temporal eligibility first, then the bound (newest eligible first).
+        picked = await _eligible_roots(reader, list(candidates.values()), before, max_roots)
+        if not picked:
             continue
+        steered = [m for m, _ in picked]
+        prompts = dict((m.id, ps) for m, ps in picked)
         best = max(
             (lk for m in steered for lk in via[m.id]),
             key=lambda lk: CONFIDENCE_RANK.get(lk.confidence, 0),
@@ -246,7 +286,7 @@ def human_prompts_from_rows(
 
 _SESSION_COLS = (
     "s.id::text AS id, s.user_id, s.tool, s.external_session_id, s.kind, s.family_id, "
-    "s.parent_external_id, s.last_event_at, f.session_class "
+    "s.parent_external_id, s.last_event_at, f.session_class, s.started_at "
     "FROM telemetry_sessions s "
     "LEFT JOIN telemetry_fact_productivity_sessions f ON f.session_id = s.id "
 )
@@ -314,3 +354,50 @@ class AsyncpgTelemetryReader:
             )
             out[m.id] = human_prompts_from_rows(m.tool, m.id, rows)
         return out
+
+
+class MemoReader:
+    """Per-run memo over a :class:`TelemetryReader`.
+
+    :func:`resolve` now runs once per comment (eligibility depends on the comment time), so the
+    PR links, session rows and prompt loads are cached across the comments of one run.
+    """
+
+    def __init__(self, inner: TelemetryReader) -> None:
+        self._inner = inner
+        self._links: dict[tuple[str, str, int], list[SessionLink]] = {}
+        self._sessions: dict[str, SessionMeta | None] = {}
+        self._external: dict[tuple[str | None, str, str], SessionMeta | None] = {}
+        self._prompts: dict[str, list[Prompt]] = {}
+
+    async def links_for_pr(self, owner: str, name: str, number: int) -> list[SessionLink]:
+        key = (owner, name, number)
+        if key not in self._links:
+            self._links[key] = await self._inner.links_for_pr(owner, name, number)
+        return self._links[key]
+
+    async def sessions(self, ids: Sequence[str]) -> dict[str, SessionMeta]:
+        missing = [i for i in ids if i not in self._sessions]
+        if missing:
+            found = await self._inner.sessions(missing)
+            for i in missing:
+                self._sessions[i] = found.get(i)
+        return {i: m for i in ids if (m := self._sessions.get(i)) is not None}
+
+    async def sessions_by_external(
+        self, keys: Sequence[tuple[str | None, str, str]]
+    ) -> dict[tuple[str | None, str, str], SessionMeta]:
+        missing = [k for k in keys if k not in self._external]
+        if missing:
+            found = await self._inner.sessions_by_external(missing)
+            for k in missing:
+                self._external[k] = found.get(k)
+        return {k: m for k in keys if (m := self._external.get(k)) is not None}
+
+    async def prompts(self, sessions: Sequence[SessionMeta]) -> dict[str, list[Prompt]]:
+        missing = [m for m in sessions if m.id not in self._prompts]
+        if missing:
+            found = await self._inner.prompts(missing)
+            for m in missing:
+                self._prompts[m.id] = found.get(m.id) or []
+        return {m.id: self._prompts[m.id] for m in sessions}
