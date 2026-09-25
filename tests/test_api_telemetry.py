@@ -639,6 +639,7 @@ class TestUploadEvents:
                 "claude:sess-A": "internal-A",
                 "claude:sess-B": "internal-B",
             },
+            "commits": 0,  # no git_commit events in the batch
         }
         # Two distinct sessions in batch → two upsert calls.
         assert sessions.upsert.await_count == 2

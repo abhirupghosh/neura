@@ -551,3 +551,194 @@ def test_create_pr_tool_sql_regex_covers_python_classifier(name):
     assert classify_output(f"{REPO_URL}/412", command=None, tool_name=name)[0][1] == "high"
     sql = CREATE_PR_TOOL_SQL_RE.replace(r"\y", r"\b")  # Postgres \y == Python \b
     assert re.search(sql, name, re.I)
+
+
+# ----------------------------------------------------------------- commit sightings (033)
+
+COMMIT_OUT = "[feat/x 1a2b3c4] fix(sales): qualify run_id\n 2 files changed, 10 insertions(+)"
+
+
+def test_commits_from_output_shapes():
+    from neura.telemetry.session_prs import commits_from_output
+
+    text = (
+        "[main (root-commit) abcdef0] init\n"
+        "noise [notacommit 1234567] mid-line\n"
+        "[detached HEAD 0123456789ab] wip\n"
+        "[feat/y DEADBEE] upper\n"
+    )
+    assert commits_from_output(text) == [("main", "abcdef0"), (None, "0123456789ab")]
+    assert commits_from_output(None) == [] and commits_from_output("[x 12345] short") == []
+
+
+def test_claude_commit_output_is_a_sighting_with_repo():
+    rows = [
+        _ev("claude", "assistant_message", claude_call("t1", "git commit -m 'fix'"), 1),
+        _ev("claude", "user_message", claude_result("t1", COMMIT_OUT), 2),
+    ]
+    resolver = RepoResolver.for_session("abhirupghosh", "neura", "/work/neura")
+    (c,) = extract_session(rows, resolver=resolver).commits
+    assert (c.short_sha, c.repo, c.branch, c.first_seen_ts) == ("1a2b3c4", REPO, "feat/x", 2)
+
+
+def test_codex_exec_end_commit_output_is_a_sighting():
+    rows = [
+        _ev(
+            "codex",
+            "exec_command_end",
+            codex_exec_end("c1", ["bash", "-lc", "git commit -am x"], COMMIT_OUT),
+            5,
+        )
+    ]
+    resolver = RepoResolver.for_session("abhirupghosh", "neura", "/work/neura")
+    assert [c.short_sha for c in extract_session(rows, resolver=resolver).commits] == ["1a2b3c4"]
+
+
+def test_codex_function_call_output_commit_is_a_sighting():
+    rows = [
+        _ev("codex", "tool_call", codex_call("c1", "git commit -m x"), 1),
+        _ev("codex", "tool_result", codex_output("c1", "Exit code: 0\nOutput:\n" + COMMIT_OUT), 2),
+    ]
+    resolver = RepoResolver.for_session("abhirupghosh", "neura", "/work/neura")
+    assert [c.short_sha for c in extract_session(rows, resolver=resolver).commits] == ["1a2b3c4"]
+
+
+def test_commit_text_in_prompt_or_failed_output_is_ignored():
+    rows = [
+        _ev("claude", "user_message", claude_prompt(COMMIT_OUT), 1),
+        _ev(
+            "codex",
+            "exec_command_end",
+            {
+                "type": "event_msg",
+                "payload": {
+                    "type": "exec_command_end",
+                    "call_id": "c9",
+                    "command": ["git", "commit"],
+                    "stdout": COMMIT_OUT,
+                    "stderr": "",
+                    "aggregated_output": COMMIT_OUT,
+                    "exit_code": 1,
+                },
+            },
+            2,
+        ),
+    ]
+    assert extract_session(rows).commits == []
+
+
+def test_repeat_sighting_keeps_earliest():
+    rows = [
+        _ev("claude", "assistant_message", claude_call("t2", "git commit -m x"), 1),
+        _ev("claude", "assistant_message", claude_call("t1", "git commit --amend"), 2),
+        _ev("claude", "user_message", claude_result("t2", COMMIT_OUT), 3),
+        _ev("claude", "user_message", claude_result("t1", COMMIT_OUT), 9),
+    ]
+    (c,) = extract_session(rows).commits
+    assert c.first_seen_ts == 3
+
+
+def test_commit_sql_regex_is_part_of_candidate_filter():
+    from neura.telemetry.session_pr_derivation import CANDIDATE_SQL_RE
+    from neura.telemetry.session_prs import COMMIT_OUTPUT_SQL_RE
+
+    assert COMMIT_OUTPUT_SQL_RE in CANDIDATE_SQL_RE
+    assert CANDIDATE_SQL_RE.startswith(CREATE_PR_TOOL_SQL_RE)
+
+
+def test_commit_text_from_a_non_commit_command_is_ignored():
+    rows = [
+        _ev("claude", "assistant_message", claude_call("t1", "cat saved-build.log"), 1),
+        _ev("claude", "user_message", claude_result("t1", COMMIT_OUT), 2),
+        _ev("claude", "user_message", claude_result("orphan", COMMIT_OUT), 3),
+    ]
+    assert extract_session(rows).commits == []
+
+
+def test_commit_repo_follows_git_dash_c_and_cd():
+    from neura.telemetry.git_context import GitContextRoot, RootIndex
+    from neura.telemetry.session_prs import commit_commands
+
+    roots = RootIndex(
+        [
+            GitContextRoot("/work/a", "org", "a", None),
+            GitContextRoot("/work/b", "org", "b", None),
+        ]
+    )
+    resolver = RepoResolver.for_session("org", "a", "/work/a", roots)
+    for cmd in ("git -C /work/b commit -m x", "cd /work/b && git commit -m x"):
+        rows = [
+            _ev("claude", "assistant_message", claude_call("t1", cmd), 1),
+            _ev("claude", "user_message", claude_result("t1", COMMIT_OUT), 2),
+        ]
+        (c,) = extract_session(rows, resolver=resolver).commits
+        assert c.repo == "org/b", cmd
+    assert commit_commands("git log --oneline") == []
+    assert commit_commands("git -C x cherry-pick abc", "/w") == [("/w/x", True)]
+
+
+def test_commit_call_spanning_two_repos_or_unknown_dir_is_skipped():
+    from neura.telemetry.git_context import GitContextRoot, RootIndex
+
+    roots = RootIndex([GitContextRoot("/work/a", "org", "a", None),
+                       GitContextRoot("/work/b", "org", "b", None)])  # fmt: skip
+    resolver = RepoResolver.for_session("org", "a", "/work/a", roots)
+    for cmd in (
+        "git -C /work/a commit -m x && git -C /work/b commit -m y",
+        "git -C /tmp/elsewhere commit -m x",
+    ):
+        rows = [
+            _ev("claude", "assistant_message", claude_call("t1", cmd), 1),
+            _ev("claude", "user_message", claude_result("t1", COMMIT_OUT), 2),
+        ]
+        assert extract_session(rows, resolver=resolver).commits == [], cmd
+
+
+def test_relative_dash_c_resolves_from_session_cwd():
+    from neura.telemetry.git_context import GitContextRoot, RootIndex
+
+    roots = RootIndex([GitContextRoot("/work/b", "org", "b", None)])
+    resolver = RepoResolver.for_session("org", "a", "/work/a", roots)
+    call = claude_call("t1", "git -C ../b commit -m x")
+    call.pop("cwd")
+    rows = [
+        _ev("claude", "assistant_message", call, 1),
+        _ev("claude", "user_message", claude_result("t1", COMMIT_OUT), 2),
+    ]
+    (c,) = extract_session(rows, resolver=resolver).commits
+    assert c.repo == "org/b"
+
+
+def test_commit_call_sql_regex_matches_dash_c_forms():
+    import re as _re
+
+    from neura.telemetry.session_pr_derivation import COMMIT_CALL_SQL_RE
+
+    rx = _re.compile(COMMIT_CALL_SQL_RE.replace("\\y", "\\b"), _re.I)
+    assert rx.search('{"command": "git -C /work/b revert abcdef0"}')
+    assert rx.search("git commit -m x") and not rx.search("git log --oneline")
+
+
+def test_tool_workdir_outside_known_roots_is_explicit():
+    from neura.telemetry.git_context import GitContextRoot, RootIndex
+
+    resolver = RepoResolver.for_session(
+        "org", "a", "/code/app", RootIndex([GitContextRoot("/code/app", "org", "a", None)])
+    )
+    call = codex_call("c1", "git commit -m x")
+    call["payload"]["arguments"] = json.dumps({"cmd": "git commit -m x", "workdir": "/code/other"})
+    rows = [
+        _ev("codex", "tool_call", call, 1),
+        _ev("codex", "tool_result", codex_output("c1", COMMIT_OUT), 2),
+    ]
+    assert extract_session(rows, resolver=resolver).commits == []
+
+
+def test_owner_less_session_keeps_commit_in_its_own_workdir():
+    resolver = RepoResolver.for_session(None, "neura", "/work/neura")
+    rows = [
+        _ev("codex", "tool_call", codex_call("c1", "git commit -m x"), 1),
+        _ev("codex", "tool_result", codex_output("c1", COMMIT_OUT), 2),
+    ]
+    (c,) = extract_session(rows, resolver=resolver).commits
+    assert c.repo is None  # stored as '' and matched by repo name at read time

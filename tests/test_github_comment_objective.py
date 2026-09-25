@@ -32,6 +32,7 @@ from neura.github.comment_objective import (
     to_row,
 )
 from neura.queue.jobs import comment_objective as job
+from neura.telemetry.commit_attribution import CommitLogRow, PrCommit
 from neura.telemetry.jev import EVALUATE_URL, JevClient, JevResult
 from neura.telemetry.originating_sessions import (
     SessionLink,
@@ -62,6 +63,12 @@ class FakeReader:
         self._prompts = prompts
         self.prompt_loads: list[str] = []
         self.fail = False
+        # Commit evidence (project 033 commit attribution).
+        self.commit_rows: dict[str, CommitLogRow] = {}
+        self.sightings: list[tuple[str, str, str]] = []  # (session_id, short_sha, repo)
+        self.near: list[tuple[str, str, str | None, datetime, SessionMeta]] = []
+        self.users_with_sessions: set[str] = set()
+        self.calls: list[str] = []
 
     async def links_for_pr(self, owner: str, name: str, number: int) -> list[SessionLink]:
         if self.fail:
@@ -82,6 +89,41 @@ class FakeReader:
     async def prompts(self, sessions: Sequence[SessionMeta]) -> dict[str, list[Prompt]]:
         self.prompt_loads += [s.id for s in sessions]
         return {s.id: list(self._prompts.get(s.id, [])) for s in sessions}
+
+    async def commit_log(self, repo, shas, user_id=None):  # type: ignore[no-untyped-def]
+        self.calls.append("commit_log")
+        return {
+            s: self.commit_rows[s]
+            for s in shas
+            if s in self.commit_rows and user_id in (None, self.commit_rows[s].user_id)
+        }
+
+    async def session_commit_sightings(self, repo, prefixes):  # type: ignore[no-untyped-def]
+        self.calls.append("sightings")
+        return [
+            (sid, short) for sid, short, r in self.sightings if r == repo and short[:7] in prefixes
+        ]
+
+    async def sessions_by_external_id(self, external_ids):  # type: ignore[no-untyped-def]
+        out: dict[str, list[SessionMeta]] = {}
+        for e in external_ids:
+            hits = [s for s in self._sessions.values() if s.external_session_id == e]
+            if hits:
+                out[e] = hits
+        return out
+
+    async def sessions_near(self, user_id, repo, cwd, at_, window):  # type: ignore[no-untyped-def]
+        return [
+            m
+            for u, r, c, last, m in self.near
+            if u == user_id
+            and (r == repo or (cwd is not None and c == cwd))
+            and at_ - window <= last
+            and (m.started_at is None or m.started_at <= at_)
+        ]
+
+    async def user_has_sessions(self, user_id: str) -> bool:
+        return user_id in self.users_with_sessions
 
 
 def sess(sid: str, **kw: Any) -> SessionMeta:
@@ -390,6 +432,7 @@ class FakeStore:
         self.queue: dict[str, dict[str, Any]] = {}
         self.touched: list[str] = []
         self.locked = False
+        self.commits: dict[tuple[str, int], list[PrCommit]] = {}
 
     async def try_lock(self) -> bool:
         if self.locked:
@@ -400,7 +443,7 @@ class FakeStore:
     async def unlock(self) -> None:
         self.locked = False
 
-    async def candidates(self, qs_key, *, after_id, limit, include_queued=False):  # type: ignore[no-untyped-def]
+    async def candidates(self, qs_key, *, after_id, limit, include_queued=False, reattribute=False):  # type: ignore[no-untyped-def]
         out = []
         for r in self.rows:
             if after_id is not None and r["comment_id"] <= after_id:
@@ -408,7 +451,12 @@ class FakeStore:
             if not is_eligible(r["class"], r["reviewer_kind"]):
                 continue
             saved = self.saved.get(r["comment_id"])
-            if saved is not None and saved.question_set == qs_key and not r.get("changed"):
+            if (
+                saved is not None
+                and saved.question_set == qs_key
+                and not r.get("changed")
+                and not reattribute
+            ):
                 continue
             q = self.queue.get(r["comment_id"])
             if q is not None and not include_queued and not q.get("due"):
@@ -429,17 +477,32 @@ class FakeStore:
             if r["comment_id"] == row.comment_id:
                 r.pop("changed", None)
 
-    async def touch(self, comment_id: str) -> None:
+    async def touch(self, comment_id, session_ids=None, confidence=None, rule=None):  # type: ignore[no-untyped-def]
         self.touched.append(comment_id)
+        if session_ids is not None and comment_id in self.saved:
+            self.saved[comment_id].originating_session_ids = list(session_ids)
+            self.saved[comment_id].link_rule = rule
         self.queue.pop(comment_id, None)
         for r in self.rows:
             if r["comment_id"] == comment_id:
                 r.pop("changed", None)
 
-    async def enqueue(self, comment_id: str, state: str, error: str | None) -> None:
+    async def enqueue(
+        self, comment_id: str, state: str, error: str | None, reason: str | None = None
+    ) -> None:
+        if state == "no_session":
+            self.saved.pop(comment_id, None)
         prev = self.queue.get(comment_id)
         attempts = prev["attempts"] + 1 if prev and prev["state"] == state else 1
-        self.queue[comment_id] = {"state": state, "error": error, "attempts": attempts}
+        self.queue[comment_id] = {
+            "state": state,
+            "error": error,
+            "attempts": attempts,
+            "reason": reason,
+        }
+
+    async def pr_commits(self, repo: str, number: int) -> list[PrCommit]:
+        return list(self.commits.get((repo.lower(), number), []))
 
 
 def crow(cid: str, klass: str = "defect", kind: str = "ai_reviewer", pr: int = 7) -> dict:

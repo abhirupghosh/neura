@@ -561,7 +561,7 @@ export const INSIGHT_PANELS: readonly InsightPanelKey[] = ["clarity", "sessions"
 export const INSIGHT_LENSES = {
   clarity: ["coverage", "impact", "task_type"],
   sessions: ["outcomes", "failure_modes", "by_clarity"],
-  review: ["causes", "preventable", "themes"],
+  review: ["causes", "preventable", "themes", "unattributed"],
 } as const satisfies Record<InsightPanelKey, readonly string[]>;
 
 export type InsightLens<P extends InsightPanelKey = InsightPanelKey> =
@@ -672,6 +672,8 @@ export interface ReviewExampleItem {
   cause: string | null;
   preventable_p: number | null;
   missing: string | null;
+  /** Why no session was linked (`UNATTRIBUTED_LABELS` keys); null when linked. */
+  unattributed?: string | null;
   originating_prompt_preview: string | null;
   /** Closest preceding prompt in the originating session, full (up to 4k chars). */
   originating_prompt?: string | null;

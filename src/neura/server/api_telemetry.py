@@ -23,6 +23,10 @@ per-user token minted at ``/api/me/api-tokens``; the bearer *is* the identity):
 * ``POST /api/telemetry/git-context`` — Upsert (≤ ``MAX_GIT_CONTEXT_ENTRIES``)
   daemon-resolved git toplevels for one host; returns
   ``{accepted, unchanged, rejected}``. Contract: ``docs/telemetry-ingest.md`` §4.1.
+* ``POST /api/telemetry/commits`` — Commits reported by the agent-skills
+  ``post-commit`` hook, stored in ``telemetry_commits`` (project 033,
+  :mod:`neura.telemetry.commits`). The same items are also accepted as
+  ``type='git_commit'`` events in a ``/events`` batch.
 * ``GET /api/telemetry/sessions`` — Paginated list of the authenticated
   user's sessions, newest activity first.
 * ``GET /api/telemetry/sessions/search`` — Substring search over
@@ -107,6 +111,8 @@ from neura.telemetry.chat_network import (
     edges_from_payload,
     session_identity_from_payloads,
 )
+from neura.telemetry.commits import EVENT_TYPE as COMMIT_EVENT_TYPE
+from neura.telemetry.commits import CommitRecord, normalize_commit
 from neura.telemetry.derivation.event import codex_output_error_type
 from neura.telemetry.git_context import normalize_root_path, parse_remote
 from neura.telemetry.repo_derivation import REPO_KEY_NONE_SENTINEL
@@ -434,6 +440,9 @@ class BatchUploadResponse(BaseModel):
     # and Codex ever emit the same external id in one user account, the
     # old response shape cannot represent both rows.
     session_keys: dict[str, str] = Field(default_factory=dict)
+    # ``git_commit`` events stored in ``telemetry_commits`` (project 033). Invalid ones
+    # (no full SHA, no remote) are counted in ``rejected``.
+    commits: int = 0
 
 
 class ResumeSourceRow(BaseModel):
@@ -2585,6 +2594,37 @@ async def upload_events(
     request: Request,
 ) -> BatchUploadResponse:
     user_id = _user_id(request)
+    # ``git_commit`` events (agent-skills post-commit hook, project 033) are not session
+    # events: they carry tool='human' and often no session. Peel them off into
+    # ``telemetry_commits`` before any per-event step that could drop or reject them.
+    commit_events = [ev for ev in body.events if ev.type == COMMIT_EVENT_TYPE]
+    commits_stored = 0
+    if commit_events:
+        commits_stored = await _store_commits(
+            request,
+            user_id,
+            [
+                normalize_commit(
+                    user_id,
+                    ev.payload,
+                    default_tool=ev.tool,
+                    default_session=ev.external_session_id,
+                    default_time=ev.occurred_at,
+                )
+                for ev in commit_events
+            ],
+        )
+        body = body.model_copy(
+            update={"events": [ev for ev in body.events if ev.type != COMMIT_EVENT_TYPE]}
+        )
+        if not body.events and not body.edges:
+            return BatchUploadResponse(
+                accepted=0,
+                deduped=0,
+                rejected=len(commit_events) - commits_stored,
+                commits=commits_stored,
+                sessions={},
+            )
     sessions_repo = _sessions_repo(request)
     events_repo = _events_repo(request)
     # Clipped and count-capped for the same reason as the drift record
@@ -2883,7 +2923,8 @@ async def upload_events(
         accepted=result.accepted,
         deduped=result.deduped,
         truncated=truncated_event_count,
-        rejected=rejected_event_count,
+        rejected=rejected_event_count + len(commit_events) - commits_stored,
+        commits=commits_stored,
         edges_dropped=edges_dropped,
         edges_rejected=rejected_edge_count,
         sessions={
@@ -3078,6 +3119,58 @@ async def _reattribute_git_contexts_once(
         roots=len(root_paths),
         **result.as_log_fields(),
     )
+
+
+class CommitUpload(BaseModel):
+    """One ``post-commit`` hook report (fields: :mod:`neura.telemetry.commits`)."""
+
+    sha: str = Field(..., max_length=64)
+    remote_url: str | None = Field(default=None, max_length=2048)
+    branch: str | None = Field(default=None, max_length=1024)
+    cwd: str | None = Field(default=None, max_length=4096)
+    committed_at: datetime
+    tool: str = Field(default="human", max_length=32)
+    session_id: str | None = Field(default=None, max_length=255)
+
+
+class CommitBatchUpload(BaseModel):
+    commits: list[CommitUpload] = Field(..., min_length=1, max_length=MAX_BATCH_SIZE)
+
+
+class CommitBatchResponse(BaseModel):
+    accepted: int
+    rejected: int
+
+
+async def _store_commits(request: Request, user_id: str, records: list[CommitRecord | None]) -> int:
+    """Upsert the valid records; returns how many were stored (0 when the repo is absent)."""
+    valid = [r for r in records if r is not None]
+    repo = getattr(_ctx(request), "telemetry_commit_repo", None)
+    if not valid or repo is None:
+        if valid:
+            log.warning("telemetry.commits.repo_unavailable", user_id=user_id, n=len(valid))
+        return 0
+    stored = await repo.upsert_many(valid)
+    log.info(
+        "telemetry.commits.batch", user_id=user_id, stored=stored, invalid=len(records) - len(valid)
+    )
+    return len(valid)
+
+
+@telemetry_router.post(
+    "/commits",
+    response_model=CommitBatchResponse,
+    status_code=200,
+    summary="Upload git commits reported by the post-commit hook (project 033).",
+)
+async def upload_commits(body: CommitBatchUpload, request: Request) -> CommitBatchResponse:
+    """Tool-agnostic commit log. Invalid items are counted in ``rejected``, never a 4xx."""
+    user_id = _user_id(request)
+    records = [normalize_commit(user_id, c.model_dump()) for c in body.commits]
+    stored = await _store_commits(request, user_id, records)
+    if stored == 0 and any(r is not None for r in records):
+        raise HTTPException(503, "Telemetry commit repo not available")
+    return CommitBatchResponse(accepted=stored, rejected=len(records) - stored)
 
 
 @telemetry_router.post(

@@ -185,6 +185,19 @@ class GitHubRateLimitError(GitHubAPIError):
         return max(self.reset_at - (time.time() if now is None else now), 0.0)
 
 
+_BLAME_QUERY = """
+query($owner: String!, $name: String!, $ref: String!, $path: String!) {
+  repository(owner: $owner, name: $name) {
+    object(expression: $ref) {
+      ... on Commit {
+        blame(path: $path) { ranges { startingLine endingLine commit { oid } } }
+      }
+    }
+  }
+}
+"""
+
+
 class GitHubClient:
     """Async client for interacting with the GitHub REST API.
 
@@ -924,6 +937,27 @@ class GitHubClient:
             raise GitHubAPIError(502, f"GraphQL error: {errors}")
         data = payload.get("data") if isinstance(payload, dict) else None
         return data if isinstance(data, dict) else {}
+
+    async def get_blame_ranges(
+        self, owner: str, repo: str, ref: str, path: str
+    ) -> list[tuple[int, int, str]]:
+        """``(starting_line, ending_line, commit_sha)`` blame ranges of ``path`` at ``ref``.
+
+        GraphQL ``Commit.blame`` (REST has no blame endpoint). Empty when the ref or path
+        does not resolve (e.g. a deleted file or a force-pushed-away commit).
+        """
+        data = await self._graphql(
+            _BLAME_QUERY, {"owner": owner, "name": repo, "ref": ref, "path": path}
+        )
+        obj = ((data.get("repository") or {}).get("object")) or {}
+        ranges = ((obj.get("blame") or {}).get("ranges")) or []
+        out: list[tuple[int, int, str]] = []
+        for r in ranges:
+            oid = ((r or {}).get("commit") or {}).get("oid")
+            start, end = (r or {}).get("startingLine"), (r or {}).get("endingLine")
+            if isinstance(oid, str) and isinstance(start, int) and isinstance(end, int):
+                out.append((start, end, oid.lower()))
+        return out
 
     async def get_review_threads(
         self,

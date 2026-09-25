@@ -1,7 +1,9 @@
 """Backfill session -> PR / branch linkage for all history (project 033, pipeline §1).
 
-Re-derives ``telemetry_session_prs`` (``source='url'`` and ``'branch'``) and
-``telemetry_session_branches`` for every session, in keyset batches.
+Re-derives ``telemetry_session_prs`` (``source='url'`` and ``'branch'``),
+``telemetry_session_branches`` and ``telemetry_session_commits`` (commit SHAs
+printed by ``git commit``; telemetry migration 023_commits) for every session,
+in keyset batches.
 Idempotent: rows are replaced per session. An unfiltered run that is
 interrupted resumes from its saved cursor on the next run (``--restart``
 discards it). Sessions that fail (or whose ``github_prs`` lookup fails) are

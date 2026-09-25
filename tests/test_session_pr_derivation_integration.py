@@ -421,3 +421,60 @@ async def test_load_windows_is_ordered_by_session_id(conn):
     sids = [await _seed_claude(seed) for _ in range(5)]
     windows = await spd.load_windows(conn, list(reversed(sids)))
     assert list(windows) == sorted(sids)
+
+
+async def test_backfill_stores_commit_sightings_via_sql_candidate_filter(conn, main_conn):
+    """The ``[branch sha]`` regex must select the event in SQL (Postgres ARE), not just Python."""
+    seed = _Seeder(conn)
+    sid = await seed.session()
+    await seed.event(
+        sid, "assistant_message", 1, _call("toolu_c1", "git commit -m 'fix it'", "feat/fix")
+    )
+    await seed.event(
+        sid,
+        "user_message",
+        2,
+        _result("toolu_c1", "[feat/fix 1a2b3c4d] fix it\n 1 file changed", "feat/fix"),
+    )
+    res = await run_backfill(conn, lookup=lookup_from_connection(main_conn))
+    assert res["errors"] == 0
+    rows = await conn.fetch(
+        "SELECT short_sha, repo_full_name, branch FROM telemetry_session_commits "
+        "WHERE session_id = $1::uuid",
+        sid,
+    )
+    assert [tuple(r) for r in rows] == [("1a2b3c4d", "abhirupghosh/neura", "feat/fix")]
+    await run_backfill(conn, lookup=lookup_from_connection(main_conn))
+    assert await conn.fetchval("SELECT count(*) FROM telemetry_session_commits") == 1
+
+
+async def test_dash_c_revert_call_is_loaded_and_paired(conn, main_conn):
+    seed = _Seeder(conn)
+    sid = await seed.session()
+    await seed.event(
+        sid, "assistant_message", 1, _call("toolu_r1", "git -C /code/neura revert abcdef0", "m")
+    )
+    await seed.event(sid, "user_message", 2, _result("toolu_r1", "[main 9f8e7d6] Revert x\n", "m"))
+    assert (await run_backfill(conn, lookup=lookup_from_connection(main_conn)))["errors"] == 0
+    assert (
+        await conn.fetchval(
+            "SELECT short_sha FROM telemetry_session_commits WHERE session_id = $1::uuid", sid
+        )
+        == "9f8e7d6"
+    )
+
+
+async def test_quoted_dash_c_commit_call_is_loaded(conn, main_conn):
+    seed = _Seeder(conn)
+    sid = await seed.session()
+    await seed.event(
+        sid, "assistant_message", 1, _call("toolu_q1", 'git -C "/code/neura" commit -m fix', "m")
+    )
+    await seed.event(sid, "user_message", 2, _result("toolu_q1", "[main 7a6b5c4] fix\n", "m"))
+    await run_backfill(conn, lookup=lookup_from_connection(main_conn))
+    assert (
+        await conn.fetchval(
+            "SELECT short_sha FROM telemetry_session_commits WHERE session_id = $1::uuid", sid
+        )
+        == "7a6b5c4"
+    )

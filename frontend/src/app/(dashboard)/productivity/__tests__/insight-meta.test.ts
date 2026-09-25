@@ -22,3 +22,15 @@ describe("draftLocation", () => {
     expect(draftLocation(undefined, "error_handling")).toBe(".claude/rules/error-handling.md");
   });
 });
+
+describe("review unattributed lens", () => {
+  it("is offered on the review panel with a label for every backend reason", async () => {
+    const { INSIGHT_LENSES } = await import("@/lib/api/productivity");
+    const { PANEL_META, UNATTRIBUTED_LABELS } = await import("../_components/insights/insight-meta");
+    expect(INSIGHT_LENSES.review).toContain("unattributed");
+    expect(PANEL_META.review.lenses.unattributed.chart).toBe("bars");
+    expect(Object.keys(UNATTRIBUTED_LABELS).sort()).toEqual(
+      ["author_no_telemetry", "bot", "no_match", "pending", "tool_not_captured", "written_by_hand"],
+    );
+  });
+});

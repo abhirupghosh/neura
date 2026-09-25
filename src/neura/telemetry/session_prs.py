@@ -92,6 +92,14 @@ PR_URL_RE = re.compile(
 )
 _GH_PR_CREATE_RE = re.compile(r"\bgh\s+pr\s+create\b")
 _GIT_PUSH_RE = re.compile(r"\bgit\b[^\n;&|]*\bpush\b")
+#: ``git commit`` / ``cherry-pick`` / ``merge`` summary line: ``[main 1a2b3c4] message``,
+#: ``[feat/x (root-commit) 1a2b3c4] …``, ``[detached HEAD 1a2b3c4] …``.
+COMMIT_OUTPUT_RE = re.compile(
+    r"^\[(?P<branch>detached HEAD|[^\s\]]+)(?: \(root-commit\))? (?P<sha>[0-9a-f]{7,40})\] ",
+    re.M,
+)
+#: The same shape over ``payload::text`` (JSON-escaped, so not line-anchored). Postgres ARE.
+COMMIT_OUTPUT_SQL_RE = r"\[(detached HEAD|[^] \t\"\\]+)( \(root-commit\))? [0-9a-f]{7,40}\] "
 _CREATE_PR_TOOL_RE = re.compile(r"create_pull_request|create_pr\b|createPullRequest", re.I)
 #: Postgres twin of :data:`_CREATE_PR_TOOL_RE` for the derivation's SQL
 #: prefilter (``payload::text ~* ...``; ``\y`` is Postgres' word boundary).
@@ -246,9 +254,24 @@ class BranchSighting:
 
 
 @dataclass
+class CommitSighting:
+    """A commit the session made, from ``git commit`` output (``[branch abc1234] msg``).
+
+    ``short_sha`` is lower-case and as abbreviated as git printed it (7+ hex);
+    ``repo`` is resolved like a branch's (None when unresolved).
+    """
+
+    short_sha: str
+    first_seen_ts: float
+    repo: str | None = None
+    branch: str | None = None
+
+
+@dataclass
 class SessionExtraction:
     prs: list[PrLink] = field(default_factory=list)
     branches: list[BranchSighting] = field(default_factory=list)
+    commits: list[CommitSighting] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------- repo provenance
@@ -703,6 +726,45 @@ def _join_dir(base: str | None, path: str) -> str | None:
     return posixpath.normpath(posixpath.join(base, path)) if base else None
 
 
+#: git subcommands whose output carries a ``[branch sha] msg`` line for a commit they made.
+_COMMIT_SUBCOMMANDS = frozenset(
+    {"commit", "merge", "cherry-pick", "revert", "rebase", "am", "pull"}
+)
+
+
+def commit_commands(
+    command: str | None, cwd: str | None = None, *, cwd_explicit: bool = False
+) -> list[tuple[str | None, bool]]:
+    """``(directory, explicit)`` of each commit-making ``git`` invocation in ``command``.
+
+    ``cwd_explicit``: the tool call chose ``cwd`` itself (Codex ``workdir``)."""
+    if not command or "git" not in command:
+        return []
+    found: list[tuple[str | None, bool]] = []
+    cur, explicit = cwd, cwd_explicit
+    for segment in _CMD_SPLIT_RE.split(command):
+        try:
+            tokens = shlex.split(segment, posix=True)
+        except ValueError:
+            tokens = segment.split()
+        if "git" not in tokens:
+            if "cd" in tokens or "pushd" in tokens:
+                i = tokens.index("cd" if "cd" in tokens else "pushd")
+                target = tokens[i + 1] if i + 1 < len(tokens) else "~"
+                cur, explicit = _join_dir(cur, target), True
+            continue
+        i = tokens.index("git") + 1
+        where, where_explicit = cur, explicit
+        while i < len(tokens) and tokens[i].startswith("-"):
+            opt = tokens[i]
+            if opt == "-C" and i + 1 < len(tokens):
+                where, where_explicit = _join_dir(where, tokens[i + 1]), True
+            i += 2 if opt in _GIT_GLOBAL_OPTS_WITH_ARG else 1
+        if i < len(tokens) and tokens[i] in _COMMIT_SUBCOMMANDS:
+            found.append((where, where_explicit))
+    return found
+
+
 def branch_commands(command: str | None, cwd: str | None = None) -> list[BranchCommand]:
     """Branches a shell command creates: ``checkout -b|-B``, ``switch -c|-C|--create``,
     ``worktree add -b|-B`` — with the directory each runs in. Plain
@@ -760,6 +822,17 @@ def branches_from_command(command: str | None) -> list[str]:
     return [b.branch for b in branch_commands(command)]
 
 
+def commits_from_output(text: str | None) -> list[tuple[str | None, str]]:
+    """``(branch, short_sha)`` per commit summary line in ``text`` (branch None if detached)."""
+    if not text or "] " not in text:
+        return []
+    out: list[tuple[str | None, str]] = []
+    for m in COMMIT_OUTPUT_RE.finditer(text):
+        branch = m.group("branch")
+        out.append((None if branch == "detached HEAD" else branch, m.group("sha").lower()))
+    return out
+
+
 def branches_from_output(text: str | None) -> list[str]:
     """The branch in a ``git push`` "Create a pull request for '<b>'" hint."""
     return [b for b, _repo in _pull_new_hints(text)]
@@ -805,6 +878,15 @@ class _Accumulator:
         self.prs: dict[PrRef, PrLink] = {}
         self.branches: dict[tuple[str, str | None], BranchSighting] = {}
         self.prompt_refs: set[PrRef] = set()
+        self.commits: dict[tuple[str, str | None], CommitSighting] = {}
+
+    def commit(self, sha: str, ts: float, repo: str | None, branch: str | None) -> None:
+        key = (sha, repo)
+        cur = self.commits.get(key)
+        if cur is None:
+            self.commits[key] = CommitSighting(sha, ts, repo, branch)
+        elif ts < cur.first_seen_ts:
+            cur.first_seen_ts = ts
 
     def pr(self, ref: PrRef, confidence: Confidence, evidence: str, ts: float) -> None:
         cur = self.prs.get(ref)
@@ -899,6 +981,34 @@ def extract_session(
                 if part.command:  # Codex ``exec_command_end`` carries its own command
                     for bc in branch_commands(part.command, base):
                         acc.command_branch(bc, ev.ts, ev.seq)
+            if not part.failed:
+                # Only output of a command that makes commits counts (``cat old.log`` does
+                # not), and the repo is where that git ran (``git -C``, ``cd x &&``).
+                chosen = part.workdir or (call.workdir if call else None)
+                call_dir = chosen or base or res.session_cwd  # relative ``git -C ../b``
+                runs = [
+                    (
+                        res.resolve(where, explicit=explicit),
+                        # Inside the session's own cwd, an unresolved repo is only an
+                        # unknown owner: keep it ('' falls back to the session's repo).
+                        explicit
+                        and not (
+                            where and res.session_cwd and path_under_root(where, res.session_cwd)
+                        ),
+                    )
+                    for where, explicit in commit_commands(
+                        command, call_dir, cwd_explicit=chosen is not None
+                    )
+                ]
+                repos = {r for r, _ in runs}
+                # One call committing in two repos cannot say which SHA is whose; an
+                # explicit directory outside every known root is not the session's repo
+                # (an implicit unresolved one stays '' and falls back to it at read time).
+                lost = any(r is None and explicit for r, explicit in runs)
+                if len(repos) == 1 and not lost:
+                    repo = next(iter(repos))
+                    for branch, sha in commits_from_output(part.text):
+                        acc.commit(sha, ev.ts, repo, branch)
             for name, repo in _pull_new_hints(part.text):
                 acc.branch(name, ev.ts, ev.seq, repo, None)
             for ref, confidence, evidence in classify_output(
@@ -911,6 +1021,9 @@ def extract_session(
         prs=sorted(acc.prs.values(), key=lambda p: (p.first_seen_ts, p.ref.number)),
         branches=sorted(
             acc.branches.values(), key=lambda b: (b.first_seen_ts, b.first_seq, b.repo or "")
+        ),
+        commits=sorted(
+            acc.commits.values(), key=lambda c: (c.first_seen_ts, c.short_sha, c.repo or "")
         ),
     )
 

@@ -401,6 +401,25 @@ class TestInsights:
         assert rows["not_linked"]["n"] == 1
         assert body["headline"]["value"] == 50.0
 
+    def test_review_unattributed_breakdown(self):
+        gh = FakeGh()
+        gh.comments += [
+            _comment(20 + i, "me-gh", p=None) | {"unattributed_reason": "written_by_hand"}
+            for i in range(5)
+        ]
+        body = _get(_client(gh=gh), "/insights", panel="review", lens="unattributed").json()
+        rows = {r["key"]: r for r in body["rows"]}
+        assert body["n"] == 14
+        assert rows["written_by_hand"]["n"] == 5 and rows["pending"]["n"] == 1
+        assert body["headline"]["value"] == pytest.approx(57.1)  # 8 of 14 linked
+        assert body["estimated"] is False
+        ex = _get(_client(gh=gh), "/insights/examples", panel="review", lens="unattributed",
+                  key="written_by_hand").json()  # fmt: skip
+        assert len(ex["items"]) == 5 and ex["items"][0]["unattributed"] == "written_by_hand"
+        thirds = _get(_client(gh=gh), "/insights", panel="review", lens="unattributed",
+                      compare="thirds")  # fmt: skip
+        assert thirds.status_code == 200
+
     def test_review_without_github_repo_is_empty(self):
         body = _get(_client(), "/insights", panel="review", lens="causes").json()
         assert body["n"] == 0 and body["enough_data"] is False

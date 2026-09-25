@@ -151,6 +151,8 @@ class ReviewExample(BaseModel):
     cause: str
     preventable_p: float | None
     missing: str | None
+    #: Why no session was linked (``insights.UNATTRIBUTED_KEYS``); ``None`` when linked.
+    unattributed: str | None = None
     originating_prompt_preview: str | None
     #: Full text (capped at ORIGINATING_TEXT_CAP) of the originating human prompt sent most
     #: recently before the comment; the stored preview when the events are unavailable.
@@ -345,7 +347,8 @@ async def get_insights(
 
     core = _core(panel, lens, sessions, comments, themes)
 
-    if compare == "thirds" and lens not in ("by_clarity", "themes"):
+    # Thirds split by originating session: meaningless for comments that have none.
+    if compare == "thirds" and lens not in ("by_clarity", "themes", "unattributed"):
         top, bottom = ins.thirds(sessions)
         if panel == "review":
             top_ids = {s.session_id for s in top}
@@ -700,6 +703,10 @@ async def _review_examples(
         return ExamplesResponse(items=items, next_cursor=nxt)
     if lens == "causes":
         rows = [c for c in comments if key is None or c["cause"] == key]
+    elif lens == "unattributed":
+        rows = [
+            c for c in comments if not c["linked"] and (key is None or c["unattributed"] == key)
+        ]
     else:  # preventable
         rows = [
             c
@@ -730,6 +737,7 @@ async def _review_examples(
                 cause=c["cause"],
                 preventable_p=_float(c.get("preventable_p")),
                 missing=c.get("missing"),
+                unattributed=c.get("unattributed"),
                 originating_prompt_preview=pick.get("preview") if pick else None,
                 originating_prompt=(ft.text if ft else pick.get("preview")) if pick else None,
                 originating_prompt_truncated=(ft.truncated if ft else True) if pick else False,

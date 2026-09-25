@@ -54,3 +54,17 @@ describe("ReviewExample", () => {
     expect(container.textContent).toContain("No session is linked to this PR");
   });
 });
+
+describe("ReviewExample unattributed reason", () => {
+  it("shows why no session was linked", () => {
+    act(() => root.render(<ReviewExample item={item({ cause: "not_linked", preventable_p: null, unattributed: "written_by_hand" })} />));
+    expect(container.textContent).toContain("Not linked to a session");
+    expect(container.textContent).toContain("Written by hand");
+  });
+
+  it("shows no reason chip for a linked comment", () => {
+    act(() => root.render(<ReviewExample item={item({ unattributed: null })} />));
+    expect(container.textContent).not.toContain("Written by hand");
+    expect(container.textContent).not.toContain("Not checked yet");
+  });
+});

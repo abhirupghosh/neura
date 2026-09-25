@@ -122,6 +122,7 @@ class AppContext:
     telemetry_git_context_repo: Any | None = None
     # Real-time prompt coach log (project 033)
     telemetry_prompt_coach_repo: Any | None = None
+    telemetry_commit_repo: Any | None = None
     # Productivity dashboard (project 032): telemetry-DB facts + main-DB GitHub cache
     productivity_repo: Any | None = None
     productivity_github_repo: Any | None = None
@@ -256,6 +257,7 @@ def create_app_context(settings: Settings) -> AppContext:
     telemetry_parallelism_repo = None
     telemetry_git_context_repo = None
     telemetry_prompt_coach_repo = None
+    telemetry_commit_repo = None
     productivity_repo = None
     productivity_github_repo = None
     todo_repo = None
@@ -403,6 +405,11 @@ def create_app_context(settings: Settings) -> AppContext:
                 )
 
                 telemetry_prompt_coach_repo = TelemetryPromptCoachRepository(telemetry_db_pool)
+                from neura.db.repositories.telemetry_commit_repo import (
+                    TelemetryCommitRepository,
+                )
+
+                telemetry_commit_repo = TelemetryCommitRepository(telemetry_db_pool)
                 productivity_repo = ProductivityRepository(telemetry_db_pool)
                 logger.info("bootstrap.telemetry_repos_wired")
             else:
@@ -564,6 +571,7 @@ def create_app_context(settings: Settings) -> AppContext:
         telemetry_parallelism_repo=telemetry_parallelism_repo,
         telemetry_git_context_repo=telemetry_git_context_repo,
         telemetry_prompt_coach_repo=telemetry_prompt_coach_repo,
+        telemetry_commit_repo=telemetry_commit_repo,
         productivity_repo=productivity_repo,
         productivity_github_repo=productivity_github_repo,
         todo_repo=todo_repo,

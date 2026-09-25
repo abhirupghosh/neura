@@ -211,6 +211,7 @@ function drawerDescription(panel: InsightPanelKey, lens: string): string {
   }
   if (panel === "sessions") return "How these sessions started and how they ended.";
   if (lens === "themes") return "The comments behind this theme, and a draft you can adapt.";
+  if (lens === "unattributed") return "Comments with no linked session, and why none was found.";
   return "Each comment next to the prompt that started the work.";
 }
 

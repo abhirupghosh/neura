@@ -12,6 +12,11 @@ Gated three ways, each a no-op status rather than an error:
 * both pools: ``ctx['db_pool']`` (main DB: comments, results) and the
   telemetry pool (sessions, prompts).
 
+Commit trailers and line blame come from the GitHub App installation that owns
+each repo (:func:`neura.github.pr_commit_source.from_app_installations`; the
+worker registers the installation getters); without one the stored commit list
+is used.
+
 Each tick evaluates at most ``max_comments`` pending comments, bounding jev
 spend; failures land in ``github_pr_comment_objective_queue`` and are retried
 with backoff by later ticks.
@@ -25,6 +30,7 @@ import structlog
 
 from neura.config import get_settings
 from neura.github.comment_objective_derivation import DEFAULT_MAX_COMMENTS, MainStore, run
+from neura.github.pr_commit_source import from_app_installations
 from neura.queue.jobs.telemetry_rollups import _resolve_telemetry_pool, _rollups_enabled
 from neura.telemetry.jev import client_from_settings
 from neura.telemetry.originating_sessions import AsyncpgTelemetryReader
@@ -50,6 +56,7 @@ async def process_comment_objective(
     jev = shared or client_from_settings(get_settings())
     if jev is None:
         return {"status": "disabled", "reason": "jev_unavailable"}
+    source = from_app_installations()
     try:
         async with main_pool.acquire() as main_conn, telemetry.pool.acquire() as tconn:
             return await run(
@@ -57,10 +64,12 @@ async def process_comment_objective(
                 AsyncpgTelemetryReader(tconn),
                 jev,
                 max_comments=max_comments,
+                commit_source=source,
             )
     except Exception:
         logger.warning("comment_objective.run_failed", exc_info=True)
         raise
     finally:
+        await source.aclose()
         if shared is None:
             await jev.aclose()

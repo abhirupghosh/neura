@@ -124,6 +124,12 @@ export const PANEL_META: Record<InsightPanelKey, PanelMeta> = {
         chart: "bars",
         unit: "count",
       },
+      unattributed: {
+        label: "Why not linked",
+        hint: "Comments we could not trace to the session that wrote the code, by reason. The headline is the share that is linked.",
+        chart: "bars",
+        unit: "pct",
+      },
     },
   },
 };
@@ -178,6 +184,16 @@ export const CAUSE_LABELS: Record<string, string> = {
   verification_gap: "Verification gap",
   context_gap: "Context gap",
   not_linked: "Not linked to a session",
+};
+
+/** Why a review comment has no originating session (backend `UNATTRIBUTED_KEYS`). */
+export const UNATTRIBUTED_LABELS: Record<string, string> = {
+  written_by_hand: "Written by hand",
+  author_no_telemetry: "Author has no telemetry",
+  tool_not_captured: "Agent not captured",
+  bot: "Bot-authored PR",
+  no_match: "No matching session",
+  pending: "Not checked yet",
 };
 
 export const DRAFT_TARGET_LABELS: Record<string, string> = {

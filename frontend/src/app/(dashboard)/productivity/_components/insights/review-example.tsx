@@ -6,7 +6,7 @@ import type { ReviewExampleItem } from "@/lib/api/productivity";
 
 import { truncate } from "../format";
 import { Chip, ExampleCard, when } from "./example-parts";
-import { CAUSE_LABELS, humanLabel } from "./insight-meta";
+import { CAUSE_LABELS, humanLabel, UNATTRIBUTED_LABELS } from "./insight-meta";
 
 interface Props {
   item: ReviewExampleItem;
@@ -40,6 +40,11 @@ export function ReviewExample({ item }: Props) {
         <div className="flex flex-wrap items-center gap-1.5">
           {item.ts ? <span className="text-[11px] text-muted-foreground">{when(item.ts)}</span> : null}
           <Chip tone={item.cause === "not_linked" ? "muted" : "info"}>{humanLabel(CAUSE_LABELS, item.cause)}</Chip>
+          {item.unattributed ? (
+            <Chip tone="muted" title="Why no session was linked">
+              {humanLabel(UNATTRIBUTED_LABELS, item.unattributed)}
+            </Chip>
+          ) : null}
           {prevent ? <Chip title="Estimated">{prevent}</Chip> : null}
         </div>
       </div>

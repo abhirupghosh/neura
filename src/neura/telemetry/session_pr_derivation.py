@@ -19,6 +19,10 @@ idempotent):
   (:data:`~neura.telemetry.session_prs.EVENT_BRANCH_SQL`), and every branch
   is stored with the repo it was seen in, resolved through the host's
   ``telemetry_git_contexts`` roots and the session cwd.
+* ``telemetry_session_commits`` rows (telemetry migration 023_commits) are the
+  short SHAs the session printed when it committed (``[branch abc1234] msg``,
+  :data:`~neura.telemetry.session_prs.COMMIT_OUTPUT_SQL_RE` in the candidate
+  filter), with the repo resolved like a branch's. Re-derived with the rest.
 * ``source='branch'`` rows are re-matched from the stored branch rows
   against ``github_prs`` in the MAIN database, read through a
   :data:`PrHeadLookup` (no cross-DB join, ADR-0023). Without a lookup the
@@ -66,6 +70,7 @@ from neura.telemetry.productivity_derivation import (
     put_state,
 )
 from neura.telemetry.session_prs import (
+    COMMIT_OUTPUT_SQL_RE,
     CREATE_PR_TOOL_SQL_RE,
     EVENT_BRANCH_SQL,
     EVENT_CWD_SQL,
@@ -275,7 +280,13 @@ def _event_row(r: Any, tools: dict[str, str]) -> EventRow | None:
     )
 
 
+#: A commit-making ``git`` call in any form (``git -C x revert``): the output's ``[branch sha]``
+#: line only counts once paired with its call (``session_prs.commit_commands``).
+COMMIT_CALL_SQL_RE = r"\ygit\y[^\n]{0,200}\y(commit|revert|cherry-pick|merge|rebase|pull|am)\y"
 _CANDIDATE_WHERE = "(payload::text LIKE ANY($2::text[]) OR payload::text ~* $3)"
+#: ``$3`` of :data:`_CANDIDATE_WHERE`: create-PR tool names, or a ``git commit`` summary line
+#: (``[branch abc1234] msg``) whose short SHA feeds ``telemetry_session_commits``.
+CANDIDATE_SQL_RE = f"{CREATE_PR_TOOL_SQL_RE}|{COMMIT_OUTPUT_SQL_RE}|{COMMIT_CALL_SQL_RE}"
 
 
 async def load_candidate_events(
@@ -289,7 +300,7 @@ async def load_candidate_events(
         f"FROM telemetry_events WHERE session_id = ANY($1::uuid[]) AND {_CANDIDATE_WHERE} "
         "ORDER BY session_id, occurred_at, seq"
     )
-    args = (list(session_ids), list(CANDIDATE_PATTERNS), CREATE_PR_TOOL_SQL_RE)
+    args = (list(session_ids), list(CANDIDATE_PATTERNS), CANDIDATE_SQL_RE)
     async with conn.transaction():
         async for r in conn.cursor(sql, *args, prefetch=200):
             ev = _event_row(r, tools)
@@ -335,7 +346,7 @@ async def _load_paired_results(
         "            WHERE strpos(payload::text, i.id) > 0)",
         sids,
         list(CANDIDATE_PATTERNS),
-        CREATE_PR_TOOL_SQL_RE,
+        CANDIDATE_SQL_RE,
         ids,
     )
     touched: set[str] = set()
@@ -397,6 +408,15 @@ ON CONFLICT (session_id, branch, repo_full_name) DO UPDATE SET
 """
 
 
+_UPSERT_COMMIT_SQL = """
+INSERT INTO telemetry_session_commits (
+    session_id, short_sha, repo_full_name, branch, first_seen_at
+) VALUES ($1::uuid, $2, $3, $4, $5)
+ON CONFLICT (session_id, short_sha, repo_full_name) DO UPDATE SET
+    first_seen_at = LEAST(telemetry_session_commits.first_seen_at, EXCLUDED.first_seen_at)
+"""
+
+
 def _pr_rows(session_id: str, links: Sequence[PrLink]) -> list[tuple[Any, ...]]:
     return [
         (
@@ -414,7 +434,7 @@ def _pr_rows(session_id: str, links: Sequence[PrLink]) -> list[tuple[Any, ...]]:
 
 
 async def write_session_extraction(conn: Any, session_id: str, ext: SessionExtraction) -> None:
-    """Replace one session's ``url`` PR rows and branch rows atomically."""
+    """Replace one session's ``url`` PR rows, branch rows and commit sightings atomically."""
     async with conn.transaction():
         await conn.execute(
             "DELETE FROM telemetry_session_prs WHERE session_id = $1::uuid AND source = 'url'",
@@ -423,6 +443,17 @@ async def write_session_extraction(conn: Any, session_id: str, ext: SessionExtra
         await conn.execute(
             "DELETE FROM telemetry_session_branches WHERE session_id = $1::uuid", session_id
         )
+        await conn.execute(
+            "DELETE FROM telemetry_session_commits WHERE session_id = $1::uuid", session_id
+        )
+        if ext.commits:
+            await conn.executemany(
+                _UPSERT_COMMIT_SQL,
+                [
+                    (session_id, c.short_sha, c.repo or "", c.branch, _dt(c.first_seen_ts))
+                    for c in ext.commits
+                ],
+            )
         if ext.prs:
             await conn.executemany(_UPSERT_PR_SQL, _pr_rows(session_id, ext.prs))
         if ext.branches:

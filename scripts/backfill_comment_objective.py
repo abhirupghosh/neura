@@ -20,6 +20,14 @@ Usage::
 Needs ``DATABASE_URL`` (main DB, migration 077), ``TELEMETRY_DATABASE_URL``
 (session links, telemetry migration 019) and ``AI_GATEWAY_API_KEY``
 (``JEV_ENABLED`` is not required here: running the script is the opt-in).
+
+Commit attribution: PR commit messages (trailers) and inline-comment line blame
+are read from the GitHub App installation of each repo; ``--no-github`` uses
+only the stored ``github_pr_commits`` list (no trailers, no line level).
+Comments queued ``no_session`` before commit attribution shipped are only
+re-checked with ``--include-queued`` (or after the daily recheck);
+``--reattribute`` also re-resolves already evaluated comments (their sessions,
+rule and confidence are refreshed; jev is re-asked only when the prompts change).
 Prints a JSON summary; exit code 1 when any comment failed (queued for retry).
 """
 
@@ -31,6 +39,7 @@ import json
 import os
 import sys
 from collections.abc import Sequence
+from typing import Any
 from urllib.parse import urlparse
 
 import asyncpg
@@ -64,6 +73,12 @@ def _parse(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--concurrency", type=int, default=8)
     p.add_argument("--include-queued", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="count pending comments only")
+    p.add_argument(
+        "--reattribute",
+        action="store_true",
+        help="re-resolve already evaluated comments too (jev only re-asked if prompts changed)",
+    )
+    p.add_argument("--no-github", action="store_true", help="skip commit messages + blame")
     return p.parse_args(argv)
 
 
@@ -96,6 +111,7 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
         def progress(stats: RunStats) -> None:
             print(json.dumps({"progress": stats.as_dict()}), file=sys.stderr)
 
+        source, app_pool = (None, None) if args.no_github else await _github_source()
         try:
             summary = await run(
                 store,
@@ -104,15 +120,48 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
                 max_comments=args.max_comments,
                 batch_size=args.batch_size,
                 include_queued=args.include_queued,
+                reattribute=args.reattribute,
                 progress=progress,
+                commit_source=source,
             )
         finally:
+            if source is not None:
+                await source.aclose()
+            if app_pool is not None:
+                await app_pool.disconnect()
             await jev.aclose()
             await tconn.close()
     finally:
         await main.close()
     print(json.dumps(summary, default=str))
     return 1 if summary.get("failed") else 0
+
+
+async def _github_source() -> tuple[Any, Any]:
+    """GitHub App wiring a standalone script must do itself (``bootstrap.py`` normally does)."""
+    from neura.config import get_settings
+    from neura.db.connection import DatabasePool
+    from neura.db.repositories.github_app_config_repo import GitHubAppConfigRepo
+    from neura.db.repositories.github_app_installations_repo import GitHubAppInstallationsRepo
+    from neura.github.app_auth import set_config_repo_getter, set_installations_repo_getter
+    from neura.github.pr_commit_source import from_app_installations
+
+    settings = get_settings()
+    pool = DatabasePool(
+        host=settings.POSTGRES_HOST,
+        port=settings.POSTGRES_PORT,
+        user=settings.POSTGRES_USER,
+        password=settings.POSTGRES_PASSWORD,
+        db=settings.POSTGRES_DATABASE,
+        dialect="postgres",
+        ssl=settings.postgres_ssl_mode,
+    )
+    await pool.connect()
+    config_repo = GitHubAppConfigRepo(pool)
+    installations_repo = GitHubAppInstallationsRepo(pool)
+    set_config_repo_getter(lambda: config_repo)
+    set_installations_repo_getter(lambda: installations_repo)
+    return from_app_installations(), pool
 
 
 def main(argv: Sequence[str] | None = None) -> None:

@@ -136,3 +136,27 @@ The deterministic rows are unchanged; they stay the audit trail.
 - **Backfill.** `scripts/backfill_prompt_quality.py --jev` (full re-derivation with scoring, resumable) or `--jev-only`
   (only steered sessions whose jev pass is missing or stale, own resumable cursor). Token use is in the progress log
   and the run's state row (`jev_tokens`).
+
+## Commit attribution (telemetry migration 023_commits, main migration 078)
+Linking a review comment to its session through the PR alone ("opened it", "worked on its branch") left most comments
+unattributed. Commits are what reviewers comment on, so `originating_sessions.resolve` now tries commit evidence
+first, for every tool:
+
+1. **Trailer** — `Claude-Session:` / `Agent-Session:` in a PR commit message (full messages come from GitHub;
+   `github_pr_commits` keeps only headlines).
+2. **Commit log** — `telemetry_commits`, one row per `(repo, sha)` from the agent-skills `post-commit` hook
+   (`POST /api/telemetry/commits`, or `type='git_commit'` events in `/events`): harness (`human` when no agent),
+   its external session id, branch, cwd, time.
+3. **SHA in output** — `telemetry_session_commits`: the `[branch abc1234] msg` line a session printed when it
+   committed, extracted by the session→PR derivation for any captured tool (Codex included); short SHAs are
+   prefix-matched (unique match, ≥ 7 chars) against the PR's full SHAs in the same repo.
+4. The existing created-PR / tried-create / head-branch rules.
+5. **Fuzzy** (`medium`) — a session of the committer (commit-log user, else the PR author's linked user) in the same
+   repo or cwd, active within 30 minutes before a PR commit.
+
+Inline comments are first attributed to the PR commit that last touched the commented line (GraphQL `blame` at the
+comment's original commit); rules 1–3 run on that commit alone (`<rule>@line`) before all PR commits. Every rule still
+rolls up to a human-steered root with a prompt before the comment. A comment with no session is queued `no_session`
+with `unattributed_reason` (`written_by_hand`, `author_no_telemetry`, `bot`, `tool_not_captured`, `no_match`), shown as
+the review panel's "Why not linked" lens. Backfill: `scripts/backfill_session_prs.py` (re-derives SHA sightings), then
+`scripts/backfill_comment_objective.py --include-queued --reattribute`.

@@ -461,3 +461,40 @@ def test_highlight_spans_locate_snippets_and_skip_overlaps():
     assert text[32:48] == "PYTEST to verify"
     assert highlight_spans(None, {"path_refs": ["x"]}) == []
     assert highlight_spans("x", ["not", "a", "dict"]) == []
+
+
+# ---------------------------------------------------------------- unattributed (commit attribution)
+
+
+def test_annotate_comment_buckets_unattributed_reason():
+    from neura.telemetry.insights import annotate_comment
+
+    linked = annotate_comment(
+        {"evaluated": True, "originating_session_ids": ["s"], "unattributed_reason": "bot"}
+    )
+    assert linked["unattributed"] is None
+    hand = annotate_comment({"evaluated": False, "unattributed_reason": "written_by_hand"})
+    assert hand["unattributed"] == "written_by_hand" and hand["cause"] == "not_linked"
+    assert annotate_comment({"evaluated": False})["unattributed"] == "pending"
+    assert annotate_comment({"unattributed_reason": "weird"})["unattributed"] == "pending"
+
+
+def test_review_unattributed_lens_breaks_down_the_unlinked():
+    from neura.telemetry.insights import UNATTRIBUTED_KEYS, annotate_comment
+
+    comments = [
+        annotate_comment({"evaluated": True, "originating_session_ids": ["s"]}) for _ in range(4)
+    ]
+    comments += [annotate_comment({"unattributed_reason": "written_by_hand"}) for _ in range(3)]
+    comments += [annotate_comment({"unattributed_reason": "author_no_telemetry"})]
+    comments += [annotate_comment({}) for _ in range(2)]
+    core = review_core(comments, "unattributed")
+    rows = {r.key: r for r in core.rows}
+    assert [r.key for r in core.rows] == list(UNATTRIBUTED_KEYS)
+    assert core.n == 10 and core.headline == 40.0  # 4 of 10 linked
+    assert rows["written_by_hand"].value == 30.0 and rows["written_by_hand"].n == 3
+    assert rows["pending"].n == 2 and rows["bot"].n == 0
+    assert takeaway("review", "unattributed", suppress(core)) == (
+        "40% of review comments on your PRs link to a session; "
+        "the most common gap: written by hand (30%)."
+    )

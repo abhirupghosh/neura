@@ -7,7 +7,18 @@ Moves rows between the two databases (ADR-0023, joined here in code):
   ``github_pr_comment_objective``, failures in
   ``github_pr_comment_objective_queue`` (migration 077);
 * **telemetry DB** — originating sessions and their human prompts, through a
-  :class:`~neura.telemetry.originating_sessions.TelemetryReader`.
+  :class:`~neura.telemetry.originating_sessions.TelemetryReader`;
+* **GitHub** (optional :class:`~neura.github.pr_commit_source.PrCommitSource`) —
+  each PR's full commit messages (trailers) and, per inline comment, the PR
+  commit that last touched the commented line (blame). Without it the stored
+  ``github_pr_commits`` list is used and line-level attribution is skipped.
+
+Commit attribution: each comment is resolved with a
+:class:`~neura.telemetry.commit_attribution.PrContext` (PR commits, the
+commented line's commit, the PR author's linked user), so the commit rules of
+:func:`~neura.telemetry.originating_sessions.resolve` run before the PR-level
+ones. A comment with no session is queued ``no_session`` with an
+``unattributed_reason`` (migration 078).
 
 A comment is a candidate when it is eligible
 (:func:`~neura.github.comment_objective.is_eligible`) and has no evaluation,
@@ -31,7 +42,7 @@ import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 
@@ -46,14 +57,19 @@ from neura.github.comment_objective import (
     select_prompts,
     to_row,
 )
+from neura.telemetry.commit_attribution import PrCommit, PrContext
 from neura.telemetry.jev import JevClient, QuestionSet, safe_error
 from neura.telemetry.jev_windows import input_hash
 from neura.telemetry.originating_sessions import (
     MemoReader,
     Resolution,
     TelemetryReader,
+    explain_unattributed,
     resolve,
 )
+
+if TYPE_CHECKING:
+    from neura.github.pr_commit_source import PrCommitSource
 
 logger = structlog.get_logger(__name__)
 
@@ -67,9 +83,14 @@ DEFAULT_BATCH_SIZE = 50
 _CANDIDATES_SQL = """
 SELECT c.id::text AS comment_id, c.pr_id::text AS pr_id, c.body, c.path,
        coalesce(c.created_at_remote, c.created_at) AS comment_created_at,
+       c.line, c.original_line, c.side, c.commit_id, c.original_commit_id,
        f.class, f.reviewer_kind,
        o.question_set AS prev_question_set, o.input_hash AS prev_input_hash,
-       p.repo_full_name, p.pr_number, p.title, p.body AS pr_body, p.head_branch
+       p.repo_full_name, p.pr_number, p.title, p.body AS pr_body, p.head_branch,
+       p.author_login AS pr_author_login,
+       (SELECT l.user_id::text FROM user_identity_links l
+         WHERE l.provider = 'github' AND lower(l.external_id) = lower(p.author_login)
+         ORDER BY l.user_id LIMIT 1) AS author_user_id
 FROM github_pr_comment_facts f
 JOIN github_pr_comments c ON c.id = f.comment_id
 JOIN github_prs p ON p.id = f.pr_id
@@ -80,6 +101,7 @@ WHERE f.class = ANY($1::text[])
   AND ($4::text IS NULL OR c.id > $4::uuid)
   AND (
         o.comment_id IS NULL
+     OR $8::boolean
      OR o.question_set <> $3
      OR greatest(c.updated_at, f.classified_at) > o.evaluated_at
   )
@@ -113,9 +135,10 @@ ON CONFLICT (comment_id) DO UPDATE SET
 
 _ENQUEUE_SQL = """
 INSERT INTO github_pr_comment_objective_queue (
-    comment_id, state, attempts, last_error, updated_at, next_attempt_at
-) VALUES ($1::uuid, $2, 1, $3, now(), now() + $4::interval)
+    comment_id, state, attempts, last_error, updated_at, next_attempt_at, unattributed_reason
+) VALUES ($1::uuid, $2, 1, $3, now(), now() + $4::interval, $6)
 ON CONFLICT (comment_id) DO UPDATE SET
+    unattributed_reason = EXCLUDED.unattributed_reason,
     attempts = CASE WHEN github_pr_comment_objective_queue.state = EXCLUDED.state
                     THEN github_pr_comment_objective_queue.attempts + 1 ELSE 1 END,
     state = EXCLUDED.state, last_error = EXCLUDED.last_error, updated_at = now(),
@@ -148,6 +171,7 @@ class MainStore:
         after_id: str | None,
         limit: int,
         include_queued: bool = False,
+        reattribute: bool = False,
     ) -> list[dict[str, Any]]:
         rows = await self._conn.fetch(
             _CANDIDATES_SQL,
@@ -158,6 +182,7 @@ class MainStore:
             limit,
             include_queued,
             NO_SESSION_RECHECK,
+            reattribute,
         )
         return [dict(r) for r in rows]
 
@@ -185,28 +210,76 @@ class MainStore:
                 row.comment_id,
             )
 
-    async def touch(self, comment_id: str) -> None:
-        """Mark an unchanged evaluation current without asking jev again."""
+    async def touch(
+        self,
+        comment_id: str,
+        session_ids: Sequence[str] | None = None,
+        link_confidence: str | None = None,
+        link_rule: str | None = None,
+    ) -> None:
+        """Mark an unchanged evaluation current without asking jev again.
+
+        The attribution (sessions, rule, confidence) is refreshed even when the jev input is
+        unchanged: a stronger rule can name the same prompts through different sessions."""
         async with self._conn.transaction():
             await self._conn.execute(
-                "UPDATE github_pr_comment_objective SET evaluated_at = now() "
+                "UPDATE github_pr_comment_objective SET evaluated_at = now(), "
+                "originating_session_ids = coalesce($2::text[], originating_session_ids), "
+                "link_confidence = coalesce($3, link_confidence), "
+                "link_rule = coalesce($4, link_rule) "
                 "WHERE comment_id = $1::uuid",
                 comment_id,
+                list(session_ids) if session_ids is not None else None,
+                link_confidence,
+                link_rule,
             )
             await self._conn.execute(
                 "DELETE FROM github_pr_comment_objective_queue WHERE comment_id = $1::uuid",
                 comment_id,
             )
 
-    async def enqueue(self, comment_id: str, state: str, error: str | None) -> None:
+    async def enqueue(
+        self, comment_id: str, state: str, error: str | None, reason: str | None = None
+    ) -> None:
         base = RETRY_BASE if state == "retry" else NO_SESSION_RECHECK
-        await self._conn.execute(_ENQUEUE_SQL, comment_id, state, error, base, RETRY_CAP)
+        async with self._conn.transaction():
+            if state == "no_session":
+                # A comment re-resolved to no session must not keep a stale evaluation
+                # (the dashboard would still count it as linked).
+                await self._conn.execute(
+                    "DELETE FROM github_pr_comment_objective WHERE comment_id = $1::uuid",
+                    comment_id,
+                )
+            await self._conn.execute(
+                _ENQUEUE_SQL, comment_id, state, error, base, RETRY_CAP, reason
+            )
+
+    async def pr_commits(self, repo_full_name: str, pr_number: int) -> list[PrCommit]:
+        """The PR's stored commits (``github_pr_commits``, migration 075): headline only."""
+        rows = await self._conn.fetch(
+            "SELECT sha, message_headline, committed_at, author_login FROM github_pr_commits "
+            "WHERE lower(repo_full_name) = lower($1) AND pr_number = $2 "
+            "ORDER BY committed_at NULLS LAST, sha",
+            repo_full_name,
+            pr_number,
+        )
+        return [
+            PrCommit(
+                sha=r["sha"].lower(),
+                message=r["message_headline"] or "",
+                committed_at=r["committed_at"],
+                author_login=r["author_login"],
+            )
+            for r in rows
+        ]
 
 
 @dataclass
 class RunStats:
     evaluated: int = 0
     no_session: int = 0
+    unattributed: dict[str, int] = field(default_factory=dict)
+    rules: dict[str, int] = field(default_factory=dict)
     unchanged: int = 0
     failed: int = 0
     input_tokens: int = 0
@@ -222,6 +295,8 @@ class RunStats:
             "failed": self.failed,
             "input_tokens": self.input_tokens,
             "pr_resolutions": self.pr_resolutions,
+            "unattributed": dict(sorted(self.unattributed.items())),
+            "rules": dict(sorted(self.rules.items())),
             "last_id": self.last_id,
             "question_set": QUESTION_SET.key,
         }
@@ -248,6 +323,53 @@ def _inputs(row: dict[str, Any]) -> tuple[CommentInput, PrInput]:
     return comment, pr
 
 
+ResolutionKey = tuple[str, int, datetime | None, str | None]
+
+
+def _int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _line_anchor(row: dict[str, Any]) -> tuple[str, int] | None:
+    """``(ref, line)`` to blame for an inline comment on the PR's side of the diff.
+
+    The comment's *original* commit + line pin where it was made (``line`` / ``commit_id``
+    move with later pushes and are NULL once outdated). Left-side (base) lines are
+    deleted code: no PR commit wrote them.
+    """
+    if not row.get("path") or (row.get("side") or "RIGHT") != "RIGHT":
+        return None
+    for ref_key, line_key in (("original_commit_id", "original_line"), ("commit_id", "line")):
+        ref, line = row.get(ref_key), _int(row.get(line_key))
+        if isinstance(ref, str) and ref and line:
+            return ref, line
+    return None
+
+
+async def _pr_context(
+    row: dict[str, Any],
+    store: MainStore,
+    source: PrCommitSource | None,
+    commits_cache: dict[tuple[str, int], list[PrCommit]],
+) -> PrContext:
+    repo, number = row["repo_full_name"], int(row["pr_number"])
+    key = (repo.lower(), number)
+    if key not in commits_cache:
+        commits = await source.commits(repo, number) if source is not None else None
+        commits_cache[key] = commits if commits else await store.pr_commits(repo, number)
+    ctx = PrContext(
+        commits=commits_cache[key],
+        author_login=row.get("pr_author_login"),
+        author_user_id=row.get("author_user_id"),
+    )
+    anchor = _line_anchor(row) if source is not None and ctx.commits else None
+    if anchor is not None:
+        sha = await source.line_commit(repo, anchor[0], row["path"], anchor[1])  # type: ignore[union-attr]
+        if sha and sha in set(ctx.shas):
+            ctx.line_sha = sha
+    return ctx
+
+
 async def process_batch(
     rows: Sequence[dict[str, Any]],
     store: MainStore,
@@ -256,42 +378,61 @@ async def process_batch(
     stats: RunStats,
     *,
     qs: QuestionSet = QUESTION_SET,
-    resolutions: dict[tuple[str, int, datetime | None], Resolution | None] | None = None,
+    resolutions: dict[ResolutionKey, Resolution | None] | None = None,
+    commit_source: PrCommitSource | None = None,
+    commits_cache: dict[tuple[str, int], list[PrCommit]] | None = None,
 ) -> None:
-    """Resolve originating sessions per (PR, comment time), evaluate changed comments
-    concurrently, write each as it completes.
+    """Resolve originating sessions per (PR, comment time, commented line's commit), evaluate
+    changed comments concurrently, write each as it completes.
 
-    Resolution depends on the comment time (only sessions steered before it count), so it is
-    keyed by ``(repo, pr, created_at)``; wrap ``reader`` in
-    :class:`~neura.telemetry.originating_sessions.MemoReader` to share the telemetry reads.
+    Resolution depends on the comment time (only sessions steered before it count) and on the
+    PR commit behind the commented line, so it is keyed by ``(repo, pr, created_at,
+    line_sha)``; wrap ``reader`` in :class:`~neura.telemetry.originating_sessions.MemoReader`
+    to share the telemetry reads.
     """
     cache = resolutions if resolutions is not None else {}
+    pr_commits = commits_cache if commits_cache is not None else {}
     jobs: list[tuple[CommentInput, Resolution, int, str, str]] = []
     for row in rows:
         stats.last_id = row["comment_id"]
         comment, pr = _inputs(row)
-        key = (pr.repo_full_name.lower(), pr.pr_number, comment.created_at)
+        key: ResolutionKey = (pr.repo_full_name.lower(), pr.pr_number, comment.created_at, None)
         try:
+            ctx = await _pr_context(row, store, commit_source, pr_commits)
+            key = (*key[:3], ctx.line_sha)
             if key not in cache:
                 cache[key] = await resolve(
-                    reader, pr.repo_full_name, pr.pr_number, before=comment.created_at
+                    reader,
+                    pr.repo_full_name,
+                    pr.pr_number,
+                    before=comment.created_at,
+                    context=ctx,
                 )
                 stats.pr_resolutions += 1
+            res = cache[key]
+            prompts = select_prompts(res.prompts, before=comment.created_at) if res else []
+            reason = (
+                await explain_unattributed(reader, pr.repo_full_name, ctx)
+                if res is None or not prompts
+                else None
+            )
         except Exception as exc:  # noqa: BLE001 — queued, retried next run
             logger.warning("comment_objective.resolve_failed", pr=key, error=safe_error(exc))
             await store.enqueue(comment.comment_id, "retry", f"resolve: {safe_error(exc)}"[:500])
             stats.failed += 1
             continue
-        res = cache[key]
-        prompts = select_prompts(res.prompts, before=comment.created_at) if res else []
         if res is None or not prompts:
-            await store.enqueue(comment.comment_id, "no_session", None)
+            await store.enqueue(comment.comment_id, "no_session", None, reason)
             stats.no_session += 1
+            stats.unattributed[reason or "no_match"] = (
+                stats.unattributed.get(reason or "no_match", 0) + 1
+            )
             continue
+        stats.rules[res.rule] = stats.rules.get(res.rule, 0) + 1
         state = build_state(prompts, pr, comment)
         digest = input_hash(qs.key, state)
         if row.get("prev_question_set") == qs.key and row.get("prev_input_hash") == digest:
-            await store.touch(comment.comment_id)
+            await store.touch(comment.comment_id, res.session_ids, res.link_confidence, res.rule)
             stats.unchanged += 1
             continue
         jobs.append((comment, res, len(prompts), state, digest))
@@ -336,14 +477,20 @@ async def run(
     max_comments: int | None = DEFAULT_MAX_COMMENTS,
     batch_size: int = DEFAULT_BATCH_SIZE,
     include_queued: bool = False,
+    reattribute: bool = False,
     progress: Callable[[RunStats], None] | None = None,
+    commit_source: PrCommitSource | None = None,
 ) -> dict[str, Any]:
-    """Evaluate pending comments (``max_comments=None``: all of them, the backfill)."""
+    """Evaluate pending comments (``max_comments=None``: all of them, the backfill).
+
+    ``commit_source`` (GitHub) adds commit trailers and line blame; the caller closes it.
+    """
     if not await store.try_lock():
         return {"status": "locked"}
     stats = RunStats()
     reader = MemoReader(reader)
-    resolutions: dict[tuple[str, int, datetime | None], Resolution | None] = {}
+    resolutions: dict[ResolutionKey, Resolution | None] = {}
+    commits_cache: dict[tuple[str, int], list[PrCommit]] = {}
     try:
         after: str | None = None
         seen = 0
@@ -354,11 +501,24 @@ async def run(
                 if limit <= 0:
                     break
             rows = await store.candidates(
-                QUESTION_SET.key, after_id=after, limit=limit, include_queued=include_queued
+                QUESTION_SET.key,
+                after_id=after,
+                limit=limit,
+                include_queued=include_queued,
+                reattribute=reattribute,
             )
             if not rows:
                 break
-            await process_batch(rows, store, reader, jev, stats, resolutions=resolutions)
+            await process_batch(
+                rows,
+                store,
+                reader,
+                jev,
+                stats,
+                resolutions=resolutions,
+                commit_source=commit_source,
+                commits_cache=commits_cache,
+            )
             seen += len(rows)
             after = rows[-1]["comment_id"]
             if progress is not None:

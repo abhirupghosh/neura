@@ -823,7 +823,8 @@ class ProductivityGithubRepository(_TimeoutMixin, BaseRepository):
         Eligible = the objective analysis' population: class in
         ``ELIGIBLE_CLASSES`` and not a CI bot. The objective columns are NULL
         when the comment has not been evaluated (no originating session yet,
-        or still queued); ``evaluated`` says which.
+        or still queued); ``evaluated`` says which. ``unattributed_reason`` is
+        the queue's reason (migration 078) for comments with no session.
 
         ``github_prs`` fans out one row per linked project (and a comment can be
         cached once per PR row), so rows are deduped on ``(repo_full_name,
@@ -840,11 +841,13 @@ class ProductivityGithubRepository(_TimeoutMixin, BaseRepository):
             "f.addressed, p.repo_full_name, p.pr_number, p.title AS pr_title, "
             "p.url AS pr_url, lower(p.author_login) AS pr_author, "
             "o.comment_id IS NOT NULL AS evaluated, o.preventable_p, o.missing, "
-            "coalesce(o.originating_session_ids, '{}'::text[]) AS originating_session_ids "
+            "coalesce(o.originating_session_ids, '{}'::text[]) AS originating_session_ids, "
+            "o.link_rule, q.unattributed_reason "
             "FROM github_pr_comment_facts f "
             "JOIN github_pr_comments c ON c.id = f.comment_id "
             "JOIN github_prs p ON p.id = f.pr_id "
             "LEFT JOIN github_pr_comment_objective o ON o.comment_id = f.comment_id "
+            "LEFT JOIN github_pr_comment_objective_queue q ON q.comment_id = f.comment_id "
             "WHERE f.class = ANY(%s::text[]) AND f.reviewer_kind <> ALL(%s::text[]) "
             "AND lower(p.author_login) = ANY(%s::text[]) "
             "AND coalesce(c.created_at_remote, c.created_at) >= %s "

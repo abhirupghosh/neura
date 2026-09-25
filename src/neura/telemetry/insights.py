@@ -86,10 +86,30 @@ MISSING_LABELS: dict[str, str] = {
     "context": "Missing context",
 }
 
+#: Why a review comment has no originating session (``unattributed_reason`` on the
+#: objective queue, :mod:`neura.telemetry.commit_attribution`). ``pending``: not yet
+#: evaluated, or queued before reasons were recorded.
+UNATTRIBUTED_KEYS: tuple[str, ...] = (
+    "written_by_hand",
+    "author_no_telemetry",
+    "tool_not_captured",
+    "bot",
+    "no_match",
+    "pending",
+)
+UNATTRIBUTED_LABELS: dict[str, str] = {
+    "written_by_hand": "Written by hand",
+    "author_no_telemetry": "Author has no telemetry",
+    "tool_not_captured": "Agent not captured",
+    "bot": "Bot-authored PR",
+    "no_match": "No matching session",
+    "pending": "Not checked yet",
+}
+
 PANELS: dict[str, tuple[str, ...]] = {
     "clarity": ("coverage", "impact", "task_type"),
     "sessions": ("outcomes", "failure_modes", "by_clarity"),
-    "review": ("causes", "preventable", "themes"),
+    "review": ("causes", "preventable", "themes", "unattributed"),
 }
 COMPARES: tuple[str, ...] = ("none", "team", "thirds")
 
@@ -238,11 +258,19 @@ def map_cause(
 
 
 def annotate_comment(comment: dict[str, Any]) -> dict[str, Any]:
-    """Stamp ``linked`` and ``cause`` on one review-comment row (in place)."""
+    """Stamp ``linked``, ``cause`` and ``unattributed`` on one review-comment row (in place).
+
+    ``unattributed`` is ``None`` for a linked comment, else its
+    :data:`UNATTRIBUTED_KEYS` bucket.
+    """
     linked = bool(comment.get("evaluated")) and bool(comment.get("originating_session_ids"))
     comment["linked"] = linked
     comment["cause"] = map_cause(
         comment.get("preventable_p"), comment.get("missing"), comment.get("class"), linked
+    )
+    reason = comment.get("unattributed_reason")
+    comment["unattributed"] = (
+        None if linked else (reason if reason in UNATTRIBUTED_KEYS else "pending")
     )
     return comment
 
@@ -431,6 +459,20 @@ def review_core(
             k = counts.get(m, 0)
             rows.append(Row(m, MISSING_LABELS[m], pct(k, den), k, den))
         return Core(share, den, rows, headline_n=len(linked))
+    if lens == "unattributed":
+        # Headline: share of comments linked to a session. Rows: why the rest are not.
+        den = len(comments)
+        # ``linked`` (see :func:`annotate_comment`) — a session was found — not ``cause``:
+        # an evaluated comment with a session but no answer is linked, not unattributed.
+        counts = Counter(
+            c.get("unattributed") or "pending"
+            for c in comments
+            if not c.get("linked", c["cause"] != "not_linked")
+        )
+        for key in UNATTRIBUTED_KEYS:
+            k = counts.get(key, 0)
+            rows.append(Row(key, UNATTRIBUTED_LABELS[key], pct(k, den), k, den))
+        return Core(pct(den - sum(counts.values()), den), den, rows)
     if lens == "themes":
         den = len(comments)
         for t in themes:
@@ -601,6 +643,15 @@ def _t_preventable(core: Core, rows: list[Row]) -> str | None:
     return text + "."
 
 
+def _t_unattributed(core: Core, rows: list[Row]) -> str | None:
+    text = f"{_fmt_pct(core.headline)} of review comments on your PRs link to a session"
+    nonzero = [r for r in rows if r.value]
+    if nonzero:
+        top = max(nonzero, key=lambda r: (r.value, r.key))
+        text += f"; the most common gap: {top.label.lower()} ({_fmt_pct(top.value)})"
+    return text + "."
+
+
 def _t_themes(core: Core, rows: list[Row]) -> str | None:
     if not rows:
         return "No recurring review themes (3+ comments across 2+ PRs) in this window."
@@ -618,6 +669,7 @@ _TAKEAWAYS: dict[tuple[str, str], Callable[[Core, list[Row]], str | None]] = {
     ("review", "causes"): _t_causes,
     ("review", "preventable"): _t_preventable,
     ("review", "themes"): _t_themes,
+    ("review", "unattributed"): _t_unattributed,
 }
 
 
@@ -636,6 +688,7 @@ HEADLINES: dict[tuple[str, str], tuple[str, str, bool]] = {
     ("review", "causes"): ("pct", "Preventable by prompt", True),
     ("review", "preventable"): ("pct", "Preventable by prompt", True),
     ("review", "themes"): ("count", "Recurring themes", False),
+    ("review", "unattributed"): ("pct", "Linked to a session", False),
 }
 
 
