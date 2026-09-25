@@ -194,8 +194,10 @@ def _drop_admin_on_unverified_email_link(existing, *, signed_user_id: str):
     Better Auth primary key that differs from the legacy ``users.id``) but it
     is never privileged: an unverified link grants ``viewer``, in memory only,
     exactly like ``X-User-Is-Active: false`` can only reduce. Promotion needs
-    a deliberate operator statement — point ``users.id`` at the Better Auth
-    id, or grant admin on the row that already carries it.
+    a deliberate operator statement — record the Better Auth id in
+    ``users.auth_user_id`` (the signed id must then match it exactly), point
+    ``users.id`` at the Better Auth id, or grant admin on the row that already
+    carries it.
 
     Note this reduces *privilege*, not *reachability*: an unverified email
     still binds the request to the matched row's data, for admin and
@@ -205,6 +207,11 @@ def _drop_admin_on_unverified_email_link(existing, *, signed_user_id: str):
     if _user_value(existing, "role") != ADMIN_ROLE:
         return existing
     if _user_value(existing, "id") == signed_user_id:
+        return existing
+    linked = _user_value(existing, "auth_user_id")
+    if isinstance(linked, str) and linked and linked == signed_user_id:
+        # An operator recorded this Better Auth id on the row
+        # (``users.auth_user_id``): the link is verified, not asserted.
         return existing
     logger.warning(
         "api.admin_dropped_for_unverified_email_link",

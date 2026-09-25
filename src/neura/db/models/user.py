@@ -27,6 +27,10 @@ class User:
     updated_at: datetime
     model_reasoning_prefs: dict[str, Any] | str | None = None
     api_token_issued_at: datetime | None = None
+    # Operator-set Better Auth primary key for a legacy row whose ``id``
+    # predates Better Auth. A proxy request signed with exactly this id is
+    # the same person, so the email-adopted row keeps its stored role.
+    auth_user_id: str | None = None
 
     @staticmethod
     def hash_password(password: str) -> str:

@@ -621,3 +621,54 @@ def test_spoofed_role_header_cannot_buy_an_org_read() -> None:
 
     assert response.status_code == 403
     agg_repo.query.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# Operator-verified Better Auth link — users.auth_user_id
+# ---------------------------------------------------------------------------
+
+
+@contextmanager
+def _stored_admin_linked_to(auth_user_id: str | None) -> Iterator[AsyncMock]:
+    """Admin row reached by email whose ``auth_user_id`` an operator set."""
+    admin_row = _stored_row("admin")
+    admin_row.id = "a0000000-0000-0000-0000-000000000001"
+    admin_row.email = "abhirup.ghosh@abhirupghosh.com"
+    admin_row.auth_user_id = auth_user_id
+    repo = AsyncMock()
+    repo.get_by_id.return_value = None
+    repo.get_by_email_any_status.return_value = admin_row
+    with (
+        patch("neura.server.api_auth._get_api_auth_token", return_value=SHARED_TOKEN),
+        patch("neura.db.repositories.user_repo.UserRepository", return_value=repo),
+    ):
+        yield repo
+
+
+def test_verified_auth_link_keeps_the_stored_admin_role() -> None:
+    client, service = _purge_client()
+
+    with _stored_admin_linked_to("better-auth-id-123"):
+        response = client.post(
+            "/api/admin/purge/preview",
+            headers=_headers_for("better-auth-id-123", email="abhirup.ghosh@abhirupghosh.com"),
+            json=_PURGE_BODY,
+        )
+
+    assert response.status_code == 200
+    assert len(service.preview_calls) == 1
+
+
+@pytest.mark.parametrize("linked", [None, "", "someone-else"])
+def test_email_link_without_a_matching_auth_id_still_drops_admin(linked) -> None:
+    client, service = _purge_client()
+
+    with _stored_admin_linked_to(linked):
+        response = client.post(
+            "/api/admin/purge/preview",
+            headers=_headers_for("better-auth-id-123", email="abhirup.ghosh@abhirupghosh.com"),
+            json=_PURGE_BODY,
+        )
+
+    assert response.status_code == 403
+    assert not service.preview_calls
