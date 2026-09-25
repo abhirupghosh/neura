@@ -9,11 +9,14 @@ idempotency, resume and the retry queue.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
+import sys
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import asyncpg
 import pytest
@@ -353,3 +356,34 @@ async def test_incremental_lock_is_exclusive(conn):
     finally:
         await pqd.unlock(other)
         await other.close()
+
+
+def _load_export_script():
+    script = Path(__file__).resolve().parents[1] / "scripts" / "export_labeling_sample.py"
+    spec = importlib.util.spec_from_file_location("export_labeling_sample", script)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["export_labeling_sample"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+async def test_export_labeling_sample_end_to_end(conn, monkeypatch, tmp_path):
+    export = _load_export_script()
+    seed = _Seeder(conn)
+    claude, _ids = await _seed_claude(seed)
+    await _seed_codex(seed)
+    await run_backfill(conn)
+    assert _DSN is not None
+    monkeypatch.setenv("TELEMETRY_DATABASE_URL", _DSN)
+    assert await export._amain(["--out", str(tmp_path), "--negatives-per-mode", "2"]) == 0
+
+    prompts = [json.loads(x) for x in (tmp_path / "prompts.jsonl").read_text().splitlines()]
+    assert len(prompts) == 3
+    first = next(p for p in prompts if p["session_id"] == claude and p["prompt_index"] == 1)
+    assert first["text"].startswith("Fix the retry in src/neura/queue/worker.py")
+    assert first["pred_path_ref"] == 1 and first["a_path_ref"] == ""
+    modes = [json.loads(x) for x in (tmp_path / "modes.jsonl").read_text().splitlines()]
+    assert {m["mode"] for m in modes if m["pred"] == 1} >= {"retry_spiral", "search_loop"}
+    assert any(m["pred"] == 0 for m in modes)
+    assert (tmp_path / "prompts.csv").exists() and (tmp_path / "modes.csv").exists()
