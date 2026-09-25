@@ -124,8 +124,9 @@ The deterministic rows are unchanged; they stay the audit trail.
 - **Candidates.** Rules are high-recall candidate generators: widened thresholds (`CANDIDATE_THRESHOLDS`: retry 2,
   search 7, thrash 2, compaction re-reads 2, scope creep 1 file) add rows with `rule_fired = false`. Readers that
   count strict rule detections filter `rule_fired`.
-- **Tables.** `telemetry_fact_prompt_jev`; jev columns + generated `confirmed = jev_prob >= 0.5` on
-  `telemetry_fact_session_failure_modes`; `telemetry_fact_session_outcomes` (sessions idle ≥ 2 h);
+- **Tables.** `telemetry_fact_prompt_jev`; nullable jev columns on `telemetry_fact_session_failure_modes`
+  (`confirmed = jev_prob >= 0.5` is computed in `telemetry_session_failure_modes_effective`, not stored, so the
+  migration never rewrites that live table); `telemetry_fact_session_outcomes` (sessions idle ≥ 2 h);
   `telemetry_prompt_quality_jev_retry`. Answers are keyed by an input hash, so re-derivation never re-asks an
   unchanged question and disabling jev never erases answers.
 - **Effective reads.** `telemetry_prompt_quality_effective`: the rule for path_ref / error_trace / constraint, jev

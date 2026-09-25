@@ -44,3 +44,18 @@ def test_fk_and_alter_ddl_is_preceded_by_a_local_lock_timeout(migration):
 def test_down_revision_chain(migration):
     module, _ = migration
     assert (module.revision, module.down_revision) == ("021", "020")
+
+
+def test_live_table_alters_are_catalog_only(migration):
+    """No STORED generated column (full rewrite under ACCESS EXCLUSIVE) on the live table."""
+    module, op = migration
+    module.upgrade()
+    added = [c.args[1] for c in op.method_calls if c[0] == "add_column"]
+    names = [col.name for col in added]
+    assert "confirmed" not in names
+    for col in added:
+        assert col.computed is None, col.name
+        assert col.nullable or col.server_default is not None, col.name
+    views = [str(c.args[0]) for c in op.method_calls if c[0] == "execute" and c.args]
+    modes = next(v for v in views if "telemetry_session_failure_modes_effective" in v)
+    assert "(jev_prob >= 0.5) AS confirmed" in modes and "WHERE jev_prob >= 0.5" in modes

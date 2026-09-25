@@ -49,7 +49,7 @@ async def _mode_rows(db) -> dict[tuple[str, str], dict]:
     rows = await _rows(
         db,
         "SELECT session_id::text AS sid, mode, rule_fired, jev_prob, jev_question_set, "
-        "jev_input_hash, confirmed FROM telemetry_fact_session_failure_modes",
+        "jev_input_hash, jev_prob >= 0.5 AS confirmed FROM telemetry_fact_session_failure_modes",
     )
     return {(r["sid"], r["mode"]): r for r in rows}
 
