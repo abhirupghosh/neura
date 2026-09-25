@@ -39,11 +39,24 @@ from typing import Any
 
 from neura.telemetry.productivity import length_bucket
 
-RULE_VERSION = "prompt_features.v1"
+RULE_VERSION = "prompt_features.v2"
 
 #: Matches kept per feature in :attr:`PromptFeatures.matches` (audit / labelling).
 MAX_MATCHES_PER_FEATURE = 5
 MAX_MATCH_CHARS = 80
+
+#: Feature matching reads at most this many characters: the first and last
+#: ``MAX_PROCESSED_CHARS // 2`` of the prompt, joined by a newline. Intent (the
+#: ask, the paths, the acceptance criteria) sits at the start and the pasted
+#: error or the "run the tests" line at the end; the middle of a huge paste is
+#: log noise. ``chars`` / ``words`` / ``length_bin`` always use the full text.
+#: Every regex below is also linear-time on its own (no overlapping unbounded
+#: quantifiers, ``[ \t]`` instead of ``\s`` inside ``^``-anchored patterns),
+#: so the cap bounds cost rather than being the only defence against ReDoS.
+MAX_PROCESSED_CHARS = 40_000
+#: At most this many path refs are blanked out of prose before identifier /
+#: vagueness matching (``str.replace`` per path is O(len) each).
+MAX_STRIPPED_PATHS = 200
 
 # ---------------------------------------------------------------- lexicons
 
@@ -302,8 +315,8 @@ _URL_RE = re.compile(r"(?:https?://|www\.)[^\s<>()\[\]{}\"'`]+", re.I)
 
 #: A slash-separated token (letters required somewhere, trailing punctuation dropped).
 _SLASH_TOKEN_RE = re.compile(
-    r"(?<![\w@/.:-])(~?/|\.{1,2}/)?((?:[\w@()\[\]-][\w.@()\[\]-]*/)+[\w.@*()\[\]-]*)"
-    r"|(?<![\w@/.:-])(~/|\.{1,2}/)([\w.@*-]+)"
+    r"(?<![\w@/.:()\[\]-])(~?/|\.{1,2}/)?((?:[\w@()\[\]-][\w.@()\[\]-]*/)+[\w.@*()\[\]-]*)"
+    r"|(?<![\w@/.:()\[\]-])(~/|\.{1,2}/)([\w.@*-]+)"
 )
 _BARE_FILE_RE = re.compile(r"(?<![\w/.-])([\w-]+(?:\.[\w-]+)*\.([A-Za-z]{1,10}))(?![\w/-])")
 _PATH_LINE_SUFFIX_RE = re.compile(r":\d+(?::\d+)?$")
@@ -311,17 +324,20 @@ _PATH_LINE_SUFFIX_RE = re.compile(r":\d+(?::\d+)?$")
 _SNAKE_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
 _CAMEL_RE = re.compile(r"\b[a-z]+(?:[A-Z][a-z0-9]+)+\b")
 _PASCAL_RE = re.compile(r"\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b")
-_CALL_RE = re.compile(r"\b[A-Za-z_][\w.]*\(\)")
+_CALL_RE = re.compile(r"(?<![\w.])[A-Za-z_][\w.]{0,200}\(\)")
 
 #: Strong signs of a pasted error / stack trace (checked on the whole text).
 ERROR_TRACE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"Traceback \(most recent call last\)"),
-    re.compile(r'^\s*File "[^"]+", line \d+', re.M),
-    re.compile(r"^\s+at [\w.$<>\[\] ]+ ?\(?[^\s()]+:\d+:\d+\)?", re.M),
+    re.compile(r'^[ \t]*File "[^"\n]{1,500}", line \d+', re.M),
+    # JS/TS frame: "  at fn (file.js:1:2)" / "  at file.js:1:2". The lazy body can
+    # only stop at a ":<digits>:<digits>" tail that ends the line, so each line is
+    # scanned once (the old overlapping character classes backtracked quadratically).
+    re.compile(r"^[ \t]+at [^\n]*?:\d+:\d+\)?[ \t]*$", re.M),
     re.compile(r"\b[A-Z][A-Za-z]*(?:Error|Exception|Failure)\b(?::|\s*\()"),
     re.compile(r"^(?:FAILED|ERROR) [\w/.-]+(?:::\w+)?", re.M),
     re.compile(r"npm ERR!|panic: |error\[E\d{4}\]|error TS\d{3,5}:|Uncaught \w+"),
-    re.compile(r"^\s*E\s{2,}\w+", re.M),
+    re.compile(r"^[ \t]*E[ \t]{2,}\w", re.M),
     re.compile(r"\bexit(?:ed with)? code:? [1-9]\d*\b", re.I),
     re.compile(r"\bHTTP(?:/\d(?:\.\d)?)? [45]\d\d\b|\bstatus(?: code)? [45]\d\d\b", re.I),
 )
@@ -351,11 +367,11 @@ REPRO_PHRASE_RE = re.compile(
     r"|\bexpected\b[^.\n]{0,200}\bactual\b|\bactual\b[^.\n]{0,200}\bexpected\b",
     re.I,
 )
-_NUMBERED_LINE_RE = re.compile(r"^\s*\d{1,2}[.)]\s+\S", re.M)
+_NUMBERED_LINE_RE = re.compile(r"^[ \t]*\d{1,2}[.)][ \t]+\S", re.M)
 _REPRO_ACTION_RE = re.compile(
     r"\b(?:click|open|run|go to|navigate|type|enter|call|send|load|visit|submit|press)\b", re.I
 )
-_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s+(.+)$", re.M)
+_LIST_ITEM_RE = re.compile(r"^[ \t]*(?:[-*•]|\d{1,2}[.)])[ \t]+(\S[^\n]*)$", re.M)
 
 _GITHUB_LINK_RE = re.compile(r"github\.com/[\w.-]+/[\w.-]+/(?:pull|issues)/\d+", re.I)
 _LINEAR_LINK_RE = re.compile(r"linear\.app/[\w-]+/issue/[A-Z]+-\d+", re.I)
@@ -525,7 +541,7 @@ def extract_path_refs(text: str) -> list[str]:
 
 def _strip_paths(prose: str, paths: list[str]) -> str:
     """``prose`` with every path ref blanked (so ``/etc/hosts`` is not the word etc)."""
-    for path in sorted(paths, key=len, reverse=True):
+    for path in sorted(paths[:MAX_STRIPPED_PATHS], key=len, reverse=True):
         prose = prose.replace(path, " ")
     return prose
 
@@ -643,9 +659,18 @@ def score(features: PromptFeatures) -> int:
 # ---------------------------------------------------------------- entry point
 
 
+def _cap(text: str) -> str:
+    """``text`` limited to :data:`MAX_PROCESSED_CHARS` (head + tail, see its doc)."""
+    if len(text) <= MAX_PROCESSED_CHARS:
+        return text
+    half = MAX_PROCESSED_CHARS // 2
+    return text[:half] + "\n" + text[-half:]
+
+
 def extract_prompt_features(text: str) -> PromptFeatures:
     """Compute every feature (and the score) for one human prompt's text."""
-    text = text or ""
+    full = text or ""
+    text = _cap(full)
     split = split_text(text)
     prose = split.prose
     non_url = _URL_RE.sub(" ", text)
@@ -664,12 +689,12 @@ def extract_prompt_features(text: str) -> PromptFeatures:
     vague = [m.group(0) for m in _VAGUE_RE.finditer(bare)]
     asks = _asks(prose)
     sentences = _sentences(prose)
-    words = len(text.split())
+    words = len(full.split())
     feats = PromptFeatures(
         rule_version=RULE_VERSION,
-        chars=len(text),
+        chars=len(full),
         words=words,
-        length_bin=length_bucket(len(text)),
+        length_bin=length_bucket(len(full)),
         mood=_mood(sentences),
         path_refs=len(paths),
         identifier_refs=len(idents),

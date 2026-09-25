@@ -7,8 +7,12 @@ pasted pytest output, Linear ids, etc.), anonymised.
 
 from __future__ import annotations
 
+import re
+import time
+
 import pytest
 
+import neura.telemetry.prompt_features as pf
 from neura.telemetry.prompt_features import (
     LENGTH_BONUS,
     RULE_VERSION,
@@ -307,3 +311,109 @@ def test_matches_are_capped():
     feats = f(" ".join(f"src/m{i}.py" for i in range(20)))
     assert feats.path_refs == 20
     assert len(feats.matches["path_refs"]) == 5
+
+
+# ---------------------------------------------------------------- ReDoS / linear-time guard
+
+_ADVERSARIAL_SIZE = 100_000
+
+
+def _adversarial_inputs() -> list[tuple[str, str]]:
+    n = _ADVERSARIAL_SIZE
+    units = [
+        "a",
+        " ",
+        "\n",
+        " \n",
+        "(",
+        "[",
+        "a.",
+        "a/",
+        "a_",
+        "aB",
+        "a(",
+        "a:",
+        ":1",
+        "a-",
+        "`",
+        "/",
+        "1. ",
+        "- ",
+        "a ",
+        "#1",
+        "A-1",
+        "a@",
+        ". ",
+        "'",
+        "~",
+        "\t",
+        "a()",
+        "e.g. ",
+    ]
+    prefixes = ["", "    at ", 'File "', "E  ", "expected ", "leave ", "```", "./", "also "]
+    out: list[tuple[str, str]] = []
+    for pre in prefixes:
+        for u in units:
+            out.append((f"{pre!r}+{u!r}*", pre + u * (n // len(u))))
+    out.append(("stack frames", ("    at " + "a" * 200 + "\n") * (n // 208)))
+    return out
+
+
+def _all_module_regexes() -> list[tuple[str, re.Pattern[str]]]:
+    pats = [(k, v) for k, v in vars(pf).items() if isinstance(v, re.Pattern)]
+    pats += [(f"ERROR_TRACE_PATTERNS[{i}]", p) for i, p in enumerate(pf.ERROR_TRACE_PATTERNS)]
+    return pats
+
+
+def _elapsed(fn, budget: float = 0.0) -> float:
+    """Best-of-3 wall time; stops after the first run that fits ``budget`` (CI noise guard)."""
+    best = float("inf")
+    for _ in range(3):
+        t0 = time.perf_counter()
+        fn()
+        best = min(best, time.perf_counter() - t0)
+        if best <= budget:
+            break
+    return best
+
+
+def test_every_regex_is_linear_on_adversarial_input():
+    """Each module regex scans a 100KB pathological string in < 50ms (no backtracking blowup)."""
+    inputs = _adversarial_inputs()
+    slow = []
+    for name, rx in _all_module_regexes():
+        for label, text in inputs:
+            dt = _elapsed(lambda rx=rx, text=text: sum(1 for _ in rx.finditer(text)), 0.05)
+            if dt > 0.05:
+                slow.append(f"{name} on {label}: {dt * 1000:.0f}ms")
+    assert not slow, slow
+
+
+def test_stack_frame_regex_reported_case_is_fast():
+    text = "    at " + "a" * _ADVERSARIAL_SIZE
+    assert _elapsed(lambda: pf.extract_prompt_features(text)) < 0.5
+
+
+def test_extract_is_bounded_on_adversarial_input():
+    slow = []
+    for label, text in _adversarial_inputs():
+        dt = _elapsed(lambda text=text: pf.extract_prompt_features(text), 1.0)
+        if dt > 1.0:
+            slow.append(f"{label}: {dt * 1000:.0f}ms")
+    assert not slow, slow
+
+
+def test_long_prompt_is_truncated_but_counts_use_full_text():
+    head = "In src/a.py fix it. "
+    text = head + ("word " * 20_000) + " Run pytest to verify."
+    feats = f(text)
+    assert feats.chars == len(text)
+    assert feats.words == len(text.split())
+    assert feats.path_refs == 1  # head survives the cap
+    assert feats.verification >= 1  # tail survives the cap
+
+
+def test_stack_frame_still_detected():
+    assert f("boom\n    at handler (src/app.js:10:5)\n").has_error_trace
+    assert f("boom\n    at src/app.js:10:5\n").has_error_trace
+    assert f("  E   AssertionError").has_error_trace
