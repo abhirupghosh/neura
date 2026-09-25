@@ -57,8 +57,13 @@ Evidence: arXiv 2605.29442, 2607.09510, 2607.06184, 2603.24631, 2511.00197.
 First match wins: spec mismatch (`not what (was|we) (asked|wanted)|out of scope|the (ticket|issue|spec) (says|asks)|misunderstood`),
 defect, missing tests, design, docs, nit, question, ack. Human and AI-reviewer comments are counted separately.
 "Addressed" = resolved OR outdated OR a later commit changed lines within ±10 of the comment OR reply matches
-`done|fixed|updated`. Backfill comments via GraphQL so resolution is populated. Taxonomy: Turzo & Bosu 2023
-(arXiv 2302.11686).
+`done|fixed|updated` as an affirmative statement: not a question, and no negation or future marker such as "hasn't",
+"not … yet" or "will be" in the five preceding words. Backfill comments via GraphQL so resolution is populated.
+Thread-state patches, reply-state patches and reply deletions re-derive the thread root's fact inline. They also mark
+it stale for `scripts/backfill_comment_facts.py`. Structured AI markers (Greptile badges, CodeRabbit category lines)
+count only for AI-reviewer authors and only outside quoted or fenced text. Every pattern runs in linear time, and bodies
+are capped at 20,000 characters because classification runs inside the webhook and sync write path.
+Taxonomy: Turzo & Bosu 2023 (arXiv 2302.11686).
 
 ### 5. Rework via SZZ (inside and outside PRs)
 - Fix labelling: exact — `Revert "…"`, `This reverts commit <sha>`, "introduced by <sha>/#N"; heuristic — `fix:`/`hotfix`
@@ -88,3 +93,12 @@ and two-rater κ before any number reaches the UI.
 3. SZZ: mirrors, fix labelling, blame, rework metrics.
 4. Validation sample, then "Prompt quality" and "Rework" tabs in /productivity.
 5. Later: LLM recommendations over flagged items, evaluated against these features.
+
+## Known gaps
+- **Commit-touch evidence is off in production (deferred to step 3).** `addressed` can also use "a later commit
+  changed lines within ±10 of the comment" (`commit_touch`). But `github_pr_commits` stores only SHAs and timestamps.
+  The deriver has a `touched_lines` hook for diffs, and nothing in production supplies it yet. Step 3 builds the git
+  mirrors and supplies it from `git diff <sha>^ <sha> -- <path>`. Until then, `addressed` rests on resolved, outdated
+  or reply evidence alone. Rows with later commits but no diff carry the informational token
+  `later_commit_unverified`, which never counts as addressed: `detect_addressed` decides `addressed` before it
+  appends the token. Until step 3 ships, addressed rates are a lower bound.
