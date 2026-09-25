@@ -17,6 +17,7 @@ from neura.config import get_settings
 from neura.db.tenant_context import DEFAULT_TENANT_ID
 from neura.events.normalized import NormalizedEvent
 from neura.ingest.event_processor import EventProcessor
+from neura.queue.jobs.comment_objective import process_comment_objective
 from neura.queue.jobs.evidence_transcode import process_evidence_transcode
 from neura.queue.jobs.gitnexus_nightly import run_gitnexus_nightly
 from neura.queue.jobs.productivity_rollup import (
@@ -312,6 +313,7 @@ class WorkerSettings:
         ),
         process_session_pr_linkage,
         process_prompt_quality,
+        process_comment_objective,
         process_website_inquiry_snapshots,
         process_evidence_transcode,
         process_evidence_github_comment,
@@ -363,6 +365,16 @@ class WorkerSettings:
         cron(
             process_prompt_quality,
             minute={27},
+            run_at_startup=False,
+            keep_result=300,
+            timeout=1800,
+            max_tries=1,
+        ),
+        # Review comment vs originating prompts, scored by jev (project 033
+        # §6): hourly at :37; also no-ops without a jev client.
+        cron(
+            process_comment_objective,
+            minute={37},
             run_at_startup=False,
             keep_result=300,
             timeout=1800,
