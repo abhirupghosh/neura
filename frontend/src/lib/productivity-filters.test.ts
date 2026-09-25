@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  lensFor,
+  parseInsight,
+  serializeInsight,
   DEFAULT_TRENDS,
   SAVED_VIEWS_KEY,
   addSavedView,
@@ -189,5 +192,39 @@ describe("rollingMean", () => {
     expect(Number.isNaN(out[1])).toBe(true);
     expect(out[2]).toBe(100);
     expect(rollingMean([Number.NaN, 4], 2)).toEqual([Number.NaN, 4]);
+  });
+});
+
+describe("insight URL state", () => {
+  it("parses a valid panel/lens/compare/key", () => {
+    const st = parseInsight(new URLSearchParams("ip=review&il=themes&ic=team&ik=theme-1"));
+    expect(st).toEqual({ panel: "review", lens: "themes", compare: "team", key: "theme-1" });
+  });
+
+  it("clamps unknown values: bad lens -> panel default, bad compare -> none, bad panel -> none", () => {
+    expect(parseInsight(new URLSearchParams("ip=clarity&il=themes&ic=rank"))).toEqual({
+      panel: "clarity",
+      lens: "coverage",
+      compare: "none",
+      key: undefined,
+    });
+    expect(parseInsight(new URLSearchParams("ip=people&ik=x"))).toEqual({ compare: "none" });
+    expect(parseInsight(new URLSearchParams("ip=clarity&ik=<script>")).key).toBeUndefined();
+  });
+
+  it("lensFor only honours the lens of the panel named in the URL", () => {
+    const st = parseInsight(new URLSearchParams("ip=sessions&il=failure_modes"));
+    expect(lensFor(st, "sessions")).toBe("failure_modes");
+    expect(lensFor(st, "clarity")).toBe("coverage");
+  });
+
+  it("serialises without defaults and keeps other keys", () => {
+    const base = new URLSearchParams("range=7d&ip=clarity&il=impact");
+    expect(serializeInsight({ panel: "clarity", lens: "coverage", compare: "none" }, base).toString()).toBe("range=7d");
+    const qs = serializeInsight({ panel: "clarity", lens: "impact", compare: "thirds", key: "says_how_to_verify" }, base);
+    expect(qs.get("range")).toBe("7d");
+    expect(qs.get("il")).toBe("impact");
+    expect(qs.get("ic")).toBe("thirds");
+    expect(qs.get("ik")).toBe("says_how_to_verify");
   });
 });
