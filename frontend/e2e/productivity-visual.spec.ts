@@ -63,6 +63,56 @@ async function setup(page: Page, role: Role, scenario: Scenario, theme: "light" 
   await page.route("**/api/proxy/productivity/**", (route) => fulfil(route, role === "admin", scenario));
 }
 
+test("metric (i) shows its definition on hover, keyboard focus and tap", async ({ page, browser }) => {
+  await setup(page, "admin", "data");
+  await page.setViewportSize(VIEWPORTS.desktop);
+  await page.goto(`/productivity${query("admin")}`);
+  await settle(page, "data");
+
+  const info = page.getByRole("button", { name: "About Active days" }).first();
+  const definition = page.locator("[data-slot=metric-info-content]");
+
+  await info.hover();
+  await expect(definition).toBeVisible();
+  await expect(definition).toHaveText("Days with at least one human prompt.");
+  await page.screenshot({ path: `${OUT}/tooltip.png` });
+
+  // Clicking must not dismiss it (the Base UI tooltip closed on press).
+  await info.click();
+  await expect(definition).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.mouse.move(0, 0);
+  await expect(definition).toHaveCount(0);
+
+  // Keyboard: Shift+Tab back onto the (i) from the next one.
+  await page.getByRole("button", { name: "About Human prompts" }).first().focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(info).toBeFocused();
+  await expect(definition).toHaveText("Days with at least one human prompt.");
+  await page.screenshot({ path: `${OUT}/tooltip-focus.png` });
+  await page.keyboard.press("Tab");
+  await expect(definition).not.toHaveText("Days with at least one human prompt.");
+
+  // Touch: a tap opens it (phones have no hover).
+  const ctx = await browser.newContext({
+    baseURL: process.env.E2E_BASE_URL || "https://localhost:7893",
+    ignoreHTTPSErrors: true,
+    hasTouch: true,
+    isMobile: true,
+    viewport: VIEWPORTS.mobile,
+  });
+  const phone = await ctx.newPage();
+  await setup(phone, "admin", "data");
+  await phone.goto(`/productivity${query("admin")}`);
+  await settle(phone, "data");
+  await phone.getByRole("button", { name: "About Active days" }).first().tap();
+  await expect(phone.locator("[data-slot=metric-info-content]")).toHaveText(
+    "Days with at least one human prompt.",
+  );
+  await phone.screenshot({ path: `${OUT}/tooltip-tap.png` });
+  await ctx.close();
+});
+
 function query(role: Role, extra = ""): string {
   const base = role === "admin" ? "?u=all&range=90d" : "?range=90d";
   return base + extra;
