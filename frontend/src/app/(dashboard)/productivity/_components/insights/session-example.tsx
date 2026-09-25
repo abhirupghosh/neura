@@ -17,8 +17,17 @@ export function SessionExample({ item }: Props) {
   return (
     <ExampleCard testId="session-example">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <MetaLine parts={[when(item.ts), item.repo, item.tool, prompts]} />
-        <OutcomeChip outcome={item.outcome} confidence={item.outcome_confidence} />
+        <MetaLine
+          parts={[when(item.ts), item.repo, item.tool, prompts, item.task_type ? humanLabel({}, item.task_type) : null]}
+        />
+        <div className="flex flex-wrap items-center gap-1.5">
+          {typeof item.clarity === "number" && Number.isFinite(item.clarity) ? (
+            <Chip title="Session clarity score, estimated (0-100)">
+              Clarity <span className="font-medium tabular-nums">{Math.round(item.clarity)}</span>
+            </Chip>
+          ) : null}
+          <OutcomeChip outcome={item.outcome} confidence={item.outcome_confidence} />
+        </div>
       </div>
       <div>
         <p className="mb-1 text-[11px] font-medium text-muted-foreground">First prompt</p>

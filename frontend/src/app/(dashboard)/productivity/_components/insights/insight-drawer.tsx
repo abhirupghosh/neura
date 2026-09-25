@@ -26,6 +26,7 @@ import {
   type UserScope,
 } from "@/lib/api/productivity";
 
+import { Segmented } from "../picker";
 import { ClarityExample } from "./clarity-example";
 import { lensMeta, PANEL_META } from "./insight-meta";
 import { ReviewExample } from "./review-example";
@@ -77,15 +78,7 @@ export function InsightDrawer({
             {PANEL_META[panel].name} · {meta.label}
           </p>
           <SheetTitle className="font-serif text-lg [text-wrap:balance]">{title}</SheetTitle>
-          <SheetDescription className="text-xs">
-            {panel === "clarity"
-              ? "Lowest and highest scoring first, so you can compare what worked with what didn't."
-              : panel === "sessions"
-                ? "Read how these sessions started and ended."
-                : lens === "themes"
-                  ? "The comments behind this theme, and a draft you can adapt."
-                  : "Each comment next to the prompt that started the work."}
-          </SheetDescription>
+          <SheetDescription className="text-xs">{drawerDescription(panel, lens)}</SheetDescription>
         </SheetHeader>
         {open && selectedKey ? (
           <DrawerBody
@@ -123,10 +116,20 @@ function DrawerBody({
   pageSize: number;
 }) {
   const [stack, setStack] = useState<(string | null)[]>([null]);
+  const [order, setOrder] = useState<"asc" | "desc">("asc");
   const cursor = stack[stack.length - 1];
   const { data, error, isLoading, mutate } = useInsightExamples(
     scope,
-    { panel, lens, key: selectedKey, from: window.from, to: window.to, limit: pageSize, cursor },
+    {
+      panel,
+      lens,
+      key: selectedKey,
+      order: panel === "clarity" ? order : undefined,
+      from: window.from,
+      to: window.to,
+      limit: pageSize,
+      cursor,
+    },
     enabled,
   );
   const page = stack.length;
@@ -160,6 +163,20 @@ function DrawerBody({
 
   return (
     <>
+      {panel === "clarity" ? (
+        <div className="border-b px-4 py-2">
+          <Segmented
+            label="Show"
+            value={order}
+            options={["asc", "desc"] as const}
+            optionLabel={(o) => (o === "asc" ? "Lowest scores first" : "Highest scores first")}
+            onChange={(o) => {
+              setOrder(o);
+              setStack([null]);
+            }}
+          />
+        </div>
+      ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto p-4">{body}</div>
       <div className="flex items-center justify-between gap-2 border-t px-4 py-3">
         <Button
@@ -184,6 +201,17 @@ function DrawerBody({
       </div>
     </>
   );
+}
+
+function drawerDescription(panel: InsightPanelKey, lens: string): string {
+  if (panel === "clarity") {
+    return lens === "task_type"
+      ? "Prompts for this kind of task. Compare the low scorers with the high ones."
+      : "Prompts that missed this habit. Switch to highest scores to see ones that got it right.";
+  }
+  if (panel === "sessions") return "How these sessions started and how they ended.";
+  if (lens === "themes") return "The comments behind this theme, and a draft you can adapt.";
+  return "Each comment next to the prompt that started the work.";
 }
 
 function renderExample(panel: InsightPanelKey, lens: string, item: InsightExampleItem, i: number) {

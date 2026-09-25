@@ -278,8 +278,9 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
     if (lens !== "by_clarity" && compare === "thirds") {
       series.push({ name: names.compare, values: values((r) => r.compare_value) });
     }
-    if (compare === "team" && data.rows.some((r) => r.team_median !== null)) {
-      series.push({ name: "Team median", values: values((r) => r.team_median) });
+    if (compare === "team") {
+      const team = values((r) => r.team_median ?? (lens === "by_clarity" ? null : r.compare_value));
+      if (Object.values(team).some((v) => v !== null)) series.push({ name: "Team median", values: team });
     }
     return (
       <ShareBar
@@ -302,7 +303,7 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
       label: r.label,
       value: r.value,
       compareValue: compare === "thirds" && !thin ? r.compare_value : null,
-      ghost: compare === "team" && !thin ? r.team_median : null,
+      ghost: compare === "team" && !thin ? (r.team_median ?? r.compare_value) : null,
       muted: thin || r.key === "not_linked",
       note: thin ? "Not enough data" : undefined,
       adornment:

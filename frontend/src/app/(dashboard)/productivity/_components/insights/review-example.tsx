@@ -5,7 +5,7 @@ import { ArrowUpRight } from "lucide-react";
 import type { ReviewExampleItem } from "@/lib/api/productivity";
 
 import { truncate } from "../format";
-import { Chip, ExampleCard } from "./example-parts";
+import { Chip, ExampleCard, when } from "./example-parts";
 import { CAUSE_LABELS, humanLabel } from "./insight-meta";
 
 interface Props {
@@ -37,6 +37,7 @@ export function ReviewExample({ item }: Props) {
           <ArrowUpRight aria-hidden className="size-3 shrink-0" />
         </a>
         <div className="flex flex-wrap items-center gap-1.5">
+          {item.ts ? <span className="text-[11px] text-muted-foreground">{when(item.ts)}</span> : null}
           <Chip tone={item.cause === "not_linked" ? "muted" : "info"}>{humanLabel(CAUSE_LABELS, item.cause)}</Chip>
           {prevent ? <Chip title="Estimated">{prevent}</Chip> : null}
         </div>

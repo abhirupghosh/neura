@@ -13,6 +13,8 @@
 
 import type { Route } from "@playwright/test";
 
+import { insightExamples, insights, themes, thinInsight } from "./productivity-insight-fixtures";
+
 export const NOW = Date.UTC(2026, 8, 24, 9, 0, 0); // 2026-09-24T09:00Z
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -144,10 +146,18 @@ function derived(b: Record<string, number>): Record<string, number | null> {
     prompts_per_engaged_hour: engH ? round(prompts / engH, 1) : null,
     agent_hours_per_engaged_hour: engH ? round(agentH / engH, 2) : null,
     avg_wait_between_turns_min: prompts ? round((b.human_wait_minutes ?? 0) / prompts, 1) : null,
+    // Project 033 metrics: deterministic, bounded, and null where a bucket
+    // has no prompts (so the line chart shows gaps like the backend would).
+    clarity_score: prompts ? round(40 + ((prompts * 7) % 30), 0) : null,
+    verification_rate: prompts ? round(10 + ((prompts * 3) % 25), 1) : null,
+    satisfied_rate: prompts ? round(35 + ((prompts * 5) % 35), 1) : null,
+    confirmed_failure_modes: prompts ? Math.round(prompts / 40) : 0,
+    preventable_comment_share: b.prs_opened ? round(20 + ((prompts * 11) % 30), 1) : null,
+    review_comments_per_pr: b.prs_opened ? round((b.merged_pr_comments_received ?? 0) / b.prs_opened, 2) : null,
   };
 }
 
-function round(v: number, d: number) {
+export function round(v: number, d: number) {
   const f = 10 ** d;
   return Math.round(v * f) / f;
 }
@@ -166,7 +176,7 @@ const TZ_OFFSET_MIN: Record<string, number> = {
   "America/Los_Angeles": -420,
 };
 
-function scopeIds(url: URL, admin: boolean): string[] {
+export function scopeIds(url: URL, admin: boolean): string[] {
   const raw = url.searchParams.get("user_ids");
   if (!admin || !raw) return [OWN_ID];
   if (raw === "all") return PEOPLE.map((p) => p.user_id);
@@ -384,7 +394,7 @@ export const REPOS = [
   "",
 ];
 
-const TOOLS = ["claude_code", "codex", "grok", "cursor"];
+export const TOOLS = ["claude_code", "codex", "grok", "cursor"];
 
 export function breakdown(url: URL, admin: boolean) {
   const dim = url.searchParams.get("dim") ?? "repo";
@@ -484,7 +494,7 @@ const PREVIEWS = [
   "Refactor apps/web/src/components/very/deeply/nested/path/that/goes/on/and/on/ComponentWithAnExtremelyLongNameThatShouldWrap.tsx so it stops re-rendering on every keystroke",
 ];
 
-function pageOf<T>(items: T[], url: URL): { items: T[]; next_cursor: string | null } {
+export function pageOf<T>(items: T[], url: URL): { items: T[]; next_cursor: string | null } {
   const limit = Number(url.searchParams.get("limit") ?? 50);
   const cursor = Number(url.searchParams.get("cursor") ?? 0);
   const slice = items.slice(cursor, cursor + limit);
@@ -617,6 +627,8 @@ export async function fulfil(route: Route, admin: boolean, scenario: Scenario): 
     if (path === "summary") return json({ from: "", to: "", freshness: { computed_through: null }, people: [] });
     if (path === "timeseries") return json({ grain: url.searchParams.get("grain") ?? "day", series: [] });
     if (path === "breakdown") return json({ dim: url.searchParams.get("dim"), rows: [] });
+    if (path === "insights") return json(thinInsight(url));
+    if (path === "themes") return json({ items: [] });
     return json({ items: [], next_cursor: null });
   }
 
@@ -635,6 +647,12 @@ export async function fulfil(route: Route, admin: boolean, scenario: Scenario): 
       return json(prs(url, admin));
     case "sessions":
       return json(sessions(url, admin));
+    case "insights":
+      return json(insights(url, admin));
+    case "insights/examples":
+      return json(insightExamples(url));
+    case "themes":
+      return json(themes());
     default:
       return json({ detail: "not found" }, 404);
   }
@@ -672,5 +690,12 @@ const CATALOGUE = {
     ["prompts_per_engaged_hour", "Prompts per engaged hour", "ratio", "ratio", "Human prompts / engaged hours."],
     ["agent_hours_per_engaged_hour", "Agent hours per engaged hour", "ratio", "ratio", "Leverage: agent hours / engaged hours."],
     ["avg_wait_between_turns_min", "Avg wait between turns", "min", "ratio", "Human wait minutes / prompts."],
+    // Project 033 (insights-ui.md, "Timeseries catalogue additions").
+    ["clarity_score", "Prompt clarity score", "score", "mean", "Estimated. Mean clarity score (0-100) of human prompts."],
+    ["verification_rate", "Prompts saying how to verify", "pct", "mean", "Estimated. Share of prompts that say how to check the work."],
+    ["satisfied_rate", "Sessions ending satisfied", "pct", "mean", "Estimated. Satisfied sessions / sessions with a clear outcome."],
+    ["confirmed_failure_modes", "Confirmed failure modes", "count", "sum", "Failure modes confirmed by rules."],
+    ["preventable_comment_share", "Preventable review comments", "pct", "mean", "Estimated. Share of linked review comments a clearer prompt would likely have avoided."],
+    ["review_comments_per_pr", "Review comments per PR", "ratio", "mean", "Review comments received per PR."],
   ].map(([key, label, unit, aggregation, description]) => ({ key, label, unit, aggregation, description })),
 };

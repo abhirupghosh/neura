@@ -205,7 +205,13 @@ describe("InsightPanel", () => {
     expect(chips.find((c) => c?.startsWith("States constraints"))).toContain("missing (10% likely)");
     expect(ex.querySelector("a")?.getAttribute("href")).toBe("/transcripts/sess-aaaa-1111");
     const exReq = insightRequests("insights/examples").at(-1)!;
-    expect(exReq).toContain("panel=clarity&lens=coverage&key=says_how_to_verify");
+    expect(exReq).toContain("panel=clarity&lens=coverage&key=says_how_to_verify&order=asc");
+    const highest = Array.from(drawer.querySelectorAll("button")).find(
+      (b) => b.getAttribute("aria-label") === "Highest scores first",
+    ) as HTMLButtonElement;
+    await act(async () => highest.click());
+    await flush();
+    expect(insightRequests("insights/examples").at(-1)).toContain("order=desc");
 
     const next = Array.from(drawer.querySelectorAll("button")).find((b) => b.textContent?.includes("Next"))!;
     await act(async () => next.click());

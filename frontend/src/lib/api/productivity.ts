@@ -117,7 +117,7 @@ export interface ProductivitySummaryResponse {
   people: SummaryPerson[];
 }
 
-export type MetricAggregation = "sum" | "max" | "ratio";
+export type MetricAggregation = "sum" | "max" | "ratio" | "mean";
 
 export interface ProductivityMetricDef {
   key: string;
@@ -572,6 +572,11 @@ export const INSIGHT_COMPARES: readonly InsightCompare[] = ["none", "team", "thi
 
 export type InsightUnit = "pct" | "score" | "count";
 
+/**
+ * One bar. With `compare=thirds`, `value` is the person's top clarity
+ * third and `compare_value` the bottom third; with `compare=team`,
+ * `compare_value` is the team median.
+ */
 export interface InsightRow {
   key: string;
   label: string;
@@ -631,6 +636,9 @@ export interface ClarityExampleItem {
   criteria: Partial<Record<ClarityCriterion, number | null>>;
   outcome: string | null;
   matches?: ClarityMatch[] | null;
+  /** `text` was cut at the backend cap (~20k chars). */
+  truncated?: boolean;
+  task_type?: string | null;
 }
 
 export interface SessionExampleItem {
@@ -643,6 +651,9 @@ export interface SessionExampleItem {
   first_prompt_preview: string | null;
   failure_modes: string[];
   prompts: number | null;
+  task_type?: string | null;
+  /** Session clarity score, 0-100 (estimated). */
+  clarity?: number | null;
 }
 
 export interface ReviewExampleItem {
@@ -655,7 +666,9 @@ export interface ReviewExampleItem {
   cause: string | null;
   preventable_p: number | null;
   missing: string | null;
+  /** Closest preceding prompt in the originating session (up to 4k chars). */
   originating_prompt_preview: string | null;
+  ts?: string | null;
 }
 
 export type ThemeDraftTarget = "claude_rule" | "agents_md" | "checklist" | "prompt_habit";
@@ -716,6 +729,8 @@ export interface InsightExamplesParams extends ProductivityWindow {
   panel: InsightPanelKey;
   lens: string;
   key: string;
+  /** Clarity only: `asc` = lowest scoring first. */
+  order?: "asc" | "desc";
   limit?: number;
   cursor?: string | null;
 }
@@ -728,6 +743,7 @@ export function buildInsightExamplesUrl(scope: UserScope, p: InsightExamplesPara
     ["panel", p.panel],
     ["lens", p.lens],
     ["key", p.key],
+    ["order", p.order],
     ["user_ids", userIdsParam(scope)],
     ["from", p.from],
     ["to", p.to],

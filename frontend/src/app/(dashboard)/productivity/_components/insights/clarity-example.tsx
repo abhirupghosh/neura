@@ -10,7 +10,7 @@ import {
 } from "@/lib/api/productivity";
 
 import { Chip, ExampleCard, MetaLine, OutcomeChip, TranscriptLink, when } from "./example-parts";
-import { CRITERION_LABELS } from "./insight-meta";
+import { CRITERION_LABELS, humanLabel } from "./insight-meta";
 
 interface Props {
   item: ClarityExampleItem;
@@ -35,7 +35,7 @@ export function ClarityExample({ item }: Props) {
   return (
     <ExampleCard testId="clarity-example">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <MetaLine parts={[when(item.ts), item.repo, item.tool]} />
+        <MetaLine parts={[when(item.ts), item.repo, item.tool, item.task_type ? humanLabel({}, item.task_type) : null]} />
         <div className="flex flex-wrap items-center gap-1.5">
           {typeof score === "number" && Number.isFinite(score) ? (
             <Chip title="Clarity score, estimated (0-100)">
@@ -57,6 +57,9 @@ export function ClarityExample({ item }: Props) {
           >
             {highlight(text, item.matches)}
           </pre>
+          {item.truncated && (expanded || !long) ? (
+            <p className="mt-1 text-[11px] text-muted-foreground">Very long prompt, shortened here. The transcript has all of it.</p>
+          ) : null}
           {long ? (
             <button
               type="button"

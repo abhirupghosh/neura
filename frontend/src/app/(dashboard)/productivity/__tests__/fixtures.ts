@@ -297,7 +297,8 @@ export function insightFor(panel: string, lens: string, compare: string, thin = 
       label,
       value,
       n: key === "gives_context" ? 3 : 40 - i,
-      compare_value: compare === "thirds" ? Math.max(0, value - 15) : null,
+      compare_value:
+        compare === "thirds" ? Math.max(0, value - 15) : compare === "team" ? value + 5 : null,
       team_median: compare === "team" ? value + 5 : null,
       lift: lens === "impact" ? 1.6 : null,
       estimated: lens !== "failure_modes",

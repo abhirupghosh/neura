@@ -204,12 +204,87 @@ for (const theme of ["dark"] as const) {
   });
 }
 
+/**
+ * Insight panels (project 033): the drawer, compare modes and lens swaps,
+ * for both roles, both widths and both themes. Drawer shots are viewport
+ * captures (the sheet is fixed; a full-page capture would stretch it).
+ */
+const INSIGHT_VIEWS = [
+  { slug: "prompts-drawer", path: "/productivity/prompts", extra: "&ip=clarity&ik=says_how_to_verify", drawer: true },
+  { slug: "prompts-impact-thirds", path: "/productivity/prompts", extra: "&ip=clarity&il=impact&ic=thirds", drawer: false },
+  { slug: "sessions-team", path: "/productivity/sessions", extra: "&ic=team", drawer: false },
+  { slug: "sessions-drawer", path: "/productivity/sessions", extra: "&ip=sessions&ik=abandoned", drawer: true },
+  { slug: "output-causes-drawer", path: "/productivity/output", extra: "&ip=review&ik=spec_gap", drawer: true },
+  { slug: "output-themes-drawer", path: "/productivity/output", extra: "&ip=review&il=themes&ik=theme-null-neura-py", drawer: true },
+] as const;
+
+for (const role of ["admin", "self"] as const) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`insights ${role} ${theme}: panels, compare modes and drawers`, async ({ page }) => {
+      await setup(page, role, "data", theme);
+      for (const [vpName, vp] of Object.entries(VIEWPORTS)) {
+        await page.setViewportSize(vp);
+        for (const view of INSIGHT_VIEWS) {
+          await page.goto(view.path + query(role, view.extra));
+          await settle(page, "data");
+          const drawer = page.getByTestId("insight-drawer");
+          if (view.drawer) {
+            await expect(drawer).toBeVisible();
+            await expect(drawer.getByTestId("drawer-skeleton")).toHaveCount(0, { timeout: 30_000 });
+            await page.waitForTimeout(300);
+            await page.screenshot({ path: `${OUT}/insights-${role}-${vpName}-${theme}-${view.slug}.png` });
+          } else {
+            await expect(drawer).toHaveCount(0);
+            await assertNoSidewaysScroll(page);
+            await capture(page, `insights-${role}-${vpName}-${theme}-${view.slug}`, vp);
+          }
+        }
+      }
+    });
+  }
+}
+
+test("insights: lens swap keeps the layout; bar click opens the drawer; copy the draft", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await setup(page, "self", "data");
+  await page.setViewportSize(VIEWPORTS.desktop);
+  await page.goto(`/productivity/output${query("self")}`);
+  await settle(page, "data");
+  const panel = page.getByTestId("insight-review");
+  const box = async () => (await panel.getByTestId("insight-headline").boundingBox())?.y;
+  const before = await box();
+  await panel.getByRole("button", { name: "Recurring themes" }).click();
+  await expect(panel).toHaveAttribute("data-lens", "themes");
+  await expect(panel.getByTestId("insight-bars")).toBeVisible();
+  expect(await box()).toBe(before);
+  await panel.getByRole("button", { name: /^Optional values used without a check/ }).click();
+  await expect(page).toHaveURL(/ik=theme-null-neura-py/);
+  const draft = page.getByTestId("draft-block");
+  await expect(draft).toContainText(".claude/rules/null-handling.md");
+  await draft.getByRole("button", { name: "Copy draft" }).click();
+  await expect(draft).toContainText("Copied");
+  const clip = await page.evaluate(() => navigator.clipboard.readText());
+  expect(clip).toContain("name: null-handling-neura");
+  await page.screenshot({ path: `${OUT}/insights-copy.png` });
+});
+
+test("trends picks up the project 033 metrics", async ({ page }) => {
+  await setup(page, "self", "data");
+  const vp = VIEWPORTS.desktop;
+  await page.setViewportSize(vp);
+  await page.goto(`/productivity/trends${query("self", "&m=clarity_score,satisfied_rate,review_comments_per_pr")}`);
+  await settle(page, "data");
+  await expect(page.getByRole("heading", { name: "Prompt clarity score", level: 2 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Sessions ending satisfied", level: 2 })).toBeVisible();
+  await capture(page, "insights-self-desktop-light-trends", vp);
+});
+
 for (const scenario of ["empty", "loading", "error"] as const) {
   test(`states: ${scenario}`, async ({ page }) => {
     await setup(page, "admin", scenario);
     for (const [vpName, vp] of Object.entries(VIEWPORTS)) {
       await page.setViewportSize(vp);
-      for (const slug of ["overview", "patterns", "prompts"] as const) {
+      for (const slug of ["overview", "patterns", "prompts", "output"] as const) {
         const tab = TABS.find((t) => t.slug === slug)!;
         await page.goto(tab.path + query("admin"));
         await settle(page, scenario);
