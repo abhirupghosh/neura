@@ -563,15 +563,35 @@ class ProductivityRepository(_TimeoutMixin, BaseRepository):
             ([s for s, _ in pairs], [t for _, t in pairs], window_sec, window_sec),
         )
 
+    async def session_owners(self, session_ids: Sequence[str]) -> dict[str, str]:
+        """``session_id -> user_id`` for ``session_ids`` (no prompt text)."""
+        ids = [s for s in dict.fromkeys(session_ids) if s and _is_uuid(s)]
+        if not ids:
+            return {}
+        rows = await self._execute(
+            "SELECT id::text AS session_id, user_id FROM telemetry_sessions "
+            "WHERE id = ANY(%s::uuid[])",
+            (ids,),
+        )
+        return {r["session_id"]: r["user_id"] for r in rows}
+
     async def session_prompts(
-        self, session_ids: Sequence[str], before: datetime | None
+        self,
+        session_ids: Sequence[str],
+        before: datetime | None,
+        *,
+        user_ids: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Stored human prompts of ``session_ids`` sent at or before ``before``."""
+        """Stored human prompts of ``session_ids`` sent at or before ``before``.
+
+        ``user_ids`` (``None`` = anyone) restricts to prompts those users sent.
+        """
         ids = [s for s in dict.fromkeys(session_ids) if s and _is_uuid(s)]
         if not ids:
             return []
         where = ["session_id = ANY(%s::uuid[])", "kind = 'human'"]
         args: list[Any] = [ids]
+        _scope(where, args, user_ids, "user_id")
         if before is not None:
             where.append("occurred_at <= %s")
             args.append(before)
@@ -804,11 +824,17 @@ class ProductivityGithubRepository(_TimeoutMixin, BaseRepository):
         ``ELIGIBLE_CLASSES`` and not a CI bot. The objective columns are NULL
         when the comment has not been evaluated (no originating session yet,
         or still queued); ``evaluated`` says which.
+
+        ``github_prs`` fans out one row per linked project (and a comment can be
+        cached once per PR row), so rows are deduped on ``(repo_full_name,
+        pr_number, github_comment_id, kind)``, preferring an evaluated copy.
         """
         if not logins:
             return []
         return await self._execute(
-            "SELECT c.id::text AS comment_id, left(c.body, 4000) AS body, c.path, c.url, "
+            "SELECT * FROM (SELECT DISTINCT ON (p.repo_full_name, p.pr_number, "
+            "c.github_comment_id, c.kind) c.id::text AS comment_id, "
+            "left(c.body, 4000) AS body, c.path, c.url, "
             "coalesce(c.created_at_remote, c.created_at) AS ts, "
             "c.author_login AS reviewer_login, f.class, f.rule_id, f.reviewer_kind, "
             "f.addressed, p.repo_full_name, p.pr_number, p.title AS pr_title, "
@@ -823,6 +849,8 @@ class ProductivityGithubRepository(_TimeoutMixin, BaseRepository):
             "AND lower(p.author_login) = ANY(%s::text[]) "
             "AND coalesce(c.created_at_remote, c.created_at) >= %s "
             "AND coalesce(c.created_at_remote, c.created_at) < %s "
+            "ORDER BY p.repo_full_name, p.pr_number, c.github_comment_id, c.kind, "
+            "(o.comment_id IS NOT NULL) DESC, c.id) d "
             "ORDER BY ts DESC, comment_id DESC",
             (
                 sorted(ELIGIBLE_CLASSES),

@@ -18,6 +18,7 @@ import base64
 import json
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -38,6 +39,7 @@ from neura.server.api_productivity import (
     _window,
     _zone,
 )
+from neura.server.api_telemetry import _is_org_admin, _user_id
 from neura.telemetry import insights as ins
 from neura.telemetry.prompt_text import (
     MATCH_WINDOW,
@@ -113,7 +115,9 @@ class PromptExample(BaseModel):
     criteria: dict[str, float | None]
     task_type: str | None = None
     outcome: str | None
-    matches: dict[str, list[str]] | None = None
+    #: Deterministic evidence spans: ``[{start, end, criterion}]`` offsets into ``text``
+    #: (:func:`neura.telemetry.insights.highlight_spans`).
+    highlights: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class SessionExample(BaseModel):
@@ -153,6 +157,9 @@ class ReviewExample(BaseModel):
     originating_prompt: str | None = None
     originating_prompt_truncated: bool = False
     originating_prompt_at: datetime | None = None
+    #: Set (and the prompt fields left empty) when the originating session belongs to
+    #: someone other than the caller and the caller is not an admin.
+    originating_prompt_note: str | None = None
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -363,7 +370,7 @@ async def get_insights(
                     lift=t.lift if t else None,
                 )
             )
-        core = ins.with_compare(ins.Core(core.headline, core.n, rows), bot_core)
+        core = ins.with_compare(replace(core, rows=rows), bot_core)
 
     head_median: float | None = None
     row_medians: dict[str, float | None] = {}
@@ -392,7 +399,10 @@ async def get_insights(
             label=r.label,
             value=r.value,
             n=r.n,
-            compare_value=row_medians.get(r.key) if team else r.compare_value,
+            # by_clarity pairs top vs bottom third itself; team goes to team_median only.
+            compare_value=(
+                row_medians.get(r.key) if team and lens != "by_clarity" else r.compare_value
+            ),
             team_median=row_medians.get(r.key) if team else None,
             lift=r.lift,
             estimated=estimated,
@@ -496,8 +506,8 @@ async def _prompt_examples(
     items = []
     for r in rows:
         probs = _json(r.get("spec_criteria_probs")) or {}
-        matches = _json(r.get("matches"))
         ft = full.get((r["session_id"], r["prompt_index"]))
+        text = ft.text if ft else r.get("preview")
         items.append(
             PromptExample(
                 session_id=r["session_id"],
@@ -505,14 +515,14 @@ async def _prompt_examples(
                 ts=r["occurred_at"],
                 tool=r.get("tool"),
                 repo=r.get("repo_label"),
-                text=ft.text if ft else r.get("preview"),
+                text=text,
                 text_truncated=ft.truncated if ft else True,
                 text_source="events" if ft else "preview",
                 spec_score=r.get("spec_score"),
                 criteria={c: _float(probs.get(c)) for c in ins.CRITERIA},
                 task_type=r.get("task_type"),
                 outcome=r.get("outcome"),
-                matches=matches if isinstance(matches, dict) and matches else None,
+                highlights=ins.highlight_spans(text, _json(r.get("matches"))),
             ).model_dump(mode="json")
         )
     nxt = None
@@ -542,19 +552,47 @@ async def _full_texts(
         return {}
 
 
+OTHER_PERSON_NOTE = "Originating prompt belongs to another person."
+
+
+async def _prompt_owners(request: Request) -> list[str] | None:
+    """Whose prompts the caller may read: everyone (admin, ``None``) or only their own."""
+    return None if await _is_org_admin(request) else [_user_id(request)]
+
+
 async def _originating_prompts(
-    request: Request, comments: Sequence[Mapping[str, Any]]
-) -> dict[str, tuple[Mapping[str, Any], FullText | None]]:
-    """``comment_id -> (stored prompt, full text)`` for the prompt closest before each comment."""
+    request: Request, comments: Sequence[Mapping[str, Any]], owners: Sequence[str] | None
+) -> tuple[dict[str, tuple[Mapping[str, Any], FullText | None]], set[str]]:
+    """``(comment_id -> (stored prompt, full text), withheld comment ids)``.
+
+    Picks the prompt closest before each comment among the originating sessions the
+    caller may read (``owners``; ``None`` = all). A comment whose originating sessions
+    all belong to someone else is returned in the withheld set instead.
+    """
     ids = [s for c in comments for s in (c.get("originating_session_ids") or [])]
     if not ids:
-        return {}
+        return {}, set()
     stamps = [c["ts"] for c in comments if isinstance(c.get("ts"), datetime)]
+    repo = _repo(request)
+    withheld: set[str] = set()
     try:
-        prompts = await _repo(request).session_prompts(ids, max(stamps) if stamps else None)
+        if owners is not None:
+            allowed = set(owners)
+            owner_of = await repo.session_owners(ids)
+            readable = {s for s in ids if owner_of.get(s) in allowed}
+            for c in comments:
+                sids = c.get("originating_session_ids") or []
+                if sids and not readable.intersection(sids):
+                    withheld.add(c["comment_id"])
+            ids = [s for s in ids if s in readable]
+        prompts = (
+            await repo.session_prompts(ids, max(stamps) if stamps else None, user_ids=owners)
+            if ids
+            else []
+        )
     except Exception:
         log.warning("productivity.insights_originating_prompts_failed", exc_info=True)
-        return {}
+        return {}, withheld
     picks: dict[str, Mapping[str, Any]] = {}
     for c in comments:
         pick = latest_before(prompts, c.get("originating_session_ids") or [], c.get("ts"))
@@ -570,7 +608,8 @@ async def _originating_prompts(
         }.values()
     )  # fmt: skip
     full = await _full_texts(request, refs, ORIGINATING_TEXT_CAP)
-    return {cid: (p, full.get((p["session_id"], p["prompt_index"]))) for cid, p in picks.items()}
+    chosen = {cid: (p, full.get((p["session_id"], p["prompt_index"]))) for cid, p in picks.items()}
+    return chosen, withheld
 
 
 def _float(value: Any) -> float | None:
@@ -670,7 +709,7 @@ async def _review_examples(
             and (key is None or _missing_bucket(c) == key)
         ]
     page, nxt = _page_slice(rows, limit, cursor)
-    chosen = await _originating_prompts(request, page)
+    chosen, withheld = await _originating_prompts(request, page, await _prompt_owners(request))
     items = []
     for c in page:
         pick, ft = chosen.get(c["comment_id"], (None, None))
@@ -695,6 +734,7 @@ async def _review_examples(
                 originating_prompt=(ft.text if ft else pick.get("preview")) if pick else None,
                 originating_prompt_truncated=(ft.truncated if ft else True) if pick else False,
                 originating_prompt_at=pick.get("occurred_at") if pick else None,
+                originating_prompt_note=OTHER_PERSON_NOTE if c["comment_id"] in withheld else None,
             ).model_dump(mode="json", by_alias=True)
         )
     return ExamplesResponse(items=items, next_cursor=nxt)

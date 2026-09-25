@@ -25,10 +25,13 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import shlex
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
+
+import yaml
 
 from neura.github.comment_classifier import clean_body
 
@@ -38,6 +41,9 @@ DEFAULT_WINDOW = timedelta(days=90)
 RECENCY_DAYS = 30.0
 PREVENTABLE_THRESHOLD = 0.5
 MAX_EXEMPLARS = 3
+#: Comments per cluster the (quadratic) typicality ranking looks at; a deterministic
+#: sample by stable hash of the comment id.
+MAX_TYPICALITY_SAMPLE = 60
 PREVIEW_CHARS = 280
 GENERAL_AREA = "(general)"
 
@@ -424,21 +430,39 @@ def build_themes(
         area = path_area(c.get("path"))
         clusters.setdefault((slip, area), _Cluster(slip, area)).comments.append(c)
 
-    themes = []
+    ranked: list[tuple[dict[str, Any], list[Mapping[str, Any]]]] = []
     for cl in clusters.values():
         prs = {_pr_key(c) for c in cl.comments}
         if len(cl.comments) < MIN_COMMENTS or len(prs) < MIN_PRS:
             continue
-        themes.append(_theme(cl, prs, now))
-    themes.sort(key=lambda t: (-t["score"], t["id"]))
-    return themes[:limit] if limit is not None else themes
+        ranked.append(_theme(cl, prs, now))
+    ranked.sort(key=lambda tc: (-tc[0]["score"], tc[0]["id"]))
+    if limit is not None:
+        ranked = ranked[:limit]
+    # Exemplars and drafts only for the themes that are returned.
+    return [_decorate(theme, comments) for theme, comments in ranked]
 
 
 def _short(full: Any) -> str | None:
     return str(full).split("/")[-1] if full else None
 
 
-def _theme(cl: _Cluster, prs: set[tuple[str, int]], now: datetime) -> dict[str, Any]:
+def _stable_rank(c: Mapping[str, Any]) -> str:
+    return hashlib.sha1(str(c.get("comment_id")).encode()).hexdigest()
+
+
+def typicality_sample(comments: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """At most :data:`MAX_TYPICALITY_SAMPLE` comments, picked by stable hash of the id."""
+    if len(comments) <= MAX_TYPICALITY_SAMPLE:
+        return list(comments)
+    picked = sorted(comments, key=_stable_rank)[:MAX_TYPICALITY_SAMPLE]
+    return sorted(picked, key=lambda c: str(c.get("comment_id")))
+
+
+def _theme(
+    cl: _Cluster, prs: set[tuple[str, int]], now: datetime
+) -> tuple[dict[str, Any], list[Mapping[str, Any]]]:
+    """The theme's counts and score (cheap); exemplars and draft come from :func:`_decorate`."""
     comments = sorted(cl.comments, key=lambda c: str(c.get("comment_id")))
     authors = {str(c.get("pr_author") or "").lower() for c in comments if c.get("pr_author")}
     addressed = [c["addressed"] for c in comments if c.get("addressed") is not None]
@@ -451,8 +475,6 @@ def _theme(cl: _Cluster, prs: set[tuple[str, int]], now: datetime) -> dict[str, 
     recent = [t for t in stamps if t >= now - DEFAULT_WINDOW]
     n_90d = len(recent) if stamps else len(comments)
 
-    order = typicality_order([str(c.get("body") or "") for c in comments])
-    exemplars = [comments[i] for i in order[:MAX_EXEMPLARS]]
     tid = theme_id(cl.slip, cl.area)
     title = f"{SLIP_LABELS[cl.slip]} in {cl.area}"
     theme: dict[str, Any] = {
@@ -467,16 +489,24 @@ def _theme(cl: _Cluster, prs: set[tuple[str, int]], now: datetime) -> dict[str, 
         "preventable_share": round(preventable_share, 3),
         "score": round(score(n_90d, preventable_share, age_days, len(prs)), 3),
         "last_seen": last_seen,
-        "exemplars": [
-            {
-                "comment_id": str(c.get("comment_id")),
-                "pr_url": c.get("pr_url") or "",
-                "path": c.get("path"),
-                "body_preview": preview(c.get("body")),
-            }
-            for c in exemplars
-        ],
     }
+    return theme, comments
+
+
+def _decorate(theme: dict[str, Any], comments: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Add exemplars (most typical of a bounded sample) and the draft to a kept theme."""
+    sample = typicality_sample(comments)
+    order = typicality_order([str(c.get("body") or "") for c in sample])
+    exemplars = [sample[i] for i in order[:MAX_EXEMPLARS]]
+    theme["exemplars"] = [
+        {
+            "comment_id": str(c.get("comment_id")),
+            "pr_url": c.get("pr_url") or "",
+            "path": c.get("path"),
+            "body_preview": preview(c.get("body")),
+        }
+        for c in exemplars
+    ]
     theme["draft"] = draft_for(
         theme, typical=exemplars[0] if exemplars else None, comments=comments
     )
@@ -490,6 +520,35 @@ def _theme(cl: _Cluster, prs: set[tuple[str, int]], now: datetime) -> dict[str, 
 
 def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "general"
+
+
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_MD_SPECIAL_RE = re.compile(r"([\\`*_{}\[\]()<>#+!|~])")
+_SAFE_URL_RE = re.compile(r"^https://[^\s<>()\[\]`\"']+$")
+
+
+def _one_line(text: str) -> str:
+    """Drop control characters (newlines included) so text cannot open a new block."""
+    return " ".join(_CONTROL_RE.sub(" ", text).split())
+
+
+def md_escape(text: str) -> str:
+    """Untrusted text as inert inline markdown: one line, markup characters escaped.
+
+    Backticks (fences, code spans), brackets / parentheses (links, images) and HTML
+    angle brackets are all backslash-escaped, so nothing renders as a link or block.
+    """
+    return _MD_SPECIAL_RE.sub(r"\\\1", _one_line(text))
+
+
+def _safe_url(url: str) -> str | None:
+    return url if _SAFE_URL_RE.match(url) else None
+
+
+def _fence(body: str) -> str:
+    """A backtick fence longer than any backtick run in ``body``."""
+    longest = max((len(m) for m in re.findall(r"`+", body)), default=0)
+    return "`" * max(3, longest + 1)
 
 
 def draft_for(
@@ -506,7 +565,7 @@ def draft_for(
         "prompt_habit" if theme["preventable_share"] >= PREVENTABLE_THRESHOLD else "claude_rule"
     )
     name = f"{slip.replace('_', '-')}-{_slug(area_dir(area))}"
-    where = "any file" if area == GENERAL_AREA else f"files matching `{glob}`"
+    where = "any file" if area == GENERAL_AREA else f"files matching {_one_line(glob)}"
     description = f"{SLIP_LABELS[slip]} — review keeps flagging this when editing {where}."
     addressed = theme.get("addressed_rate")
     why = (
@@ -520,22 +579,28 @@ def draft_for(
     evidence: list[str] = []
     seen: set[str] = set()
     for c in [*([typical] if typical else []), *comments]:
-        url = str(c.get("pr_url") or "")
+        url = _safe_url(str(c.get("pr_url") or "")) or ""
         if url and url not in seen:
             seen.add(url)
             evidence.append(url)
         if len(evidence) == 3:
             break
-    check = CHECKS[slip].replace("{dir}", area_dir(area))
+    # The directory comes from untrusted review paths: one shell word, no control chars.
+    check = CHECKS[slip].replace("{dir}", shlex.quote(_one_line(area_dir(area))))
+    fence = _fence(check)
+    frontmatter = yaml.safe_dump(
+        {"name": name, "description": description, "paths": [_one_line(glob)]},
+        sort_keys=False,
+        allow_unicode=True,
+        width=1_000_000,
+    )
 
     lines = [
         "---",
-        f"name: {name}",
-        f"description: {description}",
-        f'paths: ["{glob}"]',
+        frontmatter.rstrip("\n"),
         "---",
         "",
-        f"# {theme['title']}",
+        f"# {md_escape(str(theme['title']))}",
         "",
         f"**Rule:** {RULE_SENTENCES[slip]}",
         "",
@@ -544,9 +609,9 @@ def draft_for(
         f"**Do:** {DO_SENTENCES[slip]}",
     ]
     if dont:
-        lines.append(f"**Don't:** repeat what review flagged — “{dont}”")
-    lines += ["", "**Check:**", "", "```bash", check, "```", "", "**Evidence:**", ""]
-    lines += [f"- {u}" for u in evidence] or ["- (no PR links)"]
+        lines.append(f"**Don't:** repeat what review flagged — “{md_escape(dont)}”")
+    lines += ["", "**Check:**", "", f"{fence}bash", check, fence, "", "**Evidence:**", ""]
+    lines += [f"- <{u}>" for u in evidence] or ["- (no PR links)"]
     return {
         "target": target,
         "path_glob": glob,

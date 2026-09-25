@@ -89,11 +89,22 @@ Definitions:
 Item shapes:
 - clarity: {session_id, prompt_index, ts, tool, repo, text (full prompt; self or admin only),
   spec_score, criteria: {names_components, states_done_criteria, says_how_to_verify, states_constraints,
-  gives_context: prob}, outcome, matches (deterministic spans, optional)}
+  gives_context: prob}, outcome, highlights: [{start, end, criterion}]}
+  `highlights` is the ONE highlight format: character offsets into `text` (`text[start:end]` is the span),
+  computed server-side by locating each deterministic feature snippet (`telemetry_fact_prompt_features.matches`)
+  in the returned `text` (exact, then case-insensitive; every occurrence), mapped feature → criterion
+  (`insights.FEATURE_CRITERIA`: path/identifier refs → names_components, acceptance criteria →
+  states_done_criteria, verification → says_how_to_verify, constraints → states_constraints, error trace /
+  examples / repro steps / links → gives_context; `vague` / `asks` are not highlighted). Sorted,
+  non-overlapping, ≤ 50; `[]` when nothing is found. The raw `matches` dict is no longer returned.
 - sessions: {session_id, ts, tool, repo, outcome, outcome_confidence, first_prompt_preview,
   failure_modes: [mode], prompts: n}
 - review: {comment_id, pr: {repo, number, title, url}, body_preview, path, reviewer_kind, class, cause,
-  preventable_p, missing, originating_prompt_preview}
+  preventable_p, missing, originating_prompt_preview, originating_prompt, originating_prompt_at,
+  originating_prompt_note}
+  Originating prompts follow the prompt scope rule: a non-admin only gets prompts from sessions they own. When a
+  comment's originating sessions all belong to someone else the prompt fields are null and
+  `originating_prompt_note` = "Originating prompt belongs to another person." (nothing of theirs is read).
 - themes: see /themes item.
 
 ### GET /themes?user_ids&repo&from&to&limit
@@ -146,9 +157,12 @@ math, takeaways), `src/neura/github/review_themes.py` (themes + drafts), reposit
 - **Compare.** `thirds`: row `value` = the top clarity third, `compare_value` = the bottom third (headline and
   `n` stay overall); for review, a comment belongs to a third through its originating sessions. Not applied to
   by_clarity (already paired) or themes. `team`: `compare_value` = `team_median` = the per-row median over users
-  with row n ≥ 5; `headline.team_median` likewise. Allowed for non-admins (numbers only).
+  with row n ≥ 5; `headline.team_median` likewise. Allowed for non-admins (numbers only). sessions/by_clarity
+  keeps `compare_value` = the bottom third under `team` too; the team comparison is only in `team_median`.
 - **Suppression.** Panel n < 5 → `enough_data=false`, headline/rows/lift null, `takeaway=null`. A row whose own
-  denominator is < 5 is nulled individually. Lift needs ≥ 5 rated sessions on each side.
+  denominator is < 5 is nulled individually. Lift needs ≥ 5 rated sessions on each side. The review headline
+  (preventable share) is judged on its own denominator — linked comments — not on all comments (`Core.headline_n`),
+  for the panel, the team-median inputs and the summary key alike.
 - **Causes mapping.** `linked` = an objective row exists with ≥ 1 originating session. Every `preventable_p < 0.5`
   is `implementation_slip` (the contract left non-defect, missing≠none, low-preventable comments unassigned).
   Preventable with `missing` = none/NULL → `spec_gap`.
@@ -165,10 +179,20 @@ math, takeaways), `src/neura/github/review_themes.py` (themes + drafts), reposit
   `originating_prompt_truncated`) / `originating_prompt_at` = the originating sessions' human prompt sent most
   recently before the comment.
   Cursors are opaque; limit ≤ 50 (422 above).
+- **Review comment rows** are deduped on `(repo_full_name, pr_number, github_comment_id, kind)` in SQL
+  (`github_prs` fans out one row per linked project), preferring an evaluated copy, before any aggregate,
+  theme or example.
 - **Themes.** Only comments on PRs authored by the scoped users; `repo` matches `owner/name` or `name`.
+  Clusters are scored first; exemplars (typicality over a deterministic ≤ 60-comment sample per cluster, by
+  sha1 of the comment id) and drafts are built only for the themes returned. Drafts treat paths and comment
+  text as untrusted: YAML frontmatter via `yaml.safe_dump`, the check's directory `shlex.quote`d (single line),
+  heading / Don't text markdown-escaped (backticks, brackets, parentheses, angle brackets), the code fence longer
+  than any backtick run in the check, and evidence limited to well-formed `https://` URLs in `<...>`.
   Theme `id` = first 12 hex of sha1(`slip_type|path_area`) (stable across calls). Draft Don't = the typical
   exemplar's first sentence quoted; `agents_md` / `checklist` targets are reserved (not emitted yet).
 - **Timeseries.** `/metrics` gains the six keys; `clarity_score` has `aggregation="mean"`, units add
   `score`/`pct`. Prompts bucket by `occurred_at`, sessions by `last_active_at`, preventable share by comment
   time, `review_comments_per_pr` = eligible comments on PRs opened in the bucket ÷ PRs opened in the bucket.
-  Ratios are null on an empty bucket; `confirmed_failure_modes` is zero-filled.
+  Ratios are null on an empty bucket; `confirmed_failure_modes` is zero-filled. The four estimated metrics
+  (`clarity_score`, `verification_rate`, `satisfied_rate`, `preventable_comment_share`) are null in any bucket
+  where their own denominator (scored task prompts / rated sessions / linked comments) is < 5.

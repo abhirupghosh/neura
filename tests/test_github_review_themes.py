@@ -178,13 +178,13 @@ def test_draft_markdown_is_deterministic_and_complete():
     assert draft["note"] is None
     md = draft["markdown"]
     assert md.startswith("---\nname: error-handling-src-neura\n")
-    assert 'paths: ["src/neura/**/*.py"]' in md
+    assert "paths:\n- src/neura/**/*.py\n---\n" in md
     assert "**Rule:** Never swallow errors" in md
     assert "**Why:** 4 review comments across 4 PRs (1 author)" in md
     assert "100% were addressed" in md and "0% were preventable" in md
     assert "**Do:**" in md and "**Don't:**" in md
     assert "```bash\nrg -n 'except Exception" in md and " src/neura\n```" in md
-    evidence = [line for line in md.splitlines() if line.startswith("- https://")]
+    evidence = [line for line in md.splitlines() if line.startswith("- <https://")]
     assert len(evidence) == 3
     assert build_themes(list(reversed(rows)), now=NOW)[0]["draft"] == draft
     assert len(t["exemplars"]) == 3
@@ -197,3 +197,73 @@ def test_general_area_draft():
     assert t["path_area"] == GENERAL_AREA
     assert t["draft"]["path_glob"] == "**/*"
     assert "git diff --stat origin/main -- . tests/" in t["draft"]["markdown"]
+
+
+def test_draft_neutralises_untrusted_paths_and_comment_text():
+    import shlex
+
+    import yaml
+
+    from neura.github.review_themes import md_escape
+
+    evil_path = "src/$(id)`x`/deep/f.py"
+    body = "Unhandled exception: see [x](javascript:alert(1)) <img src=x> and more."
+    rows = [
+        {**_c(i, 200 + i, body), "path": evil_path, "pr_url": url}
+        for i, url in enumerate(
+            [
+                "https://github.com/org/neura/pull/201",
+                "javascript:alert(1)",
+                "https://github.com/org/neura/pull/203) [x](javascript:alert(1)",
+            ],
+            start=1,
+        )
+    ]
+    (t,) = build_themes(rows, now=NOW)
+    md = t["draft"]["markdown"]
+    # Frontmatter is valid YAML carrying the glob verbatim as data.
+    front = md.split("---\n")[1]
+    meta = yaml.safe_load(front)
+    assert meta["paths"] == ["src/$(id)`x`/**/*.py"]
+    assert set(meta) == {"name", "description", "paths"}
+    # The shell check gets the directory as one quoted word.
+    lines = md.splitlines()
+    check = lines[lines.index("```bash") + 1]
+    assert check.endswith(" " + shlex.quote("src/$(id)`x`"))
+    assert shlex.split(check)[-1] == "src/$(id)`x`"
+    # The heading escapes the backticks in the area.
+    assert "# Error handling in src/$\\(id\\)\\`x\\`/\\*.py" in md
+    # Comment text cannot open a fence, a link or HTML.
+    dont = next(line for line in md.splitlines() if line.startswith("**Don't:**"))
+    assert "](" not in dont and "<img" not in dont
+    assert "\\[x\\]\\(javascript:alert\\(1\\)\\)" in dont
+    assert md_escape("a ```py\nfence") == "a \\`\\`\\`py fence"
+    # Only well-formed https links survive as evidence.
+    tail = md.split("**Evidence:**")[1]
+    evidence = [line for line in tail.splitlines() if line.startswith("- ")]
+    assert evidence == ["- <https://github.com/org/neura/pull/201>"]
+    assert "javascript:" not in md.split("**Evidence:**")[1]
+
+
+def test_typicality_is_bounded_and_only_for_returned_themes(monkeypatch):
+    from neura.github import review_themes as rt
+
+    calls: list[int] = []
+    real = rt.typicality_order
+
+    def counting(bodies):
+        calls.append(len(bodies))
+        return real(bodies)
+
+    monkeypatch.setattr(rt, "typicality_order", counting)
+    big = [_c(i, 1000 + i, f"unhandled exception number {i}") for i in range(200)]
+    other = [
+        {**_c(5000 + i, 5000 + i, "race condition here", days_ago=80), "path": "lib/x/y.go"}
+        for i in range(3)
+    ]
+    themes = rt.build_themes(big + other, now=NOW, limit=1)
+    assert len(themes) == 1 and themes[0]["n_comments"] == 200
+    assert calls == [rt.MAX_TYPICALITY_SAMPLE]
+    # Deterministic: same sample and exemplars regardless of input order.
+    again = rt.build_themes(list(reversed(big + other)), now=NOW, limit=1)
+    assert again[0]["exemplars"] == themes[0]["exemplars"]

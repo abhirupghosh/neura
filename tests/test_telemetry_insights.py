@@ -313,14 +313,14 @@ def test_other_takeaways():
 
 def test_insight_derived_ratios_and_zero_denominators():
     b = {
-        "_jev_prompts": 4,
-        "_spec_sum": 2.0,
-        "_verify_prompts": 1,
-        "_rated_sessions": 2,
-        "_satisfied_sessions": 1,
+        "_jev_prompts": 8,
+        "_spec_sum": 4.0,
+        "_verify_prompts": 2,
+        "_rated_sessions": 6,
+        "_satisfied_sessions": 3,
         "_confirmed_modes": 3,
-        "_linked_comments": 4,
-        "_preventable_comments": 1,
+        "_linked_comments": 8,
+        "_preventable_comments": 2,
         "_eligible_comments_on_opened": 5,
         "_prs_opened": 2,
     }
@@ -396,3 +396,68 @@ def test_summary_headlines_reuse_the_panel_math():
     # Only four rated sessions (unclear excluded) -> satisfied rate suppressed.
     assert out == {"clarity_score": 50.0, "satisfied_rate": None,
                    "preventable_comment_share": 40.0}  # fmt: skip
+
+
+def test_insight_derived_suppresses_estimated_metrics_below_five_per_bucket():
+    from neura.telemetry.insights import insight_derived
+
+    small = {
+        "_jev_prompts": 4,
+        "_spec_sum": 2.0,
+        "_verify_prompts": 1,
+        "_rated_sessions": 4,
+        "_satisfied_sessions": 2,
+        "_linked_comments": 4,
+        "_preventable_comments": 1,
+        "_confirmed_modes": 2,
+        "_eligible_comments_on_opened": 3,
+        "_prs_opened": 1,
+    }
+    out = insight_derived(small)
+    for key in ("clarity_score", "verification_rate", "satisfied_rate",
+                "preventable_comment_share"):  # fmt: skip
+        assert out[key] is None, key
+    # Deterministic counts / ratios are not estimated and stay.
+    assert out["confirmed_failure_modes"] == 2.0 and out["review_comments_per_pr"] == 3.0
+    at_five = insight_derived({**small, "_jev_prompts": 5, "_spec_sum": 2.5})
+    assert at_five["clarity_score"] == 50.0
+
+
+def test_review_share_headline_is_suppressed_on_the_linked_denominator():
+    from neura.telemetry.insights import annotate_comment, review_core, suppress, team_median
+
+    linked = [annotate_comment({"evaluated": True, "originating_session_ids": ["s"],
+                                "preventable_p": p, "missing": "context"})
+              for p in (0.9, 0.9, 0.1, 0.1)]  # fmt: skip
+    unlinked = [annotate_comment({"evaluated": False}) for _ in range(6)]
+    for lens in ("causes", "preventable"):
+        core = review_core(linked + unlinked, lens)
+        assert core.headline == 50.0 and core.headline_n == 4
+        shown = suppress(core)
+        assert shown.headline is None, lens
+    # causes rows still show: their denominator is all 10 comments.
+    assert suppress(review_core(linked + unlinked, "causes")).rows[0].value is not None
+    # The team median only takes users whose own linked denominator is >= 5.
+    five = linked + [linked[0]]
+    head, _ = team_median({"a": review_core(linked + unlinked, "causes"),
+                           "b": review_core(five, "causes")})  # fmt: skip
+    assert head == round(100 * 3 / 5, 1)
+
+
+def test_highlight_spans_locate_snippets_and_skip_overlaps():
+    from neura.telemetry.insights import highlight_spans
+
+    text = "Edit src/a.py and src/a.py; run PYTEST to verify it."
+    spans = highlight_spans(
+        text,
+        {"path_refs": ["src/a.py"], "verification": ["pytest to verify"], "vague": ["it"],
+         "identifier_refs": ["src/a"], "constraints": ["not there"]},
+    )  # fmt: skip
+    assert spans == [
+        {"start": 5, "end": 13, "criterion": "names_components"},
+        {"start": 18, "end": 26, "criterion": "names_components"},
+        {"start": 32, "end": 48, "criterion": "says_how_to_verify"},
+    ]
+    assert text[32:48] == "PYTEST to verify"
+    assert highlight_spans(None, {"path_refs": ["x"]}) == []
+    assert highlight_spans("x", ["not", "a", "dict"]) == []

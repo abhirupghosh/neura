@@ -232,6 +232,12 @@ async def test_telemetry_insight_queries(tel):
     before = await repo.session_prompts([s1, s2], T0 - timedelta(minutes=29, seconds=30))
     assert [(r["session_id"], r["prompt_index"]) for r in before] == [(s1, 0), (s2, 0)]
     assert len(await repo.session_prompts([s1], None)) == 2  # the slash prompt is excluded
+    # Scoped to the prompt owner; owners resolve without reading any text.
+    assert await repo.session_owners([s1, s3, "bad"]) == {s1: "u1", s3: "u2"}
+    assert await repo.session_prompts([s1, s3], None, user_ids=["u2"]) == [
+        r for r in await repo.session_prompts([s3], None)
+    ]
+    assert await repo.session_prompts([s1], None, user_ids=["u2"]) == []
 
 
 @pytest.mark.skipif(_TEL is None, reason="Set TELEMETRY_TEST_DATABASE_URL to opt in.")
@@ -350,3 +356,30 @@ async def test_review_insight_queries(main_db):
     counts = {r["pr_number"]: r for r in await repo.eligible_comment_counts(["ME-GH"], START, END)}
     assert counts[1]["eligible_comments"] == 2 and counts[3]["eligible_comments"] == 0
     assert 2 not in counts
+
+
+@pytest.mark.skipif(_MAIN is None, reason="Set GITHUB_CACHE_TEST_DATABASE_URL to opt in.")
+async def test_review_comments_dedupe_project_fanout(main_db):
+    repo, pool = main_db
+    async with pool.acquire() as c:
+        await c.execute("DELETE FROM projects WHERE project_id IN ('proj-a', 'proj-b')")
+        for pid in ("proj-a", "proj-b"):
+            await c.execute(
+                "INSERT INTO projects (project_id, project_slug, linear_project_id, "
+                "notion_root_page_id) VALUES ($1, $1, '', '')",
+                pid,
+            )
+        # The same PR cached once per linked project, and the comment once per PR row.
+        rows = []
+        for pid in ("proj-a", "proj-b"):
+            rows.append(await _pr(c, 7, "me-gh", T0))
+            await c.execute(
+                "UPDATE github_prs SET project_id = $1 WHERE id = $2::uuid", pid, rows[-1]
+            )
+        await _comment(c, rows[0], 71, "defect")
+        evaluated = await _comment(c, rows[1], 71, "defect", sessions=["s-7"], p=0.9,
+                                   missing="context")  # fmt: skip
+
+    got = await repo.review_comments(["me-gh"], START, END)
+    assert len(got) == 1
+    assert got[0]["comment_id"] == evaluated and got[0]["evaluated"] is True

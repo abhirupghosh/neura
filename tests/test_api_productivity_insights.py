@@ -99,7 +99,7 @@ class FakeRepo:
                 "task_type": "bugfix",
                 "preview": f"fix the thing {i}",
                 "outcome": "satisfied",
-                "matches": {"path_ref": ["src/a.py"]},
+                "matches": {"path_refs": ["thing"], "vague": ["fix"]},
             }
             for i in range(5)
         ]
@@ -154,9 +154,18 @@ class FakeRepo:
             for sid, ts in pairs
         ]
 
-    async def session_prompts(self, session_ids, before):
+    session_prompt_scopes: list[Any] = []
+
+    async def session_owners(self, session_ids):
+        return {s: (ME if s.startswith("a") else OTHER) for s in session_ids}
+
+    async def session_prompts(self, session_ids, before, *, user_ids=None):
+        self.session_prompt_scopes = [*self.session_prompt_scopes, user_ids]
+        owners = await self.session_owners(session_ids)
         rows = []
         for sid in dict.fromkeys(session_ids):
+            if user_ids is not None and owners[sid] not in user_ids:
+                continue
             i = int(sid[1:8])
             comment_at = T0 - timedelta(days=i)
             for k, at in enumerate(
@@ -173,10 +182,10 @@ class FakeRepo:
     async def insight_hourly(self, user_ids, start, end):
         self.calls.append(("insight_hourly", user_ids))
         return [
-            {"kind": "prompts", "user_id": ME, "hour": T0, "jev_prompts": 4, "spec_sum": 2.0,
-             "verify_prompts": 1},
-            {"kind": "sessions", "user_id": ME, "hour": T0, "rated_sessions": 2,
-             "satisfied_sessions": 1, "confirmed_modes": 3},
+            {"kind": "prompts", "user_id": ME, "hour": T0, "jev_prompts": 8, "spec_sum": 4.0,
+             "verify_prompts": 2},
+            {"kind": "sessions", "user_id": ME, "hour": T0, "rated_sessions": 6,
+             "satisfied_sessions": 3, "confirmed_modes": 3},
         ]  # fmt: skip
 
 
@@ -310,6 +319,17 @@ class TestScope:
         assert res.status_code == 200
         assert ("insight_prompt_examples", [OTHER]) in repo.calls
 
+    def test_by_clarity_team_keeps_the_bottom_third_as_compare_value(self):
+        client = _client(FakeRepo(me=30, other=30))
+        plain = _get(client, "/insights", panel="sessions", lens="by_clarity").json()
+        team = _get(client, "/insights", panel="sessions", lens="by_clarity",
+                    compare="team").json()  # fmt: skip
+        assert [r["compare_value"] for r in team["rows"]] == [
+            r["compare_value"] for r in plain["rows"]
+        ]
+        assert any(r["compare_value"] is not None for r in team["rows"])
+        assert any(r["team_median"] is not None for r in team["rows"])
+
     def test_team_compare_allowed_for_non_admin_but_returns_numbers_only(self):
         repo = FakeRepo()
         res = _get(_client(repo), "/insights", panel="clarity", compare="team")
@@ -405,7 +425,9 @@ class TestExamples:
         item = first["items"][0]
         assert item["criteria"]["says_how_to_verify"] == 0.2
         assert item["criteria"]["names_components"] is None
-        assert item["matches"] == {"path_ref": ["src/a.py"]}
+        # One highlight format: offsets into `text`; features without a criterion are dropped.
+        assert item["highlights"] == [{"start": 8, "end": 13, "criterion": "names_components"}]
+        assert "matches" not in item
         second = _get(
             client,
             "/insights/examples",
@@ -470,7 +492,8 @@ class TestExamples:
         item = body["items"][0]
         assert item["text"] == "fix the thing 0 and run pytest to verify."
         assert item["text_source"] == "events" and item["text_truncated"] is False
-        assert item["matches"] == {"path_ref": ["src/a.py"]}
+        assert item["highlights"] == [{"start": 8, "end": 13, "criterion": "names_components"}]
+        assert item["text"][8:13] == "thing"
 
     def test_clarity_full_text_capped_at_20k(self):
         body = _get(_client(), "/insights/examples", panel="clarity", order="asc").json()
@@ -498,6 +521,39 @@ class TestExamples:
         assert _get(_client(repo2), "/insights/examples", panel="clarity",
                     user_ids=OTHER).status_code == 403  # fmt: skip
         assert repo2.event_pairs is None
+
+    def test_originating_prompt_of_another_person_is_withheld(self):
+        gh = FakeGh()
+        # ME's PR, but the originating session belongs to OTHER.
+        gh.comments = [
+            {**_comment(i, "me-gh", p=0.8), "originating_session_ids": [_sid(OTHER, i)]}
+            for i in range(1, 3)
+        ]
+        repo = FakeRepo()
+        body = _get(_client(repo, gh=gh), "/insights/examples", panel="review",
+                    lens="causes").json()  # fmt: skip
+        assert len(body["items"]) == 2
+        for item in body["items"]:
+            assert item["originating_prompt"] is None
+            assert item["originating_prompt_preview"] is None
+            assert (
+                item["originating_prompt_note"] == "Originating prompt belongs to another person."
+            )
+        assert repo.event_pairs is None  # nothing of OTHER's was re-extracted
+        # An admin sees it.
+        repo2 = FakeRepo()
+        body = _get(_client(repo2, user=ADMIN, gh=gh), "/insights/examples", panel="review",
+                    lens="causes", user_ids=ME).json()  # fmt: skip
+        assert all(i["originating_prompt_preview"] == "p1" for i in body["items"])
+        assert all(i["originating_prompt_note"] is None for i in body["items"])
+        assert repo2.session_prompt_scopes == [None]
+
+    def test_own_originating_prompt_is_read_with_the_caller_scope(self):
+        repo = FakeRepo()
+        body = _get(_client(repo, gh=FakeGh()), "/insights/examples", panel="review",
+                    lens="causes", key="spec_gap").json()  # fmt: skip
+        assert body["items"][0]["originating_prompt_preview"] == "p1"
+        assert repo.session_prompt_scopes == [[ME]]
 
     def test_review_examples_preventable_and_themes(self):
         client = _client(gh=FakeGh())
@@ -580,9 +636,9 @@ class TestTimeseries:
         assert by_day["confirmed_failure_modes"]["2026-09-19"] == 0.0
         assert by_day["confirmed_failure_modes"]["2026-09-20"] == 3.0
         assert by_day["review_comments_per_pr"]["2026-09-20"] == 1.5
-        # comment i=1 (p=0.8) on 09-19 is linked + preventable; i=0 (p=0.1) on 09-20 is not
-        assert by_day["preventable_comment_share"]["2026-09-19"] == 100.0
-        assert by_day["preventable_comment_share"]["2026-09-20"] == 0.0
+        # One linked comment per day: below n = 5, so the estimated share is suppressed.
+        assert by_day["preventable_comment_share"]["2026-09-19"] is None
+        assert by_day["preventable_comment_share"]["2026-09-20"] is None
 
     def test_hourly_events_use_midpoint(self):
         events = insight_hourly_events(

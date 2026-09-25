@@ -272,6 +272,13 @@ class Core:
     headline: float | None
     n: int
     rows: list[Row]
+    #: Denominator of the headline when it differs from ``n`` (review share: linked
+    #: comments, while ``n`` counts every comment). ``None`` → ``n``.
+    headline_n: int | None = None
+
+    @property
+    def headline_basis(self) -> int:
+        return self.n if self.headline_n is None else self.headline_n
 
 
 def pct(num: float, den: float) -> float | None:
@@ -413,7 +420,7 @@ def review_core(
         for cause in CAUSES:
             k = counts.get(cause, 0)
             rows.append(Row(cause, CAUSE_LABELS[cause], pct(k, den), k, den))
-        return Core(share, den, rows)
+        return Core(share, den, rows, headline_n=len(linked))
     if lens == "preventable":
         counts = Counter(
             c.get("missing") if c.get("missing") in MISSING_KEYS else "requirement"
@@ -423,7 +430,7 @@ def review_core(
         for m in MISSING_KEYS:
             k = counts.get(m, 0)
             rows.append(Row(m, MISSING_LABELS[m], pct(k, den), k, den))
-        return Core(share, den, rows)
+        return Core(share, den, rows, headline_n=len(linked))
     if lens == "themes":
         den = len(comments)
         for t in themes:
@@ -438,16 +445,20 @@ def review_core(
 
 
 def suppress(core: Core) -> Core:
-    """Null every aggregate whose n is below :data:`MIN_N`."""
+    """Null every aggregate whose n is below :data:`MIN_N`.
+
+    The headline is judged on its own denominator (:attr:`Core.headline_basis`).
+    """
+    headline = core.headline if core.headline_basis >= MIN_N else None
     if core.n < MIN_N:
         rows = [replace(r, value=None, lift=None, compare_value=None) for r in core.rows]
-        return Core(None, core.n, rows)
+        return replace(core, headline=None, rows=rows)
     rows = []
     for r in core.rows:
         if r.basis < MIN_N:
             r = replace(r, value=None, lift=None, compare_value=None)
         rows.append(r)
-    return Core(core.headline, core.n, rows)
+    return replace(core, headline=headline, rows=rows)
 
 
 def median(values: Iterable[float | None]) -> float | None:
@@ -478,7 +489,7 @@ def with_compare(core: Core, compare_core: Core | None) -> Core:
     for r in core.rows:
         o = other.get(r.key)
         rows.append(replace(r, compare_value=o.value if o else None))
-    return Core(core.headline, core.n, rows)
+    return replace(core, rows=rows)
 
 
 # ---------------------------------------------------------------------------
@@ -656,6 +667,58 @@ INSIGHT_BASES: tuple[str, ...] = (
 )
 
 
+#: Deterministic prompt feature (``PromptFeatures.matches`` key) → spec criterion it
+#: evidences. Features with no criterion (``vague``, ``asks``) are not highlighted.
+FEATURE_CRITERIA: dict[str, str] = {
+    "path_refs": "names_components",
+    "identifier_refs": "names_components",
+    "acceptance_criteria": "states_done_criteria",
+    "verification": "says_how_to_verify",
+    "constraints": "states_constraints",
+    "error_trace": "gives_context",
+    "examples": "gives_context",
+    "repro_steps": "gives_context",
+    "link_refs": "gives_context",
+}
+MAX_HIGHLIGHTS = 50
+
+
+def highlight_spans(text: str | None, matches: Any) -> list[dict[str, Any]]:
+    """``[{start, end, criterion}]`` offsets into ``text`` for the matched feature snippets.
+
+    Each snippet is located in ``text`` (exact, then case-insensitive; every occurrence).
+    Spans are sorted, non-overlapping (earlier start wins, then the longer span) and
+    capped at :data:`MAX_HIGHLIGHTS`. Snippets not found in ``text`` are dropped.
+    """
+    if not text or not isinstance(matches, Mapping):
+        return []
+    lower = text.lower()
+    found: list[tuple[int, int, str]] = []
+    for feature, snippets in matches.items():
+        criterion = FEATURE_CRITERIA.get(feature)
+        if criterion is None or not isinstance(snippets, list):
+            continue
+        for snip in snippets:
+            if not isinstance(snip, str) or not snip.strip():
+                continue
+            hay, needle = (text, snip) if snip in text else (lower, snip.lower())
+            at = hay.find(needle)
+            while at != -1:
+                found.append((at, at + len(needle), criterion))
+                at = hay.find(needle, at + len(needle))
+    found.sort(key=lambda t: (t[0], -(t[1] - t[0]), t[2]))
+    out: list[dict[str, Any]] = []
+    end = 0
+    for start, stop, criterion in found:
+        if start < end:
+            continue
+        out.append({"start": start, "end": stop, "criterion": criterion})
+        end = stop
+        if len(out) == MAX_HIGHLIGHTS:
+            break
+    return out
+
+
 def summary_headlines(
     sessions: Sequence[Session], comments: Sequence[Mapping[str, Any]]
 ) -> dict[str, float | None]:
@@ -672,11 +735,21 @@ def summary_headlines(
 
 
 def insight_derived(b: Mapping[str, float]) -> dict[str, float | None]:
-    """The six insight metrics from one bucket's base sums (``None`` on a zero denominator)."""
+    """The six insight metrics from one bucket's base sums.
+
+    ``None`` on a zero denominator; the four estimated metrics are also ``None`` when
+    their own denominator in the bucket is below :data:`MIN_N` (same rule as the panels).
+    """
     jev = b.get("_jev_prompts", 0.0)
     rated = b.get("_rated_sessions", 0.0)
     linked = b.get("_linked_comments", 0.0)
     opened = b.get("_prs_opened", 0.0)
+    if jev < MIN_N:
+        jev = 0.0
+    if rated < MIN_N:
+        rated = 0.0
+    if linked < MIN_N:
+        linked = 0.0
     return {
         "clarity_score": round(100.0 * b.get("_spec_sum", 0.0) / jev, 1) if jev else None,
         "verification_rate": pct(b.get("_verify_prompts", 0.0), jev),
