@@ -28,6 +28,7 @@ from neura.telemetry.prompt_quality_derivation import (
     run_backfill,
     run_incremental,
 )
+from neura.telemetry.session_failure_modes import RULE_VERSIONS
 
 _DSN = os.environ.get("TELEMETRY_TEST_DATABASE_URL")
 
@@ -237,7 +238,7 @@ async def test_backfill_writes_features_modes_and_stamps(conn):
     assert [f["prompt_index"] for f in by_sid[claude]] == [1, 2]
     first = by_sid[claude][0]
     assert first["path_refs"] == 2 and first["verification"] >= 1
-    assert first["specificity_score"] >= 40 and first["rule_version"] == "prompt_features.v1"
+    assert first["specificity_score"] >= 40 and first["rule_version"] == "prompt_features.v2"
     assert "src/neura/queue/worker.py" in json.loads(first["matches"])["path_refs"]
     assert by_sid[codex][0]["specificity_score"] == 0
     assert headless not in by_sid
@@ -258,7 +259,7 @@ async def test_backfill_writes_features_modes_and_stamps(conn):
         "frontend/app/page.tsx",
     ]
     assert got[(codex, "search_loop")]["count"] == 1
-    assert all(r["rule_version"].endswith(".v1") for r in modes)
+    assert all(r["rule_version"] == RULE_VERSIONS[r["mode"]] for r in modes)
     assert not any(r["sid"] == headless for r in modes)
 
     stamps = {
