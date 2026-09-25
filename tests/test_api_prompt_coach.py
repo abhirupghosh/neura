@@ -18,7 +18,11 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from neura.config import get_settings
 from neura.server.api_auth import api_auth_dependency
-from neura.server.api_prompt_coach import coach_rate_limit_dependency, prompt_coach_router
+from neura.server.api_prompt_coach import (
+    coach_auth_dependency,
+    coach_rate_limit_dependency,
+    prompt_coach_router,
+)
 from neura.telemetry.jev import EVALUATE_URL, JevClient
 from neura.telemetry.prompt_coach import (
     COACH_QUESTIONS,
@@ -291,7 +295,7 @@ def test_rate_limit_applies(settings, monkeypatch):
     monkeypatch.setattr("neura.server.api_prompt_coach.get_rate_limiter", lambda: _Deny())
     app = FastAPI()
     app.include_router(prompt_coach_router)
-    app.dependency_overrides[api_auth_dependency] = lambda: "test"
+    app.dependency_overrides[coach_auth_dependency] = lambda: "test"
     app.state.ctx = SimpleNamespace(telemetry_prompt_coach_repo=_Repo())
     assert TestClient(app).post(URL, json=BODY).status_code == 429
 
@@ -307,7 +311,7 @@ def test_coach_uses_its_own_rate_limit_bucket(settings, monkeypatch):
     monkeypatch.setattr("neura.server.api_prompt_coach.get_rate_limiter", lambda: _Record())
     app = FastAPI()
     app.include_router(prompt_coach_router)
-    app.dependency_overrides[api_auth_dependency] = lambda: "test"
+    app.dependency_overrides[coach_auth_dependency] = lambda: "test"
     app.state.ctx = SimpleNamespace(telemetry_prompt_coach_repo=_Repo())
     TestClient(app).post(URL, json=BODY)
     assert seen and all(k.startswith("coach:") for k in seen)
@@ -331,3 +335,52 @@ def test_jev_error_log_never_contains_prompt_text(settings):
     failed = [e for e in logs if e["event"] == "prompt_coach.jev_failed"]
     assert failed and "flaky retry test" not in str(logs)
     assert "status=400" in failed[0]["error"]
+
+
+# --- budget starts at request start ------------------------------------------------------------
+
+
+def _slow_auth_client(monkeypatch, repo: _Repo, *, auth_s: float, jev: Any) -> TestClient:
+    """Real dependency chain with an auth step that takes ``auth_s`` seconds."""
+
+    async def slow_auth(request, credentials):
+        await asyncio.sleep(auth_s)
+        request.state.user = _U()
+        return "user-1"
+
+    monkeypatch.setattr("neura.server.api_prompt_coach.api_auth_dependency", slow_auth)
+    app = FastAPI()
+    app.include_router(prompt_coach_router)
+    app.state.ctx = SimpleNamespace(telemetry_prompt_coach_repo=repo, coach_jev_client=jev)
+    return TestClient(app, headers={"Authorization": "Bearer t"})
+
+
+@respx.mock
+def test_budget_includes_auth_time(settings, monkeypatch):
+    """Slow auth leaves less for jev: the whole request stays inside COACH_BUDGET_MS."""
+
+    async def slow_jev(request):
+        await asyncio.sleep(0.5)
+        return httpx.Response(200, json=_jev_ok())
+
+    respx.post(EVALUATE_URL).mock(side_effect=slow_jev)
+    repo = _Repo()
+    client = _slow_auth_client(monkeypatch, repo, auth_s=0.4, jev=_jev())
+    t0 = time.perf_counter()
+    r = client.post(URL, json=BODY)
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    assert r.status_code == 200 and r.json()["evaluated"] is False
+    assert repo.rows[0].status == "timeout"
+    assert repo.rows[0].latency_ms >= 400  # measured from request start, auth included
+    assert elapsed_ms < 800 + 150
+
+
+def test_auth_over_budget_answers_fast_without_evaluating(settings, monkeypatch):
+    repo = _Repo()
+    client = _slow_auth_client(monkeypatch, repo, auth_s=5.0, jev=_jev())
+    t0 = time.perf_counter()
+    r = client.post(URL, json=BODY)
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    assert r.status_code == 200
+    assert r.json() == {"logged": False, "mode": "log_only", "evaluated": False}
+    assert elapsed_ms < 800 + 150 and repo.rows == []

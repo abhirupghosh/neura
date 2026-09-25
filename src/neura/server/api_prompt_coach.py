@@ -13,21 +13,36 @@ Response contract:
 
 Trivial prompts (slash commands, <= 3 words) are logged as ``skipped`` without calling jev. A jev
 timeout or failure is logged as ``timeout`` / ``error`` and answered ``evaluated: false``.
+
+**Budget.** The ``COACH_BUDGET_MS`` deadline starts when the route begins handling the request
+(:class:`_CoachRoute`, before body parsing and dependencies), and the remaining time is carried
+through authentication, the jev call and the log write; ``latency_ms`` is measured from that
+start. Authentication is itself bounded: if it cannot finish inside the budget (e.g. a slow
+per-user token lookup) the hook still gets an immediate ``{"logged": false, "evaluated": false}``
+— nothing is evaluated or logged for an unauthenticated caller, and the hook is never blocked.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable, Coroutine
 from time import perf_counter
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.routing import APIRoute
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
 from neura.config import get_settings
 from neura.db.repositories.telemetry_prompt_coach_repo import CoachEventInput
-from neura.server.api_auth import _rate_limit_key, api_auth_dependency, get_rate_limiter
+from neura.server.api_auth import (
+    _bearer_scheme,
+    _rate_limit_key,
+    api_auth_dependency,
+    get_rate_limiter,
+)
 from neura.server.api_telemetry import _ctx, _user_id
 from neura.telemetry.jev import JevClient, JevResult, safe_error
 from neura.telemetry.jev_questions import spec_score
@@ -45,14 +60,59 @@ _LOG_RESERVE_S = 0.15
 _MIN_LOG_S = 0.05
 
 
+class _CoachRoute(APIRoute):
+    """Stamps the request start before FastAPI parses the body or resolves dependencies."""
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def timed(request: Request) -> Response:
+            request.state.coach_started = perf_counter()
+            return await handler(request)
+
+        return timed
+
+
+def _started(request: Request) -> float:
+    started = getattr(request.state, "coach_started", None)
+    if started is None:
+        started = request.state.coach_started = perf_counter()
+    return started
+
+
+def _remaining_s(request: Request) -> float:
+    """Seconds left in the ``COACH_BUDGET_MS`` budget for this request."""
+    return get_settings().COACH_BUDGET_MS / 1000 - (perf_counter() - _started(request))
+
+
+async def coach_auth_dependency(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),  # noqa: B008
+) -> str | None:
+    """The normal bearer auth, bounded by what is left of the budget.
+
+    Returns ``None`` (and marks the request) when auth could not finish in time; the handler then
+    answers ``evaluated: false`` without touching jev or the log. Auth *failures* still raise 401.
+    """
+    budget = max(_remaining_s(request) - _LOG_RESERVE_S, 0.01)
+    try:
+        return await asyncio.wait_for(api_auth_dependency(request, credentials), timeout=budget)
+    except TimeoutError:
+        request.state.coach_auth_timed_out = True
+        log.warning("prompt_coach.auth_timeout", budget_ms=int(budget * 1000))
+        return None
+
+
 async def coach_rate_limit_dependency(
-    request: Request, token: str = Depends(api_auth_dependency)
-) -> str:
+    request: Request, token: str | None = Depends(coach_auth_dependency)
+) -> str | None:
     """Same per-user window as the strict limiter, but its own bucket.
 
     The coach hook fires on every prompt; sharing the bucket with daemon event uploads would let a
     catch-up upload starve coach calls (and vice versa).
     """
+    if token is None:  # auth timed out: nothing will be evaluated or logged
+        return None
     key = f"coach:{_rate_limit_key(request, token)}"
     if not get_rate_limiter().is_allowed(key):
         raise HTTPException(status_code=429, detail="Rate limit exceeded")
@@ -62,7 +122,8 @@ async def coach_rate_limit_dependency(
 prompt_coach_router = APIRouter(
     prefix="/api/telemetry/coach",
     tags=["telemetry"],
-    dependencies=[Depends(coach_rate_limit_dependency), Depends(api_auth_dependency)],
+    dependencies=[Depends(coach_rate_limit_dependency)],
+    route_class=_CoachRoute,
 )
 
 
@@ -115,11 +176,19 @@ def _num(value: Any) -> float | None:
     summary="Score one human prompt with jev and log it (log-only by default).",
 )
 async def coach_prompt(body: CoachPromptRequest, request: Request) -> CoachPromptResponse:
-    started = perf_counter()
-    user_id = _user_id(request)
+    started = _started(request)
     settings = get_settings()
     mode = settings.COACH_MODE
-    budget_s = settings.COACH_BUDGET_MS / 1000
+    if getattr(request.state, "coach_auth_timed_out", False):
+        log.info(
+            "prompt_coach.prompt",
+            status="auth_timeout",
+            mode=mode,
+            latency_ms=int((perf_counter() - started) * 1000),
+            logged=False,
+        )
+        return CoachPromptResponse(logged=False, mode=mode, evaluated=False)
+    user_id = _user_id(request)
 
     ev = CoachEventInput(
         user_id=user_id,
@@ -143,10 +212,14 @@ async def coach_prompt(body: CoachPromptRequest, request: Request) -> CoachPromp
         ev.status = "disabled"
     else:
         ev.question_set = COACH_QUESTIONS.key
-        jev_timeout = min(settings.COACH_JEV_TIMEOUT_MS / 1000, budget_s - _LOG_RESERVE_S)
+        jev_timeout = min(
+            settings.COACH_JEV_TIMEOUT_MS / 1000, _remaining_s(request) - _LOG_RESERVE_S
+        )
         try:
+            if jev_timeout <= 0:  # auth / parsing already spent the budget
+                raise TimeoutError
             result: JevResult = await asyncio.wait_for(
-                jev.evaluate(body.prompt_text, COACH_QUESTIONS), timeout=max(jev_timeout, 0.01)
+                jev.evaluate(body.prompt_text, COACH_QUESTIONS), timeout=jev_timeout
             )
         except TimeoutError:
             ev.status = "timeout"
@@ -168,7 +241,7 @@ async def coach_prompt(body: CoachPromptRequest, request: Request) -> CoachPromp
     logged = False
     repo = getattr(_ctx(request), "telemetry_prompt_coach_repo", None)
     if repo is not None:
-        remaining = max(budget_s - (perf_counter() - started), _MIN_LOG_S)
+        remaining = max(_remaining_s(request), _MIN_LOG_S)
         try:
             await asyncio.wait_for(repo.record(ev), timeout=remaining)
             logged = True
@@ -178,7 +251,7 @@ async def coach_prompt(body: CoachPromptRequest, request: Request) -> CoachPromp
         "prompt_coach.prompt",
         status=ev.status,
         mode=mode,
-        latency_ms=ev.latency_ms,
+        latency_ms=int((perf_counter() - started) * 1000),
         spec_score=ev.spec_score,
         logged=logged,
     )
