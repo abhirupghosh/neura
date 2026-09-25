@@ -283,7 +283,8 @@ async def test_score_session_parses_all_three_shapes_and_counts_tokens():
     assert (stats.prompts, stats.modes, stats.outcomes, stats.errors) == (2, 1, 1, 0)
     assert stats.succeeded == {"s1"} and not stats.failed
 
-    prompt = conn.writes("INSERT INTO telemetry_fact_prompt_jev")[0]
+    # Written in completion order: find prompt 1 rather than assume it came back first.
+    prompt = next(w for w in conn.writes("INSERT INTO telemetry_fact_prompt_jev") if w[1] == 1)
     assert prompt[0:3] == ("s1", 1, "prompt_semantic.v2")
     assert prompt[3] == input_hash(PROMPT_SEMANTIC.key, prompt_state("Fix src/a.py"))
     answers = json.loads(prompt[4])
@@ -436,3 +437,78 @@ def test_spec_score_is_the_mean_of_criterion_probabilities():
     assert spec_probabilities(answers) == probs
     del answers["gives_context"]
     assert spec_score(answers) is None  # partial answers never produce a misleading mean
+
+
+# ---------------------------------------------------------------- durability + run budget
+
+
+async def test_answers_are_written_as_they_arrive_so_cancellation_keeps_them():
+    """A cron timeout mid-session must not discard answers that already came back."""
+    import asyncio
+
+    class SlowOutcomeJev:
+        tokens_used = 0
+
+        async def evaluate(self, state, qs):
+            if qs.name == SESSION_OUTCOME.name:
+                await asyncio.sleep(3600)  # never returns before the "timeout"
+            answers = {name: jev_answer(q, name) for name, q in qs.questions.items()}
+            return jev_scoring.JevResult(answers, 10, "typesafe-ai")
+
+    conn = FakeConn()
+    task = asyncio.ensure_future(score_session(conn, SlowOutcomeJev(), _input()))
+    for _ in range(50):
+        await asyncio.sleep(0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert len(conn.writes("INSERT INTO telemetry_fact_prompt_jev")) == 2
+    assert len(conn.writes("UPDATE telemetry_fact_session_failure_modes")) == 1
+    assert not conn.writes("UPDATE telemetry_prompt_quality_sessions")
+
+
+@respx.mock
+async def test_run_budget_caps_calls_and_defers_the_rest():
+    route = respx.post(EVALUATE_URL).mock(side_effect=jev_handler())
+    budget = jev_scoring.JevBudget(max_calls=3)
+    conn = FakeConn()
+    first = await score_session(conn, JevClient("k"), _input(), budget)
+    assert route.call_count == 3 and budget.calls == 3 and budget.exhausted()
+    assert first.deferred == {"s1"} and first.deferred_calls == 1 and not first.failed
+    assert not first.succeeded and not conn.writes("UPDATE telemetry_prompt_quality_sessions")
+
+    second = await score_session(FakeConn(), JevClient("k"), _input(session_id="s2"), budget)
+    assert route.call_count == 3 and second.deferred == {"s2"} and second.deferred_calls == 4
+
+
+def test_budget_wall_time(monkeypatch):
+    b = jev_scoring.JevBudget(max_seconds=10, started=100.0)
+    monkeypatch.setattr(jev_scoring.time, "monotonic", lambda: 105.0)
+    assert b.take() and b.calls == 1
+    monkeypatch.setattr(jev_scoring.time, "monotonic", lambda: 111.0)
+    assert not b.take() and b.as_dict() == {"jev_budget_calls": 1, "jev_budget_exhausted": True}
+    s = SimpleNamespace(JEV_RUN_MAX_CALLS=7, JEV_RUN_MAX_SECONDS=9)
+    b = jev_scoring.JevBudget.from_settings(s)
+    assert (b.max_calls, b.max_seconds) == (7, 9)
+    fields = Settings.model_fields
+    assert fields["JEV_RUN_MAX_CALLS"].default > 0
+    assert fields["JEV_RUN_MAX_SECONDS"].default < 1800  # inside the job's arq timeout
+
+
+class _TxConn(FakeConn):
+    def transaction(self):
+        @asynccontextmanager
+        async def tx():
+            yield
+
+        return tx()
+
+
+async def test_deferred_sessions_are_queued_without_spending_an_attempt():
+    conn = _TxConn()
+    await jev_scoring.settle_jev_retries(conn, {"a", "b"}, {"c": "boom"}, deferred={"b"})
+    deletes = [a for s, a in conn.executed if s.startswith("DELETE")]
+    assert deletes == [(["a"],)]
+    deferred = [(s, a) for s, a in conn.executed if "attempts, last_error" in s]
+    assert [a for _, a in deferred] == [("b", jev_scoring.DEFERRED_ERROR)]
+    assert "attempts + 1" not in deferred[0][0] and "SELECT s.id, 0" in deferred[0][0]

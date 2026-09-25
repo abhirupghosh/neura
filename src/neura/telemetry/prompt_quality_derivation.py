@@ -54,9 +54,11 @@ from typing import Any
 
 import structlog
 
+from neura.config import get_settings
 from neura.telemetry.jev import JevClient, safe_error
 from neura.telemetry.jev_questions import CONFIRMABLE_MODES, FAILURE_MODE_CONFIRM
 from neura.telemetry.jev_scoring import (
+    JevBudget,
     JevStats,
     ModeCandidate,
     SessionJevInput,
@@ -503,6 +505,7 @@ class BatchResult:
     jev_prompts: int = 0
     jev_modes: int = 0
     jev_outcomes: int = 0
+    jev_deferred_calls: int = 0
     failed: set[str] = field(default_factory=set)
     attempted: set[str] = field(default_factory=set)
     by_mode: dict[str, int] = field(default_factory=dict)
@@ -520,6 +523,7 @@ class BatchResult:
         "jev_prompts",
         "jev_modes",
         "jev_outcomes",
+        "jev_deferred_calls",
     )
 
     def add_jev(self, j: JevStats) -> None:
@@ -544,7 +548,11 @@ def _features_for(facts: SessionFacts) -> list[tuple[int, float, str, PromptFeat
 
 
 async def derive_session_batch(
-    conn: Any, session_ids: Sequence[str], jev: JevClient | None = None
+    conn: Any,
+    session_ids: Sequence[str],
+    jev: JevClient | None = None,
+    *,
+    budget: JevBudget | None = None,
 ) -> BatchResult:
     """Derive and write prompt features + failure modes for a batch of sessions.
 
@@ -635,7 +643,7 @@ async def derive_session_batch(
         for d in q.detections:
             result.by_mode[d.mode] = result.by_mode.get(d.mode, 0) + 1
     if jev is not None:
-        await _score_batch(conn, jev, derived, carried, result)
+        await _score_batch(conn, jev, derived, carried, result, budget)
     return result
 
 
@@ -645,6 +653,7 @@ async def _score_batch(
     derived: dict[str, SessionQuality],
     carried: dict[str, dict[str, float]],
     result: BatchResult,
+    budget: JevBudget | None = None,
 ) -> None:
     """jev pass over the batch's committed interactive sessions (one at a time: one conn)."""
     steered = sorted(
@@ -673,21 +682,25 @@ async def _score_batch(
             idle=is_idle,
         )
         try:
-            total.merge(await score_session(conn, jev, inp))
+            total.merge(await score_session(conn, jev, inp, budget))
         except Exception as exc:  # DB error mid-pass: retry the whole jev pass later
             total.attempted.add(sid)
             total.errors += 1
             total.failed[sid] = safe_error(exc)
             logger.warning("prompt_quality.jev_session_failed", session_id=sid, exc_info=True)
-    await settle_jev_retries(conn, total.succeeded, total.failed)
+    await settle_jev_retries(conn, total.succeeded, total.failed, total.deferred)
     result.add_jev(total)
 
 
 async def _derive_and_settle(
-    conn: Any, session_ids: Sequence[str], jev: JevClient | None = None
+    conn: Any,
+    session_ids: Sequence[str],
+    jev: JevClient | None = None,
+    *,
+    budget: JevBudget | None = None,
 ) -> BatchResult:
     try:
-        result = await derive_session_batch(conn, session_ids, jev)
+        result = await derive_session_batch(conn, session_ids, jev, budget=budget)
     except Exception:
         await settle_retries(conn, (), session_ids)
         raise
@@ -708,8 +721,13 @@ async def run_incremental(
     lookback_hours: int = DEFAULT_LOOKBACK_HOURS,
     batch_size: int = DEFAULT_BATCH_SIZE,
     jev: JevClient | None = None,
+    jev_budget: JevBudget | None = None,
 ) -> dict[str, Any]:
     """Pending retries + sessions ingested since the watermark (see module doc).
+
+    jev work is bounded by ``jev_budget`` (default: ``JEV_RUN_MAX_CALLS`` /
+    ``JEV_RUN_MAX_SECONDS`` from settings); sessions over budget are deferred to the jev retry
+    queue and continue on the next tick.
 
     With ``jev``, also re-derives the pending jev retries and the sessions whose outcome is due
     (idle >= 2 h, no current outcome row), and records the run's jev token use in the state row.
@@ -738,9 +756,11 @@ async def run_incremental(
             | set(jev_retries)
             | set(outcome_due)
         )
+        if jev is not None and jev_budget is None:
+            jev_budget = JevBudget.from_settings(get_settings())
         total = BatchResult()
         for chunk in _chunks(changed, batch_size):
-            total.merge(await _derive_and_settle(conn, chunk, jev))
+            total.merge(await _derive_and_settle(conn, chunk, jev, budget=jev_budget))
         stats = {
             "status": "completed",
             **total.as_dict(),
@@ -755,6 +775,7 @@ async def run_incremental(
                 "jev_retried_sessions": len(jev_retries),
                 "jev_outcome_due": len(outcome_due),
                 "jev_pending_retry": await count_jev_retries(conn),
+                **(jev_budget.as_dict() if jev_budget is not None else {}),
             }
         await put_state(conn, STATE_COMPUTED_THROUGH, until, stats)
         logger.info("prompt_quality.incremental.done", **stats)
@@ -772,6 +793,7 @@ async def run_backfill(
     restart: bool = False,
     jev: JevClient | None = None,
     jev_only: bool = False,
+    jev_budget: JevBudget | None = None,
 ) -> dict[str, Any]:
     """Walk every session (optionally ``last_event_at >= since``) by keyset.
 
@@ -815,7 +837,7 @@ async def run_backfill(
                 page = await list_session_page(conn, after_id=after, limit=batch_size, since=since)
             if not page:
                 break
-            total.merge(await _derive_and_settle(conn, page, jev))
+            total.merge(await _derive_and_settle(conn, page, jev, budget=jev_budget))
             after = page[-1]
             if resumable:
                 await put_state(conn, cursor_key, snapshot, {"after": after, **total.as_dict()})

@@ -16,12 +16,18 @@ Every answer is keyed by :func:`~neura.telemetry.jev_windows.input_hash`; an unc
 never re-asked, so the hourly re-derivation of a live session costs tokens only for what changed.
 Any failed request queues the session in ``telemetry_prompt_quality_jev_retry`` (answers that did
 succeed are kept); the next incremental run retries it.
+
+**Durability and budget.** Each answer is written as soon as its request completes, so a run that
+is cancelled (arq timeout) keeps every answer it paid for. A :class:`JevBudget` caps the calls and
+wall time of one run; a session whose questions did not all fit is *deferred*: queued in the retry
+table without spending one of its :data:`MAX_JEV_ATTEMPTS`, and picked up by the next run.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -53,6 +59,39 @@ OUTCOME_SWEEP_LIMIT = 200
 #: A session whose jev pass failed this often is left for a manual ``--jev-only`` run.
 MAX_JEV_ATTEMPTS = 5
 MAX_ERROR_CHARS = 500
+DEFERRED_ERROR = "deferred: run budget exhausted"
+
+
+@dataclass
+class JevBudget:
+    """Calls and wall time one run may spend on jev (``None`` = unbounded)."""
+
+    max_calls: int | None = None
+    max_seconds: float | None = None
+    started: float = field(default_factory=time.monotonic)
+    calls: int = 0
+
+    @classmethod
+    def from_settings(cls, settings: Any) -> JevBudget:
+        return cls(
+            max_calls=getattr(settings, "JEV_RUN_MAX_CALLS", None),
+            max_seconds=getattr(settings, "JEV_RUN_MAX_SECONDS", None),
+        )
+
+    def exhausted(self) -> bool:
+        if self.max_calls is not None and self.calls >= self.max_calls:
+            return True
+        return self.max_seconds is not None and time.monotonic() - self.started >= self.max_seconds
+
+    def take(self) -> bool:
+        """Reserve one call; ``False`` once the budget is spent."""
+        if self.exhausted():
+            return False
+        self.calls += 1
+        return True
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"jev_budget_calls": self.calls, "jev_budget_exhausted": self.exhausted()}
 
 
 @dataclass
@@ -86,11 +125,13 @@ class JevStats:
     prompts: int = 0
     modes: int = 0
     outcomes: int = 0
+    deferred_calls: int = 0
     failed: dict[str, str] = field(default_factory=dict)  # session_id -> error
     succeeded: set[str] = field(default_factory=set)
     attempted: set[str] = field(default_factory=set)
+    deferred: set[str] = field(default_factory=set)
 
-    COUNTERS = ("calls", "tokens", "errors", "prompts", "modes", "outcomes")
+    COUNTERS = ("calls", "tokens", "errors", "prompts", "modes", "outcomes", "deferred_calls")
 
     def merge(self, other: JevStats) -> None:
         for k in self.COUNTERS:
@@ -98,6 +139,7 @@ class JevStats:
         self.failed.update(other.failed)
         self.succeeded |= other.succeeded
         self.attempted |= other.attempted
+        self.deferred |= other.deferred
 
     def as_dict(self) -> dict[str, int]:
         return {f"jev_{k}": getattr(self, k) for k in self.COUNTERS}
@@ -272,9 +314,14 @@ def outcome_row(sid: str, digest: str, last_event_at: datetime | None, r: JevRes
 
 
 async def settle_jev_retries(
-    conn: Any, succeeded: Iterable[str], failed: Mapping[str, str]
+    conn: Any,
+    succeeded: Iterable[str],
+    failed: Mapping[str, str],
+    deferred: Iterable[str] = (),
 ) -> None:
-    ok = sorted(set(succeeded) - set(failed))
+    """Clear completed sessions; queue failed ones (one attempt) and deferred ones (no attempt)."""
+    later = set(deferred) - set(failed)
+    ok = sorted(set(succeeded) - set(failed) - later)
     async with conn.transaction():
         if ok:
             await conn.execute(
@@ -291,16 +338,29 @@ async def settle_jev_retries(
                 sid,
                 err[:MAX_ERROR_CHARS],
             )
+        for sid in sorted(later):
+            await conn.execute(
+                "INSERT INTO telemetry_prompt_quality_jev_retry (session_id, attempts, last_error) "
+                "SELECT s.id, 0, $2 FROM telemetry_sessions s WHERE s.id = $1::uuid "
+                "ON CONFLICT (session_id) DO UPDATE SET "
+                "last_error = EXCLUDED.last_error, last_failed_at = now()",
+                sid,
+                DEFERRED_ERROR,
+            )
 
 
 # ---------------------------------------------------------------- scoring
 
 
-async def score_session(conn: Any, jev: JevClient, s: SessionJevInput) -> JevStats:
+async def score_session(
+    conn: Any, jev: JevClient, s: SessionJevInput, budget: JevBudget | None = None
+) -> JevStats:
     """Ask every missing / stale question for one session and write the answers.
 
-    Requests run concurrently (the client bounds concurrency). Answers are written as they are
-    collected; one failed request marks the session failed without discarding the others.
+    Requests run concurrently (the client bounds concurrency) and each answer is written the
+    moment its request completes, so cancellation keeps what was already paid for. One failed
+    request marks the session failed without discarding the others. Questions beyond ``budget``
+    are not asked; the session is then *deferred* (not stamped complete) for the next run.
     """
     stats = JevStats(attempted={s.session_id})
     sid = s.session_id
@@ -323,14 +383,24 @@ async def score_session(conn: Any, jev: JevClient, s: SessionJevInput) -> JevSta
         if await load_existing_outcome(conn, sid) != (SESSION_OUTCOME.key, digest):
             jobs.append(("outcome", None, digest, SESSION_OUTCOME, s.outcome_state))
 
-    results = await asyncio.gather(
-        *(jev.evaluate(state, qs) for _, _, _, qs, state in jobs), return_exceptions=True
-    )
+    launched = jobs
+    if budget is not None:
+        launched = []
+        for job in jobs:
+            if not budget.take():
+                break
+            launched.append(job)
+    stats.deferred_calls = len(jobs) - len(launched)
+
     errors: list[str] = []
-    for (kind, key, digest, _qs, _state), res in zip(jobs, results, strict=True):
-        if isinstance(res, BaseException):
-            errors.append(f"{kind}:{key}: {safe_error(res)}")
-            continue
+
+    async def write(job: tuple[str, Any, str, QuestionSet, str], task: asyncio.Task) -> None:
+        kind, key, digest, _qs, _state = job
+        exc = task.exception()
+        if exc is not None:
+            errors.append(f"{kind}:{key}: {safe_error(exc)}")
+            return
+        res: JevResult = task.result()
         stats.calls += 1
         stats.tokens += res.input_tokens
         try:
@@ -359,10 +429,25 @@ async def score_session(conn: Any, jev: JevClient, s: SessionJevInput) -> JevSta
         except Exception as exc:  # malformed answer: keep the rest, retry the session
             errors.append(f"{kind}:{key}: {safe_error(exc)}")
 
+    tasks = {asyncio.ensure_future(jev.evaluate(job[4], job[3])): job for job in launched}
+    pending = set(tasks)
+    try:
+        while pending:
+            finished, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in finished:
+                await write(tasks[task], task)
+    finally:
+        for task in pending:
+            task.cancel()
+
     if errors:
         stats.errors += len(errors)
         stats.failed[sid] = "; ".join(errors)
         logger.warning("prompt_quality.jev_failed", session_id=sid, errors=errors[:5])
+        return stats
+    if stats.deferred_calls:
+        stats.deferred.add(sid)
+        logger.info("prompt_quality.jev_deferred", session_id=sid, calls=stats.deferred_calls)
         return stats
 
     done = {
