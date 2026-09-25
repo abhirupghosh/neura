@@ -98,6 +98,10 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         # from in its docstring only.
         "src/neura/telemetry/prompt_quality_derivation.py",
         "src/neura/telemetry/session_failure_modes.py",
+        # originating_sessions' AsyncpgTelemetryReader is built on a
+        # telemetry-pool connection (queue/jobs/comment_objective.py, backfill
+        # script); main-DB comments are read through a separate MainStore.
+        "src/neura/telemetry/originating_sessions.py",
         "src/neura/telemetry/transitions.py",
         "src/neura/telemetry/derivation/__init__.py",
         "src/neura/telemetry/derivation/event.py",

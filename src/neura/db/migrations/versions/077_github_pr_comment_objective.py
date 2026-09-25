@@ -111,7 +111,7 @@ def upgrade() -> None:
             postgresql.ARRAY(sa.Text()),
             nullable=False,
             server_default=sa.text("'{}'::text[]"),
-            comment="Telemetry-DB telemetry_sessions.id values (no FK, ADR-0023).",
+            comment="Session ids in the telemetry DB (no FK, ADR-0023).",
         ),
         sa.Column("link_confidence", sa.Text(), nullable=False),
         sa.Column("link_rule", sa.Text(), nullable=False, server_default=""),
