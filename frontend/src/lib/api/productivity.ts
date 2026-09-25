@@ -671,6 +671,8 @@ export interface ReviewExampleItem {
   class: string | null;
   cause: string | null;
   preventable_p: number | null;
+  /** Deterministic: resolved, commented lines changed, or an affirming reply; null = unknown. */
+  comment_addressed?: boolean | null;
   missing: string | null;
   /** Why no session was linked (`UNATTRIBUTED_LABELS` keys); null when linked. */
   unattributed?: string | null;

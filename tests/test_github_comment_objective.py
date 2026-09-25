@@ -22,7 +22,7 @@ import respx
 from neura.github import comment_objective_derivation as cod
 from neura.github.comment_objective import (
     ELIGIBLE_CLASSES,
-    QUESTION_SET,
+    QUESTION_SET_V1,
     CommentInput,
     PrInput,
     Prompt,
@@ -161,9 +161,9 @@ def test_eligibility_skips_nits_acks_questions_and_ci_bots() -> None:
     assert not is_eligible("defect", "ci_bot")
 
 
-def test_question_set_shape() -> None:
-    q = QUESTION_SET.questions
-    assert QUESTION_SET.key == "comment_objective.v1"
+def test_question_set_v1_shape() -> None:
+    q = QUESTION_SET_V1.questions
+    assert QUESTION_SET_V1.key == "comment_objective.v1"
     assert {k: v["type"] for k, v in q.items()} == {
         "issue_unspecified": "boolean",
         "preventable_by_prompt": "boolean",
@@ -225,7 +225,13 @@ def test_to_row_maps_answers() -> None:
         },
         input_tokens=321,
     )
-    row = to_row(CommentInput("c", "p", "b", None, "design", "human"), ["s1"], "high", result)
+    row = to_row(
+        CommentInput("c", "p", "b", None, "design", "human"),
+        ["s1"],
+        "high",
+        result,
+        QUESTION_SET_V1,
+    )
     assert (row.issue_unspecified_p, row.preventable_p, row.agent_error_p) == (0.8, 0.7, 0.1)
     assert row.missing == "constraint" and row.missing_probs["requirement"] == 0.3
     assert row.question_set == "comment_objective.v1" and row.input_tokens == 321
@@ -233,7 +239,9 @@ def test_to_row_maps_answers() -> None:
 
 def test_to_row_drops_unknown_choice() -> None:
     result = JevResult(answers={"missing": {"choice": "vibes", "probabilities": {}}})
-    row = to_row(CommentInput("c", "p", "b", None, "design", "human"), [], "low", result)
+    row = to_row(
+        CommentInput("c", "p", "b", None, "design", "human"), [], "low", result, QUESTION_SET_V1
+    )
     assert row.missing is None and row.preventable_p is None
 
 
@@ -477,7 +485,9 @@ class FakeStore:
             if r["comment_id"] == row.comment_id:
                 r.pop("changed", None)
 
-    async def touch(self, comment_id, session_ids=None, confidence=None, rule=None):  # type: ignore[no-untyped-def]
+    async def touch(  # type: ignore[no-untyped-def]
+        self, comment_id, session_ids=None, confidence=None, rule=None, question_set=None
+    ):
         self.touched.append(comment_id)
         if session_ids is not None and comment_id in self.saved:
             self.saved[comment_id].originating_session_ids = list(session_ids)
@@ -534,6 +544,11 @@ def jev_ok(p: float = 0.75) -> dict:
                 "confidence": 0.7,
             },
             "agent_error_despite_spec": {"type": "boolean", "probability": 0.2},
+            # v2 booleans: requirement + constraint stated, verification would catch it.
+            "requirement_stated_in_prompt": {"type": "boolean", "probability": 0.8},
+            "constraint_stated_in_prompt": {"type": "boolean", "probability": 0.9},
+            "verification_would_catch": {"type": "boolean", "probability": 0.7},
+            "comment_valid": {"type": "boolean", "probability": 0.9},
         },
         "usage": {"inputTokens": 100},
         "providerMetadata": {"gateway": {"routing": {"finalProvider": "typesafe-ai"}}},
@@ -691,7 +706,8 @@ async def test_main_store_candidate_query_filters_eligible_classes() -> None:
     sql, args = conn.calls[0]
     assert args[0] == ["defect", "design", "missing_tests", "spec_mismatch"]
     assert args[1] == ["ci_bot"] and args[2] == "comment_objective.v1"
-    assert "o.question_set <> $3" in sql and "next_attempt_at <= now()" in sql
+    # Only the current version's row counts as evaluated (v1 rows stay, keyed per version).
+    assert "o.question_set = $3" in sql and "next_attempt_at <= now()" in sql
     assert "o.input_hash AS prev_input_hash" in sql
 
 

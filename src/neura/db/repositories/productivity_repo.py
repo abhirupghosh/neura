@@ -37,7 +37,11 @@ from typing import Any
 
 from neura.db.connection import looks_like_select, translate_placeholders
 from neura.db.repositories.base import BaseRepository
-from neura.github.comment_objective import ELIGIBLE_CLASSES, INELIGIBLE_REVIEWER_KINDS
+from neura.github.comment_objective import (
+    ELIGIBLE_CLASSES,
+    INELIGIBLE_REVIEWER_KINDS,
+    LATEST_OBJECTIVE_SQL,
+)
 from neura.telemetry.insights import (
     APPROVAL_PATTERN,
     CRITERIA,
@@ -820,6 +824,11 @@ class ProductivityGithubRepository(_TimeoutMixin, BaseRepository):
     ) -> list[dict[str, Any]]:
         """Eligible review comments on PRs authored by ``logins``, made in the window.
 
+        The objective columns come from the latest question-set version evaluated for the
+        comment (v1 rows stay readable; :data:`LATEST_OBJECTIVE_SQL`). ``comment_valid_p``
+        is v2-only; the aftermath inputs (thread state, line anchor, facts evidence, later
+        commits) feed :func:`neura.github.comment_objective.aftermath_from_row`.
+
         Eligible = the objective analysis' population: class in
         ``ELIGIBLE_CLASSES`` and not a CI bot. The objective columns are NULL
         when the comment has not been evaluated (no originating session yet,
@@ -841,19 +850,30 @@ class ProductivityGithubRepository(_TimeoutMixin, BaseRepository):
             "f.addressed, p.repo_full_name, p.pr_number, p.title AS pr_title, "
             "p.url AS pr_url, lower(p.author_login) AS pr_author, "
             "o.comment_id IS NOT NULL AS evaluated, o.preventable_p, o.missing, "
+            "o.question_set, o.comment_valid_p, "
             "coalesce(o.originating_session_ids, '{}'::text[]) AS originating_session_ids, "
-            "o.link_rule, q.unattributed_reason "
+            "o.link_rule, q.unattributed_reason, "
+            "c.is_resolved, c.is_outdated, c.line, c.original_line, f.addressed_evidence, "
+            "(lower(coalesce(p.state, '')) IN ('closed', 'merged') "
+            "OR p.merged_at_remote IS NOT NULL OR p.closed_at_remote IS NOT NULL) AS pr_final, "
+            "(SELECT count(*) FROM github_pr_commits pc "
+            "WHERE lower(pc.repo_full_name) = lower(p.repo_full_name) "
+            "AND pc.pr_number = p.pr_number "
+            "AND pc.committed_at > coalesce(c.created_at_remote, c.created_at)) "
+            "AS later_commits "
             "FROM github_pr_comment_facts f "
             "JOIN github_pr_comments c ON c.id = f.comment_id "
             "JOIN github_prs p ON p.id = f.pr_id "
-            "LEFT JOIN github_pr_comment_objective o ON o.comment_id = f.comment_id "
+            f"LEFT JOIN LATERAL ({LATEST_OBJECTIVE_SQL}) o ON true "
             "LEFT JOIN github_pr_comment_objective_queue q ON q.comment_id = f.comment_id "
             "WHERE f.class = ANY(%s::text[]) AND f.reviewer_kind <> ALL(%s::text[]) "
             "AND lower(p.author_login) = ANY(%s::text[]) "
             "AND coalesce(c.created_at_remote, c.created_at) >= %s "
             "AND coalesce(c.created_at_remote, c.created_at) < %s "
             "ORDER BY p.repo_full_name, p.pr_number, c.github_comment_id, c.kind, "
-            "(o.comment_id IS NOT NULL) DESC, c.id) d "
+            "(o.comment_id IS NOT NULL) DESC, "
+            "coalesce(substring(o.question_set FROM '\\.v([0-9]+)$')::int, 0) DESC, "
+            "o.evaluated_at DESC NULLS LAST, c.id) d "
             "ORDER BY ts DESC, comment_id DESC",
             (
                 sorted(ELIGIBLE_CLASSES),

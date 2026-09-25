@@ -150,6 +150,8 @@ class ReviewExample(BaseModel):
     class_: str | None = Field(None, alias="class")
     cause: str
     preventable_p: float | None
+    #: Deterministic: resolved / lines changed / affirming reply (None = unknown).
+    comment_addressed: bool | None = None
     missing: str | None
     #: Why no session was linked (``insights.UNATTRIBUTED_KEYS``); ``None`` when linked.
     unattributed: str | None = None
@@ -712,6 +714,7 @@ async def _review_examples(
             c
             for c in comments
             if c["linked"]
+            and not c.get("noise")
             and (c.get("preventable_p") or 0.0) >= ins.PREVENTABLE_THRESHOLD
             and (key is None or _missing_bucket(c) == key)
         ]
@@ -736,6 +739,7 @@ async def _review_examples(
                 class_=c.get("class"),
                 cause=c["cause"],
                 preventable_p=_float(c.get("preventable_p")),
+                comment_addressed=c.get("comment_addressed"),
                 missing=c.get("missing"),
                 unattributed=c.get("unattributed"),
                 originating_prompt_preview=pick.get("preview") if pick else None,

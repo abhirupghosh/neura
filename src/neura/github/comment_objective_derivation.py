@@ -39,21 +39,29 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import structlog
 
+from neura.github import review_themes
+from neura.github.comment_classifier import clean_body
 from neura.github.comment_objective import (
     ELIGIBLE_CLASSES,
     INELIGIBLE_REVIEWER_KINDS,
+    MAX_PRIOR_COMMENTS,
     QUESTION_SET,
+    V2_BOOLEANS,
     CommentInput,
     ObjectiveRow,
     PrInput,
+    PriorComment,
+    SessionPlan,
+    aftermath_from_row,
     build_state,
+    build_state_v2,
     select_prompts,
     to_row,
 )
@@ -84,17 +92,23 @@ _CANDIDATES_SQL = """
 SELECT c.id::text AS comment_id, c.pr_id::text AS pr_id, c.body, c.path,
        coalesce(c.created_at_remote, c.created_at) AS comment_created_at,
        c.line, c.original_line, c.side, c.commit_id, c.original_commit_id,
-       f.class, f.reviewer_kind,
+       c.diff_hunk, c.is_resolved, c.is_outdated, c.github_comment_id,
+       f.class, f.reviewer_kind, f.rule_id, f.addressed_evidence,
        o.question_set AS prev_question_set, o.input_hash AS prev_input_hash,
        p.repo_full_name, p.pr_number, p.title, p.body AS pr_body, p.head_branch,
-       p.author_login AS pr_author_login,
+       p.author_login AS pr_author_login, p.created_at_remote AS pr_created_at,
+       (SELECT count(*) FROM github_pr_commits pc
+         WHERE lower(pc.repo_full_name) = lower(p.repo_full_name)
+           AND pc.pr_number = p.pr_number
+           AND pc.committed_at > coalesce(c.created_at_remote, c.created_at)) AS later_commits,
        (SELECT l.user_id::text FROM user_identity_links l
          WHERE l.provider = 'github' AND lower(l.external_id) = lower(p.author_login)
          ORDER BY l.user_id LIMIT 1) AS author_user_id
 FROM github_pr_comment_facts f
 JOIN github_pr_comments c ON c.id = f.comment_id
 JOIN github_prs p ON p.id = f.pr_id
-LEFT JOIN github_pr_comment_objective o ON o.comment_id = f.comment_id
+LEFT JOIN github_pr_comment_objective o
+       ON o.comment_id = f.comment_id AND o.question_set = $3
 LEFT JOIN github_pr_comment_objective_queue q ON q.comment_id = f.comment_id
 WHERE f.class = ANY($1::text[])
   AND NOT (f.reviewer_kind = ANY($2::text[]))
@@ -102,7 +116,6 @@ WHERE f.class = ANY($1::text[])
   AND (
         o.comment_id IS NULL
      OR $8::boolean
-     OR o.question_set <> $3
      OR greatest(c.updated_at, f.classified_at) > o.evaluated_at
   )
   AND (
@@ -115,14 +128,33 @@ ORDER BY c.id
 LIMIT $5
 """
 
+#: Earlier eligible comments of one repo (for the same-theme context): bodies are
+#: cut to their head here; only a first line reaches the state.
+_REPO_COMMENTS_SQL = """
+SELECT DISTINCT ON (c.github_comment_id, c.kind)
+       c.github_comment_id, left(c.body, 600) AS body, c.path, f.rule_id, f.class,
+       coalesce(c.created_at_remote, c.created_at) AS created_at, p.pr_number
+FROM github_pr_comment_facts f
+JOIN github_pr_comments c ON c.id = f.comment_id
+JOIN github_prs p ON p.id = f.pr_id
+WHERE lower(p.repo_full_name) = lower($1)
+  AND f.class = ANY($2::text[])
+  AND NOT (f.reviewer_kind = ANY($3::text[]))
+ORDER BY c.github_comment_id, c.kind, c.id
+"""
+MAX_REPO_COMMENTS = 5_000
+
 _UPSERT_SQL = """
 INSERT INTO github_pr_comment_objective (
     comment_id, pr_id, question_set, originating_session_ids, link_confidence, link_rule,
     prompt_count, issue_unspecified_p, preventable_p, missing, missing_probs, agent_error_p,
-    evaluated_at, input_tokens, input_hash
+    evaluated_at, input_tokens, input_hash,
+    requirement_stated_p, constraint_stated_p, convention_documented_p,
+    knowable_before_coding_p, agent_ignored_instruction_p, verification_would_catch_p,
+    comment_valid_p, comment_addressed, aftermath
 ) VALUES ($1::uuid, $2::uuid, $3, $4::text[], $5, $6, $7, $8, $9, $10, $11::jsonb, $12,
-          now(), $13, $14)
-ON CONFLICT (comment_id) DO UPDATE SET
+          now(), $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb)
+ON CONFLICT (comment_id, question_set) DO UPDATE SET
     pr_id = EXCLUDED.pr_id, question_set = EXCLUDED.question_set,
     originating_session_ids = EXCLUDED.originating_session_ids,
     link_confidence = EXCLUDED.link_confidence, link_rule = EXCLUDED.link_rule,
@@ -130,7 +162,15 @@ ON CONFLICT (comment_id) DO UPDATE SET
     issue_unspecified_p = EXCLUDED.issue_unspecified_p, preventable_p = EXCLUDED.preventable_p,
     missing = EXCLUDED.missing, missing_probs = EXCLUDED.missing_probs,
     agent_error_p = EXCLUDED.agent_error_p, evaluated_at = now(),
-    input_tokens = EXCLUDED.input_tokens, input_hash = EXCLUDED.input_hash
+    input_tokens = EXCLUDED.input_tokens, input_hash = EXCLUDED.input_hash,
+    requirement_stated_p = EXCLUDED.requirement_stated_p,
+    constraint_stated_p = EXCLUDED.constraint_stated_p,
+    convention_documented_p = EXCLUDED.convention_documented_p,
+    knowable_before_coding_p = EXCLUDED.knowable_before_coding_p,
+    agent_ignored_instruction_p = EXCLUDED.agent_ignored_instruction_p,
+    verification_would_catch_p = EXCLUDED.verification_would_catch_p,
+    comment_valid_p = EXCLUDED.comment_valid_p,
+    comment_addressed = EXCLUDED.comment_addressed, aftermath = EXCLUDED.aftermath
 """
 
 _ENQUEUE_SQL = """
@@ -204,6 +244,9 @@ class MainStore:
                 row.agent_error_p,
                 row.input_tokens,
                 row.input_hash,
+                *(row.v2_probs.get(col) for col in V2_BOOLEANS.values()),
+                row.comment_addressed,
+                json.dumps(row.aftermath),
             )
             await self._conn.execute(
                 "DELETE FROM github_pr_comment_objective_queue WHERE comment_id = $1::uuid",
@@ -216,6 +259,7 @@ class MainStore:
         session_ids: Sequence[str] | None = None,
         link_confidence: str | None = None,
         link_rule: str | None = None,
+        question_set: str = QUESTION_SET.key,
     ) -> None:
         """Mark an unchanged evaluation current without asking jev again.
 
@@ -227,11 +271,12 @@ class MainStore:
                 "originating_session_ids = coalesce($2::text[], originating_session_ids), "
                 "link_confidence = coalesce($3, link_confidence), "
                 "link_rule = coalesce($4, link_rule) "
-                "WHERE comment_id = $1::uuid",
+                "WHERE comment_id = $1::uuid AND question_set = $5",
                 comment_id,
                 list(session_ids) if session_ids is not None else None,
                 link_confidence,
                 link_rule,
+                question_set,
             )
             await self._conn.execute(
                 "DELETE FROM github_pr_comment_objective_queue WHERE comment_id = $1::uuid",
@@ -253,6 +298,18 @@ class MainStore:
             await self._conn.execute(
                 _ENQUEUE_SQL, comment_id, state, error, base, RETRY_CAP, reason
             )
+
+    async def repo_comments(self, repo_full_name: str) -> list[dict[str, Any]]:
+        """Eligible comments of one repo, newest first (bounded): the same-theme pool."""
+        rows = await self._conn.fetch(
+            _REPO_COMMENTS_SQL,
+            repo_full_name,
+            sorted(ELIGIBLE_CLASSES),
+            sorted(INELIGIBLE_REVIEWER_KINDS),
+        )
+        out = [dict(r) for r in rows]
+        out.sort(key=lambda r: r["created_at"] or datetime.min.replace(tzinfo=UTC), reverse=True)
+        return out[:MAX_REPO_COMMENTS]
 
     async def pr_commits(self, repo_full_name: str, pr_number: int) -> list[PrCommit]:
         """The PR's stored commits (``github_pr_commits``, migration 075): headline only."""
@@ -370,6 +427,108 @@ async def _pr_context(
     return ctx
 
 
+def _first_line(body: str | None) -> str:
+    """First non-empty prose line of a comment (quotes, fences and HTML comments skipped)."""
+    in_fence = False
+    for raw in (body or "").splitlines():
+        stripped = raw.strip()
+        if stripped.startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence or not stripped or stripped.startswith((">", "<!--")):
+            continue
+        line = clean_body(stripped).strip().lstrip("#*-• ").strip()
+        if line:
+            return line
+    return ""
+
+
+def prior_same_theme(
+    row: Mapping[str, Any], pool: Sequence[Mapping[str, Any]], limit: int = MAX_PRIOR_COMMENTS
+) -> list[PriorComment]:
+    """Up to ``limit`` earlier comments with this comment's review theme (slip type + path
+    area, :mod:`neura.github.review_themes`), newest first; first lines only, deduped.
+
+    ``pool`` is the repo's eligible comments, newest first (:meth:`MainStore.repo_comments`).
+    The catch-all slip type has no theme, so it gets no prior comments.
+    """
+    slip = review_themes.slip_type(
+        row.get("body"), rule_id=row.get("rule_id"), cls=row.get("class")
+    )
+    if slip == review_themes.UNTHEMED_SLIP:
+        return []
+    area = review_themes.path_area(row.get("path"))
+    before = row.get("comment_created_at")
+    own = row.get("github_comment_id")
+    out: list[PriorComment] = []
+    seen: set[str] = set()
+    for c in pool:
+        created = c.get("created_at")
+        if before is None or created is None or created >= before:
+            continue
+        if own is not None and c.get("github_comment_id") == own:
+            continue
+        if review_themes.path_area(c.get("path")) != area:
+            continue
+        if (
+            review_themes.slip_type(c.get("body"), rule_id=c.get("rule_id"), cls=c.get("class"))
+            != slip
+        ):
+            continue
+        line = _first_line(c.get("body"))
+        if not line or line in seen:
+            continue
+        seen.add(line)
+        out.append(PriorComment(line, c.get("pr_number"), c.get("path")))
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def _plan(reader: Any, session_ids: Sequence[str], before: datetime | None) -> SessionPlan:
+    """The originating sessions' plan / final assistant summary (text only), if the reader
+    supports it (``assistant_texts``); an empty plan otherwise."""
+    fn = getattr(reader, "assistant_texts", None)
+    if fn is None or not session_ids:
+        return SessionPlan()
+    return SessionPlan(tuple(await fn(list(session_ids), before)))
+
+
+async def build_state_for(
+    row: Mapping[str, Any],
+    comment: CommentInput,
+    pr: PrInput,
+    prompts: Sequence[Any],
+    res: Resolution,
+    reader: Any,
+    store: Any,
+    qs: QuestionSet,
+    repo_pools: dict[str, list[dict[str, Any]]],
+) -> tuple[str, dict[str, Any]]:
+    """``(state, aftermath dict)`` for ``qs``: v1 keeps its original layout."""
+    if qs.version < 2:
+        return build_state(prompts, pr, comment), {}
+    after = aftermath_from_row(row)
+    key = pr.repo_full_name.lower()
+    if key not in repo_pools:
+        fetch = getattr(store, "repo_comments", None)
+        repo_pools[key] = await fetch(pr.repo_full_name) if fetch is not None else []
+    prior = prior_same_theme(row, repo_pools[key])
+    # Same bound as the prompts: sessions attributed through a later commit keep their plan.
+    before = comment.created_at
+    plan = await _plan(reader, res.session_ids, before)
+    state = build_state_v2(
+        prompts,
+        pr,
+        comment,
+        diff_hunk=row.get("diff_hunk"),
+        plan=plan,
+        aftermath=after,
+        prior=prior,
+    )
+    return state, after.as_dict()
+
+
 async def process_batch(
     rows: Sequence[dict[str, Any]],
     store: MainStore,
@@ -381,6 +540,7 @@ async def process_batch(
     resolutions: dict[ResolutionKey, Resolution | None] | None = None,
     commit_source: PrCommitSource | None = None,
     commits_cache: dict[tuple[str, int], list[PrCommit]] | None = None,
+    repo_pools: dict[str, list[dict[str, Any]]] | None = None,
 ) -> None:
     """Resolve originating sessions per (PR, comment time, commented line's commit), evaluate
     changed comments concurrently, write each as it completes.
@@ -392,7 +552,8 @@ async def process_batch(
     """
     cache = resolutions if resolutions is not None else {}
     pr_commits = commits_cache if commits_cache is not None else {}
-    jobs: list[tuple[CommentInput, Resolution, int, str, str]] = []
+    pools = repo_pools if repo_pools is not None else {}
+    jobs: list[tuple[CommentInput, Resolution, int, str, str, dict[str, Any]]] = []
     for row in rows:
         stats.last_id = row["comment_id"]
         comment, pr = _inputs(row)
@@ -428,17 +589,33 @@ async def process_batch(
                 stats.unattributed.get(reason or "no_match", 0) + 1
             )
             continue
+        try:
+            state, after = await build_state_for(
+                row, comment, pr, prompts, res, reader, store, qs, pools
+            )
+        except Exception as exc:  # noqa: BLE001 — queued, retried next run
+            logger.warning("comment_objective.state_failed", error=safe_error(exc))
+            await store.enqueue(comment.comment_id, "retry", f"state: {safe_error(exc)}"[:500])
+            stats.failed += 1
+            continue
         stats.rules[res.rule] = stats.rules.get(res.rule, 0) + 1
-        state = build_state(prompts, pr, comment)
         digest = input_hash(qs.key, state)
         if row.get("prev_question_set") == qs.key and row.get("prev_input_hash") == digest:
-            await store.touch(comment.comment_id, res.session_ids, res.link_confidence, res.rule)
+            await store.touch(
+                comment.comment_id,
+                res.session_ids,
+                res.link_confidence,
+                res.rule,
+                question_set=qs.key,
+            )
             stats.unchanged += 1
             continue
-        jobs.append((comment, res, len(prompts), state, digest))
+        jobs.append((comment, res, len(prompts), state, digest, after))
 
-    async def write(job: tuple[CommentInput, Resolution, int, str, str], task: Any) -> None:
-        comment, res, n_prompts, _state, digest = job
+    async def write(
+        job: tuple[CommentInput, Resolution, int, str, str, dict[str, Any]], task: Any
+    ) -> None:
+        comment, res, n_prompts, _state, digest, after = job
         result = task.exception() or task.result()
         if isinstance(result, BaseException):
             logger.warning(
@@ -453,6 +630,9 @@ async def process_batch(
         out.link_rule = res.rule
         out.prompt_count = n_prompts
         out.input_hash = digest
+        if after:
+            out.aftermath = after
+            out.comment_addressed = after.get("addressed")
         await store.save(out)
         stats.evaluated += 1
         stats.input_tokens += out.input_tokens
@@ -491,6 +671,7 @@ async def run(
     reader = MemoReader(reader)
     resolutions: dict[ResolutionKey, Resolution | None] = {}
     commits_cache: dict[tuple[str, int], list[PrCommit]] = {}
+    repo_pools: dict[str, list[dict[str, Any]]] = {}
     try:
         after: str | None = None
         seen = 0
@@ -518,6 +699,7 @@ async def run(
                 resolutions=resolutions,
                 commit_source=commit_source,
                 commits_cache=commits_cache,
+                repo_pools=repo_pools,
             )
             seen += len(rows)
             after = rows[-1]["comment_id"]

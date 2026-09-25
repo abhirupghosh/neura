@@ -31,11 +31,14 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from neura.github.comment_objective import aftermath_from_row
 from neura.telemetry.jev_questions import SPEC_CRITERIA, TASK_TYPES
 
 MIN_N = 5
 CRITERION_THRESHOLD = 0.5
 PREVENTABLE_THRESHOLD = 0.5
+#: v2 ``comment_valid`` probability below which the reviewer is taken to be wrong.
+COMMENT_VALID_THRESHOLD = 0.5
 
 CRITERIA: tuple[str, ...] = tuple(SPEC_CRITERIA)
 CRITERION_LABELS: dict[str, str] = {
@@ -69,6 +72,7 @@ CAUSES: tuple[str, ...] = (
     "spec_gap",
     "verification_gap",
     "context_gap",
+    "noise",
     "not_linked",
 )
 CAUSE_LABELS: dict[str, str] = {
@@ -76,6 +80,7 @@ CAUSE_LABELS: dict[str, str] = {
     "spec_gap": "Spec gap",
     "verification_gap": "Verification gap",
     "context_gap": "Context gap",
+    "noise": "Invalid or not acted on (excluded)",
     "not_linked": "Not linked to a session",
 }
 MISSING_KEYS: tuple[str, ...] = ("requirement", "constraint", "verification", "context")
@@ -233,12 +238,31 @@ def build_sessions(
     return out
 
 
+def is_noise(
+    comment_valid_p: float | None, comment_addressed: bool | None, pr_final: bool = False
+) -> bool:
+    """A linked comment kept out of "preventable" rates: jev (v2) judged the reviewer
+    wrong (``comment_valid_p < 0.5``), or its PR is merged / closed and the deterministic
+    aftermath shows it was never acted on. On an open PR an unaddressed comment may still
+    be fixed, so it stays in. Unknown aftermath (``None``) and v1 rows are kept."""
+    if comment_valid_p is not None and comment_valid_p < COMMENT_VALID_THRESHOLD:
+        return True
+    return pr_final and comment_addressed is False
+
+
 def map_cause(
-    preventable_p: float | None, missing: str | None, cls: str | None, linked: bool
+    preventable_p: float | None,
+    missing: str | None,
+    cls: str | None,
+    linked: bool,
+    *,
+    noise: bool = False,
 ) -> str:
     """Review-comment cause (``insights-ui.md`` "review causes").
 
     * No objective evaluation / no originating session → ``not_linked``.
+    * Linked but invalid or not acted on (:func:`is_noise`) → ``noise``, excluded from
+      every "preventable" rate.
     * ``preventable_p < 0.5`` → ``implementation_slip`` (the prompt could not have
       prevented it: ``missing='none'``, a defect, or anything else not preventable).
     * ``preventable_p >= 0.5`` → by ``missing``: requirement / constraint → ``spec_gap``,
@@ -248,6 +272,8 @@ def map_cause(
     del cls  # a defect with preventable_p < 0.5 is a slip either way
     if not linked or preventable_p is None:
         return "not_linked"
+    if noise:
+        return "noise"
     if preventable_p < PREVENTABLE_THRESHOLD:
         return "implementation_slip"
     if missing == "verification":
@@ -258,15 +284,29 @@ def map_cause(
 
 
 def annotate_comment(comment: dict[str, Any]) -> dict[str, Any]:
-    """Stamp ``linked``, ``cause`` and ``unattributed`` on one review-comment row (in place).
+    """Stamp ``linked``, ``comment_addressed``, ``noise``, ``cause`` and ``unattributed`` on
+    one review-comment row (in place). ``comment_addressed`` is recomputed from the live
+    PR data (:func:`~neura.github.comment_objective.aftermath_from_row`).
 
     ``unattributed`` is ``None`` for a linked comment, else its
     :data:`UNATTRIBUTED_KEYS` bucket.
     """
     linked = bool(comment.get("evaluated")) and bool(comment.get("originating_session_ids"))
     comment["linked"] = linked
+    addressed = aftermath_from_row(comment).addressed
+    comment["comment_addressed"] = addressed
+    valid = comment.get("comment_valid_p")
+    comment["noise"] = linked and is_noise(
+        float(valid) if isinstance(valid, (int, float)) else None,
+        addressed,
+        bool(comment.get("pr_final")),
+    )
     comment["cause"] = map_cause(
-        comment.get("preventable_p"), comment.get("missing"), comment.get("class"), linked
+        comment.get("preventable_p"),
+        comment.get("missing"),
+        comment.get("class"),
+        linked,
+        noise=comment["noise"],
     )
     reason = comment.get("unattributed_reason")
     comment["unattributed"] = (
@@ -437,8 +477,12 @@ def sessions_core(sessions: Sequence[Session], lens: str) -> Core:
 def review_core(
     comments: Sequence[Mapping[str, Any]], lens: str, themes: Sequence[Mapping[str, Any]] = ()
 ) -> Core:
-    """``comments`` carry ``cause``, ``preventable_p`` and ``missing`` (see :func:`map_cause`)."""
-    linked = [c for c in comments if c["cause"] != "not_linked"]
+    """``comments`` carry ``cause``, ``preventable_p`` and ``missing`` (see :func:`map_cause`).
+
+    "Preventable" rates count only linked comments that are valid and were acted on:
+    ``noise`` comments are shown as their own cause row but never in a denominator.
+    """
+    linked = [c for c in comments if c["cause"] not in ("not_linked", "noise")]
     prevented = [c for c in linked if (c.get("preventable_p") or 0.0) >= PREVENTABLE_THRESHOLD]
     share = pct(len(prevented), len(linked))
     rows: list[Row] = []
@@ -624,7 +668,7 @@ def _t_by_clarity(core: Core, rows: list[Row]) -> str | None:
 
 
 def _t_causes(core: Core, rows: list[Row]) -> str | None:
-    linked = [r for r in rows if r.key != "not_linked" and r.value]
+    linked = [r for r in rows if r.key not in ("not_linked", "noise") and r.value]
     if not linked:
         return None
     top = max(linked, key=lambda r: (r.value, r.key))
@@ -633,8 +677,8 @@ def _t_causes(core: Core, rows: list[Row]) -> str | None:
 
 def _t_preventable(core: Core, rows: list[Row]) -> str | None:
     text = (
-        f"{_fmt_pct(core.headline)} of linked review comments could have been prevented by one "
-        "more sentence in the prompt"
+        f"{_fmt_pct(core.headline)} of linked, valid review comments could have been prevented "
+        "by one more sentence in the prompt"
     )
     nonzero = [r for r in rows if r.value]
     if nonzero:
@@ -685,8 +729,8 @@ HEADLINES: dict[tuple[str, str], tuple[str, str, bool]] = {
     ("sessions", "outcomes"): ("pct", "Satisfied rate", True),
     ("sessions", "failure_modes"): ("count", "Confirmed failure modes", False),
     ("sessions", "by_clarity"): ("pct", "Satisfied rate", True),
-    ("review", "causes"): ("pct", "Preventable by prompt", True),
-    ("review", "preventable"): ("pct", "Preventable by prompt", True),
+    ("review", "causes"): ("pct", "Preventable by prompt (valid comments)", True),
+    ("review", "preventable"): ("pct", "Preventable by prompt (valid comments)", True),
     ("review", "themes"): ("count", "Recurring themes", False),
     ("review", "unattributed"): ("pct", "Linked to a session", False),
 }

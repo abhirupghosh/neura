@@ -383,3 +383,94 @@ async def test_review_comments_dedupe_project_fanout(main_db):
     got = await repo.review_comments(["me-gh"], START, END)
     assert len(got) == 1
     assert got[0]["comment_id"] == evaluated and got[0]["evaluated"] is True
+
+
+@pytest.mark.skipif(_MAIN is None, reason="Set GITHUB_CACHE_TEST_DATABASE_URL to opt in.")
+async def test_review_comments_take_the_latest_question_set_version(main_db):
+    """v1 and v2 rows coexist (migration 079); readers see v2, the job skips it."""
+    from neura.github.comment_objective_derivation import MainStore
+
+    repo, pool = main_db
+    async with pool.acquire() as c:
+        p1 = await _pr(c, 1, "me-gh", T0)
+        cid = await _comment(c, p1, 11, "defect", sessions=["s-1"], p=0.1, missing="none")
+        await c.execute(
+            "UPDATE github_pr_comment_objective SET question_set = 'comment_objective.v1' "
+            "WHERE comment_id = $1::uuid",
+            cid,
+        )
+        for qs, p in (("comment_objective.v2", 0.8), ("comment_objective.v10", 0.6)):
+            await c.execute(
+                "INSERT INTO github_pr_comment_objective (comment_id, pr_id, question_set, "
+                "originating_session_ids, link_confidence, preventable_p, missing, "
+                "comment_valid_p, evaluated_at) VALUES ($1::uuid, $2::uuid, $3, '{s-1}', "
+                "'high', $4, 'context', 0.9, now() - interval '1 day')",
+                cid,
+                p1,
+                qs,
+                p,
+            )
+        await c.execute(
+            "UPDATE github_pr_comments SET is_resolved = true, diff_hunk = '@@ +1 @@' "
+            "WHERE id = $1::uuid",
+            cid,
+        )
+        pending_v10 = await MainStore(c).candidates(
+            "comment_objective.v10", after_id=None, limit=10
+        )
+        pending_v3 = await MainStore(c).candidates("comment_objective.v3", after_id=None, limit=10)
+        rollup = await c.fetch("SELECT comments_evaluated, preventable_count FROM "
+                               "github_pr_comment_objective_rollup")  # fmt: skip
+
+    rows = await repo.review_comments(["me-gh"], START, END)
+    assert len(rows) == 1
+    r = rows[0]
+    # Numeric version order: v10 beats v2 beats v1.
+    assert r["question_set"] == "comment_objective.v10" and r["preventable_p"] == 0.6
+    assert r["comment_valid_p"] == 0.9 and r["is_resolved"] is True
+    assert r["later_commits"] == 0 and r["pr_final"] is False
+    assert [p["comment_id"] for p in pending_v3] == [cid]
+    assert pending_v3[0]["diff_hunk"] == "@@ +1 @@"
+    assert pending_v3[0]["prev_question_set"] is None
+    # The comment row was touched after the v10 evaluation (UPDATE above): still pending,
+    # with the current version's hash available for the no-op check.
+    assert pending_v10 and pending_v10[0]["prev_question_set"] == "comment_objective.v10"
+    # Rollup counts one row per comment (latest version).
+    assert [(x["comments_evaluated"], x["preventable_count"]) for x in rollup] == [(1, 1)]
+    async with pool.acquire() as c:
+        await c.execute(
+            "UPDATE github_pr_comment_objective SET comment_valid_p = 0.1 "
+            "WHERE question_set = 'comment_objective.v10'"
+        )
+        r2 = await c.fetchrow("SELECT preventable_count, noise_count FROM "
+                              "github_pr_comment_objective_rollup")  # fmt: skip
+    assert (r2["preventable_count"], r2["noise_count"]) == (0, 1)
+
+
+@pytest.mark.skipif(_MAIN is None, reason="Set GITHUB_CACHE_TEST_DATABASE_URL to opt in.")
+async def test_fanout_copy_with_newer_version_wins(main_db):
+    repo, pool = main_db
+    async with pool.acquire() as c:
+        await c.execute("DELETE FROM projects WHERE project_id IN ('proj-a', 'proj-b')")
+        ids = []
+        for pid in ("proj-a", "proj-b"):
+            await c.execute(
+                "INSERT INTO projects (project_id, project_slug, linear_project_id, "
+                "notion_root_page_id) VALUES ($1, $1, '', '')",
+                pid,
+            )
+            ids.append(await _pr(c, 8, "me-gh", T0))
+            await c.execute(
+                "UPDATE github_prs SET project_id = $1 WHERE id = $2::uuid", pid, ids[-1]
+            )
+        a = await _comment(c, ids[0], 81, "defect", sessions=["s"], p=0.1, missing="none")
+        b = await _comment(c, ids[1], 81, "defect", sessions=["s"], p=0.9, missing="context")
+        for cid, qs in ((a, "comment_objective.v1"), (b, "comment_objective.v2")):
+            await c.execute(
+                "UPDATE github_pr_comment_objective SET question_set = $2 "
+                "WHERE comment_id = $1::uuid",
+                cid,
+                qs,
+            )
+    got = await repo.review_comments(["me-gh"], START, END)
+    assert len(got) == 1 and got[0]["question_set"] == "comment_objective.v2"

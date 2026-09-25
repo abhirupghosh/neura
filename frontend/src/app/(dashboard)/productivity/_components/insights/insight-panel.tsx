@@ -58,6 +58,8 @@ interface Props {
 }
 
 const COMPACT_ROWS = 3;
+/** Rows outside the preventable-rate population (no session; invalid or not acted on). */
+const MUTED_ROWS = new Set(["not_linked", "noise"]);
 
 /**
  * The one presentation pattern for project 033 insights:
@@ -298,7 +300,7 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
       <ShareBar
         data-testid="insight-share"
         label={lm.label}
-        segments={data.rows.map((r) => ({ key: r.key, label: r.label, muted: r.key === "not_linked" }))}
+        segments={data.rows.map((r) => ({ key: r.key, label: r.label, muted: MUTED_ROWS.has(r.key) }))}
         series={series}
         onSelect={onSelect}
         selectedKey={selectedKey}
@@ -316,7 +318,7 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
       value: r.value,
       compareValue: compare === "thirds" && !thin ? r.compare_value : null,
       ghost: compare === "team" && !thin ? (r.team_median ?? r.compare_value) : null,
-      muted: thin || r.key === "not_linked",
+      muted: thin || MUTED_ROWS.has(r.key),
       note: thin ? "Not enough data" : undefined,
       adornment:
         lift && !thin ? (

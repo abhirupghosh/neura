@@ -517,6 +517,69 @@ def human_prompts_from_rows(
     return out
 
 
+#: Assistant text shorter than this is chatter ("Done.", "Let me check."), not a summary.
+MIN_SUMMARY_CHARS = 80
+#: Assistant events read per session when looking for the plan / final summary.
+MAX_ASSISTANT_ROWS = 60
+_TEXT_BLOCKS = frozenset({"text", "output_text"})
+_PLAN_TOOLS = frozenset({"ExitPlanMode", "exit_plan_mode"})
+
+
+def _assistant_parts(payload: Mapping[str, Any]) -> tuple[str, str | None]:
+    """``(text, plan)`` of one assistant event: text blocks only (no tool I/O, no thinking),
+    plus the ``plan`` argument of a plan-mode exit tool call when present."""
+    inner = payload.get("payload") if isinstance(payload.get("payload"), dict) else {}
+    texts: list[str] = []
+    plan: str | None = None
+    # Flat tool_call fallback shape: {"tool"|"name": "ExitPlanMode", "args"|"input": {...}}.
+    if (payload.get("tool") or payload.get("name")) in _PLAN_TOOLS:
+        args = payload.get("args") or payload.get("input") or {}
+        arg = args.get("plan") if isinstance(args, dict) else None
+        if isinstance(arg, str) and arg.strip():
+            return "", arg
+    for candidate in (payload.get("message"), inner, inner.get("message"), payload.get("content")):
+        content = candidate.get("content") if isinstance(candidate, dict) else candidate
+        if isinstance(content, str) and candidate is not inner:
+            texts.append(content)
+            continue
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            kind = block.get("type")
+            if kind in _TEXT_BLOCKS and isinstance(block.get("text"), str):
+                texts.append(block["text"])
+            elif kind == "tool_use" and block.get("name") in _PLAN_TOOLS:
+                arg = (block.get("input") or {}).get("plan")
+                if isinstance(arg, str) and arg.strip():
+                    plan = arg
+        if texts or plan:
+            break
+    return "\n".join(t.strip() for t in texts if t.strip()), plan
+
+
+def assistant_summary_from_rows(
+    rows: Iterable[Mapping[str, Any]], max_messages: int = 3
+) -> list[str]:
+    """``(occurred_at, payload)`` assistant rows (any order) → the latest plan (if any)
+    followed by the last ``max_messages`` substantial assistant texts, oldest first."""
+    ordered = sorted(rows, key=lambda r: r["occurred_at"])
+    plan: str | None = None
+    texts: list[str] = []
+    for r in ordered:
+        payload = _json(r["payload"])
+        if not isinstance(payload, dict):
+            continue
+        text, p = _assistant_parts(payload)
+        if p:
+            plan = p
+        if len(text) >= MIN_SUMMARY_CHARS and text not in texts:
+            texts.append(text)
+    out = [f"Plan:\n{plan.strip()}"] if plan else []
+    return out + texts[-max_messages:]
+
+
 _SESSION_COLS = (
     "s.id::text AS id, s.user_id, s.tool, s.external_session_id, s.kind, s.family_id, "
     "s.parent_external_id, s.last_event_at, f.session_class, s.started_at "
@@ -600,6 +663,37 @@ class AsyncpgTelemetryReader:
             )
             out[m.id] = human_prompts_from_rows(m.tool, m.id, rows)
         return out
+
+    async def assistant_texts(
+        self, session_ids: Sequence[str], before: datetime | None
+    ) -> list[str]:
+        """Plan + final assistant summary of ``session_ids`` sent before ``before``."""
+        if not session_ids:
+            return []
+        rows = await self._conn.fetch(
+            "SELECT occurred_at, payload FROM telemetry_events "
+            "WHERE session_id = ANY($1::uuid[]) AND type IN ('assistant_message', 'tool_call') "
+            "AND ($2::timestamptz IS NULL OR occurred_at <= $2) "
+            "ORDER BY occurred_at DESC LIMIT $3",
+            list(session_ids),
+            before,
+            MAX_ASSISTANT_ROWS,
+        )
+        # The plan is fetched on its own: a long tail of tool events must not push it out.
+        plans = await self._conn.fetch(
+            "SELECT occurred_at, payload FROM telemetry_events "
+            "WHERE session_id = ANY($1::uuid[]) AND type IN ('assistant_message', 'tool_call') "
+            "AND ($2::timestamptz IS NULL OR occurred_at <= $2) "
+            # An actual plan-tool call with a plan argument, not any mention of the name.
+            'AND jsonb_path_exists(payload, \'$.** ? ((@.name == "ExitPlanMode" '
+            '|| @.name == "exit_plan_mode" || @.tool == "ExitPlanMode" '
+            '|| @.tool == "exit_plan_mode") && (exists(@.input.plan) '
+            "|| exists(@.args.plan)))') "
+            "ORDER BY occurred_at DESC LIMIT 3",
+            list(session_ids),
+            before,
+        )
+        return assistant_summary_from_rows([*plans, *rows])
 
     async def commit_log(
         self, repo: str, shas: Sequence[str], user_id: str | None = None
@@ -702,6 +796,7 @@ class MemoReader:
         self._by_ext_id: dict[str, list[SessionMeta]] = {}
         self._near: dict[tuple[Any, ...], list[SessionMeta]] = {}
         self._has_sessions: dict[str, bool] = {}
+        self._assistant: dict[tuple[Any, ...], list[str]] = {}
 
     async def links_for_pr(self, owner: str, name: str, number: int) -> list[SessionLink]:
         key = (owner, name, number)
@@ -773,3 +868,12 @@ class MemoReader:
         if user_id not in self._has_sessions:
             self._has_sessions[user_id] = await self._inner.user_has_sessions(user_id)
         return self._has_sessions[user_id]
+
+    async def assistant_texts(
+        self, session_ids: Sequence[str], before: datetime | None
+    ) -> list[str]:
+        key = (tuple(sorted(session_ids)), before)
+        if key not in self._assistant:
+            fn = getattr(self._inner, "assistant_texts", None)
+            self._assistant[key] = list(await fn(session_ids, before)) if fn else []
+        return self._assistant[key]

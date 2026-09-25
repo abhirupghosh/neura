@@ -39,7 +39,7 @@ export function ReviewExample({ item }: Props) {
         </a>
         <div className="flex flex-wrap items-center gap-1.5">
           {item.ts ? <span className="text-[11px] text-muted-foreground">{when(item.ts)}</span> : null}
-          <Chip tone={item.cause === "not_linked" ? "muted" : "info"}>{humanLabel(CAUSE_LABELS, item.cause)}</Chip>
+          <Chip tone={item.cause === "not_linked" || item.cause === "noise" ? "muted" : "info"}>{humanLabel(CAUSE_LABELS, item.cause)}</Chip>
           {item.unattributed ? (
             <Chip tone="muted" title="Why no session was linked">
               {humanLabel(UNATTRIBUTED_LABELS, item.unattributed)}

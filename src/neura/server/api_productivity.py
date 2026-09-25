@@ -1115,8 +1115,9 @@ async def _insight_events(
         if "preventable_comment_share" in wanted:
             for c in await gh.review_comments(list(logins.values()), start, end):
                 uid = login_to_user.get(c.get("pr_author") or "")
-                linked = c.get("evaluated") and c.get("originating_session_ids")
-                if not uid or not linked or c.get("preventable_p") is None or not c.get("ts"):
+                # Same population as the review panel: linked, valid, acted-on comments.
+                cause = ins.annotate_comment(dict(c))["cause"]
+                if not uid or cause in ("not_linked", "noise") or not c.get("ts"):
                     continue
                 events.append((uid, c["ts"], "_linked_comments", 1))
                 if float(c["preventable_p"]) >= PREVENTABLE_THRESHOLD:

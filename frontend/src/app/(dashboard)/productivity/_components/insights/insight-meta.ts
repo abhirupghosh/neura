@@ -108,13 +108,13 @@ export const PANEL_META: Record<InsightPanelKey, PanelMeta> = {
     lenses: {
       causes: {
         label: "Why comments happen",
-        hint: "Where review comments on your PRs likely came from. Comments with no linked session are shown in grey.",
+        hint: "Where review comments on your PRs likely came from. Comments with no linked session, and comments that were invalid or not acted on, are shown in grey and left out of the preventable rate.",
         chart: "share",
         unit: "pct",
       },
       preventable: {
         label: "Preventable by prompt",
-        hint: "Share of comments a clearer prompt would likely have avoided, by what the prompt was missing.",
+        hint: "Share of linked, valid comments a clearer prompt would likely have avoided, by what the prompt was missing. Comments jev judges invalid, and comments never acted on before the PR was merged or closed, are excluded.",
         chart: "bars",
         unit: "pct",
       },
@@ -183,6 +183,7 @@ export const CAUSE_LABELS: Record<string, string> = {
   spec_gap: "Spec gap",
   verification_gap: "Verification gap",
   context_gap: "Context gap",
+  noise: "Invalid or not acted on (excluded)",
   not_linked: "Not linked to a session",
 };
 

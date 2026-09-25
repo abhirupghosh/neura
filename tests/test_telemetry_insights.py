@@ -290,7 +290,8 @@ def test_other_takeaways():
         "Most review comments on your PRs are spec gaps (40%)."
     )
     prev = suppress(review_core(_comments(), "preventable"))
-    assert takeaway("review", "preventable", prev).startswith("57% of linked review comments")
+    text = takeaway("review", "preventable", prev)
+    assert text.startswith("57% of linked, valid review comments")
     themes = suppress(
         review_core(
             _comments(),
