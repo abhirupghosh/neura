@@ -194,8 +194,10 @@ def _drop_admin_on_unverified_email_link(existing, *, signed_user_id: str):
     Better Auth primary key that differs from the legacy ``users.id``) but it
     is never privileged: an unverified link grants ``viewer``, in memory only,
     exactly like ``X-User-Is-Active: false`` can only reduce. Promotion needs
-    a deliberate operator statement — point ``users.id`` at the Better Auth
-    id, or grant admin on the row that already carries it.
+    a deliberate operator statement — record the Better Auth id in
+    ``users.auth_user_id`` (the signed id must then match it exactly), point
+    ``users.id`` at the Better Auth id, or grant admin on the row that already
+    carries it.
 
     Note this reduces *privilege*, not *reachability*: an unverified email
     still binds the request to the matched row's data, for admin and
@@ -205,6 +207,11 @@ def _drop_admin_on_unverified_email_link(existing, *, signed_user_id: str):
     if _user_value(existing, "role") != ADMIN_ROLE:
         return existing
     if _user_value(existing, "id") == signed_user_id:
+        return existing
+    linked = _user_value(existing, "auth_user_id")
+    if isinstance(linked, str) and linked and linked == signed_user_id:
+        # An operator recorded this Better Auth id on the row
+        # (``users.auth_user_id``): the link is verified, not asserted.
         return existing
     logger.warning(
         "api.admin_dropped_for_unverified_email_link",
@@ -216,6 +223,22 @@ def _drop_admin_on_unverified_email_link(existing, *, signed_user_id: str):
     else:
         existing.role = "viewer"
     return existing
+
+
+def require_verified_identity(request: Request) -> None:
+    """403 when the caller's row was adopted by the unsigned ``X-User-Email``.
+
+    Such a request may read as that row, but must not create durable
+    credentials or identity mappings for it (API tokens, OAuth identity links,
+    stored Codex credentials): those later authenticate or resolve as the row
+    itself, with its stored role, bypassing the email-link demotion. An
+    operator verifies the link by setting ``users.auth_user_id``.
+    """
+    if getattr(request.state, "identity_link_unverified", False):
+        raise HTTPException(
+            status_code=403,
+            detail="This action requires a verified account link; ask an admin",
+        )
 
 
 async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
@@ -259,6 +282,14 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
             request.state.user = apply_proxy_user_fields(user)
             return
 
+        # An operator-recorded link (``users.auth_user_id``) binds this signed
+        # Better Auth id to a legacy row. Checked before the email fallback so
+        # a verified identity never depends on the unsigned X-User-Email.
+        linked = await user_repo.get_by_auth_user_id(user_id)
+        if isinstance(linked, User):
+            request.state.user = apply_proxy_user_fields(linked)
+            return
+
         # Better Auth may use a different primary key from the legacy users
         # table. Reuse the existing row for this email when present so
         # downstream FK writes continue to target the canonical user ID.
@@ -266,6 +297,11 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
             existing = await user_repo.get_by_email_any_status(email)
             if existing:
                 existing = _drop_admin_on_unverified_email_link(existing, signed_user_id=user_id)
+                # The row was chosen by an unsigned header. Mark it so
+                # credential-minting routes (/api/me/api-tokens) refuse: a
+                # token minted here would later authenticate as the stored
+                # row directly, with its stored role, bypassing the demotion.
+                request.state.identity_link_unverified = True
                 # Adopted as stored, and never written to. An inactive row
                 # stays inactive: ``is_active`` is local state that only an
                 # operator clears, and letting a proxy header flip it back
@@ -321,6 +357,7 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
                         existing = _drop_admin_on_unverified_email_link(
                             existing, signed_user_id=user_id
                         )
+                        request.state.identity_link_unverified = True
                 if existing:
                     request.state.user = apply_proxy_user_fields(existing)
                     return

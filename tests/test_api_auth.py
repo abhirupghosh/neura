@@ -421,6 +421,7 @@ class TestPopulateUserFromProxy:
         # Two reads and nothing else — no write of any kind reaches the row.
         assert [call[0] for call in repo.mock_calls] == [
             "get_by_id",
+            "get_by_auth_user_id",
             "get_by_email_any_status",
         ]
 
@@ -455,6 +456,7 @@ class TestPopulateUserFromProxy:
         assert request.state.user.role == "viewer"
         assert [call[0] for call in repo.mock_calls] == [
             "get_by_id",
+            "get_by_auth_user_id",
             "get_by_email_any_status",
         ]
 
@@ -496,6 +498,7 @@ class TestPopulateUserFromProxy:
         # the database.
         assert [call[0] for call in repo.mock_calls] == [
             "get_by_id",
+            "get_by_auth_user_id",
             "get_by_email_any_status",
         ]
 

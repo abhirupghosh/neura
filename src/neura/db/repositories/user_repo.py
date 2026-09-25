@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import Any
 
@@ -12,6 +13,20 @@ from neura.db.models.user_api_token import hash_api_token
 from neura.db.repositories.base import BaseRepository
 
 logger = structlog.get_logger(__name__)
+
+
+_USER_FIELDS = frozenset(f.name for f in dataclasses.fields(User))
+
+
+def _row_to_user(row: dict) -> User:
+    """Build a :class:`User` from a ``SELECT *`` row, ignoring unknown columns.
+
+    A column added by a migration that ships ahead of (or without) the matching
+    dataclass field would otherwise make ``User(**row)`` raise on every lookup —
+    by id, email, token and slot — i.e. break authentication for everyone
+    until the code catches up.
+    """
+    return User(**{k: v for k, v in row.items() if k in _USER_FIELDS})
 
 
 class UserRepository(BaseRepository):
@@ -74,7 +89,7 @@ class UserRepository(BaseRepository):
             f"SELECT * FROM {self.TABLE} WHERE email = %s AND is_active = TRUE",
             (email,),
         )
-        return User(**rows[0]) if rows else None
+        return _row_to_user(rows[0]) if rows else None
 
     async def get_by_email_any_status(self, email: str) -> User | None:
         """Fetch a user by email, including soft-deleted rows."""
@@ -82,7 +97,7 @@ class UserRepository(BaseRepository):
             f"SELECT * FROM {self.TABLE} WHERE email = %s",
             (email,),
         )
-        return User(**rows[0]) if rows else None
+        return _row_to_user(rows[0]) if rows else None
 
     async def get_by_api_token(self, token: str) -> User | None:
         """Fetch an active user by personal API token.
@@ -121,7 +136,7 @@ class UserRepository(BaseRepository):
                 )
             except Exception:
                 logger.warning("auth.api_token_last_used_failed", exc_info=True)
-            return User(**payload)
+            return _row_to_user(payload)
 
         rows = await self._execute(
             f"SELECT * FROM {self.TABLE} WHERE api_token = %s AND is_active = TRUE",
@@ -133,7 +148,7 @@ class UserRepository(BaseRepository):
             "auth.api_token_legacy_fallback",
             user_id=str(rows[0].get("id", ""))[:8],
         )
-        return User(**rows[0])
+        return _row_to_user(rows[0])
 
     async def get_by_id(self, user_id: str) -> User | None:
         """Fetch a user by primary key."""
@@ -141,7 +156,27 @@ class UserRepository(BaseRepository):
             f"SELECT * FROM {self.TABLE} WHERE id = %s",
             (user_id,),
         )
-        return User(**rows[0]) if rows else None
+        return _row_to_user(rows[0]) if rows else None
+
+    async def get_by_auth_user_id(self, auth_user_id: str) -> User | None:
+        """Fetch the row an operator linked to a Better Auth id (``auth_user_id``)."""
+        if not auth_user_id:
+            return None
+        try:
+            rows = await self._execute(
+                f"SELECT * FROM {self.TABLE} WHERE auth_user_id = %s",
+                (auth_user_id,),
+            )
+        except Exception as exc:
+            # The column ships in a later migration than this code (so a
+            # rolling deploy never runs old readers against the new column).
+            # Until it exists there are no links: fall through to email.
+            if "auth_user_id" in str(exc) and (
+                getattr(exc, "sqlstate", None) == "42703" or "does not exist" in str(exc)
+            ):
+                return None
+            raise
+        return _row_to_user(rows[0]) if rows else None
 
     async def update_api_token(self, user_id: str, token: str) -> None:
         """Set the user's personal API token and stamp issued_at to NOW().
@@ -167,7 +202,7 @@ class UserRepository(BaseRepository):
             f"SELECT * FROM {self.TABLE} WHERE agent_slot = %s AND is_active = TRUE",
             (slot,),
         )
-        return User(**rows[0]) if rows else None
+        return _row_to_user(rows[0]) if rows else None
 
     async def delete_by_agent_slot(self, slot: str) -> None:
         """Soft-delete all users for an agent slot (used during teardown)."""

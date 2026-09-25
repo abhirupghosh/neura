@@ -475,6 +475,7 @@ def test_signed_unused_id_plus_admin_email_cannot_reach_an_admin_route() -> None
     # The demotion is in memory: the stored row is never written to.
     assert [call[0] for call in repo.mock_calls] == [
         "get_by_id",
+        "get_by_auth_user_id",
         "get_by_email_any_status",
     ]
 
@@ -559,6 +560,7 @@ def test_capabilities_denies_org_read_to_an_unverified_email_link() -> None:
     # scope gate adds no lookup of its own, which is the whole point.
     assert [call[0] for call in repo.mock_calls] == [
         "get_by_id",
+        "get_by_auth_user_id",
         "get_by_email_any_status",
     ]
 
@@ -621,3 +623,175 @@ def test_spoofed_role_header_cannot_buy_an_org_read() -> None:
 
     assert response.status_code == 403
     agg_repo.query.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# Operator-verified Better Auth link — users.auth_user_id
+# ---------------------------------------------------------------------------
+
+
+@contextmanager
+def _stored_admin_linked_to(auth_user_id: str | None) -> Iterator[AsyncMock]:
+    """Admin row reached by email whose ``auth_user_id`` an operator set."""
+    admin_row = _stored_row("admin")
+    admin_row.id = "a0000000-0000-0000-0000-000000000001"
+    admin_row.email = "abhirup.ghosh@abhirupghosh.com"
+    admin_row.auth_user_id = auth_user_id
+    repo = AsyncMock()
+    repo.get_by_id.return_value = None
+    repo.get_by_auth_user_id.side_effect = lambda value: (
+        admin_row if auth_user_id and value == auth_user_id else None
+    )
+    repo.get_by_email_any_status.return_value = admin_row
+    with (
+        patch("neura.server.api_auth._get_api_auth_token", return_value=SHARED_TOKEN),
+        patch("neura.db.repositories.user_repo.UserRepository", return_value=repo),
+    ):
+        yield repo
+
+
+def test_verified_auth_link_keeps_the_stored_admin_role() -> None:
+    client, service = _purge_client()
+
+    with _stored_admin_linked_to("better-auth-id-123"):
+        response = client.post(
+            "/api/admin/purge/preview",
+            headers=_headers_for("better-auth-id-123", email="abhirup.ghosh@abhirupghosh.com"),
+            json=_PURGE_BODY,
+        )
+
+    assert response.status_code == 200
+    assert len(service.preview_calls) == 1
+
+
+@pytest.mark.parametrize("linked", [None, "", "someone-else"])
+def test_email_link_without_a_matching_auth_id_still_drops_admin(linked) -> None:
+    client, service = _purge_client()
+
+    with _stored_admin_linked_to(linked):
+        response = client.post(
+            "/api/admin/purge/preview",
+            headers=_headers_for("better-auth-id-123", email="abhirup.ghosh@abhirupghosh.com"),
+            json=_PURGE_BODY,
+        )
+
+    assert response.status_code == 403
+    assert not service.preview_calls
+
+
+def test_verified_link_is_found_without_consulting_the_email_header() -> None:
+    client, service = _purge_client()
+
+    with _stored_admin_linked_to("better-auth-id-123") as repo:
+        response = client.post(
+            "/api/admin/purge/preview",
+            headers=_headers_for("better-auth-id-123", email="someone-else@abhirupghosh.com"),
+            json=_PURGE_BODY,
+        )
+
+    assert response.status_code == 200
+    assert len(service.preview_calls) == 1
+    repo.get_by_email_any_status.assert_not_called()
+
+
+def test_unverified_email_link_cannot_mint_an_api_token() -> None:
+    """Minting would turn the unsigned email link into a durable credential.
+
+    A token authenticates as the stored row directly (with its stored role), so
+    minting one through an email-adopted request would undo the demotion.
+    """
+    from neura.server.api_me import me_router
+
+    token_repo = AsyncMock()
+    client = TestClient(_app(me_router, {"user_api_token_repo": token_repo}))
+
+    with _stored_admin_reachable_only_by_email():
+        response = client.post(
+            "/api/me/api-tokens",
+            headers=_headers_for("random-unused-uuid", email="abhirup.ghosh@abhirupghosh.com"),
+            json={},
+        )
+
+    assert response.status_code == 403
+    token_repo.create.assert_not_called()
+
+
+def test_row_to_user_ignores_columns_the_dataclass_does_not_know() -> None:
+    from neura.db.repositories.user_repo import _row_to_user
+
+    row = {f: getattr(_stored_row("viewer"), f) for f in User.__dataclass_fields__}
+    row["column_added_by_a_future_migration"] = "x"
+
+    assert _row_to_user(row).id == USER_ID
+
+
+@pytest.mark.parametrize(
+    ("router_path", "attr", "method", "path", "body"),
+    [
+        (
+            "neura.server.api_identities",
+            "identities_router",
+            "get",
+            "/api/identities/github/begin",
+            None,
+        ),
+        (
+            "neura.server.api_identities",
+            "identities_router",
+            "delete",
+            "/api/identities/github",
+            None,
+        ),
+        (
+            "neura.server.api_identities",
+            "identities_router",
+            "post",
+            "/api/identities/complete",
+            {"token": "t"},
+        ),
+        (
+            "neura.server.api_codex_credentials",
+            "codex_credentials_router",
+            "post",
+            "/api/codex/credentials",
+            {"consent": True, "auth_json": {}},
+        ),
+        (
+            "neura.server.api_codex_credentials",
+            "codex_credentials_router",
+            "delete",
+            "/api/codex/credentials",
+            None,
+        ),
+    ],
+)
+def test_unverified_email_link_cannot_write_credentials_or_identities(
+    router_path, attr, method, path, body
+) -> None:
+    import importlib
+
+    router = getattr(importlib.import_module(router_path), attr)
+    client = TestClient(_app(router, {}), raise_server_exceptions=False)
+
+    with _stored_admin_reachable_only_by_email():
+        kwargs = {"headers": _headers_for("random-unused-uuid", email="abhirup.ghosh@abhirupghosh.com")}
+        if body is not None:
+            kwargs["json"] = body
+        response = getattr(client, method)(path, **kwargs)
+
+    assert response.status_code == 403
+    assert "verified account link" in response.json()["detail"]
+
+
+async def test_auth_link_lookup_tolerates_the_column_not_existing_yet() -> None:
+    from neura.db.repositories.user_repo import UserRepository
+
+    class _UndefinedColumnError(Exception):
+        sqlstate = "42703"
+
+    repo = UserRepository(db=object())
+    repo._execute = AsyncMock(
+        side_effect=_UndefinedColumnError('column "auth_user_id" does not exist')
+    )
+
+    assert await repo.get_by_auth_user_id("better-auth-id-123") is None

@@ -36,7 +36,11 @@ from neura.db.models.user_api_token import (
 )
 from neura.db.repositories.user_api_token_repo import UserApiTokenRepository
 from neura.db.repositories.user_repo import UserRepository
-from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.api_auth import (
+    api_auth_dependency,
+    rate_limit_dependency,
+    require_verified_identity,
+)
 from neura.server.dependencies import get_current_user_id
 
 logger = structlog.get_logger(__name__)
@@ -112,6 +116,7 @@ def _require_per_user_session(request: Request) -> str:
             status_code=403,
             detail="this endpoint requires a per-user session",
         )
+    require_verified_identity(request)
     # ``get_current_user_id`` enforces is_active and 401s on missing id.
     return get_current_user_id(request)
 

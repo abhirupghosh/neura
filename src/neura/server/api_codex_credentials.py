@@ -30,7 +30,11 @@ from pydantic import BaseModel, Field
 
 from neura.codex import auth_store
 from neura.errors import CodexAuthError
-from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.api_auth import (
+    api_auth_dependency,
+    rate_limit_dependency,
+    require_verified_identity,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -114,6 +118,7 @@ async def connect_codex_credentials(
             400,
             "Consent required: set consent=true to upload your Codex credentials to Neura.",
         )
+    require_verified_identity(request)
     user_id = _get_user_id(request)
     repo = _get_codex_auth_repo(request)
     try:
@@ -135,6 +140,7 @@ async def get_codex_credentials(request: Request) -> CodexCredentialStatus:
 @codex_credentials_router.delete("/credentials", response_model=CodexCredentialStatus)
 async def disconnect_codex_credentials(request: Request) -> CodexCredentialStatus:
     """Soft-revoke (disconnect) the caller's Codex credential. Idempotent."""
+    require_verified_identity(request)
     user_id = _get_user_id(request)
     repo = _get_codex_auth_repo(request)
     status = await auth_store.revoke_auth(repo, user_id)
