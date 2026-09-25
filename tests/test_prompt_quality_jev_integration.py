@@ -79,8 +79,8 @@ async def test_backfill_with_jev_scores_prompts_modes_and_outcomes(conn):
         (codex, 1),
     }
     p = prompts[0]
-    assert p["question_set"] == "prompt_semantic.v1" and p["task_type"] == "bugfix"
-    assert abs(p["spec_score"] - 0.6) < 1e-6 and abs(p["vague_p"] - 0.8) < 1e-6
+    assert p["question_set"] == "prompt_semantic.v2" and p["task_type"] == "bugfix"
+    assert abs(p["spec_score"] - 0.8) < 1e-6 and abs(p["vague_p"] - 0.8) < 1e-6
     assert p["input_tokens"] == 100
 
     modes = await _mode_rows(conn)

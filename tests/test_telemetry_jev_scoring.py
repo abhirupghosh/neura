@@ -122,9 +122,18 @@ def test_question_sets_have_the_shapes_jev_expects():
     q = PROMPT_SEMANTIC.questions
     for f in PROMPT_BOOLEAN_FEATURES:
         assert q[f]["type"] == "boolean" and q[f]["instructions"]
-    assert q["spec_completeness"]["type"] == "score"
-    assert isinstance(q["spec_completeness"]["criteria"], list)  # score criteria MUST be an array
-    assert q["spec_completeness"]["criteria"] == list(SPEC_CRITERIA) and len(SPEC_CRITERIA) == 5
+    # Spec completeness is five independent booleans; jev ``score`` criteria are ordered LEVELS.
+    assert list(SPEC_CRITERIA) == [
+        "names_components",
+        "states_done_criteria",
+        "says_how_to_verify",
+        "states_constraints",
+        "gives_context",
+    ]
+    for c in SPEC_CRITERIA:
+        assert q[c]["type"] == "boolean" and SPEC_CRITERIA[c] in q[c]["instructions"]
+    assert not [n for n, v in q.items() if v["type"] == "score"]
+    assert "spec_completeness" not in q and PROMPT_SEMANTIC.key == "prompt_semantic.v2"
     assert q["task_type"]["type"] == "choice" and q["task_type"]["criteria"] == TASK_TYPES
     assert set(TASK_TYPES) == {
         "bugfix",
@@ -140,7 +149,7 @@ def test_question_sets_have_the_shapes_jev_expects():
     assert set(FAILURE_MODE_CONFIRM.questions) == set(CONFIRMABLE_MODES)
     assert "interruption" not in CONFIRMABLE_MODES and "tool_denial" not in CONFIRMABLE_MODES
     assert CURRENT_KEYS == {
-        "prompt_semantic": "prompt_semantic.v1",
+        "prompt_semantic": "prompt_semantic.v2",
         "failure_mode_confirm": "failure_mode_confirm.v1",
         "session_outcome": "session_outcome.v1",
     }
@@ -275,14 +284,16 @@ async def test_score_session_parses_all_three_shapes_and_counts_tokens():
     assert stats.succeeded == {"s1"} and not stats.failed
 
     prompt = conn.writes("INSERT INTO telemetry_fact_prompt_jev")[0]
-    assert prompt[0:3] == ("s1", 1, "prompt_semantic.v1")
+    assert prompt[0:3] == ("s1", 1, "prompt_semantic.v2")
     assert prompt[3] == input_hash(PROMPT_SEMANTIC.key, prompt_state("Fix src/a.py"))
     answers = json.loads(prompt[4])
-    assert answers["spec_completeness"]["score"] == 0.6
+    assert answers["states_constraints"]["probability"] == 0.8
     assert set(answers["task_type"]["probabilities"]) == set(TASK_TYPES)
-    assert prompt[5:8] == (0.6, "bugfix", 0.7)  # spec_score, task_type, confidence
+    assert prompt[5] == pytest.approx(0.8)  # spec_score = mean of the five criterion booleans
+    assert prompt[6:8] == ("bugfix", 0.7)  # task_type, confidence
     assert prompt[8 : 8 + len(PROMPT_BOOLEAN_FEATURES)] == (0.8,) * len(PROMPT_BOOLEAN_FEATURES)
-    assert prompt[-1] == 100
+    assert prompt[-2] == 100
+    assert json.loads(prompt[-1]) == dict.fromkeys(SPEC_CRITERIA, 0.8)
 
     mode = conn.writes("UPDATE telemetry_fact_session_failure_modes")[0]
     assert mode[:4] == ("s1", "retry_spiral", 0.8, "failure_mode_confirm.v1")
@@ -414,3 +425,14 @@ async def test_failed_session_error_never_contains_prompt_text():
     )
     assert "s1" in stats.failed and "TOP-SECRET" not in stats.failed["s1"]
     assert "status=400" in stats.failed["s1"]
+
+
+def test_spec_score_is_the_mean_of_criterion_probabilities():
+    from neura.telemetry.jev_questions import spec_probabilities, spec_score
+
+    probs = dict(zip(SPEC_CRITERIA, (1.0, 0.0, 0.5, 0.25, 0.75), strict=True))
+    answers = {c: {"type": "boolean", "probability": p} for c, p in probs.items()}
+    assert spec_score(answers) == pytest.approx(0.5)
+    assert spec_probabilities(answers) == probs
+    del answers["gives_context"]
+    assert spec_score(answers) is None  # partial answers never produce a misleading mean

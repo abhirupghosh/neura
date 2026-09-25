@@ -39,6 +39,8 @@ from neura.telemetry.jev_questions import (
     PROMPT_SEMANTIC,
     SESSION_OUTCOME,
     failure_mode_set,
+    spec_probabilities,
+    spec_score,
 )
 from neura.telemetry.jev_windows import answer_summary, input_hash, prompt_state
 
@@ -194,18 +196,19 @@ _UPSERT_PROMPT_SQL = f"""
 INSERT INTO telemetry_fact_prompt_jev (
     session_id, prompt_index, question_set, input_hash, answers, spec_score, task_type,
     task_type_confidence, {", ".join(f"{f}_p" for f in PROMPT_BOOLEAN_FEATURES)},
-    input_tokens, evaluated_at
+    input_tokens, spec_criteria_probs, evaluated_at
 ) VALUES (
     $1::uuid, $2, $3, $4, $5::jsonb, $6, $7, $8,
     {", ".join(f"${i}" for i in range(9, 9 + len(PROMPT_BOOLEAN_FEATURES)))},
-    ${9 + len(PROMPT_BOOLEAN_FEATURES)}, now()
+    ${9 + len(PROMPT_BOOLEAN_FEATURES)}, ${10 + len(PROMPT_BOOLEAN_FEATURES)}::jsonb, now()
 )
 ON CONFLICT (session_id, prompt_index) DO UPDATE SET
     question_set = EXCLUDED.question_set, input_hash = EXCLUDED.input_hash,
     answers = EXCLUDED.answers, spec_score = EXCLUDED.spec_score,
     task_type = EXCLUDED.task_type, task_type_confidence = EXCLUDED.task_type_confidence,
     {", ".join(f"{f}_p = EXCLUDED.{f}_p" for f in PROMPT_BOOLEAN_FEATURES)},
-    input_tokens = EXCLUDED.input_tokens, evaluated_at = now()
+    input_tokens = EXCLUDED.input_tokens, spec_criteria_probs = EXCLUDED.spec_criteria_probs,
+    evaluated_at = now()
 """
 
 _UPDATE_MODE_SQL = """
@@ -241,11 +244,12 @@ def prompt_row(sid: str, idx: int, digest: str, r: JevResult) -> tuple:
         PROMPT_SEMANTIC.key,
         digest,
         json.dumps(answer_summary(r.answers)),
-        _num(r.score("spec_completeness")),
+        spec_score(r.answers),
         r.choice("task_type"),
         _num(task.get("confidence")),
         *(_num(r.probability(f)) for f in PROMPT_BOOLEAN_FEATURES),
         r.input_tokens,
+        json.dumps(spec_probabilities(r.answers)),
     )
 
 

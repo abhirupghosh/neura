@@ -14,9 +14,10 @@ Schema:
 
 * ``telemetry_fact_prompt_jev`` — one row per scored human prompt (same key as
   ``telemetry_fact_prompt_features``): the ``prompt_semantic`` answers (JSONB), the probabilities
-  as columns, ``spec_score`` (jev ``score`` over five completeness criteria, 0..1) and
-  ``task_type``. ``input_hash`` fingerprints (question-set key, state): re-derivation reuses the
-  row while it matches, so an unchanged prompt is never re-asked.
+  as columns, ``spec_score`` (mean of five independent spec-criterion boolean probabilities,
+  0..1), the per-criterion probabilities (``spec_criteria_probs``) and ``task_type``.
+  ``input_hash`` fingerprints (question-set key, state): re-derivation reuses the row while it
+  matches, so an unchanged prompt is never re-asked.
 * ``telemetry_fact_session_failure_modes`` gains ``rule_fired`` (FALSE = a candidate from the
   widened thresholds in ``CANDIDATE_THRESHOLDS`` that the strict rule did not fire), ``jev_prob``,
   ``jev_question_set``, ``jev_input_hash``, ``jev_input_tokens``, ``jev_evaluated_at`` and the
@@ -137,10 +138,22 @@ def upgrade() -> None:
         "telemetry_fact_prompt_jev",
         sa.Column("session_id", uuid, nullable=False),
         sa.Column("prompt_index", sa.Integer(), nullable=False),
-        sa.Column("question_set", sa.Text(), nullable=False, comment="e.g. prompt_semantic.v1"),
+        sa.Column("question_set", sa.Text(), nullable=False, comment="e.g. prompt_semantic.v2"),
         sa.Column("input_hash", sa.Text(), nullable=False),
         sa.Column("answers", postgresql.JSONB(), nullable=False),
-        sa.Column("spec_score", sa.REAL(), nullable=True, comment="jev score, 0..1."),
+        sa.Column(
+            "spec_score",
+            sa.REAL(),
+            nullable=True,
+            comment="Mean of the five spec-criterion probabilities, 0..1.",
+        ),
+        sa.Column(
+            "spec_criteria_probs",
+            postgresql.JSONB(),
+            nullable=False,
+            server_default=sa.text("'{}'::jsonb"),
+            comment="spec criterion -> jev boolean probability.",
+        ),
         sa.Column("task_type", sa.Text(), nullable=True),
         sa.Column("task_type_confidence", sa.REAL(), nullable=True),
         *(sa.Column(c, sa.REAL(), nullable=True) for c in PROMPT_PROBS),

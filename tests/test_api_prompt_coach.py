@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -41,15 +42,16 @@ BODY = {
 }
 
 
+def _spec(*probs: float) -> dict:
+    return {
+        c: {"type": "boolean", "probability": p} for c, p in zip(SPEC_CRITERIA, probs, strict=True)
+    }
+
+
 def _jev_ok(score: float = 0.6, vague: float = 0.2) -> dict:
     return {
         "answers": {
-            "spec_completeness": {
-                "type": "score",
-                "score": score,
-                "probabilities": {"0": 0.05, "3": 0.8, "5": 0.15},
-                "confidence": 0.8,
-            },
+            **_spec(score, score, score, score, score),
             "vague": {"type": "boolean", "probability": vague},
             "task_type": {
                 "type": "choice",
@@ -113,10 +115,10 @@ def _jev(**kw: Any) -> JevClient:
 
 def test_question_set_shapes():
     q = COACH_QUESTIONS.questions
-    assert COACH_QUESTIONS.key == "prompt_coach.v1"
-    assert q["spec_completeness"]["type"] == "score"
-    assert isinstance(q["spec_completeness"]["criteria"], list)  # score criteria must be an ARRAY
-    assert len(q["spec_completeness"]["criteria"]) == 5
+    assert COACH_QUESTIONS.key == "prompt_coach.v2"
+    # jev ``score`` criteria are ordered levels, not a checklist: one boolean per criterion.
+    assert not [n for n, v in q.items() if v["type"] == "score"]
+    assert all(q[c]["type"] == "boolean" for c in SPEC_CRITERIA) and len(SPEC_CRITERIA) == 5
     assert q["vague"]["type"] == "boolean"
     assert q["task_type"]["type"] == "choice" and isinstance(q["task_type"]["criteria"], dict)
 
@@ -142,24 +144,22 @@ def test_prompt_hash_is_sha256_hex():
     assert len(h) == 64 and h == prompt_hash("abc") != prompt_hash("abd")
 
 
-def test_missing_criteria_from_expected_count():
-    assert missing_criteria({"type": "score", "score": 1.0}) == []
-    assert missing_criteria({"type": "score", "score": 0.4}) == list(SPEC_CRITERIA[2:])
-    assert missing_criteria({"type": "score", "score": 0.0}) == list(SPEC_CRITERIA)
+def test_missing_criteria_reads_each_criterion_boolean():
+    assert missing_criteria(_spec(0.9, 0.9, 0.9, 0.9, 0.9)) == []
+    # Not "the last three in order": exactly the criteria jev said are absent.
+    assert missing_criteria(_spec(0.1, 0.9, 0.2, 0.9, 0.9)) == [
+        "names_components",
+        "says_how_to_verify",
+    ]
+    assert missing_criteria(_spec(0, 0, 0, 0, 0)) == list(SPEC_CRITERIA)
     assert missing_criteria(None) is None
-    assert missing_criteria({"type": "score"}) is None
-
-
-def test_missing_criteria_prefers_per_criterion_probabilities():
-    per = {c: 0.9 for c in SPEC_CRITERIA}
-    per[SPEC_CRITERIA[2]] = 0.1
-    assert missing_criteria({"score": 0.0, "criteria": per}) == [SPEC_CRITERIA[2]]
+    assert missing_criteria({"type": "score", "score": 0.4}) is None  # old shape is unusable
 
 
 def test_build_nudge():
-    full = {"spec_completeness": {"score": 1.0}, "vague": {"probability": 0.1}}
+    full = {**_spec(0.9, 0.9, 0.9, 0.9, 0.9), "vague": {"probability": 0.1}}
     assert build_nudge(full) is None
-    text = build_nudge({"spec_completeness": {"score": 0.4}, "vague": {"probability": 0.9}})
+    text = build_nudge({**_spec(0.9, 0.9, 0.1, 0.1, 0.1), "vague": {"probability": 0.9}})
     assert text is not None
     assert "ambiguous" in text and "how to verify it" in text and "what done looks like" not in text
     assert "clarifying question" in text
@@ -185,12 +185,12 @@ def test_log_only_evaluates_logs_and_never_returns_nudge(settings):
     assert r.status_code == 200
     assert r.json() == {"logged": True, "mode": "log_only", "evaluated": True}
     assert elapsed_ms < 800
-    sent = route.calls[0].request.read()
-    assert b'"criteria": [' in sent or b'"criteria":[' in sent
+    sent = json.loads(route.calls[0].request.read())
+    assert {q["type"] for q in sent["questions"].values()} == {"boolean", "choice"}
     (ev,) = repo.rows
     assert ev.status == "evaluated" and ev.mode == "log_only"
-    assert ev.spec_score == 0.2 and ev.vague_p == 0.95 and ev.task_type == "bugfix"
-    assert ev.question_set == "prompt_coach.v1"
+    assert ev.spec_score == pytest.approx(0.2) and ev.vague_p == 0.95 and ev.task_type == "bugfix"
+    assert ev.question_set == "prompt_coach.v2"
     assert ev.prompt_hash == prompt_hash(PROMPT) and ev.prompt_chars == len(PROMPT)
     assert ev.nudge_text is None
     assert PROMPT not in repr(ev.answers)

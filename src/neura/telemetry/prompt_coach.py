@@ -1,6 +1,9 @@
 """Real-time prompt coach (project 033): question set, trivial-prompt filter, nudge builder.
 
-The coach scores each human prompt with jev as it is submitted. Mode ``log_only`` (the default)
+The coach scores each human prompt with jev as it is submitted: five independent spec-criterion
+booleans (shared with ingestion, :data:`~neura.telemetry.jev_questions.SPEC_CRITERIA`),
+``vague`` and ``task_type``. ``spec_score`` is the mean of the five probabilities
+(:func:`~neura.telemetry.jev_questions.spec_score`). Mode ``log_only`` (the default)
 only records the scores; ``nudge`` would hand the hook a short ``additional_context`` naming the
 spec criteria the prompt is missing. The nudge builder is implemented and tested but stays off
 until ``COACH_MODE=nudge``.
@@ -13,24 +16,22 @@ import re
 from typing import Any
 
 from neura.telemetry.jev import QuestionSet
-
-#: Spec-completeness criteria. Order is load-bearing: jev returns ``probabilities`` keyed by how
-#: many criteria are met, and :data:`CRITERIA_NUDGES` pairs each criterion with its nudge line.
-SPEC_CRITERIA: tuple[str, ...] = (
-    "Names the specific files, components, functions or areas to change",
-    "States what done looks like (the expected result or acceptance criteria)",
-    "Says how to verify the result (tests to run, commands, what to check)",
-    "States constraints (what must not change, limits, conventions to follow)",
-    "Gives the context needed to act (error output, background, links, prior decisions)",
+from neura.telemetry.jev_questions import (
+    SPEC_CRITERIA,
+    spec_probabilities,
+    spec_questions,
 )
 
+#: Nudge phrase per spec criterion (:data:`~neura.telemetry.jev_questions.SPEC_CRITERIA`, the
+#: same five booleans ingestion asks). Order is the nudge order.
 CRITERIA_NUDGES: dict[str, str] = {
-    SPEC_CRITERIA[0]: "which files or components are in scope",
-    SPEC_CRITERIA[1]: "what done looks like",
-    SPEC_CRITERIA[2]: "how to verify it",
-    SPEC_CRITERIA[3]: "the constraints to respect",
-    SPEC_CRITERIA[4]: "the context needed (errors, background, links)",
+    "names_components": "which files or components are in scope",
+    "states_done_criteria": "what done looks like",
+    "says_how_to_verify": "how to verify it",
+    "states_constraints": "the constraints to respect",
+    "gives_context": "the context needed (errors, background, links)",
 }
+assert tuple(CRITERIA_NUDGES) == tuple(SPEC_CRITERIA)
 
 TASK_TYPES: dict[str, str] = {
     "bugfix": "Fix a defect or failing behaviour",
@@ -45,16 +46,9 @@ TASK_TYPES: dict[str, str] = {
 
 COACH_QUESTIONS = QuestionSet(
     name="prompt_coach",
-    version=1,
+    version=2,
     questions={
-        "spec_completeness": {
-            "type": "score",
-            "instructions": (
-                "The state is a prompt a developer sent to an AI coding agent. "
-                "How many of these does the prompt do?"
-            ),
-            "criteria": list(SPEC_CRITERIA),
-        },
+        **spec_questions(),
         "vague": {
             "type": "boolean",
             "instructions": (
@@ -90,30 +84,23 @@ def skip_reason(text: str) -> str | None:
     return None
 
 
-def missing_criteria(answer: dict[str, Any] | None, *, threshold: float = 0.5) -> list[str] | None:
-    """Criteria the prompt most likely misses, from a jev ``score`` answer.
+def missing_criteria(answers: dict[str, Any] | None, *, threshold: float = 0.5) -> list[str] | None:
+    """Spec criteria the prompt most likely misses (probability < ``threshold``), in nudge order.
 
-    Jev returns a distribution over *how many* criteria are met, not which ones. When the answer
-    carries per-criterion probabilities (``criteria`` = ``{criterion: p}``) those are used;
-    otherwise the expected count ``round(score * n)`` says how many are met and the rest are
-    treated as missing in :data:`SPEC_CRITERIA` order (most specific first). ``None`` means the
-    answer is unusable.
+    Reads the five per-criterion ``boolean`` answers. ``None`` means the answer is unusable (not
+    every criterion was answered).
     """
-    if not isinstance(answer, dict):
+    if not isinstance(answers, dict):
         return None
-    per = answer.get("criteria")
-    if isinstance(per, dict) and per:
-        return [c for c in SPEC_CRITERIA if float(per.get(c, 1.0)) < threshold]
-    score = answer.get("score")
-    if not isinstance(score, int | float):
+    probs = spec_probabilities(answers)
+    if len(probs) != len(SPEC_CRITERIA):
         return None
-    met = max(0, min(len(SPEC_CRITERIA), round(float(score) * len(SPEC_CRITERIA))))
-    return list(SPEC_CRITERIA[met:]) if met < len(SPEC_CRITERIA) else []
+    return [c for c in SPEC_CRITERIA if probs[c] < threshold]
 
 
 def build_nudge(answers: dict[str, Any], *, vague_threshold: float = 0.7) -> str | None:
     """Short ``additional_context`` for ``nudge`` mode; ``None`` when the prompt looks fine."""
-    missing = missing_criteria(answers.get("spec_completeness"))
+    missing = missing_criteria(answers)
     vague = (answers.get("vague") or {}).get("probability")
     is_vague = isinstance(vague, int | float) and vague >= vague_threshold
     if not missing and not is_vague:

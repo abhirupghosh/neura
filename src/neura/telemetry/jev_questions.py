@@ -3,8 +3,18 @@
 Three sets, each asked in one request against its own ``state``:
 
 * :data:`PROMPT_SEMANTIC` — one human prompt. Booleans for the semantic features the
-  deterministic lexicons get wrong (``vague`` rule precision was 0.05 against two raters), a
-  ``score`` for specification completeness, and a ``choice`` task type.
+  deterministic lexicons get wrong (``vague`` rule precision was 0.05 against two raters), one
+  boolean per specification criterion (:data:`SPEC_CRITERIA`), and a ``choice`` task type.
+
+**Spec completeness is five booleans, not a jev ``score``.** Jev's ``score`` type treats its
+``criteria`` as *ordered levels* and returns an interpolated rung index with probabilities over the
+rungs (``"0"`` .. ``"n-1"``); it does not say which items of a checklist a prompt meets. The five
+criteria are independent, so each is its own ``boolean`` question in the same request, and
+:func:`spec_score` is the documented aggregate: the **mean of the five probabilities** (0..1, the
+expected fraction of criteria met). The per-criterion probabilities are stored alongside it
+(``spec_criteria_probs``) so consumers such as the coach can say *which* criteria are missing.
+No ordered-level ``score`` is asked: the mean already orders prompts, and a second, differently
+defined completeness number would invite the two to be confused.
 * :data:`FAILURE_MODE_CONFIRM` — one boolean per failure mode. Only the candidate's own mode is
   asked (:func:`failure_mode_set`), against a bounded window of session events around the events
   the rule pointed at (:mod:`neura.telemetry.jev_windows`).
@@ -18,6 +28,9 @@ not current are re-evaluated by ``--jev-only`` backfills.
 """
 
 from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
 
 from neura.telemetry.jev import QuestionSet
 
@@ -49,17 +62,61 @@ TASK_TYPES: dict[str, str] = {
     "other": "None of the above, or a bare continuation such as 'yes' or 'go ahead'.",
 }
 
-SPEC_CRITERIA: tuple[str, ...] = (
-    "Names the specific files, directories, modules or components to work on.",
-    "States what done looks like: the expected behaviour or the conditions that must hold.",
-    "Says how to verify the result (tests to run, a command, a screenshot, numbers to compare).",
-    "States constraints on how to do it (what not to touch, what to keep, scope limits).",
-    "Gives the context the agent needs (errors, background, examples, links) to avoid guessing.",
-)
+#: Specification criteria: question name -> what the prompt must do. Order is the coach's nudge
+#: order (most specific first). Each is asked as an independent ``boolean``.
+SPEC_CRITERIA: dict[str, str] = {
+    "names_components": (
+        "Names the specific files, directories, modules, functions or components to work on."
+    ),
+    "states_done_criteria": (
+        "States what done looks like: the expected behaviour or the conditions that must hold."
+    ),
+    "says_how_to_verify": (
+        "Says how to verify the result (tests to run, a command, a screenshot, numbers to compare)."
+    ),
+    "states_constraints": (
+        "States constraints on how to do it (what not to touch, what to keep, scope limits, "
+        "conventions to follow)."
+    ),
+    "gives_context": (
+        "Gives the context the agent needs (error output, background, examples, links, prior "
+        "decisions) to act without guessing."
+    ),
+}
+
+
+def spec_questions() -> dict[str, dict[str, str]]:
+    """One ``boolean`` question per :data:`SPEC_CRITERIA` entry."""
+    return {
+        name: _bool(
+            "The state is one human prompt to a coding agent. Does the prompt do the following? "
+            + text
+        )
+        for name, text in SPEC_CRITERIA.items()
+    }
+
+
+def spec_probabilities(answers: Mapping[str, Any]) -> dict[str, float]:
+    """``criterion -> probability`` for the spec booleans jev answered (missing ones omitted)."""
+    out: dict[str, float] = {}
+    for name in SPEC_CRITERIA:
+        p = (answers.get(name) or {}).get("probability")
+        if isinstance(p, int | float) and not isinstance(p, bool):
+            out[name] = float(p)
+    return out
+
+
+def spec_score(answers: Mapping[str, Any]) -> float | None:
+    """Mean of the five spec-criterion probabilities; ``None`` unless all five were answered."""
+    probs = spec_probabilities(answers)
+    if len(probs) != len(SPEC_CRITERIA):
+        return None
+    return sum(probs.values()) / len(probs)
+
 
 PROMPT_SEMANTIC = QuestionSet(
     "prompt_semantic",
-    1,
+    2,
     {
         "vague": _bool(
             "The state is one human prompt to a coding agent. Is the core ask vague, so the agent "
@@ -89,14 +146,7 @@ PROMPT_SEMANTIC = QuestionSet(
             "or 'like this'?"
         ),
         "repro_steps": _bool("Does the prompt give steps to reproduce a problem?"),
-        "spec_completeness": {
-            "type": "score",
-            "instructions": (
-                "How completely does this prompt to a coding agent specify the work? Count the "
-                "criteria the prompt meets."
-            ),
-            "criteria": list(SPEC_CRITERIA),
-        },
+        **spec_questions(),
         "task_type": {
             "type": "choice",
             "instructions": "What kind of task does this prompt ask the coding agent to do?",

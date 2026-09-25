@@ -113,9 +113,12 @@ The deterministic rows are unchanged; they stay the audit trail.
 - **Gate.** Only when `JEV_ENABLED=true` and `AI_GATEWAY_API_KEY` is set (`client_from_settings`); every request asks
   for zero data retention and answers not routed to a ZDR provider are refused (`neura/telemetry/jev.py`).
 - **Question sets** (`neura/telemetry/jev_questions.py`, versioned; bump the version when wording changes):
-  `prompt_semantic.v1` (booleans for vague, acceptance_criteria, verification, multiple_asks, question,
-  identifier_ref, example, repro_steps; a `score` for specification completeness over five criteria; a `choice`
-  task type), `failure_mode_confirm.v1` (one boolean per mode, only the candidate's own mode is asked, against a
+  `prompt_semantic.v2` (booleans for vague, acceptance_criteria, verification, multiple_asks, question,
+  identifier_ref, example, repro_steps; five independent spec-criterion booleans — names_components,
+  states_done_criteria, says_how_to_verify, states_constraints, gives_context — with
+  `spec_score = mean(probabilities)` and the per-criterion probabilities stored in `spec_criteria_probs`; a
+  `choice` task type). Jev's `score` type is not used: its criteria are ordered levels (it returns an interpolated
+  rung index), not a checklist. The coach (`prompt_coach.v2`) asks the same five booleans; `failure_mode_confirm.v1` (one boolean per mode, only the candidate's own mode is asked, against a
   ≤ 20k-char window of the rule timeline with the rule's evidence marked `>>>`), `session_outcome.v1` (first ask,
   final agent message, changed files, last test/lint/build outcomes → `choice` outcome + "beyond the ask").
 - **Candidates.** Rules are high-recall candidate generators: widened thresholds (`CANDIDATE_THRESHOLDS`: retry 2,

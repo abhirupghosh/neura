@@ -30,6 +30,7 @@ from neura.db.repositories.telemetry_prompt_coach_repo import CoachEventInput
 from neura.server.api_auth import _rate_limit_key, api_auth_dependency, get_rate_limiter
 from neura.server.api_telemetry import _ctx, _user_id
 from neura.telemetry.jev import JevClient, JevResult, safe_error
+from neura.telemetry.jev_questions import spec_score
 from neura.telemetry.prompt_coach import (
     COACH_QUESTIONS,
     build_nudge,
@@ -156,7 +157,7 @@ async def coach_prompt(body: CoachPromptRequest, request: Request) -> CoachPromp
             evaluated = True
             ev.status = "evaluated"
             ev.answers = result.answers
-            ev.spec_score = _num(result.score("spec_completeness"))
+            ev.spec_score = spec_score(result.answers)
             ev.vague_p = _num(result.probability("vague"))
             ev.task_type = result.choice("task_type")
             if mode == "nudge":
