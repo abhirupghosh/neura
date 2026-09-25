@@ -70,7 +70,17 @@ def _is_postgres() -> bool:
     return op.get_bind().dialect.name == "postgresql"
 
 
+#: Adding a FOREIGN KEY takes SHARE ROW EXCLUSIVE on ``telemetry_sessions``,
+#: which live ingest writes continuously. Unbounded, the ALTER would queue
+#: behind an in-flight ingest transaction and every ingest query would queue
+#: behind the ALTER until the boot's ``timeout 90`` killed the deploy. A short,
+#: transaction-local ``lock_timeout`` fails fast and retryably instead (same
+#: mitigation as 014 / 016). ``SET LOCAL`` ends with the migration transaction.
+_DDL_LOCK_TIMEOUT = "5s"
+
+
 def _session_fk(table: str) -> None:
+    op.execute(f"SET LOCAL lock_timeout = '{_DDL_LOCK_TIMEOUT}'")
     op.create_foreign_key(
         f"fk_{table}_session",
         table,
