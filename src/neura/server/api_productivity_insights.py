@@ -39,6 +39,15 @@ from neura.server.api_productivity import (
     _zone,
 )
 from neura.telemetry import insights as ins
+from neura.telemetry.prompt_text import (
+    MATCH_WINDOW,
+    ORIGINATING_TEXT_CAP,
+    PROMPT_TEXT_CAP,
+    FullText,
+    PromptRef,
+    latest_before,
+    match_full_texts,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -95,7 +104,11 @@ class PromptExample(BaseModel):
     ts: datetime
     tool: str | None
     repo: str | None
+    #: Full prompt text re-extracted from telemetry events (capped at PROMPT_TEXT_CAP), or
+    #: the stored 160-char preview when the events are unavailable (``text_source``).
     text: str | None
+    text_truncated: bool = False
+    text_source: Literal["events", "preview"] = "preview"
     spec_score: float | None
     criteria: dict[str, float | None]
     task_type: str | None = None
@@ -135,6 +148,11 @@ class ReviewExample(BaseModel):
     preventable_p: float | None
     missing: str | None
     originating_prompt_preview: str | None
+    #: Full text (capped at ORIGINATING_TEXT_CAP) of the originating human prompt sent most
+    #: recently before the comment; the stored preview when the events are unavailable.
+    originating_prompt: str | None = None
+    originating_prompt_truncated: bool = False
+    originating_prompt_at: datetime | None = None
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -466,10 +484,22 @@ async def _prompt_examples(
         )
     more = len(rows) > limit
     rows = rows[:limit]
+    full = await _full_texts(
+        request,
+        [
+            PromptRef(
+                r["session_id"], r["prompt_index"], r["occurred_at"], r.get("tool") or "",
+                r.get("preview"),
+            )
+            for r in rows
+        ],
+        PROMPT_TEXT_CAP,
+    )  # fmt: skip
     items = []
     for r in rows:
         probs = _json(r.get("spec_criteria_probs")) or {}
         matches = _json(r.get("matches"))
+        ft = full.get((r["session_id"], r["prompt_index"]))
         items.append(
             PromptExample(
                 session_id=r["session_id"],
@@ -477,7 +507,9 @@ async def _prompt_examples(
                 ts=r["occurred_at"],
                 tool=r.get("tool"),
                 repo=r.get("repo_label"),
-                text=r.get("preview"),
+                text=ft.text if ft else r.get("preview"),
+                text_truncated=ft.truncated if ft else True,
+                text_source="events" if ft else "preview",
                 spec_score=r.get("spec_score"),
                 criteria={c: _float(probs.get(c)) for c in ins.CRITERIA},
                 task_type=r.get("task_type"),
@@ -490,6 +522,57 @@ async def _prompt_examples(
         last = rows[-1]
         nxt = _encode_cursor([last["spec_score"], last["session_id"], last["prompt_index"]])
     return ExamplesResponse(items=items, next_cursor=nxt)
+
+
+async def _full_texts(
+    request: Request, refs: Sequence[PromptRef], limit: int
+) -> dict[tuple[str, int], FullText]:
+    """Full text for one page of prompts; ``{}`` on failure (the preview is shown instead).
+
+    Callers pass only refs they already read under the scope rule, so this never widens
+    what the caller can see.
+    """
+    if not refs:
+        return {}
+    try:
+        rows = await _repo(request).prompt_event_rows(
+            [(r.session_id, r.occurred_at) for r in refs], MATCH_WINDOW.total_seconds()
+        )
+        return match_full_texts(refs, rows, limit=limit)
+    except Exception:
+        log.warning("productivity.insights_full_text_failed", exc_info=True)
+        return {}
+
+
+async def _originating_prompts(
+    request: Request, comments: Sequence[Mapping[str, Any]]
+) -> dict[str, tuple[Mapping[str, Any], FullText | None]]:
+    """``comment_id -> (stored prompt, full text)`` for the prompt closest before each comment."""
+    ids = [s for c in comments for s in (c.get("originating_session_ids") or [])]
+    if not ids:
+        return {}
+    stamps = [c["ts"] for c in comments if isinstance(c.get("ts"), datetime)]
+    try:
+        prompts = await _repo(request).session_prompts(ids, max(stamps) if stamps else None)
+    except Exception:
+        log.warning("productivity.insights_originating_prompts_failed", exc_info=True)
+        return {}
+    picks: dict[str, Mapping[str, Any]] = {}
+    for c in comments:
+        pick = latest_before(prompts, c.get("originating_session_ids") or [], c.get("ts"))
+        if pick is not None:
+            picks[c["comment_id"]] = pick
+    refs = list(
+        {
+            (p["session_id"], p["prompt_index"]): PromptRef(
+                p["session_id"], p["prompt_index"], p["occurred_at"], p.get("tool") or "",
+                p.get("preview"),
+            )
+            for p in picks.values()
+        }.values()
+    )  # fmt: skip
+    full = await _full_texts(request, refs, ORIGINATING_TEXT_CAP)
+    return {cid: (p, full.get((p["session_id"], p["prompt_index"]))) for cid, p in picks.items()}
 
 
 def _float(value: Any) -> float | None:
@@ -589,19 +672,10 @@ async def _review_examples(
             and (key is None or _missing_bucket(c) == key)
         ]
     page, nxt = _page_slice(rows, limit, cursor)
-    session_ids = [sid for c in page for sid in (c.get("originating_session_ids") or [])]
-    previews: dict[str, str] = {}
-    if session_ids:
-        # Previews are decoration: a telemetry-DB failure must not hide the comments.
-        try:
-            previews = await _repo(request).first_prompt_previews(session_ids)
-        except Exception:
-            log.warning("productivity.insights_prompt_previews_failed", exc_info=True)
+    chosen = await _originating_prompts(request, page)
     items = []
     for c in page:
-        preview = next(
-            (previews[s] for s in (c.get("originating_session_ids") or []) if s in previews), None
-        )
+        pick, ft = chosen.get(c["comment_id"], (None, None))
         items.append(
             ReviewExample(
                 comment_id=c["comment_id"],
@@ -619,7 +693,10 @@ async def _review_examples(
                 cause=c["cause"],
                 preventable_p=_float(c.get("preventable_p")),
                 missing=c.get("missing"),
-                originating_prompt_preview=preview,
+                originating_prompt_preview=pick.get("preview") if pick else None,
+                originating_prompt=(ft.text if ft else pick.get("preview")) if pick else None,
+                originating_prompt_truncated=(ft.truncated if ft else True) if pick else False,
+                originating_prompt_at=pick.get("occurred_at") if pick else None,
             ).model_dump(mode="json", by_alias=True)
         )
     return ExamplesResponse(items=items, next_cursor=nxt)

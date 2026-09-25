@@ -136,11 +136,16 @@ math, takeaways), `src/neura/github/review_themes.py` (themes + drafts), reposit
   Preventable with `missing` = none/NULL → `spec_gap`.
 - **Examples.** `key` is optional (omitted → all). clarity: coverage/impact key = criterion → prompts *missing*
   it; task_type key = task type; extra `order=asc|desc` (default asc = lowest score first) and an extra
-  `task_type` field. `text` is the stored prompt preview (≤ 160 chars) — full prompt text is not stored in the
-  fact tables; same field and scope rule as `/prompts`. sessions: outcomes key = outcome, failure_modes key =
+  `task_type` field. `text` is the FULL prompt: for the page's rows only, the `user_message` events within 2 s of
+  each stored prompt are re-extracted with the derivation's path (`extract_user_text` + `classify_message`,
+  human classes) and matched on preview, capped at 20,000 chars (`text_truncated`); `text_source` is
+  `events`, or `preview` (the stored 160-char preview) when the events are gone. Same self/admin scope rule as
+  `/prompts`; `matches` carries the deterministic feature spans. sessions: outcomes key = outcome, failure_modes key =
   mode, by_clarity key = outcome (items from top then bottom third, clearest first; extra `clarity` field).
   review: causes key = cause, preventable key = missing kind, themes key = theme `id`. Review items carry an
-  extra `ts`; `originating_prompt_preview` = preview of the first human prompt of the first originating session.
+  extra `ts`; `originating_prompt_preview` / `originating_prompt` (full text, capped at 4,000 chars,
+  `originating_prompt_truncated`) / `originating_prompt_at` = the originating sessions' human prompt sent most
+  recently before the comment.
   Cursors are opaque; limit ≤ 50 (422 above).
 - **Themes.** Only comments on PRs authored by the scoped users; `repo` matches `owner/name` or `name`.
   Theme `id` = first 12 hex of sha1(`slip_type|path_area`) (stable across calls). Draft Don't = the typical

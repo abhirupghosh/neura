@@ -133,6 +133,40 @@ class FakeRepo:
     async def first_prompt_previews(self, session_ids):
         return {s: f"first prompt of {s[:8]}" for s in session_ids}
 
+    # Full-text reads: every session has one human prompt at T0 ("fix the thing ...") and,
+    # for review sessions, prompts an hour either side of the comment.
+    event_pairs: list[tuple[str, datetime]] | None = None
+
+    def _full(self, sid: str) -> str:
+        i = int(sid[1:8])
+        tail = "x" * 25_000 if i == 4 else " and run pytest to verify."
+        return f"fix the thing {i}{tail}"
+
+    async def prompt_event_rows(self, pairs, window_sec=2.0):
+        self.event_pairs = list(pairs)
+        self.calls.append(("prompt_event_rows", sorted({s for s, _ in pairs})))
+        return [
+            {
+                "session_id": sid,
+                "occurred_at": ts,
+                "payload": {"userType": "external", "message": {"content": self._full(sid)}},
+            }
+            for sid, ts in pairs
+        ]
+
+    async def session_prompts(self, session_ids, before):
+        rows = []
+        for sid in dict.fromkeys(session_ids):
+            i = int(sid[1:8])
+            comment_at = T0 - timedelta(days=i)
+            for k, at in enumerate(
+                (comment_at - timedelta(hours=1), comment_at + timedelta(hours=1))
+            ):
+                if before is None or at <= before:
+                    rows.append({"session_id": sid, "prompt_index": k + 1, "occurred_at": at,
+                                 "tool": "claude", "preview": f"p{k + 1}"})  # fmt: skip
+        return sorted(rows, key=lambda r: r["occurred_at"])
+
     async def hourly(self, user_ids, start, end):
         return []
 
@@ -413,8 +447,57 @@ class TestExamples:
         assert len(body["items"]) == 4
         item = body["items"][0]
         assert item["cause"] == "spec_gap" and item["class"] == "defect"
-        assert item["originating_prompt_preview"].startswith("first prompt of")
         assert item["pr"]["repo"] == "org/neura"
+        # The prompt closest *before* the comment (index 1), not the later one, in full.
+        assert item["originating_prompt_preview"] == "p1"
+        assert item["originating_prompt"].endswith("and run pytest to verify.")
+        assert item["originating_prompt_truncated"] is False
+        assert item["originating_prompt_at"] is not None
+
+    def test_review_full_text_capped_at_4k(self):
+        repo = FakeRepo()
+        body = _get(_client(repo, gh=FakeGh()), "/insights/examples", panel="review",
+                    lens="causes", key="implementation_slip").json()  # fmt: skip
+        long = [i for i in body["items"] if i["originating_prompt"].startswith("fix the thing 4")]
+        assert long and len(long[0]["originating_prompt"]) == 4_000
+        assert long[0]["originating_prompt_truncated"] is True
+
+    def test_clarity_full_text_page_bounded(self):
+        repo = FakeRepo()
+        body = _get(_client(repo), "/insights/examples", panel="clarity", limit=2).json()
+        # Only the two page rows were re-extracted, and only the caller's sessions.
+        assert repo.event_pairs == [(_sid(ME, 0), T0), (_sid(ME, 1), T0)]
+        item = body["items"][0]
+        assert item["text"] == "fix the thing 0 and run pytest to verify."
+        assert item["text_source"] == "events" and item["text_truncated"] is False
+        assert item["matches"] == {"path_ref": ["src/a.py"]}
+
+    def test_clarity_full_text_capped_at_20k(self):
+        body = _get(_client(), "/insights/examples", panel="clarity", order="asc").json()
+        long = next(i for i in body["items"] if i["prompt_index"] == 4)
+        assert len(long["text"]) == 20_000 and long["text_truncated"] is True
+
+    def test_clarity_falls_back_to_preview_when_events_fail(self):
+        repo = FakeRepo()
+
+        async def boom(*a, **k):
+            raise RuntimeError("telemetry down")
+
+        repo.prompt_event_rows = boom  # type: ignore[method-assign]
+        item = _get(_client(repo), "/insights/examples", panel="clarity").json()["items"][0]
+        assert item["text"] == "fix the thing 0" and item["text_source"] == "preview"
+
+    def test_admin_full_text_for_other_user_only_their_sessions(self):
+        repo = FakeRepo()
+        repo.example_rows.append({**repo.example_rows[0], "session_id": _sid(OTHER, 0),
+                                  "user_id": OTHER, "prompt_index": 9})  # fmt: skip
+        _get(_client(repo, user=ADMIN), "/insights/examples", panel="clarity", user_ids=OTHER)
+        assert repo.event_pairs == [(_sid(OTHER, 0), T0)]
+        # A non-admin asking for OTHER is refused before any extraction happens.
+        repo2 = FakeRepo()
+        assert _get(_client(repo2), "/insights/examples", panel="clarity",
+                    user_ids=OTHER).status_code == 403  # fmt: skip
+        assert repo2.event_pairs is None
 
     def test_review_examples_preventable_and_themes(self):
         client = _client(gh=FakeGh())

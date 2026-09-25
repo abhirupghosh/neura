@@ -534,6 +534,47 @@ class ProductivityRepository(_TimeoutMixin, BaseRepository):
         )
         return {r["session_id"]: r["preview"] for r in rows}
 
+    async def prompt_event_rows(
+        self, pairs: Sequence[tuple[str, datetime]], window_sec: float = 2.0
+    ) -> list[dict[str, Any]]:
+        """``user_message`` events within ``window_sec`` of each ``(session_id, occurred_at)``.
+
+        Bounded to the caller's page (<= 50 pairs); tool results are dropped in
+        SQL like ``originating_sessions.AsyncpgTelemetryReader.prompts``.
+        """
+        pairs = [(s, t) for s, t in pairs if s and _is_uuid(s)]
+        if not pairs:
+            return []
+        return await self._execute(
+            "SELECT DISTINCT ON (e.id) e.session_id::text AS session_id, e.occurred_at, "
+            "e.payload FROM unnest(%s::uuid[], %s::timestamptz[]) AS w(sid, ts) "
+            "JOIN telemetry_events e ON e.session_id = w.sid AND e.type = 'user_message' "
+            "AND e.occurred_at >= w.ts - make_interval(secs => %s) "
+            "AND e.occurred_at <= w.ts + make_interval(secs => %s) "
+            "AND (jsonb_typeof(e.payload->'message'->'content') = 'array' "
+            "AND e.payload->'message'->'content'->0->>'type' = 'tool_result') IS NOT TRUE "
+            "ORDER BY e.id",
+            ([s for s, _ in pairs], [t for _, t in pairs], window_sec, window_sec),
+        )
+
+    async def session_prompts(
+        self, session_ids: Sequence[str], before: datetime | None
+    ) -> list[dict[str, Any]]:
+        """Stored human prompts of ``session_ids`` sent at or before ``before``."""
+        ids = [s for s in dict.fromkeys(session_ids) if s and _is_uuid(s)]
+        if not ids:
+            return []
+        where = ["session_id = ANY(%s::uuid[])", "kind = 'human'"]
+        args: list[Any] = [ids]
+        if before is not None:
+            where.append("occurred_at <= %s")
+            args.append(before)
+        return await self._execute(
+            "SELECT session_id::text AS session_id, prompt_index, occurred_at, tool, preview "
+            f"FROM telemetry_fact_prompts {_where(where)}ORDER BY occurred_at",
+            tuple(args),
+        )
+
     async def insight_hourly(
         self, user_ids: Sequence[str] | None, start: datetime, end: datetime
     ) -> list[dict[str, Any]]:

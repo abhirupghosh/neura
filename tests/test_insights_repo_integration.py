@@ -200,6 +200,35 @@ async def test_telemetry_insight_queries(tel):
     assert sum(r["confirmed_modes"] for r in sess) == 1
     assert all(r["hour"].tzinfo is not None for r in hourly)
 
+    # Full text: user_message events near a stored prompt time, tool results dropped in SQL.
+    async with pool.acquire() as c:
+        for seq, (sid, at, content) in enumerate(
+            [
+                (s1, T0 - timedelta(minutes=30), "the full first prompt, much longer"),
+                (s1, T0 - timedelta(minutes=30), [{"type": "tool_result", "content": "x"}]),
+                (s1, T0 - timedelta(minutes=10), "far away in time"),
+                (s3, T0 - timedelta(minutes=30), "other user's prompt"),
+            ]
+        ):
+            await c.execute(
+                "INSERT INTO telemetry_events (session_id, seq, idempotency_key, type, payload, "
+                "occurred_at) VALUES ($1::uuid, $2, $3, 'user_message', $4::jsonb, $5)",
+                sid,
+                seq,
+                f"k-{uuid.uuid4()}",
+                json.dumps({"userType": "external", "message": {"content": content}}),
+                at,
+            )
+    ev = await repo.prompt_event_rows([(s1, T0 - timedelta(minutes=30)), ("bad", T0)])
+    assert len(ev) == 1 and ev[0]["session_id"] == s1
+    payload = ev[0]["payload"]
+    payload = json.loads(payload) if isinstance(payload, str) else payload
+    assert payload["message"]["content"] == "the full first prompt, much longer"
+
+    before = await repo.session_prompts([s1, s2], T0 - timedelta(minutes=29, seconds=30))
+    assert [(r["session_id"], r["prompt_index"]) for r in before] == [(s1, 0), (s2, 0)]
+    assert len(await repo.session_prompts([s1], None)) == 2  # the slash prompt is excluded
+
 
 # ---------------------------------------------------------------- main DB
 
