@@ -137,6 +137,7 @@ TELEMETRY_REPOSITORIES: tuple[str, ...] = (
     "TelemetryAggregateRepository",
     "TelemetryParallelismRepository",
     "TelemetryGitContextRepository",
+    "TelemetryPromptCoachRepository",
     "ProductivityRepository",
 )
 TELEMETRY_POOL_IDENTIFIER = "telemetry_db_pool"

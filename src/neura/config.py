@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote, urlparse
 
 from pydantic import Field, model_validator
@@ -174,6 +175,11 @@ class Settings(BaseSettings):
     AI_GATEWAY_API_KEY: str = ""
     JEV_MODEL: str = "typesafe-ai/jev"
     JEV_ENABLED: bool = False
+    # Real-time prompt coach (project 033). "log_only" never returns nudge text to the hook;
+    # "nudge" would return ``additional_context`` built from missing spec criteria.
+    COACH_MODE: Literal["log_only", "nudge"] = "log_only"
+    COACH_BUDGET_MS: int = 800  # whole request, jev + log write
+    COACH_JEV_TIMEOUT_MS: int = 600
 
     # OpenRouter
     OPENROUTER_API_KEY: str = ""
