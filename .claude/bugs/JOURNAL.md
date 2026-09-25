@@ -27,6 +27,17 @@ This file is a local cache. The source of truth is the GitHub Issue on `abhirupg
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-007: Resumed/forked Claude copies with a rewritten sessionId still double-counted
+- **Date**: 2026-09-25
+- **Commit**: see PR (branch `fix/productivity-fork-session-rewrites`)
+- **File(s)**: `src/neura/telemetry/productivity_derivation.py`
+- **Root cause**: BUG-006's proof needed the copy to keep the parent's `sessionId`. Some copies (resume-as-new / `--fork-session`) rewrite `sessionId` to the new session's own id, so they look native. `--forked-only` also chose sessions by shared `started_at`, which fails once a session picks up an epoch-0 event (the original `c9488991` now has `started_at = 1970-01-01`).
+- **Fix**: Prove copies by the same payload `uuid` at the same `occurred_at` in another UUID-named session of the same user, found by time overlap. Owner = the holder whose line carries its own `sessionId`, then earliest `created_at`/id. Peer events are read per peer via LATERAL on `(session_id, seq)` (the unconstrained version seq-scanned 14M rows). `--forked-only` now also selects sessions with duplicated prompt facts.
+- **Lesson**: Don't prove a copy by a field the copier may rewrite (`sessionId`); use the line's own immutable identity (`uuid` + timestamp). Never pick candidates by `started_at`: one bad event moves it.
+- **Triggered by**: coordinator report after the PR #396 rollout (duplicates went 99 → 68, not 0).
+- **Tags**: telemetry, productivity, dedup, claude-code, forks, performance
+- **Issue**: none
+
 ### BUG-006: Forked Claude transcripts double-counted productivity prompts
 - **Date**: 2026-09-25
 - **Commit**: see PR (branch `fix/productivity-forked-session-dups`)
