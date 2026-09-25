@@ -267,3 +267,12 @@ def test_typicality_is_bounded_and_only_for_returned_themes(monkeypatch):
     # Deterministic: same sample and exemplars regardless of input order.
     again = rt.build_themes(list(reversed(big + other)), now=NOW, limit=1)
     assert again[0]["exemplars"] == themes[0]["exemplars"]
+
+
+def test_catch_all_other_never_becomes_a_theme():
+    # Comments the lexicon can't place share no fix, so no rule should be drafted from them.
+    vague = [_c(i, i % 4, "Consider revisiting this approach.") for i in range(12)]
+    assert all(t["slip_type"] != "other" for t in build_themes(vague, now=NOW))
+    assert build_themes(vague, now=NOW) == []
+    mixed = [*vague, *[_c(20 + i, i, "This swallows the exception.") for i in range(3)]]
+    assert [t["slip_type"] for t in build_themes(mixed, now=NOW)] == ["error_handling"]
