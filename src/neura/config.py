@@ -170,6 +170,11 @@ class Settings(BaseSettings):
             return "require"
         return None
 
+    # Vercel AI Gateway evaluation models (project 033: typesafe-ai/jev)
+    AI_GATEWAY_API_KEY: str = ""
+    JEV_MODEL: str = "typesafe-ai/jev"
+    JEV_ENABLED: bool = False
+
     # OpenRouter
     OPENROUTER_API_KEY: str = ""
     DEFAULT_AGENT_MODEL: str = "minimax/minimax-m2.5"
