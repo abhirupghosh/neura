@@ -73,6 +73,7 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/db/migrations_telemetry/versions/016_repo_source_file_paths.py",
         "src/neura/db/migrations_telemetry/versions/017_git_contexts.py",
         "src/neura/db/migrations_telemetry/versions/018_productivity_facts.py",
+        "src/neura/db/migrations_telemetry/versions/019_session_pr_linkage.py",
         # --- Main-tree migrations that created/widened the duplicate copies.
         #     Historical; retirement plan in docs/telemetry-analytics.md §8.
         "src/neura/db/migrations/versions/053_telemetry_ingestion.py",
@@ -87,6 +88,10 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/telemetry/parallelism.py",
         "src/neura/telemetry/productivity_derivation.py",
         "src/neura/telemetry/repo_derivation.py",
+        # session_pr_derivation runs on the telemetry pool (queue job /
+        # backfill script); main-DB github_prs is read via a separate lookup.
+        "src/neura/telemetry/session_pr_derivation.py",
+        "src/neura/telemetry/session_prs.py",
         "src/neura/telemetry/transitions.py",
         "src/neura/telemetry/derivation/__init__.py",
         "src/neura/telemetry/derivation/event.py",
