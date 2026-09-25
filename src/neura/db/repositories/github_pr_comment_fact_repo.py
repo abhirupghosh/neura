@@ -117,14 +117,22 @@ class GitHubPRCommentFactRepository(BaseRepository):
         """Comments with no fact, an older ``rule_version``, or a stale fact.
 
         Stale = the comment row changed (``updated_at`` trigger) after it was
-        classified, e.g. the GraphQL pass patched thread resolution. Keyset
+        classified, e.g. the GraphQL pass patched thread resolution, **or**,
+        for a review-thread root, any reply in its thread changed after the
+        root was classified (``update_thread_replies``, a new reply). Reply
+        deletion touches the root row (:meth:`GitHubPRCommentRepository.delete`),
+        so it surfaces through the first condition. Keyset
         on ``c.id`` so the backfill resumes where it stopped.
         """
         clauses = []
         args: list[Any] = []
         if not force:
             clauses.append(
-                "(f.comment_id IS NULL OR f.rule_version < %s OR c.updated_at > f.classified_at)"
+                "(f.comment_id IS NULL OR f.rule_version < %s OR c.updated_at > f.classified_at"
+                " OR (c.kind = 'review_comment' AND c.in_reply_to_id IS NULL AND EXISTS ("
+                "SELECT 1 FROM github_pr_comments r WHERE r.pr_id = c.pr_id"
+                " AND r.kind = 'review_comment' AND r.in_reply_to_id = c.github_comment_id"
+                " AND r.updated_at > f.classified_at)))"
             )
             args.append(rule_version)
         if after_id is not None:

@@ -20,6 +20,17 @@ lines (``> …``), HTML comments, ``<details>`` bodies, inline code and
 image/badge markup are removed. Quoted reviewer text therefore never
 re-classifies a reply, and a word inside a code sample never fires a rule.
 
+Structured AI markers (Greptile badges, CodeRabbit category lines, …) are
+honoured only for ``reviewer_kind == 'ai_reviewer'`` authors, and only in
+the comment's *own* markup: fenced blocks, quoted lines and inline code are
+stripped first, so a human reply quoting a Greptile ``P1`` badge is not a
+defect.
+
+Every pattern here is linear-time (no character class can re-scan past the
+next opener, so an unclosed ``<a`` cannot trigger an O(n²) rescan), and the
+body is capped at :data:`MAX_BODY_CHARS` before any matching — the
+classifier runs inline in the webhook / sync write path.
+
 Every result carries the matched ``rule_id`` and :data:`RULE_VERSION`.
 **Any change to a pattern, the rule order, or the cleaning step must bump
 ``RULE_VERSION``** — ``scripts/backfill_comment_facts.py`` reclassifies
@@ -38,7 +49,12 @@ from dataclasses import dataclass
 
 #: Bump on ANY rule / order / cleaning change. The backfill reclassifies
 #: rows whose ``rule_version`` is lower.
-RULE_VERSION = 1
+RULE_VERSION = 2
+
+#: Only the first N characters are classified. GitHub caps bodies at 65 536;
+#: the class is decided by the opening prose, and the cap bounds the
+#: worst-case cost of every pattern below on the webhook path.
+MAX_BODY_CHARS = 20_000
 
 #: Review-feedback classes, in first-match-wins order (spec §4).
 FEEDBACK_CLASSES: tuple[str, ...] = (
@@ -95,22 +111,45 @@ _SUGGESTION_RE = re.compile(r"```[ \t]*suggestion\b", re.IGNORECASE)
 _FENCE_RE = re.compile(r"(```|~~~).*?(\1|\Z)", re.DOTALL)
 _HTML_COMMENT_RE = re.compile(r"<!--.*?(-->|\Z)", re.DOTALL)
 _DETAILS_RE = re.compile(r"<details\b.*?(</details>|\Z)", re.DOTALL | re.IGNORECASE)
-_IMG_RE = re.compile(r"<img\b[^>]*>|!\[[^\]]*\]\([^)]*\)", re.IGNORECASE)
-_TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>")
+# The negated classes exclude the *opener* as well as the closer: a scan that
+# starts at an unclosed ``<a`` stops at the next ``<`` instead of running to
+# the end of the body, which keeps ``sub`` linear on adversarial input.
+_IMG_RE = re.compile(
+    r"<img\b[^<>]*>|!\[[^\[\]\n]*\]\([^()\n]*\)",
+    re.IGNORECASE,
+)
+_TAG_RE = re.compile(r"</?[a-zA-Z][^<>]*>")
 _INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 _QUOTE_LINE_RE = re.compile(r"^[ \t]*>.*$", re.MULTILINE)
 
 
 def has_suggestion_block(body: str | None) -> bool:
     """Whether the body carries a GitHub ```` ```suggestion ```` block."""
-    return bool(body and _SUGGESTION_RE.search(body))
+    return bool(body and _SUGGESTION_RE.search(_cap(body)))
+
+
+def _cap(body: str) -> str:
+    return body[:MAX_BODY_CHARS]
+
+
+def own_markup(body: str | None) -> str:
+    """The comment's own markup: fences, quoted lines and inline code removed.
+
+    HTML (badges, ``<details>``, HTML comments) is kept — that is where the
+    AI reviewers put their structured markers.
+    """
+    if not body:
+        return ""
+    text = _FENCE_RE.sub(" ", _cap(body))
+    text = _QUOTE_LINE_RE.sub(" ", text)
+    return _INLINE_CODE_RE.sub(" ", text)
 
 
 def clean_body(body: str | None) -> str:
     """Strip everything that is not the reviewer's own prose."""
     if not body:
         return ""
-    text = _HTML_COMMENT_RE.sub(" ", body)
+    text = _HTML_COMMENT_RE.sub(" ", _cap(body))
     text = _FENCE_RE.sub(" ", text)
     text = _DETAILS_RE.sub(" ", text)
     text = _QUOTE_LINE_RE.sub(" ", text)
@@ -121,8 +160,9 @@ def clean_body(body: str | None) -> str:
 
 
 # ---------------------------------------------------------------------------
-# AI-reviewer structure (matched against the RAW body: the markers live in
-# HTML / emphasis markup that cleaning removes)
+# AI-reviewer structure (matched against own_markup(): the markers live in
+# HTML / emphasis markup that clean_body removes, but quoted / fenced copies
+# of another comment's markers must not count)
 # ---------------------------------------------------------------------------
 
 # Whole-PR walkthroughs. They mention "bug", "tests", … while describing
@@ -283,8 +323,9 @@ def classify_comment(c: CommentInput) -> Classification:
     if not raw.strip():
         return result("ack", "ack.review_approved_empty")
 
+    markup = own_markup(raw)
     for rule_id, pattern in _AI_SUMMARY_RULES:
-        if pattern.search(raw):
+        if pattern.search(markup):
             return result("other", rule_id)
 
     text = clean_body(raw).lower()
@@ -293,9 +334,10 @@ def classify_comment(c: CommentInput) -> Classification:
     if spec_rule[2].search(text):
         return result(spec_rule[1], spec_rule[0])
 
-    for rule_id, pattern, cls in _AI_TAG_RULES:
-        if pattern.search(raw):
-            return result(cls, rule_id)
+    if c.reviewer_kind == "ai_reviewer":
+        for rule_id, pattern, cls in _AI_TAG_RULES:
+            if pattern.search(markup):
+                return result(cls, rule_id)
 
     for rule_id, cls, pattern in _KEYWORD_RULES[1:]:
         if cls == "defect" and pattern.search(text):

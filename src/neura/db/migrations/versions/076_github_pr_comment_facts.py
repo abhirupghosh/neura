@@ -18,9 +18,13 @@ kept so the backfill does not revisit them, filtered out of the rollup.
 ``class`` × ``reviewer_kind`` per PR row, with comments per 100 changed
 lines from ``github_prs.additions + deletions`` (NULL for a 0-line PR).
 
-New table only; the hot ``github_pr_comments`` table is not altered, so
-no lock-timeout dance is needed. The FK cascades so a deleted comment
-takes its fact with it.
+New table only, but its two foreign keys take ``SHARE ROW EXCLUSIVE`` on
+the hot ``github_pr_comments`` / ``github_prs`` tables, which blocks the
+webhook writers. The whole upgrade/downgrade therefore runs under a
+transaction-local ``lock_timeout`` (as in ``075``): if a long transaction
+holds either table, the migration fails fast instead of queueing every
+webhook write behind it. The FK cascades so a deleted comment takes its
+fact with it.
 """
 
 from __future__ import annotations
@@ -71,6 +75,10 @@ GROUP BY f.pr_id, p.repo_full_name, p.pr_number, f.reviewer_kind, f.class,
 """
 
 
+# Fail fast rather than queue webhook writes behind the FK lock wait.
+_LOCK_TIMEOUT = "5s"
+
+
 def _is_postgres() -> bool:
     return op.get_bind().dialect.name == "postgresql"
 
@@ -79,6 +87,7 @@ def upgrade() -> None:
     if not _is_postgres():
         return
 
+    op.execute(sa.text(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'"))
     op.create_table(
         "github_pr_comment_facts",
         sa.Column("comment_id", postgresql.UUID(as_uuid=False), primary_key=True),
@@ -135,6 +144,7 @@ def upgrade() -> None:
 def downgrade() -> None:
     if not _is_postgres():
         return
+    op.execute(sa.text(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'"))
     op.execute(sa.text("DROP VIEW IF EXISTS github_pr_comment_rollup"))
     op.drop_index("idx_github_pr_comment_facts_rule_version", table_name="github_pr_comment_facts")
     op.drop_index("idx_github_pr_comment_facts_pr", table_name="github_pr_comment_facts")

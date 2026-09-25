@@ -316,3 +316,180 @@ async def test_backfill_picks_up_stale_thread_state() -> None:
     repo.comments["c-1"].update(is_resolved=True, updated_at=datetime.now(UTC) + timedelta(1))
     await mod.run_backfill(repo)
     assert repo.facts["c-1"]["addressed"] is True
+
+
+# ---------------------------------------------------------------------------
+# Codex review finding 4: negated / interrogative replies
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "This hasn't been fixed.",
+        "This hasn’t been fixed.",
+        "not fixed yet",
+        "Haven't fixed yet",
+        "Is this fixed?",
+        "Has it been addressed",
+        "fixed?",
+        "Will be fixed in a follow-up.",
+        "I'll get it done tomorrow",
+        "I don't think this is fixed",
+    ],
+)
+def test_reply_negated_or_question_not_addressed(body: str) -> None:
+    assert not reply_says_addressed(body)
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["Done", "Fixed in 1a2b3c", "Updated, thanks", "Good catch. Fixed!", "Why? Fixed now."],
+)
+def test_reply_affirmative_addressed(body: str) -> None:
+    assert reply_says_addressed(body)
+
+
+def test_unverified_later_commit_never_counts_as_addressed() -> None:
+    r = detect_addressed(
+        kind="review_comment",
+        comment_class="defect",
+        is_root=True,
+        is_resolved=False,
+        is_outdated=False,
+        reply_bodies=["not fixed yet"],
+        later_commit_count=5,
+        commit_touch=None,
+    )
+    assert r.addressed is False
+    assert r.evidence == ("later_commit_unverified",)
+
+
+# ---------------------------------------------------------------------------
+# Codex review finding 3: thread-state / reply changes re-derive roots
+# ---------------------------------------------------------------------------
+
+
+def _row(cid: str, gid: int, parent: int | None = None) -> dict[str, Any]:
+    return {
+        "id": cid,
+        "pr_id": "pr-1",
+        "kind": "review_comment",
+        "in_reply_to_id": parent,
+        "github_comment_id": gid,
+    }
+
+
+class _RecordingDB:
+    """Minimal ``execute`` double: records SQL, answers the rederive SELECTs."""
+
+    dialect = "postgres"
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.sql: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def execute(self, sql: str, args: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        self.sql.append((sql, args))
+        if sql.startswith("SELECT DISTINCT in_reply_to_id"):
+            return [
+                {"in_reply_to_id": r["in_reply_to_id"]}
+                for r in self.rows
+                if r["github_comment_id"] == args[0] and r["in_reply_to_id"]
+            ]
+        if sql.startswith("SELECT id, pr_id, kind, in_reply_to_id"):
+            return [r for r in self.rows if r["github_comment_id"] == args[0]]
+        return []
+
+
+async def test_update_thread_state_rederives_review_comment() -> None:
+    facts = AsyncMock()
+    repo = GitHubPRCommentRepository(_RecordingDB([_row("c-1", 1)]), facts=facts)
+    await repo.update_thread_state(github_comment_id=1, kind="review_comment", is_resolved=True)
+    facts.safe_derive.assert_awaited_once()
+    assert facts.safe_derive.await_args.args[0]["id"] == "c-1"
+
+    facts.reset_mock()
+    await repo.update_thread_state(github_comment_id=1, kind="issue_comment", is_minimized=True)
+    facts.safe_derive.assert_not_awaited()
+
+
+async def test_update_thread_replies_rederives_root() -> None:
+    facts = AsyncMock()
+    repo = GitHubPRCommentRepository(_RecordingDB([_row("c-1", 1)]), facts=facts)
+    await repo.update_thread_replies(root_comment_id=1, is_resolved=True)
+    facts.safe_derive.assert_awaited_once()
+    assert facts.safe_derive.await_args.args[0]["id"] == "c-1"
+
+
+async def test_reply_deletion_touches_and_rederives_root() -> None:
+    db = _RecordingDB([_row("c-1", 1), _row("c-2", 2, parent=1)])
+    facts = AsyncMock()
+    repo = GitHubPRCommentRepository(db, facts=facts)
+    await repo.delete(2, "review_comment")
+    touched = [a for s, a in db.sql if s.startswith("UPDATE") and "updated_at = now()" in s]
+    assert touched == [(1,)]
+    assert [c.args[0]["id"] for c in facts.safe_derive.await_args_list] == ["c-1"]
+
+
+async def test_rederive_failure_never_blocks_write() -> None:
+    failing = AsyncMock()
+    failing.load_context.side_effect = RuntimeError("db down")
+    db = _RecordingDB([_row("c-1", 1), _row("c-2", 2, parent=1)])
+    repo = GitHubPRCommentRepository(db, facts=CommentFactsDeriver(failing))
+    await repo.update_thread_state(github_comment_id=1, kind="review_comment", is_resolved=True)
+    await repo.update_thread_replies(root_comment_id=1, is_resolved=True)
+    await repo.delete(2, "review_comment")
+    assert any(s.startswith("DELETE") for s, _ in db.sql)
+
+
+async def test_resolution_flips_addressed_inline() -> None:
+    """The GraphQL overlay resolving a thread re-derives addressed=True at once."""
+    facts_repo = FakeFactsRepo()
+    root = facts_repo.add("c-1", body="This crashes", is_resolved=False, is_outdated=False)
+    deriver = CommentFactsDeriver(facts_repo)
+    await deriver.derive(root)
+    assert facts_repo.facts["c-1"]["addressed"] is False
+
+    class _DB(_RecordingDB):
+        async def execute(self, sql: str, args: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+            if sql.startswith("UPDATE"):
+                root["is_resolved"] = True
+            return await super().execute(sql, args)
+
+    repo = GitHubPRCommentRepository(_DB([root]), facts=deriver)
+    await repo.update_thread_state(github_comment_id=1, kind="review_comment", is_resolved=True)
+    assert facts_repo.facts["c-1"]["addressed"] is True
+
+
+async def test_list_pending_sql_covers_reply_staleness() -> None:
+    from neura.db.repositories.github_pr_comment_fact_repo import (
+        GitHubPRCommentFactRepository,
+    )
+
+    db = _RecordingDB([])
+    await GitHubPRCommentFactRepository(db).list_pending(rule_version=2, after_id=None, limit=5)
+    sql = db.sql[0][0]
+    assert "r.in_reply_to_id = c.github_comment_id" in sql
+    assert "r.updated_at > f.classified_at" in sql
+
+
+async def test_backfill_picks_up_root_after_reply_deletion() -> None:
+    mod = _load_backfill()
+    repo = FakeFactsRepo()
+    repo.add("c-1", body="This crashes", is_resolved=False, is_outdated=False)
+    repo.add(
+        "c-2",
+        body="Fixed",
+        author_login="author",
+        in_reply_to_id=1,
+        created_at_remote=T0 + timedelta(minutes=5),
+    )
+    await mod.run_backfill(repo)
+    assert repo.facts["c-1"]["addressed"] is True
+    # Reply deleted: delete() touches the root's updated_at -> stale -> rederived.
+    del repo.comments["c-2"]
+    repo.facts.pop("c-2")
+    repo.comments["c-1"]["updated_at"] = datetime.now(UTC) + timedelta(1)
+    await mod.run_backfill(repo)
+    assert repo.facts["c-1"]["addressed"] is False

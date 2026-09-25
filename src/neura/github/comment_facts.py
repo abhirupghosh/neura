@@ -10,8 +10,11 @@ Two halves:
                         lines changed after the comment
   ``commit_touch``      a later PR commit's diff touched ``path`` within
                         ±:data:`LINE_WINDOW` of the anchor line
-  ``reply``             a later reply in the thread matches
-                        ``done|fixed|updated|addressed`` (not negated)
+  ``reply``             a later reply in the thread *affirms* completion:
+                        a sentence containing ``done|fixed|updated|addressed``
+                        that is not a question and has no negation / future
+                        marker in the preceding words (see
+                        :func:`reply_says_addressed`)
   ``later_commit_unverified``
                         informational only, NOT counted: later PR commits
                         exist but no diff was available to check the lines
@@ -60,11 +63,29 @@ ACTIONABLE_CLASSES: frozenset[str] = frozenset(
     {"spec_mismatch", "defect", "missing_tests", "design", "docs", "nit", "question", "other"}
 )
 
-_REPLY_DONE_RE = re.compile(r"\b(done|fixed|updated|addressed)\b")
-_REPLY_NEGATED_RE = re.compile(
-    r"\b(not|n't|never|yet to be|will be|to be)\s+(yet\s+)?(been\s+)?"
-    r"(done|fixed|updated|addressed)\b"
-)
+_DONE_WORDS = frozenset({"done", "fixed", "updated", "addressed"})
+#: Words in the few tokens before a completion word that cancel it: negation
+#: ("not fixed", "hasn't been fixed") and future / conditional intent
+#: ("will be fixed", "going to be addressed", "once it's updated").
+_CANCEL_WORDS = frozenset(
+    {
+        "not", "no", "never", "nothing", "neither", "nor", "without", "cannot",
+        "yet", "dont", "doesnt", "didnt", "isnt", "hasnt", "havent", "wasnt",
+        "werent", "arent", "wont", "cant", "couldnt", "shouldnt", "wouldnt", "aint",
+        "will", "would", "should", "shall", "going", "gonna", "need", "needs",
+        "to", "once", "if", "when", "until", "unless", "after", "later", "todo",
+    }
+)  # fmt: skip
+#: A sentence opening with an auxiliary is a question even without "?".
+_QUESTION_OPENERS = frozenset(
+    {
+        "is", "are", "was", "were", "has", "have", "had", "did", "does", "do",
+        "can", "could", "should", "would", "will", "shall", "may", "might",
+    }
+)  # fmt: skip
+_NEGATION_WINDOW = 5
+_SENTENCE_RE = re.compile(r"[^.!?\n;]+[.!?\n;]*")
+_WORD_RE = re.compile(r"[a-z]+(?:'[a-z]+)*")
 
 #: Async lookup: (commit_sha, path) -> list of (start, end) new-file line
 #: ranges the commit touched, or None when the diff is unavailable.
@@ -77,11 +98,41 @@ class AddressedResult:
     evidence: tuple[str, ...]
 
 
-def reply_says_addressed(body: str | None) -> bool:
-    text = clean_body(body).lower()
-    if not _REPLY_DONE_RE.search(text):
+def _is_cancel(word: str) -> bool:
+    return (
+        word in _CANCEL_WORDS
+        or word.endswith("n't")
+        or word.endswith("'ll")
+        or word.replace("'", "") in _CANCEL_WORDS
+    )
+
+
+def _sentence_affirms(sentence: str) -> bool:
+    if sentence.rstrip().endswith("?"):
         return False
-    return bool(_REPLY_DONE_RE.search(_REPLY_NEGATED_RE.sub(" ", text)))
+    words = _WORD_RE.findall(sentence)
+    if not words or words[0] in _QUESTION_OPENERS:
+        return False
+    for i, word in enumerate(words):
+        if word not in _DONE_WORDS:
+            continue
+        window = words[max(0, i - _NEGATION_WINDOW) : i]
+        if not any(_is_cancel(w) for w in window):
+            return True
+    return False
+
+
+def reply_says_addressed(body: str | None) -> bool:
+    """Whether a reply affirmatively states the feedback was dealt with.
+
+    Needs one sentence that contains a completion word, is not a question
+    (trailing ``?`` or an auxiliary opener: "Is this fixed?", "Has it been
+    addressed"), and has no negation or future marker in the
+    :data:`_NEGATION_WINDOW` words before the completion word ("This hasn't
+    been fixed.", "not fixed yet", "will be addressed in a follow-up").
+    """
+    text = clean_body(body).lower().replace("\u2019", "'")
+    return any(_sentence_affirms(m.group(0)) for m in _SENTENCE_RE.finditer(text))
 
 
 def ranges_touch(ranges: Sequence[tuple[int, int]], line: int, window: int = LINE_WINDOW) -> bool:

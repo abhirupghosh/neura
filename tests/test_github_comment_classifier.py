@@ -3,23 +3,28 @@
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from neura.github.comment_classifier import (
     COMMENT_CLASSES,
     FEEDBACK_CLASSES,
+    MAX_BODY_CHARS,
     RULE_VERSION,
     CommentInput,
     classify_comment,
     clean_body,
 )
+from neura.github.comment_facts import reply_says_addressed
 
 
 def _cls(body: str, **kw: object) -> str:
     kw.setdefault("kind", "review_comment")
-    kw.setdefault("reviewer_kind", "human")
+    # Structured AI markers only count for AI-reviewer authors.
+    kw.setdefault("reviewer_kind", "ai_reviewer" if body in _AI_BODIES else "human")
     return classify_comment(CommentInput(body=body, **kw)).comment_class  # type: ignore[arg-type]
 
 
@@ -45,6 +50,20 @@ CODERABBIT_NIT = "_🧹 Nitpick (assertive)_\n\nPrefer f-strings here."
 CODERABBIT_WALKTHROUGH = (
     "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->\n"
     "## Walkthrough\nAdds tests and fixes a crash."
+)
+
+_AI_BODIES = frozenset(
+    {
+        GREPTILE_P1,
+        GREPTILE_P3,
+        GREPTILE_SUMMARY,
+        CODERABBIT_ISSUE,
+        CODERABBIT_REFACTOR,
+        CODERABBIT_NIT,
+        CODERABBIT_WALKTHROUGH,
+        "**logic:** the loop is off-by-one and skips the last item",
+        "[nitpick] Consider a constant.",
+    }
 )
 
 CASES: dict[str, dict[str, list[str]]] = {
@@ -247,3 +266,111 @@ def test_classes_match_migration_check() -> None:
     block = re.search(r"_CLASSES = \((.*?)\)", src, re.S)
     assert block is not None
     assert set(re.findall(r'"(\w+)"', block.group(1))) == COMMENT_CLASSES
+
+
+# ---------------------------------------------------------------------------
+# Quoted / fenced AI markers (Codex review finding 5)
+# ---------------------------------------------------------------------------
+
+_QUOTED_P1 = (
+    '> <img alt="P1" src="https://greptile-static-assets.s3.amazonaws.com/badges/p1.svg">'
+    " **Missing await**\n\nThanks!"
+)
+
+
+@pytest.mark.parametrize("reviewer_kind", ["human", "ai_reviewer", "unknown"])
+def test_quoted_ai_badge_is_not_a_defect(reviewer_kind: str) -> None:
+    r = classify_comment(
+        CommentInput(body=_QUOTED_P1, kind="review_comment", reviewer_kind=reviewer_kind)
+    )
+    assert r.comment_class == "ack"
+    assert not r.rule_id.startswith("ai.")
+
+
+def test_fenced_ai_marker_ignored() -> None:
+    body = "```\n_⚠️ Potential issue_\n```\nThanks, makes sense"
+    assert _cls(body, reviewer_kind="ai_reviewer") == "ack"
+
+
+def test_ai_markers_ignored_for_human_authors() -> None:
+    # A human pasting a badge inline is not a structured AI finding.
+    r = classify_comment(
+        CommentInput(body=GREPTILE_P3, kind="review_comment", reviewer_kind="human")
+    )
+    assert not r.rule_id.startswith("ai.")
+
+
+# ---------------------------------------------------------------------------
+# Adversarial timing (Codex review finding 1): every pattern must be linear
+# ---------------------------------------------------------------------------
+
+_N = 100_000
+_ADVERSARIAL = {
+    "open_tag": "<a" * (_N // 2),
+    "open_img": "<img" * (_N // 4),
+    "md_image_open": "![" * (_N // 2),
+    "md_image_link_open": "![a](" * (_N // 5),
+    "html_comment_open": "<!--" * (_N // 4),
+    "details_open": "<details" * (_N // 8),
+    "fence_open": "~~~```" * (_N // 6),
+    "backticks": "`a" * (_N // 2),
+    "underscores": "_!" * (_N // 2),
+    "nitpick": "_nitpick " * (_N // 9),
+    "question_space": "? " * (_N // 2),
+    "hashes": "#" * _N,
+    "stars": "**" * (_N // 2),
+    "quote_lines": "> x\n" * (_N // 4),
+    "spaces": " " * _N,
+    "words": "add " * (_N // 4),
+    "confidence": "confidence score: " * (_N // 18),
+    "fixed_words": "not fixed " * (_N // 10),
+}
+
+
+def _module_patterns() -> list[tuple[str, re.Pattern[str]]]:
+    from neura.github import comment_classifier as cc
+    from neura.github import comment_facts as cf
+
+    found: list[tuple[str, re.Pattern[str]]] = []
+    for mod in (cc, cf):
+        for name, value in vars(mod).items():
+            if isinstance(value, re.Pattern):
+                found.append((f"{mod.__name__}.{name}", value))
+            elif isinstance(value, tuple):
+                for item in value:
+                    if isinstance(item, tuple):
+                        found.extend(
+                            (f"{mod.__name__}.{name}:{item[0]}", x)
+                            for x in item
+                            if isinstance(x, re.Pattern)
+                        )
+    assert len(found) > 20
+    return found
+
+
+def _elapsed(fn: Any, *args: Any) -> float:
+    start = time.perf_counter()
+    fn(*args)
+    return time.perf_counter() - start
+
+
+@pytest.mark.parametrize("label", sorted(_ADVERSARIAL))
+def test_every_pattern_linear_on_adversarial_input(label: str) -> None:
+    text = _ADVERSARIAL[label]
+    for name, pattern in _module_patterns():
+        took = min(_elapsed(pattern.sub, " ", text) for _ in range(2))
+        assert took < 0.05, f"{name} took {took:.3f}s on {label}"
+
+
+@pytest.mark.parametrize("label", sorted(_ADVERSARIAL))
+def test_classify_and_clean_fast_on_adversarial_input(label: str) -> None:
+    text = _ADVERSARIAL[label]
+    ci = CommentInput(body=text, kind="review_comment", reviewer_kind="ai_reviewer")
+    assert min(_elapsed(classify_comment, ci) for _ in range(2)) < 0.05
+    assert min(_elapsed(clean_body, text) for _ in range(2)) < 0.05
+    assert min(_elapsed(reply_says_addressed, text) for _ in range(2)) < 0.05
+
+
+def test_body_is_capped() -> None:
+    body = "x " * MAX_BODY_CHARS + " this will crash"
+    assert "crash" not in clean_body(body)
