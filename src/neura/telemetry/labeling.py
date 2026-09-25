@@ -16,6 +16,20 @@ recall (Wilson intervals) and a two-rater Cohen's kappa.
   ``(person, tool)`` inside each mode, plus optional sampled *non*-detections
   (``pred = 0``) per mode so recall can be estimated.
 
+**Weights.** The quotas above sample rule positives / detections at a much
+higher rate than negatives / non-detections, so raw counts over the sample
+are biased (100 sampled TPs + 25 sampled misses reads as 80% recall even
+when those 25 misses stand for 450 in the population). Every sampled row
+therefore carries ``inclusion_prob`` (its within-stratum sampling fraction,
+scaled by the pool fraction when the candidate pool was itself a sample) and
+``weight = 1 / inclusion_prob``. :func:`score_rule` estimates precision and
+recall as Horvitz–Thompson weighted ratios (``Σw·TP / Σw·(TP+FN)``) with a
+Wilson interval on the Kish effective sample size ``(Σw)² / Σw²``. Rows
+without a ``weight`` (older files) count 1, reproducing the unweighted
+numbers. Probabilities are the per-pass fractions; a prompt eligible for
+several quota passes is attributed to the pass that picked it (a documented
+approximation — the per-pass fractions dominate the correction).
+
 **Labels.** Every row carries the rule output (``pred_*`` / ``pred``) and blank
 columns for two raters (``a_*`` / ``b_*`` or ``label_a`` / ``label_b``) and an
 optional adjudicated ``gold_*`` / ``gold``. Truth for precision / recall is
@@ -63,6 +77,28 @@ def score_band(score: int) -> str:
 # ---------------------------------------------------------------- sampling
 
 
+def _stratum_probs(
+    pool: Sequence[Mapping[str, Any]],
+    picked: Sequence[Mapping[str, Any]],
+    key: Callable[[Mapping[str, Any]], Hashable],
+    scale: float = 1.0,
+) -> list[float]:
+    """Inclusion probability of each ``picked`` row: picked / size of its stratum."""
+    size: dict[Hashable, int] = defaultdict(int)
+    taken: dict[Hashable, int] = defaultdict(int)
+    for r in pool:
+        size[key(r)] += 1
+    for r in picked:
+        taken[key(r)] += 1
+    return [min(1.0, taken[key(r)] / size[key(r)] * scale) for r in picked]
+
+
+def _with_weight(row: dict[str, Any], prob: float) -> dict[str, Any]:
+    row["inclusion_prob"] = prob
+    row["weight"] = 1.0 / prob if prob > 0 else 0.0
+    return row
+
+
 def _round_robin(
     rows: Sequence[Mapping[str, Any]],
     key: Callable[[Mapping[str, Any]], Hashable],
@@ -96,6 +132,7 @@ def sample_prompts(
     rng = random.Random(seed)
     ordered = sorted(rows, key=lambda r: (str(r["session_id"]), int(r["prompt_index"])))
     chosen: dict[tuple[str, int], str] = {}
+    probs: dict[tuple[str, int], float] = {}
 
     def key(r: Mapping[str, Any]) -> tuple[str, int]:
         return str(r["session_id"]), int(r["prompt_index"])
@@ -103,18 +140,19 @@ def sample_prompts(
     for rule, pred in PROMPT_RULES.items():
         positives = [r for r in ordered if pred(r) and key(r) not in chosen]
         rng.shuffle(positives)
-        for r in positives[:per_rule_positives]:
-            if len(chosen) >= n:
-                break
+        taken = positives[: max(0, min(per_rule_positives, n - len(chosen)))]
+        for r in taken:
             chosen[key(r)] = f"quota:{rule}"
+            probs[key(r)] = len(taken) / len(positives)
     rest = [r for r in ordered if key(r) not in chosen]
-    for r in _round_robin(
-        rest,
-        lambda r: (r["user_id"], r["tool"], score_band(int(r["specificity_score"]))),
-        n - len(chosen),
-        rng,
-    ):
+
+    def stratum(r: Mapping[str, Any]) -> Hashable:
+        return (r["user_id"], r["tool"], score_band(int(r["specificity_score"])))
+
+    picked = _round_robin(rest, stratum, n - len(chosen), rng)
+    for r, prob in zip(picked, _stratum_probs(rest, picked, stratum), strict=True):
         chosen[key(r)] = "stratified"
+        probs[key(r)] = prob
     out: list[dict[str, Any]] = []
     for r in ordered:
         reason = chosen.get(key(r))
@@ -124,7 +162,7 @@ def sample_prompts(
         row["reason"] = reason
         for rule, pred in PROMPT_RULES.items():
             row[f"pred_{rule}"] = int(pred(r))
-        out.append(row)
+        out.append(_with_weight(row, probs[key(r)]))
     return out
 
 
@@ -135,12 +173,19 @@ def sample_modes(
     n: int = 200,
     negatives_per_mode: int = 0,
     seed: int = 33,
+    negative_population: Mapping[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """Equal quota per mode (round-robin over person/tool), plus sampled non-detections.
 
     ``negatives`` rows are ``{session_id, mode, user_id, tool, ...}`` for
-    interactive sessions where ``mode`` did NOT fire.
+    interactive sessions where ``mode`` did NOT fire. When ``negatives`` is
+    itself a sample of the non-detections, pass the true per-mode count in
+    ``negative_population`` so the exported weights scale up to it.
     """
+
+    def stratum(r: Mapping[str, Any]) -> Hashable:
+        return (r["user_id"], r["tool"])
+
     rng = random.Random(seed)
     by_mode: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for d in sorted(detections, key=lambda d: (d["mode"], str(d["session_id"]))):
@@ -151,20 +196,21 @@ def sample_modes(
         quota = max(1, n // len(modes))
         spare = 0
         for mode in modes:
-            take = _round_robin(
-                by_mode[mode], lambda r: (r["user_id"], r["tool"]), quota + spare, rng
-            )
+            take = _round_robin(by_mode[mode], stratum, quota + spare, rng)
             spare = quota + spare - len(take)
-            out.extend({**d, "pred": 1, "reason": "detection"} for d in take)
+            for d, prob in zip(take, _stratum_probs(by_mode[mode], take, stratum), strict=True):
+                out.append(_with_weight({**d, "pred": 1, "reason": "detection"}, prob))
     if negatives_per_mode:
         neg_by_mode: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
         for r in sorted(negatives, key=lambda r: (r["mode"], str(r["session_id"]))):
             neg_by_mode[r["mode"]].append(r)
         for mode in sorted(neg_by_mode):
-            take = _round_robin(
-                neg_by_mode[mode], lambda r: (r["user_id"], r["tool"]), negatives_per_mode, rng
-            )
-            out.extend({**d, "pred": 0, "reason": "non_detection"} for d in take)
+            pool = neg_by_mode[mode]
+            take = _round_robin(pool, stratum, negatives_per_mode, rng)
+            population = (negative_population or {}).get(mode, len(pool))
+            scale = len(pool) / population if population > len(pool) else 1.0
+            for d, prob in zip(take, _stratum_probs(pool, take, stratum, scale), strict=True):
+                out.append(_with_weight({**d, "pred": 0, "reason": "non_detection"}, prob))
     return out
 
 
@@ -197,6 +243,35 @@ def wilson_interval(successes: int, n: int, z: float = 1.96) -> tuple[float, flo
     return max(0.0, centre - half), min(1.0, centre + half)
 
 
+def weighted_proportion(
+    hits: float, total: float, sum_sq: float, z: float = 1.96
+) -> tuple[float | None, tuple[float, float] | None]:
+    """Weighted ratio ``hits / total`` + Wilson interval on Kish's n_eff.
+
+    ``total`` = Σw over the denominator rows, ``sum_sq`` = Σw² over them; the
+    effective sample size is ``total² / sum_sq`` (= n for unit weights).
+    """
+    if total <= 0 or sum_sq <= 0:
+        return None, None
+    p = hits / total
+    n_eff = total * total / sum_sq
+    denom = 1 + z * z / n_eff
+    centre = (p + z * z / (2 * n_eff)) / denom
+    half = z * math.sqrt(p * (1 - p) / n_eff + z * z / (4 * n_eff * n_eff)) / denom
+    return p, (max(0.0, centre - half), min(1.0, centre + half))
+
+
+def parse_weight(value: Any) -> float | None:
+    """A positive finite design weight, or None when absent / invalid."""
+    if value is None or value == "":
+        return None
+    try:
+        w = float(value)
+    except (TypeError, ValueError):
+        return None
+    return w if math.isfinite(w) and w > 0 else None
+
+
 def cohens_kappa(pairs: Iterable[tuple[int, int]]) -> float | None:
     """Cohen's kappa for two raters' binary labels (None when undefined)."""
     pairs = list(pairs)
@@ -227,6 +302,9 @@ class RuleScore:
     recall_rows: int
     kappa: float | None
     kappa_rows: int
+    #: True when any scored row carried a design ``weight`` (precision / recall
+    #: are then Horvitz–Thompson estimates; tp/fp/fn/tn stay raw row counts).
+    weighted: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -241,11 +319,23 @@ def score_rule(
     b_col: str,
     gold_col: str | None = None,
     recall_filter: Callable[[Mapping[str, Any]], bool] | None = None,
+    weight_col: str = "weight",
 ) -> RuleScore:
-    """Precision / recall (Wilson 95%) against truth, and A-vs-B kappa."""
+    """Weighted precision / recall (Wilson 95% on n_eff) against truth, and A-vs-B kappa."""
     tp = fp = fn = tn = 0
     rtp = rfn = 0
     labelled = 0
+    weighted = False
+    # [Σw, Σw²] per cell: precision uses TP/FP, recall uses the filtered TP/FN.
+    w_tp = [0.0, 0.0]
+    w_fp = [0.0, 0.0]
+    w_rtp = [0.0, 0.0]
+    w_rfn = [0.0, 0.0]
+
+    def add(cell: list[float], w: float) -> None:
+        cell[0] += w
+        cell[1] += w * w
+
     pairs: list[tuple[int, int]] = []
     for r in rows:
         pred = parse_label(r.get(pred_col))
@@ -258,10 +348,15 @@ def score_rule(
         if pred is None or truth is None:
             continue
         labelled += 1
+        w = parse_weight(r.get(weight_col))
+        weighted = weighted or w is not None
+        w = w or 1.0
         if pred and truth:
             tp += 1
+            add(w_tp, w)
         elif pred and not truth:
             fp += 1
+            add(w_fp, w)
         elif not pred and truth:
             fn += 1
         else:
@@ -269,10 +364,13 @@ def score_rule(
         if truth and (recall_filter is None or recall_filter(r)):
             if pred:
                 rtp += 1
+                add(w_rtp, w)
             else:
                 rfn += 1
-    flagged = tp + fp
+                add(w_rfn, w)
     positives = rtp + rfn
+    precision, precision_ci = weighted_proportion(w_tp[0], w_tp[0] + w_fp[0], w_tp[1] + w_fp[1])
+    recall, recall_ci = weighted_proportion(w_rtp[0], w_rtp[0] + w_rfn[0], w_rtp[1] + w_rfn[1])
     return RuleScore(
         rule=rule,
         labelled=labelled,
@@ -280,13 +378,14 @@ def score_rule(
         fp=fp,
         fn=fn,
         tn=tn,
-        precision=tp / flagged if flagged else None,
-        precision_ci=wilson_interval(tp, flagged),
-        recall=rtp / positives if positives else None,
-        recall_ci=wilson_interval(rtp, positives),
+        precision=precision,
+        precision_ci=precision_ci,
+        recall=recall,
+        recall_ci=recall_ci,
         recall_rows=positives,
         kappa=cohens_kappa(pairs),
         kappa_rows=len(pairs),
+        weighted=weighted,
     )
 
 
@@ -328,6 +427,8 @@ def _fmt(value: float | None, ci: tuple[float, float] | None = None) -> str:
 
 
 def markdown_table(title: str, scores: Sequence[RuleScore]) -> str:
+    if any(s.weighted for s in scores):
+        title += " (precision / recall design-weighted; TP/FP/FN are raw sampled rows)"
     lines = [
         f"### {title}",
         "",

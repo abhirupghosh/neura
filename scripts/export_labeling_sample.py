@@ -1,6 +1,9 @@
 """Export a seeded, stratified hand-labelling sample for the project 033 rules.
 
-Writes four files to ``--out`` (default ``/tmp/prompt-quality-labels-<date>``):
+Writes four files to a **private** directory: ``--out`` (must not exist yet;
+created mode 0700) or, by default, a fresh ``mkdtemp`` directory. Every file
+is created 0600 with ``O_EXCL | O_NOFOLLOW``, so a pre-planted file or
+symlink is refused rather than followed:
 
 * ``prompts.csv`` / ``prompts.jsonl`` — ~200 human prompts with their full
   text (re-derived from raw events; ``telemetry_fact_prompts`` keeps only a
@@ -10,6 +13,10 @@ Writes four files to ``--out`` (default ``/tmp/prompt-quality-labels-<date>``):
   (equal quota per mode) plus ``--negatives-per-mode`` sampled
   non-detections, with evidence event ids, details, the session's first
   prompt previews, and blank ``label_a`` / ``label_b`` / ``gold`` columns.
+
+Each row also carries ``inclusion_prob`` / ``weight`` (= 1 / inclusion
+probability) so ``score_labels.py`` reports design-weighted precision and
+recall (see :mod:`neura.telemetry.labeling`).
 
 Sampling rules: :mod:`neura.telemetry.labeling`. The files contain real
 prompt text: keep them out of git and delete them after labelling. Score the
@@ -30,7 +37,9 @@ import csv
 import json
 import logging
 import os
+import stat
 import sys
+import tempfile
 from collections import defaultdict
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
@@ -122,13 +131,51 @@ async def fetch_previews(conn: Any, sids: Sequence[str]) -> dict[str, str]:
     return {r["sid"]: r["p"] or "" for r in rows}
 
 
+PRIVATE_DIR_MODE = 0o700
+PRIVATE_FILE_MODE = 0o600
+PRIVACY_WARNING = (
+    "WARNING: {path} contains REAL, PRIVATE user prompt text. Keep it on this machine, "
+    "never commit or share it, and delete the directory once labelling is scored."
+)
+
+
+def prepare_output_dir(out: Path | None) -> Path:
+    """A new directory only this user can read (0700).
+
+    ``None`` -> a fresh ``mkdtemp`` directory (unpredictable name). An explicit
+    path must not exist yet (no reuse of a shared / pre-created dir, no
+    symlink) and its parent must be a real directory.
+    """
+    if out is None:
+        return Path(tempfile.mkdtemp(prefix="prompt-quality-labels-"))
+    if os.path.lexists(out):
+        raise SystemExit(f"--out {out} already exists; pass a new path (it is created 0700).")
+    parent = out.parent
+    if parent.is_symlink() or not parent.is_dir():
+        raise SystemExit(f"--out parent {parent} must be an existing real directory.")
+    os.mkdir(out, PRIVATE_DIR_MODE)
+    os.chmod(out, PRIVATE_DIR_MODE)  # mkdir's mode is masked by the umask
+    st = os.lstat(out)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        raise SystemExit(f"--out {out} is not a directory owned by this user.")
+    return out
+
+
+def _open_private(path: Path, *, newline: str | None = None) -> Any:
+    """Create ``path`` 0600; refuse an existing file or a symlink."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, PRIVATE_FILE_MODE)
+    os.fchmod(fd, PRIVATE_FILE_MODE)
+    return os.fdopen(fd, "w", newline=newline)
+
+
 def _write(path: Path, rows: list[dict[str, Any]], columns: list[str]) -> None:
-    with path.with_suffix(".csv").open("w", newline="") as fh:
+    with _open_private(path.with_suffix(".csv"), newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=columns, extrasaction="ignore")
         w.writeheader()
         for r in rows:
             w.writerow({k: r.get(k, "") for k in columns})
-    with path.with_suffix(".jsonl").open("w") as fh:
+    with _open_private(path.with_suffix(".jsonl")) as fh:
         for r in rows:
             fh.write(json.dumps({k: r.get(k, "") for k in columns}, default=str) + "\n")
 
@@ -136,8 +183,7 @@ def _write(path: Path, rows: list[dict[str, Any]], columns: list[str]) -> None:
 async def _amain(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    out = args.out or Path(f"/tmp/prompt-quality-labels-{datetime.now(UTC):%Y%m%d}")
-    out.mkdir(parents=True, exist_ok=True)
+    out = prepare_output_dir(args.out)
     since = datetime.combine(args.since, datetime.min.time(), tzinfo=UTC) if args.since else None
     dsn, ssl = _connect_args("TELEMETRY_DATABASE_URL")
     conn = await asyncpg.connect(dsn, ssl=ssl, command_timeout=600)
@@ -192,6 +238,32 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
                 args.negative_pool,
             )
         ]
+        # True non-detection population per mode (the pool above is a sample of
+        # it): interactive sessions in the window minus those where the mode fired.
+        interactive_total = await conn.fetchval(
+            "SELECT count(*) FROM telemetry_prompt_quality_sessions q "
+            "JOIN telemetry_sessions s ON s.id = q.session_id "
+            "WHERE q.session_class = 'interactive' "
+            "AND ($1::timestamptz IS NULL OR s.last_event_at >= $1)",
+            since,
+        )
+        fired_interactive = {
+            r["mode"]: int(r["n"])
+            for r in await conn.fetch(
+                "SELECT m.mode, count(DISTINCT m.session_id) AS n "
+                "FROM telemetry_fact_session_failure_modes m "
+                "JOIN telemetry_prompt_quality_sessions q ON q.session_id = m.session_id "
+                "JOIN telemetry_sessions s ON s.id = m.session_id "
+                "WHERE m.mode = ANY($1::text[]) AND q.session_class = 'interactive' "
+                "AND ($2::timestamptz IS NULL OR s.last_event_at >= $2) GROUP BY m.mode",
+                modes,
+                since,
+            )
+        }
+        negative_population = {
+            mode: max(0, int(interactive_total or 0) - fired_interactive.get(mode, 0))
+            for mode in modes
+        }
         fired: dict[str, set[str]] = defaultdict(set)
         for d in detections:
             fired[d["mode"]].add(d["session_id"])
@@ -207,6 +279,7 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
             n=args.modes,
             negatives_per_mode=args.negatives_per_mode,
             seed=args.seed,
+            negative_population=negative_population,
         )
         previews = await fetch_previews(conn, sorted({r["session_id"] for r in mode_rows}))
         for r in mode_rows:
@@ -227,6 +300,8 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
         "rule_version",
         "specificity_score",
         "reason",
+        "inclusion_prob",
+        "weight",
         "text",
         "matches",
         *[f"pred_{r}" for r in rules],
@@ -243,6 +318,8 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
         "tool",
         "repo_label",
         "reason",
+        "inclusion_prob",
+        "weight",
         "pred",
         "count",
         "first_at",
@@ -257,12 +334,13 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
     _write(out / "prompts", prompts, prompt_cols)
     _write(out / "modes", mode_rows, mode_cols)
     logger.info(
-        "wrote %d prompts and %d mode rows to %s (seed=%d). Contains prompt text: do not commit.",
+        "wrote %d prompts and %d mode rows to %s (seed=%d).",
         len(prompts),
         len(mode_rows),
         out,
         args.seed,
     )
+    print(PRIVACY_WARNING.format(path=out), file=sys.stderr)
     return 0
 
 

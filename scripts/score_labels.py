@@ -7,7 +7,11 @@ Accepts ``.csv`` or ``.jsonl``. Prints a markdown table per file with
 precision and recall (95% Wilson intervals) and two-rater Cohen's kappa;
 ``--json`` also writes the numbers as JSON.
 
-Prompt recall is computed on the ``reason = stratified`` rows only (the
+Rows exported with a ``weight`` column (1 / inclusion probability) are
+scored as Horvitz–Thompson weighted ratios with Wilson intervals on the Kish
+effective sample size, which corrects the unequal quotas (rule positives /
+detections are over-sampled relative to negatives); files without weights
+score unweighted. Prompt recall is computed on the ``reason = stratified`` rows only (the
 per-rule quota rows over-sample rule positives); pass ``--recall-all-rows``
 to use every row. Mode recall needs the sampled non-detections
 (``--negatives-per-mode`` at export time).

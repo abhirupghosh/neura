@@ -376,14 +376,19 @@ async def test_export_labeling_sample_end_to_end(conn, monkeypatch, tmp_path):
     await run_backfill(conn)
     assert _DSN is not None
     monkeypatch.setenv("TELEMETRY_DATABASE_URL", _DSN)
-    assert await export._amain(["--out", str(tmp_path), "--negatives-per-mode", "2"]) == 0
+    out = tmp_path / "export"
+    assert await export._amain(["--out", str(out), "--negatives-per-mode", "2"]) == 0
 
-    prompts = [json.loads(x) for x in (tmp_path / "prompts.jsonl").read_text().splitlines()]
+    prompts = [json.loads(x) for x in (out / "prompts.jsonl").read_text().splitlines()]
     assert len(prompts) == 3
     first = next(p for p in prompts if p["session_id"] == claude and p["prompt_index"] == 1)
     assert first["text"].startswith("Fix the retry in src/neura/queue/worker.py")
     assert first["pred_path_ref"] == 1 and first["a_path_ref"] == ""
-    modes = [json.loads(x) for x in (tmp_path / "modes.jsonl").read_text().splitlines()]
+    modes = [json.loads(x) for x in (out / "modes.jsonl").read_text().splitlines()]
     assert {m["mode"] for m in modes if m["pred"] == 1} >= {"retry_spiral", "search_loop"}
     assert any(m["pred"] == 0 for m in modes)
-    assert (tmp_path / "prompts.csv").exists() and (tmp_path / "modes.csv").exists()
+    assert (out / "prompts.csv").exists() and (out / "modes.csv").exists()
+    assert out.stat().st_mode & 0o777 == 0o700
+    for name in ("prompts.csv", "prompts.jsonl", "modes.csv", "modes.jsonl"):
+        assert (out / name).stat().st_mode & 0o777 == 0o600
+    assert all(m["weight"] >= 1.0 for m in modes)

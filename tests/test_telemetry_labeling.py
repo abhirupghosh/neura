@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -208,3 +209,134 @@ def test_score_labels_script_reads_csv_and_jsonl(tmp_path, capsys):
     report = json.loads(out.read_text())
     assert {r["rule"] for r in report["modes"]} == {"thrashing"}
     assert score_labels.main([]) == 2
+
+
+# ---------------------------------------------------------------- design weights (HT)
+
+
+def _weighted_mode_sample() -> list[dict]:
+    """100 detections (all sampled, all true) + 50 of 900 non-detections, 25 true misses.
+
+    Population: 100 TP and 900 * 25/50 = 450 misses, so true recall is
+    100 / 550 ~= 18%. Unweighted, the 25 sampled misses look like 100/125 = 80%.
+    """
+    dets = [
+        {"session_id": f"d{i}", "mode": "retry_spiral", "user_id": "u", "tool": "claude"}
+        for i in range(100)
+    ]
+    negs = [
+        {"session_id": f"n{i}", "mode": "retry_spiral", "user_id": "u", "tool": "claude"}
+        for i in range(900)
+    ]
+    rows = sample_modes(
+        dets, negs, n=100, negatives_per_mode=50, seed=1, negative_population={"retry_spiral": 900}
+    )
+    misses = 0
+    for r in rows:
+        if r["pred"] == 1:
+            r["label_a"] = "1"
+        else:
+            r["label_a"] = "1" if misses < 25 else "0"
+            misses += 1
+    return rows
+
+
+def test_sample_modes_exports_inclusion_probabilities():
+    rows = _weighted_mode_sample()
+    det = next(r for r in rows if r["pred"] == 1)
+    neg = next(r for r in rows if r["pred"] == 0)
+    assert det["inclusion_prob"] == pytest.approx(1.0) and det["weight"] == pytest.approx(1.0)
+    assert neg["inclusion_prob"] == pytest.approx(50 / 900)
+    assert neg["weight"] == pytest.approx(18.0)
+
+
+def test_weighted_recall_corrects_unequal_quotas():
+    s = score_mode_sample(_weighted_mode_sample())[0]
+    assert (s.tp, s.fn) == (100, 25)  # raw counts unchanged
+    assert s.recall == pytest.approx(100 / 550, abs=0.005)  # ~18%, not 80%
+    assert s.recall_ci is not None and s.recall_ci[0] < s.recall < s.recall_ci[1]
+    assert s.precision == pytest.approx(1.0)
+    assert s.weighted
+
+
+def test_unweighted_rows_keep_old_behaviour():
+    rows = [
+        {"mode": "m", "pred": 1, "label_a": "1"},
+        {"mode": "m", "pred": 0, "label_a": "1"},
+    ]
+    s = score_mode_sample(rows)[0]
+    assert s.recall == 0.5 and not s.weighted
+
+
+def test_weighted_scores_read_back_from_csv(tmp_path, capsys):
+    path = tmp_path / "modes.csv"
+    rows = _weighted_mode_sample()
+    with path.open("w", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=["mode", "pred", "weight", "label_a"])
+        w.writeheader()
+        for r in rows:
+            w.writerow({k: r[k] for k in ("mode", "pred", "weight", "label_a")})
+    assert score_labels.main(["--modes", str(path)]) == 0
+    assert "| retry_spiral | 150 | 100 | 0 | 25 | 1.00" in capsys.readouterr().out
+
+
+def test_sample_prompts_exports_weights():
+    rows = sample_prompts(_corpus(), n=60, per_rule_positives=4, seed=3)
+    assert all(0 < r["inclusion_prob"] <= 1 for r in rows)
+    assert all(r["weight"] == pytest.approx(1 / r["inclusion_prob"]) for r in rows)
+
+
+# ---------------------------------------------------------------- private export dir
+
+_EXPORT = Path(__file__).resolve().parents[1] / "scripts" / "export_labeling_sample.py"
+_espec = importlib.util.spec_from_file_location("export_labeling_sample_unit", _EXPORT)
+assert _espec is not None and _espec.loader is not None
+export_script = importlib.util.module_from_spec(_espec)
+_espec.loader.exec_module(export_script)
+
+
+def test_export_default_dir_is_private_mkdtemp(monkeypatch, tmp_path):
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    old = os.umask(0o022)
+    try:
+        out = export_script.prepare_output_dir(None)
+        export_script._write(out / "prompts", [{"text": "secret"}], ["text"])
+    finally:
+        os.umask(old)
+    assert out.parent == tmp_path and out.name.startswith("prompt-quality-labels-")
+    assert out.stat().st_mode & 0o777 == 0o700
+    assert (out / "prompts.csv").stat().st_mode & 0o777 == 0o600
+    assert (out / "prompts.jsonl").stat().st_mode & 0o777 == 0o600
+
+
+def test_export_explicit_dir_created_private_and_existing_rejected(tmp_path):
+    old = os.umask(0o022)
+    try:
+        out = export_script.prepare_output_dir(tmp_path / "new")
+    finally:
+        os.umask(old)
+    assert out.stat().st_mode & 0o777 == 0o700
+    with pytest.raises(SystemExit):
+        export_script.prepare_output_dir(tmp_path / "new")  # exists
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    with pytest.raises(SystemExit):
+        export_script.prepare_output_dir(link)
+    with pytest.raises(SystemExit):
+        export_script.prepare_output_dir(link / "child")  # symlinked parent
+
+
+def test_export_refuses_preplanted_symlink_file(tmp_path):
+    out = export_script.prepare_output_dir(tmp_path / "x")
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep")
+    (out / "prompts.csv").symlink_to(victim)
+    with pytest.raises(OSError):
+        export_script._write(out / "prompts", [{"text": "secret"}], ["text"])
+    assert victim.read_text() == "keep"
+
+
+def test_export_privacy_warning_text():
+    assert "PRIVATE" in export_script.PRIVACY_WARNING.format(path="/x")
