@@ -6,7 +6,7 @@ import { Check, Minus } from "lucide-react";
 import {
   CLARITY_CRITERIA,
   type ClarityExampleItem,
-  type ClarityMatch,
+  type ClarityHighlight,
 } from "@/lib/api/productivity";
 
 import { Chip, ExampleCard, MetaLine, OutcomeChip, TranscriptLink, when } from "./example-parts";
@@ -55,7 +55,7 @@ export function ClarityExample({ item }: Props) {
               (long && !expanded ? "max-h-32 overflow-hidden" : "")
             }
           >
-            {highlight(text, item.matches)}
+            {highlight(text, item.highlights)}
           </pre>
           {item.text_source === "preview" ? (
             <p className="mt-1 text-[11px] text-muted-foreground">Preview only: the full prompt was not stored.</p>
@@ -104,12 +104,29 @@ export function ClarityExample({ item }: Props) {
   );
 }
 
-/** Wrap deterministic matched spans in `<mark>`; overlapping / bad spans are skipped. */
-export function highlight(text: string, matches: ClarityMatch[] | null | undefined): ReactNode {
-  if (!matches?.length) return text;
-  const spans = matches
-    .filter((m) => Number.isInteger(m.start) && Number.isInteger(m.end) && m.start >= 0 && m.end > m.start && m.end <= text.length)
-    .sort((a, b) => a.start - b.start);
+function isSpan(m: unknown, len: number): m is ClarityHighlight {
+  if (!m || typeof m !== "object") return false;
+  const { start, end } = m as { start?: unknown; end?: unknown };
+  return (
+    typeof start === "number" &&
+    typeof end === "number" &&
+    Number.isInteger(start) &&
+    Number.isInteger(end) &&
+    start >= 0 &&
+    end > start &&
+    end <= len
+  );
+}
+
+/**
+ * Wrap the backend's `[{start, end, criterion}]` offset spans in `<mark>`.
+ * Anything else (absent, an older dict shape, out-of-range or overlapping
+ * spans) degrades to plain text for that span or the whole prompt.
+ */
+export function highlight(text: string, highlights: unknown): ReactNode {
+  if (!Array.isArray(highlights) || highlights.length === 0) return text;
+  const spans = highlights.filter((m): m is ClarityHighlight => isSpan(m, text.length)).sort((a, b) => a.start - b.start);
+  if (spans.length === 0) return text;
   const out: ReactNode[] = [];
   let at = 0;
   for (const m of spans) {

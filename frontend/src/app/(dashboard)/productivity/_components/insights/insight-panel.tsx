@@ -85,14 +85,19 @@ export function InsightPanel({
   const st = usePanelInsightState(panel, searchParams);
   const lens = compact ? lensOptions[0] : lensOptions.includes(st.lens) ? st.lens : lensOptions[0];
   const compare: InsightCompare = compact ? "none" : st.compare;
-  const { data, error, isLoading, mutate } = useProductivityInsights(
+  const { data: raw, error, mutate } = useProductivityInsights(
     scope,
     { panel, lens, compare, ...win },
     ready,
   );
   const lm = lensMeta(panel, lens);
   const question = isSelf ? meta.question : meta.questionOthers;
-  const loading = !ready || (isLoading && !data);
+  // Only ever render a response for the query on screen: a response for a
+  // different panel / lens / compare (e.g. kept while the next one loads)
+  // would be relabelled as the new lens. The hook drops previous data on a
+  // key change (scope / window); this guards the response's own identity.
+  const data = matchesQuery(raw, panel, lens, compare) ? raw : undefined;
+  const loading = !ready || !data;
   const selectedRow = data?.rows.find((r) => r.key === st.selectedKey);
 
   const controls = compact ? null : (
@@ -287,7 +292,7 @@ function InsightChart({ data, lens, lm, compare, compact, selectedKey, onSelect 
     }
     if (compare === "team") {
       const team = values((r) => r.team_median ?? (lens === "by_clarity" ? null : r.compare_value));
-      if (Object.values(team).some((v) => v !== null)) series.push({ name: "Team median", values: team });
+      if (Object.values(team).some((v) => v !== null)) series.push({ name: "Team median", values: team, reference: true });
     }
     return (
       <ShareBar
@@ -355,6 +360,16 @@ function NotEnoughData({ n, noun }: { n: number; noun: [string, string] }) {
       </p>
     </div>
   );
+}
+
+/** Does this response belong to the (panel, lens, compare) being shown? */
+export function matchesQuery(
+  data: InsightResponse | undefined,
+  panel: InsightPanelKey,
+  lens: string,
+  compare: InsightCompare,
+): data is InsightResponse {
+  return !!data && data.panel === panel && data.lens === lens && data.compare === compare;
 }
 
 function statusOf(error: Error): string | undefined {

@@ -181,7 +181,7 @@ export function insightExamples(url: URL) {
         task_type: ["bugfix", "feature", "investigation"][i % 3],
         text_truncated: i === 7,
         text_source: i === 4 ? "preview" : "events",
-        matches: good && verifyAt >= 0 ? [{ start: verifyAt, end: text.length, criterion: "says_how_to_verify" }] : null,
+        highlights: good && verifyAt >= 0 ? [{ start: verifyAt, end: text.length, criterion: "says_how_to_verify" }] : null,
       };
     });
     return pageOf(items, url);

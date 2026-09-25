@@ -159,6 +159,35 @@ describe("InsightPanel", () => {
     expect(q("[data-testid=insight-bars]")?.textContent).toContain("1.6×");
   });
 
+  it("lens swap never relabels the previous lens's data while the new one loads", async () => {
+    await render(PromptsPage, "/productivity/prompts");
+    expect(q("[data-testid=insight-body]")).not.toBeNull();
+    // The impact response never arrives.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requested.push(url);
+        if (url.includes("lens=impact")) return new Promise<Response>(() => {});
+        return new Response(JSON.stringify(respond(url, caps)), { status: 200 });
+      }),
+    );
+    const impact = qa("[data-testid=insight-clarity] button").find((b) => b.getAttribute("aria-label") === "Impact");
+    await act(async () => (impact as HTMLButtonElement).click());
+    await rerender();
+    const panel = q("[data-testid=insight-clarity]")!;
+    expect(panel.getAttribute("data-lens")).toBe("impact");
+    expect(panel.querySelector("[data-testid=insight-body]")).toBeNull();
+    expect(panel.querySelector("[data-testid=panel-skeleton]")).not.toBeNull();
+  });
+
+  it("the clarity Estimated tooltip says which prompts are scored", async () => {
+    await render(PromptsPage, "/productivity/prompts");
+    expect(q("[data-testid=insight-clarity] [data-testid=insight-kind]")?.textContent).toContain(
+      "Scored over prompts that start or redirect a task; short follow-ups like 'continue' are excluded.",
+    );
+  });
+
   it("compare=team draws the team median as a ghost tick, never as a ranked bar", async () => {
     await render(PromptsPage, "/productivity/prompts", "ic=team");
     expect(insightRequests().at(-1)).toContain("compare=team");
