@@ -36,6 +36,8 @@ import yaml
 from neura.github.comment_classifier import clean_body
 
 MIN_COMMENTS = 3
+#: Catch-all slip type; never becomes a theme (no shared fix to draft a rule from).
+UNTHEMED_SLIP = "other"
 MIN_PRS = 2
 DEFAULT_WINDOW = timedelta(days=90)
 RECENCY_DAYS = 30.0
@@ -432,6 +434,10 @@ def build_themes(
 
     ranked: list[tuple[dict[str, Any], list[Mapping[str, Any]]]] = []
     for cl in clusters.values():
+        # "other" is the lexicon's catch-all: it has no shared fix, so a rule drafted from it
+        # would be generic advice. Those comments stay visible in the causes lens only.
+        if cl.slip == UNTHEMED_SLIP:
+            continue
         prs = {_pr_key(c) for c in cl.comments}
         if len(cl.comments) < MIN_COMMENTS or len(prs) < MIN_PRS:
             continue
