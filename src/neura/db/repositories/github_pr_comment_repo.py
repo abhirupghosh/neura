@@ -23,8 +23,12 @@ import json
 from datetime import datetime
 from typing import Any
 
+import structlog
+
 from neura.db.repositories.base import BaseRepository, _validate_column_names
 from neura.db.sql_dialect import upsert_sql
+
+logger = structlog.get_logger(__name__)
 
 # Columns that arrive as Python dicts and must be serialized before
 # binding into a raw-SQL parameter — asyncpg will not adapt a dict to
@@ -80,6 +84,16 @@ class GitHubPRCommentRepository(BaseRepository):
 
     TABLE = "github_pr_comments"
 
+    def __init__(self, db: Any, *, facts: Any | None = None) -> None:
+        """``facts`` is an optional :class:`neura.github.comment_facts.CommentFactsDeriver`.
+
+        When wired (bootstrap does), every :meth:`upsert` classifies the
+        persisted row into ``github_pr_comment_facts`` (Project 033).
+        Derivation is best-effort and never fails the comment write.
+        """
+        super().__init__(db)
+        self._facts = facts
+
     async def upsert(
         self,
         *,
@@ -129,7 +143,10 @@ class GitHubPRCommentRepository(BaseRepository):
             (pr_id, github_comment_id, kind),
         )
         if rows:
-            return _decode_row(rows[0])
+            row = _decode_row(rows[0])
+            if self._facts is not None:
+                await self._facts.safe_derive(row)
+            return row
         return {
             "github_comment_id": github_comment_id,
             "kind": kind,
@@ -205,6 +222,11 @@ class GitHubPRCommentRepository(BaseRepository):
         not of our fan-out. One patch updates every copy.
 
         A no-op when ``fields`` is empty.
+
+        For review comments the fact row is re-derived afterwards (Project
+        033): resolution / outdated state is ``addressed`` evidence, and a
+        patched reply can flip its thread root. The ``updated_at`` trigger
+        also marks the row stale for ``scripts/backfill_comment_facts.py``.
         """
         if not fields:
             return
@@ -217,6 +239,9 @@ class GitHubPRCommentRepository(BaseRepository):
             f"UPDATE {self.TABLE} SET {assignments} WHERE github_comment_id = %s AND kind = %s",
             tuple(args),
         )
+        if kind == "review_comment":
+            # safe_derive on a reply also re-derives its root.
+            await self._rederive(github_comment_id)
 
     async def update_thread_replies(
         self,
@@ -250,6 +275,7 @@ class GitHubPRCommentRepository(BaseRepository):
             "WHERE kind = 'review_comment' AND in_reply_to_id = %s",
             tuple(args),
         )
+        await self._rederive(root_comment_id)
 
     async def delete(self, github_comment_id: int, kind: str) -> None:
         """Delete a cached comment across every PR row that holds a copy.
@@ -258,8 +284,50 @@ class GitHubPRCommentRepository(BaseRepository):
         events; we never need to resolve via the server-generated ``id``.
         A comment deleted on GitHub is gone for every linked project, so
         this is intentionally not scoped to one ``pr_id``.
+
+        Deleting a review reply can remove the "fixed" reply that made its
+        thread root ``addressed``. The root rows are touched (bumping
+        ``updated_at`` so the facts backfill sees them as stale) and, when a
+        deriver is wired, re-derived immediately. The deleted row's own fact
+        goes with it via ``ON DELETE CASCADE``.
         """
+        parents: list[int] = []
+        if kind == "review_comment":
+            rows = await self._execute(
+                f"SELECT DISTINCT in_reply_to_id FROM {self.TABLE} "
+                "WHERE github_comment_id = %s AND kind = 'review_comment' "
+                "AND in_reply_to_id IS NOT NULL",
+                (github_comment_id,),
+            )
+            parents = [int(r["in_reply_to_id"]) for r in rows or [] if r.get("in_reply_to_id")]
         await self._execute(
             f"DELETE FROM {self.TABLE} WHERE github_comment_id = %s AND kind = %s",
             (github_comment_id, kind),
         )
+        for parent in parents:
+            await self._execute(
+                f"UPDATE {self.TABLE} SET updated_at = now() "
+                "WHERE github_comment_id = %s AND kind = 'review_comment'",
+                (parent,),
+            )
+            await self._rederive(parent)
+
+    async def _rederive(self, github_comment_id: int) -> None:
+        """Re-derive facts for every copy of one review comment (best-effort)."""
+        if self._facts is None:
+            return
+        try:
+            rows = await self._execute(
+                f"SELECT id, pr_id, kind, in_reply_to_id FROM {self.TABLE} "
+                "WHERE github_comment_id = %s AND kind = 'review_comment'",
+                (github_comment_id,),
+            )
+        except Exception:  # noqa: BLE001 — facts are derived, never fail the write
+            logger.warning(
+                "github.comment_facts_rederive_lookup_failed",
+                github_comment_id=github_comment_id,
+                exc_info=True,
+            )
+            return
+        for row in rows or []:
+            await self._facts.safe_derive(dict(row))

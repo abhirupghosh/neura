@@ -292,23 +292,23 @@ async def test_failed_session_is_queued_and_retried_past_the_watermark(conn, mon
     """Codex P2: failed sessions were counted as errors but never retried."""
     seed = _Seeder(conn)
     now = await conn.fetchval("SELECT now()")
-    good, bad = sorted([await _seed_claude(seed), await _seed_claude(seed)])
-    real = spd.extract_session
-    calls = {"n": 0}
+    good, bad = await _seed_claude(seed), await _seed_claude(seed)
+    real = spd._resolver
 
-    def failing(events, **kw):
-        calls["n"] += 1
-        if calls["n"] == 2:  # sessions derive in id order: good, then bad
+    def failing(window, roots):
+        # Fail by session identity, not call order: the batch's iteration
+        # order must not decide which session breaks.
+        if window.session_id == bad:
             raise RuntimeError("boom")
-        return real(events, **kw)
+        return real(window, roots)
 
-    monkeypatch.setattr(spd, "extract_session", failing)
+    monkeypatch.setattr(spd, "_resolver", failing)
     first = await run_incremental(conn)
     assert first["errors"] == 1 and first["pending_retry"] == 1
     assert await _retry_ids(conn) == [bad]
     assert len((await _rows(conn, good))[0]) == 2 and (await _rows(conn, bad))[0] == []
 
-    monkeypatch.setattr(spd, "extract_session", real)
+    monkeypatch.setattr(spd, "_resolver", real)
     # Push the watermark past every event: only the retry queue brings `bad` back.
     await conn.execute(
         "UPDATE telemetry_productivity_state SET value_at = $2::timestamptz + interval '1 hour' "
@@ -413,3 +413,11 @@ async def test_create_pr_tool_spellings_are_selected_and_graded_high(conn):
     assert (await _rows(conn, sid))[0] == [
         ("abhirupghosh", "neura", 412, "url", "high", "mcp_create_pull_request")
     ]
+
+
+async def test_load_windows_is_ordered_by_session_id(conn):
+    """Derivation order is deterministic: windows come back sorted by id."""
+    seed = _Seeder(conn)
+    sids = [await _seed_claude(seed) for _ in range(5)]
+    windows = await spd.load_windows(conn, list(reversed(sids)))
+    assert list(windows) == sorted(sids)

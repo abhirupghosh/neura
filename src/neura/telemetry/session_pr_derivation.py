@@ -196,7 +196,7 @@ async def load_windows(
     """``session_id -> (tool, window)``."""
     rows = await conn.fetch(
         "SELECT id::text AS id, tool, repo_owner, repo_name, started_at, last_event_at, cwd "
-        "FROM telemetry_sessions WHERE id = ANY($1::uuid[])",
+        "FROM telemetry_sessions WHERE id = ANY($1::uuid[]) ORDER BY id",
         list(session_ids),
     )
     return {

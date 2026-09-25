@@ -23,6 +23,7 @@ from neura.queue.jobs.productivity_rollup import (
     PRODUCTIVITY_JOB_TIMEOUT_SEC,
     process_productivity_rollup,
 )
+from neura.queue.jobs.prompt_quality import process_prompt_quality
 from neura.queue.jobs.session_pr_linkage import process_session_pr_linkage
 from neura.queue.jobs.telemetry_rollups import (
     process_parallelism_rollup,
@@ -310,6 +311,7 @@ class WorkerSettings:
             max_tries=1,
         ),
         process_session_pr_linkage,
+        process_prompt_quality,
         process_website_inquiry_snapshots,
         process_evidence_transcode,
         process_evidence_github_comment,
@@ -351,6 +353,16 @@ class WorkerSettings:
         cron(
             process_session_pr_linkage,
             minute={47},
+            run_at_startup=False,
+            keep_result=300,
+            timeout=1800,
+            max_tries=1,
+        ),
+        # Prompt features + session failure modes (project 033 §2-3): hourly
+        # at :27, after the productivity tick whose question facts it reads.
+        cron(
+            process_prompt_quality,
+            minute={27},
             run_at_startup=False,
             keep_result=300,
             timeout=1800,

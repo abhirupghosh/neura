@@ -562,7 +562,16 @@ async def _build_deps() -> tuple[BackfillDeps, Any]:
     set_installations_repo_getter(lambda: app_installations_repo)
 
     pr_repo = GitHubPRRepository(db_pool)
-    comment_repo = GitHubPRCommentRepository(db_pool)
+    from neura.db.repositories.github_pr_comment_fact_repo import (
+        GitHubPRCommentFactRepository,
+    )
+    from neura.github.comment_facts import CommentFactsDeriver
+
+    # Classify each comment into github_pr_comment_facts as it lands
+    # (Project 033), same as the app's sync/webhook path.
+    comment_repo = GitHubPRCommentRepository(
+        db_pool, facts=CommentFactsDeriver(GitHubPRCommentFactRepository(db_pool))
+    )
 
     async def _discover_repos() -> list[str]:
         names: list[str] = []
