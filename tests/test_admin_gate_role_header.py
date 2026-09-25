@@ -475,6 +475,7 @@ def test_signed_unused_id_plus_admin_email_cannot_reach_an_admin_route() -> None
     # The demotion is in memory: the stored row is never written to.
     assert [call[0] for call in repo.mock_calls] == [
         "get_by_id",
+        "get_by_auth_user_id",
         "get_by_email_any_status",
     ]
 
@@ -559,6 +560,7 @@ def test_capabilities_denies_org_read_to_an_unverified_email_link() -> None:
     # scope gate adds no lookup of its own, which is the whole point.
     assert [call[0] for call in repo.mock_calls] == [
         "get_by_id",
+        "get_by_auth_user_id",
         "get_by_email_any_status",
     ]
 
@@ -637,6 +639,9 @@ def _stored_admin_linked_to(auth_user_id: str | None) -> Iterator[AsyncMock]:
     admin_row.auth_user_id = auth_user_id
     repo = AsyncMock()
     repo.get_by_id.return_value = None
+    repo.get_by_auth_user_id.side_effect = lambda value: (
+        admin_row if auth_user_id and value == auth_user_id else None
+    )
     repo.get_by_email_any_status.return_value = admin_row
     with (
         patch("neura.server.api_auth._get_api_auth_token", return_value=SHARED_TOKEN),
@@ -672,3 +677,49 @@ def test_email_link_without_a_matching_auth_id_still_drops_admin(linked) -> None
 
     assert response.status_code == 403
     assert not service.preview_calls
+
+
+def test_verified_link_is_found_without_consulting_the_email_header() -> None:
+    client, service = _purge_client()
+
+    with _stored_admin_linked_to("better-auth-id-123") as repo:
+        response = client.post(
+            "/api/admin/purge/preview",
+            headers=_headers_for("better-auth-id-123", email="someone-else@abhirupghosh.com"),
+            json=_PURGE_BODY,
+        )
+
+    assert response.status_code == 200
+    assert len(service.preview_calls) == 1
+    repo.get_by_email_any_status.assert_not_called()
+
+
+def test_unverified_email_link_cannot_mint_an_api_token() -> None:
+    """Minting would turn the unsigned email link into a durable credential.
+
+    A token authenticates as the stored row directly (with its stored role), so
+    minting one through an email-adopted request would undo the demotion.
+    """
+    from neura.server.api_me import me_router
+
+    token_repo = AsyncMock()
+    client = TestClient(_app(me_router, {"user_api_token_repo": token_repo}))
+
+    with _stored_admin_reachable_only_by_email():
+        response = client.post(
+            "/api/me/api-tokens",
+            headers=_headers_for("random-unused-uuid", email="abhirup.ghosh@abhirupghosh.com"),
+            json={},
+        )
+
+    assert response.status_code == 403
+    token_repo.create.assert_not_called()
+
+
+def test_row_to_user_ignores_columns_the_dataclass_does_not_know() -> None:
+    from neura.db.repositories.user_repo import _row_to_user
+
+    row = {f: getattr(_stored_row("viewer"), f) for f in User.__dataclass_fields__}
+    row["column_added_by_a_future_migration"] = "x"
+
+    assert _row_to_user(row).id == USER_ID

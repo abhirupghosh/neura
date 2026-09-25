@@ -266,6 +266,14 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
             request.state.user = apply_proxy_user_fields(user)
             return
 
+        # An operator-recorded link (``users.auth_user_id``) binds this signed
+        # Better Auth id to a legacy row. Checked before the email fallback so
+        # a verified identity never depends on the unsigned X-User-Email.
+        linked = await user_repo.get_by_auth_user_id(user_id)
+        if isinstance(linked, User):
+            request.state.user = apply_proxy_user_fields(linked)
+            return
+
         # Better Auth may use a different primary key from the legacy users
         # table. Reuse the existing row for this email when present so
         # downstream FK writes continue to target the canonical user ID.
@@ -273,6 +281,11 @@ async def _populate_user_from_proxy(request: Request, user_id: str) -> None:
             existing = await user_repo.get_by_email_any_status(email)
             if existing:
                 existing = _drop_admin_on_unverified_email_link(existing, signed_user_id=user_id)
+                # The row was chosen by an unsigned header. Mark it so
+                # credential-minting routes (/api/me/api-tokens) refuse: a
+                # token minted here would later authenticate as the stored
+                # row directly, with its stored role, bypassing the demotion.
+                request.state.identity_link_unverified = True
                 # Adopted as stored, and never written to. An inactive row
                 # stays inactive: ``is_active`` is local state that only an
                 # operator clears, and letting a proxy header flip it back

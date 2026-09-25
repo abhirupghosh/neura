@@ -112,6 +112,15 @@ def _require_per_user_session(request: Request) -> str:
             status_code=403,
             detail="this endpoint requires a per-user session",
         )
+    if getattr(request.state, "identity_link_unverified", False):
+        # The proxy adopted a legacy row by the unsigned X-User-Email. Minting
+        # or managing that row's tokens would turn an unverified link into a
+        # durable credential for it (with its stored role). An operator must
+        # record the link in ``users.auth_user_id`` first.
+        raise HTTPException(
+            status_code=403,
+            detail="API tokens require a verified account link; ask an admin",
+        )
     # ``get_current_user_id`` enforces is_active and 401s on missing id.
     return get_current_user_id(request)
 
