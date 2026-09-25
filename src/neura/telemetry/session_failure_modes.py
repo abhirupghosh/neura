@@ -1049,7 +1049,7 @@ def detect_correction_loop(steps: Sequence[Step]) -> _Hits:
     return hits
 
 
-def detect_retry_spiral(steps: Sequence[Step]) -> _Hits:
+def detect_retry_spiral(steps: Sequence[Step], min_failures: int = RETRY_MIN_FAILURES) -> _Hits:
     hits = _Hits("retry_spiral")
     streaks: dict[str, list[Step]] = {}
     commands: list[str] = []
@@ -1072,22 +1072,22 @@ def detect_retry_spiral(steps: Sequence[Step]) -> _Hits:
             continue
         streak = streaks.setdefault(key, [])
         streak.append(s)
-        if len(streak) == RETRY_MIN_FAILURES:
+        if len(streak) == min_failures:
             hits.add(streak[0].ts, (x.event_id for x in streak))
             commands.append(key[:200])
-        elif len(streak) > RETRY_MIN_FAILURES:
+        elif len(streak) > min_failures:
             hits.add(None, [s.event_id], n=0)
     hits.details = {"commands": commands[:MAX_EVIDENCE]}
     return hits
 
 
-def detect_search_loop(steps: Sequence[Step]) -> _Hits:
+def detect_search_loop(steps: Sequence[Step], min_run: int = SEARCH_LOOP_MIN) -> _Hits:
     hits = _Hits("search_loop")
     run: list[Step] = []
     lengths: list[int] = []
 
     def close() -> None:
-        if len(run) >= SEARCH_LOOP_MIN:
+        if len(run) >= min_run:
             hits.add(run[0].ts, [run[0].event_id, run[-1].event_id])
             lengths.append(len(run))
         run.clear()
@@ -1105,7 +1105,7 @@ def detect_search_loop(steps: Sequence[Step]) -> _Hits:
     return hits
 
 
-def detect_thrashing(steps: Sequence[Step]) -> _Hits:
+def detect_thrashing(steps: Sequence[Step], min_reverted: int = THRASH_MIN_REVERTED_EDITS) -> _Hits:
     hits = _Hits("thrashing")
     added: dict[str, dict[str, str | None]] = defaultdict(dict)
     reverted: dict[str, list[Step]] = defaultdict(list)
@@ -1134,7 +1134,7 @@ def detect_thrashing(steps: Sequence[Step]) -> _Hits:
             if "--staged" in s.command and "--worktree" not in s.command:
                 continue
             discards.append(s)
-    files = {p: v for p, v in reverted.items() if len(v) >= THRASH_MIN_REVERTED_EDITS}
+    files = {p: v for p, v in reverted.items() if len(v) >= min_reverted}
     for edits in files.values():
         hits.add(edits[0].ts, (e.event_id for e in edits))
     for d in discards:
@@ -1194,7 +1194,9 @@ def detect_false_progress(steps: Sequence[Step]) -> _Hits:
     return hits
 
 
-def detect_post_compaction_loss(steps: Sequence[Step]) -> _Hits:
+def detect_post_compaction_loss(
+    steps: Sequence[Step], min_rereads: int = COMPACTION_REREAD_MIN
+) -> _Hits:
     hits = _Hits("post_compaction_loss")
     corrections = {id(s) for s in _correction_prompts(steps)}
     read_before: set[str] = set()
@@ -1228,7 +1230,7 @@ def detect_post_compaction_loss(steps: Sequence[Step]) -> _Hits:
                         if p in read_before and p not in rereads:
                             rereads[p] = t
             j += 1
-        if fixes or len(rereads) >= COMPACTION_REREAD_MIN:
+        if fixes or len(rereads) >= min_rereads:
             ts = min([x.ts for x in fixes] + [x.ts for x in rereads.values()])
             hits.add(ts, [s.event_id, *(x.event_id for x in rereads.values())])
             windows.append(
@@ -1286,7 +1288,11 @@ def file_is_mentioned(path: str, prompt_text: str, prompt_paths: Iterable[str]) 
     return False
 
 
-def detect_scope_creep(prompts: Sequence[PromptRef], changed: Sequence[ChangedFile]) -> _Hits:
+def detect_scope_creep(
+    prompts: Sequence[PromptRef],
+    changed: Sequence[ChangedFile],
+    min_files: int = SCOPE_CREEP_MIN_FILES,
+) -> _Hits:
     hits = _Hits("scope_creep")
     text = "\n".join(p.text for p in prompts)
     refs = [r for p in prompts for r in extract_path_refs(p.text)]
@@ -1308,7 +1314,7 @@ def detect_scope_creep(prompts: Sequence[PromptRef], changed: Sequence[ChangedFi
         ):
             continue
         unmentioned.append(c)
-    if len(unmentioned) >= SCOPE_CREEP_MIN_FILES:
+    if len(unmentioned) >= min_files:
         unmentioned.sort(key=lambda c: c.ts)
         hits.add(unmentioned[0].ts, (c.event_id for c in unmentioned), n=len(unmentioned))
         hits.details = {
@@ -1418,9 +1424,15 @@ def detect_failure_modes(
     changed_files: Sequence[ChangedFile] = (),
     questions: Sequence[AgentQuestion] = (),
     signals: SessionSignals | None = None,
+    steps: Sequence[Step] | None = None,
 ) -> list[Detection]:
-    """Every mode that fired for one interactive session (see module doc)."""
-    steps = build_steps(events, prompts)
+    """Every mode that fired for one interactive session (see module doc).
+
+    ``steps`` may be passed when the caller already ran :func:`build_steps` on the same
+    events and prompts (the jev window builder reuses one timeline).
+    """
+    if steps is None:
+        steps = build_steps(events, prompts)
     all_hits = [
         detect_correction_loop(steps),
         detect_retry_spiral(steps),
@@ -1434,3 +1446,42 @@ def detect_failure_modes(
         detect_rewound_branches(events),
     ]
     return [d for d in (h.detection() for h in all_hits) if d is not None]
+
+
+#: Widened thresholds for jev candidate generation (project 033 ingestion scoring). Rules become
+#: high-recall candidate generators: a candidate that only fires under these thresholds is stored
+#: with ``rule_fired = false`` and only counts once jev confirms it.
+CANDIDATE_THRESHOLDS: dict[str, int] = {
+    "retry_spiral": 2,
+    "search_loop": 7,
+    "thrashing": 2,
+    "post_compaction_loss": 2,
+    "scope_creep": 1,
+}
+
+
+def detect_failure_mode_candidates(
+    steps: Sequence[Step],
+    prompts: Sequence[PromptRef],
+    changed_files: Sequence[ChangedFile] = (),
+) -> list[Detection]:
+    """Detections under :data:`CANDIDATE_THRESHOLDS` (a superset of the strict rules' modes).
+
+    Only the thresholded rules are widened; every other mode's strict detection already is its
+    candidate. Each detection's ``details`` records ``candidate_threshold``.
+    """
+    t = CANDIDATE_THRESHOLDS
+    hits = [
+        detect_retry_spiral(steps, t["retry_spiral"]),
+        detect_search_loop(steps, t["search_loop"]),
+        detect_thrashing(steps, t["thrashing"]),
+        detect_post_compaction_loss(steps, t["post_compaction_loss"]),
+        detect_scope_creep(prompts, changed_files, t["scope_creep"]),
+    ]
+    out: list[Detection] = []
+    for h in hits:
+        d = h.detection()
+        if d is not None:
+            d.details = {**d.details, "candidate_threshold": t[d.mode]}
+            out.append(d)
+    return out
