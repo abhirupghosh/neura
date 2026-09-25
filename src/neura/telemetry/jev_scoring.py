@@ -161,13 +161,16 @@ async def load_existing_prompt_hashes(conn: Any, session_id: str) -> dict[int, t
     return {r["prompt_index"]: (r["question_set"], r["input_hash"]) for r in rows}
 
 
-async def load_existing_outcome(conn: Any, session_id: str) -> tuple[str, str] | None:
+async def load_existing_outcome(
+    conn: Any, session_id: str
+) -> tuple[str, str, datetime | None] | None:
+    """``(question_set, input_hash, session_last_event_at)`` of the stored outcome, if any."""
     row = await conn.fetchrow(
-        "SELECT question_set, input_hash FROM telemetry_fact_session_outcomes "
-        "WHERE session_id = $1::uuid",
+        "SELECT question_set, input_hash, session_last_event_at "
+        "FROM telemetry_fact_session_outcomes WHERE session_id = $1::uuid",
         session_id,
     )
-    return (row["question_set"], row["input_hash"]) if row else None
+    return (row["question_set"], row["input_hash"], row["session_last_event_at"]) if row else None
 
 
 async def load_idle(
@@ -380,8 +383,18 @@ async def score_session(
             jobs.append(("mode", m.mode, m.hash, failure_mode_set(m.mode), m.window))
     if s.idle and s.outcome_state:
         digest = input_hash(SESSION_OUTCOME.key, s.outcome_state)
-        if await load_existing_outcome(conn, sid) != (SESSION_OUTCOME.key, digest):
+        existing = await load_existing_outcome(conn, sid)
+        if existing is None or existing[:2] != (SESSION_OUTCOME.key, digest):
             jobs.append(("outcome", None, digest, SESSION_OUTCOME, s.outcome_state))
+        elif s.last_event_at is not None and existing[2] != s.last_event_at:
+            # Cache hit: new events did not change the outcome state. Record that this activity
+            # was observed, or :func:`list_outcome_due` re-selects the session every hour.
+            await conn.execute(
+                "UPDATE telemetry_fact_session_outcomes SET session_last_event_at = $2 "
+                "WHERE session_id = $1::uuid",
+                sid,
+                s.last_event_at,
+            )
 
     launched = jobs
     if budget is not None:

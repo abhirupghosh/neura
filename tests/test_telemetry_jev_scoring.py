@@ -106,7 +106,12 @@ class FakeConn:
     async def fetchrow(self, sql: str, *args):
         if self.outcome is None:
             return None
-        return {"question_set": self.outcome[0], "input_hash": self.outcome[1]}
+        seen = self.outcome[2] if len(self.outcome) > 2 else None
+        return {
+            "question_set": self.outcome[0],
+            "input_hash": self.outcome[1],
+            "session_last_event_at": seen,
+        }
 
     async def execute(self, sql: str, *args):
         self.executed.append((sql, args))
@@ -512,3 +517,37 @@ async def test_deferred_sessions_are_queued_without_spending_an_attempt():
     deferred = [(s, a) for s, a in conn.executed if "attempts, last_error" in s]
     assert [a for _, a in deferred] == [("b", jev_scoring.DEFERRED_ERROR)]
     assert "attempts + 1" not in deferred[0][0] and "SELECT s.id, 0" in deferred[0][0]
+
+
+@respx.mock
+async def test_outcome_cache_hit_advances_the_observed_last_event():
+    """Otherwise ``list_outcome_due`` keeps re-selecting the same sessions and starves others."""
+    from datetime import UTC, datetime
+
+    route = respx.post(EVALUATE_URL).mock(side_effect=jev_handler())
+    old, new = datetime(2026, 9, 1, tzinfo=UTC), datetime(2026, 9, 2, tzinfo=UTC)
+    digest = input_hash(PROMPT_SEMANTIC.key, prompt_state("Fix src/a.py"))
+    conn = FakeConn(
+        prompts={1: (PROMPT_SEMANTIC.key, digest)},
+        outcome=(SESSION_OUTCOME.key, input_hash(SESSION_OUTCOME.key, "state"), old),
+    )
+    await score_session(
+        conn,
+        JevClient("k"),
+        _input(prompts=[(1, "human", "Fix src/a.py")], modes=[], last_event_at=new),
+    )
+    assert route.call_count == 0
+    (upd,) = conn.writes("SET session_last_event_at")
+    assert upd == ("s1", new)
+
+    # Already current: no write.
+    conn = FakeConn(
+        prompts={1: (PROMPT_SEMANTIC.key, digest)},
+        outcome=(SESSION_OUTCOME.key, input_hash(SESSION_OUTCOME.key, "state"), new),
+    )
+    await score_session(
+        conn,
+        JevClient("k"),
+        _input(prompts=[(1, "human", "Fix src/a.py")], modes=[], last_event_at=new),
+    )
+    assert not conn.writes("SET session_last_event_at")
