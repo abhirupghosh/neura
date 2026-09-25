@@ -10,6 +10,15 @@ import { cn } from "@/lib/utils";
  *
  * Segments and legend entries are buttons when `onSelect` is given; the
  * legend carries the numbers, so nothing is conveyed by colour alone.
+ *
+ * A `reference` series (e.g. team medians) is NOT a split of a whole: its
+ * values are independent, so it is never normalised into a 100% bar. It
+ * renders as a row of labelled reference marks with the raw values.
+ *
+ * A null / missing value means "suppressed" (e.g. n < 5), not zero. A bar
+ * whose values are all suppressed renders a muted "Not enough data" track;
+ * partly suppressed bars split only the known values and print "n/a" for
+ * the rest.
  */
 
 export interface ShareSegment {
@@ -21,8 +30,10 @@ export interface ShareSegment {
 
 export interface ShareSeries {
   name: string;
-  /** Values by segment key; normalised to 100% per bar. */
+  /** Values by segment key; normalised to 100% per bar. null = suppressed. */
   values: Record<string, number | null | undefined>;
+  /** Independent reference values (e.g. team medians): shown raw, never normalised. */
+  reference?: boolean;
 }
 
 interface Props {
@@ -41,16 +52,28 @@ function defaultColor(i: number, s: ShareSegment): string {
   return s.muted ? "var(--muted-foreground)" : `var(--chart-person-${(i % SLOTS) + 1})`;
 }
 
-function shares(values: ShareSeries["values"], segments: ShareSegment[]): number[] {
+const known = (v: number | null | undefined): v is number => typeof v === "number" && Number.isFinite(v);
+
+/** Per-segment share of the bar (null = suppressed); all-null means no data. */
+export function shares(values: ShareSeries["values"], segments: ShareSegment[]): (number | null)[] {
   const raw = segments.map((s) => {
     const v = values[s.key];
-    return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+    return known(v) ? Math.max(0, v) : null;
   });
-  const total = raw.reduce((a, b) => a + b, 0);
-  return total > 0 ? raw.map((v) => (v / total) * 100) : raw;
+  const total = raw.reduce<number>((a, b) => a + (b ?? 0), 0);
+  return total > 0 ? raw.map((v) => (v === null ? null : (v / total) * 100)) : raw;
 }
 
-const fmt = (v: number) => `${Math.round(v)}%`;
+/** Raw values for a reference series (clamped at 0, never normalised). */
+function rawValues(values: ShareSeries["values"], segments: ShareSegment[]): (number | null)[] {
+  return segments.map((s) => {
+    const v = values[s.key];
+    return known(v) ? Math.max(0, v) : null;
+  });
+}
+
+const fmt = (v: number | null) => (v === null ? "n/a" : `${Math.round(v)}%`);
+export const NOT_ENOUGH_DATA = "Not enough data";
 
 export function ShareBar({
   segments,
@@ -62,18 +85,57 @@ export function ShareBar({
   className,
   "data-testid": testId,
 }: Props) {
-  const perSeries = series.map((s) => ({ name: s.name, pcts: shares(s.values, segments) }));
+  const perSeries = series.map((s) => ({
+    name: s.name,
+    reference: !!s.reference,
+    pcts: s.reference ? rawValues(s.values, segments) : shares(s.values, segments),
+  }));
   const showNames = series.length > 1;
+  const rowCls = cn(
+    "grid items-center gap-3 text-xs",
+    showNames ? "grid-cols-[minmax(0,6.5rem)_minmax(0,1fr)]" : "grid-cols-1",
+  );
   return (
     <div className={cn("flex min-w-0 flex-col gap-3", className)} data-testid={testId}>
       <div role="group" aria-label={label} className="flex flex-col gap-2">
-        {perSeries.map(({ name, pcts }) => (
-          <div key={name} className={cn("grid items-center gap-3 text-xs", showNames ? "grid-cols-[minmax(0,6.5rem)_minmax(0,1fr)]" : "grid-cols-1")}>
-            {showNames ? <span className="truncate text-muted-foreground" title={name}>{name}</span> : null}
+        {perSeries.map(({ name, pcts, reference }) => {
+          const nameEl = showNames ? <span className="truncate text-muted-foreground" title={name}>{name}</span> : null;
+          if (reference) {
+            return (
+              <div key={name} className={rowCls} data-slot="share-reference">
+                {nameEl}
+                <ul className="flex flex-wrap gap-x-3 gap-y-1" aria-label={`${name} (reference values, not a split)`}>
+                  {segments.map((seg, i) => (
+                    <li key={seg.key} className="inline-flex items-center gap-1.5" data-slot="share-reference-mark">
+                      <span aria-hidden className="inline-block h-3 w-0.5 rounded-full" style={{ backgroundColor: colorFor(i, seg) }} />
+                      <span className="text-muted-foreground">{seg.label}</span>
+                      <span className="text-foreground/85" style={{ fontVariantNumeric: "tabular-nums" }}>{fmt(pcts[i])}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            );
+          }
+          if (pcts.every((v) => v === null)) {
+            return (
+              <div key={name} className={rowCls}>
+                {nameEl}
+                <div
+                  data-slot="share-suppressed"
+                  className="flex h-5 w-full items-center rounded-md border border-dashed bg-muted/40 px-2 text-[11px] text-muted-foreground"
+                >
+                  {NOT_ENOUGH_DATA}
+                </div>
+              </div>
+            );
+          }
+          return (
+          <div key={name} className={rowCls}>
+            {nameEl}
             <div className="flex h-5 w-full overflow-hidden rounded-md bg-muted">
               {segments.map((seg, i) => {
                 const w = pcts[i];
-                if (w <= 0) return null;
+                if (w === null || w <= 0) return null;
                 const style = { width: `${w}%`, backgroundColor: colorFor(i, seg) };
                 const text = `${name}: ${seg.label} ${fmt(w)}`;
                 const cls = cn(
@@ -98,11 +160,15 @@ export function ShareBar({
               })}
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
       <ul className="flex flex-wrap gap-x-1 gap-y-1 text-xs" aria-label={`${label} legend`}>
         {segments.map((seg, i) => {
-          const values = perSeries.map((s) => fmt(s.pcts[i])).join(" · ");
+          const bars = perSeries.filter((s) => !s.reference);
+          const values = bars
+            .map((s) => (s.pcts.every((v) => v === null) ? "n/a" : fmt(s.pcts[i])))
+            .join(" · ");
           const content = (
             <>
               <span aria-hidden className="inline-block size-2.5 shrink-0 rounded-sm" style={{ backgroundColor: colorFor(i, seg) }} />

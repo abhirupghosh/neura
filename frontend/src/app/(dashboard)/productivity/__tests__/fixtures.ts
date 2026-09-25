@@ -324,7 +324,7 @@ export const clarityExamples: CursorPage<ClarityExampleItem> = {
         gives_context: 0.3,
       },
       outcome: "satisfied",
-      matches: [{ start: 17, end: 44, criterion: "says_how_to_verify" }],
+      highlights: [{ start: 17, end: 44, criterion: "says_how_to_verify" }],
       text_source: "preview",
       text_truncated: false,
     },

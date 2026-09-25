@@ -615,11 +615,14 @@ export const CLARITY_CRITERIA = [
 
 export type ClarityCriterion = (typeof CLARITY_CRITERIA)[number];
 
-/** A deterministic span the backend matched in the prompt text (optional). */
-export interface ClarityMatch {
+/**
+ * A span the backend matched in the prompt text: `[start, end)` character
+ * offsets into `ClarityExampleItem.text`, tagged with the criterion.
+ */
+export interface ClarityHighlight {
   start: number;
   end: number;
-  criterion?: string;
+  criterion?: string | null;
 }
 
 export type SessionOutcome = "satisfied" | "partial" | "not" | "abandoned" | "unclear";
@@ -635,7 +638,8 @@ export interface ClarityExampleItem {
   spec_score: number | null;
   criteria: Partial<Record<ClarityCriterion, number | null>>;
   outcome: string | null;
-  matches?: ClarityMatch[] | null;
+  /** Offset spans into `text`; absent / malformed means no highlighting. */
+  highlights?: ClarityHighlight[] | null;
   /** `text` was cut at the backend cap (~20k chars). */
   text_truncated?: boolean;
   /** `events` = full prompt from the event log; `preview` = only a preview was stored. */
@@ -780,7 +784,9 @@ export function useProductivityInsights(
   return useSWR<InsightResponse, ProductivityApiError>(
     enabled ? buildInsightsUrl(scope, p) : null,
     productivityFetcher,
-    READ_SWR_OPTS,
+    // Never show one query's response under another's labels (lens swap,
+    // compare, scope or window change): wait for the matching response.
+    { ...READ_SWR_OPTS, keepPreviousData: false },
   );
 }
 

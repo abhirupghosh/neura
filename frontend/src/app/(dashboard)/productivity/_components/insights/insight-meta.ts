@@ -147,6 +147,9 @@ export function seriesNames(compare: InsightCompare): { value: string; compare: 
 
 export const ESTIMATED_HELP =
   "Estimated: a model read your prompts and sessions and scored them. Good for spotting a direction, not a verdict on any one prompt.";
+/** Clarity panel: which prompts the estimate covers. */
+export const CLARITY_ESTIMATED_HELP =
+  "Scored over prompts that start or redirect a task; short follow-ups like 'continue' are excluded.";
 export const CONFIRMED_HELP =
   "Confirmed: counted where a deterministic rule matched, not estimated by a model.";
 
