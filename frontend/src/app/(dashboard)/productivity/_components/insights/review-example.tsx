@@ -21,6 +21,7 @@ export function ReviewExample({ item }: Props) {
   const prevent =
     typeof p === "number" && Number.isFinite(p) ? `${Math.round(p * 100)}% likely preventable` : null;
   const prTitle = item.pr.title ? ` ${item.pr.title}` : "";
+  const prompt = item.originating_prompt || item.originating_prompt_preview;
   return (
     <ExampleCard testId="review-example">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -55,14 +56,20 @@ export function ReviewExample({ item }: Props) {
         <figure className="min-w-0">
           <figcaption className="mb-1 text-[11px] font-medium text-muted-foreground">
             Your prompt
+            {item.originating_prompt_at ? <span className="font-normal"> · {when(item.originating_prompt_at)}</span> : null}
             {item.missing && item.missing !== "none" ? (
               <span className="font-normal"> · missing {humanLabel({}, item.missing).toLowerCase()}</span>
             ) : null}
           </figcaption>
-          {item.originating_prompt_preview ? (
-            <p className="whitespace-pre-wrap break-words rounded-lg bg-muted/60 p-2.5 font-mono text-xs leading-relaxed text-foreground/90">
-              {truncate(item.originating_prompt_preview, 600)}
-            </p>
+          {prompt ? (
+            <>
+              <p className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-muted/60 p-2.5 font-mono text-xs leading-relaxed text-foreground/90">
+                {prompt}
+              </p>
+              {item.originating_prompt_truncated ? (
+                <p className="mt-1 text-[11px] text-muted-foreground">Truncated: the transcript has the full prompt.</p>
+              ) : null}
+            </>
           ) : (
             <p className="rounded-lg border border-dashed p-2.5 text-xs text-muted-foreground">
               No session is linked to this PR, so the originating prompt is unknown.

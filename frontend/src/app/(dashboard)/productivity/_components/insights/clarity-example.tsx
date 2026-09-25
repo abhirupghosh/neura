@@ -57,8 +57,11 @@ export function ClarityExample({ item }: Props) {
           >
             {highlight(text, item.matches)}
           </pre>
-          {item.truncated && (expanded || !long) ? (
-            <p className="mt-1 text-[11px] text-muted-foreground">Very long prompt, shortened here. The transcript has all of it.</p>
+          {item.text_source === "preview" ? (
+            <p className="mt-1 text-[11px] text-muted-foreground">Preview only: the full prompt was not stored.</p>
+          ) : null}
+          {item.text_truncated && (expanded || !long) ? (
+            <p className="mt-1 text-[11px] text-muted-foreground">Truncated: the transcript has the full prompt.</p>
           ) : null}
           {long ? (
             <button

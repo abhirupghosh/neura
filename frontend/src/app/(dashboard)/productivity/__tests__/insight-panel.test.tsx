@@ -198,6 +198,7 @@ describe("InsightPanel", () => {
     expect(ex.querySelector("[data-testid=clarity-prompt]")?.textContent).toContain("Fix the heatmap");
     expect(ex.querySelector("mark")?.textContent).toBe("Run the vitest suite after.");
     expect(ex.textContent).toContain("Clarity 42");
+    expect(ex.textContent).toContain("Preview only");
     expect(ex.textContent).toContain("Satisfied");
     const chips = Array.from(ex.querySelectorAll("[aria-label='Clarity habits'] li")).map((li) => li.textContent);
     expect(chips).toHaveLength(5);
@@ -235,6 +236,16 @@ describe("InsightPanel", () => {
     expect(panel.textContent).toContain("Satisfied");
     await render(SessionsPage, "/productivity/sessions", "ip=sessions&il=failure_modes");
     expect(q("[data-testid=insight-sessions] [data-testid=insight-kind]")?.textContent).toContain("Confirmed");
+  });
+
+  it("output: a review comment sits beside its full originating prompt, with a truncated note", async () => {
+    await render(OutputPage, "/productivity/output", "ip=review&ik=spec_gap");
+    const ex = q("[data-testid=insight-drawer] [data-testid=review-example]")!;
+    expect(ex.textContent).toContain("This will throw when user is None.");
+    expect(ex.textContent).toContain("Add the endpoint to api.py. Scope it like /summary.");
+    expect(ex.textContent).toContain("Truncated");
+    expect(ex.textContent).toContain("Spec gap");
+    expect(ex.querySelector("a")?.getAttribute("href")).toBe("https://github.com/abhirupghosh/neura/pull/391");
   });
 
   it("output: review causes; the themes drawer offers a draft rule with a working Copy button", async () => {

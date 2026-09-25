@@ -179,7 +179,8 @@ export function insightExamples(url: URL) {
         },
         outcome: good ? "satisfied" : ["abandoned", "partial", "not", "unclear"][i % 4],
         task_type: ["bugfix", "feature", "investigation"][i % 3],
-        truncated: false,
+        text_truncated: i === 7,
+        text_source: i === 4 ? "preview" : "events",
         matches: good && verifyAt >= 0 ? [{ start: verifyAt, end: text.length, criterion: "says_how_to_verify" }] : null,
       };
     });
@@ -240,13 +241,17 @@ export function insightExamples(url: URL) {
     cause: key || "spec_gap",
     preventable_p: key === "implementation_slip" ? 0.22 : 0.71,
     missing: key === "implementation_slip" ? "none" : missing[i % 4],
-    originating_prompt_preview:
-      key === "not_linked" || i % 5 === 4
-        ? null
-        : "Add the /insights endpoint to api_productivity.py following the contract in docs/projects/033-prompt-quality-and-rework/insights-ui.md",
+    originating_prompt_preview: key === "not_linked" || i % 5 === 4 ? null : ORIGINATING.slice(0, 160),
+    originating_prompt: key === "not_linked" || i % 5 === 4 ? null : ORIGINATING,
+    originating_prompt_at: key === "not_linked" || i % 5 === 4 ? null : new Date(NOW - i * 11 * HOUR - 3 * HOUR).toISOString(),
+    originating_prompt_truncated: i === 1,
   }));
   return pageOf(items, url);
 }
+
+const ORIGINATING = `Add the /insights endpoint to src/neura/server/api_productivity.py following the contract in docs/projects/033-prompt-quality-and-rework/insights-ui.md.
+
+Scope it like /summary (user_ids omitted means the caller). Return 422 for unknown lenses.`;
 
 const NULL_DRAFT = `---
 name: null-handling-neura

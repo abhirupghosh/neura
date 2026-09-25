@@ -637,7 +637,9 @@ export interface ClarityExampleItem {
   outcome: string | null;
   matches?: ClarityMatch[] | null;
   /** `text` was cut at the backend cap (~20k chars). */
-  truncated?: boolean;
+  text_truncated?: boolean;
+  /** `events` = full prompt from the event log; `preview` = only a preview was stored. */
+  text_source?: "events" | "preview" | string;
   task_type?: string | null;
 }
 
@@ -666,8 +668,11 @@ export interface ReviewExampleItem {
   cause: string | null;
   preventable_p: number | null;
   missing: string | null;
-  /** Closest preceding prompt in the originating session (up to 4k chars). */
   originating_prompt_preview: string | null;
+  /** Closest preceding prompt in the originating session, full (up to 4k chars). */
+  originating_prompt?: string | null;
+  originating_prompt_at?: string | null;
+  originating_prompt_truncated?: boolean;
   ts?: string | null;
 }
 

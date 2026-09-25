@@ -38,7 +38,7 @@ interface Props {
 
 const SLOTS = 6;
 function defaultColor(i: number, s: ShareSegment): string {
-  return s.muted ? "var(--muted)" : `var(--chart-person-${(i % SLOTS) + 1})`;
+  return s.muted ? "var(--muted-foreground)" : `var(--chart-person-${(i % SLOTS) + 1})`;
 }
 
 function shares(values: ShareSeries["values"], segments: ShareSegment[]): number[] {
