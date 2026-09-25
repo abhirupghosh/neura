@@ -30,15 +30,24 @@ rather than hold a pool connection.
 from __future__ import annotations
 
 import math
+import uuid
 from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
 from neura.db.connection import looks_like_select, translate_placeholders
 from neura.db.repositories.base import BaseRepository
+from neura.github.comment_objective import ELIGIBLE_CLASSES, INELIGIBLE_REVIEWER_KINDS
+from neura.telemetry.insights import CRITERIA, CRITERION_THRESHOLD
 from neura.telemetry.productivity import HOURLY_METRICS
 
 Cursor = tuple[Any, ...] | None
+#: ``count(*) FILTER`` per spec criterion; names come from a constant, never user input.
+_CRITERIA_COUNTS = ", ".join(
+    f"count(*) FILTER (WHERE (j.spec_criteria_probs->>'{c}')::float8 >= {CRITERION_THRESHOLD}) "
+    f"AS c_{c}"
+    for c in CRITERIA
+)
 STATEMENT_TIMEOUT_MS = 20_000
 
 
@@ -403,6 +412,173 @@ class ProductivityRepository(_TimeoutMixin, BaseRepository):
             tuple(args),
         )
 
+    # ------------------------------------------------------------------ insights (033)
+
+    async def insight_prompt_rows(
+        self, user_ids: Sequence[str] | None, start: datetime, end: datetime
+    ) -> list[dict[str, Any]]:
+        """Scored human prompts aggregated per ``(user, session, task_type)``.
+
+        ``c_<criterion>`` counts prompts whose jev criterion probability is
+        ``>= CRITERION_THRESHOLD``.
+        """
+        where = ["e.kind = 'human'", "j.spec_score IS NOT NULL"]
+        args: list[Any] = []
+        _scope(where, args, user_ids, "e.user_id")
+        _window(where, args, "e.occurred_at", start, end)
+        return await self._execute(
+            "SELECT e.user_id, e.session_id::text AS session_id, "
+            "coalesce(j.task_type, 'other') AS task_type, count(*) AS n, "
+            f"sum(j.spec_score) AS spec_sum, {_CRITERIA_COUNTS} "
+            "FROM telemetry_prompt_quality_effective e "
+            "JOIN telemetry_fact_prompt_jev j "
+            "ON j.session_id = e.session_id AND j.prompt_index = e.prompt_index "
+            f"{_where(where)}GROUP BY 1, 2, 3",
+            tuple(args),
+        )
+
+    async def insight_sessions(
+        self, user_ids: Sequence[str] | None, start: datetime, end: datetime
+    ) -> list[dict[str, Any]]:
+        """Interactive, human-steered sessions overlapping the window.
+
+        Carries the jev outcome (NULL when not evaluated) and the confirmed
+        failure modes from ``telemetry_session_failure_modes_effective``.
+        """
+        where = [
+            "s.session_class = 'interactive'",
+            "s.human_prompts > 0",
+            "s.last_active_at >= %s",
+            "s.first_active_at < %s",
+        ]
+        args: list[Any] = [start, end]
+        _scope(where, args, user_ids, "s.user_id")
+        return await self._execute(
+            "SELECT s.user_id, s.session_id::text AS session_id, s.tool, s.repo_label, "
+            "s.first_active_at, s.last_active_at, s.human_prompts, o.outcome, "
+            "o.outcome_confidence, coalesce(m.modes, '{}'::text[]) AS modes "
+            "FROM telemetry_fact_productivity_sessions s "
+            "LEFT JOIN telemetry_fact_session_outcomes o ON o.session_id = s.session_id "
+            "LEFT JOIN LATERAL (SELECT array_agg(DISTINCT fm.mode ORDER BY fm.mode) AS modes "
+            "FROM telemetry_session_failure_modes_effective fm "
+            "WHERE fm.session_id = s.session_id AND fm.confirmed IS TRUE) m ON true "
+            f"{_where(where)}ORDER BY s.last_active_at DESC, s.session_id DESC",
+            tuple(args),
+        )
+
+    async def insight_prompt_examples(
+        self,
+        user_ids: Sequence[str] | None,
+        start: datetime,
+        end: datetime,
+        *,
+        missing_criterion: str | None,
+        task_type: str | None,
+        descending: bool,
+        cursor: Cursor,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        """Scored human prompts ordered by ``spec_score`` (then session, index).
+
+        ``missing_criterion`` (one of :data:`CRITERIA`) keeps prompts whose
+        criterion probability is below the threshold. ``preview`` is the stored
+        prompt text — the field the ``/prompts`` drill-down returns under the
+        same scope rule.
+        """
+        where = ["f.kind = 'human'", "j.spec_score IS NOT NULL"]
+        args: list[Any] = []
+        _scope(where, args, user_ids, "f.user_id")
+        _window(where, args, "f.occurred_at", start, end)
+        if missing_criterion is not None:
+            if missing_criterion not in CRITERIA:
+                raise ValueError(missing_criterion)
+            where.append(
+                f"coalesce((j.spec_criteria_probs->>'{missing_criterion}')::float8, 0) "
+                f"< {CRITERION_THRESHOLD}"
+            )
+        if task_type is not None:
+            where.append("coalesce(j.task_type, 'other') = %s")
+            args.append(task_type)
+        op, direction = ("<", "DESC") if descending else (">", "ASC")
+        if cursor:
+            where.append(
+                f"(j.spec_score::float8, j.session_id, j.prompt_index) {op} (%s, %s::uuid, %s)"
+            )
+            args.extend(cursor)
+        args.append(limit)
+        return await self._execute(
+            "SELECT f.session_id::text AS session_id, f.prompt_index, f.user_id, f.occurred_at, "
+            "f.tool, f.repo_label, j.spec_score::float8 AS spec_score, j.spec_criteria_probs, "
+            "j.task_type, fp.preview, o.outcome, f.matches "
+            "FROM telemetry_fact_prompt_features f "
+            "JOIN telemetry_fact_prompt_jev j "
+            "ON j.session_id = f.session_id AND j.prompt_index = f.prompt_index "
+            "LEFT JOIN telemetry_fact_prompts fp "
+            "ON fp.session_id = f.session_id AND fp.prompt_index = f.prompt_index "
+            "LEFT JOIN telemetry_fact_session_outcomes o ON o.session_id = f.session_id "
+            f"{_where(where)}ORDER BY j.spec_score::float8 {direction}, "
+            f"j.session_id {direction}, j.prompt_index {direction} LIMIT %s",
+            tuple(args),
+        )
+
+    async def first_prompt_previews(self, session_ids: Sequence[str]) -> dict[str, str]:
+        """``session_id -> preview`` of each session's first human prompt."""
+        ids = [s for s in dict.fromkeys(session_ids) if s and _is_uuid(s)]
+        if not ids:
+            return {}
+        rows = await self._execute(
+            "SELECT DISTINCT ON (session_id) session_id::text AS session_id, preview "
+            "FROM telemetry_fact_prompts WHERE session_id = ANY(%s::uuid[]) "
+            "AND kind = 'human' ORDER BY session_id, prompt_index",
+            (ids,),
+        )
+        return {r["session_id"]: r["preview"] for r in rows}
+
+    async def insight_hourly(
+        self, user_ids: Sequence[str] | None, start: datetime, end: datetime
+    ) -> list[dict[str, Any]]:
+        """Per ``(user, UTC hour)`` base sums for the insight timeseries metrics.
+
+        Prompts are bucketed by ``occurred_at``; sessions (outcome, confirmed
+        failure modes) by ``last_active_at``. Rows carry ``kind`` =
+        ``prompts`` | ``sessions``.
+        """
+        p_where = ["e.kind = 'human'", "j.spec_score IS NOT NULL"]
+        p_args: list[Any] = []
+        _scope(p_where, p_args, user_ids, "e.user_id")
+        _window(p_where, p_args, "e.occurred_at", start, end)
+        s_where = ["s.session_class = 'interactive'", "s.human_prompts > 0"]
+        s_args: list[Any] = []
+        _scope(s_where, s_args, user_ids, "s.user_id")
+        _window(s_where, s_args, "s.last_active_at", start, end)
+        hour = "date_trunc('hour', {c} AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'"
+        verify = f"(j.spec_criteria_probs->>'says_how_to_verify')::float8 >= {CRITERION_THRESHOLD}"
+        prompts = await self._execute(
+            f"SELECT e.user_id, {hour.format(c='e.occurred_at')} AS hour, "
+            "count(*) AS jev_prompts, sum(j.spec_score) AS spec_sum, "
+            f"count(*) FILTER (WHERE {verify}) AS verify_prompts "
+            "FROM telemetry_prompt_quality_effective e JOIN telemetry_fact_prompt_jev j "
+            "ON j.session_id = e.session_id AND j.prompt_index = e.prompt_index "
+            f"{_where(p_where)}GROUP BY 1, 2",
+            tuple(p_args),
+        )
+        sessions = await self._execute(
+            f"SELECT s.user_id, {hour.format(c='s.last_active_at')} AS hour, "
+            "count(o.session_id) FILTER (WHERE o.outcome <> 'unclear') AS rated_sessions, "
+            "count(*) FILTER (WHERE o.outcome = 'satisfied') AS satisfied_sessions, "
+            "coalesce(sum(m.k), 0) AS confirmed_modes "
+            "FROM telemetry_fact_productivity_sessions s "
+            "LEFT JOIN telemetry_fact_session_outcomes o ON o.session_id = s.session_id "
+            "LEFT JOIN LATERAL (SELECT count(DISTINCT fm.mode) AS k "
+            "FROM telemetry_session_failure_modes_effective fm "
+            "WHERE fm.session_id = s.session_id AND fm.confirmed IS TRUE) m ON true "
+            f"{_where(s_where)}GROUP BY 1, 2",
+            tuple(s_args),
+        )
+        return [{"kind": "prompts", **r} for r in prompts] + [
+            {"kind": "sessions", **r} for r in sessions
+        ]
+
     # ------------------------------------------------------------------ identities
 
     async def github_overrides(self, user_ids: Sequence[str] | None) -> dict[str, str]:
@@ -434,6 +610,14 @@ class ProductivityRepository(_TimeoutMixin, BaseRepository):
             "updated_at = CURRENT_TIMESTAMP",
             (user_id, github_login, updated_by),
         )
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(str(value))
+    except ValueError:
+        return False
+    return True
 
 
 def _escape_like(value: str) -> str:
@@ -561,3 +745,73 @@ class ProductivityGithubRepository(_TimeoutMixin, BaseRepository):
             ([login.lower() for login in logins], start, end),
         )
         return {r["login"]: int(r["n"]) for r in rows}
+
+    # ------------------------------------------------------------------ insights (033)
+
+    async def review_comments(
+        self, logins: Sequence[str], start: datetime, end: datetime
+    ) -> list[dict[str, Any]]:
+        """Eligible review comments on PRs authored by ``logins``, made in the window.
+
+        Eligible = the objective analysis' population: class in
+        ``ELIGIBLE_CLASSES`` and not a CI bot. The objective columns are NULL
+        when the comment has not been evaluated (no originating session yet,
+        or still queued); ``evaluated`` says which.
+        """
+        if not logins:
+            return []
+        return await self._execute(
+            "SELECT c.id::text AS comment_id, left(c.body, 4000) AS body, c.path, c.url, "
+            "coalesce(c.created_at_remote, c.created_at) AS ts, "
+            "c.author_login AS reviewer_login, f.class, f.rule_id, f.reviewer_kind, "
+            "f.addressed, p.repo_full_name, p.pr_number, p.title AS pr_title, "
+            "p.url AS pr_url, lower(p.author_login) AS pr_author, "
+            "o.comment_id IS NOT NULL AS evaluated, o.preventable_p, o.missing, "
+            "coalesce(o.originating_session_ids, '{}'::text[]) AS originating_session_ids "
+            "FROM github_pr_comment_facts f "
+            "JOIN github_pr_comments c ON c.id = f.comment_id "
+            "JOIN github_prs p ON p.id = f.pr_id "
+            "LEFT JOIN github_pr_comment_objective o ON o.comment_id = f.comment_id "
+            "WHERE f.class = ANY(%s::text[]) AND f.reviewer_kind <> ALL(%s::text[]) "
+            "AND lower(p.author_login) = ANY(%s::text[]) "
+            "AND coalesce(c.created_at_remote, c.created_at) >= %s "
+            "AND coalesce(c.created_at_remote, c.created_at) < %s "
+            "ORDER BY ts DESC, comment_id DESC",
+            (
+                sorted(ELIGIBLE_CLASSES),
+                sorted(INELIGIBLE_REVIEWER_KINDS),
+                [login.lower() for login in logins],
+                start,
+                end,
+            ),
+        )
+
+    async def eligible_comment_counts(
+        self, logins: Sequence[str], start: datetime, end: datetime
+    ) -> list[dict[str, Any]]:
+        """Per PR authored by ``logins`` and opened in the window: eligible review comments.
+
+        ``github_prs`` fans out one row per linked project, so rows are grouped
+        on ``(repo_full_name, pr_number)`` and comments counted distinct.
+        """
+        if not logins:
+            return []
+        return await self._execute(
+            "SELECT p.repo_full_name, p.pr_number, min(lower(p.author_login)) AS pr_author, "
+            "min(p.created_at_remote) AS created_at, "
+            "count(DISTINCT c.github_comment_id) FILTER (WHERE f.class = ANY(%s::text[]) "
+            "AND f.reviewer_kind <> ALL(%s::text[])) AS eligible_comments "
+            "FROM github_prs p "
+            "LEFT JOIN github_pr_comments c ON c.pr_id = p.id "
+            "LEFT JOIN github_pr_comment_facts f ON f.comment_id = c.id "
+            "WHERE lower(p.author_login) = ANY(%s::text[]) "
+            "AND p.created_at_remote >= %s AND p.created_at_remote < %s "
+            "GROUP BY 1, 2",
+            (
+                sorted(ELIGIBLE_CLASSES),
+                sorted(INELIGIBLE_REVIEWER_KINDS),
+                [login.lower() for login in logins],
+                start,
+                end,
+            ),
+        )

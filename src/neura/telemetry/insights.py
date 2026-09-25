@@ -579,7 +579,7 @@ INSIGHT_BASES: tuple[str, ...] = (
     "_linked_comments",
     "_preventable_comments",
     "_eligible_comments_on_opened",
-    "prs_opened",
+    "_prs_opened",
 )
 
 
@@ -588,7 +588,7 @@ def insight_derived(b: Mapping[str, float]) -> dict[str, float | None]:
     jev = b.get("_jev_prompts", 0.0)
     rated = b.get("_rated_sessions", 0.0)
     linked = b.get("_linked_comments", 0.0)
-    opened = b.get("prs_opened", 0.0)
+    opened = b.get("_prs_opened", 0.0)
     return {
         "clarity_score": round(100.0 * b.get("_spec_sum", 0.0) / jev, 1) if jev else None,
         "verification_rate": pct(b.get("_verify_prompts", 0.0), jev),

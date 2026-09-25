@@ -292,8 +292,11 @@ def test_other_takeaways():
     prev = suppress(review_core(_comments(), "preventable"))
     assert takeaway("review", "preventable", prev).startswith("57% of linked review comments")
     themes = suppress(
-        review_core(_comments(), "themes", [{"id": "t1", "title": "Error handling in src/*.py",
-                                              "n_comments": 4}])  # fmt: skip
+        review_core(
+            _comments(),
+            "themes",
+            [{"id": "t1", "title": "Error handling in src/*.py", "n_comments": 4}],
+        )  # fmt: skip
     )
     assert takeaway("review", "themes", themes) == (
         "Your top recurring review theme is Error handling in src/*.py (4 comments)."
@@ -319,7 +322,7 @@ def test_insight_derived_ratios_and_zero_denominators():
         "_linked_comments": 4,
         "_preventable_comments": 1,
         "_eligible_comments_on_opened": 5,
-        "prs_opened": 2,
+        "_prs_opened": 2,
     }
     assert insight_derived(b) == {
         "clarity_score": 50.0,
