@@ -14,7 +14,16 @@
  * to defaults rather than reaching the API.
  */
 
-import type { ProductivityGrain, ProductivityWindow, UserScope } from "@/lib/api/productivity";
+import {
+  INSIGHT_COMPARES,
+  INSIGHT_LENSES,
+  INSIGHT_PANELS,
+  type InsightCompare,
+  type InsightPanelKey,
+  type ProductivityGrain,
+  type ProductivityWindow,
+  type UserScope,
+} from "@/lib/api/productivity";
 
 export type RangePreset = "7d" | "30d" | "90d" | "custom";
 export type TrendsChartType = "line" | "area" | "bar";
@@ -179,6 +188,59 @@ export function serializeFilters(
     if (trends.chart !== DEFAULT_TRENDS.chart) set("chart", trends.chart);
     if (trends.rolling !== 0) set("roll", String(trends.rolling));
     if (trends.orgTotal) set("org", "1");
+  }
+  return qs;
+}
+
+// ---------------------------------------------------------------------------
+// Insight panels (project 033)
+// ---------------------------------------------------------------------------
+
+/**
+ * `&ip=<panel>&il=<lens>&ic=<compare>&ik=<key>`. `ic` (Compare) is shared
+ * by every panel; lens and selected key belong to the one panel named by
+ * `ip`, so a shared link reopens the same drawer on the same example set.
+ */
+export interface InsightState {
+  panel?: InsightPanelKey;
+  lens?: string;
+  compare: InsightCompare;
+  /** Bar key whose examples drawer is open. */
+  key?: string;
+}
+
+export const DEFAULT_INSIGHT: InsightState = { compare: "none" };
+const INSIGHT_KEY_RE = /^[A-Za-z0-9_.:/@-]{1,128}$/;
+
+export function parseInsight(qs: URLSearchParams): InsightState {
+  const compare = pick(qs.get("ic"), INSIGHT_COMPARES, DEFAULT_INSIGHT.compare);
+  const panel = pick<InsightPanelKey | "">(qs.get("ip"), INSIGHT_PANELS, "");
+  if (!panel) return { compare };
+  const lenses: readonly string[] = INSIGHT_LENSES[panel];
+  const lens = pick(qs.get("il"), lenses, lenses[0]);
+  const rawKey = qs.get("ik");
+  const key = rawKey && INSIGHT_KEY_RE.test(rawKey) ? rawKey : undefined;
+  return { panel, lens, compare, key };
+}
+
+/** Lens for `panel`: the URL's when it names that panel, else the default. */
+export function lensFor(state: InsightState, panel: InsightPanelKey): string {
+  return state.panel === panel && state.lens ? state.lens : INSIGHT_LENSES[panel][0];
+}
+
+/** Write insight state onto `base`, dropping defaults. Other keys survive. */
+export function serializeInsight(state: InsightState, base?: URLSearchParams): URLSearchParams {
+  const qs = new URLSearchParams(base);
+  for (const k of ["ip", "il", "ic", "ik"]) qs.delete(k);
+  if (state.compare !== DEFAULT_INSIGHT.compare) qs.set("ic", state.compare);
+  if (state.panel) {
+    const lens = state.lens ?? INSIGHT_LENSES[state.panel][0];
+    const isDefaultLens = lens === INSIGHT_LENSES[state.panel][0];
+    if (!isDefaultLens || state.key) {
+      qs.set("ip", state.panel);
+      if (!isDefaultLens) qs.set("il", lens);
+      if (state.key) qs.set("ik", state.key);
+    }
   }
   return qs;
 }
