@@ -9,6 +9,9 @@ import { createRoot } from "react-dom/client";
 import { SWRConfig } from "swr";
 
 import {
+  buildInsightExamplesUrl,
+  buildInsightsUrl,
+  buildThemesUrl,
   buildBreakdownUrl,
   buildDrilldownUrl,
   buildSummaryUrl,
@@ -160,5 +163,38 @@ describe("capability hooks fail closed", () => {
   it("false and no own id on error", async () => {
     const seen = await probe(() => new Response("nope", { status: 404 }));
     expect(seen.at(-1)).toEqual({ canView: false, own: undefined });
+  });
+});
+
+describe("insight URL builders", () => {
+  const win = { from: "2026-09-01T00:00:00Z", tz: "UTC" };
+
+  it("self scope omits user_ids; params in a fixed order", () => {
+    expect(buildInsightsUrl({ kind: "self" }, { panel: "clarity", lens: "coverage", compare: "none", ...win })).toBe(
+      "/api/proxy/productivity/insights?panel=clarity&lens=coverage&compare=none&from=2026-09-01T00%3A00%3A00Z",
+    );
+  });
+
+  it("admin scopes send sorted ids or all", () => {
+    const url = buildInsightsUrl({ kind: "users", ids: ["b", "a"] }, { panel: "review", lens: "themes", compare: "team" });
+    expect(url).toContain("user_ids=a%2Cb");
+    expect(buildThemesUrl({ kind: "all" }, { repo: "r" })).toBe("/api/proxy/productivity/themes?user_ids=all&repo=r");
+  });
+
+  it("examples clamp limit to 50 and carry the cursor", () => {
+    const url = buildInsightExamplesUrl(
+      { kind: "self" },
+      { panel: "clarity", lens: "coverage", key: "says_how_to_verify", limit: 500, cursor: "c2" },
+    );
+    const qs = new URL(url, "http://x").searchParams;
+    expect(qs.get("limit")).toBe("50");
+    expect(qs.get("cursor")).toBe("c2");
+    expect(qs.get("key")).toBe("says_how_to_verify");
+    expect(qs.has("user_ids")).toBe(false);
+  });
+
+  it("a non-admin's foreign scope collapses to self before any insight URL is built", () => {
+    const { scope } = resolveUserScope({ kind: "users", ids: ["someone-else"] }, false, "me");
+    expect(buildInsightsUrl(scope, { panel: "sessions", lens: "outcomes", compare: "team" })).not.toContain("user_ids");
   });
 });

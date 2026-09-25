@@ -18,6 +18,8 @@ import { DrilldownTable, type DrilldownColumn } from "../_components/drilldown-t
 import { formatNumber, formatTimestamp } from "../_components/format";
 import { Panel } from "../_components/panel";
 import { Picker } from "../_components/picker";
+import { InsightPanel } from "../_components/insights/insight-panel";
+import { insightProps } from "../_components/insights/insight-props";
 import { ProductivityShell, type ProductivityContext } from "../_components/productivity-shell";
 import { SummaryStrip } from "../_components/summary-strip";
 
@@ -142,6 +144,7 @@ function Output({ ctx }: { ctx: ProductivityContext }) {
           height={220}
         />
       </Panel>
+      <InsightPanel panel="review" className="xl:col-span-2" {...insightProps(ctx)} />
       <div className="xl:col-span-2">
         <DrilldownTable
           title="Pull requests"

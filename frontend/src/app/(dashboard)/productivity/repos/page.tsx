@@ -2,6 +2,7 @@
 
 import { Suspense, useMemo, useState } from "react";
 
+import { BarList } from "@/components/charts/bar-list";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   Table,
@@ -57,7 +58,6 @@ function Repos({ ctx }: { ctx: ProductivityContext }) {
     [data],
   );
   const top = totals.slice(0, TOP_N);
-  const topMax = Math.max(1, ...top.map((t) => t.metrics.prompts ?? 0));
   const loading = !ready || (isLoading && !data);
   const empty = !!data && totals.length === 0;
   const dimLabel = dim === "repo" ? "Repo" : "Tool";
@@ -83,32 +83,18 @@ function Repos({ ctx }: { ctx: ProductivityContext }) {
         onRetry={() => void mutate()}
         empty={empty}
       >
-        {/* Ranked horizontal bars: repo names are long (worktree paths,
-            `owner/name`) and a vertical bar chart's x axis collides them. */}
-        <ol data-testid="repo-bars" className="flex flex-col gap-1.5">
-          {top.map((t) => {
-            const v = t.metrics.prompts ?? 0;
-            return (
-              <li
-                key={t.key}
-                className="grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)_3.5rem] items-center gap-3 text-xs sm:grid-cols-[minmax(0,16rem)_minmax(0,1fr)_4rem]"
-              >
-                <span className="truncate text-foreground/80" title={t.key || UNATTRIBUTED}>
-                  {t.key || UNATTRIBUTED}
-                </span>
-                <span className="h-3 rounded-sm bg-muted">
-                  <span
-                    className="block h-full rounded-sm"
-                    style={{ width: `${(v / topMax) * 100}%`, backgroundColor: categoricalColor(0) }}
-                  />
-                </span>
-                <span className="text-right" style={{ fontVariantNumeric: "tabular-nums" }}>
-                  {formatNumber(v)}
-                </span>
-              </li>
-            );
-          })}
-        </ol>
+        <BarList
+          data-testid="repo-bars"
+          label={`Prompts by ${dimLabel.toLowerCase()}`}
+          valueName="Prompts"
+          color={categoricalColor(0)}
+          items={top.map((t) => ({
+            key: t.key || UNATTRIBUTED,
+            label: t.key || UNATTRIBUTED,
+            value: t.metrics.prompts ?? 0,
+          }))}
+          formatValue={(v) => formatNumber(v)}
+        />
       </Panel>
 
       <Panel

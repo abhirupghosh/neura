@@ -22,7 +22,7 @@ import {
   type TrendsState,
   type TrendsView,
 } from "@/lib/productivity-filters";
-import { describe, humanize } from "@/lib/productivity-metrics";
+import { INSIGHT_TREND_METRICS, describe, humanize } from "@/lib/productivity-metrics";
 
 import { timeseriesToChart } from "../_components/chart-data";
 import { MetricPicker } from "../_components/metric-picker";
@@ -106,7 +106,8 @@ function Trends({ ctx }: { ctx: ProductivityContext }) {
   }, []);
 
   const activeId = [...DEFAULT_VIEWS, ...saved].find((v) => sameView(v, trends, filters.grain))?.id;
-  const labelOf = (key: string) => catalogue?.find((m) => m.key === key)?.label ?? humanize(key);
+  const labelOf = (key: string) =>
+    catalogue?.find((m) => m.key === key)?.label ?? INSIGHT_TREND_METRICS[key]?.label ?? humanize(key);
 
   return (
     <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,200px)_minmax(0,1fr)]">
@@ -168,7 +169,7 @@ function Trends({ ctx }: { ctx: ProductivityContext }) {
         {trends.metrics.map((metric) => {
           const chart = timeseriesToChart(data, metric, labelFor, trends.rolling, colorFor);
           const def = catalogue?.find((m) => m.key === metric);
-          const unit = def?.unit;
+          const unit = def?.unit ?? INSIGHT_TREND_METRICS[metric]?.unit;
           return (
             <Panel
               key={metric}
@@ -200,6 +201,10 @@ function Trends({ ctx }: { ctx: ProductivityContext }) {
  * when the label already names it.
  */
 function panelTitle(label: string, unit: string | undefined): string {
-  if (!unit || unit === "count" || unit === "ratio") return label;
+  if (!unit || unit === "count" || unit === "ratio" || unit === "score") return label;
+  if (unit === "pct" || unit === "percent") {
+    // "Satisfied rate" and "Preventable share" already say they are shares.
+    return /%|rate|share|percent/i.test(label) ? label : `${label} (%)`;
+  }
   return label.toLowerCase().includes(unit.toLowerCase()) ? label : `${label} (${unit})`;
 }

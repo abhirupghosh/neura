@@ -10,6 +10,8 @@ import type { PromptItem } from "@/lib/api/productivity";
 
 import { DrilldownTable, type DrilldownColumn } from "../_components/drilldown-table";
 import { formatDuration, formatNumber, formatTimestamp, truncate } from "../_components/format";
+import { InsightPanel } from "../_components/insights/insight-panel";
+import { insightProps } from "../_components/insights/insight-props";
 import { ProductivityShell, type ProductivityContext } from "../_components/productivity-shell";
 
 export default function ProductivityPromptsPage() {
@@ -69,39 +71,42 @@ function Prompts({ ctx }: { ctx: ProductivityContext }) {
   ];
 
   return (
-    <DrilldownTable
-      title="Prompts"
-      description="Human prompts only; previews have system reminders stripped."
-      kind="prompts"
-      scope={filters.people}
-      window={win}
-      filters={{ repo: filters.repo, tool: filters.tool, ...applied }}
-      columns={columns}
-      rowKey={(r) => r.id}
-      enabled={ready}
-      actions={
-        <form onSubmit={onSubmit} className="flex flex-wrap items-center gap-2" role="search">
-          <Input
-            aria-label="Search prompts"
-            placeholder="Search text"
-            className="h-9 w-44"
-            value={draftQ}
-            onChange={(e) => setDraftQ(e.target.value)}
-          />
-          <Input
-            aria-label="Minimum characters"
-            placeholder="Min chars"
-            inputMode="numeric"
-            className="h-9 w-28"
-            value={draftMin}
-            onChange={(e) => setDraftMin(e.target.value.replace(/\D/g, ""))}
-          />
-          <Button type="submit" size="sm" variant="outline">
-            Apply
-          </Button>
-        </form>
-      }
-      emptyTitle="No prompts match"
-    />
+    <div className="flex min-w-0 flex-col gap-4">
+      <InsightPanel panel="clarity" {...insightProps(ctx)} />
+      <DrilldownTable
+        title="Prompts"
+        description="Human prompts only; previews have system reminders stripped."
+        kind="prompts"
+        scope={filters.people}
+        window={win}
+        filters={{ repo: filters.repo, tool: filters.tool, ...applied }}
+        columns={columns}
+        rowKey={(r) => r.id}
+        enabled={ready}
+        actions={
+          <form onSubmit={onSubmit} className="flex flex-wrap items-center gap-2" role="search">
+            <Input
+              aria-label="Search prompts"
+              placeholder="Search text"
+              className="h-9 w-44"
+              value={draftQ}
+              onChange={(e) => setDraftQ(e.target.value)}
+            />
+            <Input
+              aria-label="Minimum characters"
+              placeholder="Min chars"
+              inputMode="numeric"
+              className="h-9 w-28"
+              value={draftMin}
+              onChange={(e) => setDraftMin(e.target.value.replace(/\D/g, ""))}
+            />
+            <Button type="submit" size="sm" variant="outline">
+              Apply
+            </Button>
+          </form>
+        }
+        emptyTitle="No prompts match"
+      />
+    </div>
   );
 }
