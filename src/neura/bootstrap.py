@@ -432,7 +432,15 @@ def create_app_context(settings: Settings) -> AppContext:
             from neura.db.repositories.github_pr_repo import GitHubPRRepository
 
             github_pr_repo = GitHubPRRepository(db_pool)
-            github_pr_comment_repo = GitHubPRCommentRepository(db_pool)
+            from neura.db.repositories.github_pr_comment_fact_repo import (
+                GitHubPRCommentFactRepository,
+            )
+            from neura.github.comment_facts import CommentFactsDeriver
+
+            github_pr_comment_repo = GitHubPRCommentRepository(
+                db_pool,
+                facts=CommentFactsDeriver(GitHubPRCommentFactRepository(db_pool)),
+            )
             from neura.db.repositories.github_pr_commit_repo import (
                 GitHubPRCommitRepository,
             )

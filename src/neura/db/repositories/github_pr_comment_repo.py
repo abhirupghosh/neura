@@ -80,6 +80,16 @@ class GitHubPRCommentRepository(BaseRepository):
 
     TABLE = "github_pr_comments"
 
+    def __init__(self, db: Any, *, facts: Any | None = None) -> None:
+        """``facts`` is an optional :class:`neura.github.comment_facts.CommentFactsDeriver`.
+
+        When wired (bootstrap does), every :meth:`upsert` classifies the
+        persisted row into ``github_pr_comment_facts`` (Project 033).
+        Derivation is best-effort and never fails the comment write.
+        """
+        super().__init__(db)
+        self._facts = facts
+
     async def upsert(
         self,
         *,
@@ -129,7 +139,10 @@ class GitHubPRCommentRepository(BaseRepository):
             (pr_id, github_comment_id, kind),
         )
         if rows:
-            return _decode_row(rows[0])
+            row = _decode_row(rows[0])
+            if self._facts is not None:
+                await self._facts.safe_derive(row)
+            return row
         return {
             "github_comment_id": github_comment_id,
             "kind": kind,
