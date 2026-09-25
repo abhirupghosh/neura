@@ -698,7 +698,14 @@ export interface ThemeItem {
   score: number;
   last_seen: string | null;
   exemplars: ThemeExemplar[];
-  draft: { target: string; path_glob: string | null; markdown: string };
+  draft: {
+    target: string;
+    path_glob: string | null;
+    /** Repo-relative file for the draft; `null` for a prompt habit (see `note`). Absent on older backends. */
+    target_path?: string | null;
+    note?: string | null;
+    markdown: string;
+  };
 }
 
 export interface ThemesResponse {

@@ -25,6 +25,7 @@ import { InsightDrawer } from "./insight-drawer";
 import {
   COMPARE_LABELS,
   CONFIRMED_HELP,
+  CLARITY_SCOPE_HELP,
   ESTIMATED_HELP,
   MIN_N,
   PANEL_META,
@@ -211,7 +212,13 @@ function SampleBadges({ data, noun }: { data: InsightResponse; noun: [string, st
       >
         <MetricInfo
           label={data.estimated ? "Estimated" : "Confirmed"}
-          description={data.estimated ? ESTIMATED_HELP : CONFIRMED_HELP}
+          description={
+            data.estimated
+              ? data.panel === "clarity"
+                ? `${ESTIMATED_HELP} ${CLARITY_SCOPE_HELP}`
+                : ESTIMATED_HELP
+              : CONFIRMED_HELP
+          }
         />
       </span>
       <span data-testid="insight-n" style={{ fontVariantNumeric: "tabular-nums" }}>

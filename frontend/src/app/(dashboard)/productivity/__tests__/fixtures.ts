@@ -388,6 +388,8 @@ export const theme: ThemeItem = {
   draft: {
     target: "claude_rule",
     path_glob: "src/neura/**/*.py",
+    target_path: ".claude/rules/null-handling-from-api.md",
+    note: null,
     markdown: "---\nname: null-handling\n---\nRule: check optional values before use.",
   },
 };

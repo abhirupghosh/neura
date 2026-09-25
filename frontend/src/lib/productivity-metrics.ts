@@ -82,7 +82,7 @@ export const SUMMARY_METRICS: Record<SummaryKey, SummaryMetricMeta> = {
   prs_reviewed_for_others: { label: "PRs reviewed for others", unit: "count", group: "Output", description: "Other people's PRs this person reviewed or commented on." },
   merged_prs_per_engaged_hour: { label: "Merged PRs / engaged hour", unit: "ratio", group: "Output", description: "Merged PRs per hour of hands-on time." },
   prompts_per_merged_pr: { label: "Prompts / merged PR", unit: "ratio", group: "Output", description: "Human prompts per merged PR." },
-  clarity_score: { label: "Prompt clarity (est.)", unit: "score", group: "Insights", description: "Estimated. Mean clarity score (0-100) of human prompts, read by a model against five criteria: names components, says what done looks like, says how to verify, states constraints, gives context." },
+  clarity_score: { label: "Prompt clarity (est.)", unit: "score", group: "Insights", description: "Estimated. Mean clarity score (0-100) of task prompts (ones that start or redirect a task; short follow-ups like 'continue' are excluded), read by a model against five criteria: names components, says what done looks like, says how to verify, states constraints, gives context." },
   satisfied_rate: { label: "Sessions ending satisfied (est.)", unit: "pct", group: "Insights", description: "Estimated. Share of sessions with a clear outcome that ended with the person satisfied." },
   preventable_comment_share: { label: "Review comments preventable by prompt (est.)", unit: "pct", group: "Insights", description: "Estimated. Share of linked review comments a clearer prompt would likely have avoided." },
 };
@@ -92,7 +92,7 @@ export const SUMMARY_METRICS: Record<SummaryKey, SummaryMetricMeta> = {
  * backend `/metrics` description wins when present; this is the fallback.
  */
 export const INSIGHT_TREND_METRICS: Record<string, { label: string; unit: string; description: string }> = {
-  clarity_score: { label: "Prompt clarity score", unit: "score", description: "Estimated. Mean clarity score (0-100) of human prompts." },
+  clarity_score: { label: "Prompt clarity score", unit: "score", description: "Estimated. Mean clarity score (0-100) of task prompts; short follow-ups like 'continue' are excluded." },
   verification_rate: { label: "Prompts saying how to verify", unit: "pct", description: "Estimated. Share of prompts that say how to check the work." },
   satisfied_rate: { label: "Sessions ending satisfied", unit: "pct", description: "Estimated. Satisfied sessions / sessions with a clear outcome." },
   confirmed_failure_modes: { label: "Confirmed failure modes", unit: "count", description: "Failure modes confirmed by rules, not estimated." },

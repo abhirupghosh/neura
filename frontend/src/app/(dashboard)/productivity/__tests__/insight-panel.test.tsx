@@ -125,6 +125,10 @@ describe("InsightPanel", () => {
     const panel = q("[data-testid=insight-clarity]")!;
     expect(panel.querySelector("h2")?.textContent).toBe("How clear are your prompts?");
     expect(panel.querySelector("[data-testid=insight-kind]")?.textContent).toContain("Estimated");
+    // The Estimated help says clarity is scored over task prompts only.
+    expect(panel.querySelector("[data-testid=insight-kind]")?.textContent).toContain(
+      "short follow-ups like 'continue' are excluded",
+    );
     expect(panel.querySelector("[data-testid=insight-n]")?.textContent).toContain("n = 128 prompts");
     expect(panel.querySelector("[data-testid=insight-headline]")?.textContent).toContain("54");
     expect(panel.querySelector("[data-testid=insight-takeaway]")?.textContent).toContain("say how to verify 18%");
@@ -256,7 +260,8 @@ describe("InsightPanel", () => {
     expect(panel.querySelector("h2")?.textContent).toBe("What do reviewers keep flagging on your PRs?");
     const drawer = q("[data-testid=insight-drawer]")!;
     const draft = drawer.querySelector("[data-testid=draft-block]")!;
-    expect(draft.textContent).toContain(".claude/rules/null-handling.md");
+    // The path comes from the contract's draft.target_path, not a client-side guess.
+    expect(draft.textContent).toContain(".claude/rules/null-handling-from-api.md");
     expect(draft.textContent).toContain("applies to src/neura/**/*.py");
     expect(draft.textContent).toContain("Suggestion, review before adding.");
     expect(draft.querySelector("pre")?.textContent).toContain("Rule: check optional values before use.");

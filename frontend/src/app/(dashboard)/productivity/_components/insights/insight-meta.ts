@@ -147,6 +147,9 @@ export function seriesNames(compare: InsightCompare): { value: string; compare: 
 
 export const ESTIMATED_HELP =
   "Estimated: a model read your prompts and sessions and scored them. Good for spotting a direction, not a verdict on any one prompt.";
+/** Which prompts clarity is scored over (spec: task prompts only). */
+export const CLARITY_SCOPE_HELP =
+  "Scored over prompts that start or redirect a task; short follow-ups like 'continue' are excluded.";
 export const CONFIRMED_HELP =
   "Confirmed: counted where a deterministic rule matched, not estimated by a model.";
 
@@ -184,10 +187,25 @@ export const DRAFT_TARGET_LABELS: Record<string, string> = {
   prompt_habit: "Prompt habit",
 };
 
+/** Shown when a draft has no file (a prompt habit). */
+export const NO_FILE_LABEL = "Your own prompts (no file)";
+
 /**
- * Where a draft would live. The contract gives the target kind and a path
- * glob, not a file, so this is the conventional home for each kind.
+ * Where a draft lives. Prefers the contract's `draft.target_path`, then its
+ * `note` when the path is `null` (a prompt habit); guesses the conventional
+ * home for the target kind only when an older backend omits the key.
  */
+export function draftLocation(
+  draft: { target?: string; target_path?: string | null; note?: string | null } | undefined,
+  slipType: string,
+): string {
+  if (draft && draft.target_path !== undefined) {
+    return draft.target_path ?? draft.note ?? NO_FILE_LABEL;
+  }
+  return draftTargetPath(draft?.target ?? "claude_rule", slipType);
+}
+
+/** Fallback guess of a draft's home for backends that do not send `target_path`. */
 export function draftTargetPath(target: string, slipType: string): string {
   switch (target) {
     case "claude_rule":
@@ -197,7 +215,7 @@ export function draftTargetPath(target: string, slipType: string): string {
     case "checklist":
       return ".github/pull_request_template.md";
     default:
-      return "Your own prompts (no file)";
+      return NO_FILE_LABEL;
   }
 }
 

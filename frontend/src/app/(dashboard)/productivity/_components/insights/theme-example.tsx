@@ -8,7 +8,7 @@ import type { ThemeItem } from "@/lib/api/productivity";
 
 import { truncate } from "../format";
 import { Chip, ExampleCard, MetaLine, when } from "./example-parts";
-import { DRAFT_TARGET_LABELS, draftTargetPath, humanLabel } from "./insight-meta";
+import { DRAFT_TARGET_LABELS, draftLocation, humanLabel } from "./insight-meta";
 
 interface Props {
   item: ThemeItem;
@@ -24,7 +24,7 @@ const pctText = (v: number | null) =>
  */
 export function ThemeExample({ item }: Props) {
   const target = item.draft?.target ?? "claude_rule";
-  const path = draftTargetPath(target, item.slip_type);
+  const path = draftLocation(item.draft, item.slip_type);
   return (
     <ExampleCard testId="theme-example">
       <div className="flex flex-col gap-1">
