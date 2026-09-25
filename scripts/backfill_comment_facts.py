@@ -109,7 +109,7 @@ async def _main(argv: Sequence[str] | None = None) -> int:
         )
     finally:
         await db_pool.disconnect()
-    print(json.dumps(summary))
+    print(json.dumps(summary, default=str))
     return 0
 
 
