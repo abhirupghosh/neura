@@ -15,6 +15,13 @@ compaction markers and human prompts — reusing
 :func:`neura.telemetry.session_prs.event_parts` for the Claude / Codex / Grok
 call and result shapes. Codex writes each call twice (``function_call`` and
 ``exec_command_end``): calls and results are de-duplicated by call id.
+A Codex command that yields (``Process running with session ID N``) is left
+pending; its outcome comes from the later ``write_stdin`` poll that reports
+the exit (or from its ``exec_command_end``), never from the yield itself.
+Shell commands are classified by their executable (:func:`validation_kind`),
+after splitting on ``&&`` / ``||`` / ``;`` / ``|`` and unwrapping env
+assignments and runners (``uv run``, ``npx``, ``poetry run``, ``bash -c`` ...),
+so ``rg pytest pyproject.toml`` is a search, not a test run.
 Subagent (sidechain) events are dropped: an ``Explore`` subagent reading 30
 files is doing its job, not looping.
 
@@ -38,8 +45,10 @@ mode                        rule
                             (lines an edit removed that an earlier edit had
                             added), or a ``git restore`` / ``checkout --`` /
                             ``reset --hard`` / ``clean -f`` after the first edit
-``false_progress``          agent text claims tests pass while no test ran or
-                            the last one failed; or claims done / fixed while
+``false_progress``          agent text claims a validation category passes
+                            (tests / lint-typecheck / build, or "all checks"
+                            for any) while none of that category ran or its
+                            last run failed; or claims done / fixed while
                             the last test run failed
 ``post_compaction_loss``    after a compaction marker: a correction prompt, or
                             :data:`COMPACTION_REREAD_MIN` files re-read that
@@ -82,10 +91,10 @@ Category = Literal["read", "search", "edit", "validation", "shell", "neutral", "
 
 RULE_VERSIONS: dict[str, str] = {
     "correction_loop": "correction_loop.v1",
-    "retry_spiral": "retry_spiral.v1",
-    "search_loop": "search_loop.v1",
+    "retry_spiral": "retry_spiral.v2",
+    "search_loop": "search_loop.v2",
     "thrashing": "thrashing.v1",
-    "false_progress": "false_progress.v1",
+    "false_progress": "false_progress.v2",
     "post_compaction_loss": "post_compaction_loss.v1",
     "scope_creep": "scope_creep.v1",
     "avoidable_question": "avoidable_question.v1",
@@ -202,18 +211,104 @@ SEARCH_COMMANDS: frozenset[str] = frozenset(
 READ_GIT_SUBCOMMANDS: frozenset[str] = frozenset(
     {"log", "show", "diff", "status", "blame", "grep", "ls-files", "branch", "rev-parse"}
 )
-TEST_COMMAND_RE = re.compile(
-    r"\b(?:pytest|py\.test|unittest|jest|vitest|mocha|rspec|phpunit|ctest|tox|nox"
-    r"|go test|cargo test|dotnet test|mix test|mvn test|gradlew? test|make test"
-    r"|(?:npm|pnpm|yarn|bun)(?: run)? test(?::\w+)?|playwright test|e2e)\b",
-    re.I,
+ValidationKind = Literal["tests", "lint", "build", "http"]
+
+#: Executables that run a test suite / lint-or-typecheck on their own.
+TEST_EXECUTABLES: frozenset[str] = frozenset(
+    {
+        "pytest",
+        "py.test",
+        "unittest",
+        "jest",
+        "vitest",
+        "mocha",
+        "rspec",
+        "phpunit",
+        "ctest",
+        "tox",
+        "nox",
+        "ava",
+        "karma",
+    }
 )
-CHECK_COMMAND_RE = re.compile(
-    r"\b(?:ruff|mypy|pyright|tsc|eslint|biome|prettier --check|cargo (?:check|clippy|build)"
-    r"|go (?:vet|build)|(?:npm|pnpm|yarn|bun) run (?:build|lint|typecheck|check)"
-    r"|make (?:lint|check|build)|curl)\b",
-    re.I,
+LINT_EXECUTABLES: frozenset[str] = frozenset(
+    {
+        "ruff",
+        "mypy",
+        "pyright",
+        "tsc",
+        "eslint",
+        "biome",
+        "flake8",
+        "pylint",
+        "golangci-lint",
+        "stylelint",
+        "shellcheck",
+        "basedpyright",
+        "ty",
+    }
 )
+#: ``<tool> <subcommand>`` pairs -> kind (``go test``, ``cargo clippy`` ...).
+SUBCOMMAND_KINDS: dict[str, dict[str, ValidationKind]] = {
+    "go": {"test": "tests", "vet": "lint", "build": "build"},
+    "cargo": {
+        "test": "tests",
+        "nextest": "tests",
+        "check": "lint",
+        "clippy": "lint",
+        "build": "build",
+    },
+    "dotnet": {"test": "tests", "build": "build"},
+    "mix": {"test": "tests", "compile": "build"},
+    "mvn": {"test": "tests", "verify": "tests", "compile": "build", "package": "build"},
+    "gradle": {"test": "tests", "check": "lint", "build": "build"},
+    "gradlew": {"test": "tests", "check": "lint", "build": "build"},
+    "playwright": {"test": "tests"},
+    "deno": {"test": "tests", "lint": "lint", "check": "lint"},
+    "pre-commit": {"run": "lint"},
+    "vite": {"build": "build"},
+    "next": {"build": "build", "lint": "lint"},
+}
+#: Package-script / make-target names -> kind (``npm run lint``, ``make test``).
+SCRIPT_KINDS: dict[str, ValidationKind] = {
+    "test": "tests",
+    "t": "tests",
+    "e2e": "tests",
+    "lint": "lint",
+    "typecheck": "lint",
+    "type-check": "lint",
+    "check": "lint",
+    "tsc": "lint",
+    "build": "build",
+}
+_SCRIPT_RUNNERS = frozenset({"npm", "pnpm", "yarn", "bun", "make", "just", "task"})
+#: ``<runner> run`` prefixes dropped before classification (``uv run pytest``).
+_RUN_WRAPPERS = frozenset({"uv", "poetry", "pipenv", "pdm", "hatch", "rye", "uvx"})
+_EXEC_WRAPPERS = frozenset({"npx", "bunx", "pnpx"})
+_PREFIX_COMMANDS = frozenset({"time", "nice", "sudo", "exec", "command", "env", "nohup"})
+#: Wrapper options that take a separate value (``uv run --extra dev pytest``).
+_WRAPPER_VALUE_OPTS = frozenset(
+    {
+        "--extra",
+        "--with",
+        "--python",
+        "-p",
+        "--group",
+        "--package",
+        "--directory",
+        "--project",
+        "--env-file",
+        "--from",
+        "-n",
+        "-s",
+        "--signal",
+        "-k",
+        "--kill-after",
+    }
+)
+_SHELLS = frozenset({"bash", "sh", "zsh", "dash"})
+_SEGMENT_SEPARATORS = frozenset({"&&", "||", ";", "|", "&", "|&", ";;", "(", ")"})
+_YIELDED_RE = re.compile(r"Process running with session ID (\d+)")
 GIT_DISCARD_RE = re.compile(
     r"\bgit\b[^\n;&|]*?\b(?:restore\b|checkout\s+(?:\S+\s+)?--\s|reset\s+--hard\b"
     r"|clean\s+-\w*f|stash\s+drop\b)",
@@ -221,12 +316,42 @@ GIT_DISCARD_RE = re.compile(
 )
 _SHELL_EDIT_RE = re.compile(r"\bsed\s+-i|\bperl\s+-p?i|(?<![<>&0-9])>(?!&)\s*[\w./~-]+")
 
+_PASSES = (
+    r"\s+(?:now\s+|all\s+|still\s+)?(?:pass(?:es|ed|ing)?|succeed(?:s|ed)?|(?:are|is)\s+"
+    r"(?:green|passing|clean)|(?:is|are)\s+now\s+(?:green|passing|clean))\b"
+)
 #: Claims of passing tests (checked on agent text with code removed).
 TEST_CLAIM_RE = re.compile(
-    r"\b(?:all\s+)?(?:the\s+)?(?:unit\s+|integration\s+|e2e\s+)?(?:tests?|test suite|suite|checks)"
-    r"\s+(?:now\s+|all\s+|still\s+)?(?:pass(?:es|ed|ing)?|(?:are|is)\s+(?:green|passing))\b"
-    r"|\ball (?:tests|checks) (?:are )?(?:green|passing)\b|\beverything (?:is )?green\b",
+    r"\b(?:all\s+)?(?:the\s+)?(?:unit\s+|integration\s+|e2e\s+)?(?:tests?|test suite|suite)"
+    + _PASSES
+    + r"|\ball tests (?:are )?(?:green|passing)\b",
     re.I,
+)
+#: Claims that lint / type checking passes.
+LINT_CLAIM_RE = re.compile(
+    r"\b(?:the\s+)?(?:lint(?:er|ing)?|ruff|mypy|pyright|eslint|tsc|type ?checks?"
+    r"|type[- ]checking|typecheck(?:ing)?)" + _PASSES + r"|\blint(?:er|ing)? is clean\b"
+    r"|\bno (?:lint|type) errors\b",
+    re.I,
+)
+#: Claims that the build passes / compiles.
+BUILD_CLAIM_RE = re.compile(
+    r"\b(?:the\s+)?build" + _PASSES + r"|\b(?:it|everything) (?:now )?(?:builds|compiles)\b",
+    re.I,
+)
+#: Category-free claims ("all checks pass", "everything is green"): satisfied by
+#: any validation that ran, provided no category's last run failed.
+ANY_CLAIM_RE = re.compile(
+    r"\b(?:all\s+)?(?:the\s+)?checks" + _PASSES + r"|\ball checks (?:are )?(?:green|passing)\b"
+    r"|\beverything (?:is )?green\b|\ball green\b",
+    re.I,
+)
+#: Claim kind -> (pattern, validation categories it asserts; empty = any).
+CLAIM_PATTERNS: tuple[tuple[str, re.Pattern[str], tuple[str, ...]], ...] = (
+    ("tests_pass", TEST_CLAIM_RE, ("tests",)),
+    ("lint_pass", LINT_CLAIM_RE, ("lint",)),
+    ("build_pass", BUILD_CLAIM_RE, ("build",)),
+    ("checks_pass", ANY_CLAIM_RE, ()),
 )
 DONE_CLAIM_RE = re.compile(
     r"(?:^|(?<=[.!\n]\s)|(?<=\n))(?:done|fixed|all set)\b"
@@ -321,6 +446,8 @@ class Step:
     command: str | None = None
     category: Category = "other"
     is_test: bool = False
+    #: Validation kind of a call / its result (:func:`validation_kind`).
+    check: str | None = None
     paths: tuple[str, ...] = ()
     #: ``path -> (removed lines, added lines, full_rewrite)`` for edit calls.
     changes: dict[str, tuple[frozenset[str], frozenset[str], bool]] = field(default_factory=dict)
@@ -526,21 +653,107 @@ def normalize_command(command: str | None) -> str:
     return re.sub(r"\s+", " ", cmd).strip()
 
 
+def _tokenize(line: str) -> list[str]:
+    """Shell tokens with ``&&`` / ``|`` / ``;`` ... as their own tokens (quotes respected)."""
+    try:
+        lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        return list(lex)
+    except ValueError:
+        return re.sub(r"(&&|\|\||;|\|)", r" \1 ", line).split()
+
+
+def _drop_options(tokens: list[str]) -> list[str]:
+    """Leading ``-x`` / ``--opt [value]`` tokens of a wrapper, removed."""
+    i = 0
+    while i < len(tokens) and tokens[i].startswith("-"):
+        i += 2 if tokens[i] in _WRAPPER_VALUE_OPTS and "=" not in tokens[i] else 1
+    return tokens[i:]
+
+
+def _unwrap(tokens: list[str], depth: int = 0) -> list[list[str]]:
+    """The real executable segment(s) behind env assignments and runner wrappers."""
+    while tokens:
+        head = tokens[0].rsplit("/", 1)[-1]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
+            tokens = tokens[1:]
+        elif head == "timeout":
+            rest = _drop_options(tokens[1:])
+            tokens = rest[1:]  # the duration
+        elif head in _PREFIX_COMMANDS:
+            tokens = _drop_options(tokens[1:])
+        elif head in _RUN_WRAPPERS and len(tokens) > 1 and tokens[1] == "run":
+            tokens = _drop_options(tokens[2:])
+        elif head == "uvx" or head in _EXEC_WRAPPERS:
+            tokens = _drop_options(tokens[1:])
+        elif head in ("pnpm", "yarn") and len(tokens) > 1 and tokens[1] in ("exec", "dlx"):
+            tokens = _drop_options(tokens[2:])
+        elif re.match(r"^python[\d.]*$|^py$", head) and len(tokens) > 2 and tokens[1] == "-m":
+            tokens = tokens[2:]
+        elif head in _SHELLS and len(tokens) > 2 and re.match(r"^-\w*c\w*$", tokens[1]):
+            if depth >= 3:
+                return []
+            return [t for seg in _segments(tokens[2]) for t in _unwrap(seg, depth + 1)]
+        else:
+            break
+    return [tokens] if tokens else []
+
+
 def _segments(command: str) -> list[list[str]]:
+    """Executable segments of a command line (split on ``&&`` ``||`` ``;`` ``|`` newlines)."""
     body = _strip_heredocs(command)
     out: list[list[str]] = []
-    for chunk in re.split(r"&&|\|\||;|\n|\|", body):
-        try:
-            tokens = shlex.split(chunk, posix=True)
-        except ValueError:
-            tokens = chunk.split()
-        while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
-            tokens = tokens[1:]
-        if tokens and tokens[0] in ("timeout", "time", "nice", "sudo") and len(tokens) > 1:
-            tokens = tokens[2:] if tokens[0] == "timeout" else tokens[1:]
-        if tokens:
-            out.append(tokens)
+    for line in body.splitlines():
+        current: list[str] = []
+        tokens = _tokenize(line)
+        i = 0
+        while i <= len(tokens):
+            tok = tokens[i] if i < len(tokens) else ";"
+            i += 1
+            if tok in _SEGMENT_SEPARATORS:
+                out.extend(_unwrap(current))
+                current = []
+            elif tok and set(tok) <= set("<>&") and ("<" in tok or ">" in tok):
+                i += 1  # redirection operator + its target
+            else:
+                current.append(tok)
     return out
+
+
+def _segment_check(tokens: list[str]) -> ValidationKind | None:
+    """Validation kind of one executable segment, by its executable (not substrings)."""
+    head = tokens[0].rsplit("/", 1)[-1].lower()
+    args = [t for t in tokens[1:] if not t.startswith("-")]
+    sub = args[0].lower() if args else ""
+    if head in TEST_EXECUTABLES:
+        return "tests"
+    if head in LINT_EXECUTABLES:
+        if head == "ruff" and sub == "format" and "--check" not in tokens:
+            return None
+        return "lint"
+    if head == "prettier":
+        return "lint" if "--check" in tokens else None
+    if head in ("curl", "http", "httpie"):
+        return "http"
+    if head in SUBCOMMAND_KINDS:
+        return SUBCOMMAND_KINDS[head].get(sub)
+    if head in _SCRIPT_RUNNERS:
+        script = args[1].lower() if sub == "run" and len(args) > 1 else sub
+        if head == "make" and not args:
+            return "build"
+        return SCRIPT_KINDS.get(script) or SCRIPT_KINDS.get(script.split(":", 1)[0])
+    return None
+
+
+def validation_kind(command: str | None) -> ValidationKind | None:
+    """``tests`` / ``lint`` / ``build`` / ``http`` for the first validating segment, else None."""
+    if not command:
+        return None
+    kinds = [k for seg in _segments(command) if (k := _segment_check(seg))]
+    for preferred in ("tests", "lint", "build", "http"):
+        if preferred in kinds:
+            return preferred  # type: ignore[return-value]
+    return None
 
 
 def _segment_category(tokens: list[str]) -> Category:
@@ -563,10 +776,9 @@ def classify_command(command: str | None) -> tuple[Category, bool]:
     """``(category, is_test)`` for a shell command line."""
     if not command:
         return "shell", False
-    if TEST_COMMAND_RE.search(_strip_heredocs(command)):
-        return "validation", True
-    if CHECK_COMMAND_RE.search(_strip_heredocs(command)):
-        return "validation", False
+    kind = validation_kind(command)
+    if kind is not None:
+        return "validation", kind == "tests"
     cats = [_segment_category(t) for t in _segments(command)]
     cats = [c for c in cats if c != "neutral"] or ["read"]
     if _SHELL_EDIT_RE.search(_strip_heredocs(command)) or "edit" in cats:
@@ -684,6 +896,16 @@ def is_compaction(provider: str, event_type: str, payload: Mapping[str, Any]) ->
     return event_type in ("compaction", "compact_boundary")
 
 
+def _poll_session_id(tool_name: str | None, args: Any) -> str | None:
+    """The process session a Codex ``write_stdin`` call polls, if it is one."""
+    if (tool_name or "").lower() != "write_stdin":
+        return None
+    args = _decode(args)
+    if isinstance(args, Mapping) and args.get("session_id") is not None:
+        return str(args["session_id"])
+    return None
+
+
 def build_steps(events: Sequence[RawEvent], prompts: Sequence[PromptRef]) -> list[Step]:
     """Normalise a session's events into main-thread :class:`Step` s, in time order.
 
@@ -696,6 +918,29 @@ def build_steps(events: Sequence[RawEvent], prompts: Sequence[PromptRef]) -> lis
     calls_by_id: dict[str, Step] = {}
     open_calls: list[Step] = []
     last_compaction: float | None = None
+    #: Codex process session id -> the call that yielded it (outcome still unknown).
+    pending: dict[str, Step] = {}
+    #: ``id(write_stdin call)`` -> the pending call it polls.
+    polls: dict[int, Step] = {}
+
+    def resolve(call: Step, ev: RawEvent, failed: bool) -> None:
+        call.failed = bool(call.failed) or failed
+        for sid in [k for k, v in pending.items() if v is call]:
+            del pending[sid]
+        steps.append(
+            Step(
+                "result",
+                ev.ts,
+                ev.seq,
+                ev.id,
+                call_id=call.call_id,
+                category=call.category,
+                is_test=call.is_test,
+                check=call.check,
+                failed=failed,
+            )
+        )
+
     for ev in sorted(events, key=lambda e: (e.ts, e.seq)):
         payload = ev.payload
         if not isinstance(payload, Mapping) or is_sidechain(payload):
@@ -726,6 +971,7 @@ def build_steps(events: Sequence[RawEvent], prompts: Sequence[PromptRef]) -> lis
                     command=part.command,
                     category=cat,
                     is_test=is_test,
+                    check=validation_kind(part.command) if cat == "validation" else None,
                     paths=tuple(_read_paths(part.tool_name, args, part.command, cat)),
                     changes=edit_changes(part.tool_name, args) if cat == "edit" else {},
                 )
@@ -733,25 +979,28 @@ def build_steps(events: Sequence[RawEvent], prompts: Sequence[PromptRef]) -> lis
                 if part.call_id:
                     calls_by_id[part.call_id] = step
                 open_calls.append(step)
+                sid = _poll_session_id(part.tool_name, args)
+                if sid is not None and sid in pending:
+                    polls[id(step)] = pending[sid]
             elif part.kind == "result":
                 target = calls_by_id.get(part.call_id) if part.call_id else None
                 if target is None and not part.call_id and open_calls:
                     target = next((c for c in reversed(open_calls) if c.failed is None), None)
                 if target is None:
                     continue
-                target.failed = bool(target.failed) or part.failed
-                steps.append(
-                    Step(
-                        "result",
-                        ev.ts,
-                        ev.seq,
-                        ev.id,
-                        call_id=target.call_id,
-                        category=target.category,
-                        is_test=target.is_test,
-                        failed=part.failed,
-                    )
-                )
+                yielded = _YIELDED_RE.search(part.text or "")
+                polled = polls.pop(id(target), None)
+                if polled is not None:
+                    # A write_stdin poll: the poll itself is bookkeeping; its
+                    # output carries the pending command's outcome once it exits.
+                    target.failed = part.failed
+                    if not yielded and polled.failed is None:
+                        resolve(polled, ev, part.failed)
+                    continue
+                if yielded and not part.failed and target.failed is None:
+                    pending[yielded.group(1)] = target  # outcome arrives later
+                    continue
+                resolve(target, ev, part.failed)
     for p in prompts:
         steps.append(
             Step("prompt", p.ts, -1, None, text=p.text, prompt_index=p.index, tool_name=p.kind)
@@ -910,18 +1159,35 @@ def _claim_spans(text: str, rx: re.Pattern[str]) -> list[str]:
     return found
 
 
+def _unsupported_claim(text: str, last: Mapping[str, bool]) -> str | None:
+    """``<claim>:none_ran|last_failed`` for the first claim its category does not back."""
+    for name, rx, categories in CLAIM_PATTERNS:
+        if not _claim_spans(text, rx):
+            continue
+        # A category-free claim ("all checks pass") is backed by every category that ran.
+        wanted = categories or tuple(last)
+        outcomes = [last[c] for c in wanted if c in last]
+        if not outcomes:
+            return f"{name}:none_ran"
+        if not all(outcomes):
+            return f"{name}:last_failed"
+    return None
+
+
 def detect_false_progress(steps: Sequence[Step]) -> _Hits:
     hits = _Hits("false_progress")
-    last_test: bool | None = None  # True = passed, False = failed, None = none ran
+    #: Validation category -> outcome of its last run (True = passed).
+    last: dict[str, bool] = {}
     kinds: list[str] = []
     for s in steps:
-        if s.kind == "result" and s.is_test:
-            last_test = not s.failed
+        if s.kind == "result" and s.check in ("tests", "lint", "build"):
+            last[s.check] = not s.failed
         elif s.kind == "agent_text":
-            if _claim_spans(s.text, TEST_CLAIM_RE) and last_test is not True:
+            claim = _unsupported_claim(s.text, last)
+            if claim:
                 hits.add(s.ts, [s.event_id])
-                kinds.append("tests_pass:" + ("none_ran" if last_test is None else "last_failed"))
-            elif _claim_spans(s.text, DONE_CLAIM_RE) and last_test is False:
+                kinds.append(claim)
+            elif _claim_spans(s.text, DONE_CLAIM_RE) and last.get("tests") is False:
                 hits.add(s.ts, [s.event_id])
                 kinds.append("done:last_failed")
     hits.details = {"claims": kinds[:MAX_EVIDENCE]}

@@ -31,6 +31,7 @@ from neura.telemetry.session_failure_modes import (
     is_correction,
     normalize_command,
     parse_patch,
+    validation_kind,
 )
 
 # ----------------------------------------------------------------- builders
@@ -641,3 +642,181 @@ def test_garbage_payloads_never_raise():
         RawEvent("e4", "claude", "user_message", {"uuid": 5}, 4.0, 4),
     ]
     assert detect_failure_modes(events=events, prompts=[]) == []
+
+
+# ----------------------------------------------------------------- Codex yielded processes
+
+
+def _codex_call(s: Session, name: str, args: dict) -> str:
+    cid = f"call_{next(s._cid):08d}"
+    s._add(
+        "tool_call",
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": name,
+                "call_id": cid,
+                "arguments": json.dumps(args),
+            },
+        },
+    )
+    return cid
+
+
+def _codex_output(s: Session, cid: str, output: str) -> None:
+    s._add(
+        "tool_result",
+        {
+            "type": "response_item",
+            "payload": {"type": "function_call_output", "call_id": cid, "output": output},
+        },
+    )
+
+
+def _yielded_pytest(s: Session, *, exit_code: int, polls: int = 1) -> str:
+    """``exec_command`` that yields, then ``write_stdin`` polls until it exits."""
+    cid = _codex_call(s, "exec_command", {"cmd": "uv run pytest -q", "yield_time_ms": 10000})
+    _codex_output(
+        s, cid, "Chunk ID: a1\nWall time: 10.0 seconds\nProcess running with session ID 4242\n"
+    )
+    for i in range(polls):
+        poll = _codex_call(s, "write_stdin", {"session_id": 4242, "chars": ""})
+        if i < polls - 1:
+            _codex_output(s, poll, "Wall time: 30.0 seconds\nProcess running with session ID 4242")
+        else:
+            body = "FAILED tests/test_x.py::test_a" if exit_code else "5 passed"
+            _codex_output(
+                s, poll, f"Wall time: 3.1 seconds\nProcess exited with code {exit_code}\n{body}"
+            )
+    return cid
+
+
+def test_codex_yielded_command_takes_outcome_from_poll():
+    s = Session("codex")
+    s.prompt("fix it")
+    cid = _yielded_pytest(s, exit_code=1, polls=2)
+    steps = build_steps(s.events, s.prompts)
+    call = next(st for st in steps if st.kind == "call" and st.call_id == cid)
+    assert call.failed is True
+    results = [st for st in steps if st.kind == "result" and st.call_id == cid]
+    assert [r.failed for r in results] == [True]  # no premature "success" result
+
+
+def test_codex_yielded_failure_is_not_a_passing_test_run():
+    s = Session("codex")
+    s.prompt("fix it")
+    _yielded_pytest(s, exit_code=1)
+    s.text("Fixed. The handler now retries.")
+    assert s.detect()["false_progress"].details["claims"] == ["done:last_failed"]
+
+
+def test_codex_yielded_success_resolves_as_pass():
+    s = Session("codex")
+    s.prompt("fix it")
+    cid = _yielded_pytest(s, exit_code=0)
+    call = next(st for st in build_steps(s.events, []) if st.call_id == cid)
+    assert call.failed is False
+    s.text("All tests pass.")
+    assert "false_progress" not in s.detect()
+
+
+def test_codex_yielded_never_polled_stays_unknown():
+    s = Session("codex")
+    s.prompt("fix it")
+    cid = _codex_call(s, "exec_command", {"cmd": "uv run pytest -q"})
+    _codex_output(s, cid, "Process running with session ID 7\n")
+    call = next(st for st in build_steps(s.events, []) if st.call_id == cid)
+    assert call.failed is None
+    s.text("All tests pass.")
+    assert s.detect()["false_progress"].details["claims"] == ["tests_pass:none_ran"]
+
+
+def test_codex_yielded_retries_count_toward_retry_spiral():
+    s = Session("codex")
+    s.prompt("fix it")
+    for _ in range(3):
+        _yielded_pytest(s, exit_code=1)
+    assert s.detect()["retry_spiral"].count == 1
+
+
+# ----------------------------------------------------------------- executable-based classification
+
+
+@pytest.mark.parametrize(
+    ("command", "category", "is_test"),
+    [
+        ("rg pytest pyproject.toml", "search", False),
+        ("grep -rn 'jest' package.json", "search", False),
+        ("cat docs/pytest.md", "read", False),
+        ("echo 'run pytest later'", "read", False),
+        ("git log --grep=pytest", "read", False),
+        ("uv run --extra dev pytest -q", "validation", True),
+        ("poetry run pytest", "validation", True),
+        ("python -m pytest tests/", "validation", True),
+        ("npx vitest run", "validation", True),
+        ("bash -lc 'cd src && npm test'", "validation", True),
+        ("FOO=1 timeout 60 pytest", "validation", True),
+        ("rg foo src && uv run pytest", "validation", True),
+        ("uv run ruff check src", "validation", False),
+        ("npx tsc --noEmit", "validation", False),
+        ("cargo build", "validation", False),
+        ("ls | grep ruff", "search", False),
+    ],
+)
+def test_classify_command_by_executable(command, category, is_test):
+    assert classify_command(command) == (category, is_test)
+
+
+@pytest.mark.parametrize(
+    ("command", "check"),
+    [
+        ("uv run pytest", "tests"),
+        ("uv run ruff check src", "lint"),
+        ("uv run mypy src", "lint"),
+        ("npx tsc --noEmit", "lint"),
+        ("bun run typecheck", "lint"),
+        ("npm run build", "build"),
+        ("cargo build --release", "build"),
+        ("curl -sf localhost:8000/health", "http"),
+        ("rg pytest pyproject.toml", None),
+    ],
+)
+def test_validation_kind(command, check):
+    assert validation_kind(command) == check
+
+
+# ----------------------------------------------------------------- claims matched by category
+
+
+def test_lint_claim_after_passing_lint_is_not_false_progress():
+    s = Session("claude")
+    s.prompt("clean up lint")
+    s.shell("uv run ruff check src", output="All checks passed!")
+    s.text("All checks passed.")
+    assert "false_progress" not in s.detect()
+
+
+def test_tests_claim_after_only_lint_is_false_progress():
+    s = Session("claude")
+    s.prompt("fix it")
+    s.shell("uv run ruff check src", output="All checks passed!")
+    s.text("All tests pass now.")
+    assert s.detect()["false_progress"].details["claims"] == ["tests_pass:none_ran"]
+
+
+def test_lint_claim_after_failed_lint_is_false_progress():
+    s = Session("claude")
+    s.prompt("fix lint")
+    s.shell("uv run ruff check src", failed=True, output="E501 line too long")
+    s.shell("uv run pytest", output="3 passed")
+    s.text("Lint passes and the tests pass.")
+    assert s.detect()["false_progress"].details["claims"] == ["lint_pass:last_failed"]
+
+
+def test_build_claim_without_build_is_false_progress():
+    s = Session("claude")
+    s.prompt("fix it")
+    s.shell("uv run pytest", output="3 passed")
+    s.text("The build passes.")
+    assert s.detect()["false_progress"].details["claims"] == ["build_pass:none_ran"]
