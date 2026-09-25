@@ -109,3 +109,43 @@ Deterministic recurring-issue clusters over eligible review comments (default wi
 clarity_score (mean), verification_rate (pct), satisfied_rate (pct), confirmed_failure_modes (count),
 preventable_comment_share (pct), review_comments_per_pr (ratio). Computed at query time from the fact
 tables (no hourly rollup change) and bucketed like existing metrics.
+
+## Implementation notes (backend, `feat/insights-api`)
+Code: `src/neura/server/api_productivity_insights.py` (routes), `src/neura/telemetry/insights.py` (panel
+math, takeaways), `src/neura/github/review_themes.py` (themes + drafts), repository reads in
+`src/neura/db/repositories/productivity_repo.py`. Clarifications and small deviations from the contract above:
+
+- **Row semantics per lens.** clarity/coverage: value = % of scored prompts meeting the criterion, `lift` filled
+  too (the takeaway uses it). clarity/impact: value = satisfied rate of sessions meeting the criterion, n = those
+  sessions, `lift` as defined. clarity/task_type: value = clarity score of that task type, n = prompts.
+  sessions/outcomes: value = % of sessions with an outcome (unclear included in the mix; the headline excludes
+  it). sessions/failure_modes: value = sessions with the confirmed mode (count), headline = total confirmed
+  (session, mode) pairs, `estimated=false`. sessions/by_clarity: value = outcome % in the top clarity third,
+  `compare_value` = bottom third, whatever `compare` is. review/causes: value = % of all eligible comments
+  (incl. `not_linked`), headline = preventable share of linked comments. review/preventable: rows keyed by
+  `missing` (requirement, constraint, verification, context), value = % of linked comments. review/themes:
+  rows = top 10 themes, value = n_comments, `estimated=false`.
+- **Compare.** `thirds`: row `value` = the top clarity third, `compare_value` = the bottom third (headline and
+  `n` stay overall); for review, a comment belongs to a third through its originating sessions. Not applied to
+  by_clarity (already paired) or themes. `team`: `compare_value` = `team_median` = the per-row median over users
+  with row n ≥ 5; `headline.team_median` likewise. Allowed for non-admins (numbers only).
+- **Suppression.** Panel n < 5 → `enough_data=false`, headline/rows/lift null, `takeaway=null`. A row whose own
+  denominator is < 5 is nulled individually. Lift needs ≥ 5 rated sessions on each side.
+- **Causes mapping.** `linked` = an objective row exists with ≥ 1 originating session. Every `preventable_p < 0.5`
+  is `implementation_slip` (the contract left non-defect, missing≠none, low-preventable comments unassigned).
+  Preventable with `missing` = none/NULL → `spec_gap`.
+- **Examples.** `key` is optional (omitted → all). clarity: coverage/impact key = criterion → prompts *missing*
+  it; task_type key = task type; extra `order=asc|desc` (default asc = lowest score first) and an extra
+  `task_type` field. `text` is the stored prompt preview (≤ 160 chars) — full prompt text is not stored in the
+  fact tables; same field and scope rule as `/prompts`. sessions: outcomes key = outcome, failure_modes key =
+  mode, by_clarity key = outcome (items from top then bottom third, clearest first; extra `clarity` field).
+  review: causes key = cause, preventable key = missing kind, themes key = theme `id`. Review items carry an
+  extra `ts`; `originating_prompt_preview` = preview of the first human prompt of the first originating session.
+  Cursors are opaque; limit ≤ 50 (422 above).
+- **Themes.** Only comments on PRs authored by the scoped users; `repo` matches `owner/name` or `name`.
+  Theme `id` = first 12 hex of sha1(`slip_type|path_area`) (stable across calls). Draft Don't = the typical
+  exemplar's first sentence quoted; `agents_md` / `checklist` targets are reserved (not emitted yet).
+- **Timeseries.** `/metrics` gains the six keys; `clarity_score` has `aggregation="mean"`, units add
+  `score`/`pct`. Prompts bucket by `occurred_at`, sessions by `last_active_at`, preventable share by comment
+  time, `review_comments_per_pr` = eligible comments on PRs opened in the bucket ÷ PRs opened in the bucket.
+  Ratios are null on an empty bucket; `confirmed_failure_modes` is zero-filled.
