@@ -60,6 +60,17 @@ class FakeRepo:
         ]
         self.overrides: dict[str, str] = {}
         self.list_prompts_kwargs: dict[str, Any] = {}
+        self.insight_prompt_data: list[dict[str, Any]] = []
+        self.insight_session_data: list[dict[str, Any]] = []
+
+    async def insight_prompt_rows(self, user_ids, start, end):
+        self.calls.append(("insight_prompt_rows", user_ids))
+        return [r for r in self.insight_prompt_data if user_ids is None or r["user_id"] in user_ids]
+
+    async def insight_sessions(self, user_ids, start, end):
+        return [
+            r for r in self.insight_session_data if user_ids is None or r["user_id"] in user_ids
+        ]
 
     async def list_people(self, user_ids):
         self.calls.append(("list_people", user_ids))
@@ -331,6 +342,51 @@ class TestSummary:
         assert m["merged_lines_changed"] == 10 and m["median_hours_to_merge"] == 2.0
         assert m["issues_opened"] == 1 and m["prs_reviewed_for_others"] == 3
         assert m["agent_marked_prs_pct"] == 100
+
+    def test_insight_headlines_match_the_insights_math(self):
+        repo = FakeRepo()
+        repo.overrides = {ME: "me-gh"}
+        # Six sessions: spec 0.6 each; four satisfied, one partial, one unclear (excluded).
+        outcomes = ["satisfied"] * 4 + ["partial", "unclear"]
+        repo.insight_prompt_data = [
+            {"user_id": ME, "session_id": f"s{i}", "task_type": "feature", "n": 1,
+             "spec_sum": 0.6}
+            for i in range(6)
+        ]  # fmt: skip
+        repo.insight_session_data = [
+            {"user_id": ME, "session_id": f"s{i}", "outcome": o, "modes": []}
+            for i, o in enumerate(outcomes)
+        ]
+        # Six linked comments (three preventable) plus one never evaluated.
+        comments = [
+            {"pr_author": "ME-GH", "evaluated": True, "originating_session_ids": ["s0"],
+             "preventable_p": p, "missing": "requirement", "class": "defect"}
+            for p in (0.9, 0.7, 0.5, 0.2, 0.1, 0.0)
+        ] + [{"pr_author": "me-gh", "evaluated": False, "originating_session_ids": []}]  # fmt: skip
+        gh = AsyncMock()
+        gh.linked_github_logins.return_value = {}
+        gh.users.return_value = []
+        gh.prs.return_value = []
+        gh.issues_opened.return_value = []
+        gh.prs_reviewed_for_others.return_value = {}
+        gh.review_comments.return_value = comments
+        m = _client(repo, gh=gh).get("/api/productivity/summary").json()["people"][0]["metrics"]
+        assert m["clarity_score"] == 60.0
+        assert m["satisfied_rate"] == 80.0
+        assert m["preventable_comment_share"] == 50.0
+
+    def test_insight_headlines_are_null_below_five(self):
+        repo = FakeRepo()
+        repo.insight_prompt_data = [
+            {"user_id": ME, "session_id": "s0", "task_type": "fix", "n": 4, "spec_sum": 2.0}
+        ]
+        repo.insight_session_data = [
+            {"user_id": ME, "session_id": "s0", "outcome": "satisfied", "modes": []}
+        ]
+        m = _client(repo).get("/api/productivity/summary").json()["people"][0]["metrics"]
+        assert m["clarity_score"] is None
+        assert m["satisfied_rate"] is None
+        assert m["preventable_comment_share"] is None
 
     def test_summary_aggregates_in_the_database_with_the_zone_key(self):
         """The route must not pull every prompt row into Python (unbounded memory)."""

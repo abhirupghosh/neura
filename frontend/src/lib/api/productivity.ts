@@ -95,6 +95,10 @@ export const SUMMARY_KEYS = [
   "prs_reviewed_for_others",
   "merged_prs_per_engaged_hour",
   "prompts_per_merged_pr",
+  // Project 033 insights (estimated; `null` until the person has enough data).
+  "clarity_score",
+  "satisfied_rate",
+  "preventable_comment_share",
 ] as const;
 
 export type SummaryKey = (typeof SUMMARY_KEYS)[number];
@@ -113,7 +117,7 @@ export interface ProductivitySummaryResponse {
   people: SummaryPerson[];
 }
 
-export type MetricAggregation = "sum" | "max" | "ratio";
+export type MetricAggregation = "sum" | "max" | "ratio" | "mean";
 
 export interface ProductivityMetricDef {
   key: string;
@@ -542,5 +546,279 @@ export function useProductivityDrilldown<K extends DrilldownKind>(
     enabled ? buildDrilldownUrl(kind, scope, w, filters, page) : null,
     productivityFetcher,
     { ...READ_SWR_OPTS, keepPreviousData: false },
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Insights (project 033, `docs/projects/033-prompt-quality-and-rework/insights-ui.md`)
+// ---------------------------------------------------------------------------
+
+export type InsightPanelKey = "clarity" | "sessions" | "review";
+
+export const INSIGHT_PANELS: readonly InsightPanelKey[] = ["clarity", "sessions", "review"];
+
+/** Lenses per panel, in display order. The first is the default. */
+export const INSIGHT_LENSES = {
+  clarity: ["coverage", "impact", "task_type"],
+  sessions: ["outcomes", "failure_modes", "by_clarity"],
+  review: ["causes", "preventable", "themes"],
+} as const satisfies Record<InsightPanelKey, readonly string[]>;
+
+export type InsightLens<P extends InsightPanelKey = InsightPanelKey> =
+  (typeof INSIGHT_LENSES)[P][number];
+
+export type InsightCompare = "none" | "team" | "thirds";
+export const INSIGHT_COMPARES: readonly InsightCompare[] = ["none", "team", "thirds"];
+
+export type InsightUnit = "pct" | "score" | "count";
+
+/**
+ * One bar. With `compare=thirds`, `value` is the person's top clarity
+ * third and `compare_value` the bottom third; with `compare=team`,
+ * `compare_value` is the team median.
+ */
+export interface InsightRow {
+  key: string;
+  label: string;
+  value: number | null;
+  n: number;
+  compare_value: number | null;
+  team_median: number | null;
+  lift: number | null;
+  estimated: boolean;
+}
+
+export interface InsightResponse {
+  panel: InsightPanelKey;
+  lens: string;
+  compare: InsightCompare;
+  estimated: boolean;
+  n: number;
+  enough_data: boolean;
+  headline: {
+    value: number | null;
+    unit: InsightUnit;
+    label: string;
+    team_median: number | null;
+  };
+  takeaway: string | null;
+  rows: InsightRow[];
+}
+
+export const CLARITY_CRITERIA = [
+  "names_components",
+  "states_done_criteria",
+  "says_how_to_verify",
+  "states_constraints",
+  "gives_context",
+] as const;
+
+export type ClarityCriterion = (typeof CLARITY_CRITERIA)[number];
+
+/**
+ * A span the backend matched in the prompt text: `[start, end)` character
+ * offsets into `ClarityExampleItem.text`, tagged with the criterion.
+ */
+export interface ClarityHighlight {
+  start: number;
+  end: number;
+  criterion?: string | null;
+}
+
+export type SessionOutcome = "satisfied" | "partial" | "not" | "abandoned" | "unclear";
+
+export interface ClarityExampleItem {
+  session_id: string;
+  prompt_index: number;
+  ts: string;
+  tool: string | null;
+  repo: string | null;
+  /** Full prompt; the backend only sends it to the owner or an admin. */
+  text: string | null;
+  spec_score: number | null;
+  criteria: Partial<Record<ClarityCriterion, number | null>>;
+  outcome: string | null;
+  /** Offset spans into `text`; absent / malformed means no highlighting. */
+  highlights?: ClarityHighlight[] | null;
+  /** `text` was cut at the backend cap (~20k chars). */
+  text_truncated?: boolean;
+  /** `events` = full prompt from the event log; `preview` = only a preview was stored. */
+  text_source?: "events" | "preview" | string;
+  task_type?: string | null;
+}
+
+export interface SessionExampleItem {
+  session_id: string;
+  ts: string;
+  tool: string | null;
+  repo: string | null;
+  outcome: string | null;
+  outcome_confidence: number | null;
+  first_prompt_preview: string | null;
+  failure_modes: string[];
+  prompts: number | null;
+  task_type?: string | null;
+  /** Session clarity score, 0-100 (estimated). */
+  clarity?: number | null;
+}
+
+export interface ReviewExampleItem {
+  comment_id: string;
+  pr: { repo: string; number: number; title: string | null; url: string };
+  body_preview: string | null;
+  path: string | null;
+  reviewer_kind: string | null;
+  class: string | null;
+  cause: string | null;
+  preventable_p: number | null;
+  missing: string | null;
+  originating_prompt_preview: string | null;
+  /** Closest preceding prompt in the originating session, full (up to 4k chars). */
+  originating_prompt?: string | null;
+  originating_prompt_at?: string | null;
+  originating_prompt_truncated?: boolean;
+  /** Set when the prompt is withheld because it belongs to another person. */
+  originating_prompt_note?: string | null;
+  ts?: string | null;
+}
+
+export type ThemeDraftTarget = "claude_rule" | "agents_md" | "checklist" | "prompt_habit";
+
+export interface ThemeExemplar {
+  comment_id: string;
+  pr_url: string;
+  path: string | null;
+  body_preview: string | null;
+}
+
+export interface ThemeItem {
+  id: string;
+  title: string;
+  slip_type: string;
+  path_area: string | null;
+  n_comments: number;
+  n_prs: number;
+  n_authors: number;
+  addressed_rate: number | null;
+  preventable_share: number | null;
+  score: number;
+  last_seen: string | null;
+  exemplars: ThemeExemplar[];
+  draft: {
+    target: string;
+    path_glob: string | null;
+    /** Repo-relative file for the draft; `null` for a prompt habit (see `note`). Absent on older backends. */
+    target_path?: string | null;
+    note?: string | null;
+    markdown: string;
+  };
+}
+
+export interface ThemesResponse {
+  items: ThemeItem[];
+}
+
+/** Drawer item by panel; the review `themes` lens returns `ThemeItem`s. */
+export type InsightExampleItem =
+  | ClarityExampleItem
+  | SessionExampleItem
+  | ReviewExampleItem
+  | ThemeItem;
+
+export const INSIGHT_EXAMPLES_MAX_LIMIT = 50;
+
+export interface InsightParams extends ProductivityWindow {
+  panel: InsightPanelKey;
+  lens: string;
+  compare: InsightCompare;
+}
+
+export function buildInsightsUrl(scope: UserScope, p: InsightParams): string {
+  return withQuery("insights", [
+    ["panel", p.panel],
+    ["lens", p.lens],
+    ["compare", p.compare],
+    ["user_ids", userIdsParam(scope)],
+    ...windowParams(p),
+  ]);
+}
+
+export interface InsightExamplesParams extends ProductivityWindow {
+  panel: InsightPanelKey;
+  lens: string;
+  key: string;
+  /** Clarity only: `asc` = lowest scoring first. */
+  order?: "asc" | "desc";
+  limit?: number;
+  cursor?: string | null;
+}
+
+export function buildInsightExamplesUrl(scope: UserScope, p: InsightExamplesParams): string {
+  const limit = p.limit
+    ? Math.min(Math.max(1, Math.floor(p.limit)), INSIGHT_EXAMPLES_MAX_LIMIT)
+    : undefined;
+  return withQuery("insights/examples", [
+    ["panel", p.panel],
+    ["lens", p.lens],
+    ["key", p.key],
+    ["order", p.order],
+    ["user_ids", userIdsParam(scope)],
+    ["from", p.from],
+    ["to", p.to],
+    ["limit", limit],
+    ["cursor", p.cursor ?? undefined],
+  ]);
+}
+
+export interface ThemesParams extends ProductivityWindow {
+  repo?: string;
+  limit?: number;
+}
+
+export function buildThemesUrl(scope: UserScope, p: ThemesParams): string {
+  return withQuery("themes", [
+    ["user_ids", userIdsParam(scope)],
+    ["repo", p.repo],
+    ["from", p.from],
+    ["to", p.to],
+    ["limit", p.limit],
+  ]);
+}
+
+export function useProductivityInsights(
+  scope: UserScope,
+  p: InsightParams,
+  enabled = true,
+): SWRResponse<InsightResponse, ProductivityApiError> {
+  return useSWR<InsightResponse, ProductivityApiError>(
+    enabled ? buildInsightsUrl(scope, p) : null,
+    productivityFetcher,
+    // Never show one query's response under another's labels (lens swap,
+    // compare, scope or window change): wait for the matching response.
+    { ...READ_SWR_OPTS, keepPreviousData: false },
+  );
+}
+
+export function useInsightExamples(
+  scope: UserScope,
+  p: InsightExamplesParams,
+  enabled = true,
+): SWRResponse<CursorPage<InsightExampleItem>, ProductivityApiError> {
+  return useSWR<CursorPage<InsightExampleItem>, ProductivityApiError>(
+    enabled && p.key ? buildInsightExamplesUrl(scope, p) : null,
+    productivityFetcher,
+    { ...READ_SWR_OPTS, keepPreviousData: false },
+  );
+}
+
+export function useProductivityThemes(
+  scope: UserScope,
+  p: ThemesParams,
+  enabled = true,
+): SWRResponse<ThemesResponse, ProductivityApiError> {
+  return useSWR<ThemesResponse, ProductivityApiError>(
+    enabled ? buildThemesUrl(scope, p) : null,
+    productivityFetcher,
+    READ_SWR_OPTS,
   );
 }

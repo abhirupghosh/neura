@@ -16,6 +16,7 @@ Identity and admin come from :func:`neura.server.api_telemetry._user_id` and
 :func:`neura.server.api_telemetry._is_org_admin`, i.e. the stored
 ``users.role`` via :func:`neura.server.authz.is_admin` — never a header.
 
+from neura.telemetry import insights as ins
 Time handling: ``from`` / ``to`` are ISO-8601 (naive values are UTC) and
 default to the last 30 days. ``tz`` (IANA, default ``UTC``) sets the
 day / week bucket boundaries, the weekday / hour-of-day breakdowns and the
@@ -55,6 +56,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from neura.server.api_auth import api_auth_dependency, read_rate_limit_dependency
 from neura.server.api_telemetry import _is_org_admin, _user_id
 from neura.server.authz import require_admin
+from neura.telemetry import insights as ins
+from neura.telemetry.insights import INSIGHT_METRICS, PREVENTABLE_THRESHOLD, insight_derived
 from neura.telemetry.productivity import (
     EMPTY_PROMPT_STATS,
     EMPTY_QUESTION_STATS,
@@ -255,6 +258,52 @@ _CATALOGUE: list[tuple[str, str, str, str, str]] = [
         "ratio",
         "human_wait_minutes / human_prompts.",
     ),
+    # Project 033 insights: computed at query time from the prompt-quality / outcome /
+    # review-objective facts (no hourly rollup), bucketed like the metrics above.
+    (
+        "clarity_score",
+        "Clarity score",
+        "score",
+        "mean",
+        "Estimated. Mean jev spec_score x 100 over scored human prompts.",
+    ),
+    (
+        "verification_rate",
+        "Says how to verify",
+        "pct",
+        "ratio",
+        "Estimated. Share of scored human prompts that say how to verify the result.",
+    ),
+    (
+        "satisfied_rate",
+        "Satisfied sessions",
+        "pct",
+        "ratio",
+        "Estimated. Satisfied / interactive sessions with an outcome other than unclear, "
+        "by the session's last activity.",
+    ),
+    (
+        "confirmed_failure_modes",
+        "Confirmed failure modes",
+        "count",
+        "sum",
+        "Confirmed failure modes on interactive sessions, by the session's last activity.",
+    ),
+    (
+        "preventable_comment_share",
+        "Preventable review comments",
+        "pct",
+        "ratio",
+        "Estimated. Linked eligible review comments with preventable_p >= 0.5 / linked "
+        "eligible comments, by comment time.",
+    ),
+    (
+        "review_comments_per_pr",
+        "Review comments per PR",
+        "ratio",
+        "ratio",
+        "Eligible review comments on authored PRs / PRs opened, by PR creation time.",
+    ),
 ]
 METRIC_KEYS = frozenset(k for k, *_ in _CATALOGUE)
 
@@ -323,7 +372,7 @@ class MetricDef(BaseModel):
     label: str
     unit: str
     description: str
-    aggregation: Literal["sum", "max", "ratio"]
+    aggregation: Literal["sum", "max", "ratio", "mean"]
 
 
 class MetricsResponse(BaseModel):
@@ -739,6 +788,14 @@ async def get_summary(
             classes[r["user_id"]][r["session_class"]] = int(r["n"])
         lo, hi = hour_range(start, end, "day")
         hourly = await repo.hourly(scope, lo, hi)
+        # Project 033 headlines, loaded exactly as ``/insights`` loads them.
+        insight_sessions: dict[str, list[ins.Session]] = defaultdict(list)
+        built = ins.build_sessions(
+            await repo.insight_prompt_rows(scope, start, end),
+            await repo.insight_sessions(scope, start, end),
+        )
+        for s in built.values():
+            insight_sessions[s.user_id].append(s)
 
     engaged: dict[str, float] = defaultdict(float)
     agent: dict[str, float] = defaultdict(float)
@@ -779,6 +836,16 @@ async def get_summary(
         except Exception:
             gh_ok = False
             log.warning("productivity.summary_github_failed", exc_info=True)
+    comments_by_user: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    if gh is not None and logins:
+        try:
+            for c in await gh.review_comments(list(logins.values()), start, end):
+                uid = login_to_user.get((c.get("pr_author") or "").lower())
+                if uid:
+                    comments_by_user[uid].append(ins.annotate_comment(dict(c)))
+        except Exception:
+            comments_by_user.clear()
+            log.warning("productivity.summary_review_comments_failed", exc_info=True)
 
     users = await _users_by_id(request, people_ids)
 
@@ -794,6 +861,9 @@ async def get_summary(
             prs=prs_by_user.get(uid, []),
             issues_opened=issues_by_user.get(uid, 0) if has_gh else None,
             prs_reviewed_for_others=(reviewed.get(logins[uid].lower(), 0) if has_gh else None),
+        )
+        metrics.update(
+            ins.summary_headlines(insight_sessions.get(uid, []), comments_by_user.get(uid, []))
         )
         people.append(
             SummaryPerson(
@@ -918,6 +988,8 @@ def aggregate_series(
                 b = per.get((owner, k), {})
                 if metric in HOURLY_METRICS or metric in GITHUB_METRICS:
                     v: float | None = round(float(b.get(metric, 0.0)), 2)
+                elif metric in INSIGHT_METRICS:
+                    v = insight_derived(b)[metric]
                 else:
                     v = _derived(b)[metric] if b else None
                     if v is None and metric in ("engaged_hours", "agent_hours_total"):
@@ -967,6 +1039,8 @@ async def get_timeseries(
     events: list[tuple[str, datetime, str, float]] = []
     if any(m in GITHUB_METRICS for m in wanted) and _gh_repo(request) is not None:
         events = await _github_events(request, scope, start, end)
+    if any(m in INSIGHT_METRICS for m in wanted):
+        events += await _insight_events(request, scope, start, end, wanted)
     return TimeseriesResponse(
         grain=grain,
         series=aggregate_series(
@@ -980,6 +1054,84 @@ async def get_timeseries(
             user_order=user_order,
         ),
     )
+
+
+_TELEMETRY_INSIGHTS = frozenset(
+    {"clarity_score", "verification_rate", "satisfied_rate", "confirmed_failure_modes"}
+)
+_REVIEW_INSIGHTS = frozenset({"preventable_comment_share", "review_comments_per_pr"})
+_HOURLY_INSIGHT_BASES = {
+    "prompts": (
+        ("jev_prompts", "_jev_prompts"),
+        ("spec_sum", "_spec_sum"),
+        ("verify_prompts", "_verify_prompts"),
+    ),
+    "sessions": (
+        ("rated_sessions", "_rated_sessions"),
+        ("satisfied_sessions", "_satisfied_sessions"),
+        ("confirmed_modes", "_confirmed_modes"),
+    ),
+}
+
+
+def insight_hourly_events(
+    rows: Iterable[dict[str, Any]],
+) -> list[tuple[str, datetime, str, float]]:
+    """Per-hour insight base sums as ``(user_id, when, base, value)`` events.
+
+    ``when`` is the hour's midpoint, so day / week buckets follow the same
+    midpoint rule as the hourly facts and hour buckets floor back to the hour.
+    """
+    events: list[tuple[str, datetime, str, float]] = []
+    for r in rows:
+        when = r["hour"] + HALF_HOUR
+        for col, base in _HOURLY_INSIGHT_BASES.get(r.get("kind", ""), ()):
+            value = float(r.get(col) or 0)
+            if value:
+                events.append((r["user_id"], when, base, value))
+    return events
+
+
+async def _insight_events(
+    request: Request,
+    scope: Sequence[str] | None,
+    start: datetime,
+    end: datetime,
+    wanted: Sequence[str],
+) -> list[tuple[str, datetime, str, float]]:
+    """Query-time base sums for the project-033 catalogue metrics."""
+    events: list[tuple[str, datetime, str, float]] = []
+    if _TELEMETRY_INSIGHTS.intersection(wanted):
+        with _db_errors():
+            rows = await _repo(request).insight_hourly(scope, start, end)
+        events += insight_hourly_events(rows)
+    gh = _gh_repo(request)
+    if not _REVIEW_INSIGHTS.intersection(wanted) or gh is None:
+        return events
+    logins, login_to_user = await _github_logins(request, scope)
+    if not logins:
+        return events
+    try:
+        if "preventable_comment_share" in wanted:
+            for c in await gh.review_comments(list(logins.values()), start, end):
+                uid = login_to_user.get(c.get("pr_author") or "")
+                linked = c.get("evaluated") and c.get("originating_session_ids")
+                if not uid or not linked or c.get("preventable_p") is None or not c.get("ts"):
+                    continue
+                events.append((uid, c["ts"], "_linked_comments", 1))
+                if float(c["preventable_p"]) >= PREVENTABLE_THRESHOLD:
+                    events.append((uid, c["ts"], "_preventable_comments", 1))
+        if "review_comments_per_pr" in wanted:
+            for pr in await gh.eligible_comment_counts(list(logins.values()), start, end):
+                uid = login_to_user.get(pr.get("pr_author") or "")
+                if not uid or not pr.get("created_at"):
+                    continue
+                events.append((uid, pr["created_at"], "_prs_opened", 1))
+                n = float(pr.get("eligible_comments") or 0)
+                events.append((uid, pr["created_at"], "_eligible_comments_on_opened", n))
+    except Exception:
+        log.warning("productivity.timeseries_review_insights_failed", exc_info=True)
+    return events
 
 
 async def _github_events(

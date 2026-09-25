@@ -775,6 +775,10 @@ SUMMARY_KEYS: tuple[str, ...] = (
     "prs_reviewed_for_others",
     "merged_prs_per_engaged_hour",
     "prompts_per_merged_pr",
+    # Project 033 headlines (``insights.summary_headlines``); null when n < 5.
+    "clarity_score",
+    "satisfied_rate",
+    "preventable_comment_share",
 )
 
 

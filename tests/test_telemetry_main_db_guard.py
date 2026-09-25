@@ -54,6 +54,10 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/db/repositories/telemetry_agg_repo.py",
         "src/neura/db/repositories/telemetry_parallelism_repo.py",
         "src/neura/db/repositories/telemetry_git_context_repo.py",
+        # ProductivityRepository is bound to the telemetry pool in bootstrap; its insights
+        # full-text read (prompt_event_rows) selects page-bounded telemetry_events rows.
+        # The main-DB ProductivityGithubRepository in the same file never names them.
+        "src/neura/db/repositories/productivity_repo.py",
         # --- Row-mirror dataclasses: docstrings describing the row shape.
         "src/neura/db/models/telemetry.py",
         # --- Telemetry Alembic tree (alembic_telemetry.ini): owns the tables

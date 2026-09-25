@@ -8,7 +8,7 @@
 
 import type { ProductivityMetricDef, SummaryKey } from "@/lib/api/productivity";
 
-export type SummaryUnit = "count" | "pct" | "min" | "hours" | "chars" | "ratio";
+export type SummaryUnit = "count" | "pct" | "min" | "hours" | "chars" | "ratio" | "score";
 
 export interface SummaryMetricMeta {
   label: string;
@@ -17,7 +17,14 @@ export interface SummaryMetricMeta {
   description: string;
 }
 
-export type SummaryGroup = "Effort" | "Prompts" | "Sessions" | "Time" | "Agent questions" | "Output";
+export type SummaryGroup =
+  | "Effort"
+  | "Prompts"
+  | "Sessions"
+  | "Time"
+  | "Agent questions"
+  | "Output"
+  | "Insights";
 
 export const SUMMARY_GROUPS: readonly SummaryGroup[] = [
   "Effort",
@@ -26,6 +33,7 @@ export const SUMMARY_GROUPS: readonly SummaryGroup[] = [
   "Time",
   "Agent questions",
   "Output",
+  "Insights",
 ];
 
 export const SUMMARY_METRICS: Record<SummaryKey, SummaryMetricMeta> = {
@@ -74,6 +82,22 @@ export const SUMMARY_METRICS: Record<SummaryKey, SummaryMetricMeta> = {
   prs_reviewed_for_others: { label: "PRs reviewed for others", unit: "count", group: "Output", description: "Other people's PRs this person reviewed or commented on." },
   merged_prs_per_engaged_hour: { label: "Merged PRs / engaged hour", unit: "ratio", group: "Output", description: "Merged PRs per hour of hands-on time." },
   prompts_per_merged_pr: { label: "Prompts / merged PR", unit: "ratio", group: "Output", description: "Human prompts per merged PR." },
+  clarity_score: { label: "Prompt clarity (est.)", unit: "score", group: "Insights", description: "Estimated. Mean clarity score (0-100) of task prompts (ones that start or redirect a task; short follow-ups like 'continue' are excluded), read by a model against five criteria: names components, says what done looks like, says how to verify, states constraints, gives context." },
+  satisfied_rate: { label: "Sessions ending satisfied (est.)", unit: "pct", group: "Insights", description: "Estimated. Share of sessions with a clear outcome that ended with the person satisfied." },
+  preventable_comment_share: { label: "Review comments preventable by prompt (est.)", unit: "pct", group: "Insights", description: "Estimated. Share of linked review comments a clearer prompt would likely have avoided." },
+};
+
+/**
+ * Definitions for the Trends catalogue metrics added by project 033. The
+ * backend `/metrics` description wins when present; this is the fallback.
+ */
+export const INSIGHT_TREND_METRICS: Record<string, { label: string; unit: string; description: string }> = {
+  clarity_score: { label: "Prompt clarity score", unit: "score", description: "Estimated. Mean clarity score (0-100) of task prompts; short follow-ups like 'continue' are excluded." },
+  verification_rate: { label: "Prompts saying how to verify", unit: "pct", description: "Estimated. Share of prompts that say how to check the work." },
+  satisfied_rate: { label: "Sessions ending satisfied", unit: "pct", description: "Estimated. Satisfied sessions / sessions with a clear outcome." },
+  confirmed_failure_modes: { label: "Confirmed failure modes", unit: "count", description: "Failure modes confirmed by rules, not estimated." },
+  preventable_comment_share: { label: "Preventable review comments", unit: "pct", description: "Estimated. Share of linked review comments a clearer prompt would likely have avoided." },
+  review_comments_per_pr: { label: "Review comments per PR", unit: "ratio", description: "Review comments received per PR." },
 };
 
 /** Headline cards on Overview. */
@@ -111,6 +135,8 @@ export function formatValue(v: number | null | undefined, unit: string): string 
     case "hours":
     case "h":
       return `${measured(v)} h`;
+    case "score":
+      return INTEGER.format(v);
     case "count":
     case "chars":
       return Math.abs(v) >= 100 ? INTEGER.format(v) : NUMBER.format(v);
@@ -130,7 +156,11 @@ export function summaryUnit(key: string): string {
 /** Definition for a key: `/metrics` description first, local copy second. */
 export function describe(key: string, catalogue?: ProductivityMetricDef[]): string | undefined {
   const fromApi = catalogue?.find((m) => m.key === key)?.description;
-  return fromApi || (SUMMARY_METRICS as Record<string, SummaryMetricMeta>)[key]?.description;
+  return (
+    fromApi ||
+    (SUMMARY_METRICS as Record<string, SummaryMetricMeta>)[key]?.description ||
+    INSIGHT_TREND_METRICS[key]?.description
+  );
 }
 
 export function humanize(key: string): string {
