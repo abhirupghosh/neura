@@ -4,7 +4,10 @@ Re-derives ``telemetry_session_prs`` (``source='url'`` and ``'branch'``) and
 ``telemetry_session_branches`` for every session, in keyset batches.
 Idempotent: rows are replaced per session. An unfiltered run that is
 interrupted resumes from its saved cursor on the next run (``--restart``
-discards it).
+discards it). Sessions that fail (or whose ``github_prs`` lookup fails) are
+queued in ``telemetry_session_pr_retry`` and re-derived by the next
+incremental run; the exit code is 1 when any failed (``pending_retry`` in
+the final stats says how many are still queued).
 
 Usage:
 

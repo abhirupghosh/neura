@@ -8,12 +8,14 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from neura.telemetry.session_prs import (
+    CREATE_PR_TOOL_SQL_RE,
     EVENT_BRANCH_KEYS,
     EVENT_BRANCH_SQL,
     BranchSighting,
     EventRow,
     PrHead,
     PrRef,
+    RepoResolver,
     SessionWindow,
     branches_from_command,
     branches_from_output,
@@ -27,6 +29,7 @@ from neura.telemetry.session_prs import (
 
 REPO_URL = "https://github.com/abhirupghosh/neura/pull"
 REF = PrRef("abhirupghosh", "neura", 412)
+REPO = "abhirupghosh/neura"
 
 
 def _ev(provider: str, event_type: str, payload: dict, ts: float, seq: int | None = None):
@@ -319,6 +322,7 @@ def test_event_branch_matches_sql_key_list():
 def test_mid_session_checkout_is_captured_with_first_seen():
     rows = [
         _ev("claude", "assistant_message", claude_call("t1", "git checkout -b feat/two"), 20, 7),
+        _ev("claude", "user_message", claude_result("t1", "Switched to a new branch"), 21, 8),
         _ev("claude", "assistant_message", claude_call("t2", "git checkout -b feat/two"), 30, 9),
     ]
     sql_branches = [BranchSighting("main", 1, 1), BranchSighting("feat/two", 25, 8)]
@@ -364,7 +368,7 @@ def _head(n: int, branch: str, created: datetime, ended: datetime | None = None,
 
 
 def test_branch_match_single_pr_is_medium():
-    branches = [BranchSighting("feat/x", T0.timestamp() + 60, 3)]
+    branches = [BranchSighting("feat/x", T0.timestamp() + 60, 3, REPO)]
     (link,) = match_branch_prs(_window(), branches, [_head(412, "feat/x", T0 + timedelta(days=1))])
     assert (link.ref, link.source, link.confidence, link.evidence) == (
         REF,
@@ -375,7 +379,7 @@ def test_branch_match_single_pr_is_medium():
 
 
 def test_branch_match_excludes_protected_other_repo_and_out_of_window():
-    branches = [BranchSighting(b, T0.timestamp(), 1) for b in ("main", "Staging", "feat/x")]
+    branches = [BranchSighting(b, T0.timestamp(), 1, REPO) for b in ("main", "Staging", "feat/x")]
     heads = [
         _head(1, "main", T0),
         _head(2, "feat/x", T0, repo="acme/other"),
@@ -386,13 +390,164 @@ def test_branch_match_excludes_protected_other_repo_and_out_of_window():
 
 
 def test_reused_branch_name_is_ambiguous_low():
-    branches = [BranchSighting("fix/typo", T0.timestamp(), 1)]
+    branches = [BranchSighting("fix/typo", T0.timestamp(), 1, REPO)]
     heads = [_head(5, "fix/typo", T0 - timedelta(days=1)), _head(6, "fix/typo", T0)]
     links = match_branch_prs(_window(), branches, heads)
     assert [(p.ref.number, p.confidence) for p in links] == [(5, "low"), (6, "low")]
     assert all(p.evidence.endswith(";ambiguous") for p in links)
 
 
-def test_branch_match_needs_session_repo():
-    branches = [BranchSighting("feat/x", T0.timestamp(), 1)]
-    assert match_branch_prs(_window(repo_name=None), branches, [_head(1, "feat/x", T0)]) == []
+def test_branch_match_needs_a_resolved_sighting_repo():
+    branches = [BranchSighting("feat/x", T0.timestamp(), 1)]  # repo unresolved
+    assert match_branch_prs(_window(), branches, [_head(1, "feat/x", T0)]) == []
+
+
+# ----------------------------------------------------------------- review regressions
+
+
+def test_compound_create_then_view_does_not_grade_viewed_pr_created():
+    """Codex P2: ``gh pr create && gh pr view 99`` graded #99 created/high."""
+    cmd = "gh pr create --fill && gh pr view 99 --json url"
+    out = f'{REPO_URL}/412\n{{"url":"{REPO_URL}/99"}}\n'
+    got = classify_output(out, command=cmd, tool_name="Bash")
+    assert got == [(REF, "medium", "tool_output"), (_ref(99), "medium", "tool_output")]
+    # gh's own header ties the first URL after it to the create step.
+    header = "Creating pull request for feat/x into main in abhirupghosh/neura\n\n"
+    got = classify_output(header + out, command=cmd, tool_name="Bash")
+    assert got == [(REF, "high", "gh_pr_create"), (_ref(99), "medium", "tool_output")]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr create --fill",
+        "git add -A && git commit -m wip && git push -u origin feat/x && gh pr create --fill",
+        "gh pr create --title t --body \"$(cat <<'EOF'\n## Summary\n- see #12; fix\nEOF\n)\"",
+        "gh pr create --title t --body-file - <<EOF\nbody; with | pipes\nEOF",
+        "cd /work/repo && GH_PROMPT_DISABLED=1 gh pr create --fill 2>&1 | tail -1",
+    ],
+)
+def test_single_create_url_is_still_created_without_header(command):
+    assert classify_output(f"{REPO_URL}/412\n", command=command, tool_name="Bash") == [
+        (REF, "high", "gh_pr_create")
+    ]
+
+
+def test_create_next_to_another_url_source_is_ambiguous():
+    for cmd in ("gh pr create --fill; gh pr list", "gh pr create --fill && curl -s x"):
+        assert classify_output(f"{REPO_URL}/412", command=cmd, tool_name="Bash") == [
+            (REF, "medium", "tool_output")
+        ]
+
+
+def _ref(n: int) -> PrRef:
+    return PrRef("abhirupghosh", "neura", n)
+
+
+def _checkout(result: dict | None, provider: str = "claude"):
+    rows = [_ev(provider, "assistant_message", claude_call("t1", "git checkout -b feat/x"), 1)]
+    if result is not None:
+        rows.append(_ev(provider, "user_message", result, 2))
+    return [b.branch for b in extract_session(rows).branches]
+
+
+def test_failed_or_unanswered_branch_command_records_no_branch():
+    """Codex P2: a checkout -b that failed ("already exists") still recorded the branch."""
+    failed = claude_result("t1", "fatal: a branch named 'feat/x' already exists")
+    flagged = claude_result("t1", "Exit code 128")
+    flagged["message"]["content"][0]["is_error"] = True
+    assert _checkout(failed) == []
+    assert _checkout(flagged) == []
+    assert _checkout(None) == []
+    assert _checkout(claude_result("t1", "Switched to a new branch 'feat/x'")) == ["feat/x"]
+
+
+def test_codex_branch_command_needs_exit_zero():
+    def run(exit_code: int, out: str) -> list[str]:
+        end = codex_exec_end("c1", ["bash", "-lc", "git switch -c feat/z"], out)
+        end["payload"]["exit_code"] = exit_code
+        return [b.branch for b in extract_session([_ev("codex", "x", end, 1)]).branches]
+
+    assert run(128, "fatal: a branch named 'feat/z' already exists") == []
+    assert run(0, "Switched to a new branch 'feat/z'") == ["feat/z"]
+    rows = [
+        _ev("codex", "tool_call", codex_call("c1", "git checkout -b feat/y"), 1),
+        _ev("codex", "tool_result", codex_output("c1", "Exit code: 1\nOutput:\nfatal: x"), 2),
+    ]
+    assert extract_session(rows).branches == []
+
+
+def _resolver(roots=()):
+    from neura.telemetry.git_context import GitContextRoot, RootIndex
+
+    return RepoResolver.for_session(
+        "abhirupghosh",
+        "neura",
+        "/work/A",
+        RootIndex([GitContextRoot(*r) for r in roots]) if roots else None,
+    )
+
+
+def _branch_repos(command: str, resolver) -> list[tuple[str, str | None]]:
+    rows = [
+        _ev("claude", "assistant_message", claude_call("t1", command, cwd="/work/A"), 1),
+        _ev("claude", "user_message", claude_result("t1", "Switched to a new branch"), 2),
+    ]
+    ext = extract_session(rows, resolver=resolver)
+    return [(b.branch, b.repo) for b in ext.branches]
+
+
+def test_branch_created_in_another_repo_keeps_that_repo():
+    """Codex P2: ``git -C /work/B checkout -b fix/x`` linked repo A's fix/x PR."""
+    # No git-context roots: /work/B is outside the session cwd -> unresolved.
+    assert _branch_repos("git -C /work/B checkout -b fix/x", _resolver()) == [("fix/x", None)]
+    assert _branch_repos("cd ../B && git checkout -b fix/x", _resolver()) == [("fix/x", None)]
+    # In the session's own checkout -> the session repo.
+    assert _branch_repos("git checkout -b fix/x", _resolver()) == [("fix/x", REPO)]
+    assert _branch_repos("git -C sub checkout -b fix/x", _resolver()) == [("fix/x", REPO)]
+    # A git-context root names B's repo.
+    roots = [("/work/B", "acme", "other")]
+    assert _branch_repos("git -C /work/B checkout -b fix/x", _resolver(roots)) == [
+        ("fix/x", "acme/other")
+    ]
+    # ...and repo A's fix/x PR never links from a sighting in B.
+    sighting = [BranchSighting("fix/x", T0.timestamp(), 1, "acme/other")]
+    assert match_branch_prs(_window(), sighting, [_head(7, "fix/x", T0)]) == []
+    assert [
+        p.ref
+        for p in match_branch_prs(_window(), sighting, [_head(8, "fix/x", T0, repo="acme/Other")])
+    ] == [PrRef("acme", "other", 8)]
+
+
+def test_event_branch_sightings_resolve_by_event_cwd_and_push_hint_repo():
+    sightings = [
+        BranchSighting("feat/a", 1, 1, workdir="/work/A/src"),
+        BranchSighting("feat/b", 2, 2, workdir="/elsewhere"),
+        BranchSighting("feat/c", 3, 3),
+    ]
+    hint = "remote:   https://github.com/acme/web/pull/new/feat/d\n"
+    rows = [_ev("claude", "user_message", claude_result("t9", hint), 4)]
+    ext = extract_session(rows, event_branches=sightings, resolver=_resolver())
+    assert [(b.branch, b.repo) for b in ext.branches] == [
+        ("feat/a", REPO),
+        ("feat/b", None),
+        ("feat/c", REPO),
+        ("feat/d", "acme/web"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "mcp__github__create_pull_request",
+        "mcp__github__create_pr",
+        "createPullRequest",
+        "Create_PR",
+    ],
+)
+def test_create_pr_tool_sql_regex_covers_python_classifier(name):
+    import re
+
+    assert classify_output(f"{REPO_URL}/412", command=None, tool_name=name)[0][1] == "high"
+    sql = CREATE_PR_TOOL_SQL_RE.replace(r"\y", r"\b")  # Postgres \y == Python \b
+    assert re.search(sql, name, re.I)

@@ -23,9 +23,17 @@ Tables:
   unique key must be too.
 * ``telemetry_session_branches`` — every branch a session was on, with the
   first time / ``seq`` it was seen (per-event ``gitBranch`` fields plus
-  ``git checkout -b`` / ``switch -c`` / ``worktree add -b`` commands).
+  successful ``git checkout -b`` / ``switch -c`` / ``worktree add -b``
+  commands), keyed by the repo it was seen in: ``repo_full_name`` is the
+  lower-cased ``owner/name`` resolved from the command's ``-C`` / ``cd``
+  directory or the event cwd (git-context roots, else the session cwd), and
+  ``''`` when unresolved — such rows never produce ``branch`` links. One
+  branch name can appear once per repo (``git -C ../other checkout -b x``).
+* ``telemetry_session_pr_retry`` — sessions whose derivation or PR lookup
+  failed. Written before the watermark / backfill cursor moves past them;
+  the next run re-derives them and deletes the row on success.
 
-Both cascade from ``telemetry_sessions``. Plain tables (same reasoning as
+All three cascade from ``telemetry_sessions``. Plain tables (same reasoning as
 018): rows are replaced per session.
 """
 
@@ -105,18 +113,40 @@ def upgrade() -> None:
         "telemetry_session_branches",
         sa.Column("session_id", uuid, nullable=False),
         sa.Column("branch", sa.Text(), nullable=False),
+        sa.Column(
+            "repo_full_name",
+            sa.Text(),
+            nullable=False,
+            server_default="",
+            comment="Lower-cased owner/name the branch was seen in; '' = unresolved.",
+        ),
+        sa.Column("workdir", sa.Text(), nullable=True),
         sa.Column("first_seen_at", tstz, nullable=False),
         sa.Column("first_seq", sa.BigInteger(), nullable=False),
-        sa.UniqueConstraint("session_id", "branch", name="uq_telemetry_session_branches"),
+        sa.UniqueConstraint(
+            "session_id", "branch", "repo_full_name", name="uq_telemetry_session_branches"
+        ),
     )
     _session_fk("telemetry_session_branches")
     op.create_index(
-        "ix_telemetry_session_branches_branch", "telemetry_session_branches", ["branch"]
+        "ix_telemetry_session_branches_branch",
+        "telemetry_session_branches",
+        ["repo_full_name", "branch"],
     )
+
+    op.create_table(
+        "telemetry_session_pr_retry",
+        sa.Column("session_id", uuid, primary_key=True),
+        sa.Column("attempts", sa.Integer(), nullable=False, server_default="1"),
+        sa.Column("first_failed_at", tstz, nullable=False, server_default=now),
+        sa.Column("last_failed_at", tstz, nullable=False, server_default=now),
+    )
+    _session_fk("telemetry_session_pr_retry")
 
 
 def downgrade() -> None:
     if not _is_postgres():
         return
+    op.drop_table("telemetry_session_pr_retry")
     op.drop_table("telemetry_session_branches")
     op.drop_table("telemetry_session_prs")
