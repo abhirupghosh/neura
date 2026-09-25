@@ -388,6 +388,7 @@ class FakeStore:
         self.rows = sorted(rows, key=lambda r: r["comment_id"])
         self.saved: dict[str, Any] = {}
         self.queue: dict[str, dict[str, Any]] = {}
+        self.touched: list[str] = []
         self.locked = False
 
     async def try_lock(self) -> bool:
@@ -412,7 +413,13 @@ class FakeStore:
             q = self.queue.get(r["comment_id"])
             if q is not None and not include_queued and not q.get("due"):
                 continue
-            out.append(dict(r))
+            out.append(
+                dict(r)
+                | {
+                    "prev_question_set": saved.question_set if saved else None,
+                    "prev_input_hash": saved.input_hash if saved else None,
+                }
+            )
         return out[:limit]
 
     async def save(self, row) -> None:  # type: ignore[no-untyped-def]
@@ -420,6 +427,13 @@ class FakeStore:
         self.queue.pop(row.comment_id, None)
         for r in self.rows:
             if r["comment_id"] == row.comment_id:
+                r.pop("changed", None)
+
+    async def touch(self, comment_id: str) -> None:
+        self.touched.append(comment_id)
+        self.queue.pop(comment_id, None)
+        for r in self.rows:
+            if r["comment_id"] == comment_id:
                 r.pop("changed", None)
 
     async def enqueue(self, comment_id: str, state: str, error: str | None) -> None:
@@ -505,9 +519,26 @@ async def test_changed_comment_is_re_evaluated() -> None:
     store = FakeStore([crow("c1")])
     await cod.run(store, linked_reader(), JevClient("k"))
     store.rows[0]["changed"] = True
+    store.rows[0]["body"] = "edited: also cover the empty case"
     route.mock(return_value=httpx.Response(200, json=jev_ok(0.2)))
     out = await cod.run(store, linked_reader(), JevClient("k"))
     assert out["evaluated"] == 1 and store.saved["c1"].preventable_p == 0.2
+    assert route.call_count == 2
+
+
+@respx.mock
+async def test_touched_but_identical_comment_is_not_re_asked() -> None:
+    """``updated_at`` / ``classified_at`` bumps with the same evaluation input cost no jev call."""
+    route = respx.post(EVALUATE_URL).mock(return_value=httpx.Response(200, json=jev_ok()))
+    store = FakeStore([crow("c1")])
+    await cod.run(store, linked_reader(), JevClient("k"))
+    first_hash = store.saved["c1"].input_hash
+    assert first_hash and route.call_count == 1
+    store.rows[0]["changed"] = True  # e.g. reactions synced, fact re-classified to same class
+    out = await cod.run(store, linked_reader(), JevClient("k"))
+    assert route.call_count == 1 and out["evaluated"] == 0 and out["unchanged"] == 1
+    assert store.touched == ["c1"] and store.saved["c1"].input_hash == first_hash
+    assert "changed" not in store.rows[0]
 
 
 @respx.mock
@@ -598,6 +629,7 @@ async def test_main_store_candidate_query_filters_eligible_classes() -> None:
     assert args[0] == ["defect", "design", "missing_tests", "spec_mismatch"]
     assert args[1] == ["ci_bot"] and args[2] == "comment_objective.v1"
     assert "o.question_set <> $3" in sql and "next_attempt_at <= now()" in sql
+    assert "o.input_hash AS prev_input_hash" in sql
 
 
 # ---------------------------------------------------------------- job gating

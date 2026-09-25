@@ -140,6 +140,9 @@ class ObjectiveRow:
     input_tokens: int = 0
     link_rule: str = ""
     prompt_count: int = 0
+    #: Fingerprint of the evaluation input (question-set key + state); see
+    #: :func:`neura.github.comment_objective_derivation.process_batch`.
+    input_hash: str | None = None
 
 
 def is_eligible(klass: str | None, reviewer_kind: str | None) -> bool:

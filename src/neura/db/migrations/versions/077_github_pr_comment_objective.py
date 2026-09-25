@@ -128,6 +128,12 @@ def upgrade() -> None:
         sa.Column("agent_error_p", sa.Float(), nullable=True),
         sa.Column("evaluated_at", tstz, nullable=False, server_default=now),
         sa.Column("input_tokens", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column(
+            "input_hash",
+            sa.Text(),
+            nullable=True,
+            comment="sha256(question-set key + jev state): unchanged input is never re-asked.",
+        ),
         *_fks("github_pr_comment_objective"),
         sa.ForeignKeyConstraint(
             ["pr_id"],

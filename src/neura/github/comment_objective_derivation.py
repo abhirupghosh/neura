@@ -12,7 +12,11 @@ Moves rows between the two databases (ADR-0023, joined here in code):
 A comment is a candidate when it is eligible
 (:func:`~neura.github.comment_objective.is_eligible`) and has no evaluation,
 an evaluation under an older question set, or one older than the comment row
-or its fact (edited body, re-derived class). Queued comments wait: ``retry``
+or its fact (edited body, re-derived class). A candidate is only re-asked when
+its evaluation input changed: the stored ``input_hash`` fingerprints
+(question-set key, jev state). A row touched for an unrelated reason (a
+``updated_at`` bump, a re-classification to the same class) is just stamped
+``evaluated_at = now()`` and costs no jev call. Queued comments wait: ``retry``
 until ``next_attempt_at`` (exponential backoff), ``no_session`` for
 :data:`NO_SESSION_RECHECK` (links appear as telemetry is ingested).
 
@@ -43,6 +47,7 @@ from neura.github.comment_objective import (
     to_row,
 )
 from neura.telemetry.jev import JevClient, QuestionSet, safe_error
+from neura.telemetry.jev_windows import input_hash
 from neura.telemetry.originating_sessions import Resolution, TelemetryReader, resolve
 
 logger = structlog.get_logger(__name__)
@@ -58,6 +63,7 @@ _CANDIDATES_SQL = """
 SELECT c.id::text AS comment_id, c.pr_id::text AS pr_id, c.body, c.path,
        coalesce(c.created_at_remote, c.created_at) AS comment_created_at,
        f.class, f.reviewer_kind,
+       o.question_set AS prev_question_set, o.input_hash AS prev_input_hash,
        p.repo_full_name, p.pr_number, p.title, p.body AS pr_body, p.head_branch
 FROM github_pr_comment_facts f
 JOIN github_pr_comments c ON c.id = f.comment_id
@@ -86,9 +92,9 @@ _UPSERT_SQL = """
 INSERT INTO github_pr_comment_objective (
     comment_id, pr_id, question_set, originating_session_ids, link_confidence, link_rule,
     prompt_count, issue_unspecified_p, preventable_p, missing, missing_probs, agent_error_p,
-    evaluated_at, input_tokens
+    evaluated_at, input_tokens, input_hash
 ) VALUES ($1::uuid, $2::uuid, $3, $4::text[], $5, $6, $7, $8, $9, $10, $11::jsonb, $12,
-          now(), $13)
+          now(), $13, $14)
 ON CONFLICT (comment_id) DO UPDATE SET
     pr_id = EXCLUDED.pr_id, question_set = EXCLUDED.question_set,
     originating_session_ids = EXCLUDED.originating_session_ids,
@@ -97,7 +103,7 @@ ON CONFLICT (comment_id) DO UPDATE SET
     issue_unspecified_p = EXCLUDED.issue_unspecified_p, preventable_p = EXCLUDED.preventable_p,
     missing = EXCLUDED.missing, missing_probs = EXCLUDED.missing_probs,
     agent_error_p = EXCLUDED.agent_error_p, evaluated_at = now(),
-    input_tokens = EXCLUDED.input_tokens
+    input_tokens = EXCLUDED.input_tokens, input_hash = EXCLUDED.input_hash
 """
 
 _ENQUEUE_SQL = """
@@ -167,10 +173,24 @@ class MainStore:
                 json.dumps(row.missing_probs),
                 row.agent_error_p,
                 row.input_tokens,
+                row.input_hash,
             )
             await self._conn.execute(
                 "DELETE FROM github_pr_comment_objective_queue WHERE comment_id = $1::uuid",
                 row.comment_id,
+            )
+
+    async def touch(self, comment_id: str) -> None:
+        """Mark an unchanged evaluation current without asking jev again."""
+        async with self._conn.transaction():
+            await self._conn.execute(
+                "UPDATE github_pr_comment_objective SET evaluated_at = now() "
+                "WHERE comment_id = $1::uuid",
+                comment_id,
+            )
+            await self._conn.execute(
+                "DELETE FROM github_pr_comment_objective_queue WHERE comment_id = $1::uuid",
+                comment_id,
             )
 
     async def enqueue(self, comment_id: str, state: str, error: str | None) -> None:
@@ -182,6 +202,7 @@ class MainStore:
 class RunStats:
     evaluated: int = 0
     no_session: int = 0
+    unchanged: int = 0
     failed: int = 0
     input_tokens: int = 0
     last_id: str | None = None
@@ -192,6 +213,7 @@ class RunStats:
         return {
             "evaluated": self.evaluated,
             "no_session": self.no_session,
+            "unchanged": self.unchanged,
             "failed": self.failed,
             "input_tokens": self.input_tokens,
             "pr_resolutions": self.pr_resolutions,
@@ -231,9 +253,9 @@ async def process_batch(
     qs: QuestionSet = QUESTION_SET,
     resolutions: dict[tuple[str, int], Resolution | None] | None = None,
 ) -> None:
-    """Resolve each PR once, evaluate its comments concurrently, write serially."""
+    """Resolve each PR once, evaluate changed comments concurrently, write as each completes."""
     cache = resolutions if resolutions is not None else {}
-    jobs: list[tuple[CommentInput, Resolution, int, str]] = []
+    jobs: list[tuple[CommentInput, Resolution, int, str, str]] = []
     for row in rows:
         stats.last_id = row["comment_id"]
         comment, pr = _inputs(row)
@@ -253,12 +275,17 @@ async def process_batch(
             await store.enqueue(comment.comment_id, "no_session", None)
             stats.no_session += 1
             continue
-        jobs.append((comment, res, len(prompts), build_state(prompts, pr, comment)))
+        state = build_state(prompts, pr, comment)
+        digest = input_hash(qs.key, state)
+        if row.get("prev_question_set") == qs.key and row.get("prev_input_hash") == digest:
+            await store.touch(comment.comment_id)
+            stats.unchanged += 1
+            continue
+        jobs.append((comment, res, len(prompts), state, digest))
 
-    results = await asyncio.gather(
-        *(jev.evaluate(state, qs) for *_, state in jobs), return_exceptions=True
-    )
-    for (comment, res, n_prompts, _), result in zip(jobs, results, strict=True):
+    async def write(job: tuple[CommentInput, Resolution, int, str, str], task: Any) -> None:
+        comment, res, n_prompts, _state, digest = job
+        result = task.exception() or task.result()
         if isinstance(result, BaseException):
             logger.warning(
                 "comment_objective.jev_failed",
@@ -267,13 +294,25 @@ async def process_batch(
             )
             await store.enqueue(comment.comment_id, "retry", f"jev: {safe_error(result)}"[:500])
             stats.failed += 1
-            continue
-        row = to_row(comment, res.session_ids, res.link_confidence, result, qs)
-        row.link_rule = res.rule
-        row.prompt_count = n_prompts
-        await store.save(row)
+            return
+        out = to_row(comment, res.session_ids, res.link_confidence, result, qs)
+        out.link_rule = res.rule
+        out.prompt_count = n_prompts
+        out.input_hash = digest
+        await store.save(out)
         stats.evaluated += 1
-        stats.input_tokens += row.input_tokens
+        stats.input_tokens += out.input_tokens
+
+    tasks = {asyncio.ensure_future(jev.evaluate(job[3], qs)): job for job in jobs}
+    pending = set(tasks)
+    try:
+        while pending:
+            finished, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in finished:
+                await write(tasks[task], task)
+    finally:
+        for task in pending:
+            task.cancel()
 
 
 async def run(
