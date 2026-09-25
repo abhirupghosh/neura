@@ -20,8 +20,10 @@ Schema:
 * ``telemetry_fact_session_failure_modes`` gains ``rule_fired`` (FALSE = a candidate from the
   widened thresholds in ``CANDIDATE_THRESHOLDS`` that the strict rule did not fire), ``jev_prob``,
   ``jev_question_set``, ``jev_input_hash``, ``jev_input_tokens``, ``jev_evaluated_at`` and the
-  generated ``confirmed = rule_fired AND jev_prob >= 0.5`` (NULL until jev has answered).
-  Existing readers that count rule detections must filter ``rule_fired``.
+  generated ``confirmed = jev_prob >= 0.5`` (NULL until jev has answered). Every row is a rule
+  firing, strict (``rule_fired``) or widened, so ``confirmed`` means "a rule fired and jev
+  agrees"; the widened candidates are what lift recall above the strict rules. Existing readers
+  that count strict rule detections must filter ``rule_fired``.
 * ``telemetry_fact_session_outcomes`` — one row per interactive session idle >= 2 h: the
   ``session_outcome`` choice, its probabilities, and ``beyond_ask_p``.
 * ``telemetry_prompt_quality_sessions`` gains ``jev_question_sets`` (set name -> key of the last
@@ -163,8 +165,8 @@ def upgrade() -> None:
         sa.Column(
             "confirmed",
             sa.Boolean(),
-            sa.Computed(f"rule_fired AND jev_prob >= {CONFIRM_THRESHOLD}", persisted=True),
-            comment="rule fired AND jev_prob >= 0.5; NULL until jev answered.",
+            sa.Computed(f"jev_prob >= {CONFIRM_THRESHOLD}", persisted=True),
+            comment="a strict or widened rule fired AND jev_prob >= 0.5; NULL until jev.",
         ),
     )
 

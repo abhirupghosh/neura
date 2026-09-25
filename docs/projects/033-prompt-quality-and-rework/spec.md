@@ -102,3 +102,33 @@ and two-rater κ before any number reaches the UI.
   or reply evidence alone. Rows with later commits but no diff carry the informational token
   `later_commit_unverified`, which never counts as addressed: `detect_addressed` decides `addressed` before it
   appends the token. Until step 3 ships, addressed rates are a lower bound.
+
+## jev ingestion scoring (telemetry migration 021)
+Validation against two raters (Sonnet + `typesafe-ai/jev`) kept three prompt rules as trustworthy (precision ≥ 0.75:
+`path_ref`, `error_trace`, `constraint`) and showed the semantic ones are not (`vague` 0.05; `link_ref`, `repro_steps`
+broken; `identifier_ref`/`example`/`verification` weak) and most failure-mode rules sit at 0–0.26 precision. jev agreed
+with Sonnet on 76–97% of labels per feature at ~0.1 s and $0.042 / 1M input tokens, so the hourly job now asks it.
+The deterministic rows are unchanged; they stay the audit trail.
+
+- **Gate.** Only when `JEV_ENABLED=true` and `AI_GATEWAY_API_KEY` is set (`client_from_settings`); every request asks
+  for zero data retention and answers not routed to a ZDR provider are refused (`neura/telemetry/jev.py`).
+- **Question sets** (`neura/telemetry/jev_questions.py`, versioned; bump the version when wording changes):
+  `prompt_semantic.v1` (booleans for vague, acceptance_criteria, verification, multiple_asks, question,
+  identifier_ref, example, repro_steps; a `score` for specification completeness over five criteria; a `choice`
+  task type), `failure_mode_confirm.v1` (one boolean per mode, only the candidate's own mode is asked, against a
+  ≤ 20k-char window of the rule timeline with the rule's evidence marked `>>>`), `session_outcome.v1` (first ask,
+  final agent message, changed files, last test/lint/build outcomes → `choice` outcome + "beyond the ask").
+- **Candidates.** Rules are high-recall candidate generators: widened thresholds (`CANDIDATE_THRESHOLDS`: retry 2,
+  search 7, thrash 2, compaction re-reads 2, scope creep 1 file) add rows with `rule_fired = false`. Readers that
+  count strict rule detections filter `rule_fired`.
+- **Tables.** `telemetry_fact_prompt_jev`; jev columns + generated `confirmed = jev_prob >= 0.5` on
+  `telemetry_fact_session_failure_modes`; `telemetry_fact_session_outcomes` (sessions idle ≥ 2 h);
+  `telemetry_prompt_quality_jev_retry`. Answers are keyed by an input hash, so re-derivation never re-asks an
+  unchanged question and disabling jev never erases answers.
+- **Effective reads.** `telemetry_prompt_quality_effective`: the rule for path_ref / error_trace / constraint, jev
+  probability ≥ 0.5 for the semantic features (NULL until jev scored the prompt; never a fallback to the imprecise
+  rule), plus `spec_score` and `task_type`. `telemetry_session_failure_modes_effective`: jev-confirmed rows plus
+  `interruption` / `tool_denial` (mechanical counts, not re-judged).
+- **Backfill.** `scripts/backfill_prompt_quality.py --jev` (full re-derivation with scoring, resumable) or `--jev-only`
+  (only steered sessions whose jev pass is missing or stale, own resumable cursor). Token use is in the progress log
+  and the run's state row (`jev_tokens`).

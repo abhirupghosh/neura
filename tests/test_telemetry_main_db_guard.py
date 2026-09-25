@@ -75,6 +75,7 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         "src/neura/db/migrations_telemetry/versions/018_productivity_facts.py",
         "src/neura/db/migrations_telemetry/versions/019_session_pr_linkage.py",
         "src/neura/db/migrations_telemetry/versions/020_prompt_quality_facts.py",
+        "src/neura/db/migrations_telemetry/versions/021_prompt_quality_jev.py",
         # --- Main-tree migrations that created/widened the duplicate copies.
         #     Historical; retirement plan in docs/telemetry-analytics.md §8.
         "src/neura/db/migrations/versions/053_telemetry_ingestion.py",
@@ -98,6 +99,8 @@ ALLOWLISTED_MODULES: frozenset[str] = frozenset(
         # from in its docstring only.
         "src/neura/telemetry/prompt_quality_derivation.py",
         "src/neura/telemetry/session_failure_modes.py",
+        # jev_scoring runs on the same telemetry-pool connection as prompt_quality_derivation.
+        "src/neura/telemetry/jev_scoring.py",
         "src/neura/telemetry/transitions.py",
         "src/neura/telemetry/derivation/__init__.py",
         "src/neura/telemetry/derivation/event.py",
