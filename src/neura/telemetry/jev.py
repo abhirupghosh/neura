@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -34,8 +35,107 @@ ZDR_PROVIDERS = frozenset({"typesafe-ai"})
 MAX_STATE_CHARS = 60_000
 
 
+#: Error ``type`` / ``code`` values copied from a gateway error body into :class:`JevError`.
+#: Anything else is reported as ``"other"``: the body of a validation error can echo the submitted
+#: ``state`` (prompt text), so no free text from a response ever leaves this module.
+ALLOWED_ERROR_TYPES = frozenset(
+    {
+        "authentication_error",
+        "bad_request",
+        "context_length_exceeded",
+        "internal_server_error",
+        "invalid_api_key",
+        "invalid_request",
+        "invalid_request_error",
+        "model_not_found",
+        "not_found",
+        "permission_denied",
+        "rate_limit_exceeded",
+        "rate_limit_error",
+        "service_unavailable",
+        "timeout",
+        "validation_error",
+    }
+)
+REQUEST_ID_HEADERS = ("x-request-id", "x-vercel-id")
+_SAFE_ID = re.compile(r"^[A-Za-z0-9:_.-]{1,128}$")
+
+
 class JevError(RuntimeError):
-    """The evaluation request failed after retries, or was not served with zero data retention."""
+    """The evaluation request failed after retries, or was not served with zero data retention.
+
+    The message is built only from fixed text, the HTTP status, an allowlisted error ``type`` and
+    request-id headers — never from a response body — so it is safe to log and persist.
+    """
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        status: int | None = None,
+        error_type: str | None = None,
+        request_id: str | None = None,
+        transient: bool = False,
+    ) -> None:
+        self.reason = reason
+        self.status = status
+        self.error_type = error_type
+        self.request_id = request_id
+        self.transient = transient
+        parts = [reason]
+        if status is not None:
+            parts.append(f"status={status}")
+        if error_type:
+            parts.append(f"type={error_type}")
+        if request_id:
+            parts.append(f"request_id={request_id}")
+        super().__init__(" ".join(parts))
+
+    @classmethod
+    def from_response(cls, resp: httpx.Response, *, transient: bool) -> JevError:
+        return cls(
+            "jev transient" if transient else "jev request rejected",
+            status=resp.status_code,
+            error_type=_error_type(resp),
+            request_id=_request_id(resp),
+            transient=transient,
+        )
+
+
+def _error_type(resp: httpx.Response) -> str | None:
+    try:
+        data = resp.json()
+    except ValueError:
+        return None
+    err = data.get("error") if isinstance(data, dict) else None
+    candidates = [err] if isinstance(err, str) else []
+    if isinstance(err, dict):
+        candidates = [err.get("type"), err.get("code")]
+    elif isinstance(data, dict):
+        candidates += [data.get("type"), data.get("code")]
+    for c in candidates:
+        if isinstance(c, str) and c in ALLOWED_ERROR_TYPES:
+            return c
+    return "other" if any(candidates) else None
+
+
+def _request_id(resp: httpx.Response) -> str | None:
+    for h in REQUEST_ID_HEADERS:
+        v = resp.headers.get(h)
+        if v and _SAFE_ID.match(v):
+            return v
+    return None
+
+
+def safe_error(exc: BaseException) -> str:
+    """A loggable / persistable description of ``exc`` that cannot carry prompt text.
+
+    :class:`JevError` messages are built from safe fields only; any other exception (httpx,
+    database, parsing) is reduced to its class name.
+    """
+    if isinstance(exc, JevError):
+        return str(exc)
+    return type(exc).__name__
 
 
 @dataclass(frozen=True)
@@ -116,27 +216,43 @@ class JevClient:
             for attempt in range(self._attempts):
                 try:
                     resp = await self._client.post(EVALUATE_URL, json=body, headers=headers)
+                except httpx.HTTPError as exc:
+                    # Class name only: never propagate library messages (or chain the exception).
+                    last = JevError(f"jev transport {type(exc).__name__}", transient=True)
+                else:
                     if resp.status_code in (429, 500, 502, 503, 504):
-                        raise JevError(f"jev transient {resp.status_code}")
-                    if resp.status_code >= 400:
-                        raise JevError(f"jev {resp.status_code}: {resp.text[:300]}")
-                    data = resp.json()
-                    routing = ((data.get("providerMetadata") or {}).get("gateway") or {}).get(
-                        "routing"
-                    ) or {}
-                    provider = routing.get("finalProvider")
-                    if provider not in ZDR_PROVIDERS:
-                        raise JevError(f"jev served by non-ZDR provider {provider!r}")
-                    usage = data.get("usage") or {}
-                    tokens = int(usage.get("inputTokens") or 0)
-                    self.tokens_used += tokens
-                    return JevResult(data.get("answers") or {}, tokens, provider, usage)
-                except (httpx.HTTPError, JevError) as exc:
-                    last = exc
-                    if isinstance(exc, JevError) and "transient" not in str(exc):
-                        raise
+                        last = JevError.from_response(resp, transient=True)
+                    elif resp.status_code >= 400:
+                        raise JevError.from_response(resp, transient=False)
+                    else:
+                        return self._parse(resp)
+                if attempt + 1 < self._attempts:
                     await asyncio.sleep(min(8.0, 0.5 * 2**attempt))
-        raise JevError(f"jev failed after {self._attempts} attempts: {last}")
+        raise JevError(
+            f"jev failed after {self._attempts} attempts: {last}",
+            status=getattr(last, "status", None),
+            request_id=getattr(last, "request_id", None),
+        )
+
+    def _parse(self, resp: httpx.Response) -> JevResult:
+        rid = _request_id(resp)
+        try:
+            data = resp.json()
+        except ValueError:
+            raise JevError(
+                "jev response is not JSON", status=resp.status_code, request_id=rid
+            ) from None
+        if not isinstance(data, dict):
+            raise JevError("jev response is not an object", status=resp.status_code, request_id=rid)
+        routing = ((data.get("providerMetadata") or {}).get("gateway") or {}).get("routing") or {}
+        provider = routing.get("finalProvider")
+        if provider not in ZDR_PROVIDERS:
+            shown = provider if isinstance(provider, str) and _SAFE_ID.match(provider) else "?"
+            raise JevError(f"jev served by non-ZDR provider {shown!r}", request_id=rid)
+        usage = data.get("usage") or {}
+        tokens = int(usage.get("inputTokens") or 0)
+        self.tokens_used += tokens
+        return JevResult(data.get("answers") or {}, tokens, provider, usage)
 
 
 def client_from_settings(settings: Any) -> JevClient | None:

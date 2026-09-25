@@ -42,7 +42,7 @@ from neura.github.comment_objective import (
     select_prompts,
     to_row,
 )
-from neura.telemetry.jev import JevClient, QuestionSet
+from neura.telemetry.jev import JevClient, QuestionSet, safe_error
 from neura.telemetry.originating_sessions import Resolution, TelemetryReader, resolve
 
 logger = structlog.get_logger(__name__)
@@ -243,8 +243,8 @@ async def process_batch(
                 cache[key] = await resolve(reader, pr.repo_full_name, pr.pr_number)
                 stats.pr_resolutions += 1
         except Exception as exc:  # noqa: BLE001 — queued, retried next run
-            logger.warning("comment_objective.resolve_failed", pr=key, exc_info=True)
-            await store.enqueue(comment.comment_id, "retry", f"resolve: {exc}"[:500])
+            logger.warning("comment_objective.resolve_failed", pr=key, error=safe_error(exc))
+            await store.enqueue(comment.comment_id, "retry", f"resolve: {safe_error(exc)}"[:500])
             stats.failed += 1
             continue
         res = cache[key]
@@ -260,8 +260,12 @@ async def process_batch(
     )
     for (comment, res, n_prompts, _), result in zip(jobs, results, strict=True):
         if isinstance(result, BaseException):
-            logger.warning("comment_objective.jev_failed", comment_id=comment.comment_id)
-            await store.enqueue(comment.comment_id, "retry", f"jev: {result}"[:500])
+            logger.warning(
+                "comment_objective.jev_failed",
+                comment_id=comment.comment_id,
+                error=safe_error(result),
+            )
+            await store.enqueue(comment.comment_id, "retry", f"jev: {safe_error(result)}"[:500])
             stats.failed += 1
             continue
         row = to_row(comment, res.session_ids, res.link_confidence, result, qs)

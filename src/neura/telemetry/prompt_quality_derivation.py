@@ -54,7 +54,7 @@ from typing import Any
 
 import structlog
 
-from neura.telemetry.jev import JevClient
+from neura.telemetry.jev import JevClient, safe_error
 from neura.telemetry.jev_questions import CONFIRMABLE_MODES, FAILURE_MODE_CONFIRM
 from neura.telemetry.jev_scoring import (
     JevStats,
@@ -677,7 +677,7 @@ async def _score_batch(
         except Exception as exc:  # DB error mid-pass: retry the whole jev pass later
             total.attempted.add(sid)
             total.errors += 1
-            total.failed[sid] = f"{type(exc).__name__}: {exc}"
+            total.failed[sid] = safe_error(exc)
             logger.warning("prompt_quality.jev_session_failed", session_id=sid, exc_info=True)
     await settle_jev_retries(conn, total.succeeded, total.failed)
     result.add_jev(total)

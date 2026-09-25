@@ -29,7 +29,7 @@ from typing import Any
 
 import structlog
 
-from neura.telemetry.jev import JevClient, JevResult, QuestionSet
+from neura.telemetry.jev import JevClient, JevResult, QuestionSet, safe_error
 from neura.telemetry.jev_questions import (
     CONFIRMABLE_MODES,
     CURRENT_KEYS,
@@ -325,7 +325,7 @@ async def score_session(conn: Any, jev: JevClient, s: SessionJevInput) -> JevSta
     errors: list[str] = []
     for (kind, key, digest, _qs, _state), res in zip(jobs, results, strict=True):
         if isinstance(res, BaseException):
-            errors.append(f"{kind}:{key}: {res}")
+            errors.append(f"{kind}:{key}: {safe_error(res)}")
             continue
         stats.calls += 1
         stats.tokens += res.input_tokens
@@ -353,7 +353,7 @@ async def score_session(conn: Any, jev: JevClient, s: SessionJevInput) -> JevSta
                 )
                 stats.outcomes += 1
         except Exception as exc:  # malformed answer: keep the rest, retry the session
-            errors.append(f"{kind}:{key}: {exc}")
+            errors.append(f"{kind}:{key}: {safe_error(exc)}")
 
     if errors:
         stats.errors += len(errors)

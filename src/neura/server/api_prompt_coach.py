@@ -29,7 +29,7 @@ from neura.config import get_settings
 from neura.db.repositories.telemetry_prompt_coach_repo import CoachEventInput
 from neura.server.api_auth import _rate_limit_key, api_auth_dependency, get_rate_limiter
 from neura.server.api_telemetry import _ctx, _user_id
-from neura.telemetry.jev import JevClient, JevResult
+from neura.telemetry.jev import JevClient, JevResult, safe_error
 from neura.telemetry.prompt_coach import (
     COACH_QUESTIONS,
     build_nudge,
@@ -151,7 +151,7 @@ async def coach_prompt(body: CoachPromptRequest, request: Request) -> CoachPromp
             ev.status = "timeout"
         except Exception as exc:  # noqa: BLE001 — the coach must never fail the hook
             ev.status = "error"
-            log.warning("prompt_coach.jev_failed", error=str(exc)[:300])
+            log.warning("prompt_coach.jev_failed", error=safe_error(exc))
         else:
             evaluated = True
             ev.status = "evaluated"
@@ -172,7 +172,7 @@ async def coach_prompt(body: CoachPromptRequest, request: Request) -> CoachPromp
             await asyncio.wait_for(repo.record(ev), timeout=remaining)
             logged = True
         except Exception as exc:  # noqa: BLE001
-            log.warning("prompt_coach.log_failed", error=str(exc)[:300])
+            log.warning("prompt_coach.log_failed", error=safe_error(exc))
     log.info(
         "prompt_coach.prompt",
         status=ev.status,

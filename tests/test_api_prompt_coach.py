@@ -311,3 +311,23 @@ def test_coach_uses_its_own_rate_limit_bucket(settings, monkeypatch):
     app.state.ctx = SimpleNamespace(telemetry_prompt_coach_repo=_Repo())
     TestClient(app).post(URL, json=BODY)
     assert seen and all(k.startswith("coach:") for k in seen)
+
+
+@respx.mock
+def test_jev_error_log_never_contains_prompt_text(settings):
+    import json
+
+    from structlog.testing import capture_logs
+
+    def echo(request: httpx.Request) -> httpx.Response:
+        state = json.loads(request.content)["state"]
+        return httpx.Response(400, json={"error": {"message": state}})
+
+    respx.post(EVALUATE_URL).mock(side_effect=echo)
+    repo = _Repo()
+    with capture_logs() as logs:
+        r = _client(repo, jev=_jev()).post(URL, json=BODY)
+    assert r.json()["evaluated"] is False and repo.rows[0].status == "error"
+    failed = [e for e in logs if e["event"] == "prompt_coach.jev_failed"]
+    assert failed and "flaky retry test" not in str(logs)
+    assert "status=400" in failed[0]["error"]

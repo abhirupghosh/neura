@@ -397,3 +397,20 @@ def test_stats_counters_line_up():
     assert s.as_dict()["jev_tokens"] == 5 and set(s.as_dict()) == {
         f"jev_{k}" for k in jev_scoring.JevStats.COUNTERS
     }
+
+
+@respx.mock
+async def test_failed_session_error_never_contains_prompt_text():
+    """A 400 echoing the state must not reach the persisted retry row (``stats.failed``)."""
+
+    def echo(request: httpx.Request) -> httpx.Response:
+        state = json.loads(request.content)["state"]
+        return httpx.Response(400, json={"error": {"message": f"invalid: {state}"}})
+
+    respx.post(EVALUATE_URL).mock(side_effect=echo)
+    conn = FakeConn()
+    stats = await score_session(
+        conn, JevClient("k"), _input(prompts=[(1, "human", "TOP-SECRET prompt text")], modes=[])
+    )
+    assert "s1" in stats.failed and "TOP-SECRET" not in stats.failed["s1"]
+    assert "status=400" in stats.failed["s1"]

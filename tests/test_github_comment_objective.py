@@ -10,6 +10,7 @@ jev mocked by respx.
 from __future__ import annotations
 
 import importlib
+import json
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -653,3 +654,16 @@ def test_migration_077_chains_and_sets_lock_timeout(monkeypatch: pytest.MonkeyPa
     assert events[0][0] == "sql" and "lock_timeout" in str(events[0][1])
     assert sum(1 for k, _ in events if k == "create_table") == 2
     assert any("github_pr_comment_objective_rollup" in str(p) for k, p in events if k == "sql")
+
+
+@respx.mock
+async def test_jev_error_queued_without_echoed_prompt_text() -> None:
+    def echo(request: httpx.Request) -> httpx.Response:
+        state = json.loads(request.content)["state"]
+        return httpx.Response(400, json={"error": {"message": state}})
+
+    respx.post(EVALUATE_URL).mock(side_effect=echo)
+    store = FakeStore([crow("c1")])
+    await cod.run(store, linked_reader(), JevClient("k"))
+    err = store.queue["c1"]["error"]
+    assert "add export" not in err and "status=400" in err
