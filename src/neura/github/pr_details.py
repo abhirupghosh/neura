@@ -10,9 +10,10 @@ so this module fetches, per PR:
 * ``GET /pulls/{n}/commits`` — the commit list (server-capped at 250).
 
 and writes them to **every** ``github_prs`` row for that PR (one per linked
-project) plus ``github_pr_commits``. It stamps ``details_synced_at`` with the
-instant the fetch *started*, so an edit racing the fetch leaves the row stale
-rather than falsely fresh.
+project) plus ``github_pr_commits`` in one transaction, rejecting the whole
+write when a newer snapshot (``updated_at_remote``) is already stored. It
+stamps ``details_synced_at`` with the instant the fetch *started*, so an edit
+racing the fetch leaves the row stale rather than falsely fresh.
 """
 
 from __future__ import annotations
@@ -43,11 +44,14 @@ class PRDetailsOutcome:
     ``commit_count`` is GitHub's total from the PR detail (``None`` when the
     payload lacked it); ``commits_truncated`` is ``True`` when the stored list
     is known to be shorter than that total (the 250-commit API cap).
+    ``applied`` is ``False`` when the snapshot was older than the stored
+    row and was rejected wholesale (see :meth:`GitHubPRRepository.apply_details`).
     """
 
     commits: int
     commit_count: int | None
     commits_truncated: bool
+    applied: bool = True
 
 
 def map_commit_fields(c: dict[str, Any]) -> dict[str, Any]:
@@ -149,20 +153,31 @@ class PRDetailsSync:
             truncated = listed.has_more or len(rows) >= PR_COMMITS_API_MAX
         truncated = truncated or listed.has_more
 
-        written = await self._commit_repo.replace_for_pr(
+        written = await self._pr_repo.apply_details(
             repo_full_name=repo_full_name,
             pr_number=pr_number,
+            fields={
+                **_map_pr_fields(pr),
+                "commit_count": total,
+                "commits_truncated": truncated,
+                "details_synced_at": started,
+            },
             commits=rows,
             prune=not truncated,
         )
-        await self._pr_repo.update_by_number(
-            repo_full_name=repo_full_name,
-            pr_number=pr_number,
-            **_map_pr_fields(pr),
-            commit_count=total,
-            commits_truncated=truncated,
-            details_synced_at=started,
-        )
+        if written is None:
+            # A newer snapshot (usually a ``pull_request`` webhook) already
+            # landed; ours would roll it back. Nothing was written, so the
+            # marker stays stale and the next pass refetches.
+            logger.info(
+                "github.pr_details_stale_snapshot",
+                repo=repo_full_name,
+                pr_number=pr_number,
+                snapshot_updated_at=pr.get("updated_at"),
+            )
+            return PRDetailsOutcome(
+                commits=0, commit_count=total, commits_truncated=truncated, applied=False
+            )
         if truncated:
             logger.info(
                 "github.pr_commits_truncated",

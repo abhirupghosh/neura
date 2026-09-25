@@ -117,25 +117,41 @@ def _is_rate_limited_response(response: httpx.Response) -> bool:
     return "rate limit" in response.text.lower()
 
 
-def _rate_limit_wait_seconds(response: httpx.Response) -> float:
-    """Seconds to wait before retrying a throttled request, capped at 120.
+def _rate_limit_reset_at(response: httpx.Response) -> float | None:
+    """Epoch seconds at which GitHub says a throttled request may be retried.
 
     ``Retry-After`` (secondary limits) wins; otherwise the primary-limit
-    ``x-ratelimit-reset`` epoch; otherwise 60s. The cap keeps one call from
-    parking for up to an hour — long-running backfills handle a sustained
-    limit themselves (stop or wait at the loop level).
+    ``x-ratelimit-reset`` epoch. ``None`` when neither header is usable.
+    Uncapped: this is GitHub's deadline, not how long we are willing to wait.
     """
     retry_after = response.headers.get("Retry-After")
     if retry_after is not None:
         try:
-            return float(min(max(int(retry_after), 0), _RATE_LIMIT_MAX_WAIT))
+            return time.time() + max(int(retry_after), 0)
         except ValueError:
             pass
     reset = response.headers.get("x-ratelimit-reset")
     if reset is not None:
         try:
-            wait = int(reset) - int(time.time()) + 1
-            return float(min(max(wait, 0), _RATE_LIMIT_MAX_WAIT))
+            # +1: the reset epoch is truncated to the second.
+            return float(int(reset) + 1)
+        except ValueError:
+            pass
+    return None
+
+
+def _rate_limit_wait_seconds(response: httpx.Response) -> float:
+    """Seconds until GitHub allows a retry (uncapped); 60s when it does not say."""
+    retry_after = response.headers.get("Retry-After")
+    if retry_after is not None:
+        try:
+            return float(max(int(retry_after), 0))
+        except ValueError:
+            pass
+    reset = response.headers.get("x-ratelimit-reset")
+    if reset is not None:
+        try:
+            return float(max(int(reset) - int(time.time()) + 1, 0))
         except ValueError:
             pass
     return 60.0
@@ -147,6 +163,26 @@ class GitHubAPIError(Exception):
     def __init__(self, status_code: int, message: str) -> None:
         self.status_code = status_code
         super().__init__(f"GitHub API error {status_code}: {message}")
+
+
+class GitHubRateLimitError(GitHubAPIError):
+    """GitHub is throttling us; ``reset_at`` is when it says to come back.
+
+    ``reset_at`` is epoch seconds (``None`` when GitHub gave no deadline).
+    Raised straight away when the deadline is beyond the client's own wait
+    budget (``_RATE_LIMIT_MAX_WAIT``) -- parking a request for up to an hour
+    helps nobody, and callers that *can* wait that long (the backfills) use
+    the deadline to sleep exactly once instead of guessing.
+    """
+
+    def __init__(self, status_code: int, message: str, *, reset_at: float | None) -> None:
+        self.reset_at = reset_at
+        super().__init__(status_code, message)
+
+    def seconds_until_reset(self, now: float | None = None) -> float | None:
+        if self.reset_at is None:
+            return None
+        return max(self.reset_at - (time.time() if now is None else now), 0.0)
 
 
 class GitHubClient:
@@ -235,11 +271,29 @@ class GitHubClient:
         headers = {**headers, "Authorization": f"Bearer {token}"}
 
         last_exc: Exception | None = None
+        rate_limit_status = 403
+        rate_limit_reset_at: float | None = None
         for attempt in range(_MAX_RETRIES):
             try:
                 response = await self._client.request(method, url, headers=headers, **kwargs)
                 if _is_rate_limited_response(response):
                     wait = _rate_limit_wait_seconds(response)
+                    rate_limit_status = response.status_code
+                    rate_limit_reset_at = _rate_limit_reset_at(response)
+                    if wait > _RATE_LIMIT_MAX_WAIT:
+                        # Beyond our wait budget: hand the deadline to the
+                        # caller now rather than sleeping 120s into a
+                        # still-closed window and failing anyway.
+                        logger.warning(
+                            "github_rate_limited_until_reset",
+                            wait_seconds=wait,
+                            status_code=response.status_code,
+                        )
+                        raise GitHubRateLimitError(
+                            response.status_code,
+                            f"API rate limit exceeded (resets in {wait:.0f}s)",
+                            reset_at=rate_limit_reset_at,
+                        )
                     logger.warning(
                         "github_rate_limited",
                         attempt=attempt + 1,
@@ -272,7 +326,11 @@ class GitHubClient:
         # Every attempt was a rate-limit response. Raise something callers can
         # classify (``neura.github.sync.is_rate_limit_error`` matches the
         # wording) instead of the bare ``raise None`` TypeError this used to be.
-        raise GitHubAPIError(403, "API rate limit exceeded (retries exhausted)")
+        raise GitHubRateLimitError(
+            rate_limit_status,
+            "API rate limit exceeded (retries exhausted)",
+            reset_at=rate_limit_reset_at,
+        )
 
     async def post_review_comment(
         self,
@@ -858,7 +916,11 @@ class GitHubClient:
             error_type = first.get("type")
             if error_type == "RATE_LIMITED":
                 logger.warning("github_graphql_rate_limited", message=first.get("message"))
-                raise GitHubAPIError(403, f"GraphQL rate limit: {first.get('message')}")
+                raise GitHubRateLimitError(
+                    403,
+                    f"GraphQL rate limit: {first.get('message')}",
+                    reset_at=_rate_limit_reset_at(response),
+                )
             raise GitHubAPIError(502, f"GraphQL error: {errors}")
         data = payload.get("data") if isinstance(payload, dict) else None
         return data if isinstance(data, dict) else {}

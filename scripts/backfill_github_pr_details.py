@@ -29,11 +29,17 @@ its marker is NULL or older than ``updated_at_remote``. ``--force`` ignores
 both markers. A thread pass that GraphQL could not complete (missing scope,
 truncated pages) is not stamped, so a rerun retries it.
 
-Rate limits: ``GitHubClient`` already retries throttled responses for up to
-~2 minutes. When a PR still fails with a rate limit, this script waits
-``--rate-limit-wait`` seconds and retries that PR, up to
-``--max-rate-limit-waits`` times per run; after that it stops cleanly
-(exit 0, JSON summary with ``prs_remaining``) so a rerun resumes.
+Rate limits: ``GitHubClient`` retries throttled responses whose reset is
+within ~2 minutes and otherwise raises straight away with GitHub's reset
+deadline. This script then waits until that deadline (``--rate-limit-wait``
+seconds when GitHub gave none) and retries the PR, up to
+``--max-rate-limit-waits`` times per run; after that — or when the deadline
+is implausibly far out — it stops cleanly (exit 0, JSON summary with
+``prs_remaining``) so a rerun resumes.
+
+Stale snapshots: a detail fetch that races a newer ``pull_request`` webhook
+is rejected wholesale (``details_stale_snapshots``) rather than rolling the
+row back; its marker stays stale, so a rerun refetches it.
 
 Cost (GitHub App installation: 5,000 REST requests/hour and 5,000 GraphQL
 points/hour on a small org): 2 REST calls per PR (3 for PRs with >100
@@ -215,6 +221,7 @@ class Totals:
     prs_failed: int = 0
     prs_remaining: int = 0
     details_synced: int = 0
+    details_stale_snapshots: int = 0
     commits_written: int = 0
     commits_truncated_prs: int = 0
     threads_synced_prs: int = 0
@@ -239,6 +246,26 @@ class RunOptions:
 
 class _RateLimitBudgetError(Exception):
     """Rate-limit budget for this run is spent; unwind and summarize."""
+
+
+# GitHub's primary window is one hour; a deadline further out than this is
+# not one we trust enough to sleep on — stop resumably instead.
+_MAX_DEADLINE_WAIT = 3900.0
+
+
+def _rate_limit_wait(exc: BaseException, opts: RunOptions) -> float:
+    """Seconds to wait before retrying a rate-limited PR.
+
+    GitHub's own deadline (``GitHubRateLimitError.reset_at``, from
+    ``x-ratelimit-reset`` / ``Retry-After``) when it is still ahead of us;
+    otherwise the ``--rate-limit-wait`` fallback.
+    """
+    until_reset = getattr(exc, "seconds_until_reset", None)
+    if callable(until_reset):
+        seconds = until_reset()
+        if seconds is not None and seconds > 0:
+            return float(seconds)
+    return opts.rate_limit_wait
 
 
 async def _process_pr(
@@ -268,10 +295,15 @@ async def _process_pr(
                     pr_number=pr_number,
                     fetched_at=datetime.now(UTC),
                 )
-                totals.details_synced += 1
-                totals.commits_written += outcome.commits
-                if outcome.commits_truncated:
-                    totals.commits_truncated_prs += 1
+                if outcome.applied:
+                    totals.details_synced += 1
+                    totals.commits_written += outcome.commits
+                    if outcome.commits_truncated:
+                        totals.commits_truncated_prs += 1
+                else:
+                    # A newer snapshot landed mid-fetch (webhook); nothing
+                    # was written and the marker stays stale for a rerun.
+                    totals.details_stale_snapshots += 1
                 details_todo = False
             if threads_todo:
                 started = datetime.now(UTC)
@@ -294,16 +326,17 @@ async def _process_pr(
         except Exception as exc:
             if not is_rate_limit_error(exc):
                 raise
-            if totals.rate_limit_waits >= opts.max_rate_limit_waits:
+            wait = _rate_limit_wait(exc, opts)
+            if totals.rate_limit_waits >= opts.max_rate_limit_waits or wait > _MAX_DEADLINE_WAIT:
                 totals.rate_limited = True
                 raise _RateLimitBudgetError from exc
             totals.rate_limit_waits += 1
             _eprint(
                 f"  {repo_full_name}#{pr_number}: rate limited — waiting "
-                f"{opts.rate_limit_wait:.0f}s ({totals.rate_limit_waits}/"
+                f"{wait:.0f}s ({totals.rate_limit_waits}/"
                 f"{opts.max_rate_limit_waits})"
             )
-            await deps.sleep(opts.rate_limit_wait)
+            await deps.sleep(wait)
 
 
 async def backfill_repo(
@@ -526,7 +559,7 @@ def main(argv: Sequence[str] | None = None, *, deps: BackfillDeps | None = None)
         "--rate-limit-wait",
         type=float,
         default=600.0,
-        help="Seconds to wait when a PR stays rate limited (default 600).",
+        help="Fallback wait when a rate-limited response has no reset deadline (default 600).",
     )
     parser.add_argument(
         "--max-rate-limit-waits",

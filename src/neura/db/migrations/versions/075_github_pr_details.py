@@ -30,6 +30,22 @@ PR object reports it, and deriving it needs an extra commit fetch per PR.
 All ``github_prs`` columns are nullable with no backfill here; the
 resumable ``scripts/backfill_github_pr_details.py`` fills history and the
 sync / webhook writers fill new PRs.
+
+Locking: ``github_prs`` and ``github_pr_comments`` are hot (webhooks write
+them continuously). The nullable ``ADD COLUMN`` s are catalog-only but still
+take ``ACCESS EXCLUSIVE``, so they run under a short ``lock_timeout`` -- a
+blocked migration fails fast instead of queueing every webhook write behind
+it. Indexes on those existing tables are built ``CONCURRENTLY`` in an
+Alembic ``autocommit_block`` (outside the migration transaction); a plain
+``CREATE INDEX`` would hold a write-blocking lock for the whole build. Each
+concurrent build first drops any same-named index, so a rerun after an
+interrupted build (which leaves an ``INVALID`` index behind) rebuilds it
+rather than ``IF NOT EXISTS``-skipping a broken one.
+
+``idx_github_pr_comments_reply_to`` serves
+``GitHubPRCommentRepository.update_thread_replies`` (``kind =
+'review_comment' AND in_reply_to_id = ?``), which runs once per review
+thread in the GraphQL pass and would otherwise scan the table each time.
 """
 
 from __future__ import annotations
@@ -59,20 +75,35 @@ def _new_pr_columns() -> list[sa.Column]:
     ]
 
 
+# (name, table, column, predicate) for indexes on pre-existing, hot tables.
+_CONCURRENT_INDEXES = (
+    # SZZ joins a fix commit's blamed SHA back to the PR that merged it.
+    (
+        "idx_github_prs_merge_commit_sha",
+        "github_prs",
+        "merge_commit_sha",
+        "merge_commit_sha IS NOT NULL",
+    ),
+    # update_thread_replies: patch a thread's replies by their root id.
+    (
+        "idx_github_pr_comments_reply_to",
+        "github_pr_comments",
+        "in_reply_to_id",
+        "kind = 'review_comment' AND in_reply_to_id IS NOT NULL",
+    ),
+)
+
+# Fail fast rather than queue webhook writes behind an ACCESS EXCLUSIVE wait.
+_LOCK_TIMEOUT = "5s"
+
+
 def upgrade() -> None:
     if not _is_postgres():
         return
 
+    op.execute(sa.text(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'"))
     for column in _new_pr_columns():
         op.add_column("github_prs", column)
-
-    # SZZ joins a fix commit's blamed SHA back to the PR that merged it.
-    op.create_index(
-        "idx_github_prs_merge_commit_sha",
-        "github_prs",
-        ["merge_commit_sha"],
-        postgresql_where=sa.text("merge_commit_sha IS NOT NULL"),
-    )
 
     op.create_table(
         "github_pr_commits",
@@ -107,15 +138,31 @@ def upgrade() -> None:
         ),
     )
     # commit -> PR lookup (SZZ: which PR introduced the blamed commit).
+    # A brand-new, empty table: a plain in-transaction index is fine.
     op.create_index("idx_github_pr_commits_sha", "github_pr_commits", ["sha"])
+
+    # CREATE INDEX CONCURRENTLY cannot run inside a transaction block.
+    with op.get_context().autocommit_block():
+        for name, table, column, predicate in _CONCURRENT_INDEXES:
+            op.execute(sa.text(f"DROP INDEX CONCURRENTLY IF EXISTS {name}"))
+            op.execute(
+                sa.text(
+                    f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {name} "
+                    f"ON {table} ({column}) WHERE {predicate}"
+                )
+            )
 
 
 def downgrade() -> None:
     if not _is_postgres():
         return
 
+    with op.get_context().autocommit_block():
+        for name, _table, _column, _predicate in reversed(_CONCURRENT_INDEXES):
+            op.execute(sa.text(f"DROP INDEX CONCURRENTLY IF EXISTS {name}"))
+
+    op.execute(sa.text(f"SET LOCAL lock_timeout = '{_LOCK_TIMEOUT}'"))
     op.drop_index("idx_github_pr_commits_sha", table_name="github_pr_commits")
     op.drop_table("github_pr_commits")
-    op.drop_index("idx_github_prs_merge_commit_sha", table_name="github_prs")
     for column in reversed(_new_pr_columns()):
         op.drop_column("github_prs", column.name)

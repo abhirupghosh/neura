@@ -234,6 +234,10 @@ class GitHubPRCommentRepository(BaseRepository):
         ``is_resolved`` / ``is_outdated`` / ``resolved_by``); per-comment
         minimized state is not implied by the root. Not scoped to ``pr_id``,
         for the same fan-out reason as :meth:`update_thread_state`.
+
+        Served by the partial index ``idx_github_pr_comments_reply_to``
+        (migration ``075``); the sync only calls this for threads GitHub
+        reports as having replies.
         """
         if not fields:
             return

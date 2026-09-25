@@ -481,7 +481,15 @@ class GitHubRepoSync:
                     minimized_reason=comment.get("minimizedReason"),
                     in_reply_to_id=reply_to.get("databaseId"),
                 )
-            if root_id is not None:
+            # ``hasNextPage`` on the root-only connection is exactly "this
+            # thread has replies we did not fetch". A thread GitHub says is
+            # complete has none left to patch -- skip the UPDATE. Missing
+            # pageInfo (unknown) keeps the patch.
+            page_info = comments_node.get("pageInfo") if isinstance(comments_node, dict) else None
+            has_unfetched_replies = not (
+                isinstance(page_info, dict) and page_info.get("hasNextPage") is False
+            )
+            if root_id is not None and has_unfetched_replies:
                 await self._comment_repo.update_thread_replies(
                     root_comment_id=root_id,
                     thread_id=thread_id,

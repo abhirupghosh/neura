@@ -18,7 +18,7 @@ import pytest
 import respx
 
 from neura.github import client as client_mod
-from neura.github.client import GitHubAPIError, GitHubClient
+from neura.github.client import GitHubAPIError, GitHubClient, GitHubRateLimitError
 from neura.github.pr_details import PRDetailsSync, details_stale, map_commit_fields
 from neura.github.sync import GitHubRepoSync, _map_pr_fields, is_rate_limit_error
 from neura.github.webhook_processor import GitHubWebhookProcessor
@@ -106,9 +106,37 @@ def _shas(n: int, prefix: str) -> list[str]:
 
 
 class _FakePRRepo:
-    def __init__(self) -> None:
+    def __init__(self, commit_repo: _FakeCommitRepo | None = None) -> None:
         self.updates: list[dict[str, Any]] = []
         self.rows: dict[tuple[str | None, str, int], dict[str, Any]] = {}
+        self.commit_repo = commit_repo
+        self.rejected = 0
+
+    async def apply_details(
+        self,
+        *,
+        repo_full_name: str,
+        pr_number: int,
+        fields: dict[str, Any],
+        commits: list[dict[str, Any]],
+        prune: bool,
+    ) -> int | None:
+        """Mirror of the real guard: reject a snapshot older than any stored copy."""
+        incoming = fields.get("updated_at_remote")
+        for (_, repo, number), row in self.rows.items():
+            if repo != repo_full_name or number != pr_number:
+                continue
+            current = row.get("updated_at_remote")
+            if current is not None and (incoming is None or current > incoming):
+                self.rejected += 1
+                return None
+        written = len(commits)
+        if self.commit_repo is not None:
+            written = await self.commit_repo.replace_for_pr(
+                repo_full_name=repo_full_name, pr_number=pr_number, commits=commits, prune=prune
+            )
+        await self.update_by_number(repo_full_name=repo_full_name, pr_number=pr_number, **fields)
+        return written
 
     async def update_by_number(self, *, repo_full_name: str, pr_number: int, **fields: Any) -> None:
         self.updates.append({"repo_full_name": repo_full_name, "pr_number": pr_number, **fields})
@@ -160,6 +188,11 @@ class _FakeCommitRepo:
                 if key[2] not in keep:
                     del self.rows[key]
         return len(commits)
+
+
+def _fakes() -> tuple[_FakePRRepo, _FakeCommitRepo]:
+    commit_repo = _FakeCommitRepo()
+    return _FakePRRepo(commit_repo), commit_repo
 
 
 class _FakeCommentRepo:
@@ -300,7 +333,7 @@ class TestPRDetailsSync:
         respx.get(f"{API}/repositories/1/pulls/7/commits").mock(
             return_value=_commits_page(second, next_page=None)
         )
-        pr_repo, commit_repo = _FakePRRepo(), _FakeCommitRepo()
+        pr_repo, commit_repo = _fakes()
         sync = PRDetailsSync(client=gh, pr_repo=pr_repo, commit_repo=commit_repo)
         started = datetime(2026, 9, 25, tzinfo=UTC)
 
@@ -335,7 +368,7 @@ class TestPRDetailsSync:
         respx.get(f"{API}/repositories/1/pulls/7/commits").mock(
             side_effect=[_commits_page(pages[1], next_page=3), _commits_page(pages[2], None)]
         )
-        pr_repo, commit_repo = _FakePRRepo(), _FakeCommitRepo()
+        pr_repo, commit_repo = _fakes()
         sync = PRDetailsSync(client=gh, pr_repo=pr_repo, commit_repo=commit_repo)
 
         outcome = await sync.sync_pr(owner="o", repo="r", pr_number=7)
@@ -364,7 +397,7 @@ class TestPRDetailsSync:
                 _commits_page(["c" * 40], None),
             ]
         )
-        pr_repo, commit_repo = _FakePRRepo(), _FakeCommitRepo()
+        pr_repo, commit_repo = _fakes()
         sync = PRDetailsSync(client=gh, pr_repo=pr_repo, commit_repo=commit_repo)
 
         await sync.sync_pr(owner="o", repo="r", pr_number=7)
@@ -381,7 +414,7 @@ class TestPRDetailsSync:
         respx.get(f"{API}/repos/o/r/pulls/7/commits").mock(
             return_value=_commits_page(["a" * 40, "b" * 40], None)
         )
-        pr_repo, commit_repo = _FakePRRepo(), _FakeCommitRepo()
+        pr_repo, commit_repo = _fakes()
         sync = PRDetailsSync(client=gh, pr_repo=pr_repo, commit_repo=commit_repo)
 
         await sync.sync_pr(owner="o", repo="r", pr_number=7, pr_payload=_pr_detail())
@@ -498,14 +531,9 @@ class TestThreadResolution:
                 "is_outdated": False,
                 "resolved_by": "alice",
             },
-            {
-                "root_comment_id": 1002,
-                "thread_id": "PRRT_kwDOA2",
-                "is_resolved": False,
-                "is_outdated": True,
-                "resolved_by": None,
-            },
         ]
+        # Thread 2's root-only connection has no next page: it has no
+        # replies, so no reply UPDATE (a per-thread query) is issued for it.
 
 
 # ----------------------------------------------------------------------
@@ -535,11 +563,16 @@ class TestClientRateLimit:
         assert no_sleep == [31.0]
 
     @respx.mock
-    async def test_wait_is_capped(
+    async def test_reset_beyond_wait_budget_raises_with_deadline(
         self, gh: GitHubClient, no_sleep: list[float], monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """A reset an hour out must not burn 120s sleeps into a closed window.
+
+        Regression: the client used to sleep a capped 120s and retry, three
+        times, before failing with no deadline for the caller to wait on.
+        """
         monkeypatch.setattr(client_mod.time, "time", lambda: 1_000_000.0)
-        respx.get(f"{API}/repos/o/r/pulls/7").mock(
+        route = respx.get(f"{API}/repos/o/r/pulls/7").mock(
             side_effect=[
                 httpx.Response(
                     403,
@@ -549,8 +582,26 @@ class TestClientRateLimit:
                 httpx.Response(200, json=_pr_detail()),
             ]
         )
-        await gh.get_pr_status("o", "r", 7)
-        assert no_sleep == [120.0]
+        with pytest.raises(GitHubRateLimitError) as excinfo:
+            await gh.get_pr_status("o", "r", 7)
+        assert no_sleep == []
+        assert route.call_count == 1
+        assert excinfo.value.reset_at == 1_003_601.0
+        assert excinfo.value.seconds_until_reset(now=1_000_000.0) == 3601.0
+        assert is_rate_limit_error(excinfo.value)
+
+    @respx.mock
+    async def test_exhausted_retries_carry_the_last_deadline(
+        self, gh: GitHubClient, no_sleep: list[float], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(client_mod.time, "time", lambda: 1_000_000.0)
+        respx.get(f"{API}/repos/o/r/pulls/7").mock(
+            return_value=httpx.Response(429, text="slow down", headers={"Retry-After": "7"})
+        )
+        with pytest.raises(GitHubRateLimitError) as excinfo:
+            await gh.get_pr_status("o", "r", 7)
+        assert excinfo.value.status_code == 429
+        assert excinfo.value.reset_at == 1_000_007.0
 
     @respx.mock
     async def test_secondary_limit_429_honours_retry_after(
@@ -634,7 +685,7 @@ class TestOngoingSync:
         respx.get(f"{API}/repos/o/r/pulls/7/commits").mock(
             return_value=_commits_page(["a" * 40, "b" * 40], None)
         )
-        pr_repo, commit_repo = _FakePRRepo(), _FakeCommitRepo()
+        pr_repo, commit_repo = _fakes()
         sync = GitHubRepoSync(
             client=gh,
             pr_repo=pr_repo,  # type: ignore[arg-type]
@@ -665,7 +716,7 @@ class TestOngoingSync:
         commits_route = respx.get(f"{API}/repos/o/r/pulls/7/commits").mock(
             return_value=_commits_page(["a" * 40], None)
         )
-        pr_repo, commit_repo = _FakePRRepo(), _FakeCommitRepo()
+        pr_repo, commit_repo = _fakes()
         processor = GitHubWebhookProcessor(
             pr_repo=pr_repo,  # type: ignore[arg-type]
             comment_repo=_FakeCommentRepo(),  # type: ignore[arg-type]
@@ -685,3 +736,152 @@ class TestOngoingSync:
             {"action": "labeled", "pull_request": _pr_detail()}, "o/r", [None]
         )
         assert commits_route.call_count == 1
+
+
+# ----------------------------------------------------------------------
+# Stale snapshots (Codex review P1): never roll back a newer row
+# ----------------------------------------------------------------------
+
+
+class TestStaleSnapshotGuard:
+    @respx.mock
+    async def test_older_fetch_is_rejected_without_writing(self, gh: GitHubClient) -> None:
+        """A webhook stored a newer push while the detail fetch was in flight."""
+        respx.get(f"{API}/repos/o/r/pulls/7").mock(
+            return_value=httpx.Response(200, json=_pr_detail(commits=2))
+        )
+        respx.get(f"{API}/repos/o/r/pulls/7/commits").mock(
+            return_value=_commits_page(["a" * 40, "b" * 40], None)
+        )
+        pr_repo, commit_repo = _fakes()
+        newer = datetime(2026, 6, 3, tzinfo=UTC)
+        await pr_repo.upsert(
+            project_id="p1",
+            repo_full_name="o/r",
+            pr_number=7,
+            updated_at_remote=newer,
+            head_sha="n" * 40,
+            additions=999,
+        )
+        sync = PRDetailsSync(client=gh, pr_repo=pr_repo, commit_repo=commit_repo)
+
+        outcome = await sync.sync_pr(owner="o", repo="r", pr_number=7)
+
+        assert outcome.applied is False
+        row = pr_repo.rows[("p1", "o/r", 7)]
+        assert row["head_sha"] == "n" * 40
+        assert row["additions"] == 999
+        assert row["updated_at_remote"] == newer
+        assert "details_synced_at" not in row
+        assert commit_repo.rows == {}
+
+    @respx.mock
+    async def test_same_snapshot_applies(self, gh: GitHubClient) -> None:
+        respx.get(f"{API}/repos/o/r/pulls/7").mock(
+            return_value=httpx.Response(200, json=_pr_detail(commits=1))
+        )
+        respx.get(f"{API}/repos/o/r/pulls/7/commits").mock(
+            return_value=_commits_page(["a" * 40], None)
+        )
+        pr_repo, commit_repo = _fakes()
+        await pr_repo.upsert(
+            project_id="p1",
+            repo_full_name="o/r",
+            pr_number=7,
+            updated_at_remote=datetime(2026, 6, 2, 10, 0, tzinfo=UTC),
+        )
+        sync = PRDetailsSync(client=gh, pr_repo=pr_repo, commit_repo=commit_repo)
+
+        outcome = await sync.sync_pr(owner="o", repo="r", pr_number=7)
+
+        assert outcome.applied is True
+        assert pr_repo.rows[("p1", "o/r", 7)]["head_sha"] == HEAD_SHA
+
+
+class _TxCursor:
+    def __init__(self, stored: list[dict[str, Any]]) -> None:
+        self.stored = stored
+        self.statements: list[tuple[str, tuple]] = []
+
+    async def execute(self, query: str, args: tuple = ()) -> None:
+        self.statements.append((query, args))
+
+    async def fetchall(self) -> list[dict[str, Any]]:
+        return self.stored
+
+
+def _repo_with_tx(stored: list[dict[str, Any]]) -> tuple[Any, _TxCursor, list[str]]:
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from neura.db.repositories.github_pr_repo import GitHubPRRepository
+
+    repo = GitHubPRRepository(AsyncMock())
+    cur = _TxCursor(stored)
+    outcome: list[str] = []
+
+    @asynccontextmanager
+    async def _tx():  # type: ignore[no-untyped-def]
+        try:
+            yield object(), cur
+            outcome.append("commit")
+        except Exception:
+            outcome.append("rollback")
+            raise
+
+    repo._transaction = _tx  # type: ignore[method-assign]
+    return repo, cur, outcome
+
+
+class TestApplyDetailsRepo:
+    _FIELDS = {
+        "head_sha": "h" * 40,
+        "updated_at_remote": datetime(2026, 6, 2, tzinfo=UTC),
+        "details_synced_at": datetime(2026, 9, 25, tzinfo=UTC),
+    }
+
+    async def test_locks_rows_and_rejects_older_snapshot(self) -> None:
+        repo, cur, _ = _repo_with_tx([{"updated_at_remote": datetime(2026, 6, 3, tzinfo=UTC)}])
+
+        written = await repo.apply_details(
+            repo_full_name="o/r",
+            pr_number=7,
+            fields=dict(self._FIELDS),
+            commits=[{"sha": "a" * 40}],
+            prune=True,
+        )
+
+        assert written is None
+        # Only the locking SELECT ran: no commit upsert, prune or PR UPDATE.
+        ((select, _),) = cur.statements
+        assert "FOR UPDATE" in select
+
+    async def test_applies_pr_fields_and_commits_in_one_transaction(self) -> None:
+        repo, cur, outcome = _repo_with_tx(
+            [{"updated_at_remote": datetime(2026, 6, 2, tzinfo=UTC)}]
+        )
+
+        written = await repo.apply_details(
+            repo_full_name="o/r",
+            pr_number=7,
+            fields=dict(self._FIELDS),
+            commits=[{"sha": "a" * 40}],
+            prune=True,
+        )
+
+        assert written == 1
+        kinds = [q.split()[0] for q, _ in cur.statements]
+        assert kinds == ["SELECT", "INSERT", "DELETE", "UPDATE"]
+        assert "details_synced_at = %s" in cur.statements[-1][0]
+        assert outcome == ["commit"]
+
+    async def test_missing_remote_timestamp_cannot_overwrite_a_dated_row(self) -> None:
+        repo, cur, _ = _repo_with_tx([{"updated_at_remote": datetime(2026, 6, 2, tzinfo=UTC)}])
+        fields = {**self._FIELDS, "updated_at_remote": None}
+
+        written = await repo.apply_details(
+            repo_full_name="o/r", pr_number=7, fields=fields, commits=[], prune=False
+        )
+
+        assert written is None
+        assert len(cur.statements) == 1

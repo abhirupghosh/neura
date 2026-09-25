@@ -94,6 +94,35 @@ class _Table:
                 row["threads_synced_at"] = synced_at
 
     # GitHubPRRepository surface used by PRDetailsSync
+    commit_repo: Any = None
+
+    async def apply_details(
+        self,
+        *,
+        repo_full_name: str,
+        pr_number: int,
+        fields: dict[str, Any],
+        commits: list[dict],
+        prune: bool,
+    ) -> int | None:
+        incoming = fields.get("updated_at_remote")
+        copies = [
+            r
+            for r in self.rows
+            if r["repo_full_name"] == repo_full_name and r["pr_number"] == pr_number
+        ]
+        if any(
+            r.get("updated_at_remote") is not None
+            and (incoming is None or r["updated_at_remote"] > incoming)
+            for r in copies
+        ):
+            return None
+        written = await self.commit_repo.replace_for_pr(
+            repo_full_name=repo_full_name, pr_number=pr_number, commits=commits, prune=prune
+        )
+        await self.update_by_number(repo_full_name=repo_full_name, pr_number=pr_number, **fields)
+        return written
+
     async def update_by_number(self, *, repo_full_name: str, pr_number: int, **fields: Any) -> None:
         for row in self.rows:
             if row["repo_full_name"] == repo_full_name and row["pr_number"] == pr_number:
@@ -127,6 +156,7 @@ class _Harness:
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.table = _Table(rows)
         self.commits = _CommitRepo()
+        self.table.commit_repo = self.commits
         self.comments = _CommentRepo()
         self.sleeps: list[float] = []
         self.clients_closed = 0
@@ -296,10 +326,11 @@ class TestRun:
             assert row["commits_truncated"] is False
             assert row["details_synced_at"] is not None
             assert row["threads_synced_at"] is not None
-        # Root patched directly; replies via in_reply_to_id (negated key).
-        assert [key for key, _ in harness.comments.patches] == [1001, -1001]
-        assert harness.comments.patches[1][1]["is_resolved"] is True
-        assert harness.comments.patches[1][1]["resolved_by"] == "alice"
+        # Root patched directly; the thread has no replies (root-only page
+        # has hasNextPage false), so no in_reply_to_id UPDATE is issued.
+        assert [key for key, _ in harness.comments.patches] == [1001]
+        assert harness.comments.patches[0][1]["is_resolved"] is True
+        assert harness.comments.patches[0][1]["resolved_by"] == "alice"
         assert harness.clients_closed == 1
 
         # Idempotent: nothing is stale, no GitHub calls, no new rows.
@@ -434,6 +465,61 @@ class TestRateLimit:
         assert harness.clients_closed == 1
 
     @respx.mock
+    def test_waits_until_githubs_reset_deadline(
+        self, capsys: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Regression: an hour-out reset used to cost 3x120s client sleeps plus
+        a fixed --rate-limit-wait that could expire before the window reopened."""
+        client_sleeps: list[float] = []
+
+        async def _record(seconds: float) -> None:
+            client_sleeps.append(seconds)
+
+        monkeypatch.setattr(asyncio, "sleep", _record)
+        monkeypatch.setattr("time.time", lambda: 1_000_000.0)
+        limited = httpx.Response(
+            403,
+            json={"message": "API rate limit exceeded for installation ID 1."},
+            headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1001800"},
+        )
+        detail = respx.get(f"{API}/repos/o/r/pulls/7").mock(
+            side_effect=[limited, httpx.Response(200, json=_detail(7))]
+        )
+        respx.get(f"{API}/repos/o/r/pulls/7/commits").mock(
+            return_value=httpx.Response(200, json=[_commit("c" * 40)])
+        )
+        harness = _Harness([_row("a", 7, review_comments=0)])
+
+        totals = harness.run(["--rate-limit-wait", "42"], capsys)
+
+        assert client_sleeps == []  # the client raised at once
+        assert harness.sleeps == [1801.0]  # one wait, exactly to the reset
+        assert totals["rate_limit_waits"] == 1
+        assert totals["prs_processed"] == 1
+        assert detail.call_count == 2
+
+    @respx.mock
+    def test_implausible_deadline_stops_resumably(
+        self, capsys: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("time.time", lambda: 1_000_000.0)
+        respx.get(f"{API}/repos/o/r/pulls/7").mock(
+            return_value=httpx.Response(
+                403,
+                text="API rate limit exceeded",
+                headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1090000"},
+            )
+        )
+        harness = _Harness([_row("a", 7)])
+
+        totals = harness.run([], capsys)
+
+        assert harness.sleeps == []
+        assert totals["rate_limited"] is True
+        assert totals["prs_remaining"] == 1
+        assert harness.table.rows[0]["details_synced_at"] is None
+
+    @respx.mock
     def test_permission_error_is_a_per_pr_failure(self, capsys: Any) -> None:
         respx.get(f"{API}/repos/o/r/pulls/8").mock(
             return_value=httpx.Response(403, json={"message": "Resource not accessible"})
@@ -448,3 +534,26 @@ class TestRateLimit:
         assert totals["prs_remaining"] == 1
         assert totals["rate_limit_waits"] == 0
         assert "o/r#8" in totals["errors"][0]
+
+
+class TestStaleSnapshot:
+    @respx.mock
+    def test_older_snapshot_does_not_overwrite_or_mark(self, capsys: Any) -> None:
+        """Regression: a detail fetch older than a webhook-written row used to
+        roll back head_sha/size and stamp details_synced_at anyway."""
+        _mock_pr(7)
+        row = _row("a", 7, review_comments=0)
+        newer = datetime(2026, 6, 3, tzinfo=UTC)
+        row.update(updated_at_remote=newer, head_sha="n" * 40, additions=999)
+        harness = _Harness([row])
+
+        totals = harness.run([], capsys)
+
+        stored = harness.table.rows[0]
+        assert totals["details_stale_snapshots"] == 1
+        assert totals["details_synced"] == 0
+        assert stored["head_sha"] == "n" * 40
+        assert stored["additions"] == 999
+        assert stored["updated_at_remote"] == newer
+        assert stored["details_synced_at"] is None
+        assert harness.commits.rows == {}
