@@ -180,7 +180,98 @@ async def load_sessions(conn: Any, session_ids: Sequence[str]) -> list[SessionIn
     return [SessionInput(**dict(r)) for r in rows]
 
 
-async def load_user_lines(conn: Any, session_ids: Sequence[str]) -> dict[str, list[UserLine]]:
+async def load_copied_event_ids(conn: Any, session_ids: Sequence[str]) -> list[str]:
+    """Events of the batch that are verbatim copies of another session's lines.
+
+    Forking or branching a Claude Code conversation writes a new transcript
+    file that starts with the parent's lines copied verbatim: each copied
+    line keeps its original ``uuid`` *and* its original ``sessionId``. The
+    daemon uploads the new file as its own session, so without this filter
+    every copied human prompt, agent question and active minute would be
+    counted twice.
+
+    Copies are only dropped where they are provable. A session ``S`` is a
+    proven fork of ``O`` when some line of ``S`` carries ``O``'s
+    ``external_session_id`` as its payload ``sessionId`` (``O`` being another
+    session of the same user and tool, ``uq_telemetry_sessions_user_tool_external``)
+    *and* ``O`` holds an event with that line's payload ``uuid``. Within a
+    proven fork, a line is a copy when
+
+    * its ``uuid`` is present in ``O`` (this also catches the daemon's
+      truncated payloads, which keep ``uuid`` but lose ``sessionId``); or
+    * it has no ``uuid`` (queue / snapshot bookkeeping lines) but is stamped
+      with ``O``'s ``sessionId`` — Claude stamps a session's own new lines
+      with its own id, so these were copied from ``O``'s file.
+
+    The ``uuid`` proof keeps subagent transcripts safe: their lines carry the
+    parent's ``sessionId`` but their own ``uuid``s. Lines whose owner was never
+    uploaded are kept. The owner's own lines always match its
+    ``external_session_id``, so re-deriving the original never drops anything.
+
+    Codex rollouts and Grok transcripts carry no per-line session id or line
+    uuid, so no copy can be proven for them and they are left alone.
+    """
+    if not session_ids:
+        return []
+    rows = await conn.fetch(
+        """
+        WITH b AS (
+            SELECT id, user_id, tool, external_session_id FROM telemetry_sessions
+            WHERE id = ANY($1::uuid[]) AND tool = 'claude'
+        ), cand AS (
+            SELECT e.id, b.id AS sid, b.user_id, b.tool,
+                   e.payload->>'sessionId' AS psid, e.payload->>'uuid' AS line_uuid
+            FROM b JOIN telemetry_events e ON e.session_id = b.id
+            WHERE e.payload->>'sessionId' IS DISTINCT FROM b.external_session_id
+        ), owners AS (
+            SELECT DISTINCT c.sid, o.id AS oid, o.external_session_id AS oext
+            FROM cand c JOIN telemetry_sessions o ON o.user_id = c.user_id
+                AND o.tool = c.tool AND o.external_session_id = c.psid AND o.id <> c.sid
+        ), proven AS (
+            SELECT ow.sid, ow.oid, ow.oext FROM owners ow
+            WHERE EXISTS (
+                SELECT 1 FROM cand c JOIN telemetry_events x
+                    ON x.session_id = ow.oid AND x.payload->>'uuid' = c.line_uuid
+                WHERE c.sid = ow.sid AND c.psid = ow.oext
+            )
+        )
+        SELECT DISTINCT c.id::text AS id FROM cand c JOIN proven p ON p.sid = c.sid
+        WHERE (c.line_uuid IS NULL AND c.psid = p.oext)
+           OR (c.line_uuid IS NOT NULL AND EXISTS (
+                SELECT 1 FROM telemetry_events x
+                WHERE x.session_id = p.oid AND x.payload->>'uuid' = c.line_uuid))
+        """,
+        list(session_ids),
+    )
+    return [r["id"] for r in rows]
+
+
+async def list_fork_candidates(conn: Any, session_ids: Sequence[str]) -> list[str]:
+    """Claude sessions that may hold copies of lines owned by ``session_ids``.
+
+    A fork's transcript starts with the parent's first line, so its
+    ``started_at`` equals the parent's (a fork of a fork too). When the
+    original is (re-)derived after its fork was — the fork uploaded first —
+    re-deriving these candidates drops the copies the fork could not prove
+    before its owner existed. Only a candidate list: the copy test itself
+    is :func:`load_copied_event_ids`.
+    """
+    if not session_ids:
+        return []
+    rows = await conn.fetch(
+        "SELECT DISTINCT f.id::text AS id FROM telemetry_sessions s "
+        "JOIN telemetry_sessions f ON f.user_id = s.user_id AND f.tool = s.tool "
+        "AND f.started_at = s.started_at AND f.id <> s.id "
+        "WHERE s.id = ANY($1::uuid[]) AND s.tool = 'claude' AND NOT (f.id = ANY($1::uuid[])) "
+        "ORDER BY 1",
+        list(session_ids),
+    )
+    return [r["id"] for r in rows]
+
+
+async def load_user_lines(
+    conn: Any, session_ids: Sequence[str], exclude: Sequence[str] = ()
+) -> dict[str, list[UserLine]]:
     """Stream the batch's ``user_message`` rows, compacted, grouped by session.
 
     Rows whose ``message.content`` starts with a ``tool_result`` block are
@@ -198,22 +289,27 @@ async def load_user_lines(conn: Any, session_ids: Sequence[str]) -> dict[str, li
         "SELECT session_id::text AS sid, extract(epoch FROM occurred_at)::float8 AS ts, payload "
         "FROM telemetry_events WHERE session_id = ANY($1::uuid[]) AND type = 'user_message' "
         "AND (jsonb_typeof(payload->'message'->'content') = 'array' "
-        "AND payload->'message'->'content'->0->>'type' = 'tool_result') IS NOT TRUE"
+        "AND payload->'message'->'content'->0->>'type' = 'tool_result') IS NOT TRUE "
+        "AND NOT (id = ANY($2::uuid[]))"
     )
     async with conn.transaction():
-        async for r in conn.cursor(sql, list(session_ids), prefetch=500):
+        async for r in conn.cursor(sql, list(session_ids), list(exclude), prefetch=500):
             compact = compact_user_payload(_json(r["payload"]))
             if compact is not None:
                 out[r["sid"]].append(UserLine(ts=float(r["ts"]), payload=compact))
     return out
 
 
-async def load_active_minutes(conn: Any, session_ids: Sequence[str]) -> dict[str, list[int]]:
+async def load_active_minutes(
+    conn: Any, session_ids: Sequence[str], exclude: Sequence[str] = ()
+) -> dict[str, list[int]]:
     rows = await conn.fetch(
         "SELECT session_id::text AS sid, "
         "array_agg(DISTINCT (floor(extract(epoch FROM occurred_at) / 60))::bigint) AS mins "
-        "FROM telemetry_events WHERE session_id = ANY($1::uuid[]) GROUP BY session_id",
+        "FROM telemetry_events WHERE session_id = ANY($1::uuid[]) "
+        "AND NOT (id = ANY($2::uuid[])) GROUP BY session_id",
         list(session_ids),
+        list(exclude),
     )
     return {r["sid"]: sorted(int(m) for m in (r["mins"] or [])) for r in rows}
 
@@ -256,17 +352,20 @@ class _RawQuestion:
     payload_text: str
 
 
-async def load_questions(conn: Any, session_ids: Sequence[str]) -> dict[str, list[_RawQuestion]]:
+async def load_questions(
+    conn: Any, session_ids: Sequence[str], exclude: Sequence[str] = ()
+) -> dict[str, list[_RawQuestion]]:
     rows = await conn.fetch(
         "SELECT f.session_id::text AS sid, f.source_event_id::text AS eid, "
         "extract(epoch FROM f.occurred_at)::float8 AS ts, f.tool_name_raw AS tn, "
         "f.tool_call_id AS cid, f.is_sidechain AS sc, e.payload::text AS payload "
         "FROM telemetry_fact_events f JOIN telemetry_events e ON e.id = f.source_event_id "
         "WHERE f.session_id = ANY($1::uuid[]) AND f.tool_name_raw = ANY($2::text[]) "
-        "AND f.event_type = ANY($3::text[])",
+        "AND f.event_type = ANY($3::text[]) AND NOT (f.source_event_id = ANY($4::uuid[]))",
         list(session_ids),
         list(ASK_TOOL_NAMES),
         list(QUESTION_EVENT_TYPES),
+        list(exclude),
     )
     out: dict[str, list[_RawQuestion]] = defaultdict(list)
     for r in rows:
@@ -455,6 +554,7 @@ class BatchResult:
     prompts: int = 0
     questions: int = 0
     errors: int = 0
+    copied_lines: int = 0
     # user_id -> (earliest, latest) active epoch second across derived sessions
     user_spans: dict[str, tuple[float, float]] = field(default_factory=dict)
 
@@ -463,6 +563,7 @@ class BatchResult:
         self.prompts += other.prompts
         self.questions += other.questions
         self.errors += other.errors
+        self.copied_lines += other.copied_lines
         for uid, (lo, hi) in other.user_spans.items():
             cur = self.user_spans.get(uid)
             self.user_spans[uid] = (min(lo, cur[0]), max(hi, cur[1])) if cur else (lo, hi)
@@ -475,9 +576,14 @@ async def derive_session_batch(conn: Any, session_ids: Sequence[str]) -> BatchRe
         return result
     sessions = await load_sessions(conn, session_ids)
     previous = await load_previous_spans(conn, session_ids)
-    lines = await load_user_lines(conn, session_ids)
-    minutes = await load_active_minutes(conn, session_ids)
-    raw_questions = await load_questions(conn, session_ids)
+    # Lines a forked / branched transcript copied from another session belong
+    # to that session; dropping them here keeps prompts, questions and agent
+    # minutes from being counted twice.
+    copied = await load_copied_event_ids(conn, session_ids)
+    lines = await load_user_lines(conn, session_ids, copied)
+    minutes = await load_active_minutes(conn, session_ids, copied)
+    raw_questions = await load_questions(conn, session_ids, copied)
+    result.copied_lines = len(copied)
     for s in sessions:
         try:
             facts = derive_session(s, lines.get(s.id, ()), minutes.get(s.id, ()))
@@ -679,6 +785,12 @@ async def run_incremental(
         if state is not None and state[0] is not None:
             since = min(since, state[0] - WATERMARK_MARGIN)
         changed = await list_changed_sessions(conn, since, until)
+        # A fork derived before its original was uploaded could not prove its
+        # copies; re-derive it now that the original has arrived.
+        forks: set[str] = set()
+        for chunk in _chunks(changed, batch_size):
+            forks.update(await list_fork_candidates(conn, chunk))
+        changed = sorted(set(changed) | forks)
         total = BatchResult()
         for chunk in _chunks(changed, batch_size):
             total.merge(await derive_session_batch(conn, chunk))
@@ -693,6 +805,7 @@ async def run_incremental(
             "users": len(total.user_spans),
             "hourly_rows": hourly_rows,
             "errors": total.errors,
+            "copied_lines": total.copied_lines,
             "lookback_hours": lookback_hours,
             "scanned_from": since.isoformat(),
         }
@@ -700,6 +813,58 @@ async def run_incremental(
         # details): one permanently broken session must not freeze freshness.
         await set_computed_through(conn, until, stats)
         logger.info("productivity.incremental.done", **stats)
+        return stats
+    finally:
+        await unlock(conn)
+
+
+async def list_forked_session_groups(conn: Any) -> list[str]:
+    """Every Claude session that shares its ``started_at`` with another of its user's.
+
+    The cheap superset of "sessions that may contain (or own) copied lines"
+    (see :func:`list_fork_candidates`), read from ``telemetry_sessions``
+    alone. :func:`run_rederive_forks` re-derives exactly these.
+    """
+    rows = await conn.fetch(
+        "SELECT id::text AS id FROM telemetry_sessions s WHERE tool = 'claude' "
+        "AND started_at IS NOT NULL AND EXISTS (SELECT 1 FROM telemetry_sessions f "
+        "WHERE f.user_id = s.user_id AND f.tool = s.tool AND f.started_at = s.started_at "
+        "AND f.id <> s.id) ORDER BY 1"
+    )
+    return [r["id"] for r in rows]
+
+
+async def run_rederive_forks(conn: Any, *, batch_size: int = DEFAULT_BATCH_SIZE) -> dict[str, Any]:
+    """Re-derive only forked / branched Claude sessions and rebuild their users' hours.
+
+    The narrow rollout path for the forked-transcript dedup: instead of a
+    full backfill, re-derive every session that shares its ``started_at``
+    with a sibling (forks and their originals), then rebuild hourly rows
+    over the spans their old and new facts cover. Does not move the
+    incremental watermark.
+    """
+    if not await try_lock(conn):
+        return {"status": "locked"}
+    try:
+        ids = await list_forked_session_groups(conn)
+        total = BatchResult()
+        for chunk in _chunks(ids, batch_size):
+            total.merge(await derive_session_batch(conn, chunk))
+        hourly_rows = 0
+        for user_id, (lo, hi) in sorted(total.user_spans.items()):
+            hourly_rows += await _rebuild_span(conn, user_id, lo, hi)
+        stats = {
+            "status": "completed",
+            "mode": "forked_only",
+            "sessions": total.sessions,
+            "prompts": total.prompts,
+            "questions": total.questions,
+            "copied_lines": total.copied_lines,
+            "users": len(total.user_spans),
+            "hourly_rows": hourly_rows,
+            "errors": total.errors,
+        }
+        logger.info("productivity.rederive_forks.done", **stats)
         return stats
     finally:
         await unlock(conn)

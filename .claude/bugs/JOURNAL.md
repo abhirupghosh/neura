@@ -27,6 +27,17 @@ This file is a local cache. The source of truth is the GitHub Issue on `abhirupg
 
 <!-- New entries go below this line. Keep newest at the top. -->
 
+### BUG-006: Forked Claude transcripts double-counted productivity prompts
+- **Date**: 2026-09-25
+- **Commit**: see PR (branch `fix/productivity-forked-session-dups`)
+- **File(s)**: `src/neura/telemetry/productivity_derivation.py`, `scripts/backfill_productivity.py`
+- **Root cause**: Forking/branching a Claude Code conversation writes a new transcript file whose first lines are the parent's, copied verbatim (same `uuid`, same `sessionId` = the parent's external id). The daemon uploads it as its own telemetry session, and the productivity derivation derived each session in isolation, so every copied human prompt, agent question and active minute was counted in both sessions (99 of 7,649 prod prompt facts).
+- **Fix**: `load_copied_event_ids` proves copies per batch (payload `sessionId` names another session of the same user whose events contain the same `uuid`) and excludes them from user lines, active minutes and questions. Incremental runs also re-derive fork candidates (same user/tool/`started_at`) when an original arrives late; `backfill_productivity.py --forked-only` repairs existing facts.
+- **Lesson**: Transcript files are not disjoint: a session's raw events can include another session's history. Dedupe on the line's own identity (`uuid` + originating `sessionId`), never on the file it arrived in — and only where the copy is provable (subagent transcripts share the parent's `sessionId` but not its `uuid`s).
+- **Triggered by**: user report with prod evidence (session 7b8948a5 vs 72641f75).
+- **Tags**: telemetry, productivity, dedup, claude-code, forks
+- **Issue**: none
+
 ### BUG-005: PR Lens creation instructions omitted evidence publication
 - **Date**: 2026-09-07
 - **Commit**: `4d165336` (PR #375)

@@ -13,6 +13,7 @@ Usage:
     infisical run -- uv run python scripts/backfill_productivity.py --since 2026-06-01
     infisical run -- uv run python scripts/backfill_productivity.py --user-id <id> --user-id <id>
     infisical run -- uv run python scripts/backfill_productivity.py --incremental
+    infisical run -- uv run python scripts/backfill_productivity.py --forked-only
 
 The DSN comes from ``TELEMETRY_DATABASE_URL``. Migration 018 must be applied
 (``uv run alembic -c alembic_telemetry.ini upgrade head``). The same work is
@@ -39,6 +40,7 @@ from neura.telemetry.productivity_derivation import (
     BatchResult,
     run_backfill,
     run_incremental,
+    run_rederive_forks,
 )
 
 logger = logging.getLogger("backfill_productivity")
@@ -76,6 +78,14 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         action="store_true",
         help="Run the cron's incremental pass instead of a backfill.",
     )
+    p.add_argument(
+        "--forked-only",
+        action="store_true",
+        help=(
+            "Re-derive only forked/branched Claude sessions (and their originals) so "
+            "copied transcript lines stop double-counting, then rebuild their users' hours."
+        ),
+    )
     p.add_argument("--lookback-hours", type=int, default=3)
     p.add_argument(
         "--restart",
@@ -103,7 +113,9 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
         )
 
     try:
-        if args.incremental:
+        if args.forked_only:
+            stats = await run_rederive_forks(conn, batch_size=args.batch_size)
+        elif args.incremental:
             stats = await run_incremental(conn, lookback_hours=args.lookback_hours)
         else:
             since = (
