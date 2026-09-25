@@ -43,6 +43,10 @@ from neura.telemetry.session_prs import CONFIDENCE_RANK
 
 #: ``telemetry_session_prs.evidence`` values meaning "this session opened the PR".
 CREATE_EVIDENCE: frozenset[str] = frozenset({"gh_pr_create", "mcp_create_pull_request"})
+#: ``gh pr create`` answering "a pull request for branch … already exists": the session was
+#: trying to open this PR, but an earlier session got there first. Weaker than CREATE_EVIDENCE,
+#: stronger than a bare branch match.
+EXISTING_PR_EVIDENCE: frozenset[str] = frozenset({"gh_pr_create_existing"})
 #: Non-root session kinds (telemetry migration 008).
 CHILD_KINDS: frozenset[str] = frozenset({"spawned_subagent", "workflow_agent"})
 MAX_ROLLUP_HOPS = 8
@@ -159,6 +163,10 @@ async def resolve(
         (
             "created_pr",
             [lk for lk in links if lk.confidence == "high" and lk.evidence in CREATE_EVIDENCE],
+        ),
+        (
+            "tried_create_pr",
+            [lk for lk in links if lk.confidence == "high" and lk.evidence in EXISTING_PR_EVIDENCE],
         ),
         ("head_branch", [lk for lk in links if lk.source == "branch"]),
     ]

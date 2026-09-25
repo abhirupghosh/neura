@@ -1,10 +1,7 @@
 """Real-time prompt coach log (project 033) — EXPAND only.
 
 Revision ID: 022_coach
-Revises: 020
-
-NOTE: chained onto 020 on purpose. A sibling branch adds telemetry revision 021; re-chain this
-file's ``down_revision`` to "021" when both land.
+Revises: 021
 
 One row per ``POST /api/telemetry/coach/prompt`` call, including skipped trivial prompts and jev
 timeouts. Stores ``prompt_hash`` (SHA-256 hex) + ``prompt_chars``, never the prompt text.
@@ -18,7 +15,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "022_coach"
-down_revision = "020"
+down_revision = "021"
 branch_labels = None
 depends_on = None
 

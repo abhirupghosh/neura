@@ -223,6 +223,26 @@ async def test_non_create_high_links_do_not_count_as_created() -> None:
     assert await resolve(reader, "acme/app", 7) is None
 
 
+async def test_tried_create_beats_branch_but_loses_to_created() -> None:
+    links = [
+        SessionLink("tried", "url", "high", "gh_pr_create_existing"),
+        SessionLink("brancher", "branch", "medium", "head_branch=feat/x"),
+    ]
+    prompts = {"tried": [prompt("tried", 0, "open a pr")], "brancher": [prompt("brancher", 0, "x")]}
+    reader = FakeReader({PR_KEY: links}, [sess("tried"), sess("brancher")], prompts)
+    res = await resolve(reader, "acme/app", 7)
+    assert res is not None and res.rule == "tried_create_pr" and res.session_ids == ["tried"]
+
+    links2 = [*links, SessionLink("creator", "url", "high", "gh_pr_create")]
+    reader2 = FakeReader(
+        {PR_KEY: links2},
+        [sess("tried"), sess("brancher"), sess("creator")],
+        {**prompts, "creator": [prompt("creator", 0, "ship")]},
+    )
+    res2 = await resolve(reader2, "acme/app", 7)
+    assert res2 is not None and res2.rule == "created_pr" and res2.session_ids == ["creator"]
+
+
 async def test_branch_fallback_picks_interactive_root_only() -> None:
     reader = FakeReader(
         {

@@ -16,9 +16,8 @@ from fastapi.testclient import TestClient
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from neura.config import get_settings
-from neura.server import api_auth
-from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
-from neura.server.api_prompt_coach import prompt_coach_router
+from neura.server.api_auth import api_auth_dependency
+from neura.server.api_prompt_coach import coach_rate_limit_dependency, prompt_coach_router
 from neura.telemetry.jev import EVALUATE_URL, JevClient
 from neura.telemetry.prompt_coach import (
     COACH_QUESTIONS,
@@ -92,7 +91,7 @@ def _client(
     app.include_router(prompt_coach_router)
     if override_auth:
         app.dependency_overrides[api_auth_dependency] = lambda: "test"
-        app.dependency_overrides[rate_limit_dependency] = lambda: None
+        app.dependency_overrides[coach_rate_limit_dependency] = lambda: None
 
         class UserMiddleware(BaseHTTPMiddleware):
             async def dispatch(self, request, call_next):
@@ -279,7 +278,7 @@ def test_shared_token_without_user_is_rejected(settings):
     app = FastAPI()
     app.include_router(prompt_coach_router)
     app.dependency_overrides[api_auth_dependency] = lambda: "test"
-    app.dependency_overrides[rate_limit_dependency] = lambda: None
+    app.dependency_overrides[coach_rate_limit_dependency] = lambda: None
     app.state.ctx = SimpleNamespace(telemetry_prompt_coach_repo=_Repo())
     assert TestClient(app).post(URL, json=BODY).status_code == 401
 
@@ -289,9 +288,26 @@ def test_rate_limit_applies(settings, monkeypatch):
         def is_allowed(self, _key):
             return False
 
-    monkeypatch.setattr(api_auth, "get_rate_limiter", lambda: _Deny())
+    monkeypatch.setattr("neura.server.api_prompt_coach.get_rate_limiter", lambda: _Deny())
     app = FastAPI()
     app.include_router(prompt_coach_router)
     app.dependency_overrides[api_auth_dependency] = lambda: "test"
     app.state.ctx = SimpleNamespace(telemetry_prompt_coach_repo=_Repo())
     assert TestClient(app).post(URL, json=BODY).status_code == 429
+
+
+def test_coach_uses_its_own_rate_limit_bucket(settings, monkeypatch):
+    seen: list[str] = []
+
+    class _Record:
+        def is_allowed(self, key):
+            seen.append(key)
+            return True
+
+    monkeypatch.setattr("neura.server.api_prompt_coach.get_rate_limiter", lambda: _Record())
+    app = FastAPI()
+    app.include_router(prompt_coach_router)
+    app.dependency_overrides[api_auth_dependency] = lambda: "test"
+    app.state.ctx = SimpleNamespace(telemetry_prompt_coach_repo=_Repo())
+    TestClient(app).post(URL, json=BODY)
+    assert seen and all(k.startswith("coach:") for k in seen)

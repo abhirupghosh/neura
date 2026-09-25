@@ -22,12 +22,12 @@ from time import perf_counter
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from neura.config import get_settings
 from neura.db.repositories.telemetry_prompt_coach_repo import CoachEventInput
-from neura.server.api_auth import api_auth_dependency, rate_limit_dependency
+from neura.server.api_auth import _rate_limit_key, api_auth_dependency, get_rate_limiter
 from neura.server.api_telemetry import _ctx, _user_id
 from neura.telemetry.jev import JevClient, JevResult
 from neura.telemetry.prompt_coach import (
@@ -43,10 +43,25 @@ log = structlog.get_logger(__name__)
 _LOG_RESERVE_S = 0.15
 _MIN_LOG_S = 0.05
 
+
+async def coach_rate_limit_dependency(
+    request: Request, token: str = Depends(api_auth_dependency)
+) -> str:
+    """Same per-user window as the strict limiter, but its own bucket.
+
+    The coach hook fires on every prompt; sharing the bucket with daemon event uploads would let a
+    catch-up upload starve coach calls (and vice versa).
+    """
+    key = f"coach:{_rate_limit_key(request, token)}"
+    if not get_rate_limiter().is_allowed(key):
+        raise HTTPException(status_code=429, detail="Rate limit exceeded")
+    return token
+
+
 prompt_coach_router = APIRouter(
     prefix="/api/telemetry/coach",
     tags=["telemetry"],
-    dependencies=[Depends(rate_limit_dependency), Depends(api_auth_dependency)],
+    dependencies=[Depends(coach_rate_limit_dependency), Depends(api_auth_dependency)],
 )
 
 
