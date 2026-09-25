@@ -78,6 +78,8 @@ logger = structlog.get_logger(__name__)
 LOCK_KEY = "neura.productivity_rollup"
 # ``started_at`` values at or before this are the daemon's epoch-0 placeholder.
 _REAL_START = "timestamptz '1970-01-02'"
+# Main-conversation transcripts are ``<uuid>.jsonl``; subagents use a hex agent id.
+_UUID_RE = "'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'"
 STATE_COMPUTED_THROUGH = "computed_through"
 STATE_BACKFILL_CURSOR = "backfill_cursor"
 DEFAULT_LOOKBACK_HOURS = 3
@@ -185,100 +187,121 @@ async def load_sessions(conn: Any, session_ids: Sequence[str]) -> list[SessionIn
 async def load_copied_event_ids(conn: Any, session_ids: Sequence[str]) -> list[str]:
     """Events of the batch that are verbatim copies of another session's lines.
 
-    Forking or branching a Claude Code conversation writes a new transcript
-    file that starts with the parent's lines copied verbatim: each copied
-    line keeps its original ``uuid`` *and* its original ``sessionId``. The
-    daemon uploads the new file as its own session, so without this filter
-    every copied human prompt, agent question and active minute would be
-    counted twice.
+    Forking, branching or resuming-as-new a Claude Code conversation writes a
+    new transcript file whose first lines are the parent's, copied verbatim
+    with the same ``uuid`` and ``timestamp``. The daemon uploads it as its
+    own session, so without this filter every copied human prompt, agent
+    question and active minute would be counted in both sessions.
 
-    Copies are only dropped where they are provable. A session ``S`` is a
-    proven fork of ``O`` when some line of ``S`` carries ``O``'s
-    ``external_session_id`` as its payload ``sessionId`` (``O`` being another
-    session of the same user and tool, ``uq_telemetry_sessions_user_tool_external``)
-    *and* ``O`` holds an event with that line's payload ``uuid``. Within a
-    proven fork, a line is a copy when
+    Two copy shapes exist in prod:
 
-    * its ``uuid`` is present in ``O`` (this also catches the daemon's
-      truncated payloads, which keep ``uuid`` but lose ``sessionId``); or
-    * it has no ``uuid`` (queue / snapshot bookkeeping lines) but is stamped
-      with ``O``'s ``sessionId`` — Claude stamps a session's own new lines
-      with its own id, so these were copied from ``O``'s file.
+    * the copy keeps the parent's ``sessionId`` (``/branch``-style forks), and
+    * the copy's ``sessionId`` is rewritten to the new session's own id
+      (``--resume … --fork-session``-style), so it looks native.
 
-    Only UUID-named sessions are scanned. A fork is a new conversation file
-    (``<uuid>.jsonl``); subagent transcripts are named by their 17-hex
-    ``agentId`` and carry the parent's ``sessionId`` on every line, so
-    scanning them would make every parent an "owner" whose events must all be
-    read (47 s for a 500-session prod batch). They could never be proven
-    copies anyway: their ``uuid``s are their own. Lines whose owner was never
-    uploaded are kept. The owner's own lines always match its
-    ``external_session_id``, so re-deriving the original never drops anything.
+    The proof is the same for both: another session ``T`` of the same user
+    and tool holds an event with the same payload ``uuid`` at the same
+    ``occurred_at``. Exactly one holder of a shared line keeps it, ranked by
 
-    Codex rollouts and Grok transcripts carry no per-line session id or line
-    uuid, so no copy can be proven for them and they are left alone.
+    1. whose copy of the line carries its own ``external_session_id`` as
+       ``sessionId`` (the file the line was written in), then
+    2. the earliest ``telemetry_sessions.created_at``, then ``id``.
+
+    So an original always keeps its lines, and among lookalike copies the
+    first-uploaded one does. Within a session that lost at least one line to
+    ``T``, lines without a ``uuid`` (queue / snapshot bookkeeping) stamped
+    with ``T``'s ``sessionId`` are copies too.
+
+    Only UUID-named sessions take part, on both sides. Subagent transcripts
+    are named by their 17-hex ``agentId``, carry the parent's ``sessionId``
+    and have their own ``uuid``s; including them would read every parent's
+    events for nothing. Peers are found by time overlap on
+    ``telemetry_sessions`` and their events are read per peer through the
+    ``(session_id, seq)`` index; payloads are only unpacked for rows whose
+    ``occurred_at`` matches a batch line (prod: 500-session batch 2 s).
+
+    Codex rollouts and Grok transcripts carry no per-line ``uuid``, so no copy
+    can be proven for them and they are left alone.
     """
     if not session_ids:
         return []
     rows = await conn.fetch(
         """
         WITH b AS (
-            SELECT id, user_id, tool, external_session_id FROM telemetry_sessions
+            SELECT id, user_id, tool, external_session_id AS ext, created_at FROM telemetry_sessions
             WHERE id = ANY($1::uuid[]) AND tool = 'claude'
               AND external_session_id ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
         ), cand AS MATERIALIZED (
-            SELECT e.id, b.id AS sid, b.user_id, b.tool,
-                   e.payload->>'sessionId' AS psid, e.payload->>'uuid' AS line_uuid
+            SELECT e.id, b.id AS sid, b.user_id, b.tool, b.ext, b.created_at, e.occurred_at,
+                   e.payload->>'uuid' AS line_uuid, e.payload->>'sessionId' AS psid
             FROM b JOIN telemetry_events e ON e.session_id = b.id
-            WHERE e.payload->>'sessionId' IS DISTINCT FROM b.external_session_id
-        ), owners AS MATERIALIZED (
-            SELECT DISTINCT c.sid, o.id AS oid, o.external_session_id AS oext
-            FROM cand c JOIN telemetry_sessions o ON o.user_id = c.user_id
-                AND o.tool = c.tool AND o.external_session_id = c.psid AND o.id <> c.sid
-        ), ou AS MATERIALIZED (
-            -- Each owner's line uuids, read once (hash-joinable below).
-            SELECT DISTINCT x.session_id AS oid, x.payload->>'uuid' AS u
-            FROM telemetry_events x
-            WHERE x.session_id IN (SELECT oid FROM owners) AND x.payload ? 'uuid'
-        ), proven AS MATERIALIZED (
-            SELECT DISTINCT ow.sid, ow.oid, ow.oext FROM owners ow
-            JOIN cand c ON c.sid = ow.sid AND c.psid = ow.oext
-            JOIN ou ON ou.oid = ow.oid AND ou.u = c.line_uuid
+        ), span AS (
+            SELECT sid, user_id, tool, min(occurred_at) AS lo, max(occurred_at) AS hi
+            FROM cand WHERE line_uuid IS NOT NULL GROUP BY 1, 2, 3
+        ), peers AS MATERIALIZED (
+            SELECT sp.sid, t.id AS tid, t.external_session_id AS text, t.created_at AS tcreated
+            FROM span sp JOIN telemetry_sessions t ON t.user_id = sp.user_id AND t.tool = sp.tool
+                AND t.id <> sp.sid AND t.last_event_at >= sp.lo AND t.started_at <= sp.hi
+                AND t.external_session_id ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+        ), px AS MATERIALIZED (
+            -- LATERAL keeps this on the (session_id, seq) index, one peer at a time.
+            SELECT x.tid, x.occurred_at, x.line_uuid, x.psid
+            FROM (SELECT DISTINCT tid FROM peers) pt
+            CROSS JOIN LATERAL (
+                SELECT e.session_id AS tid, e.occurred_at,
+                       e.payload->>'uuid' AS line_uuid, e.payload->>'sessionId' AS psid
+                FROM telemetry_events e
+                WHERE e.session_id = pt.tid
+                  AND e.occurred_at IN (SELECT occurred_at FROM cand WHERE line_uuid IS NOT NULL)
+            ) x
+        ), lost AS MATERIALIZED (
+            SELECT c.id, c.sid, pe.tid, pe.text
+            FROM px p
+            JOIN peers pe ON pe.tid = p.tid
+            JOIN cand c ON c.sid = pe.sid AND c.occurred_at = p.occurred_at
+                AND c.line_uuid = p.line_uuid
+            WHERE (c.psid IS DISTINCT FROM c.ext AND p.psid IS NOT DISTINCT FROM pe.text)
+               OR ((c.psid IS NOT DISTINCT FROM c.ext) = (p.psid IS NOT DISTINCT FROM pe.text)
+                   AND (pe.tcreated, pe.tid) < (c.created_at, c.sid))
         )
-        SELECT c.id::text AS id FROM cand c JOIN proven p ON p.sid = c.sid
-        WHERE c.line_uuid IS NULL AND c.psid = p.oext
+        SELECT id::text AS id FROM lost
         UNION
-        SELECT c.id::text AS id FROM cand c JOIN proven p ON p.sid = c.sid
-        JOIN ou ON ou.oid = p.oid AND ou.u = c.line_uuid
+        SELECT c.id::text AS id FROM cand c
+        JOIN (SELECT DISTINCT sid, text FROM lost) o ON o.sid = c.sid
+        WHERE c.line_uuid IS NULL AND c.psid = o.text
         """,
         list(session_ids),
     )
     return [r["id"] for r in rows]
 
 
-async def list_fork_candidates(conn: Any, session_ids: Sequence[str]) -> list[str]:
-    """Claude sessions that may hold copies of lines owned by ``session_ids``.
+async def list_fork_candidates(
+    conn: Any, session_ids: Sequence[str], *, created_since: datetime | None = None
+) -> list[str]:
+    """Claude sessions whose copy ranking may change because of ``session_ids``.
 
-    A fork's transcript starts with the parent's first line, so its
-    ``started_at`` equals the parent's (a fork of a fork too). When the
-    original is (re-)derived after its fork was — the fork uploaded first —
-    re-deriving these candidates drops the copies the fork could not prove
-    before its owner existed. Only a candidate list: the copy test itself
-    is :func:`load_copied_event_ids`.
-
-    Sessions with the epoch-0 placeholder ``started_at`` (hundreds share it
-    in prod) are skipped: they would pull every other epoch-0 session into
-    each hourly run. Those are covered by the one-off ``--forked-only`` run.
+    When a session arrives, an existing peer that shares lines with it may
+    lose them (the newcomer is the original, or the peer was derived before
+    the newcomer existed). Re-deriving the time-overlapping UUID-named peers
+    of *newly created* sessions (``created_at >= created_since``) fixes that;
+    old sessions only gain their own new lines, which cannot change who owns
+    an earlier shared line. Epoch-0 placeholder spans are skipped (they
+    overlap everything); the one-off ``--forked-only`` run covers those.
+    Only a candidate list: the copy test is :func:`load_copied_event_ids`.
     """
     if not session_ids:
         return []
     rows = await conn.fetch(
-        "SELECT DISTINCT f.id::text AS id FROM telemetry_sessions s "
-        "JOIN telemetry_sessions f ON f.user_id = s.user_id AND f.tool = s.tool "
-        "AND f.started_at = s.started_at AND f.id <> s.id "
-        "WHERE s.id = ANY($1::uuid[]) AND s.tool = 'claude' AND NOT (f.id = ANY($1::uuid[])) "
-        f"AND s.started_at > {_REAL_START} "
+        "SELECT DISTINCT t.id::text AS id FROM telemetry_sessions s "
+        "JOIN telemetry_sessions t ON t.user_id = s.user_id AND t.tool = s.tool "
+        "AND t.id <> s.id AND t.last_event_at >= s.started_at AND t.started_at <= s.last_event_at "
+        f"AND t.external_session_id ~* {_UUID_RE} "
+        "WHERE s.id = ANY($1::uuid[]) AND s.tool = 'claude' AND NOT (t.id = ANY($1::uuid[])) "
+        f"AND s.external_session_id ~* {_UUID_RE} AND s.started_at > {_REAL_START} "
+        "AND ($2::timestamptz IS NULL OR s.created_at >= $2) "
         "ORDER BY 1",
         list(session_ids),
+        created_since,
     )
     return [r["id"] for r in rows]
 
@@ -803,7 +826,7 @@ async def run_incremental(
         # copies; re-derive it now that the original has arrived.
         forks: set[str] = set()
         for chunk in _chunks(changed, batch_size):
-            forks.update(await list_fork_candidates(conn, chunk))
+            forks.update(await list_fork_candidates(conn, chunk, created_since=since))
         changed = sorted(set(changed) | forks)
         total = BatchResult()
         for chunk in _chunks(changed, batch_size):
@@ -833,16 +856,26 @@ async def run_incremental(
 
 
 async def list_forked_session_groups(conn: Any) -> list[str]:
-    """Every Claude session that shares its ``started_at`` with another of its user's.
+    """Claude sessions that may contain (or own) copied lines, for the one-off repair.
 
-    The cheap superset of "sessions that may contain (or own) copied lines"
-    (see :func:`list_fork_candidates`), read from ``telemetry_sessions``
-    alone. :func:`run_rederive_forks` re-derives exactly these. Sessions with
-    the epoch-0 placeholder ``started_at`` are included on purpose (a one-off
-    run can afford them; the hourly path cannot, see :func:`list_fork_candidates`).
+    The union of
+
+    * sessions whose stored prompt facts duplicate another session's (same
+      user, ``occurred_at`` and preview) — every fork that double-counted a
+      prompt shows up here, whatever its ``started_at``; and
+    * sessions sharing their ``started_at`` with a sibling (forks whose
+      copies were not prompts, e.g. only agent minutes), epoch-0 included.
+
+    Read from derived facts and ``telemetry_sessions`` only.
+    :func:`run_rederive_forks` re-derives exactly these.
     """
     rows = await conn.fetch(
-        "SELECT id::text AS id FROM telemetry_sessions s WHERE tool = 'claude' "
+        "SELECT p.session_id::text AS id FROM telemetry_fact_prompts p "
+        "WHERE EXISTS (SELECT 1 FROM telemetry_fact_prompts q WHERE q.user_id = p.user_id "
+        "AND q.occurred_at = p.occurred_at AND q.preview = p.preview "
+        "AND q.session_id <> p.session_id) "
+        "UNION "
+        "SELECT id::text FROM telemetry_sessions s WHERE tool = 'claude' "
         "AND started_at IS NOT NULL AND EXISTS (SELECT 1 FROM telemetry_sessions f "
         "WHERE f.user_id = s.user_id AND f.tool = s.tool AND f.started_at = s.started_at "
         "AND f.id <> s.id) ORDER BY 1"

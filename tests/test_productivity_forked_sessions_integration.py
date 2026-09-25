@@ -376,3 +376,93 @@ async def test_rederive_forks_repairs_previously_duplicated_facts(conn, monkeypa
     assert (await _counts(conn, fork))[:2] == (1, 0)
     assert await _hour_total(conn, "human_prompts") == 3
     assert await _hour_total(conn, "agent_questions_asked") == 1
+
+
+# ---- copies whose ``sessionId`` was rewritten to the new session's own id
+# Prod: user 9Y786wb7…, sessions 11cf6786-… and 6598923d-… share 490 prompt
+# uuids at identical timestamps; each copy carries its *own* sessionId.
+
+
+def _rewritten(payload: dict, ext: str) -> dict:
+    return {**payload, "sessionId": ext}
+
+
+async def _resumed_pair(conn: asyncpg.Connection, s: _Seeder) -> tuple[str, str]:
+    first = await s.session(ORIG_EXT)
+    lines = await _history(s, first)
+    # Uploaded earlier: ``created_at`` orders the two lookalike holders.
+    await conn.execute("UPDATE telemetry_sessions SET created_at = now() - interval '1 hour'")
+    second = await s.session(FORK_EXT)
+    for typ, at, payload in lines:
+        eid = await s.event(second, typ, at, _rewritten(payload, FORK_EXT))
+        if typ == "tool_call":
+            await _fact_question(conn, second, at, eid)
+    await s.event(second, "user_message", m(30), _prompt(FORK_EXT, m(30), "Carry on"))
+    await s.event(second, "assistant_message", m(32), _assistant(FORK_EXT, m(32)))
+    return first, second
+
+
+async def test_rewritten_session_id_copies_count_once(conn):
+    s = _Seeder(conn)
+    first, second = await _resumed_pair(conn, s)
+    stats = await run_backfill(conn, now=m(120))
+    assert stats["errors"] == 0
+    assert await _counts(conn, first) == (2, 1, "interactive", 7)
+    assert await _counts(conn, second) == (1, 0, "interactive", 2)
+    assert await _hour_total(conn, "human_prompts") == 3
+    assert await _hour_total(conn, "agent_questions_asked") == 1
+
+
+async def test_rewritten_copies_stay_split_across_incremental_runs(conn):
+    s = _Seeder(conn)
+    first, second = await _resumed_pair(conn, s)
+    await run_incremental(conn, lookback_hours=3)
+    assert await _hour_total(conn, "human_prompts") == 3
+    s.seq[first] = 100
+    await s.event(first, "assistant_message", m(13), _assistant(ORIG_EXT, m(13)))
+    await run_incremental(conn, lookback_hours=3)
+    assert (await _counts(conn, first))[:2] == (2, 1)
+    assert (await _counts(conn, second))[:2] == (1, 0)
+
+
+async def test_same_uuid_at_a_different_time_is_not_a_copy(conn):
+    s = _Seeder(conn)
+    a = await s.session(ORIG_EXT)
+    b = await s.session(FORK_EXT)
+    p = _prompt(ORIG_EXT, m(0), "Same uuid, different moment")
+    await s.event(a, "user_message", m(0), p)
+    await s.event(b, "user_message", m(5), _rewritten(p, FORK_EXT))
+    await run_backfill(conn, now=m(120))
+    assert (await _counts(conn, a))[0] == 1 and (await _counts(conn, b))[0] == 1
+
+
+async def test_identical_text_and_time_with_different_uuids_is_not_a_copy(conn):
+    s = _Seeder(conn)
+    a = await s.session(ORIG_EXT)
+    b = await s.session(FORK_EXT)
+    await s.event(a, "user_message", m(0), _prompt(ORIG_EXT, m(0), "run the tests"))
+    await s.event(b, "user_message", m(0), _prompt(FORK_EXT, m(0), "run the tests"))
+    await run_backfill(conn, now=m(120))
+    assert await _hour_total(conn, "human_prompts") == 2
+
+
+async def test_rederive_forks_finds_duplicates_regardless_of_started_at(conn, monkeypatch):
+    from neura.telemetry import productivity_derivation as pd
+
+    s = _Seeder(conn)
+    first, _second = await _resumed_pair(conn, s)
+    await conn.execute(
+        "UPDATE telemetry_sessions SET started_at = 'epoch' WHERE id = $1::uuid", first
+    )
+
+    async def no_copies(_conn, _ids):
+        return []
+
+    monkeypatch.setattr(pd, "load_copied_event_ids", no_copies)
+    await run_backfill(conn, now=m(120))
+    assert await _hour_total(conn, "human_prompts") == 5
+    monkeypatch.undo()
+
+    stats = await run_rederive_forks(conn)
+    assert stats["errors"] == 0 and stats["copied_lines"] > 0
+    assert await _hour_total(conn, "human_prompts") == 3
