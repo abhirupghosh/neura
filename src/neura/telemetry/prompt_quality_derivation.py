@@ -31,6 +31,16 @@ it; every incremental run re-derives the pending ones first.
 Drivers: :func:`run_incremental` (the hourly cron at :27, behind
 ``TELEMETRY_ROLLUPS_ENABLED``) and :func:`run_backfill`
 (``scripts/backfill_prompt_quality.py``, resumable keyset walk).
+
+jev scoring (migration 021). Every interactive session also gets widened-threshold failure-mode
+candidates (:func:`~neura.telemetry.session_failure_modes.detect_failure_mode_candidates`,
+written with ``rule_fired = false``). When a :class:`~neura.telemetry.jev.JevClient` is passed
+(``client_from_settings`` returns one only with ``JEV_ENABLED`` and a key), each committed session
+is then scored by :func:`neura.telemetry.jev_scoring.score_session`: prompts, failure-mode windows
+and, once idle for two hours, the outcome. jev runs after the deterministic transaction, so its
+failures only queue the session in ``telemetry_prompt_quality_jev_retry``. A re-derivation keeps a
+row's jev answer while the window it judged is unchanged (``jev_input_hash``), and keeps it
+unconditionally when jev is off, so disabling jev never erases answers.
 """
 
 from __future__ import annotations
@@ -44,6 +54,22 @@ from typing import Any
 
 import structlog
 
+from neura.telemetry.jev import JevClient
+from neura.telemetry.jev_questions import CONFIRMABLE_MODES, FAILURE_MODE_CONFIRM
+from neura.telemetry.jev_scoring import (
+    JevStats,
+    ModeCandidate,
+    SessionJevInput,
+    count_jev_retries,
+    eligible_prompt,
+    list_jev_retries,
+    list_jev_stale_page,
+    list_outcome_due,
+    load_idle,
+    score_session,
+    settle_jev_retries,
+)
+from neura.telemetry.jev_windows import failure_window, input_hash, outcome_state
 from neura.telemetry.productivity import STEERED_CLASS, SessionFacts, derive_session
 from neura.telemetry.productivity_derivation import (
     WATERMARK_MARGIN,
@@ -66,6 +92,8 @@ from neura.telemetry.session_failure_modes import (
     PromptRef,
     RawEvent,
     SessionSignals,
+    build_steps,
+    detect_failure_mode_candidates,
     detect_failure_modes,
 )
 
@@ -74,6 +102,8 @@ logger = structlog.get_logger(__name__)
 LOCK_KEY = "neura.prompt_quality"
 STATE_COMPUTED_THROUGH = "prompt_quality.computed_through"
 STATE_BACKFILL_CURSOR = "prompt_quality.backfill_cursor"
+STATE_JEV_CURSOR = "prompt_quality.jev_backfill_cursor"
+STATE_JEV_LAST_RUN = "prompt_quality.jev_backfill_last_run"
 DEFAULT_LOOKBACK_HOURS = 3
 DEFAULT_BATCH_SIZE = 50
 MAX_RETRIES_PER_RUN = 2000
@@ -253,8 +283,17 @@ _INSERT_FEATURES_SQL = (
 _INSERT_MODE_SQL = """
 INSERT INTO telemetry_fact_session_failure_modes (
     session_id, mode, rule_version, user_id, tool, repo_label, count, first_at,
-    evidence_event_ids, details
-) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9::uuid[], $10::jsonb)
+    evidence_event_ids, details, rule_fired, jev_prob, jev_question_set, jev_input_hash,
+    jev_input_tokens, jev_evaluated_at
+) VALUES (
+    $1::uuid, $2, $3, $4, $5, $6, $7, $8, $9::uuid[], $10::jsonb, $11, $12, $13, $14, $15, $16
+)
+"""
+_EXISTING_JEV_SQL = """
+SELECT mode, jev_prob, jev_question_set, jev_input_hash, jev_input_tokens, jev_evaluated_at
+FROM telemetry_fact_session_failure_modes
+WHERE session_id = $1::uuid AND jev_prob IS NOT NULL
+FOR UPDATE
 """
 _UPSERT_STAMP_SQL = """
 INSERT INTO telemetry_prompt_quality_sessions (
@@ -276,6 +315,11 @@ class SessionQuality:
     facts: SessionFacts
     features: list[tuple[int, float, str, PromptFeatures]] = field(default_factory=list)
     detections: list[Detection] = field(default_factory=list)
+    #: Widened-threshold detections whose mode the strict rules did not fire.
+    candidates: list[Detection] = field(default_factory=list)
+    #: mode -> jev window; ``None`` when jev is off (answers are then carried as they are).
+    windows: dict[str, str] | None = None
+    outcome_state: str | None = None
 
 
 def _feature_row(s: SessionFacts, idx: int, ts: float, kind: str, f: PromptFeatures) -> tuple:
@@ -310,23 +354,57 @@ def _feature_row(s: SessionFacts, idx: int, ts: float, kind: str, f: PromptFeatu
     return tuple(values[c] for c in _FEATURE_COLUMNS)
 
 
-async def write_session_quality(conn: Any, q: SessionQuality) -> None:
-    """Replace one session's feature / mode rows and stamp it, atomically."""
+def _carried_jev(q: SessionQuality, existing: dict[str, Any]) -> dict[str, Any]:
+    """Existing jev answers that still apply: same window hash, or any when jev is off."""
+    out: dict[str, Any] = {}
+    for mode, row in existing.items():
+        if q.windows is None:
+            out[mode] = row
+            continue
+        window = q.windows.get(mode)
+        if window is not None and row["jev_input_hash"] == input_hash(
+            FAILURE_MODE_CONFIRM.key, window
+        ):
+            out[mode] = row
+    return out
+
+
+async def write_session_quality(conn: Any, q: SessionQuality) -> dict[str, float]:
+    """Replace one session's feature / mode rows and stamp it, atomically.
+
+    Returns ``mode -> jev_prob`` for the answers carried over from the previous rows.
+    """
     s = q.facts
     sid = s.session.id
+    steered = s.session_class == STEERED_CLASS
     async with conn.transaction():
+        existing = {r["mode"]: r for r in await conn.fetch(_EXISTING_JEV_SQL, sid)}
+        carried = _carried_jev(q, existing)
         await conn.execute(
             "DELETE FROM telemetry_fact_prompt_features WHERE session_id = $1::uuid", sid
         )
         await conn.execute(
             "DELETE FROM telemetry_fact_session_failure_modes WHERE session_id = $1::uuid", sid
         )
+        # jev prompt / outcome rows outlive re-derivation (keyed by input hash); drop only the
+        # ones whose prompt is gone, or all of them when the session is no longer steered.
+        await conn.execute(
+            "DELETE FROM telemetry_fact_prompt_jev WHERE session_id = $1::uuid "
+            "AND NOT (prompt_index = ANY($2::int[]))",
+            sid,
+            [idx for idx, _, _, _ in q.features] if steered else [],
+        )
+        if not steered:
+            await conn.execute(
+                "DELETE FROM telemetry_fact_session_outcomes WHERE session_id = $1::uuid", sid
+            )
         if q.features:
             await conn.executemany(
                 _INSERT_FEATURES_SQL,
                 [_feature_row(s, idx, ts, kind, f) for idx, ts, kind, f in q.features],
             )
-        if q.detections:
+        rows = [(d, True) for d in q.detections] + [(d, False) for d in q.candidates]
+        if rows:
             await conn.executemany(
                 _INSERT_MODE_SQL,
                 [
@@ -341,8 +419,10 @@ async def write_session_quality(conn: Any, q: SessionQuality) -> None:
                         _dt(d.first_ts),
                         d.evidence,
                         json.dumps(d.details, default=str),
+                        fired,
+                        *_jev_columns(carried.get(d.mode)),
                     )
-                    for d in q.detections
+                    for d, fired in rows
                 ],
             )
         await conn.execute(
@@ -356,6 +436,19 @@ async def write_session_quality(conn: Any, q: SessionQuality) -> None:
             FEATURE_RULE_VERSION,
             json.dumps(RULE_VERSIONS),
         )
+    return {mode: float(r["jev_prob"]) for mode, r in carried.items()}
+
+
+def _jev_columns(row: Any) -> tuple:
+    if row is None:
+        return (None, None, None, None, None)
+    return (
+        row["jev_prob"],
+        row["jev_question_set"],
+        row["jev_input_hash"],
+        row["jev_input_tokens"],
+        row["jev_evaluated_at"],
+    )
 
 
 # ---------------------------------------------------------------- retry queue
@@ -402,12 +495,37 @@ class BatchResult:
     interactive: int = 0
     prompts: int = 0
     detections: int = 0
+    candidates: int = 0
     errors: int = 0
+    jev_calls: int = 0
+    jev_tokens: int = 0
+    jev_errors: int = 0
+    jev_prompts: int = 0
+    jev_modes: int = 0
+    jev_outcomes: int = 0
     failed: set[str] = field(default_factory=set)
     attempted: set[str] = field(default_factory=set)
     by_mode: dict[str, int] = field(default_factory=dict)
 
-    _COUNTERS = ("sessions", "interactive", "prompts", "detections", "errors")
+    _COUNTERS = (
+        "sessions",
+        "interactive",
+        "prompts",
+        "detections",
+        "candidates",
+        "errors",
+        "jev_calls",
+        "jev_tokens",
+        "jev_errors",
+        "jev_prompts",
+        "jev_modes",
+        "jev_outcomes",
+    )
+
+    def add_jev(self, j: JevStats) -> None:
+        for k in JevStats.COUNTERS:
+            name = f"jev_{k}"
+            setattr(self, name, getattr(self, name) + getattr(j, k))
 
     def merge(self, other: BatchResult) -> None:
         for k in self._COUNTERS:
@@ -425,8 +543,13 @@ def _features_for(facts: SessionFacts) -> list[tuple[int, float, str, PromptFeat
     return [(p.prompt_index, p.ts, p.kind, extract_prompt_features(p.text)) for p in facts.prompts]
 
 
-async def derive_session_batch(conn: Any, session_ids: Sequence[str]) -> BatchResult:
-    """Derive and write prompt features + failure modes for a batch of sessions."""
+async def derive_session_batch(
+    conn: Any, session_ids: Sequence[str], jev: JevClient | None = None
+) -> BatchResult:
+    """Derive and write prompt features + failure modes for a batch of sessions.
+
+    With ``jev``, every committed interactive session is then scored (module doc).
+    """
     result = BatchResult()
     if not session_ids:
         return result
@@ -461,15 +584,30 @@ async def derive_session_batch(conn: Any, session_ids: Sequence[str]) -> BatchRe
             if q is None or sid in result.failed:
                 return
             try:
+                refs = [PromptRef(p.prompt_index, p.ts, p.text, p.kind) for p in q.facts.prompts]
+                files = changed.get(sid, ())
+                steps = build_steps(events, refs)
                 q.detections = detect_failure_modes(
                     events=events,
-                    prompts=[
-                        PromptRef(p.prompt_index, p.ts, p.text, p.kind) for p in q.facts.prompts
-                    ],
-                    changed_files=changed.get(sid, ()),
+                    prompts=refs,
+                    changed_files=files,
                     questions=questions.get(sid, ()),
                     signals=signals.get(sid),
+                    steps=steps,
                 )
+                fired = {d.mode for d in q.detections}
+                q.candidates = [
+                    d
+                    for d in detect_failure_mode_candidates(steps, refs, files)
+                    if d.mode not in fired
+                ]
+                if jev is not None:
+                    q.windows = {
+                        d.mode: failure_window(steps, d)
+                        for d in (*q.detections, *q.candidates)
+                        if d.mode in CONFIRMABLE_MODES
+                    }
+                    q.outcome_state = outcome_state(steps, (c.path for c in files))
             except Exception:
                 result.errors += 1
                 result.failed.add(sid)
@@ -477,11 +615,12 @@ async def derive_session_batch(conn: Any, session_ids: Sequence[str]) -> BatchRe
 
         await stream_session_events(conn, interactive, tools, on_session)
 
+    carried: dict[str, dict[str, float]] = {}
     for sid, q in derived.items():
         if sid in result.failed:
             continue
         try:
-            await write_session_quality(conn, q)
+            carried[sid] = await write_session_quality(conn, q)
         except Exception:
             result.errors += 1
             result.failed.add(sid)
@@ -492,14 +631,63 @@ async def derive_session_batch(conn: Any, session_ids: Sequence[str]) -> BatchRe
             result.interactive += 1
         result.prompts += len(q.features)
         result.detections += len(q.detections)
+        result.candidates += len(q.candidates)
         for d in q.detections:
             result.by_mode[d.mode] = result.by_mode.get(d.mode, 0) + 1
+    if jev is not None:
+        await _score_batch(conn, jev, derived, carried, result)
     return result
 
 
-async def _derive_and_settle(conn: Any, session_ids: Sequence[str]) -> BatchResult:
+async def _score_batch(
+    conn: Any,
+    jev: JevClient,
+    derived: dict[str, SessionQuality],
+    carried: dict[str, dict[str, float]],
+    result: BatchResult,
+) -> None:
+    """jev pass over the batch's committed interactive sessions (one at a time: one conn)."""
+    steered = sorted(
+        sid
+        for sid, q in derived.items()
+        if sid in carried and q.facts.session_class == STEERED_CLASS and q.windows is not None
+    )
+    if not steered:
+        return
+    idle = await load_idle(conn, steered)
+    total = JevStats()
+    for sid in steered:
+        q = derived[sid]
+        last_event_at, is_idle = idle.get(sid, (None, False))
+        inp = SessionJevInput(
+            session_id=sid,
+            prompts=[
+                (p.prompt_index, p.kind, p.text) for p in q.facts.prompts if eligible_prompt(p.kind)
+            ],
+            modes=[
+                ModeCandidate(mode, window, carried[sid].get(mode))
+                for mode, window in (q.windows or {}).items()
+            ],
+            outcome_state=q.outcome_state,
+            last_event_at=last_event_at,
+            idle=is_idle,
+        )
+        try:
+            total.merge(await score_session(conn, jev, inp))
+        except Exception as exc:  # DB error mid-pass: retry the whole jev pass later
+            total.attempted.add(sid)
+            total.errors += 1
+            total.failed[sid] = f"{type(exc).__name__}: {exc}"
+            logger.warning("prompt_quality.jev_session_failed", session_id=sid, exc_info=True)
+    await settle_jev_retries(conn, total.succeeded, total.failed)
+    result.add_jev(total)
+
+
+async def _derive_and_settle(
+    conn: Any, session_ids: Sequence[str], jev: JevClient | None = None
+) -> BatchResult:
     try:
-        result = await derive_session_batch(conn, session_ids)
+        result = await derive_session_batch(conn, session_ids, jev)
     except Exception:
         await settle_retries(conn, (), session_ids)
         raise
@@ -519,8 +707,12 @@ async def run_incremental(
     *,
     lookback_hours: int = DEFAULT_LOOKBACK_HOURS,
     batch_size: int = DEFAULT_BATCH_SIZE,
+    jev: JevClient | None = None,
 ) -> dict[str, Any]:
     """Pending retries + sessions ingested since the watermark (see module doc).
+
+    With ``jev``, also re-derives the pending jev retries and the sessions whose outcome is due
+    (idle >= 2 h, no current outcome row), and records the run's jev token use in the state row.
 
     The scan window reaches back at least ``lookback_hours`` so a session is
     re-derived on the ticks after the productivity job (:17) has written its
@@ -535,10 +727,20 @@ async def run_incremental(
         if state is not None and state[0] is not None:
             since = min(since, state[0] - WATERMARK_MARGIN)
         retries = await list_pending_retries(conn)
-        changed = sorted(set(await list_changed_sessions(conn, since, until)) | set(retries))
+        jev_retries: list[str] = []
+        outcome_due: list[str] = []
+        if jev is not None:
+            jev_retries = await list_jev_retries(conn)
+            outcome_due = await list_outcome_due(conn)
+        changed = sorted(
+            set(await list_changed_sessions(conn, since, until))
+            | set(retries)
+            | set(jev_retries)
+            | set(outcome_due)
+        )
         total = BatchResult()
         for chunk in _chunks(changed, batch_size):
-            total.merge(await _derive_and_settle(conn, chunk))
+            total.merge(await _derive_and_settle(conn, chunk, jev))
         stats = {
             "status": "completed",
             **total.as_dict(),
@@ -546,7 +748,14 @@ async def run_incremental(
             "pending_retry": await count_pending_retries(conn),
             "scanned_from": since.isoformat(),
             "feature_rule_version": FEATURE_RULE_VERSION,
+            "jev_enabled": jev is not None,
         }
+        if jev is not None:
+            stats |= {
+                "jev_retried_sessions": len(jev_retries),
+                "jev_outcome_due": len(outcome_due),
+                "jev_pending_retry": await count_jev_retries(conn),
+            }
         await put_state(conn, STATE_COMPUTED_THROUGH, until, stats)
         logger.info("prompt_quality.incremental.done", **stats)
         return stats
@@ -561,21 +770,31 @@ async def run_backfill(
     batch_size: int = DEFAULT_BATCH_SIZE,
     progress: Callable[[BatchResult], None] | None = None,
     restart: bool = False,
+    jev: JevClient | None = None,
+    jev_only: bool = False,
 ) -> dict[str, Any]:
     """Walk every session (optionally ``last_event_at >= since``) by keyset.
+
+    ``jev`` scores each interactive session as it is derived. ``jev_only`` (requires ``jev``)
+    walks only the already-derived steered sessions whose last complete jev pass is missing or
+    stale (:func:`~neura.telemetry.jev_scoring.list_jev_stale_page`), under its own cursor
+    (:data:`STATE_JEV_CURSOR`); their deterministic rows are re-derived identically on the way.
 
     An unfiltered run saves ``{after, counters}`` under
     :data:`STATE_BACKFILL_CURSOR` after every page and resumes from it next
     time (``restart=True`` discards it). Failed sessions are queued in
     ``telemetry_prompt_quality_retry`` before the cursor moves past them.
     """
+    if jev_only and jev is None:
+        raise ValueError("jev_only needs a jev client")
     if not await try_lock(conn):
         return {"status": "locked"}
     try:
-        resumable = since is None
-        saved = await get_state(conn, STATE_BACKFILL_CURSOR) if resumable else None
+        resumable = since is None or jev_only
+        cursor_key = STATE_JEV_CURSOR if jev_only else STATE_BACKFILL_CURSOR
+        saved = await get_state(conn, cursor_key) if resumable else None
         if saved is not None and restart:
-            await delete_state(conn, STATE_BACKFILL_CURSOR)
+            await delete_state(conn, cursor_key)
             saved = None
         total = BatchResult()
         after: str | None = None
@@ -590,26 +809,33 @@ async def run_backfill(
             snapshot = await db_now(conn)
             resumed = False
         while True:
-            page = await list_session_page(conn, after_id=after, limit=batch_size, since=since)
+            if jev_only:
+                page = await list_jev_stale_page(conn, after_id=after, limit=batch_size)
+            else:
+                page = await list_session_page(conn, after_id=after, limit=batch_size, since=since)
             if not page:
                 break
-            total.merge(await _derive_and_settle(conn, page))
+            total.merge(await _derive_and_settle(conn, page, jev))
             after = page[-1]
             if resumable:
-                await put_state(
-                    conn, STATE_BACKFILL_CURSOR, snapshot, {"after": after, **total.as_dict()}
-                )
+                await put_state(conn, cursor_key, snapshot, {"after": after, **total.as_dict()})
             if progress is not None:
                 progress(total)
         stats = {
             "status": "completed",
             **total.as_dict(),
-            "mode": "backfill",
+            "mode": "jev_only" if jev_only else "backfill",
             "resumed": resumed,
             "pending_retry": await count_pending_retries(conn),
             "feature_rule_version": FEATURE_RULE_VERSION,
+            "jev_enabled": jev is not None,
         }
-        if resumable:
+        if jev is not None:
+            stats["jev_pending_retry"] = await count_jev_retries(conn)
+        if jev_only:
+            await put_state(conn, STATE_JEV_LAST_RUN, snapshot, stats)
+            await delete_state(conn, STATE_JEV_CURSOR)
+        elif resumable:
             await put_state(conn, STATE_COMPUTED_THROUGH, snapshot, stats)
             await delete_state(conn, STATE_BACKFILL_CURSOR)
         logger.info("prompt_quality.backfill.done", **stats)

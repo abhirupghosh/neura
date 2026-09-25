@@ -218,7 +218,7 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
                 "m.tool, m.repo_label, m.count, m.first_at, "
                 "m.evidence_event_ids::text[] AS evidence_event_ids, m.details::text AS details "
                 "FROM telemetry_fact_session_failure_modes m "
-                "WHERE m.mode = ANY($1::text[]) AND ($2::timestamptz IS NULL OR "
+                "WHERE m.mode = ANY($1::text[]) AND m.rule_fired AND ($2::timestamptz IS NULL OR "
                 "m.session_id IN (SELECT id FROM telemetry_sessions WHERE last_event_at >= $2))",
                 modes,
                 since,
@@ -254,7 +254,8 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
                 "FROM telemetry_fact_session_failure_modes m "
                 "JOIN telemetry_prompt_quality_sessions q ON q.session_id = m.session_id "
                 "JOIN telemetry_sessions s ON s.id = m.session_id "
-                "WHERE m.mode = ANY($1::text[]) AND q.session_class = 'interactive' "
+                "WHERE m.mode = ANY($1::text[]) AND m.rule_fired "
+                "AND q.session_class = 'interactive' "
                 "AND ($2::timestamptz IS NULL OR s.last_event_at >= $2) GROUP BY m.mode",
                 modes,
                 since,

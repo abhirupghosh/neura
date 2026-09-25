@@ -18,6 +18,16 @@ Usage:
     infisical run -- uv run python scripts/backfill_prompt_quality.py --since 2026-06-01
     infisical run -- uv run python scripts/backfill_prompt_quality.py --incremental
 
+jev scoring (telemetry migration 021; needs ``JEV_ENABLED=true`` and ``AI_GATEWAY_API_KEY``):
+
+    # full re-derivation, scoring every interactive session with jev as it goes (resumable)
+    infisical run -- uv run python scripts/backfill_prompt_quality.py --jev
+    # only fill jev answers for sessions already derived (missing / stale question sets; resumable)
+    infisical run -- uv run python scripts/backfill_prompt_quality.py --jev-only
+
+Answers are keyed by input hash, so re-running either never re-asks an unchanged question. Token
+use is logged with the progress lines and saved in the run's state row.
+
 ``TELEMETRY_DATABASE_URL`` is required (telemetry migration 020 applied:
 ``uv run alembic -c alembic_telemetry.ini upgrade head``).
 """
@@ -36,6 +46,8 @@ from urllib.parse import urlparse
 
 import asyncpg
 
+from neura.config import get_settings
+from neura.telemetry.jev import client_from_settings
 from neura.telemetry.prompt_quality_derivation import (
     DEFAULT_BATCH_SIZE,
     BatchResult,
@@ -74,6 +86,16 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     p.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
     p.add_argument("--incremental", action="store_true", help="Run the cron's pass instead.")
+    p.add_argument(
+        "--jev",
+        action="store_true",
+        help="Also score with jev (needs JEV_ENABLED=true and AI_GATEWAY_API_KEY).",
+    )
+    p.add_argument(
+        "--jev-only",
+        action="store_true",
+        help="Only fill jev answers for already-derived sessions whose jev pass is missing/stale.",
+    )
     p.add_argument("--lookback-hours", type=int, default=3)
     p.add_argument(
         "--restart",
@@ -86,24 +108,33 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 async def _amain(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    use_jev = args.jev or args.jev_only
+    jev = client_from_settings(get_settings()) if use_jev else None
+    if use_jev and jev is None:
+        raise SystemExit("--jev needs JEV_ENABLED=true and AI_GATEWAY_API_KEY.")
     dsn, ssl = _connect_args("TELEMETRY_DATABASE_URL")
     conn = await asyncpg.connect(dsn, ssl=ssl, command_timeout=3600)
     started = time.monotonic()
 
     def progress(total: BatchResult) -> None:
         logger.info(
-            "progress sessions=%d interactive=%d prompts=%d detections=%d errors=%d elapsed=%.0fs",
+            "progress sessions=%d interactive=%d prompts=%d detections=%d candidates=%d "
+            "errors=%d jev_calls=%d jev_tokens=%d jev_errors=%d elapsed=%.0fs",
             total.sessions,
             total.interactive,
             total.prompts,
             total.detections,
+            total.candidates,
             total.errors,
+            total.jev_calls,
+            total.jev_tokens,
+            total.jev_errors,
             time.monotonic() - started,
         )
 
     try:
         if args.incremental:
-            stats = await run_incremental(conn, lookback_hours=args.lookback_hours)
+            stats = await run_incremental(conn, lookback_hours=args.lookback_hours, jev=jev)
         else:
             since = (
                 datetime.combine(args.since, datetime.min.time(), tzinfo=UTC)
@@ -116,11 +147,16 @@ async def _amain(argv: Sequence[str] | None = None) -> int:
                 batch_size=args.batch_size,
                 progress=progress,
                 restart=args.restart,
+                jev=jev,
+                jev_only=args.jev_only,
             )
     finally:
         await conn.close()
+        if jev is not None:
+            await jev.aclose()
     logger.info("done %s", stats)
-    return 0 if stats.get("status") == "completed" and not stats.get("errors") else 1
+    ok = stats.get("status") == "completed" and not stats.get("errors")
+    return 0 if ok and not stats.get("jev_errors") else 1
 
 
 def main(argv: Sequence[str] | None = None) -> None:
