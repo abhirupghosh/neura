@@ -267,7 +267,7 @@ _MESSAGE_EVENT_TYPES = ("user_message", "assistant_message")
 # out on JSONB extraction from ``telemetry_events``. Session-first join
 # plus a statement timeout lets us cover ~90 days without hanging MCP.
 MESSAGE_SEARCH_BODY_DAYS = 90
-MESSAGE_SEARCH_BODY_TIMEOUT_MS = 8_000
+MESSAGE_SEARCH_BODY_TIMEOUT_MS = 20_000
 MESSAGE_SEARCH_BODY_DAYS_MAX = 365
 
 # In-session search scans one session, and ``(session_id, seq)`` leads
