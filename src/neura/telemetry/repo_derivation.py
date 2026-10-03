@@ -60,9 +60,12 @@ _T3_WORKTREE_RE = re.compile(
 _HOMEDIR_REPOS_RE = re.compile(r"^(?:/Users|/home)/[^/]+/repos/([^/]+)(?:/(.*))?$")
 # GitHub Desktop's default clone root.
 _DOCS_GITHUB_RE = re.compile(r"^(?:/Users|/home)/[^/]+/Documents/GitHub/([^/]+)(?:/(.*))?$")
-# Codex desktop dated checkouts: ``~/Documents/Codex/<date>/<repo>``.
+# Codex desktop dated checkouts: ``~/Documents/Codex/<YYYY-MM-DD…>/<repo>``.
+# The date segment must look like a date: an undated
+# ``Documents/Codex/my project`` is itself the checkout, and reading its
+# ``src/`` as the repo would mint a repo called ``src``.
 _DOCS_CODEX_RE = re.compile(
-    r"^(?:/Users|/home)/[^/]+/Documents/Codex/[^/]+/([^/]+)(?:/(.*))?$",
+    r"^(?:/Users|/home)/[^/]+/Documents/Codex/\d{4}-\d{2}-\d{2}[^/]*/([^/]+)(?:/(.*))?$",
 )
 # Conductor clones: ``~/conductor/repos/<repo>``.
 _CONDUCTOR_REPOS_RE = re.compile(r"^(?:/Users|/home)/[^/]+/conductor/repos/([^/]+)(?:/(.*))?$")

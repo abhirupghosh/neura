@@ -582,7 +582,10 @@ def subject_preview_from_text(text: str | None) -> str | None:
     raw = text.strip()
     if not raw:
         return None
-    match = _CODEX_INPUT_RE.search(raw)
+    # Only a Codex delegation envelope carries its request in ``<input>``; a
+    # prompt that merely *mentions* ``<input>`` keeps its own text.
+    is_delegation = "<codex_delegation>" in raw or "<source_thread_id>" in raw
+    match = _CODEX_INPUT_RE.search(raw) if is_delegation else None
     if match:
         inner = " ".join(match.group(1).split())
         if inner and not looks_like_noise_prompt(inner):

@@ -425,3 +425,8 @@ def test_display_subject_hides_stored_system_prompt() -> None:
         == "Pre-PR review"
     )
     assert display_session_subject(first_prompt_preview="fix the bug") == "fix the bug"
+
+
+def test_input_tag_outside_delegation_is_kept() -> None:
+    text = "Fix the XML parser: <input>hello</input> should preserve whitespace."
+    assert subject_preview_from_text(text) == text

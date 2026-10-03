@@ -610,3 +610,13 @@ def test_locator_matches_new_clone_roots() -> None:
         "src/x.py",
     )
     assert repo_locator_from_path("/Users/a/.openclaw/workspace/x.py") is None
+
+
+def test_undated_documents_codex_checkout_is_not_a_clone_root() -> None:
+    from neura.telemetry.repo_derivation import repo_locator_from_path
+
+    assert repo_locator_from_path("/Users/a/Documents/Codex/my project/src/main.py") is None
+    assert repo_locator_from_path("/Users/a/Documents/Codex/2026-08-30/neura/src/main.py") == (
+        "neura",
+        "src/main.py",
+    )
