@@ -23,6 +23,7 @@ from neura.db.telemetry_pool import (
     is_configured as telemetry_is_configured,
 )
 from neura.documents.mcp import register_docs_mcp
+from neura.security_headers import SecurityHeadersMiddleware
 from neura.server.api import api_router
 from neura.server.api_agent_orchestrator import agent_orchestrator_router
 from neura.server.api_artifacts import artifact_router
@@ -163,9 +164,17 @@ def create_app() -> FastAPI:
     """Build the FastAPI application with security middleware.
 
     Middleware executes in reverse registration order (last added = first to run):
-    1. IPAllowlistMiddleware — block non-GitHub IPs from webhook routes
-    2. RateLimitMiddleware — prevent abuse (60 req/min per IP)
-    3. HMACMiddleware — verify webhook payload signatures
+    1. SecurityHeadersMiddleware — HSTS/nosniff/Referrer-Policy/frame protection
+       on every response, including rejections from the layers below
+    2. TenantContextMiddleware — resolve the request's tenant for RLS
+    3. IPAllowlistMiddleware — block non-GitHub IPs from webhook routes
+    4. RateLimitMiddleware — prevent abuse (60 req/min per IP)
+    5. GzipRequestMiddleware — inflate gzip request bodies
+    6. HMACMiddleware — verify webhook payload signatures
+
+    /docs, /redoc and /openapi.json are served only when
+    NEURA_API_DOCS_ENABLED is set (off by default, so deployed envs don't
+    publish the schema).
 
     When SLACK_BOT_TOKEN and SLACK_SIGNING_SECRET are set, the Slack Bolt app
     is created and mounted at /slack/events.
@@ -186,7 +195,14 @@ def create_app() -> FastAPI:
     # by walking the app's startup/shutdown handler lists ourselves, in
     # the same task that enters the MCP session managers.
 
-    application = FastAPI(title="Neura", version="0.1.0")
+    docs_enabled = settings.NEURA_API_DOCS_ENABLED
+    application = FastAPI(
+        title="Neura",
+        version="0.1.0",
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
+    )
     application.state.mcp_session_starters = []
 
     # Middleware stack (last registered = outermost = runs first)
@@ -211,6 +227,10 @@ def create_app() -> FastAPI:
         hookdeck_secret=settings.HOOKDECK_SIGNATURE_SECRET,
     )
     application.add_middleware(TenantContextMiddleware)
+    # Outermost: decorates every response, including 401/403/429 rejections
+    # the middleware above returns without reaching a route. Pure ASGI, so
+    # SSE / Streamable-HTTP MCP bodies are never buffered.
+    application.add_middleware(SecurityHeadersMiddleware)
 
     application.include_router(webhook_router)
     application.include_router(api_router)

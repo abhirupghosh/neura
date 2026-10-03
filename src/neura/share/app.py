@@ -27,6 +27,7 @@ from neura.config import Settings, get_settings
 from neura.db.repositories.document_repo import DocumentRepository
 from neura.documents.render import build_page, security_headers
 from neura.documents.service import load_and_render_response
+from neura.security_headers import SecurityHeadersMiddleware
 
 if TYPE_CHECKING:
     from neura.db.connection import DatabasePool
@@ -110,7 +111,18 @@ def create_share_app() -> FastAPI:
             except Exception as exc:  # noqa: BLE001
                 logger.warning("share.pool_disconnect_failed", error_type=type(exc).__name__)
 
-    app = FastAPI(title="Neura Share", lifespan=_lifespan, docs_url=None, redoc_url=None)
+    # Share URLs are flat ``/{share_token}``, so trailing-slash redirects are
+    # never useful — and a redirect built from a mis-trusted proxy scheme is how
+    # an https request got bounced to ``http://`` (pentest 2026-09-11).
+    app = FastAPI(
+        title="Neura Share",
+        lifespan=_lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        redirect_slashes=False,
+    )
+    app.add_middleware(SecurityHeadersMiddleware)
 
     @app.get("/health", include_in_schema=False)
     @app.get("/healthz", include_in_schema=False)

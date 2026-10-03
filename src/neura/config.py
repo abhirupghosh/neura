@@ -307,6 +307,11 @@ class Settings(BaseSettings):
     RAILWAY_ENVIRONMENT_ID: str = ""
     RAILWAY_SERVICE_IDS: str = ""
 
+    # Serve /docs, /redoc and /openapi.json on the main API. Off by default so
+    # deployed environments never publish the route schema (admin, purge,
+    # telemetry routes included); local agent slots opt in via agent-env.sh.
+    NEURA_API_DOCS_ENABLED: bool = False
+
     # NEURA-562: Skip the FastAPI lifespan handlers that connect to Postgres
     # (the main ``db_pool`` plus agent-workbench / orchestrator pools).
     # Used by Railway PR-preview envs, which are duplicated from production
