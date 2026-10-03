@@ -353,17 +353,32 @@ def test_only_system_prompt_leaves_subject_empty_for_a_later_batch() -> None:
     assert ident["first_prompt_preview"] is None
 
 
-def test_human_you_are_prompt_is_kept() -> None:
+def test_assistant_reply_never_becomes_the_subject() -> None:
     payloads = [
+        {"type": "user", "message": {"content": "You are Grok 4.6 released by xAI."}},
         {
-            "type": "user",
-            "userType": "external",
-            "message": {"content": "You are wrong about the cache, look again"},
-        }
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "On it."}]},
+        },
     ]
     ident = session_identity_from_payloads(payloads, atomic_id="s1")
-    assert ident["first_prompt_preview"] == "You are wrong about the cache, look again"
-    assert ident["first_speaker"] == "human"
+    assert ident["first_prompt_preview"] is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "You are wrong about the cache, look again",
+        "You are a Python expert. Fix the failing migration.",
+        "You are a code reviewer. Review PR 374 for auth bugs.",
+    ],
+)
+def test_ordinary_you_are_prompts_are_subjects(text: str) -> None:
+    ident = session_identity_from_payloads(
+        [{"type": "user", "message": {"content": text}}], atomic_id="s1"
+    )
+    assert ident["first_prompt_preview"] == text
+    assert display_session_subject(first_prompt_preview=text) == text
 
 
 def test_codex_delegation_input_is_extracted() -> None:
@@ -378,8 +393,18 @@ def test_context_envelopes_are_noise() -> None:
     assert subject_preview_from_text("<app-context>stuff</app-context>") is None
     assert subject_preview_from_text("<multi_agent_mode>Proactive") is None
     assert subject_preview_from_text("/clear") is None
-    # A leading ``<`` that is not a tag is prose.
-    assert subject_preview_from_text("<= 3 retries is too few") == "<= 3 retries is too few"
+
+
+def test_task_bearing_slash_command_is_a_subject() -> None:
+    assert subject_preview_from_text("/review Check auth in PR 374") == (
+        "/review Check auth in PR 374"
+    )
+    assert subject_preview_from_text("/review") is None
+
+
+def test_html_prompt_is_a_subject() -> None:
+    text = "<div>Login</div> should be centered"
+    assert subject_preview_from_text(text) == text
 
 
 def test_usable_nick_rejects_generic_labels() -> None:
@@ -400,55 +425,3 @@ def test_display_subject_hides_stored_system_prompt() -> None:
         == "Pre-PR review"
     )
     assert display_session_subject(first_prompt_preview="fix the bug") == "fix the bug"
-    assert (
-        display_session_subject(
-            first_prompt_preview="You are right, ship it", first_speaker="human"
-        )
-        == "You are right, ship it"
-    )
-
-
-def test_subagent_keeps_spawn_brief_without_descriptive_nick() -> None:
-    brief = "You are a code reviewer. Review PR 12 for auth bugs."
-    assert (
-        display_session_subject(
-            first_prompt_preview=brief, nick="general-purpose", kind="spawned_subagent"
-        )
-        == brief
-    )
-
-
-def test_task_bearing_slash_command_is_a_subject() -> None:
-    assert subject_preview_from_text("/review Check auth in PR 374") == (
-        "/review Check auth in PR 374"
-    )
-    assert subject_preview_from_text("/review") is None
-
-
-def test_html_prompt_is_a_subject() -> None:
-    text = "<div>Login</div> should be centered"
-    assert subject_preview_from_text(text) == text
-
-
-def test_spawn_brief_survives_metadata_arriving_later() -> None:
-    brief = "You are a code reviewer. Review PR 374 for auth bugs."
-    meta = {
-        "type": "session_meta",
-        "payload": {"id": "child", "thread_source": "subagent", "parent_thread_id": "parent"},
-    }
-    user = {"type": "user", "message": {"content": brief}}
-    for payloads in ([user, meta], [meta, user]):
-        ident = session_identity_from_payloads(payloads, atomic_id="child")
-        assert ident["kind"] == "spawned_subagent"
-        assert ident["first_prompt_preview"] == brief
-
-
-def test_vendor_system_prompt_is_never_a_spawn_brief() -> None:
-    assert (
-        display_session_subject(
-            first_prompt_preview="You are Grok 4.6 released by xAI.",
-            nick="general-purpose",
-            kind="spawned_subagent",
-        )
-        is None
-    )

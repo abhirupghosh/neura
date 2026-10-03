@@ -1391,8 +1391,6 @@ def _row_to_session(
         first_prompt_preview=display_session_subject(
             first_prompt_preview=row.get("first_prompt_preview"),
             nick=row.get("nick"),
-            first_speaker=row.get("first_speaker"),
-            kind=row.get("kind"),
         ),
         repo_full_name=repo_full_name,
         repo_owner_canonical=repo_owner_canonical,
@@ -1457,8 +1455,6 @@ def _row_to_session_summary(
         first_prompt_preview=display_session_subject(
             first_prompt_preview=row.get("first_prompt_preview"),
             nick=row.get("nick"),
-            first_speaker=row.get("first_speaker"),
-            kind=row.get("kind"),
         ),
         github_issue=row.get("github_issue"),
         **_session_rollup_fields(row),

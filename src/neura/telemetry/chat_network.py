@@ -73,15 +73,17 @@ INJECT_PREFIXES = (
     "<user_info>",
 )
 
-# Agent system / spawn prompts (``You are Grok 4.6…``, ``You are `/root`…``)
-# are not a session subject. 74% of prod ``first_prompt_preview`` values were
-# these before ingest learned to skip them.
-_SYSTEM_PROMPT_RE = re.compile(r"^(?:you are\b|you'?re\b|<\|)", re.I)
+# The vendor's own harness prompt: ``You are Grok 4.6 released by xAI``,
+# ``You are `/root`, the primary agent``. 74% of prod
+# ``first_prompt_preview`` values were these before ingest learned to skip
+# them. Deliberately *not* every "You are …": a parent's brief (``You are a
+# code reviewer. Review PR 12``) or a user prompt (``You are a Python
+# expert. Fix the migration``) is a real subject.
+_VENDOR_SYSTEM_RE = re.compile(
+    r"^(?:you are\s+(?:grok|claude|codex|chatgpt|`?/root`?)\b|<\|)",
+    re.I,
+)
 _MODE_TAG_RE = re.compile(r"^<\w+_mode>", re.I)
-# The vendor's own harness prompt (``You are Grok 4.6 released by xAI``,
-# ``You are `/root`, the primary agent``). Unlike a parent's spawn brief
-# (``You are a code reviewer. Review PR 12``) it never describes the task.
-_VENDOR_SYSTEM_RE = re.compile(r"^you are\s+(?:grok|claude|codex|chatgpt|`?/root`?)\b", re.I)
 _CODEX_INPUT_RE = re.compile(r"<input>(.*?)</input>", re.S | re.I)
 # A *bare* control command. ``/review Check auth in PR 374`` carries a task
 # and stays a subject; ``/clear`` alone does not.
@@ -526,35 +528,29 @@ def preview(text: str | None, n: int = 180) -> str:
 
 
 def looks_like_system_prompt(text: str | None) -> bool:
-    """True when *text* is an agent system / spawn prompt, not a user subject."""
+    """True when *text* is a vendor harness prompt, not a user subject."""
     if not text or not isinstance(text, str):
         return False
     trimmed = text.strip()
     if not trimmed:
         return False
-    if _MODE_TAG_RE.match(trimmed):
-        return True
-    return bool(_SYSTEM_PROMPT_RE.match(trimmed))
+    return bool(_MODE_TAG_RE.match(trimmed) or _VENDOR_SYSTEM_RE.match(trimmed))
 
 
-def looks_like_noise_prompt(text: str | None, *, human: bool = False) -> bool:
+def looks_like_noise_prompt(text: str | None) -> bool:
     """True when *text* should not be stored or shown as a session subject.
 
-    ``human=True`` means the speaker is a known human (Claude
-    ``userType=external``): a person may well open with "You are wrong…",
-    so the system-prompt rule is skipped and only envelopes are noise.
+    Only *known* shapes are noise — vendor harness prompts, context
+    envelopes, bare control commands. A human may well open with
+    ``<div>Login</div> should be centered`` or ``You are wrong about…``.
     """
     if not text or not isinstance(text, str) or not text.strip():
         return True
     trimmed = text.lstrip()
-    if not human and looks_like_system_prompt(trimmed):
+    if looks_like_system_prompt(trimmed):
         return True
     if trimmed.startswith(INJECT_PREFIXES):
         return True
-    if _MODE_TAG_RE.match(trimmed):
-        return True
-    # Only *known* envelopes are noise: a human may well open with
-    # ``<div>Login</div> should be centered``.
     return bool(_SLASH_CMD_RE.match(trimmed))
 
 
@@ -573,7 +569,7 @@ def usable_nick(nick: str | None) -> str | None:
     return preview(trimmed, n=80) or None
 
 
-def subject_preview_from_text(text: str | None, *, human: bool = False) -> str | None:
+def subject_preview_from_text(text: str | None) -> str | None:
     """Collapse a first user/system blob into a listable subject, or ``None``.
 
     A Codex delegation blob carries the real request in ``<input>…</input>``;
@@ -589,9 +585,9 @@ def subject_preview_from_text(text: str | None, *, human: bool = False) -> str |
     match = _CODEX_INPUT_RE.search(raw)
     if match:
         inner = " ".join(match.group(1).split())
-        if inner and not looks_like_noise_prompt(inner, human=human):
+        if inner and not looks_like_noise_prompt(inner):
             return preview(inner) or None
-    if looks_like_noise_prompt(raw, human=human):
+    if looks_like_noise_prompt(raw):
         return None
     return preview(raw) or None
 
@@ -600,30 +596,35 @@ def display_session_subject(
     *,
     first_prompt_preview: str | None,
     nick: str | None = None,
-    first_speaker: str | None = None,
-    kind: str | None = None,
 ) -> str | None:
     """Read-time subject: hide stored noise, fall back to a useful nick.
 
     Rows ingested before the write-side fix still hold ``You are Grok…`` in
-    ``first_prompt_preview``; this hides them without a backfill. A spawned
-    subagent with no descriptive nick keeps its spawn prompt — that brief is
-    the best subject it has.
+    ``first_prompt_preview``; this hides them without a backfill.
     """
     if first_prompt_preview:
-        subject = subject_preview_from_text(first_prompt_preview, human=first_speaker == "human")
+        subject = subject_preview_from_text(first_prompt_preview)
         if subject:
             return subject
-    nick_subject = usable_nick(nick)
-    if nick_subject:
-        return nick_subject
-    if (
-        first_prompt_preview
-        and not _VENDOR_SYSTEM_RE.match(first_prompt_preview.strip())
-        and (first_speaker == "parent_agent" or kind in {"spawned_subagent", "workflow_agent"})
-    ):
-        return first_prompt_preview
-    return None
+    return usable_nick(nick)
+
+
+def _is_assistant_payload(payload: dict[str, Any]) -> bool:
+    """An assistant turn is never the session subject.
+
+    Once a vendor harness prompt is skipped, the next text in the batch can
+    be the model's own reply; storing it would lock a wrong title into the
+    first-write-wins column.
+    """
+    inner = inner_payload(payload)
+    msg = payload.get("message")
+    role = msg.get("role") if isinstance(msg, dict) else None
+    return (
+        payload.get("type") == "assistant"
+        or role == "assistant"
+        or inner.get("role") == "assistant"
+        or inner.get("type") == "agent_message"
+    )
 
 
 def _first_str(*values: Any) -> str | None:
@@ -687,8 +688,6 @@ def session_identity_from_payloads(
         "repo_source": None,
         "git_root": None,
     }
-    spawn_brief: str | None = None
-    spawn_brief_speaker: str | None = None
     for payload in payloads:
         if not isinstance(payload, dict):
             continue
@@ -719,28 +718,18 @@ def session_identity_from_payloads(
             if git.get("repo_name"):
                 ident["repo_name"] = git["repo_name"]
         text = first_user_text(payload)
-        if text and ident["first_prompt_preview"] is None:
+        if text and ident["first_prompt_preview"] is None and not _is_assistant_payload(payload):
             speaker = classify_speaker(payload, kind=ident["kind"])
             # first_speaker CHECK is not widened in this slice — only
-            # persist values the 008 constraint already accepts.
+            # persist values the 008 constraint already accepts. A vendor
+            # harness prompt or context envelope is skipped so a later real
+            # prompt can fill the first-write-wins column.
             if speaker in {"human", "parent_agent", "unknown"}:
-                subject = subject_preview_from_text(text, human=speaker == "human")
+                subject = subject_preview_from_text(text)
                 if subject:
                     if speaker != "unknown":
                         ident["first_speaker"] = speaker
                     ident["first_prompt_preview"] = subject
-                elif (
-                    spawn_brief is None
-                    and speaker in {"parent_agent", "unknown"}
-                    and looks_like_system_prompt(text)
-                    and not _VENDOR_SYSTEM_RE.match(text.strip())
-                ):
-                    # Kept aside: the batch's kind may only become
-                    # ``spawned_subagent`` on a later payload, so whether a
-                    # ``You are a reviewer…`` brief is a subject is decided
-                    # after the loop, not on arrival order.
-                    spawn_brief = preview(text)
-                    spawn_brief_speaker = speaker
         if ident["github_issue"] is None:
             ident["github_issue"] = github_issue_from_text(
                 text,
@@ -763,21 +752,6 @@ def session_identity_from_payloads(
         ident["kind"] = "human_root" if not ident["parent_external_id"] else "spawned_subagent"
     if ident["family_id"] is None:
         ident["family_id"] = atomic_id
-    if (
-        ident["first_prompt_preview"] is None
-        and spawn_brief is not None
-        and (
-            spawn_brief_speaker == "parent_agent"
-            or ident["kind"] in {"spawned_subagent", "workflow_agent"}
-        )
-    ):
-        # A subagent's spawn brief is the best subject it will ever get, so
-        # it is stored when no real prompt showed up. Nothing else is: the
-        # column is first-write-wins, so a nick stored here would lock out a
-        # real prompt arriving in a later batch. The read path falls back to
-        # a descriptive nick instead (:func:`display_session_subject`).
-        ident["first_prompt_preview"] = spawn_brief
-        ident["first_speaker"] = ident["first_speaker"] or "parent_agent"
     return ident
 
 
