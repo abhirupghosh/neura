@@ -82,8 +82,42 @@ def test_session_text_table_shape(migration):
     } <= set(indexes)
 
 
+def test_state_table_records_rule_version_and_context(migration):
+    module, op = migration
+    module.upgrade()
+    tables = {c.args[0]: c.args[1:] for c in op.method_calls if c[0] == "create_table"}
+    cols = {c.name: c for c in tables["telemetry_session_text_state"] if hasattr(c, "name")}
+    assert {"rule_version", "context_key", "projected_seq", "last_error", "attempts"} <= set(cols)
+    assert cols["context_key"].nullable is False
+
+
 def test_downgrade_drops_both_tables(migration):
     module, op = migration
     module.downgrade()
     dropped = [c.args[0] for c in op.method_calls if c[0] == "drop_table"]
     assert dropped == ["telemetry_session_text_state", "telemetry_session_text"]
+
+
+def test_downgrade_clears_state_keys_under_a_lock_timeout(migration):
+    module, op = migration
+    module.downgrade()
+    calls = [(c[0], c.args) for c in op.method_calls]
+    executed = [str(a[0]) for n, a in calls if n == "execute"]
+    first_drop = next(i for i, (n, _) in enumerate(calls) if n == "drop_table")
+    before_drop = [str(a[0]) for n, a in calls[:first_drop] if n == "execute"]
+    assert any(s.startswith("SET LOCAL lock_timeout") for s in before_drop)
+    deletes = [s for s in before_drop if s.startswith("DELETE FROM telemetry_productivity_state")]
+    assert deletes == ["DELETE FROM telemetry_productivity_state WHERE key LIKE 'session_text.%'"]
+    assert executed.index(deletes[0]) > 0, "the timeout is set first"
+
+
+def test_state_key_pattern_covers_the_projection_keys(migration):
+    from neura.telemetry.session_text_derivation import (
+        STATE_BACKFILL_CURSOR,
+        STATE_COMPUTED_THROUGH,
+    )
+
+    module, _ = migration
+    prefix = module._STATE_KEY_PATTERN.rstrip("%")
+    assert STATE_COMPUTED_THROUGH.startswith(prefix)
+    assert STATE_BACKFILL_CURSOR.startswith(prefix)

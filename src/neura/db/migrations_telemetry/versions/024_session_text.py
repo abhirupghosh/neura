@@ -27,11 +27,16 @@ Tables:
 * ``telemetry_session_text_state`` — one row per projected session: the
   ``seq`` watermark (``projected_seq``), the family root and whether it is
   final (``root_complete``), counters, the
-  ``rule_version`` that produced the rows, and ``last_error`` / ``attempts``
-  for the retry queue.
+  ``rule_version`` and speaker-attribution ``context_key`` that produced the
+  rows (either changing re-projects the session), and ``last_error`` /
+  ``attempts`` for the retry queue.
 
 Both cascade from ``telemetry_sessions``. Plain tables: rows are written per
 session, and the new table is not on any hot path (no hypertable).
+
+Downgrade drops both tables and the projection's watermark / backfill cursor
+keys in ``telemetry_productivity_state`` (``session_text.*``): left behind,
+they would make a re-upgraded database's cron and backfill skip history.
 """
 
 from __future__ import annotations
@@ -49,8 +54,12 @@ SPEAKERS = ("human", "parent_agent", "assistant", "compaction", "reasoning")
 
 #: Adding a FOREIGN KEY takes SHARE ROW EXCLUSIVE on ``telemetry_sessions``,
 #: which live ingest writes continuously: fail fast instead of queueing every
-#: ingest write behind the migration (same mitigation as 020 / 023).
+#: ingest write behind the migration (same mitigation as 020 / 023). Dropping
+#: the tables locks ``telemetry_sessions`` the same way.
 _DDL_LOCK_TIMEOUT = "5s"
+#: ``telemetry_productivity_state`` keys the projection owns
+#: (``session_text_derivation.STATE_*``).
+_STATE_KEY_PATTERN = "session_text.%"
 
 
 def _in_list(column: str, values: tuple[str, ...]) -> str:
@@ -160,6 +169,13 @@ def upgrade() -> None:
         sa.Column("units", sa.Integer(), nullable=False, server_default=zero),
         sa.Column("redaction_hits", sa.Integer(), nullable=False, server_default=zero),
         sa.Column("rule_version", sa.Text(), nullable=False),
+        sa.Column(
+            "context_key",
+            sa.Text(),
+            nullable=False,
+            server_default=sa.text("''"),
+            comment="Speaker-attribution context (tool, child, automated) the rows used.",
+        ),
         sa.Column("projected_at", tstz, nullable=False, server_default=now),
         sa.Column("root_checked_at", tstz, nullable=True),
         sa.Column("last_error", sa.Text(), nullable=True),
@@ -184,5 +200,9 @@ def upgrade() -> None:
 def downgrade() -> None:
     if op.get_bind().dialect.name != "postgresql":
         return
+    op.execute(sa.text(f"SET LOCAL lock_timeout = '{_DDL_LOCK_TIMEOUT}'"))
+    op.execute(
+        sa.text(f"DELETE FROM telemetry_productivity_state WHERE key LIKE '{_STATE_KEY_PATTERN}'")
+    )
     op.drop_table("telemetry_session_text_state")
     op.drop_table("telemetry_session_text")

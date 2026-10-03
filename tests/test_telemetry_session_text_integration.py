@@ -10,6 +10,7 @@ idempotent re-projection, retries.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import uuid
@@ -22,10 +23,14 @@ import pytest
 import pytest_asyncio
 
 import neura.telemetry.session_text_derivation as std
+from neura.telemetry.session_text import RULE_VERSION
 from neura.telemetry.session_text_derivation import (
+    INCOMPLETE_ERROR,
+    MAX_ATTEMPTS,
     REAL_START,
     STATE_BACKFILL_CURSOR,
     STATE_COMPUTED_THROUGH,
+    list_retry_sessions,
     project_session_batch,
     refresh_family_roots,
     run_backfill,
@@ -180,6 +185,34 @@ async def rows(conn: asyncpg.Connection, sid: str) -> list[asyncpg.Record]:
 async def state(conn: asyncpg.Connection, sid: str) -> asyncpg.Record:
     return await conn.fetchrow(
         "SELECT * FROM telemetry_session_text_state WHERE session_id = $1::uuid", sid
+    )
+
+
+async def make_old(conn: asyncpg.Connection, *sids: str) -> None:
+    """Age sessions out of the incremental window: uploaded and created 2 days ago,
+    with the watermark stamped now (``run_incremental(lookback_hours=0)`` then
+    scans only the last :data:`WATERMARK_MARGIN`)."""
+    for sid in sids:
+        await conn.execute(
+            "UPDATE telemetry_events SET ingested_at = ingested_at - interval '2 days' "
+            "WHERE session_id = $1::uuid",
+            sid,
+        )
+        await conn.execute(
+            "UPDATE telemetry_sessions SET created_at = created_at - interval '2 days' "
+            "WHERE id = $1::uuid",
+            sid,
+        )
+    await conn.execute(
+        "INSERT INTO telemetry_productivity_state (key, value_at, details) "
+        "VALUES ($1, now(), '{}') ON CONFLICT (key) DO UPDATE SET value_at = now()",
+        STATE_COMPUTED_THROUGH,
+    )
+
+
+async def watermark(conn: asyncpg.Connection) -> Any:
+    return await conn.fetchval(
+        "SELECT value_at FROM telemetry_productivity_state WHERE key = $1", STATE_COMPUTED_THROUGH
     )
 
 
@@ -373,10 +406,14 @@ async def test_late_parent_moves_root_and_drops_replay(conn: asyncpg.Connection)
     assert st["family_root_session_id"] == uuid.UUID(child) and st["root_complete"] is False
     assert len(await rows(conn, child)) == 2
 
+    # The child is long out of the window when its parent finally arrives: only
+    # the fork-candidate path can bring it back.
+    await make_old(conn, child)
     parent = await seed.session(tool="codex", ext=parent_ext, originator="Codex Desktop")
     await seed.event(parent, "user_message", m(0), x_msg("user", "Review the diff", "msg_u1"))
-    stats = await run_incremental(conn)
+    stats = await run_incremental(conn, lookback_hours=0)
     assert stats["errors"] == 0
+    assert stats["fork_candidates"] >= 1
     kid = await rows(conn, child)
     assert [r["text"] for r in kid] == ["Child work"], "replayed parent line removed"
     assert {r["root"] for r in kid} == {parent}
@@ -509,7 +546,9 @@ async def test_backfill_resumes_from_cursor(conn: asyncpg.Connection) -> None:
         "VALUES ($1, $2, $3::jsonb)",
         STATE_BACKFILL_CURSOR,
         snapshot,
-        json.dumps({"after": sids[0], "rebuild": False, "sessions": 1}),
+        json.dumps(
+            {"after": sids[0], "rebuild": False, "rule_version": RULE_VERSION, "sessions": 1}
+        ),
     )
     stats = await run_backfill(conn, batch_size=1)
     assert stats["resumed"] is True
@@ -542,3 +581,369 @@ async def test_session_delete_cascades(conn: asyncpg.Connection) -> None:
     await conn.execute("DELETE FROM telemetry_sessions WHERE id = $1::uuid", sid)
     assert await conn.fetchval("SELECT count(*) FROM telemetry_session_text") == 0
     assert await conn.fetchval("SELECT count(*) FROM telemetry_session_text_state") == 0
+
+
+# ---------------------------------------------------------------- review round 1
+
+
+async def test_claude_fork_copy_dropped_when_original_arrives_later(
+    conn: asyncpg.Connection,
+) -> None:
+    seed = _Seeder(conn)
+    orig_ext, fork_ext = str(uuid.uuid4()), str(uuid.uuid4())
+    shared = c_user("design the search API", sessionId=orig_ext)
+    fork = await seed.session(ext=fork_ext)
+    await seed.event(fork, "user_message", m(0), shared)
+    await seed.event(fork, "user_message", m(9), c_user("now add paging", sessionId=fork_ext))
+    await run_incremental(conn)
+    assert len(await rows(conn, fork)) == 2, "no original yet: the copy cannot be proven"
+
+    await make_old(conn, fork)
+    orig = await seed.session(ext=orig_ext)
+    await seed.event(orig, "user_message", m(0), shared)
+    stats = await run_incremental(conn, lookback_hours=0)
+    assert stats["fork_candidates"] >= 1 and stats["errors"] == 0
+    assert [r["text"] for r in await rows(conn, fork)] == ["now add paging"]
+    assert [r["text"] for r in await rows(conn, orig)] == ["design the search API"]
+
+
+async def test_rule_bump_reaches_idle_sessions_through_the_hourly_run(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = _Seeder(conn)
+    sid = await seed.session()
+    await seed.event(sid, "user_message", m(0), c_user("prompt"))
+    await run_backfill(conn)
+    await make_old(conn, sid)
+
+    monkeypatch.setattr(std, "RULE_VERSION", "test-next")
+    stats = await run_incremental(conn, lookback_hours=0)
+    assert stats["status"] == "completed"
+    assert stats["stale_sessions"] == 1 and stats["rebuilt"] == 1
+    assert (await state(conn, sid))["rule_version"] == "test-next"
+    assert [r["text"] for r in await rows(conn, sid)] == ["prompt"]
+
+    stats = await run_incremental(conn, lookback_hours=0)
+    assert stats["stale_sessions"] == 0 and stats["sessions"] == 0
+
+
+async def test_identity_change_reattributes_speakers(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    sid = await seed.session(ext="a1b2c3d4e5f6a7b8d")
+    await seed.event(sid, "user_message", m(0), c_user("Review the diff for auth bugs."))
+    await run_backfill(conn)
+    assert [r["speaker"] for r in await rows(conn, sid)] == ["human"]
+    assert (await state(conn, sid))["context_key"] == "claude:0:0"
+
+    # A later upload names the parent: the same line is a brief, not a person.
+    await conn.execute(
+        "UPDATE telemetry_sessions SET kind = 'spawned_subagent', "
+        "parent_external_id = 'parent-ext' WHERE id = $1::uuid",
+        sid,
+    )
+    stats = await project_session_batch(conn, [sid])
+    assert stats.rebuilt == 1 and stats.errors == 0
+    assert [(r["speaker"], r["text"]) for r in await rows(conn, sid)] == [
+        ("parent_agent", "Review the diff for auth bugs.")
+    ]
+    assert (await state(conn, sid))["context_key"] == "claude:1:0"
+
+
+async def test_edge_arriving_after_the_child_moves_its_root(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    root = await seed.session(tool="grok", ext="grok-root-late")
+    child = await seed.session(tool="grok", ext="grok-child-late", kind="spawned_subagent")
+    await seed.event(child, "user_message", m(1), {"type": "user", "content": "Explore auth."})
+    await run_backfill(conn)
+    st = await state(conn, child)
+    assert st["family_root_session_id"] == uuid.UUID(child)
+    assert st["root_complete"] is False, "a subagent with no parent link yet is provisional"
+
+    await make_old(conn, child)
+    await conn.execute(
+        "INSERT INTO telemetry_session_edges (user_id, tool, src_external_id, dst_external_id, "
+        "rel) VALUES ($1, 'grok', 'grok-root-late', 'grok-child-late', 'spawned_subagent')",
+        USER,
+    )
+    await seed.event(root, "user_message", m(2), {"type": "user", "content": "spawned"})
+    stats = await run_incremental(conn, lookback_hours=0)
+    assert stats["edge_children"] == 1
+    assert {r["root"] for r in await rows(conn, child)} == {root}
+    st = await state(conn, child)
+    assert st["family_root_session_id"] == uuid.UUID(root) and st["root_complete"] is True
+
+
+async def test_provisional_subagent_root_is_refreshed_without_new_events(
+    conn: asyncpg.Connection,
+) -> None:
+    seed = _Seeder(conn)
+    root = await seed.session(tool="grok", ext="grok-root-r")
+    child = await seed.session(tool="grok", ext="grok-child-r", kind="spawned_subagent")
+    await seed.event(child, "user_message", m(1), {"type": "user", "content": "Explore."})
+    await run_backfill(conn)
+    await conn.execute(
+        "INSERT INTO telemetry_session_edges (user_id, tool, src_external_id, dst_external_id, "
+        "rel) VALUES ($1, 'grok', 'grok-root-r', 'grok-child-r', 'spawned_subagent')",
+        USER,
+    )
+    assert await refresh_family_roots(conn) == 1
+    assert {r["root"] for r in await rows(conn, child)} == {root}
+
+
+async def test_failure_on_a_projected_session_keeps_its_watermark(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = _Seeder(conn)
+    sid = await seed.session()
+    await seed.event(sid, "user_message", m(0), c_user("first prompt"))
+    await run_backfill(conn)
+    await seed.event(sid, "user_message", m(1), c_user("second prompt"))
+    real = std.project_event
+
+    def broken(event_type: str, payload: dict, ctx: Any) -> Any:
+        raise RuntimeError("extract failed")
+
+    monkeypatch.setattr(std, "project_event", broken)
+    stats = await run_incremental(conn)
+    assert stats["errors"] == 1
+    assert stats["events"] == 0, "a failed session's events are not counted"
+    st = await state(conn, sid)
+    assert st["projected_seq"] == 1 and st["rule_version"] == RULE_VERSION
+    assert st["attempts"] == 1 and "extract failed" in st["last_error"]
+    await run_incremental(conn)
+    assert (await state(conn, sid))["attempts"] == 2
+
+    monkeypatch.setattr(std, "project_event", real)
+    stats = await run_incremental(conn)
+    assert stats["errors"] == 0 and stats["units"] == 1
+    assert [r["text"] for r in await rows(conn, sid)] == ["first prompt", "second prompt"]
+    st = await state(conn, sid)
+    assert st["last_error"] is None and st["attempts"] == 0 and st["projected_seq"] == 2
+
+    await conn.execute(
+        "UPDATE telemetry_session_text_state SET last_error = 'x', attempts = $2 "
+        "WHERE session_id = $1::uuid",
+        sid,
+        MAX_ATTEMPTS,
+    )
+    assert sid not in await list_retry_sessions(conn)
+    await conn.execute(
+        "UPDATE telemetry_session_text_state SET attempts = $2 WHERE session_id = $1::uuid",
+        sid,
+        MAX_ATTEMPTS - 1,
+    )
+    assert sid in await list_retry_sessions(conn)
+
+
+async def _seed_mixed(seed: _Seeder, sid: str) -> list[str]:
+    """Seven events, five of them text, in seq order."""
+    await seed.event(sid, "user_message", m(0), c_user("p1"))
+    await seed.event(sid, "assistant_message", m(1), c_tool_use())
+    await seed.event(sid, "user_message", m(2), c_tool_result("out"))
+    await seed.event(sid, "assistant_message", m(3), c_assistant("a1"))
+    await seed.event(sid, "user_message", m(4), c_user("p2"))
+    await seed.event(sid, "assistant_message", m(5), c_assistant("a2"))
+    await seed.event(sid, "user_message", m(6), c_user("p3"))
+    return ["p1", "a1", "p2", "a2", "p3"]
+
+
+async def test_multi_page_projection_writes_each_unit_once(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(std, "EVENT_PAGE_SIZE", 2)
+    seed = _Seeder(conn)
+    sid = await seed.session()
+    expected = await _seed_mixed(seed, sid)
+    watermarks: list[tuple[int, bool]] = []
+    real_write = std.write_page
+
+    async def spy(conn_: Any, s: Any, root: Any, page: Any) -> None:
+        await real_write(conn_, s, root, page)
+        watermarks.append((page.projected_seq, page.final))
+
+    monkeypatch.setattr(std, "write_page", spy)
+    yields = 0
+    real_sleep = asyncio.sleep
+
+    async def counting_sleep(delay: float, *args: Any) -> Any:
+        nonlocal yields
+        yields += delay == 0
+        return await real_sleep(delay, *args)
+
+    monkeypatch.setattr(std, "YIELD_EVERY", 2)
+    monkeypatch.setattr(std.asyncio, "sleep", counting_sleep)
+    stats = await project_session_batch(conn, [sid])
+    monkeypatch.setattr(std.asyncio, "sleep", real_sleep)
+    assert yields == 2, "the event loop is offered every YIELD_EVERY events"
+    assert stats.errors == 0 and stats.units == 5 and stats.events == 5
+    got = await rows(conn, sid)
+    assert [r["text"] for r in got] == expected
+    assert len({(r["seq"], r["unit_index"]) for r in got}) == len(got)
+    # One transaction per page of two text events; the last one is final.
+    assert watermarks == [(4, False), (6, False), (7, True)]
+    st = await state(conn, sid)
+    assert st["projected_seq"] == 7 and st["units"] == 5 and st["last_error"] is None
+
+
+async def test_interrupted_rebuild_resumes_from_its_last_page(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(std, "EVENT_PAGE_SIZE", 2)
+    seed = _Seeder(conn)
+    sid = await seed.session()
+    expected = await _seed_mixed(seed, sid)
+    await run_backfill(conn)
+
+    monkeypatch.setattr(std, "RULE_VERSION", "test-next")
+    real = std.project_event
+
+    def fail_on_p2(event_type: str, payload: dict, ctx: Any) -> Any:
+        if payload.get("message", {}).get("content") == "p2":
+            raise RuntimeError("boom")
+        return real(event_type, payload, ctx)
+
+    monkeypatch.setattr(std, "project_event", fail_on_p2)
+    stats = await project_session_batch(conn, [sid])
+    assert stats.errors == 1
+    st = await state(conn, sid)
+    assert st["rule_version"] == "test-next" and st["projected_seq"] == 4
+    assert "boom" in st["last_error"]
+    assert [r["text"] for r in await rows(conn, sid)] == ["p1", "a1"], "old rows were cleared"
+
+    monkeypatch.setattr(std, "project_event", real)
+    stats = await project_session_batch(conn, [sid])
+    assert stats.rebuilt == 0, "resumed from the page watermark, not rebuilt again"
+    assert [r["text"] for r in await rows(conn, sid)] == expected
+    st = await state(conn, sid)
+    assert st["last_error"] is None and st["projected_seq"] == 7
+
+
+async def test_cancelled_pass_is_queued_for_retry(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(std, "EVENT_PAGE_SIZE", 2)
+    seed = _Seeder(conn)
+    sid = await seed.session()
+    expected = await _seed_mixed(seed, sid)
+    real_write = std.write_page
+    calls = 0
+
+    async def cancel_second(conn_: Any, s: Any, root: Any, page: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise asyncio.CancelledError
+        await real_write(conn_, s, root, page)
+
+    monkeypatch.setattr(std, "write_page", cancel_second)
+    with pytest.raises(asyncio.CancelledError):
+        await project_session_batch(conn, [sid])
+    st = await state(conn, sid)
+    assert st["last_error"] == INCOMPLETE_ERROR and st["projected_seq"] == 4
+    assert sid in await list_retry_sessions(conn)
+
+    monkeypatch.setattr(std, "write_page", real_write)
+    await project_session_batch(conn, await list_retry_sessions(conn))
+    assert [r["text"] for r in await rows(conn, sid)] == expected
+    assert (await state(conn, sid))["last_error"] is None
+
+
+async def test_epoch_stamps_carry_across_pages(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(std, "EVENT_PAGE_SIZE", 2)
+    seed = _Seeder(conn)
+    sid = await seed.session(tool="grok", ext="grok-pages", started_at=EPOCH)
+
+    def answer(text: str) -> dict:
+        return {"type": "assistant", "content": text}
+
+    meta = {"type": "session_meta", "info": {}}
+    q = {"type": "user", "content": [{"type": "text", "text": "<user_query>q</user_query>"}]}
+    await seed.event(sid, "raw_event", m(1), meta)
+    await seed.event(sid, "user_message", EPOCH, q)
+    await seed.event(sid, "assistant_message", EPOCH, answer("a1"))
+    await seed.event(sid, "assistant_message", m(3), answer("a2"))
+    await seed.event(sid, "assistant_message", m(4), answer("a3"))
+    await seed.event(sid, "raw_event", m(5), meta)
+    await seed.event(sid, "assistant_message", EPOCH, answer("a4"))
+    await seed.event(sid, "assistant_message", EPOCH, answer("a5"))
+    await run_backfill(conn)
+    got = await rows(conn, sid)
+    assert [r["text"] for r in got] == ["q", "a1", "a2", "a3", "a4", "a5"]
+    assert [r["occurred_at"] for r in got] == [m(1), m(1), m(3), m(4), m(5), m(5)]
+
+
+async def test_run_stops_at_its_session_cap_without_stamping(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    sids = sorted([await seed.session() for _ in range(3)])
+    for sid in sids:
+        await seed.event(sid, "user_message", m(0), c_user(f"prompt {sid[:8]}"))
+    stats = await run_incremental(conn, batch_size=1, max_sessions=1)
+    assert stats["status"] == "partial" and stats["sessions"] == 1
+    assert await watermark(conn) is None
+    assert len(await rows(conn, sids[0])) == 1 and await rows(conn, sids[2]) == []
+
+    stats = await run_incremental(conn, batch_size=1)
+    assert stats["status"] == "completed"
+    assert stats["sessions"] == 2 and stats["unchanged"] == 1
+    assert all([len(await rows(conn, s)) == 1 for s in sids])
+    assert await watermark(conn) is not None
+
+
+async def test_run_stops_when_its_time_budget_is_spent(conn: asyncpg.Connection) -> None:
+    seed = _Seeder(conn)
+    sid = await seed.session()
+    await seed.event(sid, "user_message", m(0), c_user("later"))
+    stats = await run_incremental(conn, budget_seconds=0)
+    assert stats["status"] == "partial" and stats["sessions"] == 0
+    assert await watermark(conn) is None
+    assert (await run_incremental(conn))["sessions"] == 1
+
+
+async def test_batch_read_failure_queues_the_batch_and_continues(
+    conn: asyncpg.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed = _Seeder(conn)
+    bad, good = sorted([await seed.session() for _ in range(2)])
+    for sid in (bad, good):
+        await seed.event(sid, "user_message", m(0), c_user("hello there"))
+    real = std.load_copied_seqs
+
+    async def flaky(conn_: Any, sessions: Any) -> Any:
+        if any(s.id == bad for s in sessions):
+            raise RuntimeError("read failed")
+        return await real(conn_, sessions)
+
+    monkeypatch.setattr(std, "load_copied_seqs", flaky)
+    stats = await run_incremental(conn, batch_size=1)
+    assert stats["status"] == "completed" and stats["errors"] == 1
+    assert "read failed" in (await state(conn, bad))["last_error"]
+    assert [r["text"] for r in await rows(conn, good)] == ["hello there"]
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        {"rebuild": False, "rule_version": RULE_VERSION},
+        {"rebuild": True, "rule_version": "old-rules"},
+    ],
+    ids=["plain-cursor", "old-rule-cursor"],
+)
+async def test_rebuild_discards_a_cursor_it_cannot_resume(
+    conn: asyncpg.Connection, details: dict[str, Any]
+) -> None:
+    seed = _Seeder(conn)
+    sids = sorted([await seed.session() for _ in range(3)])
+    for sid in sids:
+        await seed.event(sid, "user_message", m(0), c_user(f"prompt {sid[:8]}"))
+    await run_backfill(conn)
+    await conn.execute(
+        "INSERT INTO telemetry_productivity_state (key, value_at, details) "
+        "VALUES ($1, now(), $2::jsonb)",
+        STATE_BACKFILL_CURSOR,
+        json.dumps({"after": sids[1], "sessions": 2, **details}),
+    )
+    stats = await run_backfill(conn, rebuild=True)
+    assert stats["resumed"] is False and stats["discarded_cursor"] is True
+    assert stats["mode"] == "rebuild" and stats["rebuilt"] == 3

@@ -6,6 +6,8 @@ itself trip secret scanners; each is shaped exactly like the real thing.
 
 from __future__ import annotations
 
+import base64
+import random
 import secrets
 import string
 
@@ -13,7 +15,9 @@ import pytest
 
 from neura.telemetry.redaction import (
     ENTROPY_MIN_LENGTH,
+    REDACTION_VERSION,
     looks_random,
+    pattern_fingerprint,
     redact,
     redact_text,
     shannon_entropy,
@@ -61,6 +65,9 @@ class TestShapedSecrets:
             ("sk_live_" + "51H8abcDEF123ghiJKL456", "stripe_key"),
             ("npm_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8", "npm_token"),
             ("hf_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7", "huggingface_token"),
+            ("glpat-" + "jFfBUJqa4iMkQC5vTqPp", "gitlab_token"),
+            ("ak-" + "AbCdEf123456GhIjKl7890", "modal_token"),
+            ("as-" + "ZyXwVu987654TsRqPo3210", "modal_token"),
         ],
     )
     def test_provider_token_in_prose(self, secret: str, kind: str) -> None:
@@ -82,6 +89,33 @@ class TestShapedSecrets:
         assert "s3cretPw1" not in r.text
         assert "postgresql://[REDACTED:url_credentials]@db.internal:5432/neura" in r.text
 
+    @pytest.mark.parametrize(
+        ("url", "host"),
+        [
+            # base64-generated passwords carry unencoded ``/`` and ``+``
+            ("postgresql://neura:Ab3/xY9+kLmQ2@db.railway.internal:5432/neura", "db.railway"),
+            # an unencoded ``@`` (the last one before the host wins)
+            ("postgres://user:p@ss@host/db", "host/db"),
+            ("https://u:pw#frag?x@host.example.com/x", "host.example.com/x"),
+            ("redis://default:a/b@c+d@cache.internal:6379", "cache.internal:6379"),
+            ("https://me@corp.example:hunter22@git.example.com/o/r.git", "git.example.com"),
+        ],
+    )
+    def test_url_password_with_reserved_characters(self, url: str, host: str) -> None:
+        r = redact(f"DATABASE_URL={url} ok")
+        assert r.kinds == {"url_credentials": 1}, r.text
+        assert f"[REDACTED:url_credentials]@{host}" in r.text
+        assert r.text.endswith(" ok")
+        for secret in ("Ab3/xY9", "p@ss", "pw#frag", "a/b@c", "hunter22"):
+            assert secret not in r.text
+
+    def test_url_without_credentials_and_a_later_at_is_kept(self) -> None:
+        text = (
+            "see https://localhost:3000/@alice, https://medium.com/@bob/post, "
+            "https://host:8080/a@b.com and https://example.com/users/x:y@z"
+        )
+        assert redact_text(text) == text
+
     def test_url_without_password_or_with_placeholder_is_kept(self) -> None:
         text = (
             "see https://user@example.com/x and postgresql://user:${PGPASSWORD}@db/x "
@@ -102,6 +136,72 @@ class TestShapedSecrets:
     def test_bearer_prose_is_kept(self) -> None:
         text = "The endpoint says Bearer token required, send Bearer <token> or Bearer ${TOKEN}"
         assert redact_text(text) == text
+
+    @pytest.mark.parametrize(
+        "header",
+        [
+            "Authorization: Basic " + base64.b64encode(b"admin:S3cr3tPass").decode(),
+            '"Authorization": "Basic ' + base64.b64encode(b"svc:hunter2!").decode() + '"',
+            # decodes to user:password, so it counts without the header too
+            "curl -H 'X-Auth: Basic " + base64.b64encode(b"user:password").decode() + "'",
+        ],
+    )
+    def test_basic_auth_header(self, header: str) -> None:
+        r = redact(header)
+        assert r.kinds == {"basic_auth": 1}, r.text
+        assert "Basic [REDACTED:basic_auth]" in r.text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "we use Basic authentication for the admin API",
+            "Basic configuration lives in settings.py; see Basic Usage",
+            "Authorization: Basic <base64 of user:pass>",
+        ],
+    )
+    def test_basic_prose_is_kept(self, text: str) -> None:
+        assert redact_text(text) == text
+
+    @pytest.mark.parametrize(
+        ("command", "expected"),
+        [
+            (
+                "curl -u admin:S3cr3tPass! https://api.example.com",
+                "curl -u admin:[REDACTED:cli_credentials] https://api.example.com",
+            ),
+            (
+                'curl --user "deploy:hunter2xyz" https://x',
+                'curl --user "deploy:[REDACTED:cli_credentials]" https://x',
+            ),
+            ("psql --password hunter22 -h db", "psql --password [REDACTED:cli_credentials] -h db"),
+            (
+                "mysqladmin --db-password='Pa55word' status",
+                "mysqladmin --db-password='[REDACTED:cli_credentials]' status",
+            ),
+            ("sshpass -p 'Pa55word' ssh host", "sshpass -p '[REDACTED:cli_credentials]' ssh host"),
+            ("cli --api-key=abc123def456", "cli --api-key=[REDACTED:cli_credentials]"),
+        ],
+    )
+    def test_cli_credentials(self, command: str, expected: str) -> None:
+        r = redact(command)
+        assert r.text == expected
+        assert r.kinds == {"cli_credentials": 1}
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "docker run -u 1000:1000 image",
+            "docker run -u root:root image",
+            "git push -u origin main",
+            "docker login --password-stdin",
+            "pass --password <pw> or --password $PGPASSWORD",
+            "gh auth login --with-token < token.txt",
+            "use the --token flag",
+            "mysql -p3306 -h db",
+        ],
+    )
+    def test_cli_lookalikes_are_kept(self, command: str) -> None:
+        assert redact_text(command) == command
 
     def test_pem_private_key_block(self) -> None:
         pem = (
@@ -145,6 +245,27 @@ class TestAssignments:
             "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
             "STRIPE_SECRET='rk_abc_123456'",
             "slack_signing_secret=8f7e6d5c4b3a2918",
+            # letters-only env / shell / YAML values are passwords too
+            "POSTGRES_PASSWORD=SuperSecretPass",
+            "export API_KEY=abcdefghijklmnop",
+            "password: correcthorsebatterystaple",
+            "client_secret=letterssecretvalue",
+            # an unquoted env value runs to whitespace, commas included
+            "PASSWORD=Abc,Xyz98765qq",
+            # a quoted value may hold the other quote characters
+            'PASSWORD="abc\'def123"',
+            "API_TOKEN='a\"b`c1234'",
+            # camelCase / npm keys
+            '{"accessToken": "a8Fk2LmQ9xZ7pR4t"}',
+            '"clientSecret": "s3cr3tValue"',
+            "refreshToken: r3fr3shT0ken",
+            "//registry.npmjs.org/:_authToken=abc123def456ghi",
+            "apiKey = 'k3y-Value-99'",
+            # over-broad placeholder prefixes
+            "PASSWORD=my-real-prod-pass-9911",
+            "PASSWORD=$ecretP4ss99",
+            "SECRET=dummy-but-real-77",
+            'token := "go-literal-9"',
         ],
     )
     def test_secret_assignment_values(self, line: str) -> None:
@@ -153,6 +274,11 @@ class TestAssignments:
         assert "[REDACTED:" in r.text
         name = line.split("=")[0].split(":")[0]
         assert r.text.startswith(name), "the variable name stays readable"
+
+    def test_unquoted_value_keeps_trailing_punctuation(self) -> None:
+        assert redact_text("{password: hunter2xyz, user: bob}") == (
+            "{password: [REDACTED:secret_assignment], user: bob}"
+        )
 
     @pytest.mark.parametrize(
         "line",
@@ -170,6 +296,28 @@ class TestAssignments:
             'api_key = ""',
             "password: required",
             "AUTH_TOKEN=None",
+            # code references keep working with the wider name / value rules
+            "x = settings.api_key",
+            "api_key = token_value",
+            "def f(token: str, password: SecretStr, api_key: Optional[str] = None): ...",
+            "const { accessToken: newToken } = res",
+            "accessToken: string",
+            "connect(password=password, token=auth_token)",
+            "client_secret=config.client_secret",
+            "TOKEN=$(cat ~/.token)",
+            "PASSWORD=${DB_PASSWORD}",
+            "postgres_password=$pg_pass",
+            # true placeholders still survive the tightened prefixes
+            "API_KEY=your-api-key-here",
+            "TOKEN=my_token_here",
+            "SECRET=placeholder",
+            "PASSWORD=fake-password",
+            # not secret names
+            "maxTokens: 4096",
+            "max_tokens=4096",
+            "tokenizer: gpt2",
+            '"inputTokens": 123456',
+            "nextPageTokens: abcdef123456",
         ],
     )
     def test_references_and_placeholders_survive(self, line: str) -> None:
@@ -230,6 +378,31 @@ class TestHighEntropy:
     def test_hex_never_matches(self) -> None:
         assert not looks_random("0123456789abcdef" * 4)
 
+    @pytest.mark.parametrize("encode", [base64.b64encode, base64.urlsafe_b64encode])
+    def test_catches_random_base64(self, encode) -> None:
+        """AWS secret keys and friends are base64 with ``/ + - _`` at random."""
+        rng = random.Random(20261003)
+        tokens = [
+            encode(rng.randbytes(rng.randrange(30, 49))).decode().rstrip("=") for _ in range(2000)
+        ]
+        assert all(40 <= len(t) <= 64 for t in tokens)
+        missed = [t for t in tokens if "[REDACTED:" not in redact_text(f"key {t} end")]
+        assert len(missed) <= 10, missed[:5]
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "abhirupghosh/neura/pull/374/files",
+            "src/components/Button2/ButtonGroupV2/index/Story3",
+            "k8s/overlays/prod-us-east-1/ConfigMapV2/deployment",
+            "docs/decisions/0088-Observability-LGTM-v2-rollout",
+            "neura-worktrees/session-knowledge/Src2/tests/Unit",
+        ],
+    )
+    def test_paths_are_not_random(self, path: str) -> None:
+        assert len(path) >= ENTROPY_MIN_LENGTH
+        assert redact_text(f"see {path} now") == f"see {path} now"
+
     def test_catches_most_random_tokens(self) -> None:
         tokens = ["".join(secrets.choice(ALNUM) for _ in range(48)) for _ in range(300)]
         caught = sum(looks_random(t) for t in tokens)
@@ -256,3 +429,13 @@ class TestResult:
     def test_idempotent(self) -> None:
         once = redact_text(f"token {GHP} url https://u:p4ssw0rd@h/x {RANDOM_40}")
         assert redact_text(once) == once
+
+
+class TestVersion:
+    def test_fingerprint_is_pinned_to_the_version(self) -> None:
+        """Changed a pattern? Bump REDACTION_VERSION and re-pin the fingerprint.
+
+        The version is part of the session-text rule version, so the bump
+        re-projects every stored session with the new rules.
+        """
+        assert (REDACTION_VERSION, pattern_fingerprint()) == ("2", "9582c40069fbe5be")

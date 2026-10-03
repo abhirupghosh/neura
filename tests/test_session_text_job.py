@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import neura.queue.jobs.session_text as job
 from neura.queue.worker import WorkerSettings
+from neura.telemetry.session_text_derivation import INCREMENTAL_BUDGET_SECONDS
 
 
 class _Pool:
@@ -72,6 +73,8 @@ def test_cron_registered_at_minute_57():
     assert len(crons) == 1
     assert crons[0].minute == {57}
     assert crons[0].max_tries == 1
+    # The run stops starting batches before arq cancels it.
+    assert crons[0].timeout_s > INCREMENTAL_BUDGET_SECONDS
     names = {
         getattr(f, "__name__", getattr(f, "coroutine", None)) for f in WorkerSettings.functions
     }

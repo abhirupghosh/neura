@@ -6,12 +6,15 @@ watermark, so re-running only reads what is new; ``--rebuild`` re-projects
 every session from scratch (needed only to apply changed redaction /
 extraction rules early — a ``RULE_VERSION`` bump does it automatically).
 An unfiltered run that is interrupted resumes from its saved cursor on the
-next run (``--restart`` discards it). Sessions that fail are recorded in
+next run (``--restart`` discards it; so does ``--rebuild`` when the cursor
+was left by a plain backfill, and any run when it was left under another
+rule version). Sessions that fail are recorded in
 ``telemetry_session_text_state.last_error`` and retried by the next
-incremental run; the exit code is 1 when any failed.
+incremental run; the exit code is 1 when any failed (or an ``--incremental``
+run stopped at its budget).
 
-Every write is one short per-session transaction; events are read in keyset
-pages, never in one long cursor.
+Every write is one short transaction per page of a session's events; events
+are read in keyset pages, never in one long cursor.
 
 Usage:
 

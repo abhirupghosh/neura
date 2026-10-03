@@ -11,8 +11,11 @@ from typing import Any
 
 import pytest
 
+from neura.telemetry.redaction import REDACTION_VERSION
 from neura.telemetry.session_text import (
+    EXTRACTION_VERSION,
     MAX_UNIT_CHARS,
+    RULE_VERSION,
     SessionContext,
     extract_units,
     is_harness_text,
@@ -30,6 +33,11 @@ CODEX_EXEC = SessionContext(tool="codex", automated=True)
 GROK = SessionContext(tool="grok")
 GROK_CHILD = SessionContext(tool="grok", is_child=True)
 GHP = "ghp_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"
+WORKFLOW_BRIEF = (
+    "[Workflow harness — user request] The harness relays the user request.\n"
+    "  build the search API\n"
+    "[Workflow harness — computed task] You are a reviewer. Check the diff."
+)
 
 
 # ---------------------------------------------------------------- payload builders
@@ -191,6 +199,15 @@ class TestClaude:
             ("parent_agent", "You are a code reviewer. Review PR 12 for auth bugs.")
         ]
 
+    @pytest.mark.parametrize("ctx", [CLAUDE_CHILD, CLAUDE], ids=["child", "root"])
+    def test_workflow_harness_brief_is_parent_agent(self, ctx: SessionContext) -> None:
+        payload = {
+            "type": "user",
+            "message": {"role": "user", "content": WORKFLOW_BRIEF},
+        }
+        units = project_event("user_message", payload, ctx)
+        assert [(u.speaker, u.text) for u in units] == [("parent_agent", WORKFLOW_BRIEF)]
+
     def test_teammate_brief_unwrapped(self) -> None:
         payload = claude_user(
             '<teammate-message teammate_id="team-lead" summary="Build v13">\n'
@@ -318,6 +335,12 @@ class TestCodex:
         payload = codex_message("user", "Review the code changes against origin/main.")
         assert extract_units("user_message", payload, CODEX_CHILD) == [
             ("parent_agent", "Review the code changes against origin/main.")
+        ]
+
+    @pytest.mark.parametrize("ctx", [CODEX_CHILD, CODEX], ids=["child", "root"])
+    def test_workflow_harness_brief_is_parent_agent(self, ctx: SessionContext) -> None:
+        assert extract_units("user_message", codex_message("user", WORKFLOW_BRIEF), ctx) == [
+            ("parent_agent", WORKFLOW_BRIEF)
         ]
 
     def test_delegation_envelope_in_root_is_parent_agent(self) -> None:
@@ -476,3 +499,24 @@ class TestProjectEvent:
         parts = split_text("a" * 25, limit=10)
         assert parts == ["a" * 10, "a" * 10, "a" * 5]
         assert split_text("aaaa bbbb cccc", limit=10) == ["aaaa bbbb", "cccc"]
+
+    def test_split_text_prefers_a_paragraph_break(self) -> None:
+        first = "alpha beta gamma delta\n\nepsilon zeta"
+        text = first + " eta theta iota kappa lambda"
+        parts = split_text(text, limit=40)
+        assert parts[0] == "alpha beta gamma delta"
+        assert parts[1].startswith("epsilon zeta")
+
+    def test_split_text_line_break_before_space(self) -> None:
+        parts = split_text("aaaa bbbb cccc\ndddd eeee ffff gggg", limit=25)
+        assert parts[0] == "aaaa bbbb cccc"
+
+    def test_split_text_ignores_breaks_in_the_front_half(self) -> None:
+        parts = split_text("ab\n\ncdefghij klmnopqrst uvwxyz", limit=20)
+        assert parts[0] == "ab\n\ncdefghij"
+
+
+class TestRuleVersion:
+    def test_rule_version_covers_extraction_and_redaction(self) -> None:
+        expected = f"{EXTRACTION_VERSION}+r{REDACTION_VERSION}"
+        assert expected == RULE_VERSION

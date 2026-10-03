@@ -3,9 +3,10 @@
 Runs :func:`neura.telemetry.session_text_derivation.run_incremental` on the
 telemetry pool at minute :57, clear of the other hourly telemetry ticks
 (:17 productivity, :27 prompt quality, :37 comment objective, :47 PR linkage).
-Each run is bounded by what was ingested since the last one: sessions are
-projected in batches from their own ``seq`` watermark, so a tick that is cut
-short loses nothing and the next one continues.
+Each run is bounded by what was ingested since the last one and by a wall-clock
+budget under the cron's timeout: sessions are projected in batches from their
+own ``seq`` watermark, one transaction per page of events, so a tick that is
+cut short (``partial``, or cancelled) loses nothing and the next one continues.
 
 Same gate as the other telemetry rollups: a cron tick no-ops unless
 ``TELEMETRY_ROLLUPS_ENABLED`` is truthy (``force=True`` bypasses it). The

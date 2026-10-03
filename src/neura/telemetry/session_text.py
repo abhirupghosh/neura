@@ -9,11 +9,13 @@ its bytes are natural language. This module turns one event into the units the
 Kept, per tool:
 
 * **Claude Code** — human prompts (``user`` lines the productivity classifier
-  calls ``human`` / ``slash``), the parent's brief in a subagent transcript,
+  calls ``human`` / ``slash``), the parent's brief in a subagent transcript
+  (and a workflow harness's ``[Workflow harness …]`` brief in any transcript),
   assistant ``text`` blocks, non-empty ``thinking`` blocks, and the
   ``isCompactSummary`` line (a readable digest of the compacted history).
 * **Codex** — ``response_item`` messages only: role ``user`` prompts (human in
-  an interactive root, the parent's brief in a child or headless run),
+  an interactive root, the parent's brief in a child or headless run, or
+  whenever it is a delegation / workflow harness envelope),
   role ``assistant`` ``output_text``, and readable reasoning
   (``summary_text`` / ``reasoning_text``).
 * **Grok** — the ``<user_query>`` of a human prompt, the parent's brief in a
@@ -60,10 +62,15 @@ from neura.telemetry.prompt_classifier import (
     classify_message,
     extract_user_text,
 )
-from neura.telemetry.redaction import redact
+from neura.telemetry.redaction import REDACTION_VERSION, redact
 
-#: Bump when extraction changes: every session is re-projected from scratch.
-RULE_VERSION = "1"
+#: Bump when extraction (what is kept, and as which speaker) changes.
+EXTRACTION_VERSION = "2"
+#: What a session's stored rows were produced by: extraction plus redaction
+#: rules. A session whose state carries another value is re-projected from
+#: scratch — on its next pass, or by the hourly job's bounded stale sweep
+#: (:data:`neura.telemetry.session_text_derivation.MAX_STALE_PER_RUN`).
+RULE_VERSION = f"{EXTRACTION_VERSION}+r{REDACTION_VERSION}"
 
 Speaker = Literal["human", "parent_agent", "assistant", "compaction", "reasoning"]
 SPEAKERS: tuple[Speaker, ...] = ("human", "parent_agent", "assistant", "compaction", "reasoning")
@@ -74,6 +81,10 @@ TEXT_EVENT_TYPES = ("user_message", "assistant_message", "reasoning", "raw_event
 #: Longest stored unit; longer text is split on whitespace into several units.
 MAX_UNIT_CHARS = 20_000
 
+#: How a workflow script's brief to the agent it spawns starts. The workflow
+#: harness relays it as a user line, in root and child transcripts alike.
+WORKFLOW_BRIEF_PREFIX = "[workflow harness"
+
 # Prefixes that mark the harness talking, in any session. The human-prompt
 # list minus what a parent agent's brief legitimately starts with.
 _BRIEF_MARKERS = (
@@ -82,6 +93,7 @@ _BRIEF_MARKERS = (
     "<teammate-message",
     "<subagent",
     "<codex_delegation",
+    WORKFLOW_BRIEF_PREFIX,
 )
 _EXTRA_INJECTED = (
     "<external_",
@@ -200,6 +212,11 @@ def _unwrap_teammate(text: str) -> str:
     return m.group(1).strip() if m else text
 
 
+def is_workflow_brief(text: str) -> bool:
+    """A workflow harness relaying a script's brief (``[Workflow harness — …]``)."""
+    return text.lstrip().lower().startswith(WORKFLOW_BRIEF_PREFIX)
+
+
 def _brief(text: str) -> str | None:
     """A prompt in an agent-driven session: the brief, minus envelopes."""
     text = _unwrap_teammate(text).strip()
@@ -226,7 +243,7 @@ def _claude_units(
             return [("compaction", text)]
         if payload.get("isMeta") or payload.get("synthetic_reason"):
             return []
-        if ctx.agent_driven:
+        if ctx.agent_driven or is_workflow_brief(text):
             brief = _brief(text)
             return [("parent_agent", brief)] if brief else []
         if classify_message(tool="claude", text=text, payload=payload) not in HUMAN_CLASSES:
@@ -290,7 +307,12 @@ def _codex_units(
     text = text.strip()
     if not text:
         return []
-    if ctx.agent_driven or "<codex_delegation>" in text or "<source_thread_id>" in text:
+    if (
+        ctx.agent_driven
+        or is_workflow_brief(text)
+        or "<codex_delegation>" in text
+        or "<source_thread_id>" in text
+    ):
         brief = _brief(text)
         return [("parent_agent", brief)] if brief else []
     # The productivity rule's Codex branch keys on the event_msg copy; the
@@ -357,15 +379,27 @@ def extract_units(
     return [(speaker, text.strip()) for speaker, text in extractor(event_type, payload, ctx)]
 
 
+#: Break points :func:`split_text` prefers, best first.
+_SPLIT_SEPARATORS = ("\n\n", "\n", " ")
+
+
 def split_text(text: str, limit: int = MAX_UNIT_CHARS) -> list[str]:
-    """Split ``text`` into chunks of at most ``limit`` characters, on whitespace."""
+    """Split ``text`` into chunks of at most ``limit`` characters.
+
+    Each chunk ends at the last paragraph break in the back half of the
+    window, else the last line break there, else the last space, else
+    mid-word at ``limit``.
+    """
     chunks: list[str] = []
     rest = text
     while len(rest) > limit:
         window = rest[:limit]
-        cut = max(window.rfind("\n\n"), window.rfind("\n"), window.rfind(" "))
-        if cut < limit // 2:
-            cut = limit
+        cut = limit
+        for sep in _SPLIT_SEPARATORS:
+            at = window.rfind(sep)
+            if at >= limit // 2:
+                cut = at
+                break
         chunks.append(rest[:cut].rstrip())
         rest = rest[cut:].lstrip()
     if rest:
