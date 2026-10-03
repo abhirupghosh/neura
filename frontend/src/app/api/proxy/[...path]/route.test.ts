@@ -56,6 +56,86 @@ function lastFetchCall() {
   return { url: String(url), init };
 }
 
+describe("frontend proxy document security headers", () => {
+  // Exactly what neura.documents.render.sandbox_headers() sends for an internal
+  // (project) document served in-app.
+  const SANDBOX_CSP =
+    "sandbox allow-scripts allow-popups allow-forms allow-modals allow-downloads; " +
+    "frame-ancestors 'self'";
+  const CONTENT_PATH = ["documents", "by-token", "tok", "content"];
+
+  function stubDocumentBackend() {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response("<script>fetch('/api/proxy/me')</script>", {
+            status: 200,
+            headers: {
+              "content-type": "text/html; charset=utf-8",
+              "content-security-policy": SANDBOX_CSP,
+              "x-content-type-options": "nosniff",
+              "referrer-policy": "no-referrer",
+              "x-robots-tag": "noindex, nofollow",
+            },
+          }),
+      ),
+    );
+  }
+
+  it("forwards the backend's document security headers verbatim", async () => {
+    stubDocumentBackend();
+    const route = await loadRoute();
+
+    const response = await route.GET(request("/api/proxy/documents/by-token/tok/content"), {
+      params: Promise.resolve({ path: CONTENT_PATH }),
+    });
+
+    expect(response.headers.get("content-security-policy")).toBe(SANDBOX_CSP);
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(response.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
+  });
+
+  it("keeps the sandbox on a direct top-level navigation, not only inside the iframe", async () => {
+    stubDocumentBackend();
+    const route = await loadRoute();
+
+    // A link opened in a new tab: no iframe, so the sandbox attribute on
+    // /d/[token] does not apply and the CSP is the only isolation left.
+    const response = await route.GET(
+      request("/api/proxy/documents/by-token/tok/content", {
+        headers: {
+          "sec-fetch-dest": "document",
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-site": "none",
+        },
+      }),
+      { params: Promise.resolve({ path: CONTENT_PATH }) },
+    );
+
+    const csp = response.headers.get("content-security-policy") ?? "";
+    expect(csp).toMatch(/^sandbox /);
+    // allow-same-origin would give the document the dashboard's origin (and
+    // with it the session); its absence is what makes the origin opaque.
+    expect(csp).not.toContain("allow-same-origin");
+  });
+
+  it("never synthesizes security headers the backend did not send", async () => {
+    const route = await loadRoute();
+
+    const response = await route.GET(request("/api/proxy/projects"), {
+      params: Promise.resolve({ path: ["projects"] }),
+    });
+
+    expect(response.headers.get("content-security-policy")).toBeNull();
+    expect(response.headers.get("referrer-policy")).toBeNull();
+    expect(response.headers.get("x-robots-tag")).toBeNull();
+    expect(response.headers.get("x-content-type-options")).toBeNull();
+  });
+});
+
 describe("frontend proxy backend routing", () => {
   it("routes ordinary API traffic through BACKEND_URL for Railway private networking", async () => {
     const route = await loadRoute();

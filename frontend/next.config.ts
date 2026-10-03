@@ -2,8 +2,35 @@ import type { NextConfig } from "next";
 
 const BACKEND_URL = process.env.BACKEND_URL || "http://localhost:7892";
 
+// HSTS is production-only: sent from a dev server on https://localhost it
+// would pin HTTPS for every localhost port in the developer's browser.
+const BASELINE_SECURITY_HEADERS = [
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  ...(process.env.NODE_ENV === "production"
+    ? [{ key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" }]
+    : []),
+];
+
+// Pages only. Nothing frames the dashboard's pages, so they refuse all
+// framing. /api/* is excluded on purpose: /d/[token] frames
+// /api/proxy/documents/.../content (same origin), and the proxy forwards the
+// backend's own `sandbox ...; frame-ancestors 'self'` CSP and `no-referrer`
+// for it. Next drops a route handler's header when next.config has already set
+// the same key, so config values here would silently replace those.
+const PAGE_SECURITY_HEADERS = [
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+  { key: "X-Frame-Options", value: "DENY" },
+];
+
 const nextConfig: NextConfig = {
   output: "standalone",
+  async headers() {
+    return [
+      { source: "/:path*", headers: BASELINE_SECURITY_HEADERS },
+      { source: "/:path((?!api/).*)", headers: PAGE_SECURITY_HEADERS },
+    ];
+  },
   async rewrites() {
     return {
       // beforeFiles runs before file-system routes. Only put non-API backend

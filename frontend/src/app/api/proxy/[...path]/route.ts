@@ -50,6 +50,16 @@ const BACKEND_MEASUREMENT_HEADERS = [
   "x-neura-projection-mode",
   "x-neura-cursor-present",
 ];
+// Hosted-document HTML carries a `sandbox` CSP (plus nosniff / no-referrer /
+// noindex) from the backend. Forward them verbatim so the document runs in an
+// opaque origin even when this URL is opened directly, not only inside the
+// sandboxed /d/[token] iframe. Only forwarded when the backend sent them.
+const FORWARDED_SECURITY_HEADERS = [
+  "Content-Security-Policy",
+  "X-Content-Type-Options",
+  "Referrer-Policy",
+  "X-Robots-Tag",
+];
 const PROXY_BACKEND_ROUTE_HEADER = "x-neura-proxy-backend-route";
 // FastAPI routes that require a trailing slash emit a 307 redirect; add the
 // slash proactively for known POST-only collection endpoints to avoid the
@@ -127,6 +137,12 @@ function buildProxyResponseHeaders(
     [PROXY_BACKEND_ROUTE_HEADER]: proxyBackendRoute,
   });
   for (const name of BACKEND_MEASUREMENT_HEADERS) {
+    const value = backendRes.headers.get(name);
+    if (value) {
+      headers.set(name, value);
+    }
+  }
+  for (const name of FORWARDED_SECURITY_HEADERS) {
     const value = backendRes.headers.get(name);
     if (value) {
       headers.set(name, value);
