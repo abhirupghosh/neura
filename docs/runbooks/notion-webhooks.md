@@ -1,6 +1,6 @@
 ---
 doc_id: runbooks.notion-webhooks
-title: "Runbook — Notion Webhooks through the Hookdeck Gateway"
+title: Runbook — Notion Webhooks through the Hookdeck Gateway
 section: runbooks
 type: runbook
 doc_kind: runbook
@@ -10,11 +10,17 @@ owners:
 - team: platform
 created_at: '2026-08-04'
 last_updated: '2026-08-04'
-last_reviewed_at: null
+last_reviewed_at: '2026-08-04'
 review_due_at: '2026-11-04'
 review_cadence: 90d
-human_summary: How Notion page events reach org-brain ingestion through Hookdeck — the one-time subscription activation dance (verification token capture via the request log), edge HMAC auth, secret handling, and troubleshooting.
-machine_summary: Notion webhook runbook (project 028 phase 2). Notion UI-managed subscription -> Hookdeck source `notion` (WEBHOOK type, HMAC edge auth on X-Notion-Signature keyed by the verification_token) -> connection notion-prod -> /webhook/notion (x-hookdeck-signature trust root) -> ScopedNotionPageClient fetch via NOTION_TOKEN -> ingest queue. Activation via scripts/hookdeck_gateway.py provision / fish-token / provision --set-verification; NOTION_WEBHOOK_SECRET in Infisical prod.
+human_summary: How Notion page events reach org-brain ingestion through Hookdeck — the one-time subscription
+  activation dance (verification token capture via the request log), edge HMAC auth, secret handling,
+  and troubleshooting.
+machine_summary: Notion webhook runbook (project 028 phase 2). Notion UI-managed subscription -> Hookdeck
+  source `notion` (WEBHOOK type, HMAC edge auth on X-Notion-Signature keyed by the verification_token)
+  -> connection notion-prod -> /webhook/notion (x-hookdeck-signature trust root) -> ScopedNotionPageClient
+  fetch via NOTION_TOKEN -> ingest queue. Activation via scripts/hookdeck_gateway.py provision / fish-token
+  / provision --set-verification; NOTION_WEBHOOK_SECRET in Infisical prod.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -36,10 +42,20 @@ related_docs:
   related_to:
   - reference.webhooks
 disclosure_group: procedure
+source_paths:
+  md: docs/runbooks/notion-webhooks.md
 metadata_quality:
-  state: agent_generated
-  inferred_from: []
-  review_required_fields: []
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
 changelog:
 - date: '2026-08-04'
   author: claude-code
@@ -47,6 +63,15 @@ changelog:
   summary: Initial runbook for Notion through the Hookdeck gateway (project 028 phase 2).
   content_changed: true
   reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 ---
 
 # Runbook — Notion Webhooks through the Hookdeck Gateway

@@ -10,14 +10,64 @@ owners:
 - team: platform
 created_at: '2026-08-18'
 last_updated: '2026-09-24'
-human_summary: How the laptop daemon and Neura API ingest Claude, Codex, and Grok
-  transcripts incrementally, what we refuse to open on disk, and how to add a new
-  extractor when a provider changes shape.
-machine_summary: Keep-all JSONL plus a sidecar allow-list. Identity, edges, repo
-  remotes, and file accesses are derived from payload and are recomputable.
-  Existing sessions append. Source homes are walked with skip-dirs. Daemon-resolved
-  git toplevels arrive on POST /api/telemetry/git-context and attribute sessions
+last_reviewed_at: '2026-09-24'
+review_due_at: '2026-12-23'
+review_cadence: 90d
+human_summary: How the laptop daemon and Neura API ingest Claude, Codex, and Grok transcripts incrementally,
+  what we refuse to open on disk, and how to add a new extractor when a provider changes shape.
+machine_summary: Keep-all JSONL plus a sidecar allow-list. Identity, edges, repo remotes, and file accesses
+  are derived from payload and are recomputable. Existing sessions append. Source homes are walked with
+  skip-dirs. Daemon-resolved git toplevels arrive on POST /api/telemetry/git-context and attribute sessions
   as repo_source=git_context (rank 3).
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+systems:
+- telemetry
+- ingest
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - docs.telemetry-analytics
+  - decisions.0023-telemetry-analytics-substrate
+disclosure_group: reference
+source_paths:
+  md: docs/telemetry-ingest.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-08-18'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 ---
 
 # Telemetry ingest contract

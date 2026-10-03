@@ -3749,6 +3749,141 @@
         "reviewer"
       ],
       "chunk_count": 1,
+      "chunk_file": "chunks/decisions.0017-ticket-claim-ownership.jsonl",
+      "chunk_hashes": [
+        "1a4621d4a835f67e1d11c284efe954da66525698890402f0d054d85123f93022"
+      ],
+      "content_hash": "5834b1fe6202163fc195aa48e0ffc83cf396e7c4d5aeaa5818efd98375dbc522",
+      "disclosure_group": "overview",
+      "doc_id": "decisions.0017-ticket-claim-ownership",
+      "doc_kind": "adr_madr",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "0017. Ticket Claim Ownership Lives in Neura DB (Linear is a Mirror) Context Project introduces an atomic \"agent claims this Linear ticket\" primitive. Two designs were on the table: Linear as source of truth: claim = Linear assignee + a custom field claimed by agent + claim expires at. Pros: humans see claims natively; one less moving piece. Cons: Linear's GraphQL has no compare and swap, so two near simultaneous clai",
+      "last_reviewed_at": "2026-05-26",
+      "last_updated": "2026-05-26",
+      "machine_summary": "ADR-0017. Claim state owned by Postgres schema agent_orchestrator, table ticket_claim. Single active claim enforced by `UNIQUE (linear_issue_id) WHERE released_at IS NULL`. Heartbeat extends `last_heartbeat_at`; reaper job releases claims whose heartbeat exceeds `claim_ttl_seconds`. Linear mirror via comment writeback only. Alternatives considered Linear-as-SoT (rejected, no CAS, rate-limit risk) and pure in-memory locks (rejected, lost on restart).",
+      "metadata_quality": {
+        "inferred_from": [
+          "user-confirmed decision (2026-05-26 conversation)"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "decisions.0005-postgres-with-rls-for-multitenancy"
+        ],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "projects.013-mcp-ticket-orchestration",
+          "decisions.0001-agent-workbench-mcp"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-08-26",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0017-ticket-claim-ownership.md"
+      },
+      "status": "accepted",
+      "systems": [
+        "agent-orchestration",
+        "mcp",
+        "linear"
+      ],
+      "title": "0017. Ticket Claim Ownership Lives in Neura DB (Linear is a Mirror)",
+      "type": "adr"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/decisions.0018-long-running-mcp-tools.jsonl",
+      "chunk_hashes": [
+        "2531e390f213cd145aaa3f32100702bbeab5628f6da0a21f0fe8d625b11a4853"
+      ],
+      "content_hash": "f755975ff696df01f1e22f8c0dcef84a91de4c0f3a63819267aabd46cc16cd64",
+      "disclosure_group": "overview",
+      "doc_id": "decisions.0018-long-running-mcp-tools",
+      "doc_kind": "adr_madr",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "0018. Long Running MCP Tools via Streamable HTTP Chunked Keep Alives Context Project introduces ask user question, an MCP tool that blocks the calling agent until a human submits an answer via a Slack Block Kit modal. There is no upper bound on wait time \u2014 humans may answer in 30 seconds or 8 hours. commits Neura's hosted MCP servers to Streamable HTTP. The transport supports long running tool calls in principle, but",
+      "last_reviewed_at": "2026-05-26",
+      "last_updated": "2026-05-26",
+      "machine_summary": "ADR-0018. Long-running MCP tools (ask_user_question, wait_for_answer) use Streamable HTTP chunked keep-alives at 30s cadence (configurable via `MCP_KEEPALIVE_INTERVAL_SECONDS`) emitting an MCP progress notification with no payload. Falls back to short-poll mode (question_id + wait_for_answer) if `MCP_LONG_POLL_DISABLED=true`. Cancellation honors client disconnect via FastAPI request.is_disconnected().",
+      "metadata_quality": {
+        "inferred_from": [
+          "user-confirmed decision (2026-05-26 conversation)"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "decisions.0003-mcp-transport-streamable-http",
+          "decisions.0009-fastmcp-mounted-inside-fastapi"
+        ],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "projects.013-mcp-ticket-orchestration"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-08-26",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0018-long-running-mcp-tools.md"
+      },
+      "status": "accepted",
+      "systems": [
+        "mcp",
+        "agent-orchestration"
+      ],
+      "title": "0018. Long-Running MCP Tools via Streamable HTTP Chunked Keep-Alives",
+      "type": "adr"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
       "chunk_file": "chunks/decisions.0019-automation-run-is-a-chat.jsonl",
       "chunk_hashes": [
         "7eb27a085db05a220dbd42925029a8632d1b47e524ad8e0bcfcc74f0850c2d72"
@@ -3860,6 +3995,414 @@
         "agents"
       ],
       "title": "0020. Hybrid Automation Recipe Storage",
+      "type": "adr"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/decisions.0021-agent-workbench-mcp-consolidation.jsonl",
+      "chunk_hashes": [
+        "8ab8c3fc4babf98fa84923b42b31205eb7e90a5d4ef390b235a0e0c8dd656cdb"
+      ],
+      "content_hash": "8ad5a4ff0c34bdbfa94a12cc8adb5d196a8fb961b4c541eaae91e827ff93427e",
+      "disclosure_group": "overview",
+      "doc_id": "decisions.0021-agent-workbench-mcp-consolidation",
+      "doc_kind": "adr_madr",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "0021 \u2014 Consolidated /mcp/agent workbench MCP server Context and problem statement Neura currently hosts three MCP servers covering overlapping agent state concerns: Server Tools Tables Scope /mcp/agent orchestrator 11 agent orchestrator.{ticket claim, ticket repos, ticket progress, ticket question, ticket learning} Ticket scoped: claim / heartbeat / progress / ask user / ticket scoped memory + repo linkage /mcp/pr ev",
+      "last_reviewed_at": "2026-05-28",
+      "last_updated": "2026-05-28",
+      "machine_summary": "ADR-0021 (NEURA-619). Single MCP server POST /mcp/agent-workbench with 13 tools (claim_ticket, heartbeat, release_ticket, record_progress, get_context, link, record_learning, evidence tools, ask-user long-poll companion) backed by unified agent_workbench learning/link tables; legacy /mcp/agent-orchestrator, /mcp/pr-evidence and /mcp/agent-memory are retired.",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "decisions.0001-agent-workbench-mcp",
+          "decisions.0017-ticket-claim-ownership"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2027-05-28",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0021-agent-workbench-mcp-consolidation.md"
+      },
+      "status": "accepted",
+      "systems": [
+        "mcp",
+        "agent-workbench",
+        "agent-orchestration"
+      ],
+      "title": "0021 \u2014 Consolidated /mcp/agent-workbench MCP server",
+      "type": "adr"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/decisions.0022-modal-sandbox-coding-harness.jsonl",
+      "chunk_hashes": [
+        "9138e8f8a7f4affd7ad4ff7dd157cd31a62cbfa1af19b9c70c7b9de15b833d42"
+      ],
+      "content_hash": "b3c9d4a69cad649562cb96c524ce19bf04b02c339f2751db24140c54853f42be",
+      "disclosure_group": "overview",
+      "doc_id": "decisions.0022-modal-sandbox-coding-harness",
+      "doc_kind": "adr_madr",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "0022 \u2014 Background coding harness: Modal data plane + orchestrator as control plane Context and problem statement Neura needs a background coding agent \u2014 something that clones a repo, edits code, runs tests, and opens a PR detached from any request lifecycle, triggered from Linear / Slack / the frontend or a cron. Today Neura's only \"agents\" are the in process OpenRouter chat agent (src/neura/agents/); nothing in prod",
+      "last_reviewed_at": "2026-05-28",
+      "last_updated": "2026-05-28",
+      "machine_summary": "ADR-0022 (NEURA-636). Coding harness under src/neura/sandbox/: trigger (Linear, Slack, cron via Project 014 automations) -> arq job -> Modal sandbox running codex exec --json; orchestrator MCP stays unchanged and is used as a client; gated by CODING_HARNESS_ENABLED; Cloudflare/D1 from Open-Inspect deliberately not adopted.",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "decisions.0021-agent-workbench-mcp-consolidation",
+          "projects.015-background-coding-harness"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2027-05-28",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0022-modal-sandbox-coding-harness.md"
+      },
+      "status": "accepted",
+      "systems": [
+        "coding-harness",
+        "sandbox",
+        "agent-orchestration"
+      ],
+      "title": "0022 \u2014 Background coding harness: Modal data plane + orchestrator-as-control-plane",
+      "type": "adr"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/decisions.0023-telemetry-analytics-substrate.jsonl",
+      "chunk_hashes": [
+        "bf888bd582258d08031f42191e1c63f06eb198566b90dbbf87bc4595316c8836"
+      ],
+      "content_hash": "e4fec5e9951c445fbcc176cb5d773d75a27cc76f6f28802f91da7336fa94af23",
+      "disclosure_group": "overview",
+      "doc_id": "decisions.0023-telemetry-analytics-substrate",
+      "doc_kind": "adr_madr",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "ADR 0023: Telemetry analytics substrate Status Accepted. All seven phases of the SAI 645 epic have landed (Phase 7 closed by SAI 653). The decisions below are the locked in contract; operational follow ups (the SAI 650 cleanup bugs) and future widening (admin override on cross user reads, server backed saved presets, Sankey transitions heat map, PII redaction, cost/latency tracking, agent context jsonb in 0.4.0) are ",
+      "last_reviewed_at": "2026-05-30",
+      "last_updated": "2026-05-30",
+      "machine_summary": "ADR-0023 (NEURA-645 epic). Five primitives in authority order: telemetry_events (append-only raw log), telemetry_sessions, derived telemetry_fact_* tables, continuous aggregates, and MCP/dashboard analytics endpoints; telemetry lives on its own TimescaleDB (TELEMETRY_DATABASE_URL, alembic_telemetry.ini) separate from the OLTP database.",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "docs.telemetry-analytics",
+          "docs.telemetry-ingest"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2027-05-30",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0023-telemetry-analytics-substrate.md"
+      },
+      "status": "accepted",
+      "systems": [
+        "telemetry",
+        "database",
+        "analytics"
+      ],
+      "title": "ADR-0023: Telemetry analytics substrate",
+      "type": "adr"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/decisions.0025-hosted-documents.jsonl",
+      "chunk_hashes": [
+        "b4b18f62bb5f9907cb6019dc4c923ee6a7c242a748ca597d5febac36d254ec7f"
+      ],
+      "content_hash": "128ce56a48c9dbf60465e45b85d80ddbafd7449aac5858c9369e05605162832f",
+      "disclosure_group": "overview",
+      "doc_id": "decisions.0025-hosted-documents",
+      "doc_kind": "adr_madr",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "0025 \u2014 Hosted documents with an origin isolated public share service Status: accepted Date: 2026 06 14 Deciders: Abhirup Ghosh Context We want users (via the dashboard) and agents (via MCP) to upload a markdown or HTML document, tie it to a Neura project , name it, and get a shareable link \u2014 with both an internal (members only) and a fully public sharing mode. Two forces shaped the design: 1. Hosting arbitrary user H",
+      "last_reviewed_at": "2026-06-14",
+      "last_updated": "2026-06-14",
+      "machine_summary": "ADR-0025. Project-scoped document rows in the main DB with bytes in S3, visibility project|public and a share_token; rendering goes through neura.documents.render (markdown-it-py html=False, nh3 sanitization, strict CSP default-src 'none'); public documents are served by the origin-isolated neura.share.app (Railway neura-share, share.neura.abhirupghosh.com).",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": [
+          "runbooks.share-service"
+        ]
+      },
+      "review_due_at": "2027-06-14",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0025-hosted-documents.md"
+      },
+      "status": "accepted",
+      "systems": [
+        "documents",
+        "share-service",
+        "security"
+      ],
+      "title": "0025 \u2014 Hosted documents with an origin-isolated public share service",
+      "type": "adr"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/decisions.0026-multi-binding-project-integrations.jsonl",
+      "chunk_hashes": [
+        "3e7c4f219b85885b8825c298c545311cd741a9faf76607f5c76f3924c389fa4d"
+      ],
+      "content_hash": "9248a9fc1c1c8cf421a3ee31cf74ac324a54b7e52a1d44681a152141f4b781dd",
+      "disclosure_group": "overview",
+      "doc_id": "decisions.0026-multi-binding-project-integrations",
+      "doc_kind": "adr_madr",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "0026 \u2014 Multi binding project integrations with full fan out and no primary Status: accepted Date: 2026 06 14 Deciders: Abhirup Ghosh Context A Neura project binds to external integrations \u2014 GitHub repos, Linear projects/teams, Notion workspaces, Slack channels. Until now the data model enforced exactly one binding of each type per project : project integrations had a UNIQUE (project id, integration type) index (migra",
+      "last_reviewed_at": "2026-06-14",
+      "last_updated": "2026-06-14",
+      "machine_summary": "ADR-0026. Migration 058 drops UNIQUE (project_id, integration_type) on project_integrations for a non-unique index and adds an optional label column; project_integrations rows become the single source of truth, the legacy single-value columns on projects stay nullable for back-compat, and ProjectIntegrationRepository gains list_by_type.",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2027-06-14",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0026-multi-binding-project-integrations.md"
+      },
+      "status": "accepted",
+      "systems": [
+        "projects",
+        "integrations",
+        "database"
+      ],
+      "title": "0026 \u2014 Multi-binding project integrations with full fan-out and no primary",
+      "type": "adr"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/decisions.0027-unify-postgres-databases.jsonl",
+      "chunk_hashes": [
+        "64549f20d408e8dd4d135c2523d6496ebf24ac896bf8cc9b53f21ee1f4a37162"
+      ],
+      "content_hash": "d03589f20c6b7f41f1cd387cfe8ac79045dcbedb92c09eff1f03e8ee53512da6",
+      "disclosure_group": "overview",
+      "doc_id": "decisions.0027-unify-postgres-databases",
+      "doc_kind": "adr_madr",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "0027 \u2014 Unify the design system and agent workbench Postgres into the main app database Status: accepted Date: 2026 07 31 Historical ticket: SAI 703 Deciders: Abhirup Ghosh Context and Problem Statement Neura's OLTP state is split across two logical databases on the same Railway Postgres instance: Database Selected by Holds main app DB DATABASE URL all app tables (public), agent orchestrator schema, and \u2014 since Alembi",
+      "last_reviewed_at": "2026-08-31",
+      "last_updated": "2026-08-31",
+      "machine_summary": "ADR-0027 (NEURA-703). agent_workbench schema and design-system tables (new design_system schema resolved via search_path) move into the DATABASE_URL database; raw-SQL migrations/*.sql and the workbench runner are frozen and Alembic owns all main-DB DDL; no fallback DSN resolution; telemetry TimescaleDB unchanged per ADR-0023.",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "decisions.0023-telemetry-analytics-substrate"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": [
+          "runbooks.db-unification-cutover"
+        ]
+      },
+      "review_due_at": "2027-08-31",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0027-unify-postgres-databases.md"
+      },
+      "status": "accepted",
+      "systems": [
+        "database",
+        "design-system",
+        "agent-workbench"
+      ],
+      "title": "0027 \u2014 Unify the design-system and agent-workbench Postgres into the main app database",
       "type": "adr"
     },
     {
@@ -3985,6 +4528,138 @@
         "agent"
       ],
       "chunk_count": 1,
+      "chunk_file": "chunks/design-system-unification.inventory.jsonl",
+      "chunk_hashes": [
+        "d32fc8eadb97e693124f25e55bc291bcff8070a80166aee8aa9c657552682179"
+      ],
+      "content_hash": "3ee9d28776316ecce5d3f3d8cbb007171281ab45e57f3edd830bcdda5ee9a84d",
+      "disclosure_group": "project",
+      "doc_id": "design-system-unification.inventory",
+      "doc_kind": "inventory",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Design unification inventory Pulled into this tree from platform frontend and platform website for the Neura UI refactor (pipelines shell + shared org design language). Generated: 2026 08 06 Sources: Repo Path on machine platform frontend /home/abhirup/repos/platform inc/platform frontend platform website /home/abhirup/repos/platform inc/platform website platform neura (this) frontend/ Workflow script (inventory fan ",
+      "last_reviewed_at": "2026-08-06",
+      "last_updated": "2026-08-06",
+      "machine_summary": "Design unification inventory (2026-08-06): three design languages to reconcile, design docs to treat as input, copied assets, P0/P1/P2 component candidates for the pipelines shell, Neura keep-list, stack versions, recommended import order, and open decisions for a human.",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "design-system-unification.readme",
+          "projects.029-deployment-plane.vision-pipelines"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-11-04",
+      "section": "design-system-unification",
+      "source_paths": {
+        "md": "docs/design-system-unification/INVENTORY.md"
+      },
+      "status": "draft",
+      "systems": [
+        "design-system",
+        "frontend"
+      ],
+      "title": "Design unification inventory",
+      "type": "reference"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/design-system-unification.readme.jsonl",
+      "chunk_hashes": [
+        "b9d0c9973b1a52075eb208e13c402d6a98438554aa2f4af0f161d976fdf7378a"
+      ],
+      "content_hash": "a77d09334d077b2a736e67acd1e38f5615ea4d8ae1fc58a04b8c1b75ff05c97c",
+      "disclosure_group": "project",
+      "doc_id": "design-system-unification.readme",
+      "doc_kind": "directory_readme",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Design system unification (staging) Staging area for org design language pulled from platform frontend and platform website before code lands in frontend/. \u2014 catalog, candidates, risks, import order from frontend/ \u2014 DESIGN.md, MOTION.md, tokens, globals, components.json from website/ \u2014 marketing tokens, neuron grammar, styles assets/ \u2014 fonts (Ronzino), wordmarks, grain, pixelboard, frieze (not yet wired into the app)",
+      "last_reviewed_at": "2026-08-06",
+      "last_updated": "2026-08-06",
+      "machine_summary": "Index of docs/design-system-unification: INVENTORY.md (catalog, candidates, risks, import order), vendored from-frontend/ and from-website/ copies, and assets/ (fonts, wordmarks, grain, pixelboard, frieze) not yet wired into the app.",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "design-system-unification.inventory",
+          "projects.029-deployment-plane.vision-pipelines"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-11-04",
+      "section": "design-system-unification",
+      "source_paths": {
+        "md": "docs/design-system-unification/README.md"
+      },
+      "status": "draft",
+      "systems": [
+        "design-system",
+        "frontend"
+      ],
+      "title": "Design system unification (staging)",
+      "type": "reference"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
       "chunk_file": "chunks/docs.architecture.coding-harness.jsonl",
       "chunk_hashes": [
         "1111de775214e488f5ab90acdbf03308112a2dec2f2f5e1fc065811535508943"
@@ -4050,7 +4725,7 @@
       "chunk_hashes": [
         "133be3ef7e931a4d3b231abf054b4467e2bea86ffcde085aaf59c84c781bedb8"
       ],
-      "content_hash": "6381f04abd1298fe38202e1ce2d251f769812f810eacc85736f010313a6a3afc",
+      "content_hash": "652726b47eb6198a1f53e9c7f7887f2c72b7fe05fc5a8e3fc4d06d6d89c9083f",
       "disclosure_group": "reference",
       "doc_id": "docs.claude",
       "doc_kind": "encyclopedia_index",
@@ -4289,6 +4964,141 @@
         "ops"
       ],
       "title": "Runbook \u2014 GitHub Review-Comment Backfill",
+      "type": "runbook"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "operator",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/docs.telemetry-analytics.jsonl",
+      "chunk_hashes": [
+        "7abeebd42b02fef185bdbfb410d72bccca8391552c7b30a4553055e965cb452a"
+      ],
+      "content_hash": "274e1a9d8bb500f15b8e306e23b1ca36f2fc43e80a323f998ad562717aab0637",
+      "disclosure_group": "reference",
+      "doc_id": "docs.telemetry-analytics",
+      "doc_kind": "runbook",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Telemetry analytics substrate \u2014 runbook This is the on call and contributor runbook for the telemetry analytics substrate. ADR 0023 records the architecture decisions; this doc records how to operate and extend what those decisions produced. If you are debugging \"the dashboard is empty\" or \"the derivation pipeline stalled\", start with and GET /api/telemetry/health. If you are adding a new metric or a new dashboard pr",
+      "last_reviewed_at": "2026-05-31",
+      "last_updated": "2026-09-21",
+      "machine_summary": "Operational guide to the substrate's five primitives, derivation pipeline, continuous aggregates, MCP analytics endpoints, and dashboard composer. Pairs with ADR-0023 (architecture) and NEURA-645 epic (ledger).",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "decisions.0023-telemetry-analytics-substrate",
+          "docs.telemetry-ingest"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-08-30",
+      "section": "docs",
+      "source_paths": {
+        "md": "docs/telemetry-analytics.md"
+      },
+      "status": "published",
+      "systems": [
+        "telemetry",
+        "analytics",
+        "database"
+      ],
+      "title": "Telemetry analytics substrate \u2014 runbook",
+      "type": "runbook"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/docs.telemetry-ingest.jsonl",
+      "chunk_hashes": [
+        "296f13d980b79d9ac17e335abd7a45bbd0c79f7229b875dd84f4466d4ae4ad90"
+      ],
+      "content_hash": "7bba63a656a2b8a7cec5a30df7b99fff496ad1769dbfe2ca49bff449e18763ae",
+      "disclosure_group": "reference",
+      "doc_id": "docs.telemetry-ingest",
+      "doc_kind": "runbook",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Telemetry ingest contract This is the contract for agents and humans extending transcript ingest. Pair with (facts / CAGGs) and ADR 0023. Do not invent a second event log. Raw telemetry events.payload is the source of truth. 1. Layers A batch that has already been accepted is a no op (idempotency key). Never rewrite an existing session's event history. New lines and changed sidecars become new events. Session columns",
+      "last_reviewed_at": "2026-09-24",
+      "last_updated": "2026-09-24",
+      "machine_summary": "Keep-all JSONL plus a sidecar allow-list. Identity, edges, repo remotes, and file accesses are derived from payload and are recomputable. Existing sessions append. Source homes are walked with skip-dirs. Daemon-resolved git toplevels arrive on POST /api/telemetry/git-context and attribute sessions as repo_source=git_context (rank 3).",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "docs.telemetry-analytics",
+          "decisions.0023-telemetry-analytics-substrate"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-12-23",
+      "section": "docs",
+      "source_paths": {
+        "md": "docs/telemetry-ingest.md"
+      },
+      "status": "published",
+      "systems": [
+        "telemetry",
+        "ingest"
+      ],
+      "title": "Telemetry ingest contract",
       "type": "runbook"
     },
     {
@@ -7025,6 +7835,75 @@
         "agent"
       ],
       "chunk_count": 1,
+      "chunk_file": "chunks/encyclopedia.db.user-api-tokens.jsonl",
+      "chunk_hashes": [
+        "c6c7db4ef2ecd3a6e1fabbb16df74a5a7036e2377259b83ec2e6914475c9cee2"
+      ],
+      "content_hash": "c1b5082fd1eade14b24c797ea285c95ac1ea3dded651e4338a719d3476042c60",
+      "disclosure_group": "reference",
+      "doc_id": "encyclopedia.db.user-api-tokens",
+      "doc_kind": "encyclopedia_concept",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "user api tokens table Hashed personal API tokens. Replaces the singleton users.api token column as the write path for new mints. Auth looks up the SHA 256 here first. A matching hash is terminal: revoked rows and inactive users are denied. Only an unknown hash falls back to leftover users.api token so un backfilled rows still work. Revoke one also clears that leftover column when it is the same secret. Source of trut",
+      "last_reviewed_at": "2026-08-14",
+      "last_updated": "2026-08-14",
+      "machine_summary": "Migration 071 creates user_api_tokens. SHA-256 of the raw bearer is the unique lookup key. Auth joins this table from UserRepository.get_by_api_token.",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "encyclopedia.db.users"
+        ],
+        "governed_by": [
+          "decisions.0004-better-auth-and-per-user-tokens"
+        ],
+        "implements": [],
+        "related_to": [
+          "api.me"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-11-14",
+      "section": "encyclopedia",
+      "source_paths": {
+        "md": "docs/encyclopedia/db/user-api-tokens.md"
+      },
+      "status": "current",
+      "systems": [
+        "database",
+        "auth"
+      ],
+      "title": "`user_api_tokens` Table",
+      "type": "schema-table"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
       "chunk_file": "chunks/encyclopedia.db.user-chatgpt-tokens.jsonl",
       "chunk_hashes": [
         "bdf1dce66e8317a3f582284ff8ad827f49126c60897a35297db771fce4b3d4ed"
@@ -8867,6 +9746,82 @@
         "reviewer"
       ],
       "chunk_count": 1,
+      "chunk_file": "chunks/projects.013-mcp-ticket-orchestration.jsonl",
+      "chunk_hashes": [
+        "c7b1ff54095afe326733de1f1cc6a1d57825a591e5224abcae29e776accd2fca"
+      ],
+      "content_hash": "91e4a334a6673e97535b6152268379ac2f8ce94edbe8afab06338d58de545f62",
+      "disclosure_group": "overview",
+      "doc_id": "projects.013-mcp-ticket-orchestration",
+      "doc_kind": "project_spec",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "013. MCP Ticket Orchestration (Claim, Progress, Ask User, Kanban) Problem Scattered Claude Code + Codex sessions across multiple repos can already (since project ) link a PR to a Linear ticket, upload evidence to R2, and record repo scoped learnings. What they cannot do today: 1. Atomically claim a Linear ticket. Two agents started on the same SAI XXX silently duplicate work. Linear's assignee field is a soft signal ",
+      "last_reviewed_at": "2026-05-26",
+      "last_updated": "2026-05-26",
+      "machine_summary": "New hosted FastMCP server POST /mcp/agent-orchestrator under src/neura/agent_orchestrator/. Postgres schema agent_orchestrator with tables ticket_claim (unique partial index where released_at IS NULL), ticket_repos, ticket_progress, ticket_question, ticket_learning. Tools: claim_ticket, release_claim, heartbeat, post_progress, ask_user_question (indefinite-blocking via Streamable HTTP chunked keep-alives), record_ticket_learning, search_ticket_learnings, link_ticket_repo, get_kanban_board, list_active_claims. Linear comment + Slack DM fan-out on post_progress; Slack interactivity webhook /webhooks/slack/interactivity closes ask_user_question loop. Frontend boards at /projects/[id]/board and /tickets/[id]/board.",
+      "metadata_quality": {
+        "inferred_from": [
+          "user-confirmed architecture forks (2026-05-26 conversation)"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "projects.002-agent-workbench"
+        ],
+        "governed_by": [
+          "decisions.0017-ticket-claim-ownership",
+          "decisions.0018-long-running-mcp-tools"
+        ],
+        "implements": [],
+        "related_to": [
+          "architecture.tasks-linear-sync-stacked-prs",
+          "architecture.mcp-transport",
+          "decisions.0001-agent-workbench-mcp",
+          "decisions.0003-mcp-transport-streamable-http",
+          "decisions.0004-better-auth-and-per-user-tokens"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-08-26",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/013-mcp-ticket-orchestration/spec.md"
+      },
+      "status": "shipped",
+      "systems": [
+        "agent-orchestration",
+        "mcp",
+        "linear",
+        "slack",
+        "kanban"
+      ],
+      "title": "013. MCP Ticket Orchestration (Claim, Progress, Ask-User, Kanban)",
+      "type": "spec"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
       "chunk_file": "chunks/projects.014-automations.jsonl",
       "chunk_hashes": [
         "551df15edd5c7b22473d1b62b4865eb90f591dc9633b6219664bafecaf6eaf04"
@@ -8999,6 +9954,72 @@
       ],
       "title": "015 \u2014 Background Coding Harness",
       "type": "spec"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.015-background-coding-harness.p0-spike-findings.jsonl",
+      "chunk_hashes": [
+        "6c6a0908208a97ad317ef4ab931a8b0d5e066c7a3f175ebd68fd6dce2be57b06"
+      ],
+      "content_hash": "5634ac9f6a39763515144d1ccd59538e50cb5e6b85542a9fd6d0233bb0e4b1a9",
+      "disclosure_group": "project",
+      "doc_id": "projects.015-background-coding-harness.p0-spike-findings",
+      "doc_kind": "project_note",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "P0 Spike Findings \u2014 Codex CLI + ChatGPT auth, headless in Modal Ticket: SAI 637 \u00b7 Epic: SAI 636 \u00b7 Spec: \u00b7 ADR: Spike code: scripts/spikes/p0 codex modal.py (throwaway) \u00b7 Date: 2026 05 28 Verdict: core unknown PASSES; completion blocked only on account usage quota The chief P0 risk \u2014 \"can Codex CLI authenticated with a ChatGPT subscription run headless inside a Modal sandbox?\" \u2014 is answered yes . The only thing preven",
+      "last_reviewed_at": "2026-08-31",
+      "last_updated": "2026-08-31",
+      "machine_summary": "NEURA-637 P0 spike for epic NEURA-636 (project 015). Verdict: Codex CLI with ChatGPT OAuth (~/.codex/auth.json) installs and runs headless in Modal via codex exec --json; completion blocked only by account usage limits. Spike code scripts/spikes/p0_codex_modal.py (throwaway).",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "projects.015-background-coding-harness",
+          "decisions.0022-modal-sandbox-coding-harness"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-11-29",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/015-background-coding-harness/p0-spike-findings.md"
+      },
+      "status": "complete",
+      "systems": [
+        "coding-harness",
+        "sandbox"
+      ],
+      "title": "P0 Spike Findings \u2014 Codex CLI + ChatGPT auth, headless in Modal",
+      "type": "spike"
     },
     {
       "audiences": [
@@ -9296,6 +10317,814 @@
     {
       "audiences": [
         "engineer",
+        "architect",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.027-multi-tenancy-and-hermes.decision-readiness.jsonl",
+      "chunk_hashes": [
+        "88dead8912b610f1b3b0d7efec23dddd016636937aa0030d58709bbdb29d6e44"
+      ],
+      "content_hash": "7277aef6c2c1324dba6ae4e1d2d1fada4626526d6a67f7c0075cbde0e6cd0ee3",
+      "disclosure_group": "project",
+      "doc_id": "projects.027-multi-tenancy-and-hermes.decision-readiness",
+      "doc_kind": "project_note",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "027. Unified Neura Intelligence Decision Readiness This packet records the human decisions for PR 289. The implemented product surface stays Neura native: Slack, web, and API labels say Knowledge, Memory, Activity, Briefs, Automations, Review Queue, Data Map, Schedule Ownership, and Memory Access. Backing implementation names remain out of product copy. For the compact reviewer/operator map from those decisions to ro",
+      "last_reviewed_at": "2026-06-19",
+      "last_updated": "2026-06-19",
+      "machine_summary": "Summarizes the Neura-native Slack, web, and API evidence for approved schedule adoption and memory data residency, without exposing backing provider names in product surfaces.",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "projects.027-multi-tenancy-and-hermes.discovery",
+          "projects.027-multi-tenancy-and-hermes.execution-log"
+        ],
+        "governed_by": [
+          "decisions.0014-infisical-secrets-management",
+          "decisions.0026-multi-binding-project-integrations"
+        ],
+        "implements": [],
+        "related_to": [
+          "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+          "projects.027-multi-tenancy-and-hermes.rollout-readiness"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-22",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/027-multi-tenancy-and-hermes/decision-readiness.md"
+      },
+      "status": "draft",
+      "systems": [
+        "neura-intelligence",
+        "slack-control",
+        "source-ingestion",
+        "automation",
+        "memory"
+      ],
+      "title": "027. Unified Neura Intelligence Decision Readiness",
+      "type": "decision-readiness"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "architect",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.027-multi-tenancy-and-hermes.discovery.jsonl",
+      "chunk_hashes": [
+        "2afa1bc659b5a2ac2b5713ea294d20e9533f58f6d222fe20cb345d2ffc609ae2"
+      ],
+      "content_hash": "920f9d50206db33a8637ccff81f4eae7ec2b9f753d755c6d84dcd439c0a678e5",
+      "disclosure_group": "project",
+      "doc_id": "projects.027-multi-tenancy-and-hermes.discovery",
+      "doc_kind": "project_discovery",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "027. Multi Tenancy and Hermes Personalization Discovery Discovery date: 2026 06 15. Branch: docs/multi tenancy hermes discovery. This is discovery only. Do not treat this document as an approved design or implementation plan. Executive Summary Neura already chose the right broad tenant isolation direction in ADR 0005: row level security on tenant scoped rows, keyed by transaction local Postgres GUCs. The current impl",
+      "last_reviewed_at": "2026-06-16",
+      "last_updated": "2026-06-16",
+      "machine_summary": "Maps Neura's existing tenant/RLS scaffold, personalization primitives, MCP seams, project integration fan-out, encrypted credential pattern, verified Hermes/Gbrain local interfaces, and later human-approved schedule-adoption plus data-residency decisions.",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "decisions.0004-better-auth-and-per-user-tokens",
+          "decisions.0005-postgres-with-rls-for-multitenancy",
+          "decisions.0023-telemetry-analytics-substrate",
+          "decisions.0026-multi-binding-project-integrations"
+        ],
+        "governed_by": [
+          "architecture.tenant-context-propagation",
+          "architecture.org-brain"
+        ],
+        "implements": [],
+        "related_to": [
+          "reference.mcp.router"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": [
+          "runbooks.rls-verification"
+        ]
+      },
+      "review_due_at": "2026-06-22",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/027-multi-tenancy-and-hermes/discovery.md"
+      },
+      "status": "draft",
+      "systems": [
+        "tenant-isolation",
+        "org-brain",
+        "mcp",
+        "hermes",
+        "gbrain"
+      ],
+      "title": "027. Multi-Tenancy and Hermes Personalization Discovery",
+      "type": "discovery"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "architect",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.027-multi-tenancy-and-hermes.execution-log.jsonl",
+      "chunk_hashes": [
+        "862b5ab94f3aa43256908a8607698ef61c27f7995ce841e58d1139f0f4f0e1f6"
+      ],
+      "content_hash": "6e086c3db34b7dcd4c166a14862a27995596b7f2fd46d813b2658b5b88af7150",
+      "disclosure_group": "project",
+      "doc_id": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "doc_kind": "project_log",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "027. Unified Neura Intelligence Execution Log Goal statement: Deliver a unified Neura intelligence layer for internal Neura use that uses existing Hermes/Gbrain capabilities behind the scenes without exposing those names in the product surface. Neura should own the user experience, source of record decisions, review queue, activity/audit trail, and Slack control plane for knowledge, memory, automations, and data o",
+      "last_reviewed_at": "2026-06-19",
+      "last_updated": "2026-06-19",
+      "machine_summary": "Tracks the implementation goal, subagent work, review gates, tests, source-ingestion parity decisions, and PR-readiness status for internal-only Neura intelligence integration.",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "projects.027-multi-tenancy-and-hermes.discovery"
+        ],
+        "governed_by": [
+          "decisions.0004-better-auth-and-per-user-tokens",
+          "decisions.0005-postgres-with-rls-for-multitenancy",
+          "decisions.0026-multi-binding-project-integrations"
+        ],
+        "implements": [],
+        "related_to": [
+          "projects.027-multi-tenancy-and-hermes.decision-readiness",
+          "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+          "projects.027-multi-tenancy-and-hermes.rollout-readiness"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-22",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/027-multi-tenancy-and-hermes/execution-log.md"
+      },
+      "status": "draft",
+      "systems": [
+        "neura-intelligence",
+        "slack-control",
+        "source-ingestion",
+        "automation",
+        "memory"
+      ],
+      "title": "027. Unified Neura Intelligence Execution Log",
+      "type": "execution-log"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "architect",
+        "reviewer",
+        "operator"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.027-multi-tenancy-and-hermes.meeting-content-model.jsonl",
+      "chunk_hashes": [
+        "8d70a73af775e34f79e7da14429f08c93fd72f117340a979eed4ff7088d7034f"
+      ],
+      "content_hash": "5d0a74d15e3060cc32ab9651d7906c088ec0324c61a984295fdcb26a4c7a8d2c",
+      "disclosure_group": "project",
+      "doc_id": "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+      "doc_kind": "project_note",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "027. Meeting Content Model Decision Packet This packet captures the remaining human decision before Neura stores full meeting transcripts, meeting note bodies, decision text, or action item bodies. It does not change runtime behavior. Current PR 289 behavior remains metadata only for meeting source refresh: Meeting refresh can enqueue sanitized meeting metadata, participant/timing/lifecycle fields, source link metada",
+      "last_reviewed_at": "2026-06-19",
+      "last_updated": "2026-06-19",
+      "machine_summary": "Defines the pending approval boundary for meeting transcripts, meeting notes, decisions, and action-item bodies after PR 289's metadata-only meeting source-refresh path.",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "projects.027-multi-tenancy-and-hermes.decision-readiness",
+          "runbooks.unified-intelligence-activation",
+          "encyclopedia.db.meeting-brief-deliveries",
+          "projects.016-neura-todo-layer"
+        ],
+        "governed_by": [
+          "decisions.0014-infisical-secrets-management",
+          "decisions.0019-automation-run-is-a-chat"
+        ],
+        "implements": [],
+        "related_to": [
+          "projects.027-multi-tenancy-and-hermes.rollout-readiness",
+          "projects.027-multi-tenancy-and-hermes.execution-log"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-22",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/027-multi-tenancy-and-hermes/meeting-content-model.md"
+      },
+      "status": "draft",
+      "systems": [
+        "neura-intelligence",
+        "source-ingestion",
+        "memory",
+        "meetings",
+        "todos"
+      ],
+      "title": "027. Meeting Content Model Decision Packet",
+      "type": "decision-packet"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "architect",
+        "reviewer",
+        "operator"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.027-multi-tenancy-and-hermes.rollout-readiness.jsonl",
+      "chunk_hashes": [
+        "3a3d64a57e9cd71eaa49ea6d4baca28b49c3f1d34d3d9bc4c53eb85238548680"
+      ],
+      "content_hash": "89fb20eb5bf6d9a28f3701b493141349040d432cff8371234228134e1116de95",
+      "disclosure_group": "project",
+      "doc_id": "projects.027-multi-tenancy-and-hermes.rollout-readiness",
+      "doc_kind": "project_note",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "027. Unified Neura Intelligence Rollout Readiness This note is the short reviewer map for PR 289. It answers what is implemented, what is only enabled by flags, what proof is required before production activation, and what remains deferred. The product contract is provider neutral: Neura owns the interface for Knowledge, Memory, Activity, Sources, Review Queue, Briefs, Automations, Schedule Ownership, Data Map, and M",
+      "last_reviewed_at": "2026-06-19",
+      "last_updated": "2026-06-19",
+      "machine_summary": "Maps the unified Neura intelligence goal to implemented web, Slack, API, memory, source-refresh, schedule, data-residency, deployment, and evidence gates, with explicit remaining blockers.",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "projects.027-multi-tenancy-and-hermes.discovery",
+          "projects.027-multi-tenancy-and-hermes.decision-readiness",
+          "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+          "projects.027-multi-tenancy-and-hermes.execution-log",
+          "runbooks.unified-intelligence-activation"
+        ],
+        "governed_by": [
+          "decisions.0014-infisical-secrets-management",
+          "decisions.0026-multi-binding-project-integrations"
+        ],
+        "implements": [],
+        "related_to": [],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-06-22",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/027-multi-tenancy-and-hermes/rollout-readiness.md"
+      },
+      "status": "draft",
+      "systems": [
+        "neura-intelligence",
+        "slack-control",
+        "source-ingestion",
+        "automation",
+        "memory"
+      ],
+      "title": "027. Unified Neura Intelligence Rollout Readiness",
+      "type": "rollout-readiness"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "operator"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.028-hookdeck-gateway-and-dev-console.activation-log.jsonl",
+      "chunk_hashes": [
+        "935cc7d9fe8b826075fa67083ed27a5ee02b7bcf6e891b89671fa0cd24435e47"
+      ],
+      "content_hash": "84fcf3a77dab2ccec696a4a58be193b64b2d7bcbe8d944539e21b01d0ead80e7",
+      "disclosure_group": "project",
+      "doc_id": "projects.028-hookdeck-gateway-and-dev-console.activation-log",
+      "doc_kind": "project_log",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "028 Activation Log \u2014 Hookdeck Gateway (Phase 1) All times 2026 08 04 UTC. Time Step Evidence 22:08 PR 305 merged (trust path, workflow, runbook); Railway deployed all four services green commit db56e5bd, GitHub commit statuses 22:30 Hookdeck configured via API: source github (src z244xyp1nl85wa), connection github prod \u2192 prod /webhook/github Hookdeck API 22:34 HOOKDECK API KEY set as Actions secret gh secret list 22:",
+      "last_reviewed_at": "2026-08-04",
+      "last_updated": "2026-08-04",
+      "machine_summary": "Activation log for the Hookdeck gateway (project 028 phase 1). Records PR merges (305/306/307), Hookdeck source/connection setup, secret provisioning, prod trust-path verification, GitHub App webhook URL cutover, and the preview fan-out E2E validation.",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [
+          "projects.028-hookdeck-gateway-and-dev-console.spec"
+        ],
+        "related_to": [
+          "runbooks.hookdeck-preview-webhooks"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-11-04",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/028-hookdeck-gateway-and-dev-console/activation-log.md"
+      },
+      "status": "current",
+      "systems": [
+        "ops",
+        "webhooks"
+      ],
+      "title": "028. Activation Log \u2014 Hookdeck Gateway",
+      "type": "log"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "architect",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.028-hookdeck-gateway-and-dev-console.spec.jsonl",
+      "chunk_hashes": [
+        "69e92435cad9f1ba0975d237d8dc2ea0c57e9abb9a0c882e5a219ed45d8f2398"
+      ],
+      "content_hash": "e120461f8236a76a51a4af5e092ec78f99bc1a81a297274dbc8b7b3c392db79c",
+      "disclosure_group": "project",
+      "doc_id": "projects.028-hookdeck-gateway-and-dev-console.spec",
+      "doc_kind": "feature_spec",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "028. Hookdeck Event Gateway + Developer Console Problem 1. Webhooks are untestable in preview environments. Railway PR preview environments (runbooks.railway preview envs) get per PR Postgres/Redis but zero webhook traffic \u2014 providers deliver only to production URLs, and the existing webhook fanout.py targets 127.0.0.1 agent slots on the production host, so it can never reach a preview. 2. The dashboard is product sh",
+      "last_reviewed_at": "2026-08-04",
+      "last_updated": "2026-08-04",
+      "machine_summary": "Spec for Hookdeck-as-event-gateway (6 push webhook routes; prod + per-PR preview fan-out; Hookdeck-signature trust path; preview side-effect suppression via credential withholding + OUTBOUND_DRY_RUN), an SSE-first developer console (Redis Streams event bus, EventSource + Last-Event-ID, TanStack Virtual feed), and a research-backed Hermes role decision. Phase 1 = GitHub webhooks via Hookdeck into PR previews. Phase 2 = registry-driven provisioning (scripts/hookdeck_gateway.py PROVIDERS) + Notion source with org-brain page ingestion; Linear frozen out per D5 (GitHub Issues replaces it).",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "runbooks.railway-preview-envs",
+          "projects.027-multi-tenancy-and-hermes.discovery"
+        ],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "reference.webhooks"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-08-11",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/028-hookdeck-gateway-and-dev-console/spec.md"
+      },
+      "status": "draft",
+      "systems": [
+        "ops",
+        "railway",
+        "webhooks",
+        "frontend",
+        "hermes"
+      ],
+      "title": "028. Hookdeck Event Gateway + Developer Console",
+      "type": "spec"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "architect",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.029-deployment-plane.ia-stocktake.jsonl",
+      "chunk_hashes": [
+        "f425f3b429b407f4b46188d8359695d8c20eaaff973d3eb9e49da77cb29a283e"
+      ],
+      "content_hash": "08f5132789175883266434b96f7ca39fcc018fea884e784866c134257938eea4",
+      "disclosure_group": "project",
+      "doc_id": "projects.029-deployment-plane.ia-stocktake",
+      "doc_kind": "design_note",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Post cleanup stock take + engineering ops IA Companion to interactive mockups: . What exists today (product visible) Global nav (sidebar) Item Route Reality Project picker \u2192 /projects/:id/issues Multi repo containers (ADR 0026) Chat /chat Personal agent chat Todos /todos Personal commitment layer Repositories /repos Org wide PR firehose (not project scoped) Sales /sales Vertical 2 \u2014 roster / enrich runs Transcripts /",
+      "last_reviewed_at": "2026-08-06",
+      "last_updated": "2026-08-06",
+      "machine_summary": "Project 029 IA stock-take: current global nav (project picker, chat, todos, repositories, sales, transcripts, library, settings) and project tabs with their routes, what each really does, and the proposed engineering-ops IA; companion to docs/projects/029-deployment-plane/mockups/index.html.",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "projects.029-deployment-plane.spec"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-11-04",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/029-deployment-plane/ia-stocktake.md"
+      },
+      "status": "draft",
+      "systems": [
+        "frontend",
+        "projects"
+      ],
+      "title": "029 \u2014 Post-cleanup stock-take + engineering ops IA",
+      "type": "design_note"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "architect",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.029-deployment-plane.spec.jsonl",
+      "chunk_hashes": [
+        "a38adec914b862465ff11715376e203d4adb30a3990a95dd6a8255ac5fbde139"
+      ],
+      "content_hash": "f98b2ed192ff01cda91afbfc31f30afdc6ef4b7ec5ac646c9e95fdf059f949d3",
+      "disclosure_group": "project",
+      "doc_id": "projects.029-deployment-plane.spec",
+      "doc_kind": "feature_spec",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "029 \u2014 Deployment Plane Problem Neura grew several product surfaces (Linear boards, design system workbench, intelligence/org brain, coding harness, automations) that compete for attention with the path that ships value: track work on GitHub, review PRs, attach agent artifacts, see preview/deploy status. The product should look and navigate like a deployment plane before large package deletes. Goal Make Neura the depl",
+      "last_reviewed_at": "2026-08-05",
+      "last_updated": "2026-08-05",
+      "machine_summary": "Product-scope and cleanup series for Neura as deployment plane. First-class surfaces are GitHub Issues+PRs+comments, MCP workbench artifacts, multi-repo projects, agent chat, plus Hookdeck/Railway preview status (Vercel/Planetscale/Xata later). Keep sales, todos, transcripts, hosted docs+share. Delete design-system product, intelligence/org-brain, boards chrome, coding harness, browser tests, automations/briefs. PR0 strips global nav and project tabs only; later PRs delete packages. design_system Postgres schema is not dropped early; MCP unregister gated on dss write path.",
+      "metadata_quality": {
+        "inferred_from": [
+          "approved deployment-plane cleanup plan (session 019fd395)"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "projects.028-hookdeck-gateway-and-dev-console.spec",
+          "projects.002-agent-workbench"
+        ],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "decisions.0026-multi-repo-projects",
+          "runbooks.railway-preview-envs"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-08-19",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/029-deployment-plane/spec.md"
+      },
+      "status": "draft",
+      "systems": [
+        "frontend",
+        "github",
+        "mcp",
+        "projects",
+        "hookdeck"
+      ],
+      "title": "029 \u2014 Deployment Plane",
+      "type": "spec"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "architect",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.029-deployment-plane.vision-control-room.jsonl",
+      "chunk_hashes": [
+        "7e37eae9ab57cb7048cbced394420d404d8a4d2ecda89027d4a59dd52641f324"
+      ],
+      "content_hash": "a5630fafb1fa97c873d44c5d05cb079b57543815cb14d8b1e5cef0f2285b8357",
+      "disclosure_group": "project",
+      "doc_id": "projects.029-deployment-plane.vision-control-room",
+      "doc_kind": "design_note",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Control room vision \u2014 live engineering cycles North star Neura is the Neura engineering control room : one place where anyone at the company can see what the cycle is doing right now \u2014 humans, agents, PRs, previews, incidents \u2014 without hunting GitHub, Railway, Sentry, Slack, and agent logs separately. It is not a status page clone and not a second Jira. It is a live operations floor with three always visible truth",
+      "last_reviewed_at": "2026-08-06",
+      "last_updated": "2026-08-06",
+      "machine_summary": "Project 029 control-room vision: three always-visible truths (Health from Sentry/uptime/deploy burn, Motion from PRs/issues/agent sandboxes/stacks, Story via a Feed); sales stays vertical 2. Superseded for v1 UI by vision-pipelines.",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "projects.029-deployment-plane.spec"
+        ],
+        "superseded_by": [
+          "projects.029-deployment-plane.vision-pipelines"
+        ],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-11-04",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/029-deployment-plane/vision-control-room.md"
+      },
+      "status": "draft",
+      "systems": [
+        "frontend",
+        "projects",
+        "observability"
+      ],
+      "title": "029 \u2014 Control room vision (engineering cycles)",
+      "type": "design_note"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "architect",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.029-deployment-plane.vision-pipelines.jsonl",
+      "chunk_hashes": [
+        "a1d680caa41538eabe3ab124af330620937519abcfc152d22be282f6fffe2b22"
+      ],
+      "content_hash": "b22c28fe28d27eb30d11f543f0e103b5883942e20c2bfd15b83cdd1a22c36540",
+      "disclosure_group": "project",
+      "doc_id": "projects.029-deployment-plane.vision-pipelines",
+      "doc_kind": "design_note",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Project pipelines \u2014 basic product shape Supersedes the earlier \u201ccontrol room / multi room Floor\u201d direction for v1 UI . What we are building For each project (set of repos + bindings), a pipeline view in the spirit of Amazon CodePipeline / console pipelines: Horizontal stages for the delivery path (not a board of tickets, not a feed wall) Clear status per stage (idle / running / succeeded / failed) Canary as an explic",
+      "last_reviewed_at": "2026-08-06",
+      "last_updated": "2026-08-06",
+      "machine_summary": "Project 029 pipelines IA for v1 UI, superseding the control-room/Floor direction: horizontal delivery stages with idle/running/succeeded/failed status, explicit canary stage, retry/promote/open-run controls only when wired, sources (GitHub, Railway, Sentry) as metadata under a unified stage.",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "projects.029-deployment-plane.spec"
+        ],
+        "superseded_by": [],
+        "supersedes": [
+          "projects.029-deployment-plane.vision-control-room"
+        ],
+        "verified_by": []
+      },
+      "review_due_at": "2026-11-04",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/029-deployment-plane/vision-pipelines.md"
+      },
+      "status": "draft",
+      "systems": [
+        "frontend",
+        "projects"
+      ],
+      "title": "029 \u2014 Project pipelines (basic IA)",
+      "type": "design_note"
+    },
+    {
+      "audiences": [
+        "engineer",
         "agent",
         "reviewer"
       ],
@@ -9358,6 +11187,210 @@
       ],
       "title": "030 \u2014 Website Inquiries",
       "type": "spec"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.032-productivity-dashboard.jsonl",
+      "chunk_hashes": [
+        "df55c22275969264ac19e8ba73d56997dc5cc36613b003f6e9900253befeb820"
+      ],
+      "content_hash": "074a02a4545c24193fc747c6d3efe67e54aa0cb666486ed25f9e8e19358c4440",
+      "disclosure_group": "project",
+      "doc_id": "projects.032-productivity-dashboard",
+      "doc_kind": "project_spec",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "032 \u2014 Productivity dashboard Goal Give every Neura user a view of their own AI assisted engineering effort and output over time, and give admins (today: only abhirup.ghosh@) the same view for everyone. This replaces the offline team productivity report workbook (2026 09 24) with live, filterable pages and customisable charts. Access A normal user sees only their own data. user id in any request is ignored/rejected un",
+      "last_reviewed_at": "2026-09-24",
+      "last_updated": "2026-09-24",
+      "machine_summary": "Project 032 spec: /api/productivity endpoints scoped to the caller (admin-only cross-user and org rollup, reusing the fail-closed telemetry capabilities check), prompt classification from src/neura/telemetry/prompt_classifier.py, data model, /productivity UI with customisable charts, and the frozen API contract v1.",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "decisions.0023-telemetry-analytics-substrate"
+        ],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "projects.033-prompt-quality-and-rework"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-12-23",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/032-productivity-dashboard/spec.md"
+      },
+      "status": "current",
+      "systems": [
+        "telemetry",
+        "productivity",
+        "frontend"
+      ],
+      "title": "032 \u2014 Productivity dashboard",
+      "type": "spec"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "reviewer"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.033-prompt-quality-and-rework.jsonl",
+      "chunk_hashes": [
+        "b279dfb54ff329c2f8a78c74293c521612c75764e5fb5fa4128b49b68fda5921"
+      ],
+      "content_hash": "8fbf1bc564b4b41a1434313f89393b0a181dcca54f26ae61cb9bdd3d56e36f17",
+      "disclosure_group": "project",
+      "doc_id": "projects.033-prompt-quality-and-rework",
+      "doc_kind": "project_spec",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "033 \u2014 Prompt quality, session failure modes and rework (deterministic) Goal Help everyone write better prompts and work better with agents by measuring, without any LLM spend: 1. how specific each human prompt is, 2. which failure modes each agent session shows, 3. how many PR review comments (and which kinds) follow from those sessions, and 4. which merged PRs later needed a fix, revert or cleanup (git blame / SZZ),",
+      "last_reviewed_at": "2026-09-25",
+      "last_updated": "2026-09-25",
+      "machine_summary": "Project 033 spec: capture joins over telemetry_fact_prompts and sessions, per-prompt quality features, session failure modes, review-comment classification, SZZ rework inside and outside PRs, linking outcomes to prompts, validation, build order, jev ingestion scoring (telemetry migration 021) and commit attribution (telemetry 023_commits, main 078).",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "projects.032-productivity-dashboard"
+        ],
+        "governed_by": [],
+        "implements": [],
+        "related_to": [
+          "projects.033-prompt-quality-and-rework.insights-ui"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-12-24",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/033-prompt-quality-and-rework/spec.md"
+      },
+      "status": "current",
+      "systems": [
+        "telemetry",
+        "productivity",
+        "github"
+      ],
+      "title": "033 \u2014 Prompt quality, session failure modes and rework (deterministic)",
+      "type": "spec"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/projects.033-prompt-quality-and-rework.insights-ui.jsonl",
+      "chunk_hashes": [
+        "6e846d0eeaf6b4c5a0592e04b6e367658f0a5ebfa0ad9511d21ddeaa811d9041"
+      ],
+      "content_hash": "9ceeddd50e5f4fc5e63591c2a440dfb2bd0f7a09b3c6b6dfd8470773500e1dd8",
+      "disclosure_group": "project",
+      "doc_id": "projects.033-prompt-quality-and-rework.insights-ui",
+      "doc_kind": "design_note",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "033 \u2014 Insights in /productivity (UI + API) Goal: help each person learn (1) how to prompt better and (2) which recurring review comments could be prevented by a skill/rule, using the data project 033 already derives. No new pages or tabs. Principles (from research, 2026 09 25) One reusable pattern everywhere \u2014 InsightPanel : question \u2192 headline \u2192 chart \u2192 drawer with examples. Users learn it once; a Lens segmented con",
+      "last_reviewed_at": "2026-09-25",
+      "last_updated": "2026-09-25",
+      "machine_summary": "Project 033 insights UI and API: InsightPanel (question, headline, chart, drawer of examples), Lens segmented control swapping datasets, Compare control (none, team median, my top vs bottom third), drawer drill-down, and the API shapes the panels read.",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [
+          "projects.033-prompt-quality-and-rework"
+        ],
+        "related_to": [],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-12-24",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/033-prompt-quality-and-rework/insights-ui.md"
+      },
+      "status": "current",
+      "systems": [
+        "productivity",
+        "frontend",
+        "telemetry"
+      ],
+      "title": "033 \u2014 Insights in /productivity (UI + API)",
+      "type": "design_note"
     },
     {
       "audiences": [
@@ -12055,15 +14088,83 @@
     {
       "audiences": [
         "engineer",
+        "operator",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/runbooks.db-unification-cutover.jsonl",
+      "chunk_hashes": [
+        "b09c881a6582c53f18e311b944b1b3613326e45b01f411dc8362f0cde6bf2642"
+      ],
+      "content_hash": "c1ff75c98638dc2af8d1e1b952c39433cc4b31fee99b5d50c3a363d7481fdd7e",
+      "disclosure_group": "procedure",
+      "doc_id": "runbooks.db-unification-cutover",
+      "doc_kind": "runbook",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "DB unification cutover \u2014 design system + agent workbench \u2192 main app DB Executes . Two phases, independently shippable. Scripts live in scripts/db unification/. Write window caveat (adversarial review, 2026 08 01). \"No write freeze\" is only fully true for the consolidated learning tools (hard down until phase 1). The legacy /mcp/pr evidence + /mcp/agent memory servers and the design system MCP keep writing to the old ",
+      "last_reviewed_at": "2026-08-01",
+      "last_updated": "2026-08-01",
+      "machine_summary": "NEURA-703 cutover runbook executing ADR-0027: phase 1 agent_workbench and phase 2 design_system copy into the main DB via scripts/db-unification/, DSN repoint + redeploy, and a mandatory max(created_at)/max(updated_at) delta check because legacy MCP servers keep writing to the old DB until the repoint.",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [
+          "decisions.0027-unify-postgres-databases"
+        ],
+        "related_to": [],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-10-30",
+      "section": "runbooks",
+      "source_paths": {
+        "md": "docs/runbooks/db-unification-cutover.md"
+      },
+      "status": "active",
+      "systems": [
+        "database",
+        "agent-workbench",
+        "design-system"
+      ],
+      "title": "Runbook \u2014 DB unification cutover (NEURA-703)",
+      "type": "runbook"
+    },
+    {
+      "audiences": [
+        "engineer",
         "agent",
         "operator"
       ],
       "chunk_count": 1,
       "chunk_file": "chunks/runbooks.docs-ci-gate.jsonl",
       "chunk_hashes": [
-        "d9ce76ff09fb43dc200063633c0b6128fd7a478d50cd761cdd5633b3b26b417a"
+        "47d22e20140bf02d381585741de1bcab9332b789ab21b2858f69910138fb9212"
       ],
-      "content_hash": "b4b50a4f40c06787298446864ae6f618a990238e302cca3275b253300aff13d5",
+      "content_hash": "33d215562108c51083ffce0c5dfb142bfe39359fe1500c39b18d6c448d0df679",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.docs-ci-gate",
       "doc_kind": "runbook",
@@ -12071,10 +14172,10 @@
         "expected_chunks": 1,
         "stored_chunks": 1
       },
-      "excerpt": "Runbook \u2014 Docs CI Gate Scope Covers the docs job in .github/workflows/ci.yml. The job runs two validators on every push and pull request and is a required check on main: uv run neura docs check format json \u2014 discovers every Markdown file under docs/ (except the generated agent/), validates its frontmatter against the DocMetadata Pydantic contract, and fails on a duplicate doc id or a source paths.md that does not nam",
+      "excerpt": "Runbook \u2014 Docs CI Gate Scope Covers the docs job in .github/workflows/ci.yml. The job runs two validators on every push and pull request and is a required check on main: uv run neura docs check format json \u2014 discovers every Markdown file under docs/ (minus EXCLUDED DOC DIRS in src/neura/docs cli.py: generated, tool owned, or vendored markdown), and fails on missing or invalid frontmatter against the DocMetadata Pydan",
       "last_reviewed_at": "2026-05-23",
       "last_updated": "2026-05-23",
-      "machine_summary": "Docs CI gate runbook covering the `docs` job \u2014 runs `neura docs check` and `neura docs index check` on every push/PR. Failure modes: source_paths.md mismatch or duplicate doc_id, docs left out of the index by missing/invalid DocMetadata frontmatter (warning), stale `docs/_agent/*.v1.json`. Recovery via `uv run neura docs new` for new docs and `uv run neura docs index build --with-embeddings` for stale artifacts.",
+      "machine_summary": "Docs CI gate runbook covering the `docs` job \u2014 runs `neura docs check` and `neura docs index check` on every push/PR. Failure modes: missing/invalid DocMetadata frontmatter, source_paths.md mismatch or duplicate doc_id, stale `docs/_agent/*.v1.json`. Recovery via `uv run neura docs new` for new docs and `uv run neura docs index build --with-embeddings` for stale artifacts.",
       "metadata_quality": {
         "inferred_from": [],
         "review_required_fields": [],
@@ -12124,7 +14225,7 @@
       "chunk_hashes": [
         "6f5a411e869f6c47562a6c0c98cbb65dbdbed7e2672520d15e09a75547b0ca7f"
       ],
-      "content_hash": "d2b8d325744decbce182e9f72175d6fcb8ac4d895ce3a06a75a541f6417eddca",
+      "content_hash": "2ee80fc417959ba19d893e3666fd9afda6cdae4ed693f2871fed08c691f1db17",
       "disclosure_group": "procedure",
       "doc_id": "runbooks.docs-cli-agent-index",
       "doc_kind": "operator_guide",
@@ -12230,6 +14331,78 @@
         "github"
       ],
       "title": "Runbook \u2014 Greptile Review Loop",
+      "type": "runbook"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "operator"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/runbooks.hookdeck-preview-webhooks.jsonl",
+      "chunk_hashes": [
+        "528190512acbb509565604322459d0501d1d54a9c1be5aaeffc739e6a42dabc6"
+      ],
+      "content_hash": "9946000245eeebba6af99262b1659cf407f4e5b87e494e04b85bbd558ae3072d",
+      "disclosure_group": "procedure",
+      "doc_id": "runbooks.hookdeck-preview-webhooks",
+      "doc_kind": "runbook",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Hookdeck Webhooks into PR Preview Environments Phase 1 of project 028: GitHub webhook deliveries fan out through Hookdeck to production and to each open PR's Railway preview environment, so webhook driven behavior is testable on a PR for the first time (previously: previews received zero webhook traffic \u2014 see runbooks.railway preview envs). How it works Hookdeck passes the original body and headers through unchanged,",
+      "last_reviewed_at": "2026-08-04",
+      "last_updated": "2026-08-04",
+      "machine_summary": "Hookdeck preview-webhook runbook (project 028 phase 2). One-time setup (provider sources via `scripts/hookdeck_gateway.py provision`, HOOKDECK_API_KEY/RAILWAY_* Actions secrets, HOOKDECK_SIGNATURE_SECRET in Infisical), per-PR connection lifecycle via scripts/hookdeck_gateway.py preview-upsert/preview-delete from .github/workflows/preview-webhooks.yml, x-hookdeck-signature trust path in middleware, OUTBOUND_DRY_RUN + credential-withholding posture for previews.",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "runbooks.railway-preview-envs"
+        ],
+        "governed_by": [],
+        "implements": [
+          "projects.028-hookdeck-gateway-and-dev-console.spec"
+        ],
+        "related_to": [
+          "reference.webhooks"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-11-04",
+      "section": "runbooks",
+      "source_paths": {
+        "md": "docs/runbooks/hookdeck-preview-webhooks.md"
+      },
+      "status": "draft",
+      "systems": [
+        "ops",
+        "railway",
+        "webhooks"
+      ],
+      "title": "Runbook \u2014 Hookdeck Webhooks into PR Preview Environments",
       "type": "runbook"
     },
     {
@@ -12466,6 +14639,77 @@
         "browser-testing"
       ],
       "title": "Runbook \u2014 Mobile E2E Execution",
+      "type": "runbook"
+    },
+    {
+      "audiences": [
+        "engineer",
+        "agent",
+        "operator"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/runbooks.notion-webhooks.jsonl",
+      "chunk_hashes": [
+        "f5043b13e3d01eec54a51f0313204fcfd2b42d3f53b62a3feebc8e8393f857f1"
+      ],
+      "content_hash": "73f7c7c146aa31d8e3d8ff9d6941fcb0d60f84b6de6a349d3c5717d47ac56911",
+      "disclosure_group": "procedure",
+      "doc_id": "runbooks.notion-webhooks",
+      "doc_kind": "runbook",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Runbook \u2014 Notion Webhooks through the Hookdeck Gateway Scope Notion page events (page.content updated, page.properties updated) flow: Payloads are thin (event type + entity id); the handler re fetches the page, so events for pages the integration cannot see fail the fetch harmlessly. Adding event types later (e.g. page.created, comments) is a checkbox in the Notion subscription UI plus one entry in NOTION INGEST EVEN",
+      "last_reviewed_at": "2026-08-04",
+      "last_updated": "2026-08-04",
+      "machine_summary": "Notion webhook runbook (project 028 phase 2). Notion UI-managed subscription -> Hookdeck source `notion` (WEBHOOK type, HMAC edge auth on X-Notion-Signature keyed by the verification_token) -> connection notion-prod -> /webhook/notion (x-hookdeck-signature trust root) -> ScopedNotionPageClient fetch via NOTION_TOKEN -> ingest queue. Activation via scripts/hookdeck_gateway.py provision / fish-token / provision --set-verification; NOTION_WEBHOOK_SECRET in Infisical prod.",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [
+          "runbooks.hookdeck-preview-webhooks"
+        ],
+        "governed_by": [],
+        "implements": [
+          "projects.028-hookdeck-gateway-and-dev-console.spec"
+        ],
+        "related_to": [
+          "reference.webhooks"
+        ],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-11-04",
+      "section": "runbooks",
+      "source_paths": {
+        "md": "docs/runbooks/notion-webhooks.md"
+      },
+      "status": "draft",
+      "systems": [
+        "ops",
+        "webhooks"
+      ],
+      "title": "Runbook \u2014 Notion Webhooks through the Hookdeck Gateway",
       "type": "runbook"
     },
     {
@@ -13074,6 +15318,73 @@
     {
       "audiences": [
         "engineer",
+        "operator",
+        "agent"
+      ],
+      "chunk_count": 1,
+      "chunk_file": "chunks/runbooks.share-service.jsonl",
+      "chunk_hashes": [
+        "39d9184871436839ca41ed24efaa12f738b58030c3cfb81bef58ba6c0fa33d5a"
+      ],
+      "content_hash": "f2b81616ba509172e540d7a4d26e9e7b847023911782ba5c33964d0b92617303",
+      "disclosure_group": "procedure",
+      "doc_id": "runbooks.share-service",
+      "doc_kind": "runbook",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "excerpt": "Runbook \u2014 neura share public document share service The origin isolated service that serves public hosted documents at share.neura.abhirupghosh.com. It is a standalone ASGI app (neura.share.app:app) that shares the main Neura DB (read) and S3 bucket but mounts none of the main app's routes and requires no auth. See ADR . Why a separate service/domain? Hosting arbitrary user HTML same origin as the authenticated app is an ",
+      "last_reviewed_at": "2026-06-19",
+      "last_updated": "2026-06-19",
+      "machine_summary": "neura-share runbook: standalone ASGI app neura.share.app:app on Railway reading the main Neura DB and S3 bucket with no auth and none of the main app routes; one-time Railway service creation, main API service config, post-deploy smoke test, docs-only Railway failure diagnosis, rollback. Implements ADR-0025.",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "owners": [
+        {
+          "team": "platform"
+        }
+      ],
+      "related_docs": {
+        "depends_on": [],
+        "governed_by": [],
+        "implements": [
+          "decisions.0025-hosted-documents"
+        ],
+        "related_to": [],
+        "superseded_by": [],
+        "supersedes": [],
+        "verified_by": []
+      },
+      "review_due_at": "2026-09-17",
+      "section": "runbooks",
+      "source_paths": {
+        "md": "docs/runbooks/share-service.md"
+      },
+      "status": "current",
+      "systems": [
+        "share-service",
+        "documents",
+        "railway"
+      ],
+      "title": "Runbook \u2014 neura-share public document share service",
+      "type": "runbook"
+    },
+    {
+      "audiences": [
+        "engineer",
         "agent",
         "operator"
       ],
@@ -13279,7 +15590,7 @@
     "path": "docs/_agent/embeddings.v1.jsonl",
     "provider": "ollama",
     "status": "ready",
-    "stored_rows": 222
+    "stored_rows": 255
   },
   "schema": "neura.docs.agent-index.v1",
   "version": 1

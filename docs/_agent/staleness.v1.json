@@ -958,6 +958,50 @@
       "review_due_at": "2026-08-23"
     },
     {
+      "content_hash": "5834b1fe6202163fc195aa48e0ffc83cf396e7c4d5aeaa5818efd98375dbc522",
+      "doc_id": "decisions.0017-ticket-claim-ownership",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-26",
+      "metadata_quality": {
+        "inferred_from": [
+          "user-confirmed decision (2026-05-26 conversation)"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-08-26"
+    },
+    {
+      "content_hash": "f755975ff696df01f1e22f8c0dcef84a91de4c0f3a63819267aabd46cc16cd64",
+      "doc_id": "decisions.0018-long-running-mcp-tools",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-26",
+      "metadata_quality": {
+        "inferred_from": [
+          "user-confirmed decision (2026-05-26 conversation)"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-08-26"
+    },
+    {
       "content_hash": "267ffa0bee51eed8514c0ecb72ff1c7ce8bb299518be2fb6084f6cd0f33c5df7",
       "doc_id": "decisions.0019-automation-run-is-a-chat",
       "embedding_coverage": {
@@ -986,6 +1030,153 @@
         "state": "human_reviewed"
       },
       "review_due_at": "2026-08-25"
+    },
+    {
+      "content_hash": "8ad5a4ff0c34bdbfa94a12cc8adb5d196a8fb961b4c541eaae91e827ff93427e",
+      "doc_id": "decisions.0021-agent-workbench-mcp-consolidation",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-28",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2027-05-28"
+    },
+    {
+      "content_hash": "b3c9d4a69cad649562cb96c524ce19bf04b02c339f2751db24140c54853f42be",
+      "doc_id": "decisions.0022-modal-sandbox-coding-harness",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-28",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2027-05-28"
+    },
+    {
+      "content_hash": "e4fec5e9951c445fbcc176cb5d773d75a27cc76f6f28802f91da7336fa94af23",
+      "doc_id": "decisions.0023-telemetry-analytics-substrate",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-30",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2027-05-30"
+    },
+    {
+      "content_hash": "128ce56a48c9dbf60465e45b85d80ddbafd7449aac5858c9369e05605162832f",
+      "doc_id": "decisions.0025-hosted-documents",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-14",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2027-06-14"
+    },
+    {
+      "content_hash": "9248a9fc1c1c8cf421a3ee31cf74ac324a54b7e52a1d44681a152141f4b781dd",
+      "doc_id": "decisions.0026-multi-binding-project-integrations",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-14",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2027-06-14"
+    },
+    {
+      "content_hash": "d03589f20c6b7f41f1cd387cfe8ac79045dcbedb92c09eff1f03e8ee53512da6",
+      "doc_id": "decisions.0027-unify-postgres-databases",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-31",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2027-08-31"
     },
     {
       "content_hash": "e3b6d6703e47fecb9bd7ac6675bb90bbe53a583fdeb1be3f36979111f0ad4baf",
@@ -1018,6 +1209,54 @@
       "review_due_at": "2026-06-23"
     },
     {
+      "content_hash": "3ee9d28776316ecce5d3f3d8cbb007171281ab45e57f3edd830bcdda5ee9a84d",
+      "doc_id": "design-system-unification.inventory",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-06",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-04"
+    },
+    {
+      "content_hash": "a77d09334d077b2a736e67acd1e38f5615ea4d8ae1fc58a04b8c1b75ff05c97c",
+      "doc_id": "design-system-unification.readme",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-06",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-04"
+    },
+    {
       "content_hash": "39deb607197b27822a7e6d1b154f68320b6efc49d8da0436413086a5215dc4c3",
       "doc_id": "docs.architecture.coding-harness",
       "embedding_coverage": {
@@ -1041,7 +1280,7 @@
       "review_due_at": "2026-06-28"
     },
     {
-      "content_hash": "6381f04abd1298fe38202e1ce2d251f769812f810eacc85736f010313a6a3afc",
+      "content_hash": "652726b47eb6198a1f53e9c7f7887f2c72b7fe05fc5a8e3fc4d06d6d89c9083f",
       "doc_id": "docs.claude",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -1133,6 +1372,55 @@
         "state": "needs_human_review"
       },
       "review_due_at": "2026-12-20"
+    },
+    {
+      "content_hash": "274e1a9d8bb500f15b8e306e23b1ca36f2fc43e80a323f998ad562717aab0637",
+      "doc_id": "docs.telemetry-analytics",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-31",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-08-30"
+    },
+    {
+      "content_hash": "7bba63a656a2b8a7cec5a30df7b99fff496ad1769dbfe2ca49bff449e18763ae",
+      "doc_id": "docs.telemetry-ingest",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-09-24",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-12-23"
     },
     {
       "content_hash": "e4e20ae94c96c3ca55aaad3cbc6790f190136d8f8f72a21c645d883d4a717e19",
@@ -1855,6 +2143,30 @@
       "review_due_at": "2026-06-23"
     },
     {
+      "content_hash": "c1b5082fd1eade14b24c797ea285c95ac1ea3dded651e4338a719d3476042c60",
+      "doc_id": "encyclopedia.db.user-api-tokens",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-14",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-14"
+    },
+    {
       "content_hash": "8d6dc6b0300593402f0fd6ab8b0ff40134dd3ade7c9b8fe07e1ece72ca3a3713",
       "doc_id": "encyclopedia.db.user-chatgpt-tokens",
       "embedding_coverage": {
@@ -2355,6 +2667,28 @@
       "review_due_at": "2026-06-23"
     },
     {
+      "content_hash": "91e4a334a6673e97535b6152268379ac2f8ce94edbe8afab06338d58de545f62",
+      "doc_id": "projects.013-mcp-ticket-orchestration",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-05-26",
+      "metadata_quality": {
+        "inferred_from": [
+          "user-confirmed architecture forks (2026-05-26 conversation)"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-08-26"
+    },
+    {
       "content_hash": "5fc05e2c184813225ee6d55e2904dbbbc0188c1c6732215352307c54f9e863b7",
       "doc_id": "projects.014-automations",
       "embedding_coverage": {
@@ -2383,6 +2717,30 @@
         "state": "human_reviewed"
       },
       "review_due_at": "2026-06-27"
+    },
+    {
+      "content_hash": "5634ac9f6a39763515144d1ccd59538e50cb5e6b85542a9fd6d0233bb0e4b1a9",
+      "doc_id": "projects.015-background-coding-harness.p0-spike-findings",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-31",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-29"
     },
     {
       "content_hash": "3ae52aaf7ea1c6ec950cd7e4bf88c6767f3ab31dfbabc562fad7af498d68dfa5",
@@ -2475,6 +2833,275 @@
       "review_due_at": "2026-07-04"
     },
     {
+      "content_hash": "7277aef6c2c1324dba6ae4e1d2d1fada4626526d6a67f7c0075cbde0e6cd0ee3",
+      "doc_id": "projects.027-multi-tenancy-and-hermes.decision-readiness",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-19",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-22"
+    },
+    {
+      "content_hash": "920f9d50206db33a8637ccff81f4eae7ec2b9f753d755c6d84dcd439c0a678e5",
+      "doc_id": "projects.027-multi-tenancy-and-hermes.discovery",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-16",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-22"
+    },
+    {
+      "content_hash": "6e086c3db34b7dcd4c166a14862a27995596b7f2fd46d813b2658b5b88af7150",
+      "doc_id": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-19",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-22"
+    },
+    {
+      "content_hash": "5d0a74d15e3060cc32ab9651d7906c088ec0324c61a984295fdcb26a4c7a8d2c",
+      "doc_id": "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-19",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-22"
+    },
+    {
+      "content_hash": "89fb20eb5bf6d9a28f3701b493141349040d432cff8371234228134e1116de95",
+      "doc_id": "projects.027-multi-tenancy-and-hermes.rollout-readiness",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-19",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-06-22"
+    },
+    {
+      "content_hash": "84fcf3a77dab2ccec696a4a58be193b64b2d7bcbe8d944539e21b01d0ead80e7",
+      "doc_id": "projects.028-hookdeck-gateway-and-dev-console.activation-log",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-04",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-04"
+    },
+    {
+      "content_hash": "e120461f8236a76a51a4af5e092ec78f99bc1a81a297274dbc8b7b3c392db79c",
+      "doc_id": "projects.028-hookdeck-gateway-and-dev-console.spec",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-04",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-08-11"
+    },
+    {
+      "content_hash": "08f5132789175883266434b96f7ca39fcc018fea884e784866c134257938eea4",
+      "doc_id": "projects.029-deployment-plane.ia-stocktake",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-06",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-04"
+    },
+    {
+      "content_hash": "f98b2ed192ff01cda91afbfc31f30afdc6ef4b7ec5ac646c9e95fdf059f949d3",
+      "doc_id": "projects.029-deployment-plane.spec",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-05",
+      "metadata_quality": {
+        "inferred_from": [
+          "approved deployment-plane cleanup plan (session 019fd395)"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-08-19"
+    },
+    {
+      "content_hash": "a5630fafb1fa97c873d44c5d05cb079b57543815cb14d8b1e5cef0f2285b8357",
+      "doc_id": "projects.029-deployment-plane.vision-control-room",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-06",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-04"
+    },
+    {
+      "content_hash": "b22c28fe28d27eb30d11f543f0e103b5883942e20c2bfd15b83cdd1a22c36540",
+      "doc_id": "projects.029-deployment-plane.vision-pipelines",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-06",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-04"
+    },
+    {
       "content_hash": "4cd2030da2a3b9b34f830a87bbe1df0af66ca19c56b22340dd530f997532ae4d",
       "doc_id": "projects.030-website-inquiries",
       "embedding_coverage": {
@@ -2488,6 +3115,78 @@
         "state": "human_reviewed"
       },
       "review_due_at": "2026-09-08"
+    },
+    {
+      "content_hash": "074a02a4545c24193fc747c6d3efe67e54aa0cb666486ed25f9e8e19358c4440",
+      "doc_id": "projects.032-productivity-dashboard",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-09-24",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-12-23"
+    },
+    {
+      "content_hash": "8fbf1bc564b4b41a1434313f89393b0a181dcca54f26ae61cb9bdd3d56e36f17",
+      "doc_id": "projects.033-prompt-quality-and-rework",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-09-25",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-12-24"
+    },
+    {
+      "content_hash": "9ceeddd50e5f4fc5e63591c2a440dfb2bd0f7a09b3c6b6dfd8470773500e1dd8",
+      "doc_id": "projects.033-prompt-quality-and-rework.insights-ui",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-09-25",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-12-24"
     },
     {
       "content_hash": "0a268853ff3b950e81b4b1bfc26179892490b7058442d8d4859907e5a4f38cb6",
@@ -3220,7 +3919,32 @@
       "review_due_at": "2026-06-20"
     },
     {
-      "content_hash": "b4b50a4f40c06787298446864ae6f618a990238e302cca3275b253300aff13d5",
+      "content_hash": "c1ff75c98638dc2af8d1e1b952c39433cc4b31fee99b5d50c3a363d7481fdd7e",
+      "doc_id": "runbooks.db-unification-cutover",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-01",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-10-30"
+    },
+    {
+      "content_hash": "33d215562108c51083ffce0c5dfb142bfe39359fe1500c39b18d6c448d0df679",
       "doc_id": "runbooks.docs-ci-gate",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3235,7 +3959,7 @@
       "review_due_at": "2026-08-21"
     },
     {
-      "content_hash": "d2b8d325744decbce182e9f72175d6fcb8ac4d895ce3a06a75a541f6417eddca",
+      "content_hash": "2ee80fc417959ba19d893e3666fd9afda6cdae4ed693f2871fed08c691f1db17",
       "doc_id": "runbooks.docs-cli-agent-index",
       "embedding_coverage": {
         "expected_chunks": 1,
@@ -3263,6 +3987,31 @@
         "state": "human_reviewed"
       },
       "review_due_at": "2026-08-21"
+    },
+    {
+      "content_hash": "9946000245eeebba6af99262b1659cf407f4e5b87e494e04b85bbd558ae3072d",
+      "doc_id": "runbooks.hookdeck-preview-webhooks",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-04",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-04"
     },
     {
       "content_hash": "a1615ad553e1716fbb5273a95cbf17e38c39337f9e7a269892c6266413d00a28",
@@ -3323,6 +4072,31 @@
         "state": "human_reviewed"
       },
       "review_due_at": "2026-08-21"
+    },
+    {
+      "content_hash": "73f7c7c146aa31d8e3d8ff9d6941fcb0d60f84b6de6a349d3c5717d47ac56911",
+      "doc_id": "runbooks.notion-webhooks",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-08-04",
+      "metadata_quality": {
+        "inferred_from": [
+          "existing frontmatter",
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-11-04"
     },
     {
       "content_hash": "c4b9e7f17127223ce6160d823b54a16fa8bca3c0cefdc3c3e6c84a23715e96ed",
@@ -3480,6 +4254,30 @@
         "state": "human_reviewed"
       },
       "review_due_at": "2026-08-21"
+    },
+    {
+      "content_hash": "f2b81616ba509172e540d7a4d26e9e7b847023911782ba5c33964d0b92617303",
+      "doc_id": "runbooks.share-service",
+      "embedding_coverage": {
+        "expected_chunks": 1,
+        "stored_chunks": 1
+      },
+      "last_reviewed_at": "2026-06-19",
+      "metadata_quality": {
+        "inferred_from": [
+          "document body",
+          "git history"
+        ],
+        "review_required_fields": [
+          "owners",
+          "systems",
+          "related_docs",
+          "machine_summary",
+          "last_reviewed_at"
+        ],
+        "state": "needs_human_review"
+      },
+      "review_due_at": "2026-09-17"
     },
     {
       "content_hash": "55b2379fe54af3c7f6b4b96a2c2b6721e362443836c7f91cc4058beb2597a9f8",

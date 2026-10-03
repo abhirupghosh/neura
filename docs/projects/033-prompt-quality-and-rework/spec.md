@@ -1,3 +1,77 @@
+---
+doc_id: projects.033-prompt-quality-and-rework
+title: 033 — Prompt quality, session failure modes and rework (deterministic)
+section: projects
+type: spec
+doc_kind: project_spec
+status: current
+sync_mode: manual
+owners:
+- team: platform
+created_at: '2026-09-25'
+last_updated: '2026-09-25'
+last_reviewed_at: '2026-09-25'
+review_due_at: '2026-12-24'
+review_cadence: 90d
+human_summary: Deterministic measurement, with no LLM spend, of prompt specificity, agent session failure
+  modes, the PR review comments that follow, and rework found via SZZ blame, as ground truth for a later
+  LLM recommendation layer.
+machine_summary: 'Project 033 spec: capture joins over telemetry_fact_prompts and sessions, per-prompt
+  quality features, session failure modes, review-comment classification, SZZ rework inside and outside
+  PRs, linking outcomes to prompts, validation, build order, jev ingestion scoring (telemetry migration
+  021) and commit attribution (telemetry 023_commits, main 078).'
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- agent
+- reviewer
+systems:
+- telemetry
+- productivity
+- github
+related_docs:
+  implements: []
+  depends_on:
+  - projects.032-productivity-dashboard
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - projects.033-prompt-quality-and-rework.insights-ui
+disclosure_group: project
+source_paths:
+  md: docs/projects/033-prompt-quality-and-rework/spec.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-09-25'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
+---
+
 # 033 — Prompt quality, session failure modes and rework (deterministic)
 
 ## Goal

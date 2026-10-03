@@ -7,57 +7,77 @@ doc_kind: adr_madr
 status: accepted
 sync_mode: manual
 owners:
-  - team: platform
+- team: platform
 created_at: '2026-05-26'
 last_updated: '2026-05-26'
 last_reviewed_at: '2026-05-26'
 review_due_at: '2026-08-26'
 review_cadence: 90d
-human_summary: Some MCP tools (notably ask_user_question in project 013) must block indefinitely while waiting for a human action. To survive Cloudflare + Railway intermediaries that close idle HTTP connections, the server emits a chunked keep-alive event every 30 seconds. The MCP server's `instructions` field explicitly tells agents the call will not time out — do not poll, do not loop. A short-poll fallback (ask_user_question returns question_id; agent calls wait_for_answer repeatedly) is wired but only used if a deployed proxy refuses to keep long connections open.
-machine_summary: ADR-0018. Long-running MCP tools (ask_user_question, wait_for_answer) use Streamable HTTP chunked keep-alives at 30s cadence (configurable via `MCP_KEEPALIVE_INTERVAL_SECONDS`) emitting an MCP progress notification with no payload. Falls back to short-poll mode (question_id + wait_for_answer) if `MCP_LONG_POLL_DISABLED=true`. Cancellation honors client disconnect via FastAPI request.is_disconnected().
+human_summary: Some MCP tools (notably ask_user_question in project 013) must block indefinitely while
+  waiting for a human action. To survive Cloudflare + Railway intermediaries that close idle HTTP connections,
+  the server emits a chunked keep-alive event every 30 seconds. The MCP server's `instructions` field
+  explicitly tells agents the call will not time out — do not poll, do not loop. A short-poll fallback
+  (ask_user_question returns question_id; agent calls wait_for_answer repeatedly) is wired but only used
+  if a deployed proxy refuses to keep long connections open.
+machine_summary: ADR-0018. Long-running MCP tools (ask_user_question, wait_for_answer) use Streamable
+  HTTP chunked keep-alives at 30s cadence (configurable via `MCP_KEEPALIVE_INTERVAL_SECONDS`) emitting
+  an MCP progress notification with no payload. Falls back to short-poll mode (question_id + wait_for_answer)
+  if `MCP_LONG_POLL_DISABLED=true`. Cancellation honors client disconnect via FastAPI request.is_disconnected().
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
-  - engineer
-  - agent
-  - reviewer
+- engineer
+- agent
+- reviewer
 systems:
-  - mcp
-  - agent-orchestration
+- mcp
+- agent-orchestration
 related_docs:
   implements: []
   depends_on:
-    - decisions.0003-mcp-transport-streamable-http
-    - decisions.0009-fastmcp-mounted-inside-fastapi
+  - decisions.0003-mcp-transport-streamable-http
+  - decisions.0009-fastmcp-mounted-inside-fastapi
   governed_by: []
   verified_by: []
   supersedes: []
   superseded_by: []
   related_to:
-    - projects.013-mcp-ticket-orchestration
+  - projects.013-mcp-ticket-orchestration
 disclosure_group: overview
 source_paths:
   md: docs/decisions/0018-long-running-mcp-tools.md
 metadata_quality:
   state: needs_human_review
   inferred_from:
-    - user-confirmed decision (2026-05-26 conversation)
-  review_required_fields: []
+  - user-confirmed decision (2026-05-26 conversation)
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
 changelog:
-  - date: '2026-05-26'
-    author: plan-skill
-    change_type: created
-    summary: Proposed during /plan for project 013 (MCP Ticket Orchestration).
-    content_changed: true
-    reviewers: []
-    related_pr: null
-  - date: '2026-05-26'
-    author: agent
-    change_type: updated
-    summary: Status promoted to accepted after NEU-5 implementation.
-    content_changed: false
-    reviewers: []
-    related_pr: null
+- date: '2026-05-26'
+  author: plan-skill
+  change_type: created
+  summary: Proposed during /plan for project 013 (MCP Ticket Orchestration).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-26'
+  author: agent
+  change_type: updated
+  summary: Status promoted to accepted after NEU-5 implementation.
+  content_changed: false
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 ---
 
 # 0018. Long-Running MCP Tools via Streamable HTTP Chunked Keep-Alives

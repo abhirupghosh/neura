@@ -14,7 +14,7 @@ last_reviewed_at: '2026-05-23'
 review_due_at: '2026-08-21'
 review_cadence: 90d
 human_summary: Runbook for the `docs` job in `.github/workflows/ci.yml`. Diagnoses and recovers from `neura docs check` and `neura docs index check` failures (frontmatter drift, duplicate doc_id, stale agent index) so docs invariants from project 012 stay enforced.
-machine_summary: "Docs CI gate runbook covering the `docs` job — runs `neura docs check` and `neura docs index check` on every push/PR. Failure modes: source_paths.md mismatch or duplicate doc_id, docs left out of the index by missing/invalid DocMetadata frontmatter (warning), stale `docs/_agent/*.v1.json`. Recovery via `uv run neura docs new` for new docs and `uv run neura docs index build --with-embeddings` for stale artifacts."
+machine_summary: "Docs CI gate runbook covering the `docs` job — runs `neura docs check` and `neura docs index check` on every push/PR. Failure modes: missing/invalid DocMetadata frontmatter, source_paths.md mismatch or duplicate doc_id, stale `docs/_agent/*.v1.json`. Recovery via `uv run neura docs new` for new docs and `uv run neura docs index build --with-embeddings` for stale artifacts."
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -64,11 +64,10 @@ validators on every push and pull request and is a required check on
 `main`:
 
 * `uv run neura docs check --format json` — discovers every Markdown
-  file under `docs/` (except the generated `_agent/`), validates its
-  frontmatter against the `DocMetadata` Pydantic contract, and fails
-  on a duplicate `doc_id` or a `source_paths.md` that does not name the
-  file. Docs with missing or invalid frontmatter are reported under
-  `warnings` and left out of the agent index; they do not fail the job.
+  file under `docs/` (minus `EXCLUDED_DOC_DIRS` in `src/neura/docs_cli.py`:
+  generated, tool-owned, or vendored markdown), and fails on missing or
+  invalid frontmatter against the `DocMetadata` Pydantic contract, a
+  duplicate `doc_id`, or a `source_paths.md` that does not name the file.
   There are no HTML twins and no pair registry (org docs standard §2).
 * `uv run neura docs index check --format json` — verifies
   `docs/_agent/index.v1.json`, `graph.v1.json`, `staleness.v1.json`,
@@ -152,12 +151,11 @@ entries in `failures`. Common shapes:
 4. **Rebuild `docs/_agent`** (see "Cause: stale index" below) — most
    frontmatter changes invalidate at least `index.v1.json`.
 
-## Cause: doc not indexed (warning)
+## Cause: missing frontmatter
 
-**Diagnosis.** `docs check` passes but lists the doc under `warnings`
-with `missing_frontmatter` or `invalid_md_metadata`, and
-`neura docs plan` / `explain` cannot find it. A doc is indexed only
-when its frontmatter satisfies the `DocMetadata` contract.
+**Diagnosis.** `docs check` fails with `missing_frontmatter` (or
+`invalid_md_metadata`) naming a Markdown file under `docs/`. Every
+discovered `.md` must carry the `DocMetadata` block.
 
 **Recovery.**
 
@@ -166,9 +164,13 @@ when its frontmatter satisfies the `DocMetadata` contract.
    ```bash
    uv run neura docs new <section> <slug>
    ```
-2. **For an existing doc**, add or fix its frontmatter; the `hint` on
-   the warning names the failing fields.
-3. **Rebuild the index** (see below) so the doc enters `docs/_agent/`.
+2. **For an existing doc**, add or fix its frontmatter; the failure's
+   `hint` names the failing fields.
+3. **If the file is not an authored doc** (generated output, a tool's own
+   record format, or a vendored copy owned by another repo), add its
+   directory to `EXCLUDED_DOC_DIRS` in `src/neura/docs_cli.py` with a
+   comment saying why. Never use the list to dodge the gate.
+4. **Rebuild the index** (see below) so the doc enters `docs/_agent/`.
 
 ## Cause: stale index
 

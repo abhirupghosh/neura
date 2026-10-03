@@ -1,10 +1,72 @@
 ---
 doc_id: projects.029-deployment-plane.ia-stocktake
-title: "029 — Post-cleanup stock-take + engineering ops IA"
+title: 029 — Post-cleanup stock-take + engineering ops IA
 section: projects
 type: design_note
+doc_kind: design_note
 status: draft
+sync_mode: manual
+owners:
+- team: platform
 created_at: '2026-08-06'
+last_updated: '2026-08-06'
+last_reviewed_at: '2026-08-06'
+review_due_at: '2026-11-04'
+review_cadence: 90d
+human_summary: Stock-take of the product surface left after the deployment-plane cleanup, and the proposed
+  engineering-ops information architecture, companion to the interactive mockups.
+machine_summary: 'Project 029 IA stock-take: current global nav (project picker, chat, todos, repositories,
+  sales, transcripts, library, settings) and project tabs with their routes, what each really does, and
+  the proposed engineering-ops IA; companion to docs/projects/029-deployment-plane/mockups/index.html.'
+source_of_truth: markdown_frontmatter
+generated_from: null
+audiences:
+- engineer
+- architect
+- agent
+systems:
+- frontend
+- projects
+related_docs:
+  implements: []
+  depends_on: []
+  governed_by: []
+  verified_by: []
+  supersedes: []
+  superseded_by: []
+  related_to:
+  - projects.029-deployment-plane.spec
+disclosure_group: project
+source_paths:
+  md: docs/projects/029-deployment-plane/ia-stocktake.md
+metadata_quality:
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
+changelog:
+- date: '2026-08-06'
+  author: abhirup
+  change_type: created
+  summary: Created document (date from git history).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 ---
 
 # Post-cleanup stock-take + engineering ops IA

@@ -24,6 +24,24 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 DOCS_CHECK_FAILED = 3
 DOCS_ROOT = Path("docs")
 AGENT_DIR = Path("docs/_agent")
+# Markdown under docs/ that is not an authored doc, so `neura docs` never
+# discovers it. Every entry says why. Add to this list only for files this repo
+# does not author, never to dodge the frontmatter gate.
+EXCLUDED_DOC_DIRS = (
+    # The generated agent index itself.
+    AGENT_DIR,
+    # Verdict records written by the review-adversarial skill in its own fixed
+    # format (docs/reviews/<date>-<branch>-adversarial.md): point-in-time PR
+    # artifacts owned by that tool, not reference docs.
+    Path("docs/reviews"),
+    # Verbatim copies vendored from neura-frontend and neura-website for
+    # the design unification (docs/design-system-unification/INVENTORY.md).
+    # Their source repos own them; the README and INVENTORY beside them are
+    # authored here and stay in scope.
+    Path("docs/design-system-unification/assets"),
+    Path("docs/design-system-unification/from-frontend"),
+    Path("docs/design-system-unification/from-website"),
+)
 AGENT_CHUNKS_DIR = AGENT_DIR / "chunks"
 AGENT_INDEX = AGENT_DIR / "index.v1.json"
 AGENT_GRAPH = AGENT_DIR / "graph.v1.json"
@@ -239,16 +257,15 @@ class CheckResult(BaseModel):
     checked_docs: int
     checked_metadata: int
     failures: list[CheckFailure]
-    warnings: list[CheckFailure] = Field(default_factory=list)
 
 
 def _discover_docs(repo_root: Path) -> list[Path]:
-    """Every markdown file under ``docs/``, discovered from the filesystem.
+    """Every authored markdown file under ``docs/``, discovered from the filesystem.
 
     The file tree is the enumeration: there is no registry to fall out of sync
-    with it. ``docs/_agent`` is excluded because it is the generated index, not
-    an authored doc. Returns sorted repo-relative paths so every downstream
-    artifact is deterministic.
+    with it. Directories in ``EXCLUDED_DOC_DIRS`` are skipped; each entry there
+    states why it is not an authored doc. Returns sorted repo-relative paths so
+    every downstream artifact is deterministic.
     """
     docs_dir = repo_root / DOCS_ROOT
     if not docs_dir.is_dir():
@@ -256,7 +273,7 @@ def _discover_docs(repo_root: Path) -> list[Path]:
     discovered: list[Path] = []
     for path in docs_dir.rglob("*.md"):
         relative = path.relative_to(repo_root)
-        if relative.is_relative_to(AGENT_DIR):
+        if any(relative.is_relative_to(excluded) for excluded in EXCLUDED_DOC_DIRS):
             continue
         discovered.append(relative)
     return sorted(discovered, key=_as_posix)
@@ -305,23 +322,16 @@ def _load_doc_metadata(repo_root: Path, md_path: Path) -> DocMetadata | None:
     return DocMetadata.model_validate(raw_metadata)
 
 
-def _scan_docs(
-    repo_root: Path,
-) -> tuple[list[tuple[Path, DocMetadata]], list[CheckFailure], list[CheckFailure]]:
+def _scan_docs(repo_root: Path) -> tuple[list[tuple[Path, DocMetadata]], list[CheckFailure]]:
     """Validate every discovered doc.
 
-    Returns ``(indexed, failures, warnings)``. A doc is indexed when its
-    frontmatter validates. Docs with no frontmatter, or with frontmatter that
-    does not satisfy the ``DocMetadata`` contract, are reported as warnings and
-    left out of the agent index: they are visible in ``neura docs check`` output
-    without blocking CI. A previously indexed doc whose metadata breaks still
-    fails ``neura docs index check``, because the committed index then no
-    longer matches. Duplicate ``doc_id`` values and a ``source_paths.md`` that
-    does not name the file itself are failures.
+    Returns ``(indexed, failures)``. Every discovered doc must carry
+    frontmatter that satisfies the ``DocMetadata`` contract, name itself in
+    ``source_paths.md``, and use a unique ``doc_id``. Anything else is a
+    failure, so ``neura docs check`` (and CI) fails on a broken doc.
     """
     indexed: list[tuple[Path, DocMetadata]] = []
     failures: list[CheckFailure] = []
-    warnings: list[CheckFailure] = []
     doc_ids: dict[str, str] = {}
 
     for md_path in _discover_docs(repo_root):
@@ -329,7 +339,7 @@ def _scan_docs(
         try:
             metadata = _load_doc_metadata(repo_root, md_path)
         except Exception as exc:
-            warnings.append(
+            failures.append(
                 CheckFailure(
                     code="invalid_md_metadata",
                     path=md,
@@ -339,12 +349,16 @@ def _scan_docs(
             )
             continue
         if metadata is None:
-            warnings.append(
+            failures.append(
                 CheckFailure(
                     code="missing_frontmatter",
                     path=md,
-                    message=f"Markdown doc has no frontmatter and is not indexed: {md}",
-                    hint="Add the DocMetadata frontmatter block to include it in the agent index.",
+                    message=f"Markdown doc has no frontmatter: {md}",
+                    hint=(
+                        "Add the DocMetadata frontmatter block (`uv run neura docs new` "
+                        "scaffolds one). If the file is not an authored doc, add its "
+                        "directory to EXCLUDED_DOC_DIRS with the reason."
+                    ),
                 )
             )
             continue
@@ -376,17 +390,16 @@ def _scan_docs(
         doc_ids[metadata.doc_id] = md
         indexed.append((md_path, metadata))
 
-    return indexed, failures, warnings
+    return indexed, failures
 
 
 def _check_docs(repo_root: Path) -> CheckResult:
-    indexed, failures, warnings = _scan_docs(repo_root)
+    indexed, failures = _scan_docs(repo_root)
     return CheckResult(
         ok=not failures,
-        checked_docs=len(indexed) + len(failures) + len(warnings),
+        checked_docs=len(indexed) + len(failures),
         checked_metadata=len(indexed),
         failures=failures,
-        warnings=warnings,
     )
 
 
@@ -401,49 +414,34 @@ def _run_bun_script(repo_root: Path, script: str) -> None:
 
 
 def _render_check(result: CheckResult, output: _Format) -> None:
-    def _rows(items: list[CheckFailure]) -> list[dict[str, str]]:
-        return [
-            {
-                "code": item.code,
-                "path": item.path,
-                "message": item.message,
-                "hint": item.hint,
-            }
-            for item in items
-        ]
-
     payload = {
         "status": "ok" if result.ok else "failed",
         "checked_docs": result.checked_docs,
         "checked_metadata": result.checked_metadata,
-        "failures": _rows(result.failures),
-        "warnings": _rows(result.warnings),
+        "failures": [
+            {
+                "code": failure.code,
+                "path": failure.path,
+                "message": failure.message,
+                "hint": failure.hint,
+            }
+            for failure in result.failures
+        ],
     }
     if output == _Format.JSON:
         print(json.dumps(payload, indent=2))
         return
 
-    in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
     if result.ok:
-        print(
-            "docs clean "
-            f"({result.checked_docs} docs, {result.checked_metadata} metadata records indexed, "
-            f"{len(result.warnings)} not indexed)"
-        )
-    else:
-        print("Docs Check Failures")
-        print("Code\tPath\tHint")
-        for failure in result.failures:
-            print(f"{failure.code}\t{failure.path}\t{failure.hint}")
-            if in_actions:
-                print(f"::error file={failure.path}::{failure.message} {failure.hint}")
-    if result.warnings:
-        print("Docs Not Indexed")
-        print("Code\tPath")
-        for warning in result.warnings:
-            print(f"{warning.code}\t{warning.path}")
-            if in_actions:
-                print(f"::warning file={warning.path}::{warning.message}")
+        print(f"docs clean ({result.checked_docs} docs, {result.checked_metadata} indexed)")
+        return
+
+    print("Docs Check Failures")
+    print("Code\tPath\tHint")
+    for failure in result.failures:
+        print(f"{failure.code}\t{failure.path}\t{failure.hint}")
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(f"::error file={failure.path}::{failure.message} {failure.hint}")
 
 
 def _slug_path(section: str, slug: str, suffix: str) -> Path:
@@ -597,7 +595,7 @@ def _split_embedding_text(value: str, *, max_chars: int = EMBEDDING_MAX_CHARS) -
 
 
 def _doc_records(repo_root: Path) -> list[dict[str, Any]]:
-    indexed, _failures, _warnings = _scan_docs(repo_root)
+    indexed, _failures = _scan_docs(repo_root)
     records: list[dict[str, Any]] = []
     for md_path, metadata in indexed:
         raw = (repo_root / md_path).read_text()

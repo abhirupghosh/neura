@@ -84,6 +84,13 @@ def _write_doc(root: Path, metadata: dict[str, Any], *, md_path: str | None = No
     path.write_text(f"---\n{block}---\n\n# Harness\n")
 
 
+def _write_index_md(root: Path, body: str) -> None:
+    metadata = _metadata(md_path="docs/index.md", section="docs", title="Index")
+    block = yaml.safe_dump(metadata, sort_keys=False)
+    (root / "docs").mkdir(parents=True, exist_ok=True)
+    (root / "docs/index.md").write_text(f"---\n{block}---\n\n{body}")
+
+
 def _write_docs_tree(root: Path) -> None:
     _write_doc(root, _metadata(md_path=PRIMARY_DOC))
 
@@ -114,7 +121,6 @@ def test_docs_check_clean(tmp_path: Path, capsys: pytest.CaptureFixture[str]) ->
     assert payload["checked_docs"] == 1
     assert payload["checked_metadata"] == 1
     assert payload["failures"] == []
-    assert payload["warnings"] == []
 
 
 def test_docs_check_discovers_unregistered_markdown_without_a_manifest(
@@ -124,9 +130,14 @@ def test_docs_check_discovers_unregistered_markdown_without_a_manifest(
     """The file tree is the enumeration: a new doc is checked because it exists."""
     _write_docs_tree(tmp_path)
     _write_doc(tmp_path, _metadata(md_path="docs/runbooks/new-runbook.md", section="runbooks"))
-    # The generated agent index is not an authored doc.
-    (tmp_path / "docs/_agent").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "docs/_agent/notes.md").write_text("# generated\n")
+    # Excluded directories hold markdown this repo does not author.
+    for excluded in (
+        "docs/_agent/notes.md",
+        "docs/reviews/2026-09-24-some-branch-adversarial.md",
+        "docs/design-system-unification/from-frontend/DESIGN.md",
+    ):
+        (tmp_path / excluded).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / excluded).write_text("# not an authored doc\n")
 
     code, payload = _check(tmp_path, capsys)
 
@@ -135,22 +146,23 @@ def test_docs_check_discovers_unregistered_markdown_without_a_manifest(
     assert payload["checked_metadata"] == 2
 
 
-def test_docs_check_reports_doc_without_frontmatter_as_unindexed_warning(
+def test_docs_check_fails_on_doc_without_frontmatter(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _write_docs_tree(tmp_path)
-    (tmp_path / PRIMARY_DOC).write_text("# Harness\n")
+    (tmp_path / "docs/runbooks").mkdir(parents=True)
+    (tmp_path / "docs/runbooks/bare.md").write_text("# Bare\n")
 
     code, payload = _check(tmp_path, capsys)
 
-    assert code == 0
-    assert payload["checked_metadata"] == 0
-    assert payload["warnings"][0]["code"] == "missing_frontmatter"
-    assert payload["warnings"][0]["path"] == PRIMARY_DOC
+    assert code == docs_cli.DOCS_CHECK_FAILED
+    assert payload["status"] == "failed"
+    assert payload["failures"][0]["code"] == "missing_frontmatter"
+    assert payload["failures"][0]["path"] == "docs/runbooks/bare.md"
 
 
-def test_docs_check_reports_invalid_metadata_as_unindexed_warning(
+def test_docs_check_fails_on_invalid_metadata(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -160,10 +172,9 @@ def test_docs_check_reports_invalid_metadata_as_unindexed_warning(
 
     code, payload = _check(tmp_path, capsys)
 
-    assert code == 0
-    assert payload["checked_metadata"] == 0
-    assert payload["warnings"][0]["code"] == "invalid_md_metadata"
-    assert "review_due_at" in payload["warnings"][0]["hint"]
+    assert code == docs_cli.DOCS_CHECK_FAILED
+    assert payload["failures"][0]["code"] == "invalid_md_metadata"
+    assert "review_due_at" in payload["failures"][0]["hint"]
 
 
 def test_docs_check_duplicate_doc_id_fails(
@@ -226,7 +237,6 @@ def test_docs_new_scaffolds_markdown_only(
     code, payload = _check(tmp_path, capsys)
     assert code == 0
     assert payload["checked_metadata"] == 2
-    assert payload["warnings"] == []
 
 
 class _FakeEmbeddingService:
@@ -398,13 +408,10 @@ def test_docs_index_check_detects_stale_doc_after_build(
 def _seed_doc_index_md_with_faq_markers(
     root: Path, *, before_markers: str = "", after_markers: str = ""
 ) -> None:
-    """Create a docs/index.md (no frontmatter, so not indexed) with FAQ markers."""
+    """Create a docs/index.md with valid frontmatter and FAQ markers."""
 
-    docs_dir = root / "docs"
-    docs_dir.mkdir(parents=True, exist_ok=True)
-    (docs_dir / "index.md").write_text(
-        "# Stub\n\n" + before_markers + "<!-- BEGIN FAQ -->\n<!-- END FAQ -->\n" + after_markers
-    )
+    markers = "<!-- BEGIN FAQ -->\n<!-- END FAQ -->\n"
+    _write_index_md(root, "# Stub\n\n" + before_markers + markers + after_markers)
 
 
 def _build_index(tmp_path: Path, capsys: pytest.CaptureFixture[str], *args: str) -> dict[str, Any]:
@@ -702,10 +709,8 @@ def test_index_build_skips_faq_rewrite_when_markers_absent(
     _write_docs_tree(tmp_path)
     monkeypatch.setattr(docs_cli, "OllamaEmbeddingService", _FakeEmbeddingService)
 
-    docs_dir = tmp_path / "docs"
-    docs_dir.mkdir(parents=True, exist_ok=True)
-    original_md = "# Stub\n\nNo markers here.\n"
-    (docs_dir / "index.md").write_text(original_md)
+    _write_index_md(tmp_path, "# Stub\n\nNo markers here.\n")
+    original_md = (tmp_path / "docs/index.md").read_text()
 
     _build_index(tmp_path, capsys)
 

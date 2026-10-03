@@ -7,67 +7,93 @@ doc_kind: project_spec
 status: shipped
 sync_mode: manual
 owners:
-  - team: platform
+- team: platform
 created_at: '2026-05-26'
 last_updated: '2026-05-26'
 last_reviewed_at: '2026-05-26'
 review_due_at: '2026-08-26'
 review_cadence: 90d
-human_summary: Developer-facing MCP layer that turns Linear tickets into an agent-orchestration substrate. Scattered Claude Code + Codex agents call Neura MCP to atomically claim a ticket, post progress (fanned-out to Linear comments + Slack DM to the assignee), upload evidence, ask blocking clarification questions of humans via Slack, and record ticket-scoped memory. A kanban view renders project- and parent-issue-scoped boards for humans.
-machine_summary: "New hosted FastMCP server POST /mcp/agent-orchestrator under src/neura/agent_orchestrator/. Postgres schema agent_orchestrator with tables ticket_claim (unique partial index where released_at IS NULL), ticket_repos, ticket_progress, ticket_question, ticket_learning. Tools: claim_ticket, release_claim, heartbeat, post_progress, ask_user_question (indefinite-blocking via Streamable HTTP chunked keep-alives), record_ticket_learning, search_ticket_learnings, link_ticket_repo, get_kanban_board, list_active_claims. Linear comment + Slack DM fan-out on post_progress; Slack interactivity webhook /webhooks/slack/interactivity closes ask_user_question loop. Frontend boards at /projects/[id]/board and /tickets/[id]/board."
+human_summary: Developer-facing MCP layer that turns Linear tickets into an agent-orchestration substrate.
+  Scattered Claude Code + Codex agents call Neura MCP to atomically claim a ticket, post progress (fanned-out
+  to Linear comments + Slack DM to the assignee), upload evidence, ask blocking clarification questions
+  of humans via Slack, and record ticket-scoped memory. A kanban view renders project- and parent-issue-scoped
+  boards for humans.
+machine_summary: 'New hosted FastMCP server POST /mcp/agent-orchestrator under src/neura/agent_orchestrator/.
+  Postgres schema agent_orchestrator with tables ticket_claim (unique partial index where released_at
+  IS NULL), ticket_repos, ticket_progress, ticket_question, ticket_learning. Tools: claim_ticket, release_claim,
+  heartbeat, post_progress, ask_user_question (indefinite-blocking via Streamable HTTP chunked keep-alives),
+  record_ticket_learning, search_ticket_learnings, link_ticket_repo, get_kanban_board, list_active_claims.
+  Linear comment + Slack DM fan-out on post_progress; Slack interactivity webhook /webhooks/slack/interactivity
+  closes ask_user_question loop. Frontend boards at /projects/[id]/board and /tickets/[id]/board.'
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
-  - engineer
-  - agent
-  - reviewer
+- engineer
+- agent
+- reviewer
 systems:
-  - agent-orchestration
-  - mcp
-  - linear
-  - slack
-  - kanban
+- agent-orchestration
+- mcp
+- linear
+- slack
+- kanban
 related_docs:
   implements: []
   depends_on:
-    - projects.002-agent-workbench
+  - projects.002-agent-workbench
   governed_by:
-    - decisions.0017-ticket-claim-ownership
-    - decisions.0018-long-running-mcp-tools
+  - decisions.0017-ticket-claim-ownership
+  - decisions.0018-long-running-mcp-tools
   verified_by: []
   supersedes: []
   superseded_by: []
   related_to:
-    - architecture.tasks-linear-sync-stacked-prs
-    - architecture.mcp-transport
-    - decisions.0001-agent-workbench-mcp
-    - decisions.0003-mcp-transport-streamable-http
-    - decisions.0004-better-auth-and-per-user-tokens
+  - architecture.tasks-linear-sync-stacked-prs
+  - architecture.mcp-transport
+  - decisions.0001-agent-workbench-mcp
+  - decisions.0003-mcp-transport-streamable-http
+  - decisions.0004-better-auth-and-per-user-tokens
 disclosure_group: overview
 source_paths:
   md: docs/projects/013-mcp-ticket-orchestration/spec.md
 metadata_quality:
   state: needs_human_review
   inferred_from:
-    - user-confirmed architecture forks (2026-05-26 conversation)
-  review_required_fields: []
+  - user-confirmed architecture forks (2026-05-26 conversation)
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
 changelog:
-  - date: '2026-05-26'
-    author: plan-skill
-    change_type: created
-    summary: Initial spec authored after user locked the three architecture forks (claim state in Neura DB, no per-agent identity, two-layer memory).
-    content_changed: true
-    reviewers: []
-    related_pr: null
-  - date: '2026-05-26'
-    author: backend-agent
-    change_type: updated
-    summary: NEU-6 (Phase 5) shipped — kanban API, Next.js board pages, architecture doc, encyclopedia update. Status flipped to shipped; reaper + reminder feature flags documented as part of go-live.
-    content_changed: true
-    reviewers: []
-    related_pr: null
+- date: '2026-05-26'
+  author: plan-skill
+  change_type: created
+  summary: Initial spec authored after user locked the three architecture forks (claim state in Neura
+    DB, no per-agent identity, two-layer memory).
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-05-26'
+  author: backend-agent
+  change_type: updated
+  summary: NEU-6 (Phase 5) shipped — kanban API, Next.js board pages, architecture doc, encyclopedia update.
+    Status flipped to shipped; reaper + reminder feature flags documented as part of go-live.
+  content_changed: true
+  reviewers: []
+  related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 order: 13
-summary: Developer-facing MCP layer that turns Linear tickets into an orchestration substrate — atomic claim, progress fan-out, indefinite-blocking ask_user_question via Slack, ticket-scoped memory, project + sub-issue kanban.
+summary: Developer-facing MCP layer that turns Linear tickets into an orchestration substrate — atomic
+  claim, progress fan-out, indefinite-blocking ask_user_question via Slack, ticket-scoped memory, project
+  + sub-issue kanban.
 ---
 
 # 013. MCP Ticket Orchestration (Claim, Progress, Ask-User, Kanban)

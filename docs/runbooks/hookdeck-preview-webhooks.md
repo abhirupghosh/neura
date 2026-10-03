@@ -1,6 +1,6 @@
 ---
 doc_id: runbooks.hookdeck-preview-webhooks
-title: "Runbook — Hookdeck Webhooks into PR Preview Environments"
+title: Runbook — Hookdeck Webhooks into PR Preview Environments
 section: runbooks
 type: runbook
 doc_kind: runbook
@@ -10,11 +10,17 @@ owners:
 - team: platform
 created_at: '2026-08-04'
 last_updated: '2026-08-04'
-last_reviewed_at: null
+last_reviewed_at: '2026-08-04'
 review_due_at: '2026-11-04'
 review_cadence: 90d
-human_summary: How GitHub webhook traffic reaches Railway PR preview environments through Hookdeck — one-time account setup, the per-PR connection lifecycle workflow, the gateway-signature trust path, preview side-effect suppression, and troubleshooting.
-machine_summary: Hookdeck preview-webhook runbook (project 028 phase 2). One-time setup (provider sources via `scripts/hookdeck_gateway.py provision`, HOOKDECK_API_KEY/RAILWAY_* Actions secrets, HOOKDECK_SIGNATURE_SECRET in Infisical), per-PR connection lifecycle via scripts/hookdeck_gateway.py preview-upsert/preview-delete from .github/workflows/preview-webhooks.yml, x-hookdeck-signature trust path in middleware, OUTBOUND_DRY_RUN + credential-withholding posture for previews.
+human_summary: How GitHub webhook traffic reaches Railway PR preview environments through Hookdeck — one-time
+  account setup, the per-PR connection lifecycle workflow, the gateway-signature trust path, preview side-effect
+  suppression, and troubleshooting.
+machine_summary: Hookdeck preview-webhook runbook (project 028 phase 2). One-time setup (provider sources
+  via `scripts/hookdeck_gateway.py provision`, HOOKDECK_API_KEY/RAILWAY_* Actions secrets, HOOKDECK_SIGNATURE_SECRET
+  in Infisical), per-PR connection lifecycle via scripts/hookdeck_gateway.py preview-upsert/preview-delete
+  from .github/workflows/preview-webhooks.yml, x-hookdeck-signature trust path in middleware, OUTBOUND_DRY_RUN
+  + credential-withholding posture for previews.
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -37,17 +43,29 @@ related_docs:
   related_to:
   - reference.webhooks
 disclosure_group: procedure
+source_paths:
+  md: docs/runbooks/hookdeck-preview-webhooks.md
 metadata_quality:
-  state: agent_generated
-  inferred_from: []
-  review_required_fields: []
+  state: needs_human_review
+  inferred_from:
+  - existing frontmatter
+  - document body
+  - git history
+  review_required_fields:
+  - owners
+  - systems
+  - related_docs
+  - machine_summary
+  - last_reviewed_at
 changelog:
 - date: '2026-08-04'
   author: claude-code
   change_type: updated
-  summary: Phase 2 — script generalized into the registry-driven scripts/hookdeck_gateway.py (provision / preview-upsert / preview-delete / fish-token).
+  summary: Phase 2 — script generalized into the registry-driven scripts/hookdeck_gateway.py (provision
+    / preview-upsert / preview-delete / fish-token).
   content_changed: true
   reviewers: []
+  related_pr: null
 - date: '2026-08-04'
   author: claude-code
   change_type: created
@@ -55,6 +73,14 @@ changelog:
   content_changed: true
   reviewers: []
   related_pr: null
+- date: '2026-10-03'
+  author: docs-metadata-backfill
+  change_type: metadata_backfill
+  summary: Completed frontmatter to the DocMetadata contract when the HTML twin registry was removed;
+    metadata is inferred and needs human review.
+  content_changed: false
+  reviewers: []
+  related_pr: '407'
 ---
 
 # Hookdeck Webhooks into PR Preview Environments

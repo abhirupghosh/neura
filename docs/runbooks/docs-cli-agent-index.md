@@ -103,14 +103,14 @@ that agents can use without knowing the repo structure in advance.
 ## Metadata Contract
 
 There is no registry and no HTML twin (org docs standard §2): every Markdown
-file under `docs/` except the generated `docs/_agent/` is discovered from the
-file tree. The CLI validates required fields, stable `doc_id`, review dates,
+file under `docs/` is discovered from the file tree, except the directories in
+`EXCLUDED_DOC_DIRS` in `src/neura/docs_cli.py` (generated, tool-owned, or
+vendored markdown, each with its reason). The CLI validates required fields, stable `doc_id`, review dates,
 audiences, systems, typed `related_docs`, `source_paths.md` (must name the file
 itself), metadata quality, and changelog entries.
 
-A duplicate `doc_id` or a mismatched `source_paths.md` fails `docs check`. A doc
-with missing or invalid frontmatter is reported under `warnings` and left out of
-the agent index until its frontmatter is fixed.
+Missing or invalid frontmatter, a duplicate `doc_id`, or a mismatched
+`source_paths.md` fails `docs check`.
 
 ## Generated Agent Artifacts
 

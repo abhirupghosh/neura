@@ -668,19 +668,19 @@
     },
     {
       "from": "architecture.agent-orchestration",
-      "target_state": "external_or_missing",
+      "target_state": "known",
       "to": "decisions.0017-ticket-claim-ownership",
       "type": "governed_by"
     },
     {
       "from": "architecture.agent-orchestration",
-      "target_state": "external_or_missing",
+      "target_state": "known",
       "to": "decisions.0018-long-running-mcp-tools",
       "type": "governed_by"
     },
     {
       "from": "architecture.agent-orchestration",
-      "target_state": "external_or_missing",
+      "target_state": "known",
       "to": "projects.013-mcp-ticket-orchestration",
       "type": "implements"
     },
@@ -693,7 +693,25 @@
     {
       "from": "architecture.agent-orchestration",
       "target_state": "known",
+      "to": "decisions.0017-ticket-claim-ownership",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.agent-orchestration",
+      "target_state": "known",
+      "to": "decisions.0018-long-running-mcp-tools",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.agent-orchestration",
+      "target_state": "known",
       "to": "encyclopedia.agent-orchestration",
+      "type": "related_to"
+    },
+    {
+      "from": "architecture.agent-orchestration",
+      "target_state": "known",
+      "to": "projects.013-mcp-ticket-orchestration",
       "type": "related_to"
     },
     {
@@ -1411,6 +1429,42 @@
       "type": "related_to"
     },
     {
+      "from": "decisions.0017-ticket-claim-ownership",
+      "target_state": "known",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "depends_on"
+    },
+    {
+      "from": "decisions.0017-ticket-claim-ownership",
+      "target_state": "known",
+      "to": "decisions.0001-agent-workbench-mcp",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0017-ticket-claim-ownership",
+      "target_state": "known",
+      "to": "projects.013-mcp-ticket-orchestration",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0018-long-running-mcp-tools",
+      "target_state": "known",
+      "to": "decisions.0003-mcp-transport-streamable-http",
+      "type": "depends_on"
+    },
+    {
+      "from": "decisions.0018-long-running-mcp-tools",
+      "target_state": "known",
+      "to": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "type": "depends_on"
+    },
+    {
+      "from": "decisions.0018-long-running-mcp-tools",
+      "target_state": "known",
+      "to": "projects.013-mcp-ticket-orchestration",
+      "type": "related_to"
+    },
+    {
       "from": "decisions.0019-automation-run-is-a-chat",
       "target_state": "known",
       "to": "decisions.0007-langfuse-observability-and-chat-feedback",
@@ -1441,8 +1495,74 @@
       "type": "related_to"
     },
     {
+      "from": "decisions.0021-agent-workbench-mcp-consolidation",
+      "target_state": "known",
+      "to": "decisions.0001-agent-workbench-mcp",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0021-agent-workbench-mcp-consolidation",
+      "target_state": "known",
+      "to": "decisions.0017-ticket-claim-ownership",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0022-modal-sandbox-coding-harness",
+      "target_state": "known",
+      "to": "decisions.0021-agent-workbench-mcp-consolidation",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0022-modal-sandbox-coding-harness",
+      "target_state": "known",
+      "to": "projects.015-background-coding-harness",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0023-telemetry-analytics-substrate",
+      "target_state": "known",
+      "to": "docs.telemetry-analytics",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0023-telemetry-analytics-substrate",
+      "target_state": "known",
+      "to": "docs.telemetry-ingest",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0025-hosted-documents",
+      "target_state": "known",
+      "to": "runbooks.share-service",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0025-hosted-documents",
+      "target_state": "known",
+      "to": "runbooks.share-service",
+      "type": "verified_by"
+    },
+    {
+      "from": "decisions.0027-unify-postgres-databases",
+      "target_state": "known",
+      "to": "decisions.0023-telemetry-analytics-substrate",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0027-unify-postgres-databases",
+      "target_state": "known",
+      "to": "runbooks.db-unification-cutover",
+      "type": "related_to"
+    },
+    {
+      "from": "decisions.0027-unify-postgres-databases",
+      "target_state": "known",
+      "to": "runbooks.db-unification-cutover",
+      "type": "verified_by"
+    },
+    {
       "from": "decisions.0028-website-inquiry-ingest",
-      "target_state": "external_or_missing",
+      "target_state": "known",
       "to": "decisions.0027-unify-postgres-databases",
       "type": "depends_on"
     },
@@ -1489,20 +1609,86 @@
       "type": "related_to"
     },
     {
+      "from": "design-system-unification.inventory",
+      "target_state": "known",
+      "to": "design-system-unification.readme",
+      "type": "related_to"
+    },
+    {
+      "from": "design-system-unification.inventory",
+      "target_state": "known",
+      "to": "projects.029-deployment-plane.vision-pipelines",
+      "type": "related_to"
+    },
+    {
+      "from": "design-system-unification.readme",
+      "target_state": "known",
+      "to": "design-system-unification.inventory",
+      "type": "related_to"
+    },
+    {
+      "from": "design-system-unification.readme",
+      "target_state": "known",
+      "to": "projects.029-deployment-plane.vision-pipelines",
+      "type": "related_to"
+    },
+    {
+      "from": "docs.architecture.coding-harness",
+      "target_state": "known",
+      "to": "decisions.0022-modal-sandbox-coding-harness",
+      "type": "related_to"
+    },
+    {
       "from": "docs.architecture.coding-harness",
       "target_state": "known",
       "to": "projects.015-background-coding-harness",
       "type": "related_to"
     },
     {
+      "from": "docs.architecture.coding-harness",
+      "target_state": "known",
+      "to": "projects.015-background-coding-harness.p0-spike-findings",
+      "type": "related_to"
+    },
+    {
+      "from": "docs.telemetry-analytics",
+      "target_state": "known",
+      "to": "decisions.0023-telemetry-analytics-substrate",
+      "type": "related_to"
+    },
+    {
+      "from": "docs.telemetry-analytics",
+      "target_state": "known",
+      "to": "docs.telemetry-ingest",
+      "type": "related_to"
+    },
+    {
+      "from": "docs.telemetry-analytics",
+      "target_state": "known",
+      "to": "projects.032-productivity-dashboard",
+      "type": "related_to"
+    },
+    {
+      "from": "docs.telemetry-ingest",
+      "target_state": "known",
+      "to": "decisions.0023-telemetry-analytics-substrate",
+      "type": "related_to"
+    },
+    {
+      "from": "docs.telemetry-ingest",
+      "target_state": "known",
+      "to": "docs.telemetry-analytics",
+      "type": "related_to"
+    },
+    {
       "from": "encyclopedia.agent-orchestration",
-      "target_state": "external_or_missing",
+      "target_state": "known",
       "to": "decisions.0017-ticket-claim-ownership",
       "type": "governed_by"
     },
     {
       "from": "encyclopedia.agent-orchestration",
-      "target_state": "external_or_missing",
+      "target_state": "known",
       "to": "decisions.0018-long-running-mcp-tools",
       "type": "governed_by"
     },
@@ -1515,12 +1701,24 @@
     {
       "from": "encyclopedia.agent-orchestration",
       "target_state": "known",
+      "to": "decisions.0017-ticket-claim-ownership",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.agent-orchestration",
+      "target_state": "known",
+      "to": "decisions.0018-long-running-mcp-tools",
+      "type": "related_to"
+    },
+    {
+      "from": "encyclopedia.agent-orchestration",
+      "target_state": "known",
       "to": "encyclopedia.mcp",
       "type": "related_to"
     },
     {
       "from": "encyclopedia.agent-orchestration",
-      "target_state": "external_or_missing",
+      "target_state": "known",
       "to": "projects.013-mcp-ticket-orchestration",
       "type": "related_to"
     },
@@ -2081,6 +2279,24 @@
       "target_state": "known",
       "to": "decisions.0005-postgres-with-rls-for-multitenancy",
       "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.db.user-api-tokens",
+      "target_state": "known",
+      "to": "encyclopedia.db.users",
+      "type": "depends_on"
+    },
+    {
+      "from": "encyclopedia.db.user-api-tokens",
+      "target_state": "known",
+      "to": "decisions.0004-better-auth-and-per-user-tokens",
+      "type": "governed_by"
+    },
+    {
+      "from": "encyclopedia.db.user-api-tokens",
+      "target_state": "known",
+      "to": "api.me",
+      "type": "related_to"
     },
     {
       "from": "encyclopedia.db.user-chatgpt-tokens",
@@ -2749,6 +2965,114 @@
       "type": "related_to"
     },
     {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "projects.002-agent-workbench",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "decisions.0017-ticket-claim-ownership",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "decisions.0018-long-running-mcp-tools",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "architecture.agent-orchestration",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "architecture.mcp-transport",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "architecture.router",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "architecture.tasks-linear-sync-stacked-prs",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "decisions.0001-agent-workbench-mcp",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "decisions.0003-mcp-transport-streamable-http",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "decisions.0004-better-auth-and-per-user-tokens",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "decisions.0009-fastmcp-mounted-inside-fastapi",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "decisions.0017-ticket-claim-ownership",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "decisions.0018-long-running-mcp-tools",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "decisions.router",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "encyclopedia.agent-orchestration",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "projects.002-agent-workbench",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "reference.mcp.router",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.013-mcp-ticket-orchestration",
+      "target_state": "known",
+      "to": "reference.router",
+      "type": "related_to"
+    },
+    {
       "from": "projects.014-automations",
       "target_state": "known",
       "to": "decisions.0019-automation-run-is-a-chat",
@@ -2852,13 +3176,13 @@
     },
     {
       "from": "projects.015-background-coding-harness",
-      "target_state": "external_or_missing",
+      "target_state": "known",
       "to": "decisions.0017-ticket-claim-ownership",
       "type": "depends_on"
     },
     {
       "from": "projects.015-background-coding-harness",
-      "target_state": "external_or_missing",
+      "target_state": "known",
       "to": "decisions.0022-modal-sandbox-coding-harness",
       "type": "depends_on"
     },
@@ -2876,7 +3200,7 @@
     },
     {
       "from": "projects.015-background-coding-harness",
-      "target_state": "external_or_missing",
+      "target_state": "known",
       "to": "decisions.0021-agent-workbench-mcp-consolidation",
       "type": "governed_by"
     },
@@ -2895,6 +3219,24 @@
     {
       "from": "projects.015-background-coding-harness",
       "target_state": "known",
+      "to": "decisions.0017-ticket-claim-ownership",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.015-background-coding-harness",
+      "target_state": "known",
+      "to": "decisions.0021-agent-workbench-mcp-consolidation",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.015-background-coding-harness",
+      "target_state": "known",
+      "to": "decisions.0022-modal-sandbox-coding-harness",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.015-background-coding-harness",
+      "target_state": "known",
       "to": "projects.006-orchestrator",
       "type": "related_to"
     },
@@ -2906,7 +3248,7 @@
     },
     {
       "from": "projects.015-background-coding-harness",
-      "target_state": "external_or_missing",
+      "target_state": "known",
       "to": "projects.013-mcp-ticket-orchestration",
       "type": "related_to"
     },
@@ -2914,6 +3256,18 @@
       "from": "projects.015-background-coding-harness",
       "target_state": "known",
       "to": "projects.014-automations",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.015-background-coding-harness.p0-spike-findings",
+      "target_state": "known",
+      "to": "decisions.0022-modal-sandbox-coding-harness",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.015-background-coding-harness.p0-spike-findings",
+      "target_state": "known",
+      "to": "projects.015-background-coding-harness",
       "type": "related_to"
     },
     {
@@ -3085,6 +3439,342 @@
       "type": "related_to"
     },
     {
+      "from": "projects.027-multi-tenancy-and-hermes.decision-readiness",
+      "target_state": "known",
+      "to": "projects.027-multi-tenancy-and-hermes.discovery",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.decision-readiness",
+      "target_state": "known",
+      "to": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.decision-readiness",
+      "target_state": "known",
+      "to": "decisions.0014-infisical-secrets-management",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.decision-readiness",
+      "target_state": "known",
+      "to": "decisions.0026-multi-binding-project-integrations",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.decision-readiness",
+      "target_state": "known",
+      "to": "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.decision-readiness",
+      "target_state": "known",
+      "to": "projects.027-multi-tenancy-and-hermes.rollout-readiness",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.decision-readiness",
+      "target_state": "known",
+      "to": "runbooks.unified-intelligence-activation",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.discovery",
+      "target_state": "known",
+      "to": "decisions.0004-better-auth-and-per-user-tokens",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.discovery",
+      "target_state": "known",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.discovery",
+      "target_state": "known",
+      "to": "decisions.0023-telemetry-analytics-substrate",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.discovery",
+      "target_state": "known",
+      "to": "decisions.0026-multi-binding-project-integrations",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.discovery",
+      "target_state": "known",
+      "to": "architecture.org-brain",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.discovery",
+      "target_state": "known",
+      "to": "architecture.tenant-context-propagation",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.discovery",
+      "target_state": "known",
+      "to": "reference.mcp.router",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.discovery",
+      "target_state": "known",
+      "to": "runbooks.rls-verification",
+      "type": "verified_by"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "target_state": "known",
+      "to": "projects.027-multi-tenancy-and-hermes.discovery",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "target_state": "known",
+      "to": "decisions.0004-better-auth-and-per-user-tokens",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "target_state": "known",
+      "to": "decisions.0005-postgres-with-rls-for-multitenancy",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "target_state": "known",
+      "to": "decisions.0026-multi-binding-project-integrations",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "target_state": "known",
+      "to": "architecture.deployment",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "target_state": "known",
+      "to": "projects.027-multi-tenancy-and-hermes.decision-readiness",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "target_state": "known",
+      "to": "projects.027-multi-tenancy-and-hermes.discovery",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "target_state": "known",
+      "to": "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "target_state": "known",
+      "to": "projects.027-multi-tenancy-and-hermes.rollout-readiness",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "target_state": "known",
+      "to": "runbooks.agent-e2e-testing",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "target_state": "known",
+      "to": "runbooks.share-service",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "target_state": "known",
+      "to": "runbooks.unified-intelligence-activation",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+      "target_state": "known",
+      "to": "encyclopedia.db.meeting-brief-deliveries",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+      "target_state": "known",
+      "to": "projects.016-neura-todo-layer",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+      "target_state": "known",
+      "to": "projects.027-multi-tenancy-and-hermes.decision-readiness",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+      "target_state": "known",
+      "to": "runbooks.unified-intelligence-activation",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+      "target_state": "known",
+      "to": "decisions.0014-infisical-secrets-management",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+      "target_state": "known",
+      "to": "decisions.0019-automation-run-is-a-chat",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+      "target_state": "known",
+      "to": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+      "target_state": "known",
+      "to": "projects.027-multi-tenancy-and-hermes.rollout-readiness",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.rollout-readiness",
+      "target_state": "known",
+      "to": "projects.027-multi-tenancy-and-hermes.decision-readiness",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.rollout-readiness",
+      "target_state": "known",
+      "to": "projects.027-multi-tenancy-and-hermes.discovery",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.rollout-readiness",
+      "target_state": "known",
+      "to": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.rollout-readiness",
+      "target_state": "known",
+      "to": "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.rollout-readiness",
+      "target_state": "known",
+      "to": "runbooks.unified-intelligence-activation",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.rollout-readiness",
+      "target_state": "known",
+      "to": "decisions.0014-infisical-secrets-management",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.027-multi-tenancy-and-hermes.rollout-readiness",
+      "target_state": "known",
+      "to": "decisions.0026-multi-binding-project-integrations",
+      "type": "governed_by"
+    },
+    {
+      "from": "projects.028-hookdeck-gateway-and-dev-console.activation-log",
+      "target_state": "known",
+      "to": "projects.028-hookdeck-gateway-and-dev-console.spec",
+      "type": "implements"
+    },
+    {
+      "from": "projects.028-hookdeck-gateway-and-dev-console.activation-log",
+      "target_state": "known",
+      "to": "runbooks.hookdeck-preview-webhooks",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.028-hookdeck-gateway-and-dev-console.spec",
+      "target_state": "known",
+      "to": "projects.027-multi-tenancy-and-hermes.discovery",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.028-hookdeck-gateway-and-dev-console.spec",
+      "target_state": "known",
+      "to": "runbooks.railway-preview-envs",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.028-hookdeck-gateway-and-dev-console.spec",
+      "target_state": "known",
+      "to": "reference.webhooks",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.029-deployment-plane.ia-stocktake",
+      "target_state": "known",
+      "to": "projects.029-deployment-plane.spec",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.029-deployment-plane.spec",
+      "target_state": "known",
+      "to": "projects.002-agent-workbench",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.029-deployment-plane.spec",
+      "target_state": "known",
+      "to": "projects.028-hookdeck-gateway-and-dev-console.spec",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.029-deployment-plane.spec",
+      "target_state": "external_or_missing",
+      "to": "decisions.0026-multi-repo-projects",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.029-deployment-plane.spec",
+      "target_state": "known",
+      "to": "runbooks.railway-preview-envs",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.029-deployment-plane.vision-control-room",
+      "target_state": "known",
+      "to": "projects.029-deployment-plane.spec",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.029-deployment-plane.vision-control-room",
+      "target_state": "known",
+      "to": "projects.029-deployment-plane.vision-pipelines",
+      "type": "superseded_by"
+    },
+    {
+      "from": "projects.029-deployment-plane.vision-pipelines",
+      "target_state": "known",
+      "to": "projects.029-deployment-plane.spec",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.029-deployment-plane.vision-pipelines",
+      "target_state": "known",
+      "to": "projects.029-deployment-plane.vision-control-room",
+      "type": "supersedes"
+    },
+    {
       "from": "projects.030-website-inquiries",
       "target_state": "known",
       "to": "decisions.0028-website-inquiry-ingest",
@@ -3092,7 +3782,7 @@
     },
     {
       "from": "projects.030-website-inquiries",
-      "target_state": "external_or_missing",
+      "target_state": "known",
       "to": "decisions.0027-unify-postgres-databases",
       "type": "governed_by"
     },
@@ -3117,6 +3807,12 @@
     {
       "from": "projects.030-website-inquiries",
       "target_state": "known",
+      "to": "decisions.0027-unify-postgres-databases",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.030-website-inquiries",
+      "target_state": "known",
       "to": "decisions.0028-website-inquiry-ingest",
       "type": "related_to"
     },
@@ -3131,6 +3827,36 @@
       "target_state": "known",
       "to": "reference.webhooks",
       "type": "related_to"
+    },
+    {
+      "from": "projects.032-productivity-dashboard",
+      "target_state": "known",
+      "to": "decisions.0023-telemetry-analytics-substrate",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.032-productivity-dashboard",
+      "target_state": "known",
+      "to": "projects.033-prompt-quality-and-rework",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.033-prompt-quality-and-rework",
+      "target_state": "known",
+      "to": "projects.032-productivity-dashboard",
+      "type": "depends_on"
+    },
+    {
+      "from": "projects.033-prompt-quality-and-rework",
+      "target_state": "known",
+      "to": "projects.033-prompt-quality-and-rework.insights-ui",
+      "type": "related_to"
+    },
+    {
+      "from": "projects.033-prompt-quality-and-rework.insights-ui",
+      "target_state": "known",
+      "to": "projects.033-prompt-quality-and-rework",
+      "type": "implements"
     },
     {
       "from": "projects.router",
@@ -3374,7 +4100,7 @@
     },
     {
       "from": "reference.db.agent-orchestrator",
-      "target_state": "external_or_missing",
+      "target_state": "known",
       "to": "decisions.0017-ticket-claim-ownership",
       "type": "governed_by"
     },
@@ -3386,7 +4112,7 @@
     },
     {
       "from": "reference.db.agent-orchestrator",
-      "target_state": "external_or_missing",
+      "target_state": "known",
       "to": "projects.013-mcp-ticket-orchestration",
       "type": "related_to"
     },
@@ -3889,6 +4615,18 @@
       "type": "related_to"
     },
     {
+      "from": "runbooks.db-unification-cutover",
+      "target_state": "known",
+      "to": "decisions.0027-unify-postgres-databases",
+      "type": "implements"
+    },
+    {
+      "from": "runbooks.db-unification-cutover",
+      "target_state": "known",
+      "to": "decisions.0027-unify-postgres-databases",
+      "type": "related_to"
+    },
+    {
       "from": "runbooks.docs-ci-gate",
       "target_state": "known",
       "to": "docs.index",
@@ -3931,6 +4669,24 @@
       "type": "related_to"
     },
     {
+      "from": "runbooks.hookdeck-preview-webhooks",
+      "target_state": "known",
+      "to": "runbooks.railway-preview-envs",
+      "type": "depends_on"
+    },
+    {
+      "from": "runbooks.hookdeck-preview-webhooks",
+      "target_state": "known",
+      "to": "projects.028-hookdeck-gateway-and-dev-console.spec",
+      "type": "implements"
+    },
+    {
+      "from": "runbooks.hookdeck-preview-webhooks",
+      "target_state": "known",
+      "to": "reference.webhooks",
+      "type": "related_to"
+    },
+    {
       "from": "runbooks.infisical-railway-sync",
       "target_state": "known",
       "to": "runbooks.agent-workbench-r2-setup",
@@ -3970,6 +4726,24 @@
       "from": "runbooks.mobile-e2e-execution",
       "target_state": "known",
       "to": "runbooks.agent-e2e-testing",
+      "type": "related_to"
+    },
+    {
+      "from": "runbooks.notion-webhooks",
+      "target_state": "known",
+      "to": "runbooks.hookdeck-preview-webhooks",
+      "type": "depends_on"
+    },
+    {
+      "from": "runbooks.notion-webhooks",
+      "target_state": "known",
+      "to": "projects.028-hookdeck-gateway-and-dev-console.spec",
+      "type": "implements"
+    },
+    {
+      "from": "runbooks.notion-webhooks",
+      "target_state": "known",
+      "to": "reference.webhooks",
       "type": "related_to"
     },
     {
@@ -4147,6 +4921,18 @@
       "type": "related_to"
     },
     {
+      "from": "runbooks.share-service",
+      "target_state": "known",
+      "to": "decisions.0025-hosted-documents",
+      "type": "implements"
+    },
+    {
+      "from": "runbooks.share-service",
+      "target_state": "known",
+      "to": "decisions.0025-hosted-documents",
+      "type": "related_to"
+    },
+    {
       "from": "runbooks.smoke-mcp-tools",
       "target_state": "known",
       "to": "runbooks.agent-workbench-r2-setup",
@@ -4166,7 +4952,7 @@
     },
     {
       "from": "runbooks.unified-intelligence-activation",
-      "target_state": "external_or_missing",
+      "target_state": "known",
       "to": "projects.027-multi-tenancy-and-hermes.execution-log",
       "type": "depends_on"
     },
@@ -4196,13 +4982,13 @@
     },
     {
       "from": "runbooks.unified-intelligence-activation",
-      "target_state": "external_or_missing",
+      "target_state": "known",
       "to": "decisions.0026-multi-binding-project-integrations",
       "type": "governed_by"
     },
     {
       "from": "runbooks.unified-intelligence-activation",
-      "target_state": "external_or_missing",
+      "target_state": "known",
       "to": "projects.027-multi-tenancy-and-hermes.decision-readiness",
       "type": "implements"
     },
@@ -4709,6 +5495,22 @@
       "title": "0016. GitHub App Auth Model (vs PAT)"
     },
     {
+      "doc_id": "decisions.0017-ticket-claim-ownership",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0017-ticket-claim-ownership.md"
+      },
+      "title": "0017. Ticket Claim Ownership Lives in Neura DB (Linear is a Mirror)"
+    },
+    {
+      "doc_id": "decisions.0018-long-running-mcp-tools",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0018-long-running-mcp-tools.md"
+      },
+      "title": "0018. Long-Running MCP Tools via Streamable HTTP Chunked Keep-Alives"
+    },
+    {
       "doc_id": "decisions.0019-automation-run-is-a-chat",
       "section": "decisions",
       "source_paths": {
@@ -4725,6 +5527,54 @@
       "title": "0020. Hybrid Automation Recipe Storage"
     },
     {
+      "doc_id": "decisions.0021-agent-workbench-mcp-consolidation",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0021-agent-workbench-mcp-consolidation.md"
+      },
+      "title": "0021 \u2014 Consolidated /mcp/agent-workbench MCP server"
+    },
+    {
+      "doc_id": "decisions.0022-modal-sandbox-coding-harness",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0022-modal-sandbox-coding-harness.md"
+      },
+      "title": "0022 \u2014 Background coding harness: Modal data plane + orchestrator-as-control-plane"
+    },
+    {
+      "doc_id": "decisions.0023-telemetry-analytics-substrate",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0023-telemetry-analytics-substrate.md"
+      },
+      "title": "ADR-0023: Telemetry analytics substrate"
+    },
+    {
+      "doc_id": "decisions.0025-hosted-documents",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0025-hosted-documents.md"
+      },
+      "title": "0025 \u2014 Hosted documents with an origin-isolated public share service"
+    },
+    {
+      "doc_id": "decisions.0026-multi-binding-project-integrations",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0026-multi-binding-project-integrations.md"
+      },
+      "title": "0026 \u2014 Multi-binding project integrations with full fan-out and no primary"
+    },
+    {
+      "doc_id": "decisions.0027-unify-postgres-databases",
+      "section": "decisions",
+      "source_paths": {
+        "md": "docs/decisions/0027-unify-postgres-databases.md"
+      },
+      "title": "0027 \u2014 Unify the design-system and agent-workbench Postgres into the main app database"
+    },
+    {
       "doc_id": "decisions.0028-website-inquiry-ingest",
       "section": "decisions",
       "source_paths": {
@@ -4739,6 +5589,22 @@
         "md": "docs/decisions/CLAUDE.md"
       },
       "title": "Decisions \u2014 ADRs"
+    },
+    {
+      "doc_id": "design-system-unification.inventory",
+      "section": "design-system-unification",
+      "source_paths": {
+        "md": "docs/design-system-unification/INVENTORY.md"
+      },
+      "title": "Design unification inventory"
+    },
+    {
+      "doc_id": "design-system-unification.readme",
+      "section": "design-system-unification",
+      "source_paths": {
+        "md": "docs/design-system-unification/README.md"
+      },
+      "title": "Design system unification (staging)"
     },
     {
       "doc_id": "docs.architecture.coding-harness",
@@ -4779,6 +5645,22 @@
         "md": "docs/runbooks/github-review-comment-backfill.md"
       },
       "title": "Runbook \u2014 GitHub Review-Comment Backfill"
+    },
+    {
+      "doc_id": "docs.telemetry-analytics",
+      "section": "docs",
+      "source_paths": {
+        "md": "docs/telemetry-analytics.md"
+      },
+      "title": "Telemetry analytics substrate \u2014 runbook"
+    },
+    {
+      "doc_id": "docs.telemetry-ingest",
+      "section": "docs",
+      "source_paths": {
+        "md": "docs/telemetry-ingest.md"
+      },
+      "title": "Telemetry ingest contract"
     },
     {
       "doc_id": "encyclopedia.agent-orchestration",
@@ -5165,6 +6047,14 @@
       "title": "`typed_facts` Table"
     },
     {
+      "doc_id": "encyclopedia.db.user-api-tokens",
+      "section": "encyclopedia",
+      "source_paths": {
+        "md": "docs/encyclopedia/db/user-api-tokens.md"
+      },
+      "title": "`user_api_tokens` Table"
+    },
+    {
       "doc_id": "encyclopedia.db.user-chatgpt-tokens",
       "section": "encyclopedia",
       "source_paths": {
@@ -5413,6 +6303,14 @@
       "title": "012. Documentation Overhaul (Di\u00e1taxis + agent-readable)"
     },
     {
+      "doc_id": "projects.013-mcp-ticket-orchestration",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/013-mcp-ticket-orchestration/spec.md"
+      },
+      "title": "013. MCP Ticket Orchestration (Claim, Progress, Ask-User, Kanban)"
+    },
+    {
       "doc_id": "projects.014-automations",
       "section": "projects",
       "source_paths": {
@@ -5427,6 +6325,14 @@
         "md": "docs/projects/015-background-coding-harness/spec.md"
       },
       "title": "015 \u2014 Background Coding Harness"
+    },
+    {
+      "doc_id": "projects.015-background-coding-harness.p0-spike-findings",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/015-background-coding-harness/p0-spike-findings.md"
+      },
+      "title": "P0 Spike Findings \u2014 Codex CLI + ChatGPT auth, headless in Modal"
     },
     {
       "doc_id": "projects.016-neura-todo-layer",
@@ -5461,12 +6367,124 @@
       "title": "019 - Neura Database Views"
     },
     {
+      "doc_id": "projects.027-multi-tenancy-and-hermes.decision-readiness",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/027-multi-tenancy-and-hermes/decision-readiness.md"
+      },
+      "title": "027. Unified Neura Intelligence Decision Readiness"
+    },
+    {
+      "doc_id": "projects.027-multi-tenancy-and-hermes.discovery",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/027-multi-tenancy-and-hermes/discovery.md"
+      },
+      "title": "027. Multi-Tenancy and Hermes Personalization Discovery"
+    },
+    {
+      "doc_id": "projects.027-multi-tenancy-and-hermes.execution-log",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/027-multi-tenancy-and-hermes/execution-log.md"
+      },
+      "title": "027. Unified Neura Intelligence Execution Log"
+    },
+    {
+      "doc_id": "projects.027-multi-tenancy-and-hermes.meeting-content-model",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/027-multi-tenancy-and-hermes/meeting-content-model.md"
+      },
+      "title": "027. Meeting Content Model Decision Packet"
+    },
+    {
+      "doc_id": "projects.027-multi-tenancy-and-hermes.rollout-readiness",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/027-multi-tenancy-and-hermes/rollout-readiness.md"
+      },
+      "title": "027. Unified Neura Intelligence Rollout Readiness"
+    },
+    {
+      "doc_id": "projects.028-hookdeck-gateway-and-dev-console.activation-log",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/028-hookdeck-gateway-and-dev-console/activation-log.md"
+      },
+      "title": "028. Activation Log \u2014 Hookdeck Gateway"
+    },
+    {
+      "doc_id": "projects.028-hookdeck-gateway-and-dev-console.spec",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/028-hookdeck-gateway-and-dev-console/spec.md"
+      },
+      "title": "028. Hookdeck Event Gateway + Developer Console"
+    },
+    {
+      "doc_id": "projects.029-deployment-plane.ia-stocktake",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/029-deployment-plane/ia-stocktake.md"
+      },
+      "title": "029 \u2014 Post-cleanup stock-take + engineering ops IA"
+    },
+    {
+      "doc_id": "projects.029-deployment-plane.spec",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/029-deployment-plane/spec.md"
+      },
+      "title": "029 \u2014 Deployment Plane"
+    },
+    {
+      "doc_id": "projects.029-deployment-plane.vision-control-room",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/029-deployment-plane/vision-control-room.md"
+      },
+      "title": "029 \u2014 Control room vision (engineering cycles)"
+    },
+    {
+      "doc_id": "projects.029-deployment-plane.vision-pipelines",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/029-deployment-plane/vision-pipelines.md"
+      },
+      "title": "029 \u2014 Project pipelines (basic IA)"
+    },
+    {
       "doc_id": "projects.030-website-inquiries",
       "section": "projects",
       "source_paths": {
         "md": "docs/projects/030-website-inquiries/spec.md"
       },
       "title": "030 \u2014 Website Inquiries"
+    },
+    {
+      "doc_id": "projects.032-productivity-dashboard",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/032-productivity-dashboard/spec.md"
+      },
+      "title": "032 \u2014 Productivity dashboard"
+    },
+    {
+      "doc_id": "projects.033-prompt-quality-and-rework",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/033-prompt-quality-and-rework/spec.md"
+      },
+      "title": "033 \u2014 Prompt quality, session failure modes and rework (deterministic)"
+    },
+    {
+      "doc_id": "projects.033-prompt-quality-and-rework.insights-ui",
+      "section": "projects",
+      "source_paths": {
+        "md": "docs/projects/033-prompt-quality-and-rework/insights-ui.md"
+      },
+      "title": "033 \u2014 Insights in /productivity (UI + API)"
     },
     {
       "doc_id": "projects.router",
@@ -5837,6 +6855,14 @@
       "title": "Agent Workbench - R2 + Infisical Setup"
     },
     {
+      "doc_id": "runbooks.db-unification-cutover",
+      "section": "runbooks",
+      "source_paths": {
+        "md": "docs/runbooks/db-unification-cutover.md"
+      },
+      "title": "Runbook \u2014 DB unification cutover (NEURA-703)"
+    },
+    {
       "doc_id": "runbooks.docs-ci-gate",
       "section": "runbooks",
       "source_paths": {
@@ -5859,6 +6885,14 @@
         "md": "docs/runbooks/greptile-review-loop.md"
       },
       "title": "Runbook \u2014 Greptile Review Loop"
+    },
+    {
+      "doc_id": "runbooks.hookdeck-preview-webhooks",
+      "section": "runbooks",
+      "source_paths": {
+        "md": "docs/runbooks/hookdeck-preview-webhooks.md"
+      },
+      "title": "Runbook \u2014 Hookdeck Webhooks into PR Preview Environments"
     },
     {
       "doc_id": "runbooks.infisical-railway-sync",
@@ -5891,6 +6925,14 @@
         "md": "docs/runbooks/mobile-e2e-execution.md"
       },
       "title": "Runbook \u2014 Mobile E2E Execution"
+    },
+    {
+      "doc_id": "runbooks.notion-webhooks",
+      "section": "runbooks",
+      "source_paths": {
+        "md": "docs/runbooks/notion-webhooks.md"
+      },
+      "title": "Runbook \u2014 Notion Webhooks through the Hookdeck Gateway"
     },
     {
       "doc_id": "runbooks.production-deploy",
@@ -5971,6 +7013,14 @@
         "md": "docs/runbooks/seed-preview-postgres.md"
       },
       "title": "Runbook \u2014 Seed Preview Postgres"
+    },
+    {
+      "doc_id": "runbooks.share-service",
+      "section": "runbooks",
+      "source_paths": {
+        "md": "docs/runbooks/share-service.md"
+      },
+      "title": "Runbook \u2014 neura-share public document share service"
     },
     {
       "doc_id": "runbooks.smoke-mcp-tools",

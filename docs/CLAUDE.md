@@ -98,12 +98,15 @@ docs/
 ## Required metadata
 
 Markdown is the only authored docs surface: do not hand-author an `.html`
-twin, and there is no pair registry. Every `.md` under `docs/` (except the
-generated `_agent/`) is discovered from the file tree and should carry the
-frontmatter contract defined in `~/.claude/skills/md-doc-author/SKILL.md` §3,
-validated by `src/neura/docs_cli.py::DocMetadata`. A doc whose frontmatter is
-missing or invalid is reported by `neura docs check` as a warning and left out
-of the agent index.
+twin, and there is no pair registry. Every `.md` under `docs/` is discovered
+from the file tree and must carry the frontmatter contract defined in
+`~/.claude/skills/md-doc-author/SKILL.md` §3, validated by
+`src/neura/docs_cli.py::DocMetadata`; `neura docs check` fails on a doc with
+missing or invalid frontmatter. The only exceptions are the directories in
+`EXCLUDED_DOC_DIRS` in that file (the generated `_agent/`, the
+review-adversarial skill's `reviews/` records, and the vendored copies under
+`design-system-unification/{assets,from-frontend,from-website}/`), each with its
+reason.
 
 ## Workflow gates
 
