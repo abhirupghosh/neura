@@ -54,6 +54,56 @@ _T3_WORKTREE_RE = re.compile(
     r"^(?:/Users|/home)/[^/]+/\.t3/worktrees/([^/]+)(?:/([^/]+))?(?:/(.*))?$",
 )
 
+# Clone roots seen in production cwds (2026-08-31 scan of 25k sessions,
+# PR #374). Each is ``<root>/<repo>[/<tail>]``; group 1 is the repo and
+# group 2 the tail, exactly like :data:`_HOMEDIR_CODE_RE`.
+_HOMEDIR_REPOS_RE = re.compile(r"^(?:/Users|/home)/[^/]+/repos/([^/]+)(?:/(.*))?$")
+# GitHub Desktop's default clone root.
+_DOCS_GITHUB_RE = re.compile(r"^(?:/Users|/home)/[^/]+/Documents/GitHub/([^/]+)(?:/(.*))?$")
+# Codex desktop dated checkouts: ``~/Documents/Codex/<YYYY-MM-DD…>/<repo>``.
+# The date segment must look like a date: an undated
+# ``Documents/Codex/my project`` is itself the checkout, and reading its
+# ``src/`` as the repo would mint a repo called ``src``.
+_DOCS_CODEX_RE = re.compile(
+    r"^(?:/Users|/home)/[^/]+/Documents/Codex/\d{4}-\d{2}-\d{2}[^/]*/([^/]+)(?:/(.*))?$",
+)
+# Conductor clones: ``~/conductor/repos/<repo>``.
+_CONDUCTOR_REPOS_RE = re.compile(r"^(?:/Users|/home)/[^/]+/conductor/repos/([^/]+)(?:/(.*))?$")
+# Codex CLI worktrees: ``~/.codex/worktrees/<id>/<repo>`` — the id is a hash,
+# the repo is the segment after it.
+_CODEX_WORKTREE_RE = re.compile(
+    r"^(?:/Users|/home)/[^/]+/\.codex/worktrees/[^/]+/([^/]+)(?:/(.*))?$",
+)
+# Devbox Codex worktrees: ``~/data/codex-worktrees/<id>/<repo>``.
+_DATA_CODEX_WORKTREE_RE = re.compile(
+    r"^(?:/Users|/home)/[^/]+/data/codex-worktrees/[^/]+/([^/]+)(?:/(.*))?$",
+)
+# Shared clone root on the team boxes.
+_DATA_REPOS_RE = re.compile(r"^/data/repos/([^/]+)(?:/(.*))?$")
+
+_EXTRA_CLONE_ROOTS = (
+    _HOMEDIR_REPOS_RE,
+    _DOCS_GITHUB_RE,
+    _DOCS_CODEX_RE,
+    _CONDUCTOR_REPOS_RE,
+    _CODEX_WORKTREE_RE,
+    _DATA_CODEX_WORKTREE_RE,
+    _DATA_REPOS_RE,
+)
+
+# Conductor workspaces: ``~/conductor/workspaces/<repo>/<workspace>[/tail]``.
+# The workspace is a city name (``riga``, ``miami``) — a branch-like
+# worktree id, never the repo. Same shape as :data:`_T3_WORKTREE_RE`.
+_CONDUCTOR_WORKSPACES_RE = re.compile(
+    r"^(?:/Users|/home)/[^/]+/conductor/workspaces/([^/]+)(?:/([^/]+))?(?:/(.*))?$",
+)
+
+# Tool state that is never a clone: OpenClaw's agent workspace (2,371 prod
+# sessions were keyed ``workspace``) and Claude Code's transcript store.
+_NO_REPO_ROOTS_RE = re.compile(
+    r"^(?:/Users|/home)/[^/]+/(?:\.openclaw|\.claude/projects)(?:/.*)?$",
+)
+
 # Matches a bare homedir like ``/home/abhirup`` or ``/Users/abhirup`` (no trailing path).
 _BARE_HOMEDIR_RE = re.compile(r"^(?:/Users|/home)/[^/]+/?$")
 
@@ -100,6 +150,12 @@ NON_REPO_SEGMENTS = frozenset(
         "home",
         "Users",
         "worktrees",
+        # ``~/repos`` itself, and OpenClaw-style ``…/workspace`` dirs.
+        "repos",
+        "workspace",
+        # ``~/Documents/GitHub`` with no clone under it.
+        "Documents",
+        "GitHub",
     }
 )
 
@@ -261,6 +317,12 @@ def derive_repo_from_cwd(cwd: str | None) -> tuple[str | None, str | None]:
         if anon:
             return (None, anon.group(1))
 
+    # ``~/data/codex-worktrees/<id>/<repo>`` would otherwise read as the
+    # sibling-worktree shape below and mint a repo called ``codex``.
+    codex_data = _DATA_CODEX_WORKTREE_RE.match(normalized)
+    if codex_data:
+        return (codex_data.group(1), None)
+
     # 1. Sibling-directory worktrees: ``<anything>/<repo>-worktrees/<branch>``.
     named = _NAMED_WORKTREES_RE.match(normalized)
     if named:
@@ -270,7 +332,14 @@ def derive_repo_from_cwd(cwd: str | None) -> tuple[str | None, str | None]:
     if t3:
         return (t3.group(1), t3.group(2))
 
-    for pattern in (_HOMEDIR_CODE_RE, _HOMEDIR_DATA_CODE_RE):
+    conductor = _CONDUCTOR_WORKSPACES_RE.match(normalized)
+    if conductor:
+        return (conductor.group(1), conductor.group(2))
+
+    if _NO_REPO_ROOTS_RE.match(normalized):
+        return (None, None)
+
+    for pattern in (_HOMEDIR_CODE_RE, _HOMEDIR_DATA_CODE_RE, *_EXTRA_CLONE_ROOTS):
         m = pattern.match(normalized)
         if m:
             repo_key = m.group(1)
@@ -366,17 +435,25 @@ def repo_locator_from_path(path: str | None) -> tuple[str, str] | None:
     if _CODEX_WORKSPACES_RE.match(normalized) or _ANON_WORKTREES_RE.match(normalized):
         return None
 
+    codex_data = _DATA_CODEX_WORKTREE_RE.match(normalized)
+    if codex_data:
+        locator = _strip_worktree_prefix(codex_data.group(2) or "")
+        return (codex_data.group(1), locator) if locator else None
+
     named = _NAMED_WORKTREES_PATH_RE.match(normalized)
     if named:
         return (named.group(1), named.group(2))
 
-    t3 = _T3_WORKTREE_RE.match(normalized)
+    t3 = _T3_WORKTREE_RE.match(normalized) or _CONDUCTOR_WORKSPACES_RE.match(normalized)
     if t3:
         repo_key = t3.group(1)
         locator = t3.group(3) or ""
         return (repo_key, locator) if locator else None
 
-    for pattern in (_HOMEDIR_CODE_RE, _HOMEDIR_DATA_CODE_RE):
+    if _NO_REPO_ROOTS_RE.match(normalized):
+        return None
+
+    for pattern in (_HOMEDIR_CODE_RE, _HOMEDIR_DATA_CODE_RE, *_EXTRA_CLONE_ROOTS):
         match = pattern.match(normalized)
         if not match:
             continue

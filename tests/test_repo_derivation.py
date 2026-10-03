@@ -571,3 +571,52 @@ def test_real_repos_with_container_like_names_survive() -> None:
         "src/main.py",
     )
     assert modal_repo([("my-org", "code")] * 3 + [(None, "other")]) == ("my-org", "code")
+
+
+@pytest.mark.parametrize(
+    ("cwd", "expected"),
+    [
+        # Clone roots seen in the 2026-08-31 production scan (PR #374).
+        ("/Users/a/repos/platform/src", ("platform", None)),
+        ("/Users/a/repos/platform/.claude/worktrees/fix-x", ("platform", "fix-x")),
+        ("/Users/a/repos", (None, None)),
+        ("/Users/a/Documents/GitHub/pepper/src", ("pepper", None)),
+        ("/Users/a/Documents/GitHub", (None, None)),
+        ("/Users/a/Documents/Codex/2026-08-30/neura", ("neura", None)),
+        ("/Users/a/conductor/repos/platform", ("platform", None)),
+        ("/Users/a/.codex/worktrees/ab12/neura/src", ("neura", None)),
+        ("/home/a/data/codex-worktrees/ab12/neura", ("neura", None)),
+        ("/data/repos/neura/src", ("neura", None)),
+        # Conductor's workspace dir is a city-named worktree, never the repo.
+        ("/Users/a/conductor/workspaces/platform/riga", ("platform", "riga")),
+        ("/Users/a/conductor/workspaces/platform/riga/src/x", ("platform", "riga")),
+        # Tool state, not clones.
+        ("/Users/a/.openclaw/workspace", (None, None)),
+        ("/Users/a/.openclaw/workspace/notes", (None, None)),
+        ("/Users/a/.claude/projects/-Users-a-code-x", (None, None)),
+        ("/srv/agent/workspace", (None, None)),
+    ],
+)
+def test_prod_clone_roots(cwd: str, expected: tuple[str | None, str | None]) -> None:
+    assert derive_repo_from_cwd(cwd) == expected
+
+
+def test_locator_matches_new_clone_roots() -> None:
+    from neura.telemetry.repo_derivation import repo_locator_from_path
+
+    assert repo_locator_from_path("/Users/a/repos/platform/src/x.py") == ("platform", "src/x.py")
+    assert repo_locator_from_path("/Users/a/conductor/workspaces/platform/riga/src/x.py") == (
+        "platform",
+        "src/x.py",
+    )
+    assert repo_locator_from_path("/Users/a/.openclaw/workspace/x.py") is None
+
+
+def test_undated_documents_codex_checkout_is_not_a_clone_root() -> None:
+    from neura.telemetry.repo_derivation import repo_locator_from_path
+
+    assert repo_locator_from_path("/Users/a/Documents/Codex/my project/src/main.py") is None
+    assert repo_locator_from_path("/Users/a/Documents/Codex/2026-08-30/neura/src/main.py") == (
+        "neura",
+        "src/main.py",
+    )

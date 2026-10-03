@@ -58,6 +58,56 @@ INJECT_PREFIXES = (
     "Base directory for this skill:",
     "Caveat: The messages below",
     "This session is being continued",
+    # Codex desktop / Grok context envelopes observed in production
+    # ``first_prompt_preview`` values (2026-08-31 scan, PR #374).
+    "<app-context>",
+    "<system_instruction>",
+    "<in-app-browser-context",
+    "<goal_context>",
+    "<user_instructions>",
+    "<EXTERNAL SESSION",
+    "<user_shell_command>",
+    "<turn_aborted>",
+    "<image ",
+    "<multi_agent_mode>",
+    "<user_info>",
+)
+
+# The vendor's own harness prompt: ``You are Grok 4.6 released by xAI``,
+# ``You are `/root`, the primary agent``. 74% of prod
+# ``first_prompt_preview`` values were these before ingest learned to skip
+# them. Deliberately *not* every "You are …": a parent's brief (``You are a
+# code reviewer. Review PR 12``) or a user prompt (``You are a Python
+# expert. Fix the migration``) is a real subject.
+_VENDOR_SYSTEM_RE = re.compile(
+    r"^(?:you are\s+(?:grok|claude|codex|chatgpt|`?/root`?)\b|<\|)",
+    re.I,
+)
+_MODE_TAG_RE = re.compile(r"^<\w+_mode>", re.I)
+_CODEX_INPUT_RE = re.compile(r"<input>(.*?)</input>", re.S | re.I)
+# A *bare* control command. ``/review Check auth in PR 374`` carries a task
+# and stays a subject; ``/clear`` alone does not.
+_SLASH_CMD_RE = re.compile(
+    r"^/(?:clear|compact|help|model|login|logout|memory|plan|review)\s*$",
+    re.I,
+)
+# Agent-type labels that say nothing about what the session was for.
+_GENERIC_NICKS = frozenset(
+    {
+        "general-purpose",
+        "explore",
+        "worker",
+        "coder",
+        "planner",
+        "shell",
+        "bash",
+        "root",
+        "/root",
+        "`/root`",
+        "grok",
+        "claude",
+        "codex",
+    }
 )
 
 _SOURCE_THREAD_RE = re.compile(r"<source_thread_id>\s*([^<\s]+)\s*</source_thread_id>", re.I)
@@ -477,6 +527,109 @@ def preview(text: str | None, n: int = 180) -> str:
     return " ".join(text.split())[:n]
 
 
+def looks_like_system_prompt(text: str | None) -> bool:
+    """True when *text* is a vendor harness prompt, not a user subject."""
+    if not text or not isinstance(text, str):
+        return False
+    trimmed = text.strip()
+    if not trimmed:
+        return False
+    return bool(_MODE_TAG_RE.match(trimmed) or _VENDOR_SYSTEM_RE.match(trimmed))
+
+
+def looks_like_noise_prompt(text: str | None) -> bool:
+    """True when *text* should not be stored or shown as a session subject.
+
+    Only *known* shapes are noise — vendor harness prompts, context
+    envelopes, bare control commands. A human may well open with
+    ``<div>Login</div> should be centered`` or ``You are wrong about…``.
+    """
+    if not text or not isinstance(text, str) or not text.strip():
+        return True
+    trimmed = text.lstrip()
+    if looks_like_system_prompt(trimmed):
+        return True
+    if trimmed.startswith(INJECT_PREFIXES):
+        return True
+    return bool(_SLASH_CMD_RE.match(trimmed))
+
+
+def usable_nick(nick: str | None) -> str | None:
+    """Return a short display nick, or ``None`` for generic agent-type labels."""
+    if not nick or not isinstance(nick, str):
+        return None
+    trimmed = nick.strip()
+    if not trimmed:
+        return None
+    low = trimmed.lower()
+    if low in _GENERIC_NICKS or low.startswith(("agent-", "wf_")):
+        return None
+    if looks_like_noise_prompt(trimmed):
+        return None
+    return preview(trimmed, n=80) or None
+
+
+def subject_preview_from_text(text: str | None) -> str | None:
+    """Collapse a first user/system blob into a listable subject, or ``None``.
+
+    A Codex delegation blob carries the real request in ``<input>…</input>``;
+    that wins. Otherwise noise (system prompts, context envelopes, bare slash
+    commands) yields ``None`` so a later real message can fill the
+    first-wins ``first_prompt_preview`` column instead.
+    """
+    if not text or not isinstance(text, str):
+        return None
+    raw = text.strip()
+    if not raw:
+        return None
+    # Only a Codex delegation envelope carries its request in ``<input>``; a
+    # prompt that merely *mentions* ``<input>`` keeps its own text.
+    is_delegation = "<codex_delegation>" in raw or "<source_thread_id>" in raw
+    match = _CODEX_INPUT_RE.search(raw) if is_delegation else None
+    if match:
+        inner = " ".join(match.group(1).split())
+        if inner and not looks_like_noise_prompt(inner):
+            return preview(inner) or None
+    if looks_like_noise_prompt(raw):
+        return None
+    return preview(raw) or None
+
+
+def display_session_subject(
+    *,
+    first_prompt_preview: str | None,
+    nick: str | None = None,
+) -> str | None:
+    """Read-time subject: hide stored noise, fall back to a useful nick.
+
+    Rows ingested before the write-side fix still hold ``You are Grok…`` in
+    ``first_prompt_preview``; this hides them without a backfill.
+    """
+    if first_prompt_preview:
+        subject = subject_preview_from_text(first_prompt_preview)
+        if subject:
+            return subject
+    return usable_nick(nick)
+
+
+def _is_assistant_payload(payload: dict[str, Any]) -> bool:
+    """An assistant turn is never the session subject.
+
+    Once a vendor harness prompt is skipped, the next text in the batch can
+    be the model's own reply; storing it would lock a wrong title into the
+    first-write-wins column.
+    """
+    inner = inner_payload(payload)
+    msg = payload.get("message")
+    role = msg.get("role") if isinstance(msg, dict) else None
+    return (
+        payload.get("type") == "assistant"
+        or role == "assistant"
+        or inner.get("role") == "assistant"
+        or inner.get("type") == "agent_message"
+    )
+
+
 def _first_str(*values: Any) -> str | None:
     for value in values:
         if isinstance(value, str) and value.strip():
@@ -568,15 +721,18 @@ def session_identity_from_payloads(
             if git.get("repo_name"):
                 ident["repo_name"] = git["repo_name"]
         text = first_user_text(payload)
-        if text and ident["first_prompt_preview"] is None:
+        if text and ident["first_prompt_preview"] is None and not _is_assistant_payload(payload):
             speaker = classify_speaker(payload, kind=ident["kind"])
             # first_speaker CHECK is not widened in this slice — only
-            # persist values the 008 constraint already accepts.
-            if speaker in {"human", "parent_agent"}:
-                ident["first_speaker"] = speaker
-                ident["first_prompt_preview"] = preview(text)
-            elif speaker == "unknown":
-                ident["first_prompt_preview"] = preview(text)
+            # persist values the 008 constraint already accepts. A vendor
+            # harness prompt or context envelope is skipped so a later real
+            # prompt can fill the first-write-wins column.
+            if speaker in {"human", "parent_agent", "unknown"}:
+                subject = subject_preview_from_text(text)
+                if subject:
+                    if speaker != "unknown":
+                        ident["first_speaker"] = speaker
+                    ident["first_prompt_preview"] = subject
         if ident["github_issue"] is None:
             ident["github_issue"] = github_issue_from_text(
                 text,

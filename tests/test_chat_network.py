@@ -327,3 +327,106 @@ def test_rejected_remote_does_not_claim_git_remote_source() -> None:
     assert git["repo_owner"] is None
     assert git["repo_name"] is None
     assert git["repo_source"] is None
+
+
+# --- session subjects (PR #374) -------------------------------------------
+
+from neura.telemetry.chat_network import (  # noqa: E402
+    display_session_subject,
+    subject_preview_from_text,
+    usable_nick,
+)
+
+
+def test_grok_system_prompt_is_not_stored_as_subject() -> None:
+    payloads = [
+        {"type": "user", "message": {"content": "You are Grok 4.6 released by xAI. You are..."}},
+        {"type": "user", "message": {"content": "enable the nightly GitNexus index"}},
+    ]
+    ident = session_identity_from_payloads(payloads, atomic_id="s1")
+    assert ident["first_prompt_preview"] == "enable the nightly GitNexus index"
+
+
+def test_only_system_prompt_leaves_subject_empty_for_a_later_batch() -> None:
+    payloads = [{"type": "user", "message": {"content": "You are `/root`, the primary agent"}}]
+    ident = session_identity_from_payloads(payloads, atomic_id="s1")
+    assert ident["first_prompt_preview"] is None
+
+
+def test_assistant_reply_never_becomes_the_subject() -> None:
+    payloads = [
+        {"type": "user", "message": {"content": "You are Grok 4.6 released by xAI."}},
+        {
+            "type": "assistant",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "On it."}]},
+        },
+    ]
+    ident = session_identity_from_payloads(payloads, atomic_id="s1")
+    assert ident["first_prompt_preview"] is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "You are wrong about the cache, look again",
+        "You are a Python expert. Fix the failing migration.",
+        "You are a code reviewer. Review PR 374 for auth bugs.",
+    ],
+)
+def test_ordinary_you_are_prompts_are_subjects(text: str) -> None:
+    ident = session_identity_from_payloads(
+        [{"type": "user", "message": {"content": text}}], atomic_id="s1"
+    )
+    assert ident["first_prompt_preview"] == text
+    assert display_session_subject(first_prompt_preview=text) == text
+
+
+def test_codex_delegation_input_is_extracted() -> None:
+    text = (
+        "<codex_delegation><source_thread_id>t1</source_thread_id>"
+        "<input>Fix the flaky login test</input></codex_delegation>"
+    )
+    assert subject_preview_from_text(text) == "Fix the flaky login test"
+
+
+def test_context_envelopes_are_noise() -> None:
+    assert subject_preview_from_text("<app-context>stuff</app-context>") is None
+    assert subject_preview_from_text("<multi_agent_mode>Proactive") is None
+    assert subject_preview_from_text("/clear") is None
+
+
+def test_task_bearing_slash_command_is_a_subject() -> None:
+    assert subject_preview_from_text("/review Check auth in PR 374") == (
+        "/review Check auth in PR 374"
+    )
+    assert subject_preview_from_text("/review") is None
+
+
+def test_html_prompt_is_a_subject() -> None:
+    text = "<div>Login</div> should be centered"
+    assert subject_preview_from_text(text) == text
+
+
+def test_usable_nick_rejects_generic_labels() -> None:
+    assert usable_nick("general-purpose") is None
+    assert usable_nick("agent-a1b2") is None
+    assert usable_nick("Pre-PR review") == "Pre-PR review"
+
+
+def test_display_subject_hides_stored_system_prompt() -> None:
+    assert (
+        display_session_subject(
+            first_prompt_preview="You are Grok 4.6 released by xAI.", nick="general-purpose"
+        )
+        is None
+    )
+    assert (
+        display_session_subject(first_prompt_preview="You are `/root`", nick="Pre-PR review")
+        == "Pre-PR review"
+    )
+    assert display_session_subject(first_prompt_preview="fix the bug") == "fix the bug"
+
+
+def test_input_tag_outside_delegation_is_kept() -> None:
+    text = "Fix the XML parser: <input>hello</input> should preserve whitespace."
+    assert subject_preview_from_text(text) == text

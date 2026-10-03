@@ -212,3 +212,30 @@ class TestBuildRegistryIndex:
         assert m.matched is True
         assert m.repo_owner is None
         assert m.repo_name == "bare-name-no-owner"
+
+
+class TestOwnerHint:
+    """A stored git owner picks between same-named repos; it never invents one."""
+
+    def test_owner_hint_resolves_two_owner_ambiguity(self) -> None:
+        index = _index("alice/api", "bob/api")
+        m = match("api", index, repo_owner="Bob")
+        assert m.matched is True
+        assert m.repo_full_name == "bob/api"
+        assert m.ambiguous is False
+
+    def test_unknown_owner_hint_stays_ambiguous(self) -> None:
+        index = _index("alice/api", "bob/api")
+        m = match("api", index, repo_owner="carol")
+        assert m.matched is False
+        assert m.ambiguous is True
+
+    def test_owner_hint_does_not_invent_unregistered_repo(self) -> None:
+        m = match("pepper", _index("alice/api"), repo_owner="abhirupghosh")
+        assert m.matched is False
+        assert m.repo_full_name is None
+
+    def test_no_hint_keeps_single_owner_match(self) -> None:
+        m = match("api", _index("alice/api"))
+        assert m.matched is True
+        assert m.repo_full_name == "alice/api"
