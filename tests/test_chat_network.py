@@ -416,3 +416,39 @@ def test_subagent_keeps_spawn_brief_without_descriptive_nick() -> None:
         )
         == brief
     )
+
+
+def test_task_bearing_slash_command_is_a_subject() -> None:
+    assert subject_preview_from_text("/review Check auth in PR 374") == (
+        "/review Check auth in PR 374"
+    )
+    assert subject_preview_from_text("/review") is None
+
+
+def test_html_prompt_is_a_subject() -> None:
+    text = "<div>Login</div> should be centered"
+    assert subject_preview_from_text(text) == text
+
+
+def test_spawn_brief_survives_metadata_arriving_later() -> None:
+    brief = "You are a code reviewer. Review PR 374 for auth bugs."
+    meta = {
+        "type": "session_meta",
+        "payload": {"id": "child", "thread_source": "subagent", "parent_thread_id": "parent"},
+    }
+    user = {"type": "user", "message": {"content": brief}}
+    for payloads in ([user, meta], [meta, user]):
+        ident = session_identity_from_payloads(payloads, atomic_id="child")
+        assert ident["kind"] == "spawned_subagent"
+        assert ident["first_prompt_preview"] == brief
+
+
+def test_vendor_system_prompt_is_never_a_spawn_brief() -> None:
+    assert (
+        display_session_subject(
+            first_prompt_preview="You are Grok 4.6 released by xAI.",
+            nick="general-purpose",
+            kind="spawned_subagent",
+        )
+        is None
+    )

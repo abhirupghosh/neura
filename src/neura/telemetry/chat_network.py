@@ -78,12 +78,15 @@ INJECT_PREFIXES = (
 # these before ingest learned to skip them.
 _SYSTEM_PROMPT_RE = re.compile(r"^(?:you are\b|you'?re\b|<\|)", re.I)
 _MODE_TAG_RE = re.compile(r"^<\w+_mode>", re.I)
-# A leading XML-ish tag (``<foo``, ``</foo``, ``<!--``) is an envelope, not
-# prose. Narrower than "starts with ``<``" so ``<= 3 retries`` survives.
-_LEADING_TAG_RE = re.compile(r"^<[A-Za-z_!/?]")
+# The vendor's own harness prompt (``You are Grok 4.6 released by xAI``,
+# ``You are `/root`, the primary agent``). Unlike a parent's spawn brief
+# (``You are a code reviewer. Review PR 12``) it never describes the task.
+_VENDOR_SYSTEM_RE = re.compile(r"^you are\s+(?:grok|claude|codex|chatgpt|`?/root`?)\b", re.I)
 _CODEX_INPUT_RE = re.compile(r"<input>(.*?)</input>", re.S | re.I)
+# A *bare* control command. ``/review Check auth in PR 374`` carries a task
+# and stays a subject; ``/clear`` alone does not.
 _SLASH_CMD_RE = re.compile(
-    r"^/(?:clear|compact|help|model|login|logout|memory|plan|review)\b",
+    r"^/(?:clear|compact|help|model|login|logout|memory|plan|review)\s*$",
     re.I,
 )
 # Agent-type labels that say nothing about what the session was for.
@@ -550,9 +553,9 @@ def looks_like_noise_prompt(text: str | None, *, human: bool = False) -> bool:
         return True
     if _MODE_TAG_RE.match(trimmed):
         return True
-    if _SLASH_CMD_RE.match(trimmed):
-        return True
-    return bool(_LEADING_TAG_RE.match(trimmed))
+    # Only *known* envelopes are noise: a human may well open with
+    # ``<div>Login</div> should be centered``.
+    return bool(_SLASH_CMD_RE.match(trimmed))
 
 
 def usable_nick(nick: str | None) -> str | None:
@@ -614,8 +617,10 @@ def display_session_subject(
     nick_subject = usable_nick(nick)
     if nick_subject:
         return nick_subject
-    if first_prompt_preview and (
-        first_speaker == "parent_agent" or kind in {"spawned_subagent", "workflow_agent"}
+    if (
+        first_prompt_preview
+        and not _VENDOR_SYSTEM_RE.match(first_prompt_preview.strip())
+        and (first_speaker == "parent_agent" or kind in {"spawned_subagent", "workflow_agent"})
     ):
         return first_prompt_preview
     return None
@@ -683,6 +688,7 @@ def session_identity_from_payloads(
         "git_root": None,
     }
     spawn_brief: str | None = None
+    spawn_brief_speaker: str | None = None
     for payload in payloads:
         if not isinstance(payload, dict):
             continue
@@ -723,8 +729,18 @@ def session_identity_from_payloads(
                     if speaker != "unknown":
                         ident["first_speaker"] = speaker
                     ident["first_prompt_preview"] = subject
-                elif speaker == "parent_agent" and spawn_brief is None:
+                elif (
+                    spawn_brief is None
+                    and speaker in {"parent_agent", "unknown"}
+                    and looks_like_system_prompt(text)
+                    and not _VENDOR_SYSTEM_RE.match(text.strip())
+                ):
+                    # Kept aside: the batch's kind may only become
+                    # ``spawned_subagent`` on a later payload, so whether a
+                    # ``You are a reviewer…`` brief is a subject is decided
+                    # after the loop, not on arrival order.
                     spawn_brief = preview(text)
+                    spawn_brief_speaker = speaker
         if ident["github_issue"] is None:
             ident["github_issue"] = github_issue_from_text(
                 text,
@@ -747,7 +763,14 @@ def session_identity_from_payloads(
         ident["kind"] = "human_root" if not ident["parent_external_id"] else "spawned_subagent"
     if ident["family_id"] is None:
         ident["family_id"] = atomic_id
-    if ident["first_prompt_preview"] is None and spawn_brief is not None:
+    if (
+        ident["first_prompt_preview"] is None
+        and spawn_brief is not None
+        and (
+            spawn_brief_speaker == "parent_agent"
+            or ident["kind"] in {"spawned_subagent", "workflow_agent"}
+        )
+    ):
         # A subagent's spawn brief is the best subject it will ever get, so
         # it is stored when no real prompt showed up. Nothing else is: the
         # column is first-write-wins, so a nick stored here would lock out a
