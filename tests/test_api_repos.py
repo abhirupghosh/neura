@@ -653,7 +653,7 @@ class TestRepoHub:
     @pytest.mark.app_repos([_app_repo("abhirupghosh/neura")])
     def test_returns_hub_without_gitnexus(self, client: TestClient, mock_ctx: MockCtx) -> None:
         mock_ctx.github_pr_repo.list_repos_summary.return_value = []
-        r = client.get("/api/repos/abhirupghosh/neura")
+        r = client.get("/api/repos/abhirupghosh/neura/hub")
         assert r.status_code == 200
         body = r.json()
         assert body["repo"]["repo_full_name"] == "abhirupghosh/neura"
@@ -670,7 +670,7 @@ class TestRepoHub:
             "clusters": [{"name": "auth", "size": 4}],
             "processes": [{"name": "login"}],
         }
-        r = client.get("/api/repos/abhirupghosh/neura")
+        r = client.get("/api/repos/abhirupghosh/neura/hub")
         assert r.status_code == 200
         gn = r.json()["gitnexus"]
         assert gn["last_commit"] == "abc123"
@@ -689,3 +689,31 @@ class TestRepoHub:
     def test_gitnexus_endpoint_404_when_empty(self, client: TestClient, mock_ctx: MockCtx) -> None:
         r = client.get("/api/repos/abhirupghosh/neura/gitnexus")
         assert r.status_code == 404
+
+
+def test_hub_path_is_not_shadowed_by_repo_config_router() -> None:
+    """Bare ``/api/repos/{owner}/{name}`` is shadowed by the repo-config stub.
+
+    ``neura.main`` includes ``api_router`` before ``repos_router``, so the
+    frontend relies on ``/hub`` reaching :func:`get_repo_hub`. Mirror that
+    include order here (building the full app reconfigures logging).
+    """
+    from starlette.routing import Match
+
+    from neura.server.api import api_router
+    from neura.server.api_repos import repos_router
+
+    app = FastAPI()
+    app.include_router(api_router)
+    app.include_router(repos_router)
+
+    def _endpoint(path: str) -> str:
+        scope = {"type": "http", "path": path, "method": "GET", "root_path": ""}
+        for route in app.router.routes:
+            match, _ = route.matches(scope)
+            if match == Match.FULL:
+                return route.endpoint.__name__
+        return ""
+
+    assert _endpoint("/api/repos/abhirupghosh/platform") == "get_repo_config"
+    assert _endpoint("/api/repos/abhirupghosh/platform/hub") == "get_repo_hub"

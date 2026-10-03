@@ -225,10 +225,9 @@ export async function listRepos(): Promise<RepoSummary[]> {
 
 export async function getRepoHub(owner: string, name: string): Promise<RepoHub> {
   const data = await ghFetch<RepoHub>(
-    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`,
+    `/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/hub`,
   );
   // A 200 with a missing `repo` used to crash the hub page (`hub.repo.html_url`).
-  // Normalize so the UI can still render transcripts for this owner/name.
   if (!data || typeof data !== "object") {
     return { repo: null, gitnexus: null };
   }

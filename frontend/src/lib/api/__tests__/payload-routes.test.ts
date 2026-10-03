@@ -88,7 +88,7 @@ describe("payload-efficient API route contracts", () => {
     );
   });
 
-  it("normalizes a repo hub payload that omits repo", async () => {
+  it("loads the repo hub from /hub so it is not shadowed by repo-config", async () => {
     fetchSpy.mockResolvedValueOnce(
       new Response(JSON.stringify({ gitnexus: null }), {
         status: 200,
@@ -96,7 +96,7 @@ describe("payload-efficient API route contracts", () => {
       }),
     );
     const hub = await getRepoHub("abhirupghosh", "platform");
-    expect(lastFetchUrl()).toBe("/api/proxy/repos/abhirupghosh/platform");
+    expect(lastFetchUrl()).toBe("/api/proxy/repos/abhirupghosh/platform/hub");
     expect(hub).toEqual({ repo: null, gitnexus: null });
   });
 
