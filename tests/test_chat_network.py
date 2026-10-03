@@ -327,3 +327,92 @@ def test_rejected_remote_does_not_claim_git_remote_source() -> None:
     assert git["repo_owner"] is None
     assert git["repo_name"] is None
     assert git["repo_source"] is None
+
+
+# --- session subjects (PR #374) -------------------------------------------
+
+from neura.telemetry.chat_network import (  # noqa: E402
+    display_session_subject,
+    subject_preview_from_text,
+    usable_nick,
+)
+
+
+def test_grok_system_prompt_is_not_stored_as_subject() -> None:
+    payloads = [
+        {"type": "user", "message": {"content": "You are Grok 4.6 released by xAI. You are..."}},
+        {"type": "user", "message": {"content": "enable the nightly GitNexus index"}},
+    ]
+    ident = session_identity_from_payloads(payloads, atomic_id="s1")
+    assert ident["first_prompt_preview"] == "enable the nightly GitNexus index"
+
+
+def test_only_system_prompt_leaves_subject_empty_for_a_later_batch() -> None:
+    payloads = [{"type": "user", "message": {"content": "You are `/root`, the primary agent"}}]
+    ident = session_identity_from_payloads(payloads, atomic_id="s1")
+    assert ident["first_prompt_preview"] is None
+
+
+def test_human_you_are_prompt_is_kept() -> None:
+    payloads = [
+        {
+            "type": "user",
+            "userType": "external",
+            "message": {"content": "You are wrong about the cache, look again"},
+        }
+    ]
+    ident = session_identity_from_payloads(payloads, atomic_id="s1")
+    assert ident["first_prompt_preview"] == "You are wrong about the cache, look again"
+    assert ident["first_speaker"] == "human"
+
+
+def test_codex_delegation_input_is_extracted() -> None:
+    text = (
+        "<codex_delegation><source_thread_id>t1</source_thread_id>"
+        "<input>Fix the flaky login test</input></codex_delegation>"
+    )
+    assert subject_preview_from_text(text) == "Fix the flaky login test"
+
+
+def test_context_envelopes_are_noise() -> None:
+    assert subject_preview_from_text("<app-context>stuff</app-context>") is None
+    assert subject_preview_from_text("<multi_agent_mode>Proactive") is None
+    assert subject_preview_from_text("/clear") is None
+    # A leading ``<`` that is not a tag is prose.
+    assert subject_preview_from_text("<= 3 retries is too few") == "<= 3 retries is too few"
+
+
+def test_usable_nick_rejects_generic_labels() -> None:
+    assert usable_nick("general-purpose") is None
+    assert usable_nick("agent-a1b2") is None
+    assert usable_nick("Pre-PR review") == "Pre-PR review"
+
+
+def test_display_subject_hides_stored_system_prompt() -> None:
+    assert (
+        display_session_subject(
+            first_prompt_preview="You are Grok 4.6 released by xAI.", nick="general-purpose"
+        )
+        is None
+    )
+    assert (
+        display_session_subject(first_prompt_preview="You are `/root`", nick="Pre-PR review")
+        == "Pre-PR review"
+    )
+    assert display_session_subject(first_prompt_preview="fix the bug") == "fix the bug"
+    assert (
+        display_session_subject(
+            first_prompt_preview="You are right, ship it", first_speaker="human"
+        )
+        == "You are right, ship it"
+    )
+
+
+def test_subagent_keeps_spawn_brief_without_descriptive_nick() -> None:
+    brief = "You are a code reviewer. Review PR 12 for auth bugs."
+    assert (
+        display_session_subject(
+            first_prompt_preview=brief, nick="general-purpose", kind="spawned_subagent"
+        )
+        == brief
+    )

@@ -58,6 +58,51 @@ INJECT_PREFIXES = (
     "Base directory for this skill:",
     "Caveat: The messages below",
     "This session is being continued",
+    # Codex desktop / Grok context envelopes observed in production
+    # ``first_prompt_preview`` values (2026-08-31 scan, PR #374).
+    "<app-context>",
+    "<system_instruction>",
+    "<in-app-browser-context",
+    "<goal_context>",
+    "<user_instructions>",
+    "<EXTERNAL SESSION",
+    "<user_shell_command>",
+    "<turn_aborted>",
+    "<image ",
+    "<multi_agent_mode>",
+    "<user_info>",
+)
+
+# Agent system / spawn prompts (``You are Grok 4.6…``, ``You are `/root`…``)
+# are not a session subject. 74% of prod ``first_prompt_preview`` values were
+# these before ingest learned to skip them.
+_SYSTEM_PROMPT_RE = re.compile(r"^(?:you are\b|you'?re\b|<\|)", re.I)
+_MODE_TAG_RE = re.compile(r"^<\w+_mode>", re.I)
+# A leading XML-ish tag (``<foo``, ``</foo``, ``<!--``) is an envelope, not
+# prose. Narrower than "starts with ``<``" so ``<= 3 retries`` survives.
+_LEADING_TAG_RE = re.compile(r"^<[A-Za-z_!/?]")
+_CODEX_INPUT_RE = re.compile(r"<input>(.*?)</input>", re.S | re.I)
+_SLASH_CMD_RE = re.compile(
+    r"^/(?:clear|compact|help|model|login|logout|memory|plan|review)\b",
+    re.I,
+)
+# Agent-type labels that say nothing about what the session was for.
+_GENERIC_NICKS = frozenset(
+    {
+        "general-purpose",
+        "explore",
+        "worker",
+        "coder",
+        "planner",
+        "shell",
+        "bash",
+        "root",
+        "/root",
+        "`/root`",
+        "grok",
+        "claude",
+        "codex",
+    }
 )
 
 _SOURCE_THREAD_RE = re.compile(r"<source_thread_id>\s*([^<\s]+)\s*</source_thread_id>", re.I)
@@ -477,6 +522,105 @@ def preview(text: str | None, n: int = 180) -> str:
     return " ".join(text.split())[:n]
 
 
+def looks_like_system_prompt(text: str | None) -> bool:
+    """True when *text* is an agent system / spawn prompt, not a user subject."""
+    if not text or not isinstance(text, str):
+        return False
+    trimmed = text.strip()
+    if not trimmed:
+        return False
+    if _MODE_TAG_RE.match(trimmed):
+        return True
+    return bool(_SYSTEM_PROMPT_RE.match(trimmed))
+
+
+def looks_like_noise_prompt(text: str | None, *, human: bool = False) -> bool:
+    """True when *text* should not be stored or shown as a session subject.
+
+    ``human=True`` means the speaker is a known human (Claude
+    ``userType=external``): a person may well open with "You are wrong…",
+    so the system-prompt rule is skipped and only envelopes are noise.
+    """
+    if not text or not isinstance(text, str) or not text.strip():
+        return True
+    trimmed = text.lstrip()
+    if not human and looks_like_system_prompt(trimmed):
+        return True
+    if trimmed.startswith(INJECT_PREFIXES):
+        return True
+    if _MODE_TAG_RE.match(trimmed):
+        return True
+    if _SLASH_CMD_RE.match(trimmed):
+        return True
+    return bool(_LEADING_TAG_RE.match(trimmed))
+
+
+def usable_nick(nick: str | None) -> str | None:
+    """Return a short display nick, or ``None`` for generic agent-type labels."""
+    if not nick or not isinstance(nick, str):
+        return None
+    trimmed = nick.strip()
+    if not trimmed:
+        return None
+    low = trimmed.lower()
+    if low in _GENERIC_NICKS or low.startswith(("agent-", "wf_")):
+        return None
+    if looks_like_noise_prompt(trimmed):
+        return None
+    return preview(trimmed, n=80) or None
+
+
+def subject_preview_from_text(text: str | None, *, human: bool = False) -> str | None:
+    """Collapse a first user/system blob into a listable subject, or ``None``.
+
+    A Codex delegation blob carries the real request in ``<input>…</input>``;
+    that wins. Otherwise noise (system prompts, context envelopes, bare slash
+    commands) yields ``None`` so a later real message can fill the
+    first-wins ``first_prompt_preview`` column instead.
+    """
+    if not text or not isinstance(text, str):
+        return None
+    raw = text.strip()
+    if not raw:
+        return None
+    match = _CODEX_INPUT_RE.search(raw)
+    if match:
+        inner = " ".join(match.group(1).split())
+        if inner and not looks_like_noise_prompt(inner, human=human):
+            return preview(inner) or None
+    if looks_like_noise_prompt(raw, human=human):
+        return None
+    return preview(raw) or None
+
+
+def display_session_subject(
+    *,
+    first_prompt_preview: str | None,
+    nick: str | None = None,
+    first_speaker: str | None = None,
+    kind: str | None = None,
+) -> str | None:
+    """Read-time subject: hide stored noise, fall back to a useful nick.
+
+    Rows ingested before the write-side fix still hold ``You are Grok…`` in
+    ``first_prompt_preview``; this hides them without a backfill. A spawned
+    subagent with no descriptive nick keeps its spawn prompt — that brief is
+    the best subject it has.
+    """
+    if first_prompt_preview:
+        subject = subject_preview_from_text(first_prompt_preview, human=first_speaker == "human")
+        if subject:
+            return subject
+    nick_subject = usable_nick(nick)
+    if nick_subject:
+        return nick_subject
+    if first_prompt_preview and (
+        first_speaker == "parent_agent" or kind in {"spawned_subagent", "workflow_agent"}
+    ):
+        return first_prompt_preview
+    return None
+
+
 def _first_str(*values: Any) -> str | None:
     for value in values:
         if isinstance(value, str) and value.strip():
@@ -538,6 +682,7 @@ def session_identity_from_payloads(
         "repo_source": None,
         "git_root": None,
     }
+    spawn_brief: str | None = None
     for payload in payloads:
         if not isinstance(payload, dict):
             continue
@@ -572,11 +717,14 @@ def session_identity_from_payloads(
             speaker = classify_speaker(payload, kind=ident["kind"])
             # first_speaker CHECK is not widened in this slice — only
             # persist values the 008 constraint already accepts.
-            if speaker in {"human", "parent_agent"}:
-                ident["first_speaker"] = speaker
-                ident["first_prompt_preview"] = preview(text)
-            elif speaker == "unknown":
-                ident["first_prompt_preview"] = preview(text)
+            if speaker in {"human", "parent_agent", "unknown"}:
+                subject = subject_preview_from_text(text, human=speaker == "human")
+                if subject:
+                    if speaker != "unknown":
+                        ident["first_speaker"] = speaker
+                    ident["first_prompt_preview"] = subject
+                elif speaker == "parent_agent" and spawn_brief is None:
+                    spawn_brief = preview(text)
         if ident["github_issue"] is None:
             ident["github_issue"] = github_issue_from_text(
                 text,
@@ -599,6 +747,14 @@ def session_identity_from_payloads(
         ident["kind"] = "human_root" if not ident["parent_external_id"] else "spawned_subagent"
     if ident["family_id"] is None:
         ident["family_id"] = atomic_id
+    if ident["first_prompt_preview"] is None and spawn_brief is not None:
+        # A subagent's spawn brief is the best subject it will ever get, so
+        # it is stored when no real prompt showed up. Nothing else is: the
+        # column is first-write-wins, so a nick stored here would lock out a
+        # real prompt arriving in a later batch. The read path falls back to
+        # a descriptive nick instead (:func:`display_session_subject`).
+        ident["first_prompt_preview"] = spawn_brief
+        ident["first_speaker"] = ident["first_speaker"] or "parent_agent"
     return ident
 
 

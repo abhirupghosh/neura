@@ -133,7 +133,12 @@ async def build_registry_index(
     return index
 
 
-def match(repo_key: str | None, index: RegistryIndex) -> RepoMatch:
+def match(
+    repo_key: str | None,
+    index: RegistryIndex,
+    *,
+    repo_owner: str | None = None,
+) -> RepoMatch:
     """Resolve one derived ``repo_key`` against a prebuilt registry index.
 
     Pure + synchronous so it's cheap to call per row inside a list
@@ -148,6 +153,12 @@ def match(repo_key: str | None, index: RegistryIndex) -> RepoMatch:
 
     Returns ``ambiguous=True`` (still ``matched=False``) when the name
     resolves to two or more distinct owners — we never guess an owner.
+
+    ``repo_owner`` is the session's stored git owner (from a payload remote
+    or a daemon git-context), when ingest had one. It does not invent a
+    match the registry cannot back; it only picks *which* registry repo a
+    name means when two owners share it (``alice/api`` vs ``bob/api``),
+    instead of leaving the session ambiguous and unlinked.
     """
     if not repo_key or repo_key == REPO_KEY_NONE_SENTINEL:
         return RepoMatch(repo_key=repo_key)
@@ -166,7 +177,10 @@ def match(repo_key: str | None, index: RegistryIndex) -> RepoMatch:
         distinct_owners.setdefault(owner, repo)
 
     if len(distinct_owners) > 1:
-        return RepoMatch(repo_key=repo_key, ambiguous=True)
+        hinted = _owner_hint_pick(distinct_owners, repo_owner)
+        if hinted is None:
+            return RepoMatch(repo_key=repo_key, ambiguous=True)
+        distinct_owners = {hinted[0]: hinted[1]}
 
     repo = next(iter(distinct_owners.values()))
     owner, name = _split_owner_name(repo.repo_full_name)
@@ -177,3 +191,17 @@ def match(repo_key: str | None, index: RegistryIndex) -> RepoMatch:
         repo_name=name,
         matched=True,
     )
+
+
+def _owner_hint_pick(
+    distinct_owners: dict[str | None, AppAccessibleRepo],
+    repo_owner: str | None,
+) -> tuple[str | None, AppAccessibleRepo] | None:
+    """The one candidate whose owner equals *repo_owner* (case-insensitive)."""
+    hint = (repo_owner or "").strip().lower()
+    if not hint:
+        return None
+    hits = [
+        (owner, repo) for owner, repo in distinct_owners.items() if (owner or "").lower() == hint
+    ]
+    return hits[0] if len(hits) == 1 else None

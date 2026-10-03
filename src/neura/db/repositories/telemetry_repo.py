@@ -645,7 +645,7 @@ def _is_undefined_table(exc: BaseException) -> bool:
 _SESSION_SUMMARY_COLUMNS = (
     "s.id, s.tool, s.external_session_id, s.started_at, s.last_event_at, "
     "s.cwd, s.repo_owner, s.repo_name, s.branch, s.kind, s.nick, "
-    "s.parent_external_id, s.first_prompt_preview, s.github_issue"
+    "s.parent_external_id, s.first_prompt_preview, s.first_speaker, s.github_issue"
 )
 # ``session_outcome`` and ``distinct_tools_used`` are intentionally NOT
 # selected: the former has no writer (nothing ever UPSERTs it) and the

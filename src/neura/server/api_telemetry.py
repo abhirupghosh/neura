@@ -108,6 +108,7 @@ from neura.telemetry.branching import BranchClassification, classify_branches
 from neura.telemetry.chat_network import (
     EdgeRel,
     atomic_id_from_payload,
+    display_session_subject,
     edges_from_payload,
     session_identity_from_payloads,
 )
@@ -1339,7 +1340,7 @@ def _row_to_session(
     repo_owner_canonical: str | None = None
     repo_matched = False
     if index is not None:
-        m = match(row.get("repo_name"), index)
+        m = match(row.get("repo_name"), index, repo_owner=row.get("repo_owner"))
         repo_full_name = m.repo_full_name
         repo_owner_canonical = m.repo_owner
         repo_matched = m.matched
@@ -1387,7 +1388,12 @@ def _row_to_session(
         originator=row.get("originator"),
         github_issue=row.get("github_issue"),
         first_speaker=row.get("first_speaker"),
-        first_prompt_preview=row.get("first_prompt_preview"),
+        first_prompt_preview=display_session_subject(
+            first_prompt_preview=row.get("first_prompt_preview"),
+            nick=row.get("nick"),
+            first_speaker=row.get("first_speaker"),
+            kind=row.get("kind"),
+        ),
         repo_full_name=repo_full_name,
         repo_owner_canonical=repo_owner_canonical,
         repo_matched=repo_matched,
@@ -1428,7 +1434,7 @@ def _row_to_session_summary(
     repo_owner_canonical: str | None = None
     repo_matched = False
     if index is not None:
-        m = match(row.get("repo_name"), index)
+        m = match(row.get("repo_name"), index, repo_owner=row.get("repo_owner"))
         repo_full_name = m.repo_full_name
         repo_owner_canonical = m.repo_owner
         repo_matched = m.matched
@@ -1448,7 +1454,12 @@ def _row_to_session_summary(
         kind=row.get("kind"),
         nick=row.get("nick"),
         parent_external_id=row.get("parent_external_id"),
-        first_prompt_preview=row.get("first_prompt_preview"),
+        first_prompt_preview=display_session_subject(
+            first_prompt_preview=row.get("first_prompt_preview"),
+            nick=row.get("nick"),
+            first_speaker=row.get("first_speaker"),
+            kind=row.get("kind"),
+        ),
         github_issue=row.get("github_issue"),
         **_session_rollup_fields(row),
     )
