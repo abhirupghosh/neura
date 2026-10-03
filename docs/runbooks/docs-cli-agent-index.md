@@ -13,8 +13,8 @@ last_updated: '2026-05-23'
 last_reviewed_at: '2026-05-20'
 review_due_at: '2026-06-20'
 review_cadence: 30d
-human_summary: Guide to the Neura docs CLI, paired Markdown/HTML metadata contract, generated agent index artifacts, and local embedding service behavior.
-machine_summary: 'Use this guide to operate `neura docs`: validate paired docs, create new pairs, build/check `docs/_agent`, retrieve/read indexed docs, plan a reading sequence, inspect staleness, and understand the Ollama embedding install path.'
+human_summary: Guide to the Neura docs CLI, Markdown frontmatter metadata contract, generated agent index artifacts, and local embedding service behavior.
+machine_summary: 'Use this guide to operate `neura docs`: validate docs frontmatter, scaffold new docs, build/check `docs/_agent`, retrieve/read indexed docs, plan a reading sequence, inspect staleness, and understand the Ollama embedding install path.'
 source_of_truth: markdown_frontmatter
 generated_from: null
 audiences:
@@ -64,10 +64,9 @@ changelog:
   reviewers: []
   related_pr: '153'
 order: 80
-summary: Guide to validating, querying, rebuilding, and maintaining Neura's paired docs and generated agent index.
+summary: Guide to validating, querying, rebuilding, and maintaining Neura's Markdown docs and generated agent index.
 source_paths:
   md: docs/runbooks/docs-cli-agent-index.md
-  html: docs/runbooks/docs-cli-agent-index.html
 ---
 
 # Neura Docs CLI and Agent Index
@@ -75,13 +74,14 @@ source_paths:
 ## Scope
 
 The `neura docs` command is the contract between Neura's human documentation and
-future code agents. It keeps every meaningful page paired as Markdown and HTML,
-indexes the Markdown surface into `docs/_agent`, and exposes retrieval commands
+future code agents. Markdown under `docs/` is the only authored surface; the CLI
+discovers it from the file tree, validates its frontmatter, indexes it into
+`docs/_agent`, and exposes retrieval commands
 that agents can use without knowing the repo structure in advance.
 
 ## Severity
 
-* **SEV-3** — `neura docs check` fails on a single PR; fix the offending pair before merging.
+* **SEV-3** — `neura docs check` fails on a single PR; fix the offending doc before merging.
 * **SEV-2** — `docs/_agent/` index is stale on `main`; regenerate via `uv run neura docs index build --with-embeddings`.
 * **SEV-1** — N/A. Docs failures never carry production runtime impact; treat all failures as PR-blocking but not paging.
 
@@ -89,10 +89,9 @@ that agents can use without knowing the repo structure in advance.
 
 | Need | Command | What It Reads Or Writes |
 |---|---|---|
-| Validate docs before a PR | `uv run neura docs check --format json` | Reads `.docs-pairs.yaml`, Markdown frontmatter, and HTML metadata comments. |
-| Validate only changed pairs | `uv run neura docs check --since origin/main --format json` | Same checks, plus paired-change enforcement for changed files. |
-| Create a new pair | `uv run neura docs new --section <section> --slug <slug> --title "<title>"` | Writes a Markdown page, HTML page, and manifest entry. |
-| Rebuild agent artifacts | `uv run neura docs index build --with-embeddings --format json` | Writes `docs/_agent/index.v1.json`, chunks, graph, staleness, questions, and embeddings. Also rewrites the `<!-- BEGIN FAQ -->` block in `docs/index.{md,html}` from `docs/_agent/questions.hand.yaml`. |
+| Validate docs before a PR | `uv run neura docs check --format json` | Reads the frontmatter of every Markdown file under `docs/`. |
+| Create a new doc | `uv run neura docs new <section> <slug>` | Writes a Markdown page with a complete frontmatter scaffold. |
+| Rebuild agent artifacts | `uv run neura docs index build --with-embeddings --format json` | Writes `docs/_agent/index.v1.json`, chunks, graph, staleness, questions, and embeddings. Also rewrites the `<!-- BEGIN FAQ -->` block in `docs/index.md` from `docs/_agent/questions.hand.yaml`. |
 | Rebuild with a custom hand-authored FAQ source | `uv run neura docs index build --hand-authored-questions <path> --format json` | Same as above, but reads hand-authored FAQ entries from `<path>` instead of the default `docs/_agent/questions.hand.yaml`. |
 | Check index freshness | `uv run neura docs index check --format json` | Compares source docs with stored `docs/_agent` artifacts. |
 | Find docs for a question | `uv run neura docs retrieve "<query>" --format json --top 5` | Reads the generated lexical index and, when present, embeddings. |
@@ -101,21 +100,17 @@ that agents can use without knowing the repo structure in advance.
 | Inspect review debt | `uv run neura docs stale --format json` | Reports overdue pages, metadata review state, and embedding freshness. |
 | Inspect typed links | `uv run neura docs graph --format json` | Reads `related_docs` edges from metadata. |
 
-## Pairing Contract
+## Metadata Contract
 
-`.docs-pairs.yaml` is the registry. Every pair names:
+There is no registry and no HTML twin (org docs standard §2): every Markdown
+file under `docs/` except the generated `docs/_agent/` is discovered from the
+file tree. The CLI validates required fields, stable `doc_id`, review dates,
+audiences, systems, typed `related_docs`, `source_paths.md` (must name the file
+itself), metadata quality, and changelog entries.
 
-- Markdown path for agents.
-- HTML path for reviewers and browser navigation.
-- Section, title, order, and summary for indexing.
-
-Markdown frontmatter and the opening HTML metadata comment must describe the same
-document. The CLI validates required fields, stable `doc_id`, review dates,
-audiences, systems, typed `related_docs`, `source_paths`, metadata quality, and
-changelog entries.
-
-When updating a page, update both surfaces in the same commit. If only one side
-changes, `docs check --since origin/main` should fail.
+A duplicate `doc_id` or a mismatched `source_paths.md` fails `docs check`. A doc
+with missing or invalid frontmatter is reported under `warnings` and left out of
+the agent index until its frontmatter is fixed.
 
 ## Generated Agent Artifacts
 
@@ -160,7 +155,7 @@ step, not as a side effect of reading docs.
 1. Start with `uv run neura docs plan "<task>" --format json`.
 2. Read the returned docs by `doc_id`; do not grep randomly unless the plan is
    missing an obvious code area.
-3. When editing docs, keep Markdown and HTML facts aligned.
+3. Edit Markdown only; never hand-author an HTML copy of a doc.
 4. Prefer typed `related_docs` edges over prose-only links.
 5. Mark generated backfills as `needs_human_review`; mark authored updates as
    `human_reviewed` only after checking the code paths named in the page.
@@ -171,7 +166,6 @@ step, not as a side effect of reading docs.
 - CLI registration: `src/neura/cli.py`
 - Docs command implementation: `src/neura/docs_cli.py`
 - CLI tests and artifact determinism checks: `tests/test_docs_cli.py`
-- Manifest: `.docs-pairs.yaml`
 
 ## Escalation
 

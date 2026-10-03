@@ -69,6 +69,8 @@
         "projects.007-streaming",
         "projects.011-prd-orchestration",
         "projects.014-automations",
+        "projects.015-background-coding-harness",
+        "projects.019-neura-database-views",
         "reference.agents.claude-cli",
         "reference.agents.claude-sdk",
         "reference.agents.codex",
@@ -186,6 +188,13 @@
     },
     {
       "doc_ids": [
+        "projects.019-neura-database-views"
+      ],
+      "id": "263637949775ff04",
+      "question": "What should I read before changing authorization?"
+    },
+    {
+      "doc_ids": [
         "runbooks.unified-intelligence-activation"
       ],
       "id": "7d17bc1388619027",
@@ -196,6 +205,7 @@
         "decisions.0019-automation-run-is-a-chat",
         "decisions.0020-hybrid-automation-recipe-storage",
         "projects.014-automations",
+        "projects.015-background-coding-harness",
         "projects.016-neura-todo-layer"
       ],
       "id": "4156db8371632cef",
@@ -216,6 +226,7 @@
         "encyclopedia.db.browser-test-credentials",
         "encyclopedia.db.browser-test-runs",
         "encyclopedia.db.browser-tests",
+        "projects.019-neura-database-views",
         "runbooks.agent-e2e-testing",
         "runbooks.mobile-e2e-execution"
       ],
@@ -373,6 +384,7 @@
         "projects.001-postgres-cutover",
         "projects.001-postgres-cutover.changelog",
         "projects.010-design-system-nested-sections",
+        "projects.019-neura-database-views",
         "projects.030-website-inquiries",
         "reference.db.agent-orchestrator",
         "reference.db.router",
@@ -540,9 +552,11 @@
         "projects.003-design-system",
         "projects.004-mobile-first",
         "projects.014-automations",
+        "projects.015-background-coding-harness",
         "projects.016-neura-todo-layer",
         "projects.017-react-score-and-page-efficiency",
         "projects.017-react-score-and-page-efficiency.orchestration-plan",
+        "projects.019-neura-database-views",
         "runbooks.agent-e2e-testing",
         "runbooks.mobile-e2e-execution",
         "runbooks.railway-private-networking"
@@ -801,6 +815,7 @@
       "doc_ids": [
         "docs.runbooks.auth-email-verification",
         "docs.runbooks.github-review-comment-backfill",
+        "projects.015-background-coding-harness",
         "reference.scripts",
         "runbooks.migration-rollback",
         "runbooks.production-deploy",
@@ -818,7 +833,8 @@
         "encyclopedia.db.tasks",
         "projects.006-orchestrator",
         "projects.011-prd-orchestration",
-        "projects.014-automations"
+        "projects.014-automations",
+        "projects.015-background-coding-harness"
       ],
       "id": "4d1af362b4657c8e",
       "question": "What should I read before changing orchestrator?"
@@ -901,6 +917,7 @@
         "encyclopedia.db.project-integrations",
         "encyclopedia.db.project-members",
         "encyclopedia.db.projects",
+        "projects.019-neura-database-views",
         "projects.router",
         "reference.flows.project-construct"
       ],
@@ -973,6 +990,13 @@
       ],
       "id": "f0e6349ebc3de1bf",
       "question": "What should I read before changing router?"
+    },
+    {
+      "doc_ids": [
+        "projects.015-background-coding-harness"
+      ],
+      "id": "3a2426e33858a836",
+      "question": "What should I read before changing sandbox?"
     },
     {
       "doc_ids": [
@@ -1070,7 +1094,8 @@
     {
       "doc_ids": [
         "projects.017-react-score-and-page-efficiency",
-        "projects.017-react-score-and-page-efficiency.orchestration-plan"
+        "projects.017-react-score-and-page-efficiency.orchestration-plan",
+        "projects.019-neura-database-views"
       ],
       "id": "ad19f0156b74312c",
       "question": "What should I read before changing telemetry?"
@@ -2184,6 +2209,13 @@
     },
     {
       "doc_ids": [
+        "projects.015-background-coding-harness"
+      ],
+      "id": "69cfd7d9060464d4",
+      "question": "Explain 015 \u2014 Background Coding Harness."
+    },
+    {
+      "doc_ids": [
         "projects.016-neura-todo-layer"
       ],
       "id": "eea824bb8b7e02c8",
@@ -2202,6 +2234,13 @@
       ],
       "id": "41391538344f8736",
       "question": "Explain 017 - Orchestration Plan."
+    },
+    {
+      "doc_ids": [
+        "projects.019-neura-database-views"
+      ],
+      "id": "43fe53cdcf1d1960",
+      "question": "Explain 019 - Neura Database Views."
     },
     {
       "doc_ids": [
@@ -2768,7 +2807,7 @@
     {
       "doc_ids": [
         "runbooks.docs-cli-agent-index",
-        "decisions.0006-paired-md-html-docs",
+        "runbooks.docs-ci-gate",
         "decisions.0012-three-layer-docs-schema-rule"
       ],
       "id": "bc1005cb6dde8c25",

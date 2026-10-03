@@ -42,7 +42,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/mcp/hosted-pr-evidence.md
-  html: docs/reference/mcp/hosted-pr-evidence.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -69,8 +68,6 @@ changelog:
 > **Deleted.** Production no longer serves `/mcp/pr-evidence`. Point
 > clients at [`/mcp/agent-workbench`](https://api.neura.abhirupghosh.com/mcp/agent-workbench/setup).
 > This page is historical.
-
-> **Companion HTML:** [hosted-pr-evidence.html](hosted-pr-evidence.html)
 
 FastMCP server mounted at `POST /mcp/pr-evidence` (Streamable HTTP). Agents
 attach a Linear ticket to a `(repo, pr_number)` pair and upload evidence

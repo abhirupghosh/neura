@@ -34,7 +34,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/api/_template.md
-  html: docs/api/_template.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -58,8 +57,6 @@ changelog:
 
 # {{Router}} — API Reference
 
-> **Companion HTML:** [_template.html](_template.html)
->
 > API reference docs document one router or one cluster of related routes.
 > Each route gets method + path + auth posture + source link, followed by
 > request/response schemas and a short example.

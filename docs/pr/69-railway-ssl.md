@@ -41,7 +41,6 @@ related_docs:
 disclosure_group: reviews
 source_paths:
   md: docs/pr/69-railway-ssl.md
-  html: docs/pr/69-railway-ssl.html
 metadata_quality:
   state: human_reviewed
   inferred_from:
@@ -110,5 +109,3 @@ explicit in both app runtime and migration runtime.
 Use this page for "why did Railway need separate SSL handling?" or "what fixed the
 Better Auth Postgres boot crash?" Use `docs/railway-postgres-cutover.md` for the
 operator command sequence.
-
-HTML source: [69-railway-ssl.html](69-railway-ssl.html).

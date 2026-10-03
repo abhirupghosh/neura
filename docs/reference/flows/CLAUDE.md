@@ -35,7 +35,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/flows/CLAUDE.md
-  html: docs/reference/flows/CLAUDE.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []

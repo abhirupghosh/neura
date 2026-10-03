@@ -36,7 +36,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/runbooks/github-review-comment-backfill.md
-  html: docs/runbooks/github-review-comment-backfill.html
 metadata_quality:
   state: needs_human_review
   inferred_from:

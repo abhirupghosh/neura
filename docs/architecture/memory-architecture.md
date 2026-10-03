@@ -42,7 +42,6 @@ recommended_next_docs:
 disclosure_group: reference
 source_paths:
   md: docs/architecture/memory-architecture.md
-  html: docs/architecture/memory-architecture.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -67,8 +66,6 @@ summary: "Architecture of chat/repo/user memory stores — read/write paths, sum
 ---
 
 # Memory Architecture
-
-> **Companion HTML:** [memory-architecture.html](memory-architecture.html)
 
 Per NEURA-301, Neura's memory is a unified facade (`MemoryStore`) over
 three scope-specific backends. Chat memory is short-lived and

@@ -43,7 +43,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/cli-sessions.md
-  html: docs/api/cli-sessions.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -66,8 +65,6 @@ changelog:
 ---
 
 # CLI Sessions Router — /api/v1/cli-sessions
-
-> **Companion HTML:** [cli-sessions.html](cli-sessions.html)
 
 Lifecycle management for CLI-backed coding-agent sessions (Claude CLI, Codex CLI).
 Sessions run out-of-process inside isolated git worktrees; this router persists

@@ -41,7 +41,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/002-agent-workbench/spec.md
-  html: docs/projects/002-agent-workbench/spec.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -66,8 +65,6 @@ summary: Agent Workbench (NEURA-535) — two PR-scoped MCP servers (pr-evidence 
 ---
 
 # 002. Agent Workbench (PR Evidence + Agent Memory MCPs)
-
-> **Companion HTML:** [spec.html](spec.html)
 
 ## Problem
 

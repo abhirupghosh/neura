@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/browser-test-credentials.md
-  html: docs/encyclopedia/db/browser-test-credentials.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -61,8 +60,6 @@ changelog:
 ---
 
 # `browser_test_credentials` table
-
-> **Companion HTML:** [browser_test_credentials.html](browser_test_credentials.html)
 
 Per-user secrets used in browser-test runs. Stored as ciphertext (encryption key managed application-side; see `src/neura/browser/crypto.py`).
 

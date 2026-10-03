@@ -42,7 +42,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/design-system.md
-  html: docs/api/design-system.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -65,8 +64,6 @@ changelog:
 ---
 
 # Design System Router — /api/design-system (HTTP)
-
-> **Companion HTML:** [design-system.html](design-system.html)
 
 HTTP companion to the hosted [design-system MCP](../reference/mcp/hosted-design-system.md).
 Same data, same Postgres role split — reads with the shared `API_AUTH_TOKEN`, writes

@@ -85,13 +85,10 @@ summary: Comprehensive product and architecture plan for expanding Neura into an
 revision: '8.1'
 source_paths:
   md: docs/architecture/org-brain.md
-  html: docs/architecture/org-brain.html
 ---
 
 # Neura — Organizational Brain Platform (Architecture)
 
-> **Companion HTML:** [org-brain.html](org-brain.html)
->
 > This page is the long-form product+architecture plan (CEO/Eng/Design
 > review composite) that governs the org-brain initiative. For terse
 > domain definitions, see the [encyclopedia entry](../encyclopedia/org-brain.md).

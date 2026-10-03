@@ -41,7 +41,6 @@ related_docs:
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/production-deploy.md
-  html: docs/runbooks/production-deploy.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -66,8 +65,6 @@ summary: Runbook for releasing neura-api, neura-frontend, neura-worker, and neur
 ---
 
 # Runbook — Production Deploy
-
-> **Companion HTML:** [production-deploy.html](production-deploy.html)
 
 ## Scope
 

@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/mcp/consumed-github.md
-  html: docs/reference/mcp/consumed-github.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -62,8 +61,6 @@ changelog:
 ---
 
 # Consumed MCP — GitHub MCP
-
-> **Companion HTML:** [consumed-github.html](consumed-github.html)
 
 External MCP server neura consumes. Configured in [`mcp_servers/github.yaml`][cfg].
 

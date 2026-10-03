@@ -34,7 +34,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/integrations/neura-mcp-claude-md-snippet.md
-  html: docs/integrations/neura-mcp-claude-md-snippet.html
 metadata_quality:
   state: needs_human_review
   inferred_from:

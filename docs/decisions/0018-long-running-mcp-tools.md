@@ -38,7 +38,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/decisions/0018-long-running-mcp-tools.md
-  html: docs/decisions/0018-long-running-mcp-tools.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -62,8 +61,6 @@ changelog:
 ---
 
 # 0018. Long-Running MCP Tools via Streamable HTTP Chunked Keep-Alives
-
-> **Companion HTML:** [0018-long-running-mcp-tools.html](0018-long-running-mcp-tools.html)
 
 ## Context
 

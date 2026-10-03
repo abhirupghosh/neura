@@ -44,7 +44,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/chats.md
-  html: docs/api/chats.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -67,8 +66,6 @@ changelog:
 ---
 
 # Chats Router — /api/chats
-
-> **Companion HTML:** [chats.html](chats.html)
 
 Conversation CRUD plus message append + streaming for the chat surface. Sits in front
 of the conversation tables and the agent registry; SSE is the streaming channel for

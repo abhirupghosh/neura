@@ -36,7 +36,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/edges.md
-  html: docs/encyclopedia/db/edges.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -59,8 +58,6 @@ changelog:
 ---
 
 # `edges` table
-
-> **Companion HTML:** [edges.html](edges.html)
 
 Typed edges between canonical entities (e.g. person -> org, PR -> linear_issue).
 

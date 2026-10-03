@@ -44,7 +44,6 @@ recommended_next_docs:
 disclosure_group: reference
 source_paths:
   md: docs/architecture/request-lifecycle.md
-  html: docs/architecture/request-lifecycle.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -69,8 +68,6 @@ summary: "How an HTTP request flows from FastAPI middleware through dependencies
 ---
 
 # Request Lifecycle
-
-> **Companion HTML:** [request-lifecycle.html](request-lifecycle.html)
 
 A chat POST that ends in an SSE stream traverses four middleware layers,
 one router, a dependency-resolved `AppContext`, a tenant-scoped Postgres

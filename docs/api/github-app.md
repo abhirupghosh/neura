@@ -44,7 +44,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/github-app.md
-  html: docs/api/github-app.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -67,8 +66,6 @@ changelog:
 ---
 
 # GitHub App Router — /api/github-app
-
-> **Companion HTML:** [github-app.html](github-app.html)
 
 GitHub App registration via manifest, install URL generation, installation tracking,
 and per-installation repository access. Two routers — one authenticated, one public

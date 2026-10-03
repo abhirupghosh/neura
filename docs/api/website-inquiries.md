@@ -42,7 +42,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/website-inquiries.md
-  html: docs/api/website-inquiries.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -70,8 +69,6 @@ changelog:
 ---
 
 # Website Inquiries Router — /api/website-inquiries
-
-> **Companion HTML:** [website-inquiries.html](website-inquiries.html)
 
 The read side of project 030. The ingest sink
 ([`POST /webhook/website-inquiry`](webhook-website-inquiry.md)) is public and

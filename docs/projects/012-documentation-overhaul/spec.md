@@ -31,7 +31,6 @@ related_docs:
 disclosure_group: projects
 source_paths:
   md: docs/projects/012-documentation-overhaul/spec.md
-  html: docs/projects/012-documentation-overhaul/spec.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -49,8 +48,6 @@ summary: Documentation overhaul project spec — north star for the scaffolder +
 ---
 
 # 012. Documentation Overhaul (Diátaxis + agent-readable)
-
-> **Companion HTML:** [docs.html/projects/012-documentation-overhaul/spec.html](../../../docs.html/projects/012-documentation-overhaul/spec.html)
 
 ## Problem
 

@@ -46,7 +46,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/013-mcp-ticket-orchestration/spec.md
-  html: docs/projects/013-mcp-ticket-orchestration/spec.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -72,8 +71,6 @@ summary: Developer-facing MCP layer that turns Linear tickets into an orchestrat
 ---
 
 # 013. MCP Ticket Orchestration (Claim, Progress, Ask-User, Kanban)
-
-> **Companion HTML:** [spec.html](spec.html)
 
 ## Problem
 

@@ -12,42 +12,36 @@ import yaml
 from neura import docs_cli
 from neura.cli import main
 
+PRIMARY_DOC = "docs/projects/005-agent-runtime-architecture.md"
+PRIMARY_DOC_ID = "docs.projects.005-agent-runtime-architecture"
+
 
 def _metadata(
     *,
     md_path: str,
-    html_path: str,
     section: str = "projects",
     title: str = "005",
-    sync_mode: str = "manual",
 ) -> dict[str, Any]:
-    generated = sync_mode == "generated"
     return {
-        "doc_id": (
-            f"architecture.schema.{Path(md_path).stem.lower()}"
-            if generated
-            else md_path.removesuffix(".md").replace("/", ".").lower()
-        ),
+        "doc_id": md_path.removesuffix(".md").replace("/", ".").lower(),
         "title": title,
         "section": section,
-        "type": "reference" if generated else "feature_spec",
-        "doc_kind": "schema_reference" if generated else "project_spec",
-        "status": "generated" if generated else "current",
-        "sync_mode": sync_mode,
+        "type": "feature_spec",
+        "doc_kind": "project_spec",
+        "status": "current",
+        "sync_mode": "manual",
         "owners": [{"team": "docs-platform"}],
         "created_at": "2026-05-20",
         "last_updated": "2026-05-20",
         "last_reviewed_at": "2026-05-20",
         "review_due_at": "2026-06-20",
-        "review_cadence": "30d" if generated else "90d",
+        "review_cadence": "90d",
         "human_summary": "Harness.",
         "machine_summary": "Harness.",
-        "source_of_truth": ("manifest_generated_metadata" if generated else "markdown_frontmatter"),
-        "generated_from": "generated schema source" if generated else None,
+        "source_of_truth": "markdown_frontmatter",
+        "generated_from": None,
         "audiences": ["engineer", "agent"],
-        "systems": (
-            ["architecture", "database", "docs-governance"] if generated else ["docs-governance"]
-        ),
+        "systems": ["docs-governance"],
         "related_docs": {
             "implements": [],
             "depends_on": [],
@@ -57,12 +51,11 @@ def _metadata(
             "superseded_by": [],
             "related_to": [],
         },
-        "disclosure_group": "reference" if generated else "overview",
-        "source_paths": {"md": md_path, "html": html_path},
+        "disclosure_group": "overview",
+        "source_paths": {"md": md_path},
         "metadata_quality": {
             "state": "needs_human_review",
-            "inferred_from": [".docs-pairs.yaml", "existing frontmatter"]
-            + (["generated schema output"] if generated else []),
+            "inferred_from": ["existing frontmatter"],
             "review_required_fields": [
                 "owners",
                 "systems",
@@ -74,13 +67,8 @@ def _metadata(
             {
                 "date": "2026-05-20",
                 "author": "docs-metadata-backfill",
-                "change_type": "generated_refresh" if generated else "metadata_backfill",
-                "summary": (
-                    "Generated metadata from the schema docs manifest for the current "
-                    "database schema reference."
-                    if generated
-                    else "Added required metadata."
-                ),
+                "change_type": "metadata_backfill",
+                "summary": "Added required metadata.",
                 "content_changed": False,
                 "reviewers": [],
                 "related_pr": None,
@@ -89,66 +77,15 @@ def _metadata(
     }
 
 
-def _write_doc_pair(
-    root: Path,
-    *,
-    md_path: str,
-    html_path: str,
-    section: str = "projects",
-    title: str = "005",
-    sync_mode: str = "manual",
-) -> None:
-    metadata = _metadata(
-        md_path=md_path,
-        html_path=html_path,
-        section=section,
-        title=title,
-        sync_mode=sync_mode,
-    )
+def _write_doc(root: Path, metadata: dict[str, Any], *, md_path: str | None = None) -> None:
+    path = root / (md_path or metadata["source_paths"]["md"])
+    path.parent.mkdir(parents=True, exist_ok=True)
     block = yaml.safe_dump(metadata, sort_keys=False)
-    if sync_mode != "generated":
-        (root / md_path).write_text(f"---\n{block}---\n\n# Harness\n")
-    else:
-        (root / md_path).write_text("# public.organization\n")
-    (root / html_path).write_text(f"<!---\n{block}--->\n<article>Harness</article>\n")
+    path.write_text(f"---\n{block}---\n\n# Harness\n")
 
 
-def _write_manifest(root: Path, *, include_html: bool = True) -> None:
-    (root / "docs/projects").mkdir(parents=True, exist_ok=True)
-    md_path = "docs/projects/005-agent-runtime-architecture.md"
-    html_path = "docs/projects/005-agent-runtime-architecture.html"
-    metadata = _metadata(md_path=md_path, html_path=html_path)
-    block = yaml.safe_dump(metadata, sort_keys=False)
-    (root / md_path).write_text(f"---\n{block}---\n\n# Harness\n")
-    if include_html:
-        (root / html_path).write_text(f"<!---\n{block}--->\n<article>Harness</article>\n")
-    (root / ".docs-pairs.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "version": 1,
-                "sections": [
-                    {
-                        "id": "projects",
-                        "title": "Projects",
-                        "order": 10,
-                        "md_root": "docs/projects",
-                        "html_root": "docs/projects",
-                        "summary": "Project specs.",
-                    }
-                ],
-                "pairs": [
-                    {
-                        "md_path": md_path,
-                        "html_path": html_path,
-                        "section": "projects",
-                        "title": "005",
-                        "summary": "Harness.",
-                    }
-                ],
-            },
-            sort_keys=False,
-        )
-    )
+def _write_docs_tree(root: Path) -> None:
+    _write_doc(root, _metadata(md_path=PRIMARY_DOC))
 
 
 def _invoke_docs(args: list[str]) -> tuple[int | str | None, str]:
@@ -162,198 +99,118 @@ def _run_docs(args: list[str], capsys: pytest.CaptureFixture[str]) -> tuple[int 
     return code, capsys.readouterr().out
 
 
-def test_docs_check_clean(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    _write_manifest(tmp_path)
+def _check(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> tuple[Any, dict[str, Any]]:
+    code, stdout = _run_docs(["check", "--repo-root", str(tmp_path), "--format", "json"], capsys)
+    return code, json.loads(stdout)
 
-    code, stdout = _run_docs(
-        ["check", "--repo-root", str(tmp_path), "--format", "json"],
-        capsys,
-    )
+
+def test_docs_check_clean(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _write_docs_tree(tmp_path)
+
+    code, payload = _check(tmp_path, capsys)
 
     assert code == 0
-    payload = json.loads(stdout)
     assert payload["status"] == "ok"
-    assert payload["checked_pairs"] == 1
+    assert payload["checked_docs"] == 1
+    assert payload["checked_metadata"] == 1
     assert payload["failures"] == []
+    assert payload["warnings"] == []
 
 
-def test_docs_check_missing_html_returns_pair_check_failure(
+def test_docs_check_discovers_unregistered_markdown_without_a_manifest(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path, include_html=False)
+    """The file tree is the enumeration: a new doc is checked because it exists."""
+    _write_docs_tree(tmp_path)
+    _write_doc(tmp_path, _metadata(md_path="docs/runbooks/new-runbook.md", section="runbooks"))
+    # The generated agent index is not an authored doc.
+    (tmp_path / "docs/_agent").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "docs/_agent/notes.md").write_text("# generated\n")
 
-    code, stdout = _run_docs(
-        ["check", "--repo-root", str(tmp_path), "--format", "json"],
-        capsys,
-    )
+    code, payload = _check(tmp_path, capsys)
 
-    assert code == docs_cli.PAIR_CHECK_FAILED
-    payload = json.loads(stdout)
-    assert payload["status"] == "failed"
-    assert payload["failures"][0]["code"] == "missing_html"
-
-
-def test_docs_check_one_sided_edit_returns_pair_check_failure(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    _write_manifest(tmp_path)
-    monkeypatch.setattr(
-        docs_cli,
-        "_changed_paths",
-        lambda _root, _since: ["docs/projects/005-agent-runtime-architecture.md"],
-    )
-
-    code, stdout = _run_docs(
-        [
-            "check",
-            "--repo-root",
-            str(tmp_path),
-            "--since",
-            "origin/main",
-            "--format",
-            "json",
-        ],
-        capsys,
-    )
-
-    assert code == docs_cli.PAIR_CHECK_FAILED
-    payload = json.loads(stdout)
-    assert payload["failures"][0]["code"] == "one_sided_edit"
+    assert code == 0
+    assert payload["checked_docs"] == 2
+    assert payload["checked_metadata"] == 2
 
 
-def test_docs_check_missing_required_metadata_fails(
+def test_docs_check_reports_doc_without_frontmatter_as_unindexed_warning(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
-    md_path = tmp_path / "docs/projects/005-agent-runtime-architecture.md"
-    md_path.write_text("# Harness\n")
+    _write_docs_tree(tmp_path)
+    (tmp_path / PRIMARY_DOC).write_text("# Harness\n")
 
-    code, stdout = _run_docs(
-        ["check", "--repo-root", str(tmp_path), "--format", "json"],
-        capsys,
-    )
+    code, payload = _check(tmp_path, capsys)
 
-    assert code == docs_cli.PAIR_CHECK_FAILED
-    payload = json.loads(stdout)
-    assert payload["failures"][0]["code"] == "invalid_md_metadata"
+    assert code == 0
+    assert payload["checked_metadata"] == 0
+    assert payload["warnings"][0]["code"] == "missing_frontmatter"
+    assert payload["warnings"][0]["path"] == PRIMARY_DOC
+
+
+def test_docs_check_reports_invalid_metadata_as_unindexed_warning(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    metadata = _metadata(md_path=PRIMARY_DOC)
+    del metadata["review_due_at"]
+    _write_doc(tmp_path, metadata)
+
+    code, payload = _check(tmp_path, capsys)
+
+    assert code == 0
+    assert payload["checked_metadata"] == 0
+    assert payload["warnings"][0]["code"] == "invalid_md_metadata"
+    assert "review_due_at" in payload["warnings"][0]["hint"]
 
 
 def test_docs_check_duplicate_doc_id_fails(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
-    _write_doc_pair(
-        tmp_path,
-        md_path="docs/projects/006-duplicate.md",
-        html_path="docs/projects/006-duplicate.html",
-        title="006",
-    )
-    manifest = yaml.safe_load((tmp_path / ".docs-pairs.yaml").read_text())
-    manifest["pairs"].append(
-        {
-            "md_path": "docs/projects/006-duplicate.md",
-            "html_path": "docs/projects/006-duplicate.html",
-            "section": "projects",
-            "title": "006",
-            "summary": "Harness.",
-        }
-    )
-    duplicate = yaml.safe_load(
-        (tmp_path / "docs/projects/006-duplicate.md").read_text().split("---", 2)[1]
-    )
-    duplicate["doc_id"] = "docs.projects.005-agent-runtime-architecture"
-    block = yaml.safe_dump(duplicate, sort_keys=False)
-    (tmp_path / "docs/projects/006-duplicate.md").write_text(f"---\n{block}---\n\n# Harness\n")
-    (tmp_path / "docs/projects/006-duplicate.html").write_text(
-        f"<!---\n{block}--->\n<article>Harness</article>\n"
-    )
-    (tmp_path / ".docs-pairs.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
+    _write_docs_tree(tmp_path)
+    duplicate = _metadata(md_path="docs/projects/006-duplicate.md", title="006")
+    duplicate["doc_id"] = PRIMARY_DOC_ID
+    _write_doc(tmp_path, duplicate)
 
-    code, stdout = _run_docs(
-        ["check", "--repo-root", str(tmp_path), "--format", "json"],
-        capsys,
-    )
+    code, payload = _check(tmp_path, capsys)
 
-    assert code == docs_cli.PAIR_CHECK_FAILED
-    payload = json.loads(stdout)
+    assert code == docs_cli.DOCS_CHECK_FAILED
+    assert payload["status"] == "failed"
     assert payload["failures"][0]["code"] == "duplicate_doc_id"
 
 
-def test_docs_check_generated_schema_pair_skips_one_sided_edit(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    (tmp_path / "docs/schema").mkdir(parents=True)
-    _write_doc_pair(
-        tmp_path,
-        md_path="docs/schema/public.organization.md",
-        html_path="docs/schema/public.organization.html",
-        section="schema",
-        title="public.organization",
-        sync_mode="generated",
-    )
-    (tmp_path / ".docs-pairs.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "version": 1,
-                "sections": [
-                    {
-                        "id": "schema",
-                        "title": "Generated Schema",
-                        "order": 30,
-                        "md_root": "docs/schema",
-                        "html_root": "docs/schema",
-                        "summary": "Generated schema reference.",
-                    }
-                ],
-                "pairs": [
-                    {
-                        "md_path": "docs/schema/public.organization.md",
-                        "html_path": "docs/schema/public.organization.html",
-                        "section": "schema",
-                        "sync_mode": "generated",
-                        "title": "public.organization",
-                        "summary": "Harness.",
-                    }
-                ],
-            },
-            sort_keys=False,
-        )
-    )
-    monkeypatch.setattr(
-        docs_cli,
-        "_changed_paths",
-        lambda _root, _since: ["docs/schema/public.organization.html"],
-    )
-
-    code, stdout = _run_docs(
-        [
-            "check",
-            "--repo-root",
-            str(tmp_path),
-            "--since",
-            "origin/main",
-            "--format",
-            "json",
-        ],
-        capsys,
-    )
-
-    assert code == 0
-    assert json.loads(stdout)["failures"] == []
-
-
-def test_docs_new_scaffolds_pair_and_updates_manifest(
+def test_docs_check_source_path_must_name_the_file(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
+    moved = "docs/projects/005-moved.md"
+    _write_doc(tmp_path, _metadata(md_path=PRIMARY_DOC), md_path=moved)
+
+    code, payload = _check(tmp_path, capsys)
+
+    assert code == docs_cli.DOCS_CHECK_FAILED
+    assert payload["failures"][0]["code"] == "md_source_path_mismatch"
+    assert payload["failures"][0]["path"] == moved
+
+
+def test_docs_metadata_source_paths_name_markdown_only(tmp_path: Path) -> None:
+    """``source_paths`` names only the markdown; a stray ``html`` key is ignored."""
+    metadata = _metadata(md_path=PRIMARY_DOC)
+    metadata["source_paths"]["html"] = "docs/projects/005-agent-runtime-architecture.html"
+
+    parsed = docs_cli.DocMetadata.model_validate(metadata)
+
+    assert docs_cli._metadata_dict(parsed)["source_paths"] == {"md": PRIMARY_DOC}
+
+
+def test_docs_new_scaffolds_markdown_only(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _write_docs_tree(tmp_path)
 
     code, _stdout = _run_docs(
         ["new", "projects", "010-new-doc", "--repo-root", str(tmp_path)],
@@ -361,12 +218,15 @@ def test_docs_new_scaffolds_pair_and_updates_manifest(
     )
 
     assert code == 0
-    assert (tmp_path / "docs/projects/010-new-doc.md").exists()
-    assert (tmp_path / "docs/projects/010-new-doc.html").exists()
-    manifest = yaml.safe_load((tmp_path / ".docs-pairs.yaml").read_text())
-    assert manifest["pairs"][1]["md_path"] == "docs/projects/010-new-doc.md"
-    assert manifest["pairs"][1]["html_path"] == "docs/projects/010-new-doc.html"
-    assert "neura-docs-cli" in (tmp_path / "docs/projects/010-new-doc.md").read_text()
+    md_text = (tmp_path / "docs/projects/010-new-doc.md").read_text()
+    assert "neura-docs-cli" in md_text
+    assert not (tmp_path / "docs/projects/010-new-doc.html").exists()
+    assert not (tmp_path / ".docs-pairs.yaml").exists()
+
+    code, payload = _check(tmp_path, capsys)
+    assert code == 0
+    assert payload["checked_metadata"] == 2
+    assert payload["warnings"] == []
 
 
 class _FakeEmbeddingService:
@@ -393,7 +253,7 @@ def test_docs_index_build_check_explain_retrieve_read_plan_stale_and_graph(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
+    _write_docs_tree(tmp_path)
     monkeypatch.setattr(docs_cli, "OllamaEmbeddingService", _FakeEmbeddingService)
 
     code, stdout = _run_docs(
@@ -499,7 +359,7 @@ def test_docs_index_check_detects_stale_doc_after_build(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
+    _write_docs_tree(tmp_path)
     monkeypatch.setattr(docs_cli, "OllamaEmbeddingService", _FakeEmbeddingService)
     code, _stdout = _run_docs(
         [
@@ -521,7 +381,7 @@ def test_docs_index_check_detects_stale_doc_after_build(
         capsys,
     )
 
-    assert code == docs_cli.PAIR_CHECK_FAILED
+    assert code == docs_cli.DOCS_CHECK_FAILED
     payload = json.loads(stdout)
     assert payload["status"] == "failed"
     assert {failure["code"] for failure in payload["failures"]} & {
@@ -538,21 +398,13 @@ def test_docs_index_check_detects_stale_doc_after_build(
 def _seed_doc_index_md_with_faq_markers(
     root: Path, *, before_markers: str = "", after_markers: str = ""
 ) -> None:
-    """Create a docs/index.md with FAQ markers and a paired HTML stub.
-
-    The pair is added to .docs-pairs.yaml so the build sees the pair, but the
-    files use ``CONSTITUTION.md``-style HTML-only metadata to keep the
-    helper lightweight: the build harness already covers that path via
-    the existing constitution carve-out, so we reuse the existing manifest's
-    pair and only seed BEGIN/END markers when the test needs them.
-    """
+    """Create a docs/index.md (no frontmatter, so not indexed) with FAQ markers."""
 
     docs_dir = root / "docs"
     docs_dir.mkdir(parents=True, exist_ok=True)
     (docs_dir / "index.md").write_text(
         "# Stub\n\n" + before_markers + "<!-- BEGIN FAQ -->\n<!-- END FAQ -->\n" + after_markers
     )
-    (docs_dir / "index.html").write_text("<html><!-- BEGIN FAQ -->\n<!-- END FAQ --></html>")
 
 
 def _build_index(tmp_path: Path, capsys: pytest.CaptureFixture[str], *args: str) -> dict[str, Any]:
@@ -573,7 +425,7 @@ def test_index_build_emits_v2_questions_schema(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
+    _write_docs_tree(tmp_path)
     monkeypatch.setattr(docs_cli, "OllamaEmbeddingService", _FakeEmbeddingService)
 
     _build_index(tmp_path, capsys)
@@ -592,7 +444,7 @@ def test_index_build_migrates_v1_to_v2_and_preserves_hand_block(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
+    _write_docs_tree(tmp_path)
     monkeypatch.setattr(docs_cli, "OllamaEmbeddingService", _FakeEmbeddingService)
 
     # Initial build to populate docs/_agent.
@@ -617,7 +469,7 @@ def test_index_build_preserves_hand_authored_across_rebuilds(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
+    _write_docs_tree(tmp_path)
     monkeypatch.setattr(docs_cli, "OllamaEmbeddingService", _FakeEmbeddingService)
     _build_index(tmp_path, capsys)
 
@@ -652,7 +504,7 @@ def test_index_build_explicit_hand_authored_path_flag(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
+    _write_docs_tree(tmp_path)
     monkeypatch.setattr(docs_cli, "OllamaEmbeddingService", _FakeEmbeddingService)
     _build_index(tmp_path, capsys)
 
@@ -679,7 +531,7 @@ def test_index_build_explicit_hand_authored_path_missing_errors(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
+    _write_docs_tree(tmp_path)
     monkeypatch.setattr(docs_cli, "OllamaEmbeddingService", _FakeEmbeddingService)
 
     code, stdout = _run_docs(
@@ -706,7 +558,7 @@ def test_index_build_rejects_unknown_doc_id_in_hand_yaml(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
+    _write_docs_tree(tmp_path)
     monkeypatch.setattr(docs_cli, "OllamaEmbeddingService", _FakeEmbeddingService)
     _build_index(tmp_path, capsys)
 
@@ -728,7 +580,7 @@ def test_index_check_accepts_arbitrary_hand_authored_questions(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
+    _write_docs_tree(tmp_path)
     monkeypatch.setattr(docs_cli, "OllamaEmbeddingService", _FakeEmbeddingService)
     _build_index(tmp_path, capsys, "--with-embeddings")
 
@@ -753,7 +605,7 @@ def test_index_check_rejects_mismatched_auto_questions(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
+    _write_docs_tree(tmp_path)
     monkeypatch.setattr(docs_cli, "OllamaEmbeddingService", _FakeEmbeddingService)
     _build_index(tmp_path, capsys, "--with-embeddings")
 
@@ -766,7 +618,7 @@ def test_index_check_rejects_mismatched_auto_questions(
         ["index", "check", "--repo-root", str(tmp_path), "--format", "json"],
         capsys,
     )
-    assert code == docs_cli.PAIR_CHECK_FAILED
+    assert code == docs_cli.DOCS_CHECK_FAILED
     result = json.loads(stdout)
     assert result["status"] == "failed"
     codes = {failure["code"] for failure in result["failures"]}
@@ -778,7 +630,7 @@ def test_index_check_emits_migration_failure_for_legacy_v1_schema(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
+    _write_docs_tree(tmp_path)
     monkeypatch.setattr(docs_cli, "OllamaEmbeddingService", _FakeEmbeddingService)
     _build_index(tmp_path, capsys, "--with-embeddings")
 
@@ -789,7 +641,7 @@ def test_index_check_emits_migration_failure_for_legacy_v1_schema(
         ["index", "check", "--repo-root", str(tmp_path), "--format", "json"],
         capsys,
     )
-    assert code == docs_cli.PAIR_CHECK_FAILED
+    assert code == docs_cli.DOCS_CHECK_FAILED
     codes = {failure["code"] for failure in json.loads(stdout)["failures"]}
     assert "questions_schema_migration_required" in codes
 
@@ -799,7 +651,7 @@ def test_index_check_rejects_non_list_hand_authored(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
+    _write_docs_tree(tmp_path)
     monkeypatch.setattr(docs_cli, "OllamaEmbeddingService", _FakeEmbeddingService)
     _build_index(tmp_path, capsys, "--with-embeddings")
 
@@ -812,7 +664,7 @@ def test_index_check_rejects_non_list_hand_authored(
         ["index", "check", "--repo-root", str(tmp_path), "--format", "json"],
         capsys,
     )
-    assert code == docs_cli.PAIR_CHECK_FAILED
+    assert code == docs_cli.DOCS_CHECK_FAILED
     codes = {failure["code"] for failure in json.loads(stdout)["failures"]}
     assert "invalid_hand_authored_questions" in codes
 
@@ -822,7 +674,7 @@ def test_index_build_rewrites_faq_block_in_docs_index_md(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
+    _write_docs_tree(tmp_path)
     monkeypatch.setattr(docs_cli, "OllamaEmbeddingService", _FakeEmbeddingService)
 
     # Seed docs/index.md with empty markers; the build should fill the block.
@@ -847,7 +699,7 @@ def test_index_build_skips_faq_rewrite_when_markers_absent(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
+    _write_docs_tree(tmp_path)
     monkeypatch.setattr(docs_cli, "OllamaEmbeddingService", _FakeEmbeddingService)
 
     docs_dir = tmp_path / "docs"
@@ -865,7 +717,7 @@ def test_index_build_no_hand_yaml_keeps_hand_block_empty_and_emits_v2(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _write_manifest(tmp_path)
+    _write_docs_tree(tmp_path)
     monkeypatch.setattr(docs_cli, "OllamaEmbeddingService", _FakeEmbeddingService)
 
     _build_index(tmp_path, capsys)

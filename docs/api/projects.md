@@ -44,7 +44,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/projects.md
-  html: docs/api/projects.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -74,8 +73,6 @@ changelog:
 ---
 
 # Projects Router — /api/projects
-
-> **Companion HTML:** [projects.html](projects.html)
 
 Workspace-scoped project CRUD plus integration toggles. A "project" is a unit of work
 that ties together a Linear team, a Slack workspace/channel, one or more GitHub

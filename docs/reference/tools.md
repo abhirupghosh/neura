@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/reference/tools.md
-  html: docs/reference/tools.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -62,8 +61,6 @@ changelog:
 ---
 
 # Tools
-
-> **Companion HTML:** [tools.html](tools.html)
 
 Tool catalog, execution, budget tracking, and per-project allowlist gating.
 Tools are the side-effectful surface agents have on the world (file ops, shell,

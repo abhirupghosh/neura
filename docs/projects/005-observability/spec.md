@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/projects/005-observability/spec.md
-  html: docs/projects/005-observability/spec.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -65,7 +64,6 @@ summary: Observability rollout — Langfuse tracing, chat feedback, structured l
 
 # 005. Observability (Tracing + Structured Logs + Chat Feedback)
 
-> **Companion HTML:** [spec.html](spec.html)
 > **Companion project:** [009-langfuse-integration/spec.md](../009-langfuse-integration/spec.md) — the Langfuse-specific integration deep-dive.
 
 ## Problem

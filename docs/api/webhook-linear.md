@@ -41,7 +41,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/api/webhook-linear.md
-  html: docs/api/webhook-linear.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -64,8 +63,6 @@ changelog:
 ---
 
 # Linear Webhook — POST /webhook/linear
-
-> **Companion HTML:** [webhook-linear.html](webhook-linear.html)
 
 Linear delivery sink. HMAC verified against `LINEAR_WEBHOOK_SECRET` via
 `HMACMiddleware`; parsed into a typed event and fanned out to flows + downstream

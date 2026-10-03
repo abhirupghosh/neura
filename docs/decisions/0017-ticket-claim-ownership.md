@@ -39,7 +39,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/decisions/0017-ticket-claim-ownership.md
-  html: docs/decisions/0017-ticket-claim-ownership.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -63,8 +62,6 @@ changelog:
 ---
 
 # 0017. Ticket Claim Ownership Lives in Neura DB (Linear is a Mirror)
-
-> **Companion HTML:** [0017-ticket-claim-ownership.html](0017-ticket-claim-ownership.html)
 
 ## Context
 

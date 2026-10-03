@@ -46,7 +46,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0010-design-system-nested-sections.md
-  html: docs/decisions/0010-design-system-nested-sections.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -73,8 +72,6 @@ summary: Architecture decision — design-system sections support nesting via pa
 ---
 
 # 0010. Design-System Schema v2 — Nested Sections
-
-> **Companion HTML:** [0010-design-system-nested-sections.html](0010-design-system-nested-sections.html)
 
 - Status: accepted
 - Decision date: 2026-05-22 (commit `42d173c`, PR #164 — "feat(design-system): nested sections — DB foundations + set_children dupe-fix")

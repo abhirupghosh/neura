@@ -48,7 +48,6 @@ recommended_next_docs:
 disclosure_group: reference
 source_paths:
   md: docs/architecture/security.md
-  html: docs/architecture/security.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -73,8 +72,6 @@ summary: "Architecture of auth and tenancy — Better Auth, per-user tokens, RLS
 ---
 
 # Security Architecture
-
-> **Companion HTML:** [security.html](security.html)
 
 Neura has two auth surfaces and one isolation boundary. Humans
 authenticate via NextAuth (frontend) → POST `/api/auth/login` → bcrypt

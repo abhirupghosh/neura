@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: decisions
 source_paths:
   md: docs/decisions/0020-hybrid-automation-recipe-storage.md
-  html: docs/decisions/0020-hybrid-automation-recipe-storage.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -55,8 +54,6 @@ summary: Architecture decision — automation recipes are hybrid (kinds in code,
 ---
 
 # 0020. Hybrid Automation Recipe Storage
-
-> **Companion HTML:** [0020-hybrid-automation-recipe-storage.html](0020-hybrid-automation-recipe-storage.html)
 
 - Status: proposed
 - Decision date: 2026-05-27

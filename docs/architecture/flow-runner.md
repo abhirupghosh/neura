@@ -44,7 +44,6 @@ recommended_next_docs:
 disclosure_group: reference
 source_paths:
   md: docs/architecture/flow-runner.md
-  html: docs/architecture/flow-runner.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -69,8 +68,6 @@ summary: "Architecture of the event-driven flow runner — dispatch, state, retr
 ---
 
 # Flow Runner
-
-> **Companion HTML:** [flow-runner.html](flow-runner.html)
 
 Flows are the unit of automated work in Neura. A normalized event from a
 source adapter (GitHub PR opened, Linear ticket commented, Slack mention)

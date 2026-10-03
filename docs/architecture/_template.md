@@ -33,7 +33,6 @@ related_docs:
 disclosure_group: overview
 source_paths:
   md: docs/architecture/_template.md
-  html: docs/architecture/_template.html
 metadata_quality:
   state: needs_human_review
   inferred_from:
@@ -57,8 +56,6 @@ changelog:
 
 # Architecture — {{Title}}
 
-> **Companion HTML:** [_template.html](_template.html)
->
 > Copy this to `docs/architecture/<slug>.md` and fill each section. Architecture
 > docs cite implementing source paths in reference-link form and name the
 > governing ADR(s).

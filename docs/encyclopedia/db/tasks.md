@@ -37,7 +37,6 @@ related_docs:
 disclosure_group: reference
 source_paths:
   md: docs/encyclopedia/db/tasks.md
-  html: docs/encyclopedia/db/tasks.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -60,8 +59,6 @@ changelog:
 ---
 
 # `tasks` table
-
-> **Companion HTML:** [tasks.html](tasks.html)
 
 Work items the orchestrator tracks. A task may spawn one or more agent sessions; status reflects the overall task state.
 

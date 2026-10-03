@@ -40,7 +40,6 @@ related_docs:
 disclosure_group: procedure
 source_paths:
   md: docs/runbooks/migration-rollback.md
-  html: docs/runbooks/migration-rollback.html
 metadata_quality:
   state: human_reviewed
   inferred_from: []
@@ -65,8 +64,6 @@ summary: Runbook for rolling back an Alembic migration on Neura production Postg
 ---
 
 # Runbook — Migration Rollback
-
-> **Companion HTML:** [migration-rollback.html](migration-rollback.html)
 
 ## Scope
 
