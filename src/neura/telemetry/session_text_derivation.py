@@ -54,7 +54,16 @@ The stamp is carried forward through a pass (:class:`_StampCarry`): one
 bounded backward probe, then one ``(seq, occurred_at)`` range read per page.
 
 Failures are never dropped: a failed session keeps its old watermark, its
-state row records ``last_error`` and every incremental run retries it.
+state row records ``last_error`` and every incremental run retries it. A
+session that fails while its rows were produced by an older rule version has
+those rows purged (:func:`purge_stale_rows`): a rule bump is how leaked text
+gets scrubbed, and the stale sweep reaches failed sessions too, even after the
+retry queue gave up on them.
+
+The state row also records the repo the rows were stamped with; a session the
+repo re-attribution rewrote (no new events) is found by comparing it with
+``telemetry_sessions`` (:func:`list_reattributed_sessions`) and its rows are
+restamped.
 
 Drivers: :func:`run_incremental` (hourly arq cron, behind
 ``TELEMETRY_ROLLUPS_ENABLED``; bounded by :data:`INCREMENTAL_BUDGET_SECONDS`
@@ -74,6 +83,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import asyncpg
 import structlog
 
 from neura.telemetry.chat_network import extract_cwd_git
@@ -113,6 +123,9 @@ MAX_ATTEMPTS = 24
 #: Sessions stored under an older rule version re-projected per incremental
 #: run, oldest projection first, so a rule bump reaches idle sessions too.
 MAX_STALE_PER_RUN = 500
+#: Projected sessions whose repo was re-attributed (``telemetry_sessions.repo_*``
+#: rewritten without new events) restamped per incremental run.
+MAX_REATTRIBUTED_PER_RUN = 500
 #: Provisional family roots re-resolved per incremental run.
 MAX_ROOT_REFRESH_PER_RUN = 2000
 MAX_FAMILY_DEPTH = 16
@@ -151,6 +164,26 @@ def _real(at: datetime | None) -> bool:
     return at is not None and at > REAL_START
 
 
+def _is_connection_error(exc: BaseException) -> bool:
+    """The connection itself is gone: every later statement on it fails too.
+
+    Re-raised instead of recorded per session, so a failover ends the run with
+    its real cause rather than a traceback per candidate. asyncpg's
+    client-side argument errors (``DataError``) are ``InterfaceError`` and
+    ``ValueError`` both, and belong to one session.
+    """
+    if isinstance(exc, asyncpg.InterfaceError):
+        return not isinstance(exc, ValueError)
+    return isinstance(
+        exc,
+        asyncpg.PostgresConnectionError
+        | asyncpg.AdminShutdownError
+        | asyncpg.CrashShutdownError
+        | asyncpg.CannotConnectNowError
+        | ConnectionError,
+    )
+
+
 # ---------------------------------------------------------------- locking
 
 
@@ -160,6 +193,18 @@ async def try_lock(conn: Any) -> bool:
 
 async def unlock(conn: Any) -> None:
     await conn.execute("SELECT pg_advisory_unlock(hashtext($1))", LOCK_KEY)
+
+
+async def _release(conn: Any) -> None:
+    """Unlock in a driver's ``finally`` without masking the error that got there.
+
+    On a dead connection the unlock fails too, and the session-level lock is
+    gone with the connection anyway.
+    """
+    try:
+        await unlock(conn)
+    except Exception:
+        logger.warning("session_text.unlock_failed", exc_info=True)
 
 
 # ---------------------------------------------------------------- reads
@@ -266,12 +311,14 @@ class ProjectionState:
     context_key: str = ""
     root: FamilyRoot | None = None
     last_error: str | None = None
+    #: ``(repo_owner, repo_name)`` the stored rows carry.
+    repo: tuple[str | None, str | None] = (None, None)
 
 
 async def load_states(conn: Any, session_ids: Sequence[str]) -> dict[str, ProjectionState]:
     rows = await conn.fetch(
         "SELECT session_id::text AS sid, projected_seq, rule_version, context_key, "
-        "family_root_session_id::text AS root, root_complete, last_error "
+        "family_root_session_id::text AS root, root_complete, last_error, repo_owner, repo_name "
         "FROM telemetry_session_text_state WHERE session_id = ANY($1::uuid[])",
         list(session_ids),
     )
@@ -282,6 +329,7 @@ async def load_states(conn: Any, session_ids: Sequence[str]) -> dict[str, Projec
             r["context_key"],
             FamilyRoot(r["root"], bool(r["root_complete"])),
             r["last_error"],
+            (r["repo_owner"], r["repo_name"]),
         )
         for r in rows
     }
@@ -346,6 +394,28 @@ async def load_copied_seqs(conn: Any, sessions: Sequence[TextSession]) -> dict[s
         )
         for r in rows:
             out[r["sid"]].add(int(r["seq"]))
+    return out
+
+
+async def load_stored_seqs(conn: Any, copied: dict[str, set[int]]) -> dict[str, set[int]]:
+    """``session_id -> seqs`` of ``copied`` lines that still have stored rows.
+
+    One batched read: a copy proven and dropped on an earlier pass has no
+    rows, so it is not dropped (or counted) again.
+    """
+    pairs = [(sid, seq) for sid, seqs in copied.items() for seq in seqs]
+    out: dict[str, set[int]] = defaultdict(set)
+    if not pairs:
+        return out
+    rows = await conn.fetch(
+        "SELECT DISTINCT t.session_id::text AS sid, t.seq "
+        "FROM unnest($1::uuid[], $2::int[]) AS c(sid, seq) "
+        "JOIN telemetry_session_text t ON t.session_id = c.sid AND t.seq = c.seq",
+        [p[0] for p in pairs],
+        [p[1] for p in pairs],
+    )
+    for r in rows:
+        out[r["sid"]].add(int(r["seq"]))
     return out
 
 
@@ -474,16 +544,18 @@ WHERE session_id = $1::uuid AND (family_root_session_id, user_id, tool, repo_own
 _UPSERT_STATE_SQL = """
 INSERT INTO telemetry_session_text_state (
     session_id, family_root_session_id, root_complete, projected_seq, units, redaction_hits,
-    rule_version, context_key, projected_at, root_checked_at, last_error, attempts
+    rule_version, context_key, repo_owner, repo_name, projected_at, root_checked_at, last_error,
+    attempts
 )
-SELECT $1::uuid, $2::uuid, $3, $4, count(*), coalesce(sum(redaction_hits), 0), $5, $6, now(),
-    now(), CASE WHEN $7 THEN NULL ELSE $8 END, 0
+SELECT $1::uuid, $2::uuid, $3, $4, count(*), coalesce(sum(redaction_hits), 0), $5, $6, $9, $10,
+    now(), now(), CASE WHEN $7 THEN NULL ELSE $8 END, 0
 FROM telemetry_session_text WHERE session_id = $1::uuid
 ON CONFLICT (session_id) DO UPDATE SET
     family_root_session_id = EXCLUDED.family_root_session_id,
     root_complete = EXCLUDED.root_complete, projected_seq = EXCLUDED.projected_seq,
     units = EXCLUDED.units, redaction_hits = EXCLUDED.redaction_hits,
     rule_version = EXCLUDED.rule_version, context_key = EXCLUDED.context_key,
+    repo_owner = EXCLUDED.repo_owner, repo_name = EXCLUDED.repo_name,
     projected_at = now(), root_checked_at = now(),
     last_error = CASE WHEN $7 THEN NULL
         ELSE coalesce(telemetry_session_text_state.last_error, $8) END,
@@ -510,6 +582,8 @@ async def _upsert_state(
         s.context_key,
         final,
         INCOMPLETE_ERROR,
+        s.repo_owner,
+        s.repo_name,
     )
 
 
@@ -524,6 +598,39 @@ async def reset_projection(conn: Any, s: TextSession, root: FamilyRoot) -> None:
         await _bound_transaction(conn)
         await conn.execute("DELETE FROM telemetry_session_text WHERE session_id = $1::uuid", s.id)
         await _upsert_state(conn, s, root, -1, final=False)
+
+
+async def purge_stale_rows(conn: Any, session_id: str) -> bool:
+    """Delete a failing session's rows if older rules produced them.
+
+    A rule bump is how leaked text is scrubbed from stored rows; a session
+    whose rebuild fails must not keep serving what the old rules let through.
+    Its watermark is rewound and its state takes the current rule version, so
+    the retry (or the next backfill) projects it from scratch.
+    """
+    async with conn.transaction():
+        await _bound_transaction(conn)
+        stale = await conn.fetchval(
+            "UPDATE telemetry_session_text_state SET projected_seq = -1, units = 0, "
+            "redaction_hits = 0, rule_version = $2 "
+            "WHERE session_id = $1::uuid AND rule_version <> $2 RETURNING true",
+            session_id,
+            RULE_VERSION,
+        )
+        if stale:
+            await conn.execute(
+                "DELETE FROM telemetry_session_text WHERE session_id = $1::uuid", session_id
+            )
+    return bool(stale)
+
+
+async def _fail_session(conn: Any, session_id: str, exc: BaseException) -> None:
+    """Record a session's failure; scrub rows older rules left behind."""
+    try:
+        await purge_stale_rows(conn, session_id)
+    except Exception:
+        logger.warning("session_text.purge_failed", session_id=session_id, exc_info=True)
+    await record_failure(conn, session_id, f"{type(exc).__name__}: {exc}")
 
 
 @dataclass
@@ -633,12 +740,19 @@ class SessionProjection:
     copied_lines: int = 0
 
 
-def _is_noop(state: ProjectionState, root: FamilyRoot, upto: int, copied: set[int]) -> bool:
-    """Nothing new to read, drop, move or clear: skip the write entirely."""
+def _is_noop(
+    state: ProjectionState, s: TextSession, root: FamilyRoot, upto: int, pending: set[int]
+) -> bool:
+    """Nothing new to read, drop, move, restamp or clear: skip the write entirely.
+
+    ``pending`` holds the proven copies this pass still has to act on (copies
+    dropped by an earlier pass are not pending).
+    """
     return (
         state.projected_seq >= upto
-        and not copied
+        and not pending
         and state.root == root
+        and state.repo == (s.repo_owner, s.repo_name)
         and state.last_error is None
     )
 
@@ -650,6 +764,7 @@ async def _project_one(
     state: ProjectionState | None,
     max_seq: int | None,
     copied: set[int],
+    stored_copies: set[int],
     *,
     rebuild: bool,
 ) -> SessionProjection:
@@ -660,8 +775,14 @@ async def _project_one(
         or state.context_key != s.context_key
     )
     upto = max_seq if max_seq is not None else -1
-    p = SessionProjection(session=s, root=root, rebuild=rebuild, copied_lines=len(copied))
-    if state is not None and not rebuild and _is_noop(state, root, upto, copied):
+    # Copies still to act on: not read yet, or read and stored by an earlier
+    # pass. Every proven copy is skipped below either way.
+    watermark = -1 if state is None else state.projected_seq
+    pending = {q for q in copied if q > watermark} | (stored_copies & copied)
+    p = SessionProjection(
+        session=s, root=root, rebuild=rebuild, copied_lines=len(copied if rebuild else pending)
+    )
+    if state is not None and not rebuild and _is_noop(state, s, root, upto, pending):
         return p
     if rebuild and state is not None:
         await reset_projection(conn, s, root)
@@ -680,7 +801,9 @@ async def _project_one(
     cursor = after
     # A rebuild deleted every row; otherwise drop proven copies and refresh
     # the session's columns with the first page.
-    write = PageWrite(drop_seqs=[] if rebuild else sorted(copied), refresh_columns=not rebuild)
+    write = PageWrite(
+        drop_seqs=[] if rebuild else sorted(stored_copies & copied), refresh_columns=not rebuild
+    )
     while True:
         page = await fetch_text_events(conn, s.id, cursor, upto, page_size) if cursor < upto else []
         if any(not _real(r["occurred_at"]) for r in page):
@@ -745,13 +868,16 @@ async def project_session_batch(
         states = await load_states(conn, ids)
         max_seqs = await load_max_seqs(conn, ids)
         copied = await load_copied_seqs(conn, sessions)
+        stored = await load_stored_seqs(conn, copied)
     except Exception as exc:
+        if _is_connection_error(exc):
+            raise
         # One failing batch read must not sink the run: queue the batch.
         logger.warning("session_text.batch_read_failed", sessions=len(session_ids), exc_info=True)
         for sid in session_ids:
             result.errors += 1
             result.failed.add(sid)
-            await record_failure(conn, sid, f"{type(exc).__name__}: {exc}")
+            await _fail_session(conn, sid, exc)
         return result
     for s in sessions:
         try:
@@ -762,13 +888,16 @@ async def project_session_batch(
                 states.get(s.id),
                 max_seqs.get(s.id),
                 copied.get(s.id, set()),
+                stored.get(s.id, set()),
                 rebuild=rebuild,
             )
         except Exception as exc:
+            if _is_connection_error(exc):
+                raise
             result.errors += 1
             result.failed.add(s.id)
             logger.warning("session_text.project_failed", session_id=s.id, exc_info=True)
-            await record_failure(conn, s.id, f"{type(exc).__name__}: {exc}")
+            await _fail_session(conn, s.id, exc)
             continue
         if not p.written:
             result.unchanged += 1
@@ -868,16 +997,39 @@ async def list_codex_fork_children(
 
 
 async def list_stale_sessions(conn: Any, limit: int = MAX_STALE_PER_RUN) -> list[str]:
-    """Sessions stored under another rule version, oldest projection first.
+    """Sessions stored under another rule version: clean ones first, then failed.
 
-    A rule bump otherwise only reaches sessions that get new events. Failed
-    sessions are the retry queue's (:func:`list_retry_sessions`).
+    A rule bump otherwise only reaches sessions that get new events — and it
+    is how leaked text is scrubbed from stored rows, so failed sessions are
+    included too, even past :data:`MAX_ATTEMPTS` (the retry queue has given
+    up on those). A failed one that fails again has its old rows purged
+    (:func:`purge_stale_rows`), which also takes it off this list.
     """
     rows = await conn.fetch(
         "SELECT session_id::text AS id FROM telemetry_session_text_state "
-        "WHERE rule_version <> $1 AND last_error IS NULL "
-        "ORDER BY projected_at, session_id LIMIT $2",
+        "WHERE rule_version <> $1 "
+        "ORDER BY last_error IS NOT NULL, projected_at, session_id LIMIT $2",
         RULE_VERSION,
+        limit,
+    )
+    return [r["id"] for r in rows]
+
+
+async def list_reattributed_sessions(conn: Any, limit: int = MAX_REATTRIBUTED_PER_RUN) -> list[str]:
+    """Projected sessions whose repo changed since their rows were stamped.
+
+    The git-context re-attribution sweep and
+    ``scripts/backfill_telemetry_repo_attribution.py`` rewrite
+    ``telemetry_sessions.repo_*`` without adding events, so these sessions
+    never show up as changed; re-projecting one restamps its rows
+    (:func:`_is_noop` compares the repo).
+    """
+    rows = await conn.fetch(
+        "SELECT st.session_id::text AS id FROM telemetry_session_text_state st "
+        "JOIN telemetry_sessions s ON s.id = st.session_id "
+        "WHERE st.last_error IS NULL AND (st.repo_owner, st.repo_name) "
+        "IS DISTINCT FROM (s.repo_owner, s.repo_name) "
+        "ORDER BY st.projected_at, st.session_id LIMIT $1",
         limit,
     )
     return [r["id"] for r in rows]
@@ -941,17 +1093,21 @@ async def run_incremental(
     ``ingested_at`` in ``[since, until)`` where ``until`` is the database clock
     read first and ``since`` reaches back to the stored watermark minus
     :data:`~neura.telemetry.productivity_derivation.WATERMARK_MARGIN`. Fork
-    copies whose original arrived in the window, children that gained a spawn
-    edge, failed sessions, a bounded sweep of sessions stored under an older
-    rule version and provisional family roots are folded in.
+    copies whose original arrived in the window and children that gained a
+    spawn edge are folded into that *fresh* work; re-attributed sessions,
+    failed sessions, a bounded sweep of sessions stored under an older rule
+    version (the *tail*) and provisional family roots follow it.
 
     Bounded: once ``budget_seconds`` (default
     :data:`INCREMENTAL_BUDGET_SECONDS`) have passed or ``max_sessions``
     (default :data:`MAX_SESSIONS_PER_RUN`) sessions were written, no new batch
-    starts; the run reports ``partial`` and leaves the watermark where it was,
-    so the next run scans the same window again. Sessions this run finished
-    are no-ops then (nothing past their own watermark), so it picks up where
-    this one stopped.
+    starts. Stopping inside the fresh work reports ``partial`` and leaves the
+    watermark where it was, so the next run scans the same window again;
+    sessions this run finished are no-ops then (nothing past their own
+    watermark), so it picks up where this one stopped. Stopping inside the
+    tail does not: the window's work is done, so the watermark moves and roots
+    are refreshed, and ``tail_deferred`` says how many tail sessions wait for
+    the next run (they are listed again by their own queries).
     """
     if not await try_lock(conn):
         return {"status": "locked"}
@@ -971,22 +1127,36 @@ async def run_incremental(
             copies.update(await list_fork_candidates(conn, chunk, created_since=since))
             copies.update(await list_codex_fork_children(conn, chunk, created_since=since))
             edge_children.update(await list_edge_children(conn, chunk, created_since=since))
+        reattributed = await list_reattributed_sessions(conn)
         retries = await list_retry_sessions(conn)
         stale = await list_stale_sessions(conn)
-        # Fresh data first; background work (retries, rule sweep) last.
-        ids = _ordered_unique(changed, copies, edge_children, retries, stale)
+        # Fresh data first; background work (repo restamps, retries, rule
+        # sweep) last, in batches of its own so the two never share one.
+        fresh = _ordered_unique(changed, copies, edge_children)
+        fresh_ids = set(fresh)
+        tail = [i for i in _ordered_unique(reattributed, retries, stale) if i not in fresh_ids]
         total = BatchResult()
         partial = False
-        for chunk in _chunks(ids, batch_size):
+        tail_deferred = 0
+        done = 0
+        chunks = [(c, True) for c in _chunks(fresh, batch_size)]
+        chunks += [(c, False) for c in _chunks(tail, batch_size)]
+        for chunk, is_fresh in chunks:
             if time.monotonic() - started >= budget or total.sessions >= cap:
-                partial = True
+                if is_fresh:
+                    partial = True
+                else:
+                    tail_deferred = len(fresh) + len(tail) - done
                 break
             total.merge(await project_session_batch(conn, chunk))
+            done += len(chunk)
         roots_moved = 0 if partial else await refresh_family_roots(conn)
         stats = {
             "status": "partial" if partial else "completed",
             **total.as_dict(),
-            "candidates": len(ids),
+            "candidates": len(fresh) + len(tail),
+            "tail_deferred": tail_deferred,
+            "reattributed_sessions": len(reattributed),
             "retried_sessions": len(retries),
             "stale_sessions": len(stale),
             "fork_candidates": len(copies),
@@ -1004,7 +1174,7 @@ async def run_incremental(
         logger.info("session_text.incremental.done", **stats)
         return stats
     finally:
-        await unlock(conn)
+        await _release(conn)
 
 
 async def run_backfill(
@@ -1042,7 +1212,7 @@ async def run_backfill(
                 or (rebuild and not details.get("rebuild"))
             ):
                 await delete_state(conn, STATE_BACKFILL_CURSOR)
-                discarded = not restart
+                discarded = True
                 saved = None
         total = BatchResult()
         after: str | None = None
@@ -1088,9 +1258,16 @@ async def run_backfill(
             "rule_version": RULE_VERSION,
         }
         if resumable:
-            await put_state(conn, STATE_COMPUTED_THROUGH, snapshot, stats)
+            # A resumed walk's snapshot is from its first invocation; an
+            # incremental run since then may have stamped a later watermark,
+            # and rewinding it would make the cron rescan days of ingest.
+            current = await get_state(conn, STATE_COMPUTED_THROUGH)
+            through = snapshot
+            if current is not None and current[0] is not None:
+                through = max(current[0], snapshot)
+            await put_state(conn, STATE_COMPUTED_THROUGH, through, stats)
             await delete_state(conn, STATE_BACKFILL_CURSOR)
         logger.info("session_text.backfill.done", **stats)
         return stats
     finally:
-        await unlock(conn)
+        await _release(conn)

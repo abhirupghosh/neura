@@ -91,7 +91,22 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         action="store_true",
         help="Discard a saved cursor from an interrupted backfill and start over.",
     )
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.incremental:
+        # The cron's pass has no rebuild / day filter / cursor: refuse rather
+        # than run a plain pass and exit 0.
+        ignored = [
+            flag
+            for flag, set_ in (
+                ("--rebuild", args.rebuild),
+                ("--since", args.since is not None),
+                ("--restart", args.restart),
+            )
+            if set_
+        ]
+        if ignored:
+            p.error(f"--incremental cannot be combined with {', '.join(ignored)}")
+    return args
 
 
 async def _amain(argv: Sequence[str] | None = None) -> int:

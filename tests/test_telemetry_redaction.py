@@ -10,6 +10,7 @@ import base64
 import random
 import secrets
 import string
+import time
 
 import pytest
 
@@ -431,11 +432,333 @@ class TestResult:
         assert redact_text(once) == once
 
 
+HEX64 = "9f86d081884c7d659a2feaa0c55ad015" + "a3bf4f1b2b0b822cd15d6c15b0f00a08"
+HEX32 = "5e884898da28047151d0e56f8dc62927"
+B64ISH = "Zx9Lq2Wv8Rt5" + "Yu1Io4Pa7Sd"
+
+
+class TestUrlUserinfoTerminators:
+    """Review round 2: the host may be followed by any punctuation."""
+
+    @pytest.mark.parametrize(
+        ("text", "kept_tail"),
+        [
+            ("DSN: postgres://admin:Sup3rS3cret@db.example.com:5432.", "@db.example.com:5432."),
+            ("Use **postgres://admin:Sup3rS3cret@db.example.com** here", "@db.example.com** here"),
+            ("ping redis://default:Sup3rS3cret@redis.railway.internal:6379!", ":6379!"),
+            ("| postgres://u:Sup3rS3cret@db.internal | prod |", "@db.internal | prod |"),
+            ('{"url": "{redis://default:Sup3rS3cret@cache.internal:6379}"}', ':6379}"}'),
+            ("postgres://app:Sup3rS3cret@db_host:5432/app", "@db_host:5432/app"),
+            ("see *postgres://app:Sup3rS3cret@db.example.com*", "@db.example.com*"),
+        ],
+    )
+    def test_password_is_redacted(self, text: str, kept_tail: str) -> None:
+        r = redact(text)
+        assert "Sup3rS3cret" not in r.text
+        assert r.kinds == {"url_credentials": 1}, r.text
+        assert r.text.endswith(kept_tail), r.text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # an ``@`` followed by more name characters or another ``@`` is not a host
+            "https://localhost:3000/@alice_bob",
+            "x://a:b@c:notaport",
+        ],
+    )
+    def test_lookalikes_are_kept(self, text: str) -> None:
+        assert redact_text(text) == text
+
+
+class TestSecretNames:
+    """Review round 2: names the assignment rule used to miss."""
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            f"ENCRYPTION_KEY={HEX64}",
+            f"MASTER_KEY={HEX32}",
+            f"SIGNING_KEY: {B64ISH}",
+            f"encryption_key = '{HEX64}'",
+            "DB_PASS=SuperSecretPass123",
+            f"SECRET_KEY_BASE={HEX64}",
+            f"export NEURA_BEARER={HEX64}",
+            f'curl -H "X-API-Key: {HEX64}" https://api',
+            f'{{"api-key": "{B64ISH}"}}',
+            f"x-api-key: {B64ISH}",
+            "pass=hunter2xx",
+            "passphrase: correcthorsebattery",
+            "PWD=Sup3rS3cret",
+            "DB_PWD: hunter2xyz",
+            f"AUTH={B64ISH}",
+            f"BASIC_AUTH=admin:{B64ISH}",
+            f"my-app-token: {B64ISH}",
+        ],
+    )
+    def test_new_secret_names(self, line: str) -> None:
+        r = redact(line)
+        assert r.kinds == {"secret_assignment": 1}, r.text
+        for secret in (HEX64, HEX32, B64ISH, "SuperSecretPass123", "hunter2", "correcthorse"):
+            assert secret not in r.text
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "cache_key = make_key()",
+            "monkey_key=foo",
+            "bearer token flow",
+            "auth: true",
+            "primary_key: id",
+            'cache_key = "user:123:profile"',
+            'foreign_key="users.id"',
+            'idempotency_key="order-2024-09-01"',
+            "S3_KEY=uploads/2024/report.pdf",
+            "ssh_key: ~/.ssh/id_ed25519",
+            "sort_key: created_at",
+            "partition_key: tenant_id",
+            "PWD=/home/abhirup/code",
+            "TOKEN_URL=https://oauth2.googleapis.com/token",
+            "SECRET_KEY_FILE=/run/secrets/key",
+            "PASSWORD_MIN_LENGTH=12",
+            "token_type: bearer",
+            "first pass: refactor the module",
+            "x-api-key: string",
+            "auth: oauth2",
+            "the author: Jane Doe2",
+            "bypass=enabled99",
+        ],
+    )
+    def test_lookalike_names_survive(self, line: str) -> None:
+        assert redact_text(line) == line
+
+
+class TestAuthorizationAndCookies:
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            (
+                f"curl -H 'Authorization: Token {B64ISH}' https://api",
+                "curl -H 'Authorization: Token [REDACTED:auth_header]' https://api",
+            ),
+            (f"Authorization: {B64ISH}", "Authorization: [REDACTED:auth_header]"),
+            (
+                f'{{"Authorization": "ApiKey {B64ISH}"}}',
+                '{"Authorization": "ApiKey [REDACTED:auth_header]"}',
+            ),
+            (f"authorization={HEX64}", "authorization=[REDACTED:auth_header]"),
+        ],
+    )
+    def test_authorization_values(self, text: str, expected: str) -> None:
+        r = redact(text)
+        assert r.text == expected
+        assert r.kinds == {"auth_header": 1}
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Authorization: required for every endpoint listed",
+            "Authorization: see docs/authentication/overview-section",
+            "Authorization header must carry a Bearer token",
+            "Authorization: Token $GITHUB_TOKEN",
+            "Authorization: Token <token>",
+        ],
+    )
+    def test_authorization_prose_is_kept(self, text: str) -> None:
+        assert redact_text(text) == text
+
+    def test_bearer_header_counts_once(self) -> None:
+        r = redact('"authorization": "Bearer abcDEF123456ghiJKL789mno"')
+        assert r.kinds == {"bearer_token": 1}
+
+    @pytest.mark.parametrize(
+        ("text", "expected", "hits"),
+        [
+            (
+                "Cookie: theme=dark; wos-session=Fe26.2**abcdef123456; _ga=GA1.2.3",
+                "Cookie: theme=dark; wos-session=[REDACTED:session_cookie]; _ga=GA1.2.3",
+                1,
+            ),
+            (
+                "Set-Cookie: sid=s%3Aabc123def456ghi; Path=/; HttpOnly",
+                "Set-Cookie: sid=[REDACTED:session_cookie]; Path=/; HttpOnly",
+                1,
+            ),
+            (
+                'curl -b "PHPSESSID=abc123def456; remember_token=zz99yy88xx77" https://x',
+                'curl -b "PHPSESSID=[REDACTED:session_cookie]; '
+                'remember_token=[REDACTED:session_cookie]" https://x',
+                2,
+            ),
+        ],
+    )
+    def test_session_cookies(self, text: str, expected: str, hits: int) -> None:
+        r = redact(text)
+        assert r.text == expected
+        assert r.kinds == {"session_cookie": hits}
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Cookie: theme=dark; lang=en-US",
+            "git checkout -b feature/session-cookie",
+            "Set-Cookie: session=<value>; Path=/",
+            "the cookie: session handling is in middleware.ts",
+        ],
+    )
+    def test_other_cookies_are_kept(self, text: str) -> None:
+        assert redact_text(text) == text
+
+
+class TestValueShapes:
+    @pytest.mark.parametrize(
+        "line",
+        [
+            # compose / YAML environment maps: identifier-shaped values are literals
+            "POSTGRES_PASSWORD: super_secret_pw",
+            "DB_PASSWORD: correcthorsebattery",
+            "  API_TOKEN: tokenValueHere",
+            # passwords that merely contain ``.`` / ``(`` / ``[``
+            "password: Correct.Horse.V5q7i2y8",
+            "password: P@ss(w0rd)V5q7i2",
+            "password: Pass(w0rd)V5",
+            "secret: abc[1]xyz99",
+            # escaped JSON bodies
+            'curl -d "{\\"username\\":\\"a\\",\\"password\\":\\"Sup3rS3cret99\\"}" https://x',
+            '\\"api_key\\": \\"abc123def456ghi\\"',
+        ],
+    )
+    def test_literals_are_redacted(self, line: str) -> None:
+        r = redact(line)
+        assert r.kinds == {"secret_assignment": 1}, r.text
+        for secret in ("super_secret", "correcthorse", "tokenValue", "Horse", "w0rd", "abc[1]"):
+            assert secret not in r.text
+        assert "Sup3rS3cret99" not in r.text and "abc123def456" not in r.text
+
+    def test_escaped_json_keeps_its_quotes(self) -> None:
+        text = 'body "{\\"password\\":\\"Sup3rS3cret99\\"}"'
+        assert redact_text(text) == ('body "{\\"password\\":\\"[REDACTED:secret_assignment]\\"}"')
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "x = settings.api_key",
+            "token = get_token()",
+            "token = fetch(url),",
+            'password = config["db"]',
+            'api_key = os.getenv("OPENAI_API_KEY")',
+            "password = self.config2.db_pass",
+            "API_TOKEN: settings.api_token",
+            "API_TOKEN: get_token()",
+            "API_TOKEN: ${API_TOKEN}",
+            "password: settings.db_password",
+            "token: get_token(),",
+        ],
+    )
+    def test_code_expressions_survive(self, line: str) -> None:
+        assert redact_text(line) == line
+
+
+class TestNewProviderTokens:
+    @pytest.mark.parametrize(
+        ("secret", "kind"),
+        [
+            ("xapp-1-A0123456789-1234567890123-" + HEX64, "slack_app_token"),
+            ("xoxe-1-" + "AbCdEf123456GhIjKl", "slack_token"),
+            ("dop_v1_" + HEX64, "digitalocean_token"),
+            ("shpat_" + HEX32, "shopify_token"),
+            ("shpss_" + HEX32, "shopify_token"),
+            ("pplx-" + "Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56Qr78St90Uv", "perplexity_key"),
+            ("tvly-" + "Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56", "tavily_key"),
+            ("tvly-dev-" + "Ab12Cd34Ef56Gh78Ij90Kl12", "tavily_key"),
+            ("hvs." + "CAESIAbcdEfgh1234567890abcdefghij", "vault_token"),
+            ("hvb." + "AAAAAQKabcdEfgh1234567890abcdefghij", "vault_token"),
+            (
+                "https://hooks.slack.com/services/" + "T00000000/B00000000/" + "X" * 24,
+                "slack_webhook",
+            ),
+            ("SG." + "abcdefghIJKLMNOP1234" + "." + "qrstuvwxYZ0123456789abcd", "sendgrid_key"),
+            ("xai-" + "Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56Qr78St90Uv", "xai_key"),
+        ],
+    )
+    def test_provider_token_in_prose(self, secret: str, kind: str) -> None:
+        r = redact(f"use {secret} for this")
+        assert secret not in r.text
+        assert r.kinds == {kind: 1}, r.text
+
+    def test_prefix_words_survive(self) -> None:
+        text = "the xapp- and dop_v1_ prefixes; tvly-search; hvs.config; pplx-api docs"
+        assert redact_text(text) == text
+
+
+class TestContextualHex:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            f"my neura token {HEX64}",
+            f"here is the api key: {HEX64}",
+            f"NEURA bearer -> {HEX64} (rotate later)",
+            f"secret {HEX64}",
+        ],
+    )
+    def test_hex_token_after_a_credential_word(self, text: str) -> None:
+        r = redact(text)
+        assert HEX64 not in r.text
+        assert r.kinds == {"hex_token": 1}
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            f"sha256: {HEX64}",
+            f"the token file's sha256 digest is {HEX64}",
+            f"commit {HEX64} touched the auth module",
+            f"{HEX64}",
+            f"checksum of the key {HEX64}",
+            # a 40-char SHA-1 next to a credential word is still a hash
+            "token rotation landed in 32a80a12f3b1c0e9d8a7b6c5d4e3f2a1b0c9d8e7",
+            # the credential word must be on the same line
+            f"token\n{HEX64}",
+        ],
+    )
+    def test_hashes_survive(self, text: str) -> None:
+        assert redact_text(text) == text
+
+
+class TestLinearTime:
+    """Review round 2: pathological inputs must not stall the shared worker."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "-" * 20000,
+            "a--b" * 5000,
+            ",".join(f"http://h{i}:8080/a" for i in range(3000)),
+            "http://u:" * 5000,
+            "-----BEGIN RSA PRIVATE KEY-----\n" * 3000,
+            "eyJ-" * 20000,
+            "sk-" * 20000,
+            'token="' * 20000,
+            "a-" * 50000,
+            "--" + "a-" * 50000,
+            "Authorization: " * 20000,
+            "Cookie: " + "a=b;" * 50000,
+            "password: a(" * 20000,
+            '\\"password\\":\\"' * 20000,
+        ],
+        ids=lambda t: repr(t[:12]),
+    )
+    def test_pathological_input_is_fast(self, text: str) -> None:
+        started = time.perf_counter()
+        redact(text)
+        assert time.perf_counter() - started < 0.2
+
+
 class TestVersion:
     def test_fingerprint_is_pinned_to_the_version(self) -> None:
-        """Changed a pattern? Bump REDACTION_VERSION and re-pin the fingerprint.
+        """Changed what is redacted? Bump REDACTION_VERSION and re-pin the fingerprint.
 
-        The version is part of the session-text rule version, so the bump
-        re-projects every stored session with the new rules.
+        The fingerprint hashes this module's code (patterns, thresholds and
+        decision functions; not docstrings or comments). The version is part
+        of the session-text rule version, so the bump re-projects every
+        stored session with the new rules.
         """
-        assert (REDACTION_VERSION, pattern_fingerprint()) == ("2", "9582c40069fbe5be")
+        assert (REDACTION_VERSION, pattern_fingerprint()) == ("3", "0c91b10be18b955b")

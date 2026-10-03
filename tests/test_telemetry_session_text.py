@@ -7,6 +7,8 @@ Payloads mirror the raw JSONL lines the code-telemetry daemon uploads (event
 
 from __future__ import annotations
 
+import importlib.util
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -16,8 +18,10 @@ from neura.telemetry.session_text import (
     EXTRACTION_VERSION,
     MAX_UNIT_CHARS,
     RULE_VERSION,
+    SPEAKERS,
     SessionContext,
     extract_units,
+    extraction_fingerprint,
     is_harness_text,
     project_event,
     session_context,
@@ -520,3 +524,23 @@ class TestRuleVersion:
     def test_rule_version_covers_extraction_and_redaction(self) -> None:
         expected = f"{EXTRACTION_VERSION}+r{REDACTION_VERSION}"
         assert expected == RULE_VERSION
+
+    def test_extraction_fingerprint_is_pinned_to_the_version(self) -> None:
+        """Changed what L1 keeps or who it says said it? Bump EXTRACTION_VERSION.
+
+        The fingerprint covers this module and the shared classifier rules it
+        reuses (``prompt_classifier.classify_message`` / ``extract_user_text``
+        and its prefix sets, ``chat_network.INJECT_PREFIXES`` /
+        ``looks_like_system_prompt``). An edit there for another feature still
+        changes stored attribution, so it must re-project stored sessions.
+        """
+        assert (EXTRACTION_VERSION, extraction_fingerprint()) == ("2", "e2530484186bd328")
+
+    def test_speakers_match_the_migration_check(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        path = root / "src/neura/db/migrations_telemetry/versions/024_session_text.py"
+        spec = importlib.util.spec_from_file_location("migration_024_session_text", path)
+        assert spec is not None and spec.loader is not None
+        migration = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(migration)
+        assert tuple(migration.SPEAKERS) == SPEAKERS

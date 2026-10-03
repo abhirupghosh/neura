@@ -89,6 +89,8 @@ def test_state_table_records_rule_version_and_context(migration):
     cols = {c.name: c for c in tables["telemetry_session_text_state"] if hasattr(c, "name")}
     assert {"rule_version", "context_key", "projected_seq", "last_error", "attempts"} <= set(cols)
     assert cols["context_key"].nullable is False
+    # The repo the rows were stamped with: a re-attributed session is found by it.
+    assert cols["repo_owner"].nullable is True and cols["repo_name"].nullable is True
 
 
 def test_downgrade_drops_both_tables(migration):

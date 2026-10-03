@@ -5,7 +5,7 @@ Revises: 023_commits
 
 Why. Under 3% of ``telemetry_events`` bytes are natural language; the rest is
 tool output, harness metadata and duplicate streams. Search, digests and the
-company-brain export all want only the language, redacted, indexed. These two
+knowledge export all want only the language, redacted, indexed. These two
 tables hold that projection; :mod:`neura.telemetry.session_text_derivation`
 writes them (hourly behind ``TELEMETRY_ROLLUPS_ENABLED``, plus
 ``scripts/backfill_session_text.py``). Nothing reads them yet.
@@ -28,8 +28,10 @@ Tables:
   ``seq`` watermark (``projected_seq``), the family root and whether it is
   final (``root_complete``), counters, the
   ``rule_version`` and speaker-attribution ``context_key`` that produced the
-  rows (either changing re-projects the session), and ``last_error`` /
-  ``attempts`` for the retry queue.
+  rows (either changing re-projects the session), the session repo the rows
+  were stamped with (``repo_owner`` / ``repo_name``: a re-attributed session
+  is found by comparing them with ``telemetry_sessions`` and its rows
+  restamped), and ``last_error`` / ``attempts`` for the retry queue.
 
 Both cascade from ``telemetry_sessions``. Plain tables: rows are written per
 session, and the new table is not on any hot path (no hypertable).
@@ -175,6 +177,18 @@ def upgrade() -> None:
             nullable=False,
             server_default=sa.text("''"),
             comment="Speaker-attribution context (tool, child, automated) the rows used.",
+        ),
+        sa.Column(
+            "repo_owner",
+            sa.Text(),
+            nullable=True,
+            comment="telemetry_sessions.repo_owner the rows were stamped with.",
+        ),
+        sa.Column(
+            "repo_name",
+            sa.Text(),
+            nullable=True,
+            comment="telemetry_sessions.repo_name the rows were stamped with.",
         ),
         sa.Column("projected_at", tstz, nullable=False, server_default=now),
         sa.Column("root_checked_at", tstz, nullable=True),

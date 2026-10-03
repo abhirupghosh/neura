@@ -49,10 +49,12 @@ so a pasted log never exceeds what ``to_tsvector`` indexes well.
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
+from neura.telemetry import chat_network, prompt_classifier
 from neura.telemetry.chat_network import INJECT_PREFIXES, looks_like_system_prompt
 from neura.telemetry.prompt_classifier import (
     AUTOMATED_ORIGINATORS,
@@ -63,8 +65,11 @@ from neura.telemetry.prompt_classifier import (
     extract_user_text,
 )
 from neura.telemetry.redaction import REDACTION_VERSION, redact
+from neura.telemetry.rule_fingerprint import fingerprint
 
-#: Bump when extraction (what is kept, and as which speaker) changes.
+#: Bump when extraction (what is kept, and as which speaker) changes — here or
+#: in the shared classifier rules this module reuses. ``tests`` pin
+#: :func:`extraction_fingerprint` to it, so an edit to either fails CI first.
 EXTRACTION_VERSION = "2"
 #: What a session's stored rows were produced by: extraction plus redaction
 #: rules. A session whose state carries another value is re-projected from
@@ -73,7 +78,7 @@ EXTRACTION_VERSION = "2"
 RULE_VERSION = f"{EXTRACTION_VERSION}+r{REDACTION_VERSION}"
 
 Speaker = Literal["human", "parent_agent", "assistant", "compaction", "reasoning"]
-SPEAKERS: tuple[Speaker, ...] = ("human", "parent_agent", "assistant", "compaction", "reasoning")
+SPEAKERS: tuple[Speaker, ...] = get_args(Speaker)
 
 #: Event types that can carry natural language (Grok reasoning arrives as ``raw_event``).
 TEXT_EVENT_TYPES = ("user_message", "assistant_message", "reasoning", "raw_event")
@@ -423,3 +428,31 @@ def project_event(
         for i, chunk in enumerate(split_text(red.text)):
             out.append(TextUnit(len(out), speaker, chunk, red.hits if i == 0 else 0))
     return out
+
+
+def extraction_fingerprint() -> str:
+    """A short hash of every rule that decides what L1 keeps and who said it.
+
+    Covers this module's code and the shared rules it reuses from
+    :mod:`~neura.telemetry.prompt_classifier` (``classify_message``,
+    ``extract_user_text``, the prefix / class / originator sets) and
+    :mod:`~neura.telemetry.chat_network` (``INJECT_PREFIXES`` and
+    ``looks_like_system_prompt`` with its patterns). Those modules change for
+    other features; an edit there that moves stored attribution must bump
+    :data:`EXTRACTION_VERSION` so stored sessions are re-projected.
+    Docstrings, comments and formatting do not count.
+    """
+    return fingerprint(
+        sys.modules[__name__],
+        prompt_classifier.extract_user_text,
+        prompt_classifier.classify_message,
+        prompt_classifier._SYSTEM_REMINDER_RE,
+        NONHUMAN_PREFIXES,
+        HUMAN_CLASSES,
+        AUTOMATED_ORIGINATORS,
+        GROK_HUMAN_MARKER,
+        INJECT_PREFIXES,
+        chat_network.looks_like_system_prompt,
+        chat_network._MODE_TAG_RE,
+        chat_network._VENDOR_SYSTEM_RE,
+    )

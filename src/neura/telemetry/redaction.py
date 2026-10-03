@@ -8,48 +8,61 @@ exports, rendered tool output) passes through :func:`redact` first.
 Each finding is replaced in place with ``[REDACTED:<kind>]``; the result counts
 the replacements per kind so a row can record how many it lost.
 
-Two layers, applied in order:
+Three layers, applied in order:
 
 1. **Shaped secrets** — formats with a recognisable prefix or structure:
-   PEM private keys, URL userinfo, JWTs, ``Bearer`` and ``Basic``
-   credentials, CLI credential arguments (``curl -u user:pass``,
-   ``--password value``, ``sshpass -p value``), provider tokens (GitHub,
-   GitLab, Anthropic / OpenAI-style ``sk-``, Slack, AWS access key ids,
-   Google, Stripe, npm, Hugging Face, SendGrid, xAI, Modal) and
-   ``NAME=value`` / ``name: value`` assignments whose name says it holds a
-   secret (:func:`_assignment` documents which values count as code
-   references rather than literals).
-2. **High-entropy tokens** — what is left: a run of at least
+   PEM private keys, URL userinfo, JWTs, ``Bearer`` / ``Basic`` / other
+   ``Authorization`` header credentials, session cookies, CLI credential
+   arguments (``curl -u user:pass``, ``--password value``,
+   ``sshpass -p value``), provider tokens (GitHub, GitLab, Anthropic /
+   OpenAI-style ``sk-``, Slack, AWS access key ids, Google, Stripe, npm,
+   Hugging Face, SendGrid, xAI, Modal, DigitalOcean, Shopify, Perplexity,
+   Tavily, Vault) and ``NAME=value`` / ``name: value`` assignments whose name
+   says it holds a secret (:func:`_assignment` documents which values count
+   as code references rather than literals).
+2. **Contextual hex** — a 64-character hex run (``secrets.token_hex(32)``,
+   the shape of a Neura API token) right after a credential word. Hex is
+   otherwise left alone because hashes are hex too.
+3. **High-entropy tokens** — what is left: a run of at least
    :data:`ENTROPY_MIN_LENGTH` token characters that mixes upper case, lower
    case and digits, is not mostly dictionary-like words and has enough
    Shannon entropy. Hex-only strings never match, so git SHAs, content hashes
    and UUIDs people legitimately discuss survive, as do paths, identifiers and
    placeholders (``sk-xxxxxxxx…``).
 
-The functions are pure and deterministic: same text in, same text out.
+The functions are pure and deterministic: same text in, same text out. Every
+pattern is linear-time on adversarial input (bounded repeats, matches that
+can only start at the beginning of a token run), because :func:`redact` runs
+on whole transcript units — up to about a megabyte — inside a shared worker,
+and a single regex call cannot yield to the event loop.
 
 Stored text is only as good as the rules that produced it, so any change to
 what this module catches or keeps bumps :data:`REDACTION_VERSION`; it is part
 of :data:`neura.telemetry.session_text.RULE_VERSION`, and a new rule version
-re-projects every stored session. ``tests/test_telemetry_redaction.py`` pins
-:func:`pattern_fingerprint` to the version so a silent pattern edit fails CI.
+re-projects every stored session. :func:`pattern_fingerprint` hashes this
+module's code (docstrings and comments excluded), and
+``tests/test_telemetry_redaction.py`` pins it to the version, so any edit to a
+pattern *or* to the logic around it fails CI until the version is bumped.
 """
 
 from __future__ import annotations
 
-import hashlib
 import math
 import re
+import sys
 from base64 import b64decode
 from binascii import Error as Base64Error
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from neura.telemetry.rule_fingerprint import fingerprint
+
 MARKER = "[REDACTED:{kind}]"
+_MARKER_PREFIX = "[REDACTED:"
 
 #: Bump whenever a pattern, threshold or exemption below changes what is kept.
-REDACTION_VERSION = "2"
+REDACTION_VERSION = "3"
 
 #: Shortest token the entropy layer considers. Shorter random-looking ids
 #: (Anthropic ``toolu_…``, request ids) are common in transcripts and harmless.
@@ -58,6 +71,12 @@ ENTROPY_MIN_LENGTH = 40
 ENTROPY_MIN_BITS = 4.2
 #: Shortest literal an assignment / CLI argument must hold to count as a secret.
 MIN_SECRET_LENGTH = 6
+#: Shortest value a weakly secret-named assignment (``*_KEY``, ``pass``) needs.
+MIN_WEAK_SECRET_LENGTH = 8
+#: Shortest value a ``*_KEY`` assignment needs to count as a generated key.
+MIN_KEY_VALUE_LENGTH = 16
+#: Longest quoted assignment value considered (bounds the scan per name).
+MAX_QUOTED_VALUE = 2048
 
 
 @dataclass(frozen=True)
@@ -75,45 +94,72 @@ def _marker(kind: str) -> str:
 
 # ---------------------------------------------------------------- shaped secrets
 
+# The body stops at the next BEGIN / END line, so a run of BEGIN headers with
+# no END is scanned once, not once per header.
 _PEM_RE = re.compile(
-    r"-----BEGIN (?P<label>[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----"
+    r"-----BEGIN (?P<label>[A-Z0-9 ]{0,64}PRIVATE KEY(?: BLOCK)?)-----"
+    r"(?:(?:(?!-----(?:BEGIN|END) ).){0,16384}-----END (?P=label)-----"
     # Truncated keys (no END line) lose the base64 lines that follow.
-    r"(?:.*?-----END (?P=label)-----|(?:[ \t]*\r?\n?[ \t]*[A-Za-z0-9+/=]{16,})*)",
+    r"|(?:[ \t]*\r?\n?[ \t]*[A-Za-z0-9+/=]{16,})*)",
     re.S,
 )
 # ``scheme://user:password@host``. The password part must be present: a bare
 # ``https://token@github.com`` is caught by the provider patterns instead.
 # Like :func:`neura.telemetry.git_context.strip_userinfo`, the userinfo runs to
 # the **last** ``@`` that is followed by a host: generated passwords carry
-# unencoded ``/ + @ # ?``, and stopping at the first one leaks the rest.
+# unencoded ``/ + @ # ?``, and stopping at the first one leaks the rest. The
+# host is matched whole (atomic) and must not run on into more name
+# characters, so any punctuation may follow it: ``…@db.example.com.``,
+# ``**…@host**``, ``{…@host:6379}``.
 _URL_USERINFO_RE = re.compile(
-    r"(?P<scheme>\b[a-zA-Z][a-zA-Z0-9+.\-]{1,20}://)(?P<user>[^\s:/'\"`<>]*):"
-    r"(?P<password>[^\s'\"`<>]+)@"
-    r"(?=[A-Za-z0-9.\-\[\]]+(?::\d+)?(?:[/?#\s'\"`<>),;]|$))"
+    r"(?P<scheme>\b[a-zA-Z][a-zA-Z0-9+.\-]{1,20}://)(?P<user>[^\s:/'\"`<>]{0,256}):"
+    r"(?P<password>[^\s'\"`<>]{1,512})@"
+    r"(?=(?>[A-Za-z0-9._\-\[\]]{1,253})(?::\d{1,5})?(?![A-Za-z0-9\-\[\]@:]))"
 )
 # ``host:8080/path@x`` — a port, not a password, in front of a path ``@``.
 _PORT_THEN_PATH_RE = re.compile(r"^\d{1,5}(?:[/?#]|$)")
-_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
+_JWT_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+)
 _BEARER_RE = re.compile(r"(?P<prefix>\b[Bb]earer\s+)(?P<token>[A-Za-z0-9\-._~+/]{16,}=*)")
 # ``Authorization: Basic <base64(user:pass)>``.
 _BASIC_RE = re.compile(
-    r"(?P<prefix>(?P<ctx>\b[Aa]uthorization[\"']?\s*[:=]\s*[\"']?)?\b[Bb]asic\s+)"
+    r"(?P<prefix>(?P<ctx>\b[Aa]uthorization\\?[\"']?\s*[:=]\s*\\?[\"']?)?\b[Bb]asic\s+)"
     r"(?P<token>[A-Za-z0-9+/]{8,}={0,2})(?![A-Za-z0-9+/=])"
 )
+# Any other ``Authorization`` value: ``Token <x>`` (DRF, GitHub), a custom
+# scheme, or a bare key. Bearer and Basic have their own rules above.
+_AUTH_HEADER_RE = re.compile(
+    r"(?P<prefix>\b(?i:authorization)\\?[\"']?\s*[:=]\s*\\?[\"']?"
+    r"(?:(?!(?i:bearer|basic)\b)[A-Za-z][A-Za-z0-9_-]{0,30}\s+)?)"
+    r"(?P<token>[A-Za-z0-9\-._~+/]{16,}=*)(?![A-Za-z0-9\-._~+/=])"
+)
+# ``Cookie:`` / ``Set-Cookie:`` headers and curl's ``-b`` / ``--cookie``: the
+# value is split into ``name=value`` pairs and session-named ones redacted.
+_COOKIE_RE = re.compile(
+    r"(?P<prefix>(?:\b(?i:set-cookie|cookie)\\?[\"']?\s*:\s*"
+    r"|(?<![\w-])(?:-b|--cookie)(?:\s+|=))\\?[\"']?)"
+    r"(?P<value>[^\r\n\"'\\]{1,8192})"
+)
+_COOKIE_PAIR_RE = re.compile(r"(?P<lead>\s*)(?P<name>[^=;\s]{1,128})=(?P<value>[^;]*)")
+_SESSION_COOKIE_RE = re.compile(r"sess|(?:^|[-_.])sid$|^sid|token|auth|jwt|remember", re.I)
 # Credentials passed on a command line. Bare ``-p<pw>`` is left out: it is a
-# port flag as often as a password one.
+# port flag as often as a password one. A flag starts a word (``--x``, not
+# ``a--x``) and its name is at most a few dash-separated segments, so a long
+# run of dashes is not re-scanned from every position.
+_CLI_FLAG = r"(?<![\w-])--(?:[A-Za-z0-9]+-){0,6}[A-Za-z0-9]*?"
 _CLI_USER_RE = re.compile(
     r"(?P<prefix>(?:^|(?<=\s))(?:-u|--user)(?:\s+|=))(?P<q>[\"']?)"
-    r"(?P<user>[^\s:'\"]*):(?P<pw>[^\s'\"]+)(?P=q)"
+    r"(?P<user>[^\s:'\"]{0,256}):(?P<pw>[^\s'\"]+)(?P=q)"
 )
 _CLI_PASSWORD_RE = re.compile(
-    r"(?P<prefix>(?:--[A-Za-z0-9-]*(?:password|passwd)(?:=|\s+)|\bsshpass\s+-p\s*))"
+    r"(?P<prefix>(?:" + _CLI_FLAG + r"(?:password|passwd)(?:=|\s+)|\bsshpass\s+-p\s*))"
     r"(?P<q>[\"']?)(?P<val>[^\s'\"]+)(?P=q)",
     re.I,
 )
 _CLI_TOKEN_RE = re.compile(
-    r"(?P<prefix>--[A-Za-z0-9-]*(?:token|secret|api-?key)(?:=|\s+))"
-    r"(?P<q>[\"']?)(?P<val>(?=[^\s'\"]*\d)[^\s'\"]+)(?P=q)",
+    r"(?P<prefix>" + _CLI_FLAG + r"(?:token|secret|api-?key)(?:=|\s+))"
+    r"(?P<q>[\"']?)(?P<val>[^\s'\"]+)(?P=q)",
     re.I,
 )
 _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -123,7 +169,8 @@ _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     ("gitlab_token", re.compile(r"\bglpat-[A-Za-z0-9_\-]{20,}")),
     ("anthropic_key", re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}")),
-    ("slack_token", re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}")),
+    ("slack_token", re.compile(r"\bxox[abprse]-[A-Za-z0-9\-]{10,}")),
+    ("slack_app_token", re.compile(r"\bxapp-\d-[A-Za-z0-9\-]{20,}")),
     (
         "slack_webhook",
         re.compile(r"https://hooks\.slack\.com/(?:services|workflows)/[A-Za-z0-9/_\-]{20,}"),
@@ -135,6 +182,11 @@ _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("huggingface_token", re.compile(r"\bhf_[A-Za-z0-9]{30,}\b")),
     ("sendgrid_key", re.compile(r"\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}")),
     ("xai_key", re.compile(r"\bxai-[A-Za-z0-9]{40,}\b")),
+    ("digitalocean_token", re.compile(r"\bdo[por]_v1_[a-f0-9]{64}\b")),
+    ("shopify_token", re.compile(r"\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}\b")),
+    ("perplexity_key", re.compile(r"\bpplx-[A-Za-z0-9]{40,}\b")),
+    ("tavily_key", re.compile(r"\btvly-(?:[a-z]{2,8}-)?[A-Za-z0-9]{20,}\b")),
+    ("vault_token", re.compile(r"\bhv[sbr]\.[A-Za-z0-9_\-]{20,}")),
     # Modal ``ak-`` token ids / ``as-`` secrets; a digit and a letter are
     # required so kebab-case words survive.
     (
@@ -144,25 +196,59 @@ _PROVIDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 # ``sk-…`` / ``sk-proj-…`` (OpenAI, OpenRouter and friends). A digit and a
 # letter are required so kebab-case words that happen to start with ``sk-``
-# and ``sk-xxxx…`` placeholders survive.
-_SK_RE = re.compile(r"\bsk-(?=[A-Za-z0-9_\-]*\d)(?=[A-Za-z0-9_\-]*[A-Za-z])[A-Za-z0-9_\-]{20,}")
+# and ``sk-xxxx…`` placeholders survive. Only at the start of a token run, so
+# ``sk-sk-sk-…`` is scanned once.
+_SK_RE = re.compile(
+    r"(?<![A-Za-z0-9_\-])sk-(?=[A-Za-z0-9_\-]{0,255}\d)(?=[A-Za-z0-9_\-]{0,255}[A-Za-z])"
+    r"[A-Za-z0-9_\-]{20,}"
+)
 
 # ``NAME=value`` / ``NAME: value`` / ``"NAME": "value"`` where NAME says secret.
 # Suffixes match in any case and need no underscore, so ``accessToken``,
 # ``clientSecret`` and npm's ``_authToken`` count; ``maxTokens`` /
-# ``tokenizer`` do not end in one.
-_SECRET_NAME = (
-    r"[A-Za-z_][A-Za-z0-9_]*?(?:API_?KEY|ACCESS_?KEY|SECRET_?KEY|PRIVATE_?KEY|TOKEN|SECRET"
-    r"|PASSWORD|PASSWD|CREDENTIAL|_PWD)|PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|CREDENTIAL"
+# ``tokenizer`` do not end in one. Names may hold ``-`` (``X-API-Key``).
+#
+# Strong names hold a secret whatever the value looks like. Weak names —
+# ``*_KEY`` (``cache_key``, ``ENCRYPTION_KEY``), ``*_AUTH``, a bare ``pass`` /
+# ``pwd`` / ``auth``, and ``SECRET_KEY_BASE``-style names with a segment after
+# the secret word (``TOKEN_URL``) — only count when the value is
+# credential-shaped (:func:`_credential_shaped`).
+_STRONG_SUFFIX = (
+    r"API[-_]?KEY|ACCESS[-_]?KEY|SECRET[-_]?KEY|PRIVATE[-_]?KEY|TOKEN|SECRET|PASSWORD|PASSWD"
+    r"|PASSPHRASE|CREDENTIAL|BEARER"
 )
+_NAME_HEAD = r"[A-Za-z_][A-Za-z0-9_\-]{0,80}?"
+_SECRET_NAME = (
+    rf"{_NAME_HEAD}(?:{_STRONG_SUFFIX}|[-_](?:PASS|PWD|KEY|AUTH))"
+    rf"|(?:{_NAME_HEAD})?(?:SECRET[-_]?KEY|PASSWORD|TOKEN|API[-_]?KEY)(?:[-_][A-Za-z0-9]+){{1,3}}"
+    rf"|{_STRONG_SUFFIX}|PASS|PWD|AUTH"
+)
+_STRONG_NAME_RE = re.compile(rf"(?:.*?(?:{_STRONG_SUFFIX}|[-_]PASS|[-_]PWD))", re.I)
 _ASSIGN_RE = re.compile(
-    r"(?P<name>\b(?:" + _SECRET_NAME + r"))(?P<q1>[\"']?)(?P<sep>\s*(?::=|[:=])\s*)"
-    r"(?:\"(?P<dq>[^\"\n]*)\"|'(?P<sq>[^'\n]*)'|`(?P<bq>[^`\n]*)`|(?P<val>[^\s\"'`]+))",
+    # A name starts a token run (``X-API-Key``), so ``a-a-a-…`` is not
+    # re-scanned from every segment.
+    r"(?P<name>(?<![A-Za-z0-9_\-])(?:" + _SECRET_NAME + r"))"
+    r"(?P<q1>\\?[\"']?)(?P<sep>\s*(?::=|[:=])\s*)"
+    rf"(?:\\\"(?P<eq>(?:[^\\\"\n]|\\[^\"\n]){{0,{MAX_QUOTED_VALUE}}})\\\""
+    rf"|\"(?P<dq>[^\"\n]{{0,{MAX_QUOTED_VALUE}}})\""
+    rf"|'(?P<sq>[^'\n]{{0,{MAX_QUOTED_VALUE}}})'"
+    rf"|`(?P<bq>[^`\n]{{0,{MAX_QUOTED_VALUE}}})`"
+    r"|(?P<val>[^\s\"'`]+))",
     re.I,
 )
 _SCREAMING_RE = re.compile(r"^_?[A-Z][A-Z0-9_]*$")
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_DOTTED_PATH_RE = re.compile(r"^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$")
+# ``settings.api_key`` / ``process.env.X``: no digits, so ``Correct.Horse.V5q7``
+# (a passphrase with dots) is not a path.
+_DOTTED_PATH_RE = re.compile(r"^[A-Za-z_$][A-Za-z_$]*(?:\.[A-Za-z_$][A-Za-z_$]*)+$")
+# In code (``x = a.b2.c``) a segment may carry digits if it is lower snake case.
+_CODE_SEGMENT = r"(?:[A-Za-z_$][A-Za-z_$]*|[a-z_$][a-z0-9_$]*)"
+_CODE_PATH_RE = re.compile(rf"^{_CODE_SEGMENT}(?:\.{_CODE_SEGMENT})+$")
+# ``get_token()``, ``fetch(url)``, ``config["key"]``: a callee / container name
+# then the call or subscript, which may be cut short at a quote
+# (``config[`` from ``config["key"]``) and followed only by closing punctuation.
+_CALL_RE = re.compile(r"^[A-Za-z_][\w.]*\((?:.*\))?[)\]},;.]*$", re.S)
+_SUBSCRIPT_RE = re.compile(r"^[A-Za-z_][\w.]*\[(?:.*\])?[)\]},;.]*$", re.S)
 # ``camelCase`` / ``PascalCase``: a lower-case letter followed by an upper-case one.
 _HUMP_RE = re.compile(r"[a-z][A-Z]")
 #: Trailing punctuation an unquoted value is not allowed to end with.
@@ -183,6 +269,10 @@ _ENV_REF_RE = re.compile(
     r"|\{(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)\})$|^\$(?:\(|\{\{)"
 )
 _REFERENCE_PREFIXES = ("%(", "{{", "process.env", "os.environ", "env.", "secrets.")
+# A filesystem path or a file name: what ``PWD=`` / ``SSH_KEY=`` usually hold.
+_PATH_LIKE_RE = re.compile(r"^(?:[/~]|\.{1,2}/|[A-Za-z]:\\)|\.[A-Za-z][A-Za-z0-9]{0,4}$")
+_KEY_VALUE_RE = re.compile(r"^[A-Za-z0-9+/=_\-.]+$")
+_STRICT_HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
 #: Type names an annotation (``token: string``) or schema (``password: str``) uses.
 _TYPE_WORDS = frozenset(
     {
@@ -212,12 +302,22 @@ def _is_placeholder(value: str) -> bool:
         return True
     if _ENV_REF_RE.match(v) or v.startswith(_REFERENCE_PREFIXES):
         return True
-    return v.upper().startswith("[REDACTED")
+    # Already redacted by an earlier rule (``"Bearer [REDACTED:bearer_token]"``).
+    return _MARKER_PREFIX in v.upper()
 
 
 def _is_code_expression(value: str) -> bool:
-    """``get_token()``, ``config["key"]``, ``settings.api_key``: code, not a literal."""
-    return "(" in value or "[" in value or _DOTTED_PATH_RE.match(value) is not None
+    """``get_token()``, ``config["key"]``, ``settings.api_key``: code, not a literal.
+
+    Only the shape of a whole expression counts: a password that merely
+    contains ``(``, ``[`` or ``.`` (``P@ss(w0rd)V5q7``, ``Correct.Horse.V5q7``)
+    is a literal.
+    """
+    return (
+        _CALL_RE.match(value) is not None
+        or _SUBSCRIPT_RE.match(value) is not None
+        or _DOTTED_PATH_RE.match(value) is not None
+    )
 
 
 def _is_identifier_reference(value: str) -> bool:
@@ -231,34 +331,72 @@ def _is_identifier_reference(value: str) -> bool:
     return "_" in value or _HUMP_RE.search(value) is not None or value.lower() in _TYPE_WORDS
 
 
-def _keeps_unquoted(name: str, sep: str, value: str) -> bool:
+def _keeps_unquoted(name: str, sep: str, raw: str, value: str) -> bool:
     """True when an unquoted ``value`` assigned to secret-named ``name`` is not a literal.
 
-    * ``NAME=value`` with a SCREAMING_SNAKE name and no spaces is an env file
-      or shell line: everything but a placeholder is a literal.
-    * ``name = value`` (spaced ``=``) is code: an expression or any
-      digit-free identifier is a reference (``token = token_value``).
+    ``raw`` is the value before trailing punctuation was trimmed (a call's
+    closing parenthesis is part of the expression).
+
+    * A SCREAMING_SNAKE name is an env file, shell line or compose / YAML
+      ``environment:`` map. ``NAME=value`` keeps only placeholders;
+      ``NAME: value`` keeps placeholders and code expressions — an
+      identifier-shaped value (``super_secret_pw``) is a literal there.
+    * ``name = value`` (spaced ``=``) is code: an expression, a dotted path
+      or any digit-free identifier is a reference (``token = token_value``).
     * ``name: value`` (YAML, JSON, annotations) and ``name=value`` with a
       lower / camel name (kwargs, query strings): an expression or an
       identifier that reads as a name is a reference; a plain word is a
       passphrase.
     """
     bare = sep.strip()
-    if bare == "=" and sep == "=" and _SCREAMING_RE.match(name):
+    screaming = _SCREAMING_RE.match(name) is not None
+    if screaming and bare == "=" and sep == "=":
         return False
-    if _is_code_expression(value):
+    code = _is_code_expression(raw) or _is_code_expression(value)
+    if screaming and bare == ":":
+        return code
+    if code:
         return True
     if bare in ("=", ":=") and sep != bare:
+        if _CODE_PATH_RE.match(value):
+            return True
         return _IDENT_RE.match(value) is not None and not any(c.isdigit() for c in value)
     return _is_identifier_reference(value)
 
 
+def _credential_shaped(name: str, value: str) -> bool:
+    """A value a weakly secret-named field holds when it holds a credential.
+
+    Generated passwords carry a digit and a letter, no whitespace, and are
+    not a path, a file name or a URL. A ``*_KEY`` field also names cache,
+    sort and idempotency keys (``user:123:profile``, ``order-2024-09-01``),
+    so its value must look generated: hex, or base64-ish mixing upper case,
+    lower case and digits, at least :data:`MIN_KEY_VALUE_LENGTH` long.
+    """
+    if len(value) < MIN_WEAK_SECRET_LENGTH or any(c.isspace() for c in value):
+        return False
+    if "://" in value or _PATH_LIKE_RE.search(value):
+        return False
+    digit = any(c.isdigit() for c in value)
+    if name.upper().endswith("KEY"):
+        if len(value) < MIN_KEY_VALUE_LENGTH or _KEY_VALUE_RE.match(value) is None:
+            return False
+        if _STRICT_HEX_RE.match(value):
+            return digit and any(c.isalpha() for c in value)
+        return digit and any(c.isupper() for c in value) and any(c.islower() for c in value)
+    return digit and any(c.isalpha() for c in value)
+
+
 def _assignment(m: re.Match[str]) -> str | None:
-    head = m.group("name") + m.group("q1") + m.group("sep")
-    for group, q in (("dq", '"'), ("sq", "'"), ("bq", "`")):
+    name = m.group("name")
+    weak = _STRONG_NAME_RE.fullmatch(name) is None
+    head = name + m.group("q1") + m.group("sep")
+    for group, q in (("eq", '\\"'), ("dq", '"'), ("sq", "'"), ("bq", "`")):
         quoted = m.group(group)
         if quoted is not None:
             if _is_placeholder(quoted) or len(quoted) < MIN_SECRET_LENGTH:
+                return None
+            if weak and not _credential_shaped(name, quoted):
                 return None
             return f"{head}{q}{_marker('secret_assignment')}{q}"
     raw = m.group("val") or ""
@@ -266,7 +404,9 @@ def _assignment(m: re.Match[str]) -> str | None:
     tail = raw[len(value) :]
     if _is_placeholder(raw) or _is_placeholder(value) or len(value) < MIN_SECRET_LENGTH:
         return None
-    if _keeps_unquoted(m.group("name"), m.group("sep"), value):
+    if weak and not _credential_shaped(name, value):
+        return None
+    if _keeps_unquoted(name, m.group("sep"), raw, value):
         return None
     return f"{head}{_marker('secret_assignment')}{tail}"
 
@@ -283,6 +423,14 @@ def _bearer(m: re.Match[str]) -> str | None:
     if _is_placeholder(token) or token.isalpha():
         return None
     return f"{m.group('prefix')}{_marker('bearer_token')}"
+
+
+def _auth_header(m: re.Match[str]) -> str | None:
+    token = m.group("token")
+    # ``Authorization: see docs/authentication/overview`` is prose.
+    if _is_placeholder(token) or not any(c.isdigit() for c in token):
+        return None
+    return f"{m.group('prefix')}{_marker('auth_header')}"
 
 
 def _decodes_to_credentials(token: str) -> bool:
@@ -319,6 +467,67 @@ def _cli_secret(m: re.Match[str]) -> str | None:
         return None
     q = m.group("q")
     return f"{m.group('prefix')}{q}{_marker('cli_credentials')}{q}"
+
+
+def _cli_token(m: re.Match[str]) -> str | None:
+    # ``--token flag`` / ``--secret name``: a token value carries a digit.
+    if not any(c.isdigit() for c in m.group("val")):
+        return None
+    return _cli_secret(m)
+
+
+def _redact_cookies(text: str, kinds: Counter[str]) -> str:
+    """Redact session-named ``name=value`` pairs of every cookie header."""
+
+    def pair(p: re.Match[str]) -> str:
+        value = p.group("value").strip()
+        if (
+            _SESSION_COOKIE_RE.search(p.group("name")) is None
+            or len(value) < MIN_WEAK_SECRET_LENGTH
+            or _is_placeholder(value)
+        ):
+            return p.group(0)
+        kinds["session_cookie"] += 1
+        return f"{p.group('lead')}{p.group('name')}={_marker('session_cookie')}"
+
+    def header(m: re.Match[str]) -> str:
+        return m.group("prefix") + _COOKIE_PAIR_RE.sub(pair, m.group("value"))
+
+    return _COOKIE_RE.sub(header, text)
+
+
+# ---------------------------------------------------------------- contextual hex
+
+# Exactly 64 hex characters on their own: ``secrets.token_hex(32)``. A 40-char
+# SHA-1 or a UUID never matches.
+_HEX64_RE = re.compile(r"(?<![0-9A-Za-z_\-])[0-9a-fA-F]{64}(?![0-9A-Za-z_\-])")
+#: How far before a hex run a credential word may be.
+HEX_CONTEXT_CHARS = 40
+_CREDENTIAL_WORD_RE = re.compile(
+    r"(?<![a-z])(?:token|key|bearer|secret|api|auth|neura|password|passwd|pwd|credential)s?"
+    r"(?![a-z])",
+    re.I,
+)
+_HASH_WORD_RE = re.compile(
+    r"sha|digest|hash|checksum|commit|blob|tree|oid|fingerprint|integrity|etag|md5", re.I
+)
+_MARKER_RE = re.compile(r"\[REDACTED:[a-z_]+\]")
+
+
+def _hex_secret(m: re.Match[str]) -> str | None:
+    """A 64-hex run counts when a credential word, not a hash word, precedes it.
+
+    Trade-off: ``my api token <hex64>`` is redacted, ``sha256: <hex64>`` and a
+    bare digest are kept; a hash introduced as ``the key is <hex64>`` is
+    redacted too (losing a digest is cheaper than leaking a token).
+    """
+    text = m.string
+    start = m.start()
+    line_start = text.rfind("\n", 0, start) + 1
+    window = _MARKER_RE.sub(" ", text[max(line_start, start - HEX_CONTEXT_CHARS) : start])
+    if _CREDENTIAL_WORD_RE.search(window) is None or _HASH_WORD_RE.search(window):
+        return None
+    return _marker("hex_token")
 
 
 # ---------------------------------------------------------------- entropy layer
@@ -392,20 +601,26 @@ def redact(text: str | None) -> Redaction:
         out = _apply(out, _URL_USERINFO_RE, kinds, "url_credentials", _url_userinfo)
     if "eyJ" in out:
         out = _apply(out, _JWT_RE, kinds, "jwt")
+    lowered = out.lower()
     if "earer" in out:
         out = _apply(out, _BEARER_RE, kinds, "bearer_token", _bearer)
     if "asic" in out:
         out = _apply(out, _BASIC_RE, kinds, "basic_auth", _basic)
+    if "authorization" in lowered:
+        out = _apply(out, _AUTH_HEADER_RE, kinds, "auth_header", _auth_header)
+    if "cookie" in lowered or "-b" in out:
+        out = _redact_cookies(out, kinds)
     if "-u" in out:
         out = _apply(out, _CLI_USER_RE, kinds, "cli_credentials", _cli_user)
     if "--" in out or "sshpass" in out:
         out = _apply(out, _CLI_PASSWORD_RE, kinds, "cli_credentials", _cli_secret)
-        out = _apply(out, _CLI_TOKEN_RE, kinds, "cli_credentials", _cli_secret)
+        out = _apply(out, _CLI_TOKEN_RE, kinds, "cli_credentials", _cli_token)
     for kind, pattern in _PROVIDER_PATTERNS:
         out = _apply(out, pattern, kinds, kind)
     if "sk-" in out:
         out = _apply(out, _SK_RE, kinds, "api_key")
     out = _apply(out, _ASSIGN_RE, kinds, "secret_assignment", _assignment)
+    out = _apply(out, _HEX64_RE, kinds, "hex_token", _hex_secret)
     out = _apply(
         out,
         _CANDIDATE_RE,
@@ -422,36 +637,10 @@ def redact_text(text: str | None) -> str:
 
 
 def pattern_fingerprint() -> str:
-    """A short hash of every pattern and threshold that decides what is redacted.
+    """A short hash of this module's code: every pattern, threshold and decision.
 
-    Pinned next to :data:`REDACTION_VERSION` in the tests: editing a pattern
-    without bumping the version (and so re-projecting stored text) fails CI.
+    Pinned next to :data:`REDACTION_VERSION` in the tests: changing what is
+    redacted without bumping the version (and so re-projecting stored text)
+    fails CI. Docstrings, comments and formatting do not count.
     """
-    parts: list[str] = [
-        _PEM_RE.pattern,
-        _URL_USERINFO_RE.pattern,
-        _PORT_THEN_PATH_RE.pattern,
-        _JWT_RE.pattern,
-        _BEARER_RE.pattern,
-        _BASIC_RE.pattern,
-        _CLI_USER_RE.pattern,
-        _CLI_PASSWORD_RE.pattern,
-        _CLI_TOKEN_RE.pattern,
-        *(f"{kind}={pattern.pattern}" for kind, pattern in _PROVIDER_PATTERNS),
-        _SK_RE.pattern,
-        _ASSIGN_RE.pattern,
-        _SCREAMING_RE.pattern,
-        _IDENT_RE.pattern,
-        _DOTTED_PATH_RE.pattern,
-        _HUMP_RE.pattern,
-        _VALUE_TAIL,
-        _PLACEHOLDER_RE.pattern,
-        _ENV_REF_RE.pattern,
-        *_REFERENCE_PREFIXES,
-        *sorted(_TYPE_WORDS),
-        _CANDIDATE_RE.pattern,
-        _HEX_RE.pattern,
-        _WORD_RE.pattern,
-        f"{ENTROPY_MIN_LENGTH}|{ENTROPY_MIN_BITS}|{MAX_WORD_SHARE}|{MIN_SECRET_LENGTH}",
-    ]
-    return hashlib.sha256("\x00".join(parts).encode()).hexdigest()[:16]
+    return fingerprint(sys.modules[__name__])
