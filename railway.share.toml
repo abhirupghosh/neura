@@ -12,6 +12,7 @@ watchPatterns = [
   "requirements-share.txt",
   "railway.share.toml",
   "src/neura/config.py",
+  "src/neura/security_headers.py",
   "src/neura/share/**",
   "src/neura/documents/**",
   "src/neura/storage/**",

@@ -214,3 +214,50 @@ class TestDepsUnavailable:
         assert resp.status_code == 200
         assert FailingConnectPool.instances
         assert FailingConnectPool.instances[0].disconnected is True
+
+
+class TestNoRedirects:
+    """Pentest 2026-09-11: ``https://share…/<token>/`` answered ``307`` with an
+    ``http://`` Location. Share URLs are flat, so the app never redirects."""
+
+    @pytest.mark.parametrize("path", ["/pub/", "/not-a-real-token/", "/health/", "/pub/extra/"])
+    def test_trailing_slash_is_404_not_redirect(self, path: str) -> None:
+        client = _client({"pub": _public_row("pub")})
+        resp = client.get(path, follow_redirects=False)
+        assert resp.status_code == 404
+        assert "location" not in resp.headers
+
+    @pytest.mark.parametrize(
+        "path", ["/", "/health", "/pub", "/pub/", "/nope", "/nope/", "/docs", "/openapi.json"]
+    )
+    def test_no_response_redirects_to_http(self, path: str) -> None:
+        client = _client({"pub": _public_row("pub")})
+        resp = client.get(path, follow_redirects=False, headers={"x-forwarded-proto": "http"})
+        assert not 300 <= resp.status_code < 400
+        assert not resp.headers.get("location", "").startswith("http://")
+
+    @pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
+    def test_api_docs_not_served(self, path: str) -> None:
+        resp = _client({}).get(path)
+        assert resp.status_code == 404
+        assert "openapi" not in resp.text.lower()
+
+
+class TestSecurityHeaders:
+    @pytest.mark.parametrize("path", ["/", "/health", "/nope/"])
+    def test_baseline_and_frame_deny_headers(self, path: str) -> None:
+        resp = _client({}).get(path)
+        assert resp.headers["strict-transport-security"] == "max-age=63072000; includeSubDomains"
+        assert resp.headers["x-content-type-options"] == "nosniff"
+        assert resp.headers["referrer-policy"] == "strict-origin-when-cross-origin"
+        assert resp.headers["content-security-policy"] == "frame-ancestors 'none'"
+        assert resp.headers["x-frame-options"] == "DENY"
+
+    def test_document_headers_are_not_overwritten(self) -> None:
+        resp = _client({"pub123": _public_row("pub123")}).get("/pub123")
+        assert resp.status_code == 200
+        # The document's own strict CSP and no-referrer policy survive intact.
+        assert "default-src 'none'" in resp.headers["content-security-policy"]
+        assert resp.headers["referrer-policy"] == "no-referrer"
+        assert "x-frame-options" not in resp.headers
+        assert resp.headers["strict-transport-security"] == "max-age=63072000; includeSubDomains"
