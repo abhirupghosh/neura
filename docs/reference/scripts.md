@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-09-21'
+last_updated: '2026-10-03'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -83,6 +83,13 @@ changelog:
   reviewers: []
   related_pr: null
 ---
+- date: '2026-10-03'
+  author: claude
+  change_type: updated
+  summary: check-docs-parity row no longer mentions neura docs index check, which was removed on 2026-10-03.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 
 # Scripts
 
@@ -124,7 +131,7 @@ Operational scripts under [`scripts/`][dir]. Most assume an Infisical-injected e
 |---|---|
 | [`smoke-mcp-tools.py`][smoke-mcp] | Smoke-test all configured MCP servers. |
 | [`slack-reconsent-url.sh`][slack] | Generate the Slack reinstall/reconsent URL. |
-| [`check-docs-parity.sh`][docs-parity] | CI helper — runs `neura docs check`. Both `neura docs check` and `neura docs index check` are enforced by the `docs` job in `.github/workflows/ci.yml` (see [`docs-ci-gate`][docs-ci-gate]). |
+| [`check-docs-parity.sh`][docs-parity] | CI helper — runs `neura docs check`, which is enforced by the `docs` job in `.github/workflows/ci.yml` (see [`docs-ci-gate`][docs-ci-gate]). |
 
 ## Test / perf
 

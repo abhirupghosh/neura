@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-03'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -54,6 +54,13 @@ changelog:
   reviewers: []
   related_pr: null
 ---
+- date: '2026-10-03'
+  author: claude
+  change_type: updated
+  summary: Dropped the generated agent index (docs/_agent/) from the tree map and workflow gates; it was removed on 2026-10-03.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 
 # Neura — Docs Agent Router
 
@@ -74,7 +81,6 @@ docs/
   projects/         # Per-initiative specs under NNN-<slug>/
   integrations/     # Drop-in snippets for consumed MCP servers
   pr/               # PR retrospectives
-  _agent/           # Generated index (index.v1.json, graph.v1.json, …) — do not hand-edit
   _assets/          # Shared CSS / images for HTML pairs
 ```
 
@@ -110,7 +116,6 @@ paired `.html` (modulo `source_paths`).
 
 ```bash
 uv run neura docs check --format json    # validate pair parity + metadata
-uv run neura docs index build             # regenerate docs/_agent/
 ```
 
 `neura docs check` must pass before any PR touching this tree lands.
@@ -120,5 +125,6 @@ uv run neura docs index build             # regenerate docs/_agent/
 The current tree shape is governed by [project 012 — documentation overhaul](projects/012-documentation-overhaul/spec.md).
 Phase 1 (the scaffolding present today) reshaped folders, wrote per-directory
 routers, and emitted empty stubs with valid frontmatter. Phase 2 fills
-bodies; Phase 3 polishes and rebuilds the agent index with embeddings.
+bodies; Phase 3 polishes. (The generated agent index under `docs/_agent/`
+was removed on 2026-10-03.)
 

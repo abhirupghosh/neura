@@ -9,7 +9,7 @@ sync_mode: manual
 owners:
 - team: platform
 created_at: '2026-05-23'
-last_updated: '2026-05-23'
+last_updated: '2026-10-03'
 last_reviewed_at: '2026-05-23'
 review_due_at: '2026-06-23'
 review_cadence: 90d
@@ -46,6 +46,13 @@ metadata_quality:
   - human_summary
   - machine_summary
 changelog:
+- date: '2026-10-03'
+  author: claude
+  change_type: updated
+  summary: Removed the generated agent index (docs/_agent/) and the docs plan/explain/read CLI; the FAQ table is now hand-edited in place.
+  content_changed: true
+  reviewers: []
+  related_pr: null
 - date: '2026-05-23'
   author: docs-cli-hand-authored-questions
   change_type: updated
@@ -81,9 +88,7 @@ changelog:
 <p><em>This page is scaffolded. Body content lands in Phase 2 of the documentation overhaul (project 012).</em></p>
 <section aria-labelledby="faq">
 <h2 id="faq">FAQ &mdash; common navigation questions</h2>
-<p>The <code>_agent/questions.v1.json</code> file maps every system and every doc to ordered <code>doc_id</code> lists. This FAQ surfaces the most frequent cross-quadrant questions agents ask before changing the system. Entries are sourced from <a href="_agent/questions.hand.yaml"><code>docs/_agent/questions.hand.yaml</code></a> and mirrored here on every <code>neura docs index build</code>.</p>
-<!-- BEGIN FAQ -->
-<!-- Rewritten by `neura docs index build` from `docs/_agent/questions.hand.yaml`. Edit the YAML, not this table. -->
+<p>This FAQ surfaces the most frequent cross-quadrant questions agents ask before changing the system. Each row lists <code>doc_id</code>s in reading order. Edit the table directly.</p>
 <table class="faq">
   <thead><tr><th>Question</th><th>Read in order</th></tr></thead>
   <tbody>
@@ -97,7 +102,7 @@ changelog:
     <tr><td>How does the flow runner work?</td><td><code>architecture.flow-runner</code> &rarr; <code>encyclopedia.flows</code></td></tr>
     <tr><td>How do GitHub webhooks reach an agent?</td><td><code>architecture.webhook-fanout</code> &rarr; <code>encyclopedia.webhooks</code> &rarr; <code>reference.webhooks</code> &rarr; <code>api.webhook-github</code> &rarr; <code>decisions.0016-github-app-auth-model</code></td></tr>
     <tr><td>How do I find the right ADR?</td><td><code>decisions.router</code></td></tr>
-    <tr><td>How do I use the docs CLI?</td><td><code>runbooks.docs-cli-agent-index</code> &rarr; <code>decisions.0006-paired-md-html-docs</code> &rarr; <code>decisions.0012-three-layer-docs-schema-rule</code></td></tr>
+    <tr><td>How do I use the docs CLI?</td><td><code>runbooks.docs-ci-gate</code> &rarr; <code>decisions.0006-paired-md-html-docs</code> &rarr; <code>decisions.0012-three-layer-docs-schema-rule</code></td></tr>
     <tr><td>How does the design-system MCP work?</td><td><code>reference.mcp.hosted-design-system</code> &rarr; <code>projects.003-design-system</code> &rarr; <code>projects.010-design-system-nested-sections</code> &rarr; <code>decisions.0010-design-system-nested-sections</code> &rarr; <code>api.design-system</code></td></tr>
     <tr><td>How do the agent-workbench MCPs work?</td><td><code>reference.mcp.hosted-pr-evidence</code> &rarr; <code>reference.mcp.hosted-agent-memory</code> &rarr; <code>projects.002-agent-workbench</code> &rarr; <code>decisions.0001-agent-workbench-mcp</code> &rarr; <code>decisions.0008-cloudflare-r2-for-agent-evidence</code> &rarr; <code>runbooks.agent-workbench-r2-setup</code></td></tr>
     <tr><td>How does MCP transport work?</td><td><code>architecture.mcp-transport</code> &rarr; <code>decisions.0003-mcp-transport-streamable-http</code> &rarr; <code>decisions.0009-fastmcp-mounted-inside-fastapi</code> &rarr; <code>encyclopedia.mcp</code></td></tr>
@@ -115,7 +120,6 @@ changelog:
     <tr><td>How is observability wired up?</td><td><code>architecture.observability</code> &rarr; <code>encyclopedia.observability</code> &rarr; <code>decisions.0007-langfuse-observability-and-chat-feedback</code> &rarr; <code>projects.009-langfuse-integration</code></td></tr>
   </tbody>
 </table>
-<!-- END FAQ -->
 </section>
 </body>
 </html>

@@ -58,3 +58,6 @@ var/
 
 # Rebuilt PR Lens graphs and rendered evidence
 /.pr-lens/
+
+# Removed generated docs agent index (2026-10-03); keep stale local builds out of git
+/docs/_agent/

@@ -1361,19 +1361,13 @@ pairs:
   title: "Runbook \u2014 Agent Workbench R2 Setup"
   order: 102
   summary: Migrated runbook for setting up Cloudflare R2 for the agent workbench MCP.
-- md_path: docs/runbooks/docs-cli-agent-index.md
-  html_path: docs/runbooks/docs-cli-agent-index.html
-  section: runbooks
-  title: "Runbook \u2014 Docs CLI Agent Index"
-  order: 103
-  summary: Migrated runbook for the neura docs CLI agent index generation.
 - md_path: docs/runbooks/docs-ci-gate.md
   html_path: docs/runbooks/docs-ci-gate.html
   section: runbooks
   title: "Runbook \u2014 Docs CI Gate"
   order: 104
-  summary: Runbook for the docs CI job that enforces paired-docs parity, frontmatter
-    completeness, and agent-index freshness.
+  summary: Runbook for the docs CI job that enforces paired-docs parity and frontmatter
+    completeness.
 - md_path: docs/runbooks/greptile-review-loop.md
   html_path: docs/runbooks/greptile-review-loop.html
   section: runbooks

@@ -131,8 +131,7 @@ Neura's operational runbooks. Each follows the 4-section template (Scope / Alert
 
 | Doc | Read when… |
 |---|---|
-| [docs-cli-agent-index.md](docs-cli-agent-index.md) | You're validating, building, or querying the paired-docs index via `uv run neura docs ...`. |
-| [docs-ci-gate.md](docs-ci-gate.md) | The `docs` job in CI is red, or you need to recover from a stale `docs/_agent/` index or a missing pair. |
+| [docs-ci-gate.md](docs-ci-gate.md) | The `docs` job in CI is red, or you need to recover from frontmatter drift or a missing pair (`uv run neura docs check` / `docs new`). |
 
 ## Filing rules
 
