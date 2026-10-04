@@ -376,6 +376,26 @@ def parse_headline(raw: str) -> tuple[str, list[tuple[int, int]]]:
     return "".join(parts), highlights
 
 
+def link_query(snippet: str, highlights: list[tuple[int, int]], query: str) -> str:
+    """The ``q`` a deep link to a cross-session match carries: its highlighted words.
+
+    The transcript's find (:meth:`TelemetrySessionTextRepository.search_in_session`)
+    reads ``q`` as plain words, all required, never as the cross-session
+    search's web-style operators: ``redis -wip`` would ask for "wip" too and
+    ``redis or valkey`` for both words, missing the very unit the link opens.
+    The highlighted words are in that unit by construction. With no usable
+    spans it falls back to ``query``. Spans are UTF-16 code units.
+    """
+    units = snippet.encode("utf-16-le")
+    words: dict[str, str] = {}
+    for offset, length in highlights:
+        if length <= 0 or offset < 0 or 2 * (offset + length) > len(units):
+            continue
+        word = units[2 * offset : 2 * (offset + length)].decode("utf-16-le", errors="ignore")
+        words.setdefault(word.lower(), word)
+    return " ".join(words.values()) or query
+
+
 def window_snippet(text: str, needle: str) -> tuple[str, int, int] | None:
     """A window around the first case-insensitive literal ``needle`` in ``text``.
 
@@ -818,6 +838,8 @@ ORDER BY pg.best_rank DESC, pg.last_match_at DESC, pg.family_id DESC, tp.rn
         # words at any position, so every hit the cross-session search found
         # (an AND of the same words) is found again on the deep link it opens.
         # A phrase parser would drop non-adjacent words and show 0 matches.
+        # Its `or` / `-term` operators are not read here, so a deep link
+        # carries the hit's highlighted words instead (:func:`link_query`).
         sql = f"""
 WITH p AS (SELECT plainto_tsquery('english', %s) AS tsq),
 m AS (

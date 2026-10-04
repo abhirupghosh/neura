@@ -387,6 +387,50 @@ describe("cross-session search — family hits", () => {
     expect(countText()).toBe("1 session");
   });
 
+  it("deep-links each match with its highlighted words, never the query's operators", async () => {
+    mockMessageSearchResult = {
+      data: {
+        hits: [
+          makeHit({
+            matches: [
+              {
+                ...makeHit().matches![0],
+                snippet: "moved the cache to Valkey",
+                highlights: [{ offset: 19, length: 6 }],
+              },
+              {
+                ...makeHit().matches![1],
+                snippet: "🎉 redis timed out, redis again",
+                highlights: [
+                  { offset: 3, length: 5 },
+                  { offset: 20, length: 5 },
+                ],
+              },
+            ],
+          }),
+        ],
+        next_cursor: null,
+        body_scan: "complete",
+      },
+      error: undefined,
+      isLoading: false,
+      mutate: searchMutate,
+    };
+    await mount(<TranscriptsPage />);
+    await typeMessageSearch("redis or valkey -wip");
+
+    const hit = container.querySelector("[data-testid='transcripts-message-search-hit']");
+    // The title opens the root, so it carries the root match's words.
+    expect(hit?.querySelector("[data-testid='search-hit-title']")?.getAttribute("href")).toBe(
+      "/transcripts/s1?q=redis",
+    );
+    const matches = Array.from(hit!.querySelectorAll("[data-testid='search-hit-match']"));
+    expect(matches.map((m) => m.getAttribute("href"))).toEqual([
+      "/transcripts/agents/child-1?seq=12&q=Valkey",
+      "/transcripts/s1?seq=3&q=redis",
+    ]);
+  });
+
   it("falls back to the flat best-match fields for an older backend", async () => {
     const legacy: TelemetryMessageSearchHit = {
       ...makeHit(),

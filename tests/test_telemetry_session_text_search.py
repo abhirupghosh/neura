@@ -31,6 +31,7 @@ from neura.db.repositories.telemetry_session_text_repo import (
     TAIL_BATCH_SIZE,
     FamilySearchFilters,
     TelemetrySessionTextRepository,
+    link_query,
     parse_headline,
     window_snippet,
 )
@@ -112,6 +113,17 @@ class TestWindowSnippet:
     def test_astral_prefix(self) -> None:
         snippet, offset, length = window_snippet("🎉🎉 result: foobar", "foobar") or ("", 0, 0)
         assert _js_slice(snippet, offset, length) == "foobar"
+
+
+class TestLinkQuery:
+    def test_carries_the_highlighted_words_once(self) -> None:
+        snippet = "🎉 Redis then redis and valkey"
+        spans = [(3, 5), (14, 5), (24, 6)]
+        assert link_query(snippet, spans, "redis or valkey -wip") == "Redis valkey"
+
+    def test_falls_back_to_the_query_without_usable_spans(self) -> None:
+        assert link_query("short", [], "redis -wip") == "redis -wip"
+        assert link_query("short", [(3, 9), (-1, 2), (0, 0)], "redis") == "redis"
 
 
 # ------------------------------------------------- in-session split (no DB)
@@ -1308,21 +1320,44 @@ class TestInSessionSearchAgainstPostgres:
         flag = await repo.search_in_session(session_id=sid, query="-rf")
         assert [r["seq"] for r in flag.rows] == [1, 4]
 
-    async def test_finds_every_cross_session_hit_on_its_deep_link(self, db: Any) -> None:
-        """A team-search hit for non-adjacent words is found again in-session."""
+    @pytest.mark.parametrize(
+        ("query", "seqs"),
+        [
+            ("redis timeout", [2]),
+            # Review round 4: the in-session find reads `-term` / `or` as
+            # words, so the link must not carry them ("worker eviction",
+            # "redis valkey" match neither seq 4 nor seq 5).
+            ("worker -eviction", [4]),
+            ("redis or valkey", [2, 5, 6]),
+            ('"redis eviction"', [6]),
+        ],
+    )
+    async def test_finds_every_cross_session_hit_on_its_deep_link(
+        self, db: Any, query: str, seqs: list[int]
+    ) -> None:
+        """Every team-search hit is found again in-session under the q its link carries."""
         seed = _Seed(db)
         sid = await seed.session()
         await seed.unit(sid, 1, "deploy the api", family=sid)
         await seed.unit(sid, 2, "the timeout came from redis", family=sid)
-        await seed.watermark(sid, sid, 2)
+        await seed.unit(sid, 3, "the worker hit an eviction storm", family=sid)
+        await seed.unit(sid, 4, "the worker restarted cleanly", family=sid)
+        await seed.unit(sid, 5, "we moved the cache to valkey", family=sid)
+        await seed.unit(sid, 6, "redis eviction is off", family=sid)
+        await seed.watermark(sid, sid, 6)
         repo = TelemetrySessionTextRepository(db)
 
-        team = await repo.search_families(query="redis timeout")
-        assert [m.seq for h in team.hits for m in h.matches] == [2]
+        team = await repo.search_families(query=query)
+        matches = [m for h in team.hits for m in h.matches]
+        assert sorted(m.seq for m in matches) == seqs
 
-        found = await repo.search_in_session(session_id=sid, query="redis timeout")
-        assert [r["seq"] for r in found.rows] == [2]
-        assert found.rows[0]["snippet_offset"] >= 0
+        for match in matches:
+            q = link_query(match.snippet, match.highlights, query)
+            found = await repo.search_in_session(session_id=match.session_id, query=q)
+            assert found.scan == "complete"
+            row = next((r for r in found.rows if r["seq"] == match.seq), None)
+            assert row is not None, (query, q, match.seq)
+            assert row["snippet_offset"] >= 0
 
     async def test_tail_reads_codex_and_claude_blocks_one_at_a_time(self, db: Any) -> None:
         """Content arrays are read block by block: no JSON text, no glued tokens."""
